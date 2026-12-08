@@ -1,0 +1,84 @@
+# PR を出したとき・main に入ったときに、自動で検査とテストを動かす。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# このチェックは、リポジトリの中身を読むだけ。書きこむ権限は渡さない。
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したら、前の回は止める（古いコードのチェックを最後まで動かさない）。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: server（Go）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # 手元と同じ版を使う（server/go.mod に書いてある版）
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: 書き方がそろっているか（gofmt）
+        working-directory: server
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt でそろえていないファイルがあります:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: 検査（go vet）
+        working-directory: server
+        run: go vet ./...
+
+      - name: DB を立ち上げる（pg_bigm 入り）
+        run: docker compose up -d --build --wait db
+
+      - name: テスト
+        working-directory: server
+        env:
+          # docker-compose.yml の手元用の値と同じ。秘密ではない
+          RAISECHAT_TEST_DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat_test
+        # -race は、同時に動く処理どうしのぶつかりを見つける
+        run: go test -race ./...
+
+  web:
+    name: web（React）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 部品を入れる
+        working-directory: web
+        run: npm ci
+
+      - name: 書き方の検査（oxlint）
+        working-directory: web
+        run: npm run lint
+
+      - name: テスト
+        working-directory: web
+        run: npm test
+
+      - name: 型の検査と組み立て
+        working-directory: web
+        run: npm run build

@@ -1,0 +1,62 @@
+/* 色と文字の決まり（画面設計書の「2. 見た目の決まり」）。色はここでだけ決め、ほかでは名前で使う。 */
+:root {
+  --bg: #0f1419;
+  --panel: #14202b;
+  --line: #22313e;
+  --line-strong: #3a4a59;
+  --text: #e6e9ec;
+  --text-sub: #b3bdc7;
+  --accent: #f2a33a;
+  --accent-text: #14100a;
+  --link: #6cb6ff;
+  --danger: #ffb3b3;
+
+  color-scheme: dark;
+  font-family: 'Noto Sans JP', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+/* キーボードで移ったとき、いまどこにいるかが見えるようにする。 */
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.startup {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 48px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.startup h1 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.startup p {
+  margin: 0;
+}
+
+.startup .sub {
+  color: var(--text-sub);
+}
+
+.startup .error {
+  color: var(--danger);
+}
