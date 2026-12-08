@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router'
 import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
@@ -47,6 +48,11 @@ export function LoginPage() {
       return
     }
     submittingRef.current = true
+    // 送る前に、パスワードをかくした状態に戻す（A-09）。
+    // 見せたまま（ふつうの文字の入力のまま）送ると、ブラウザがパスワードの入力だと分からず、
+    // 保存の案内が出なかったり、入力の履歴にパスワードが残ったりするおそれがある。
+    // flushSync は「いますぐ画面に反映する」。ふつうの書きかえは少しあとになり、送るのに間に合わないため。
+    flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
     setError(null)
     try {
@@ -70,8 +76,6 @@ export function LoginPage() {
       // 送れなかったときは、入力をそのまま残す（もう一度押すだけですむように）。
       if (result.error.kind === 'http' && result.error.code === 'invalid_credentials') {
         setPassword('')
-        // 入れ直すときは、かくした状態から始める（見せたままにしない）。
-        setPasswordVisible(false)
         passwordRef.current?.focus()
       }
     } catch {

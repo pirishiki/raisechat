@@ -117,6 +117,13 @@ button {
   flex: 1;
 }
 
+/* Edge（エッジ）は、パスワードの入力に自前の「目」のボタンを出す。
+   こちらのボタンと 2 つ並び、押すと画面の持っている状態と食いちがうので、ブラウザ側を消す。 */
+.password-row input::-ms-reveal,
+.password-row input::-ms-clear {
+  display: none;
+}
+
 .password-row .toggle {
   background: transparent;
   border-color: var(--line-strong);

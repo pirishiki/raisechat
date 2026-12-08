@@ -3,7 +3,7 @@ import type { InputHTMLAttributes, Ref } from 'react'
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'id'> & {
   id: string
   ref?: Ref<HTMLInputElement>
-  // 入れた文字を見せているかどうか。持ち主は画面のほう（パスワードを空にするときに、画面がかくす側に戻すため）。
+  // 入れた文字を見せているかどうか。持ち主は画面のほう（送る直前に、画面がかくす側に戻すため）。
   visible: boolean
   onVisibleChange: (visible: boolean) => void
 }

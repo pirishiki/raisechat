@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router'
 import { signup } from '../api/auth.ts'
 import { useAuth } from '../auth/context.ts'
@@ -39,6 +40,9 @@ export function SignupPage() {
       return
     }
     submittingRef.current = true
+    // 送る前に、パスワードをかくした状態に戻す（A-09。理由は LoginPage と同じ：
+    // 見せたまま送ると、ブラウザがパスワードの入力だと分からず、保存の案内が出ないなどのおそれがある）。
+    flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
     setError(null)
     setFieldErrors({})
@@ -74,8 +78,6 @@ export function SignupPage() {
         setFieldErrors(fields)
         // パスワードは入れ直してもらう（F-01）。ほかの入力は残す。
         setPassword('')
-        // 入れ直すときは、かくした状態から始める（見せたままにしない）。
-        setPasswordVisible(false)
         // 上から見て、最初にまちがっている入力へ移す。パスワードは空にしたので、ほかにまちがいがなければそこへ。
         const first = (['login_id', 'display_name', 'password'] as const).find((name) => fields[name] !== undefined)
         inputRefs[first ?? 'password'].current?.focus()

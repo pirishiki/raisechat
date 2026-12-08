@@ -188,6 +188,10 @@ describe('新規登録（S-01・F-01）', () => {
     // 見せている間も、ブラウザに直させない・入力は変わらない。
     expect(password).toHaveAttribute('spellcheck', 'false')
     expect(password).toHaveAttribute('autocapitalize', 'none')
+    expect(password).toHaveAttribute('autocorrect', 'off')
+    // パスワード管理の機能への目印と、決まりの読み上げは、見せている間も残る。
+    expect(password).toHaveAttribute('autocomplete', 'new-password')
+    expect(password).toHaveAccessibleDescription(/8〜72 文字/)
     expect(password).toHaveValue('nagai-aikotoba-1')
 
     await user.click(screen.getByRole('button', { name: 'パスワードをかくす' }))
@@ -196,11 +200,16 @@ describe('新規登録（S-01・F-01）', () => {
     expect(server.count('POST /api/signup')).toBe(0)
   })
 
-  it('見せたまま送って断られたら、パスワードを空にして、かくした状態に戻す（A-09）', async () => {
+  it('見せたまま送ると、送る前にかくす。断られたら、パスワードを空にして理由を出す（A-09）', async () => {
     const user = userEvent.setup()
+    // サーバーに届いた時点で、入力がどちらの形だったかを覚えておく。
+    let typeWhenSent: string | null = null
     stubServer({
       'GET /api/me': notLoggedIn,
-      'POST /api/signup': () => json(422, { code: 'validation', message: 'x', fields: { password: 'パスワードの理由' } }),
+      'POST /api/signup': () => {
+        typeWhenSent = screen.getByLabelText('パスワード').getAttribute('type')
+        return json(422, { code: 'validation', message: 'x', fields: { password: 'パスワードの理由' } })
+      },
     })
     renderApp('/signup')
 
@@ -209,9 +218,12 @@ describe('新規登録（S-01・F-01）', () => {
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
     expect(await screen.findByText('パスワードの理由')).toBeInTheDocument()
+    expect(typeWhenSent).toBe('password')
     const password = screen.getByLabelText('パスワード')
     expect(password).toHaveValue('')
     expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveAttribute('aria-invalid', 'true')
+    expect(password).toHaveAccessibleDescription(/パスワードの理由/)
     expect(password).toHaveFocus()
     expect(screen.getByRole('button', { name: 'パスワードを表示する' })).toBeInTheDocument()
   })
@@ -385,12 +397,14 @@ describe('新規登録（S-01・F-01）', () => {
 })
 
 describe('ログイン（S-02・F-02）', () => {
-  it('パスワードを見せる・かくすを切りかえられる。見せたまま送ってちがったら、空にしてかくす。送れなかったら、そのまま（A-09）', async () => {
+  it('パスワードを見せる・かくすを切りかえられる。見せたまま送ると、送る前にかくす。送れなかったら、入力は残す（A-09）', async () => {
     const user = userEvent.setup()
     let mode: 'wrong' | 'down' = 'down'
+    const typesWhenSent: (string | null)[] = []
     const server = stubServer({
       'GET /api/me': notLoggedIn,
       'POST /api/login': () => {
+        typesWhenSent.push(screen.getByLabelText('パスワード').getAttribute('type'))
         if (mode === 'down') {
           throw new TypeError('Failed to fetch')
         }
@@ -404,21 +418,27 @@ describe('ログイン（S-02・F-02）', () => {
     expect(password).toHaveAttribute('type', 'password')
     await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
     expect(password).toHaveAttribute('type', 'text')
+    expect(password).toHaveAttribute('autocomplete', 'current-password')
+    expect(password).toHaveAttribute('autocorrect', 'off')
     // 切りかえのボタンでは送らない。
     expect(server.count('POST /api/login')).toBe(0)
 
-    // 送れなかったときは、入力も見せ方もそのまま。
+    // 送れなかったときは、入力は残る。見せ方は、送る前にかくした状態に戻っている。
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
     expect(password).toHaveValue('nagai-aikotoba-1')
-    expect(password).toHaveAttribute('type', 'text')
+    expect(password).toHaveAttribute('type', 'password')
 
-    // ちがったときは、空にして、かくした状態に戻す。
+    // もう一度見せて送る。ちがったときは、空にする。
+    await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
+    expect(password).toHaveValue('nagai-aikotoba-1')
     mode = 'wrong'
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
     await waitFor(() => expect(password).toHaveValue(''))
     expect(password).toHaveAttribute('type', 'password')
     expect(password).toHaveFocus()
+    // どちらの回も、サーバーに届いた時点で、もうかくれていた。
+    expect(typesWhenSent).toEqual(['password', 'password'])
   })
 
   it('ちがうときは、どちらがちがうかを言わない文を出し、パスワードだけ空にする（場面 14）', async () => {
