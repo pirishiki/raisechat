@@ -1,0 +1,3 @@
+# 行の終わりの記号を、どの OS でも LF にそろえる。
+# Windows の形（CRLF）が混ざると、Docker の中で動くファイルや、書き方の検査（gofmt）が失敗することがある。
+* text=auto eol=lf
