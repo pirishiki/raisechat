@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/config"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/httpapi"
@@ -45,9 +46,16 @@ func run() error {
 		return err
 	}
 
+	authService, err := auth.NewService(pool, auth.DefaultHashParams, time.Now)
+	if err != nil {
+		return err
+	}
+	// 期限の切れた札などの片づけ（DB 設計書の sessions・login_failures）を、うしろで動かす。ctx が終わると止まる。
+	go authService.RunCleanupLoop(ctx)
+
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpapi.NewHandler(pool),
+		Handler: httpapi.NewHandler(pool, authService, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: 10 * time.Second,
 	}

@@ -2,72 +2,17 @@ package db
 
 import (
 	"context"
-	"fmt"
-	"net/url"
-	"os"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/testdb"
 )
-
-// testDatabaseURL は、テスト用の DB のつなぎ先を返す。
-// 手元でふつうに使う DB（DATABASE_URL）とは別の名前にしてある。
-// テストが、使っている DB をまちがって書きかえないようにするため。
-func testDatabaseURL(t *testing.T) string {
-	t.Helper()
-	url := os.Getenv("RAISECHAT_TEST_DATABASE_URL")
-	if url == "" {
-		// CI では、DB のテストが黙って飛ばされて「全部通った」ように見えるのを防ぐ。
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI なのに RAISECHAT_TEST_DATABASE_URL がありません")
-		}
-		t.Skip("RAISECHAT_TEST_DATABASE_URL がないので、DB を使うテストを飛ばします")
-	}
-	// まちがって、ふだんの DB のつなぎ先を入れてしまったときに止める。
-	// テスト用の DB は、名前が _test で終わるものだけにする。
-	if err := checkTestDatabaseName(url); err != nil {
-		t.Fatal(err)
-	}
-	return url
-}
-
-// checkTestDatabaseName は、つなぎ先の DB の名前が _test で終わるかを確かめる。
-func checkTestDatabaseName(databaseURL string) error {
-	u, err := url.Parse(databaseURL)
-	if err != nil {
-		return fmt.Errorf("RAISECHAT_TEST_DATABASE_URL を読めません: %w", err)
-	}
-	name := strings.TrimPrefix(u.Path, "/")
-	if !strings.HasSuffix(name, "_test") {
-		return fmt.Errorf("RAISECHAT_TEST_DATABASE_URL の DB の名前 %q が _test で終わっていません（ふだんの DB をテストで書きかえないための確かめ）", name)
-	}
-	return nil
-}
-
-func TestCheckTestDatabaseName(t *testing.T) {
-	tests := []struct {
-		url    string
-		wantOK bool
-	}{
-		{"postgres://u:p@127.0.0.1:5434/raisechat_test", true},
-		{"postgres://u:p@127.0.0.1:5434/raisechat_test?sslmode=disable", true},
-		{"postgres://u:p@127.0.0.1:5434/raisechat", false},
-		{"postgres://u:p@127.0.0.1:5434/", false},
-		{"postgres://u:p@127.0.0.1:5434/raisechat?options=_test", false},
-	}
-	for _, tt := range tests {
-		err := checkTestDatabaseName(tt.url)
-		if (err == nil) != tt.wantOK {
-			t.Errorf("%s: err = %v、通るはず = %v", tt.url, err, tt.wantOK)
-		}
-	}
-}
 
 func TestMigrate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	pool, err := Open(ctx, testDatabaseURL(t))
+	pool, err := Open(ctx, testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +47,58 @@ func TestMigrate(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("%q で探した結果 = %v、ほしいのは %v", tt.word, got, tt.want)
 		}
+	}
+}
+
+// DB の決まり（D-03）：プログラムの確かめをすり抜けても、DB が止める。
+func TestAuthTableConstraints(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := Open(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	// 入れたものを残さないよう、最後に全部取り消す。
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	bad := []struct {
+		name string
+		sql  string
+	}{
+		{"大文字の ID", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('Taro', 'x', 'a')"},
+		{"2 文字の ID", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('ab', 'x', 'a')"},
+		{"空の表示名", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('dbtest_ok_1', 'x', '')"},
+		{"マイナスの回数", "INSERT INTO login_failures (login_id, fail_count, last_failed_at) VALUES ('dbtest_ok_2', -1, now())"},
+		{"いないユーザーの札", "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('dbtest', -1, now())"},
+	}
+	for _, tt := range bad {
+		// 失敗した文のあとも同じトランザクションを使えるよう、文ごとに区切り（セーブポイント）を作る。
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.Exec(ctx, tt.sql); err == nil {
+			t.Errorf("%s が入ってしまいました", tt.name)
+		}
+		_ = sp.Rollback(ctx)
+	}
+
+	// 同じ ID は 2 つ入らない。
+	const insert = "INSERT INTO users (login_id, password_hash, display_name) VALUES ('dbtest_dup', 'x', 'a')"
+	if _, err := tx.Exec(ctx, insert); err != nil {
+		t.Fatalf("1 つ目が入りません: %v", err)
+	}
+	if _, err := tx.Exec(ctx, insert); err == nil {
+		t.Error("同じ ID が 2 つ入ってしまいました")
 	}
 }

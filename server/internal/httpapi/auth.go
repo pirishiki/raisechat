@@ -1,0 +1,355 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pirishiki/raisechat/server/internal/auth"
+)
+
+// ログインの札を入れる Cookie（クッキー）の名前。
+// 本番（HTTPS）では、頭に __Host- を付ける。この名前の Cookie は、ブラウザが
+// 「HTTPS で・この場所そのものから・Path=/ で」入れたものしか受け取らない。
+// 同じ親ドメインのとなりのサイト（別のサブドメイン）から、にせの札を差しこまれるのを防ぐ。
+// 手元（HTTP）ではこの名前を使えないので、付けない。
+const (
+	sessionCookieName       = "raisechat_session"
+	secureSessionCookieName = "__Host-raisechat_session"
+)
+
+// 受けつける入力の大きさの上限。登録の入力は、いちばん大きくても 3KB ほど。
+const maxBodyBytes = 16 * 1024
+
+// 返事に入れる、エラーの種類。画面は、この種類を見て出す文や動きを決める。
+const (
+	codeValidation         = "validation"          // 入力が決まりに合わない（fields に入力ごとの理由）
+	codeInvalidCredentials = "invalid_credentials" // ユーザー ID かパスワードがちがう
+	codeLocked             = "locked"              // まちがいが続いて止めている（retry_after_seconds に残り）
+	codeUnauthenticated    = "unauthenticated"     // ログインしていない
+	codeAlreadyLoggedIn    = "already_logged_in"   // もうログインしている
+	codeBadRequest         = "bad_request"         // 送られたものが読めない
+	codeCrossOrigin        = "cross_origin"        // よそのサイトのページからの呼び出し
+	codeInternal           = "internal"            // サーバーの中の失敗
+)
+
+type errorResponse struct {
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Fields  map[string]string `json:"fields,omitempty"`
+	// また試せるようになるまでの秒数（code が locked のとき）。
+	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
+}
+
+type userResponse struct {
+	ID          int64  `json:"id"`
+	LoginID     string `json:"login_id"`
+	DisplayName string `json:"display_name"`
+}
+
+type sessionResponse struct {
+	User userResponse `json:"user"`
+}
+
+func toUserResponse(u auth.User) userResponse {
+	return userResponse{ID: u.ID, LoginID: u.LoginID, DisplayName: u.DisplayName}
+}
+
+type authHandlers struct {
+	service      *auth.Service
+	cookieSecure bool
+}
+
+// cookieName は、いまの設定で使う札の名前を返す。
+func (a *authHandlers) cookieName() string {
+	if a.cookieSecure {
+		return secureSessionCookieName
+	}
+	return sessionCookieName
+}
+
+type signupRequest struct {
+	LoginID     string `json:"login_id"`
+	Password    string `json:"password"`
+	DisplayName string `json:"display_name"`
+}
+
+// signup は、新規登録（F-01）。成功したら、ログインした状態にして 201 を返す。
+func (a *authHandlers) signup(w http.ResponseWriter, r *http.Request) {
+	var req signupRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+
+	// もうログインしている人（別のタブでログインした、古い登録の画面など）は、登録せずに知らせる。
+	// 黙って別のアカウントを作って入れかえると、いまのログインが知らないうちに変わってしまう。
+	_, loggedIn, err := a.currentUser(w, r)
+	if err != nil {
+		writeInternalError(w, r, "札を確かめられませんでした", err)
+		return
+	}
+	if loggedIn {
+		writeError(w, http.StatusConflict, errorResponse{Code: codeAlreadyLoggedIn, Message: "もうログインしています"})
+		return
+	}
+
+	user, session, err := a.service.Signup(r.Context(), auth.SignupInput{
+		LoginID:     req.LoginID,
+		Password:    req.Password,
+		DisplayName: req.DisplayName,
+	})
+	var verr *auth.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		writeError(w, http.StatusUnprocessableEntity, errorResponse{
+			Code:    codeValidation,
+			Message: "入力を確かめてください",
+			Fields:  verr.Fields,
+		})
+		return
+	case err != nil:
+		writeInternalError(w, r, "登録に失敗しました", err)
+		return
+	}
+
+	a.setSessionCookie(w, session.Token, session.ExpiresAt)
+	writeJSON(w, http.StatusCreated, sessionResponse{User: toUserResponse(user)})
+}
+
+type loginRequest struct {
+	LoginID  string `json:"login_id"`
+	Password string `json:"password"`
+}
+
+// login は、ログイン（F-02）。
+func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+
+	// もうログインしている人（別のタブでログインした、古いログインの画面など）は、ログインし直さずに知らせる。
+	// そのまま通すと、先にログインしたタブは前の人の画面のまま、札だけが別の人に入れかわる。
+	_, loggedIn, err := a.currentUser(w, r)
+	if err != nil {
+		writeInternalError(w, r, "札を確かめられませんでした", err)
+		return
+	}
+	if loggedIn {
+		writeError(w, http.StatusConflict, errorResponse{Code: codeAlreadyLoggedIn, Message: "もうログインしています"})
+		return
+	}
+
+	// いまブラウザが持っている札（上で「使えない」と分かったもの）。ログインできたら、古い札として捨てる。
+	oldToken := a.sessionToken(r)
+
+	user, session, err := a.service.Login(r.Context(), req.LoginID, req.Password, oldToken)
+	var locked *auth.LockedError
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, errorResponse{
+			Code:    codeInvalidCredentials,
+			Message: "ユーザー ID かパスワードがちがいます",
+		})
+		return
+	case errors.As(err, &locked):
+		// 残りの秒数は切り上げる（0.4 秒残っているのに「0 秒」と言わない）。
+		seconds := int(math.Ceil(locked.RetryAfter.Seconds()))
+		writeError(w, http.StatusTooManyRequests, errorResponse{
+			Code:              codeLocked,
+			Message:           "まちがいが続いたため、ログインを止めています",
+			RetryAfterSeconds: max(seconds, 1),
+		})
+		return
+	case err != nil:
+		writeInternalError(w, r, "ログインに失敗しました", err)
+		return
+	}
+
+	a.setSessionCookie(w, session.Token, session.ExpiresAt)
+	writeJSON(w, http.StatusOK, sessionResponse{User: toUserResponse(user)})
+}
+
+// logout は、この端末だけログアウトする（F-02）。
+// もうログアウトしていても、同じ返事（204）を返す。
+func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
+	if err := a.service.Logout(r.Context(), a.sessionToken(r)); err != nil {
+		// 札を消せなかった。ここでブラウザの札だけ消すと、画面は「ログアウトした」と見えるのに
+		// サーバーには使える札が残る。消さずに失敗を返して、もう一度押してもらう。
+		writeInternalError(w, r, "ログアウトに失敗しました", err)
+		return
+	}
+	a.clearSessionCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// me は、ログインしている人を返す。ログインしていなければ 401。
+func (a *authHandlers) me(w http.ResponseWriter, r *http.Request) {
+	user, loggedIn, err := a.currentUser(w, r)
+	if err != nil {
+		// DB の失敗などで確かめられない。「ログインしていない」と答えると、
+		// ログインしている人までログインの画面に移してしまうので、失敗として返す。
+		writeInternalError(w, r, "札を確かめられませんでした", err)
+		return
+	}
+	if !loggedIn {
+		writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionResponse{User: toUserResponse(user)})
+}
+
+// currentUser は、呼び出しに付いている札から、ログインしている人を調べる。
+// 札の期限をのばしたときは、ブラウザの札の期限も同じだけのばす。
+// 札が使えないときは、ブラウザの札を消して false を返す。
+// 確かめられなかったとき（DB の失敗など）は、エラーを返す。「ログインしていない」とは分ける。
+func (a *authHandlers) currentUser(w http.ResponseWriter, r *http.Request) (auth.User, bool, error) {
+	token := a.sessionToken(r)
+	if token == "" {
+		return auth.User{}, false, nil
+	}
+	user, renewed, err := a.service.Authenticate(r.Context(), token)
+	if errors.Is(err, auth.ErrNoSession) {
+		a.clearSessionCookie(w)
+		return auth.User{}, false, nil
+	}
+	if err != nil {
+		return auth.User{}, false, err
+	}
+	if renewed != nil {
+		a.setSessionCookie(w, token, *renewed)
+	}
+	return user, true, nil
+}
+
+// sessionToken は、呼び出しに付いている札を返す。なければ空。
+func (a *authHandlers) sessionToken(r *http.Request) string {
+	c, err := r.Cookie(a.cookieName())
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+// setSessionCookie は、ブラウザに札を持たせる。
+func (a *authHandlers) setSessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:    a.cookieName(),
+		Value:   token,
+		Path:    "/",
+		Expires: expiresAt,
+		// 画面のプログラム（JavaScript）から読めないようにする。
+		// 画面に悪いプログラムを入れられても、札を持ち出されない。
+		HttpOnly: true,
+		// HTTPS のときだけ送る（本番）。通信をのぞかれても札が見えない。
+		Secure: a.cookieSecure,
+		// よそのサイトのページから送らせた呼び出しには、札を付けない。
+		// ただしリンクを押して来たときは付ける（招待リンクを開いたときに、ログインしたままでいられるように）。
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// clearSessionCookie は、ブラウザの札を消す。
+func (a *authHandlers) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     a.cookieName(),
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1, // すぐに消す
+		HttpOnly: true,
+		Secure:   a.cookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// decodeBody は、送られた JSON を読む。読めないときは返事を書いて false を返す。
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	// 大きすぎる入力は、読み切る前に止める（メモリーを使い切らされないように）。
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, errorResponse{Code: codeBadRequest, Message: "入力が長すぎます"})
+			return false
+		}
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return false
+	}
+	// 文字として正しくないデータ（UTF-8 でないもの）は断る。
+	// Go の JSON の読みこみは、こわれた文字を黙って「�」に置きかえる。そのまま通すと、
+	// 送った人の知らないうちに、名前やパスワードが別の文字で保存されてしまう。
+	if !utf8.Valid(raw) || hasUnpairedSurrogateEscape(raw) {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容に、読めない文字が入っています"})
+		return false
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return false
+	}
+	return true
+}
+
+func writeError(w http.ResponseWriter, status int, body errorResponse) {
+	writeJSON(w, status, body)
+}
+
+// writeInternalError は、サーバーの中の失敗を記録して 500 を返す。
+// くわしい理由は記録にだけ書き、画面には出さない（中のしくみを教えない）。
+func writeInternalError(w http.ResponseWriter, r *http.Request, what string, err error) {
+	// 相手が先にいなくなった（画面を閉じた）だけなら、エラーとして記録しない。
+	if r.Context().Err() != nil {
+		slog.InfoContext(r.Context(), what+"（相手がいなくなりました）", "error", err)
+	} else {
+		slog.ErrorContext(r.Context(), what, "error", err)
+	}
+	writeError(w, http.StatusInternalServerError, errorResponse{Code: codeInternal, Message: "サーバーでエラーが起きました。少ししてから、もう一度試してください"})
+}
+
+// hasUnpairedSurrogateEscape は、JSON の中に、相手のいない「半分の文字」の書き方（\ud800 など）があるかを返す。
+// 絵文字などは、JSON では \ud83d\ude00 のように 2 つ 1 組で書ける。片方だけのものは文字として成り立たず、
+// Go の JSON の読みこみは、これも黙って「�」に置きかえる。ブラウザは、こわれた文字をこの形で送ってくる。
+func hasUnpairedSurrogateEscape(raw []byte) bool {
+	// i の位置から \uXXXX を読む。読めたら、その番号を返す。
+	readEscape := func(i int) (rune, bool) {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		if err != nil {
+			return 0, false
+		}
+		return rune(v), true
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		r, ok := readEscape(i)
+		if !ok {
+			// \\ や \" など、ほかの逃がし文字。次の 1 文字も一緒に飛ばす（\\ud800 を、まちがって読まないように）。
+			i++
+			continue
+		}
+		switch {
+		case 0xD800 <= r && r <= 0xDBFF:
+			// 前半。すぐ後ろに後半がなければ、相手がいない。
+			next, ok := readEscape(i + 6)
+			if !ok || next < 0xDC00 || next > 0xDFFF {
+				return true
+			}
+			i += 11
+		case 0xDC00 <= r && r <= 0xDFFF:
+			// 後半だけ。
+			return true
+		default:
+			i += 5
+		}
+	}
+	return false
+}

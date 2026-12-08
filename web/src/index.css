@@ -35,28 +35,180 @@ body {
   outline-offset: 2px;
 }
 
-.startup {
-  max-width: 480px;
+a {
+  color: var(--link);
+}
+
+/* 入力とボタンは、ブラウザの既定の文字ではなく、画面と同じ文字を使う。 */
+input,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* 登録・ログインなど、まん中に 1 列で出す画面（S-01・S-02）。 */
+.auth-page {
+  max-width: 400px;
   margin: 0 auto;
   padding: 48px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
-.startup h1 {
+.auth-page h1 {
   margin: 0;
   font-size: 22px;
 }
 
-.startup p {
+.auth-page h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.auth-page p {
   margin: 0;
 }
 
-.startup .sub {
+.auth-page form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sub {
   color: var(--text-sub);
 }
 
-.startup .error {
-  color: var(--danger);
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
+
+.field label {
+  font-weight: 600;
+}
+
+.field input {
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  /* 長い入力でも、枠からはみ出さない。 */
+  min-width: 0;
+}
+
+/* まちがっている入力は、色だけでなく枠の太さでも分かるようにする。 */
+.field input[aria-invalid='true'] {
+  border-color: var(--danger);
+  border-width: 2px;
+  padding: 7px 9px;
+}
+
+/* パスワードの入力と、「表示／かくす」のボタンを横に並べる（A-09）。 */
+.password-row {
+  display: flex;
+  gap: 8px;
+}
+
+.password-row input {
+  flex: 1;
+}
+
+/* Edge（エッジ）は、パスワードの入力に自前の「目」のボタンを出す。
+   こちらのボタンと 2 つ並び、押すと画面の持っている状態と食いちがうので、ブラウザ側を消す。 */
+.password-row input::-ms-reveal,
+.password-row input::-ms-clear {
+  display: none;
+}
+
+.password-row .toggle {
+  background: transparent;
+  border-color: var(--line-strong);
+  /* 「表示」と「かくす」で幅が変わって、入力の幅が動かないようにする。 */
+  min-width: 72px;
+  white-space: nowrap;
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+/* 入力のすぐ下に出すエラー。 */
+.field-error {
+  font-size: 13px;
+  color: var(--danger);
+  /* 長い文でも折り返す。 */
+  overflow-wrap: anywhere;
+}
+
+/* 入力の上に出すエラー（赤い枠）。 */
+.alert-box {
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* 気をつけてほしいことの知らせ（オレンジの枠）。 */
+.auth-page .warning-box {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+button {
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.secondary {
+  background: transparent;
+  border-color: var(--line-strong);
+  align-self: flex-start;
+}
+
+.switch {
+  color: var(--text-sub);
+}
+
+/* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
+@media (max-width: 767px) {
+  :root {
+    font-size: 15px;
+  }
+
+  .auth-page {
+    padding-top: 24px;
+  }
+
+  .field input,
+  button {
+    min-height: 44px;
+  }
+
+  .switch a {
+    display: inline-block;
+    padding: 12px 4px;
+  }
+}
+

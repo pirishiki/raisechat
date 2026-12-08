@@ -13,8 +13,13 @@ export default defineConfig({
     proxy: {
       // 画面からの /api と /ws を、手元のサーバー（Go、8090 番）に回す。
       // 画面とサーバーが同じ場所にあるように見えるので、Cookie（クッキー）がそのまま使える。
-      '/api': 'http://127.0.0.1:8090',
-      '/ws': { target: 'ws://127.0.0.1:8090', ws: true },
+      //
+      // changeOrigin: false は「あて先（Host ヘッダー）を書きかえずに渡す」という意味。
+      // サーバーは、よそのサイトからの呼び出しを断るために、ブラウザが名のる送り元（Origin）と、あて先（Host）を比べる。
+      // 行き先を文字だけで書く（'/api': 'http://…'）と、Vite があて先を 127.0.0.1:8090 に書きかえ、
+      // 送り元（localhost:5177）と食いちがって、登録やログインが 403 で断られることがある。
+      '/api': { target: 'http://127.0.0.1:8090', changeOrigin: false },
+      '/ws': { target: 'ws://127.0.0.1:8090', ws: true, changeOrigin: false },
     },
   },
   test: {
