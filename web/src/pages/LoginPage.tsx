@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router'
 import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
+import { PasswordInput } from '../components/PasswordInput.tsx'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -28,6 +29,7 @@ export function LoginPage() {
   const [searchParams] = useSearchParams()
   const [loginId, setLoginId] = useState('')
   const [password, setPassword] = useState('')
+  const [passwordVisible, setPasswordVisible] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う。
@@ -68,6 +70,8 @@ export function LoginPage() {
       // 送れなかったときは、入力をそのまま残す（もう一度押すだけですむように）。
       if (result.error.kind === 'http' && result.error.code === 'invalid_credentials') {
         setPassword('')
+        // 入れ直すときは、かくした状態から始める（見せたままにしない）。
+        setPasswordVisible(false)
         passwordRef.current?.focus()
       }
     } catch {
@@ -107,10 +111,11 @@ export function LoginPage() {
 
         <div className="field">
           <label htmlFor="login-password">パスワード</label>
-          <input
+          <PasswordInput
             id="login-password"
             name="password"
-            type="password"
+            visible={passwordVisible}
+            onVisibleChange={setPasswordVisible}
             ref={passwordRef}
             value={password}
             onChange={(e) => setPassword(e.target.value)}

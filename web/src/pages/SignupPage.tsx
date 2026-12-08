@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { signup } from '../api/auth.ts'
 import { useAuth } from '../auth/context.ts'
+import { PasswordInput } from '../components/PasswordInput.tsx'
 
 // サーバーが返す、入力の名前。
 type FieldName = 'login_id' | 'display_name' | 'password'
@@ -16,6 +17,7 @@ export function SignupPage() {
   const [loginId, setLoginId] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
+  const [passwordVisible, setPasswordVisible] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -72,6 +74,8 @@ export function SignupPage() {
         setFieldErrors(fields)
         // パスワードは入れ直してもらう（F-01）。ほかの入力は残す。
         setPassword('')
+        // 入れ直すときは、かくした状態から始める（見せたままにしない）。
+        setPasswordVisible(false)
         // 上から見て、最初にまちがっている入力へ移す。パスワードは空にしたので、ほかにまちがいがなければそこへ。
         const first = (['login_id', 'display_name', 'password'] as const).find((name) => fields[name] !== undefined)
         inputRefs[first ?? 'password'].current?.focus()
@@ -149,10 +153,11 @@ export function SignupPage() {
 
         <div className="field">
           <label htmlFor="signup-password">パスワード</label>
-          <input
+          <PasswordInput
             id="signup-password"
             name="password"
-            type="password"
+            visible={passwordVisible}
+            onVisibleChange={setPasswordVisible}
             ref={inputRefs.password}
             value={password}
             onChange={(e) => setPassword(e.target.value)}

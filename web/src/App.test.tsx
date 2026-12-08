@@ -174,6 +174,48 @@ describe('新規登録（S-01・F-01）', () => {
     expect(screen.getByText(/8〜72 文字/)).toBeInTheDocument()
   })
 
+  it('パスワードは最初かくれていて、ボタンで見せる・かくすを切りかえられる。押しても送らない（A-09）', async () => {
+    const user = userEvent.setup()
+    const server = stubServer({ 'GET /api/me': notLoggedIn })
+    renderApp('/signup')
+
+    await fillSignup(user, 'taro', '山田 太郎', 'nagai-aikotoba-1')
+    const password = screen.getByLabelText('パスワード')
+    expect(password).toHaveAttribute('type', 'password')
+
+    await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
+    expect(password).toHaveAttribute('type', 'text')
+    // 見せている間も、ブラウザに直させない・入力は変わらない。
+    expect(password).toHaveAttribute('spellcheck', 'false')
+    expect(password).toHaveAttribute('autocapitalize', 'none')
+    expect(password).toHaveValue('nagai-aikotoba-1')
+
+    await user.click(screen.getByRole('button', { name: 'パスワードをかくす' }))
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveValue('nagai-aikotoba-1')
+    expect(server.count('POST /api/signup')).toBe(0)
+  })
+
+  it('見せたまま送って断られたら、パスワードを空にして、かくした状態に戻す（A-09）', async () => {
+    const user = userEvent.setup()
+    stubServer({
+      'GET /api/me': notLoggedIn,
+      'POST /api/signup': () => json(422, { code: 'validation', message: 'x', fields: { password: 'パスワードの理由' } }),
+    })
+    renderApp('/signup')
+
+    await fillSignup(user, 'taro', '山田 太郎', 'short')
+    await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
+    await user.click(screen.getByRole('button', { name: '登録する' }))
+
+    expect(await screen.findByText('パスワードの理由')).toBeInTheDocument()
+    const password = screen.getByLabelText('パスワード')
+    expect(password).toHaveValue('')
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'パスワードを表示する' })).toBeInTheDocument()
+  })
+
   it('登録すると、入力をそのまま送り、ログインした状態で中の画面に移る（場面 1）', async () => {
     const user = userEvent.setup()
     const server = stubServer({ 'GET /api/me': notLoggedIn, 'POST /api/signup': () => json(201, { user: taro }) })
@@ -343,6 +385,42 @@ describe('新規登録（S-01・F-01）', () => {
 })
 
 describe('ログイン（S-02・F-02）', () => {
+  it('パスワードを見せる・かくすを切りかえられる。見せたまま送ってちがったら、空にしてかくす。送れなかったら、そのまま（A-09）', async () => {
+    const user = userEvent.setup()
+    let mode: 'wrong' | 'down' = 'down'
+    const server = stubServer({
+      'GET /api/me': notLoggedIn,
+      'POST /api/login': () => {
+        if (mode === 'down') {
+          throw new TypeError('Failed to fetch')
+        }
+        return json(401, { code: 'invalid_credentials', message: 'x' })
+      },
+    })
+    renderApp('/login')
+
+    await fillLogin(user, 'taro', 'nagai-aikotoba-1')
+    const password = screen.getByLabelText('パスワード')
+    expect(password).toHaveAttribute('type', 'password')
+    await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
+    expect(password).toHaveAttribute('type', 'text')
+    // 切りかえのボタンでは送らない。
+    expect(server.count('POST /api/login')).toBe(0)
+
+    // 送れなかったときは、入力も見せ方もそのまま。
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(password).toHaveValue('nagai-aikotoba-1')
+    expect(password).toHaveAttribute('type', 'text')
+
+    // ちがったときは、空にして、かくした状態に戻す。
+    mode = 'wrong'
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await waitFor(() => expect(password).toHaveValue(''))
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveFocus()
+  })
+
   it('ちがうときは、どちらがちがうかを言わない文を出し、パスワードだけ空にする（場面 14）', async () => {
     const user = userEvent.setup()
     stubServer({

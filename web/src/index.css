@@ -107,6 +107,24 @@ button {
   padding: 7px 9px;
 }
 
+/* パスワードの入力と、「表示／かくす」のボタンを横に並べる（A-09）。 */
+.password-row {
+  display: flex;
+  gap: 8px;
+}
+
+.password-row input {
+  flex: 1;
+}
+
+.password-row .toggle {
+  background: transparent;
+  border-color: var(--line-strong);
+  /* 「表示」と「かくす」で幅が変わって、入力の幅が動かないようにする。 */
+  min-width: 72px;
+  white-space: nowrap;
+}
+
 .hint {
   font-size: 12px;
   color: var(--text-sub);
