@@ -1,0 +1,18 @@
+# 秘密の値（パスワード・鍵）は入れない
+.env
+.env.*
+!.env.example
+
+# 道具が作るもの
+node_modules/
+dist/
+bin/
+tmp/
+*.log
+coverage/
+
+# エディターと OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
