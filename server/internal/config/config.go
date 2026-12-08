@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -12,6 +13,8 @@ type Config struct {
 	DatabaseURL string
 	// ListenAddr はサーバーが待ち受ける場所。
 	ListenAddr string
+	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
+	CookieSecure bool
 }
 
 // 手元で動かすときの待ち受け先。127.0.0.1 にして、この PC の中からだけつながるようにする。
@@ -31,6 +34,18 @@ func Load() (Config, error) {
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = defaultListenAddr
+	}
+
+	// 何も書かなければ安全なほう（HTTPS のときだけ送る）にする。
+	// 本番で設定を忘れても、札が暗号なしの通信に乗らない。手元（HTTP）で動かすときだけ false と書く。
+	switch v := os.Getenv("COOKIE_SECURE"); v {
+	case "", "true":
+		cfg.CookieSecure = true
+	case "false":
+		cfg.CookieSecure = false
+	default:
+		// 読めない値を、どちらかに決めつけない。
+		return Config{}, fmt.Errorf("環境変数 COOKIE_SECURE の値 %q が読めません（true か false にしてください）", v)
 	}
 	return cfg, nil
 }

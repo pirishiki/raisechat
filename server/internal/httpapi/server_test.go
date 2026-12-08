@@ -26,7 +26,7 @@ func TestHealth(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := NewHandler(fakePinger{err: tt.pingErr})
+			h := NewHandler(fakePinger{err: tt.pingErr}, nil, Options{})
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 
@@ -45,7 +45,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestHealthRejectsOtherMethods(t *testing.T) {
-	h := NewHandler(fakePinger{})
+	h := NewHandler(fakePinger{}, nil, Options{})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/health", nil))
 	if rec.Code != http.StatusMethodNotAllowed {

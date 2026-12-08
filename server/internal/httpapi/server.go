@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/auth"
 )
 
 // Pinger は「DB が生きているか」を確かめられるもの。
@@ -15,14 +17,47 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// Options は、呼び出しの受け方の設定。
+type Options struct {
+	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
+	// 本番は true。手元（HTTP）で動かすときだけ false にする。
+	CookieSecure bool
+}
+
 // DB の確かめを待つ長さ。これより長くかかるなら、動いていないものとして答える。
 const healthTimeout = 2 * time.Second
 
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
-func NewHandler(db Pinger) http.Handler {
+func NewHandler(db Pinger, authService *auth.Service, opts Options) http.Handler {
+	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
-	return mux
+	mux.HandleFunc("POST /api/signup", a.signup)
+	mux.HandleFunc("POST /api/login", a.login)
+	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("GET /api/me", a.me)
+
+	// よそのサイトのページから、ブラウザにこっそり送らせた呼び出しを断る（CSRF：シーサーフ）。
+	// ブラウザは、呼び出しに「どのサイトのページから送ったか」を付ける。それが自分のサイトでなければ、
+	// 何かを変える呼び出し（POST など）を 403 で断る。見るだけの呼び出し（GET）は通す。
+	// これがないと、ログイン中の人がわなのページを開いただけで、勝手にログアウトさせられたり、
+	// 攻撃者のアカウントでログインさせられたりする。
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusForbidden, errorResponse{Code: codeCrossOrigin, Message: "この呼び出しは受けつけられません"})
+	}))
+
+	return noStore(protection.Handler(mux))
+}
+
+// noStore は、返事をブラウザやあいだの仕組みにためさせない。
+// ログインしている人ごとにちがう返事を、別の人に出してしまわないようにする。
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 type healthResponse struct {
