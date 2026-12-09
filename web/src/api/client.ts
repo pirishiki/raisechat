@@ -24,6 +24,22 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError 
 // ほかのタブでログアウトしたあと、開いたままの画面で操作したときに届く（F-02）。
 export const UNAUTHENTICATED_EVENT = 'raisechat:unauthenticated'
 
+// この画面が「自分は、この人としてログインしているつもり」という人の番号。ログインしていなければ null。
+// ログインの状態を持つ部品（AuthProvider）が、状態が変わるたびに入れる。
+//
+// どの呼び出しにも、この番号を付けて送る。ログインの札（Cookie）は、ブラウザの全部のタブで 1 つなので、
+// 別のタブでログアウトして別の人でログインすると、開いたままのこの画面は前の人のままなのに、
+// 呼び出しには新しい人の札が付く。サーバーは、番号と札の人がちがえば断る（code が user_changed）。
+// こうしないと、前の人が入れた名前・文が、新しい人のものとして作られてしまう。
+let expectedUserId: number | null = null
+
+export function setExpectedUser(userId: number | null): void {
+  expectedUserId = userId
+}
+
+// 上の番号を入れるヘッダーの名前（サーバーと同じ）。
+const EXPECTED_USER_HEADER = 'X-RaiseChat-User'
+
 // 「自分で呼び出しをやめた」ときのエラーかどうか。
 // エラーの種類（instanceof）ではなく名前で見分ける。動かす環境によって、同じ名前でも別の種類として作られることがあるため。
 export function isAbortError(err: unknown): boolean {
@@ -95,11 +111,19 @@ async function send<T>(
   body: unknown,
   signal: AbortSignal,
 ): Promise<ApiResult<T>> {
+  const headers: Record<string, string> = {}
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  if (expectedUserId !== null) {
+    headers[EXPECTED_USER_HEADER] = String(expectedUserId)
+  }
+
   let res: Response
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       // ログインの札（Cookie）を付けて送る。同じ場所への呼び出しにだけ付く。
       credentials: 'same-origin',
@@ -136,7 +160,10 @@ async function send<T>(
 
   // 「ログインしていない」と言われたことを、画面全体に知らせる。
   // /api/me は、その知らせを受けて確かめ直すための呼び出しなので、ここからは知らせない（知らせ合って回り続けないように）。
-  if (res.status === 401 && data.code === 'unauthenticated' && path !== '/api/me') {
+  // 「ログインしている人が変わっている」（user_changed）と言われたときも、同じように知らせて、確かめ直してもらう。
+  const loggedOut = res.status === 401 && data.code === 'unauthenticated'
+  const userChanged = res.status === 409 && data.code === 'user_changed'
+  if ((loggedOut || userChanged) && path !== '/api/me') {
     window.dispatchEvent(new Event(UNAUTHENTICATED_EVENT))
   }
 

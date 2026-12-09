@@ -179,6 +179,19 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 // logout は、この端末だけログアウトする（F-02）。
 // もうログアウトしていても、同じ返事（204）を返す。
 func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
+	// 古い画面（前の人のままの画面）の「ログアウト」で、別のタブでログインし直した新しい人を
+	// ログアウトさせない。画面が思っている人と札の人がちがえば、断って知らせる。
+	// 確かめるのは、画面が番号を付けてきたときだけ（付いていなければ、前と同じ動き）。
+	if r.Header.Get(expectedUserHeader) != "" {
+		user, loggedIn, err := a.currentUser(w, r)
+		if err != nil {
+			writeInternalError(w, r, "札を確かめられませんでした", err)
+			return
+		}
+		if loggedIn && !checkExpectedUser(w, r, user) {
+			return
+		}
+	}
 	if err := a.service.Logout(r.Context(), a.sessionToken(r)); err != nil {
 		// 札を消せなかった。ここでブラウザの札だけ消すと、画面は「ログアウトした」と見えるのに
 		// サーバーには使える札が残る。消さずに失敗を返して、もう一度押してもらう。
@@ -191,6 +204,8 @@ func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 
 // me は、ログインしている人を返す。ログインしていなければ 401。
 func (a *authHandlers) me(w http.ResponseWriter, r *http.Request) {
+	// ここでは、「画面が思っている人と同じか」（checkExpectedUser）を確かめない。
+	// この呼び出しは、画面が「いまはだれか」を知るためのもの。人が変わっていたら、新しい人を返す。
 	user, loggedIn, err := a.currentUser(w, r)
 	if err != nil {
 		// DB の失敗などで確かめられない。「ログインしていない」と答えると、

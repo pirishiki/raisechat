@@ -1,64 +1,19 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import App from './App.tsx'
 import { request, REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
-
-// ---- にせもののサーバー ----
-
-type Handler = (body: unknown) => Response | Promise<Response>
-type Handlers = Record<string, Handler>
-
-const taro = { id: 1, login_id: 'taro', display_name: '山田 太郎' }
-
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
-}
-
-const loggedIn: Handler = () => json(200, { user: taro })
-const notLoggedIn: Handler = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
-
-// fetch をにせものにする。「POST /api/login」のような名前ごとに、返事を決める。
-// 決めていない呼び出しが来たら、テストを失敗させる（知らない呼び出しを見のがさない）。
-function stubServer(handlers: Handlers) {
-  const calls: { key: string; body: unknown }[] = []
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const key = `${init?.method ?? 'GET'} ${String(input)}`
-    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
-    calls.push({ key, body })
-    const handler = handlers[key]
-    if (handler === undefined) {
-      throw new Error(`決めていない呼び出し: ${key}`)
-    }
-    return handler(body)
-  })
-  vi.stubGlobal('fetch', fetchMock)
-  return {
-    calls,
-    count: (key: string) => calls.filter((c) => c.key === key).length,
-  }
-}
-
-// いまの場所（URL）を画面の外に出して、テストから見えるようにする。
-function LocationProbe() {
-  const location = useLocation()
-  return <div data-testid="location">{location.pathname + location.search}</div>
-}
-
-function renderApp(path: string) {
-  render(
-    <MemoryRouter initialEntries={[path]}>
-      <App />
-      <LocationProbe />
-    </MemoryRouter>,
-  )
-}
-
-function currentLocation(): string {
-  return screen.getByTestId('location').textContent ?? ''
-}
+import {
+  currentLocation,
+  json,
+  loggedIn,
+  notLoggedIn,
+  pending,
+  renderApp,
+  stubServer,
+  taro,
+  type Handler,
+} from './test/helpers.tsx'
 
 async function fillLogin(user: ReturnType<typeof userEvent.setup>, id: string, password: string) {
   await user.type(await screen.findByLabelText('ユーザー ID'), id)
@@ -69,15 +24,6 @@ async function fillSignup(user: ReturnType<typeof userEvent.setup>, id: string, 
   await user.type(await screen.findByLabelText('ユーザー ID'), id)
   await user.type(screen.getByLabelText('表示名'), name)
   await user.type(screen.getByLabelText('パスワード'), password)
-}
-
-// いつまでも返事をしないサーバー。あとで resolve を呼ぶと返事をする。
-function pending(): { handler: Handler; resolve: (res: Response) => void } {
-  let resolve: (res: Response) => void = () => {}
-  const promise = new Promise<Response>((r) => {
-    resolve = r
-  })
-  return { handler: () => promise, resolve }
 }
 
 // ---- テスト ----
@@ -585,7 +531,7 @@ describe('ログアウト（F-02）', () => {
     window.dispatchEvent(new Event('raisechat:unauthenticated'))
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
-    await waitFor(() => expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew'))
+    await waitFor(() => expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew&for=1'))
   })
 
   it('「ログインしていない」の合図が古い呼び出しのもので、本当はログインしているなら、何も変えない', async () => {

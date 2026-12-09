@@ -1,67 +1,32 @@
 import type { ReactNode } from 'react'
-import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
+import { Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useSearchParams } from 'react-router'
 import type { User } from './api/auth.ts'
 import { AuthProvider } from './auth/AuthProvider.tsx'
 import { useAuth } from './auth/context.ts'
-import { loginPathWithNext, safeNext } from './lib/next.ts'
-import { HomePage } from './pages/HomePage.tsx'
+import { Loading, NotFound, Unreachable } from './components/StatusPages.tsx'
+import { readLastPlace } from './lib/lastPlace.ts'
+import { destinationAfterLogin, loginPathWithNext } from './lib/next.ts'
 import { LoginPage } from './pages/LoginPage.tsx'
+import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
-
-// ログインしたあとに、まず出す画面。
-// いまは仮の画面（HomePage）。ワークスペースのかたまりで、入っているワークスペースの数で行き先を分ける。
-const AFTER_LOGIN_PATH = '/workspaces/new'
-
-// サーバーに聞いている間の表示。
-function Loading() {
-  return (
-    <main className="auth-page">
-      <h1>RaiseChat</h1>
-      <p role="status" className="sub">
-        読みこんでいます…
-      </p>
-    </main>
-  )
-}
-
-// サーバーに聞けなかったときの表示。
-// ログインしているかどうかが分からないので、ログインの画面にも中の画面にも進めない。
-function Unreachable() {
-  const { reload } = useAuth()
-  return (
-    <main className="auth-page">
-      <h1>RaiseChat</h1>
-      <p role="alert" className="alert-box">
-        サーバーに届きません。通信を確かめて、もう一度試してください。
-      </p>
-      <button type="button" className="secondary" onClick={reload}>
-        もう一度試す
-      </button>
-    </main>
-  )
-}
-
-function NotFound() {
-  return (
-    <main className="auth-page">
-      <h1>RaiseChat</h1>
-      <p>見つかりません。</p>
-    </main>
-  )
-}
+import { WorkspacePage } from './pages/WorkspacePage.tsx'
+import { useWorkspaces } from './workspaces/context.ts'
+import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
 
 // ログインしていない人だけが開ける画面（登録・ログイン）を包む。
 // ログインしている人は、戻り先（なければ、ふつうの行き先）へ移す。
 function GuestOnly({ children }: { children: ReactNode }) {
-  const { state } = useAuth()
+  const { state, reload } = useAuth()
   const [searchParams] = useSearchParams()
   switch (state.status) {
     case 'loading':
       return <Loading />
     case 'error':
-      return <Unreachable />
+      return <Unreachable onRetry={reload} />
     case 'authenticated':
-      return <Navigate to={safeNext(searchParams.get('next'))} replace />
+      return (
+        <Navigate to={destinationAfterLogin(searchParams.get('next'), searchParams.get('for'), state.user.id)} replace />
+      )
     case 'anonymous':
       return children
   }
@@ -70,22 +35,80 @@ function GuestOnly({ children }: { children: ReactNode }) {
 // ログインしている人だけが開ける画面を包む（C-01）。
 // ログインしていない人は、いまの場所を戻り先に付けて、ログインの画面へ移す。
 function RequireAuth({ children }: { children: (user: User) => ReactNode }) {
-  const { state } = useAuth()
+  const { state, reload } = useAuth()
   const location = useLocation()
   switch (state.status) {
     case 'loading':
       return <Loading />
     case 'error':
-      return <Unreachable />
+      return <Unreachable onRetry={reload} />
     case 'anonymous':
       // 自分でログアウトした人は、戻り先を付けずにログインの画面へ（次のログインで、またここへ戻す必要はない）。
       if (state.loggedOut === true) {
         return <Navigate to="/login" replace />
       }
-      return <Navigate to={loginPathWithNext(location.pathname + location.search + location.hash)} replace />
+      // 開いていた画面でログインが切れたとき（previousUserId がある）は、戻り先に「だれのものか」を付ける。
+      return (
+        <Navigate
+          to={loginPathWithNext(location.pathname + location.search + location.hash, state.previousUserId)}
+          replace
+        />
+      )
     case 'authenticated':
       return children(state.user)
   }
+}
+
+// ログインしたあとの画面の、共通の外側。
+// ログインを確かめ、入っているワークスペースの一覧を読んで、中の画面に配る。
+function SignedInLayout() {
+  return (
+    <RequireAuth>
+      {(user) => (
+        // key に人の番号を渡す。ほかのタブで別の人にログインし直したら、一覧も中の画面も作り直す
+        // （前の人のワークスペース・作りかけの名前を、出したままにしない。F-21）。
+        <WorkspacesProvider key={user.id}>
+          <Outlet context={user} />
+        </WorkspacesProvider>
+      )}
+    </RequireAuth>
+  )
+}
+
+// SignedInLayout の中の画面で、ログインしている人を受け取る。
+function useSignedInUser(): User {
+  return useOutletContext<User>()
+}
+
+// ログインしたあと、まず来る場所（/）。入っているワークスペースで、行き先を決める（F-02）。
+function HomeRedirect() {
+  const user = useSignedInUser()
+  const { state, reload } = useWorkspaces()
+  switch (state.status) {
+    case 'loading':
+      return <Loading />
+    case 'error':
+      // 読めなかっただけで、0 個とは限らない。「ワークスペースを作る」画面には送らない。
+      return <Unreachable onRetry={reload} userChanged={state.userChanged === true} />
+    case 'ready': {
+      if (state.workspaces.length === 0) {
+        return <Navigate to="/workspaces/new" replace />
+      }
+      // 最後に開いていたワークスペースへ。覚えていない・もう入っていないときは、いちばん前に入ったものへ。
+      // 会話は、移った先（WorkspacePage）が決める。
+      const last = readLastPlace(user.id).workspaceId
+      const target = state.workspaces.find((w) => w.id === last) ?? state.workspaces[0]
+      return <Navigate to={`/w/${target.id}`} replace />
+    }
+  }
+}
+
+function NewWorkspaceRoute() {
+  return <NewWorkspacePage user={useSignedInUser()} />
+}
+
+function WorkspaceRoute() {
+  return <WorkspacePage user={useSignedInUser()} />
 }
 
 // 画面の行き先の表。
@@ -108,10 +131,18 @@ export function AppRoutes() {
           </GuestOnly>
         }
       />
-      <Route path="/" element={<RequireAuth>{() => <Navigate to={AFTER_LOGIN_PATH} replace />}</RequireAuth>} />
-      <Route path={AFTER_LOGIN_PATH} element={<RequireAuth>{(user) => <HomePage user={user} />}</RequireAuth>} />
-      {/* どれにも当てはまらない場所。ログインしていない人には、あるかないかを教えずにログインの画面へ移す。 */}
-      <Route path="*" element={<RequireAuth>{() => <NotFound />}</RequireAuth>} />
+      <Route element={<SignedInLayout />}>
+        <Route path="/" element={<HomeRedirect />} />
+        <Route path="/workspaces/new" element={<NewWorkspaceRoute />} />
+        {/* 会話のある場所とない場所を、同じ画面の中の枝にする。
+            /w/3 から /w/3/c/7 に移るときに、画面を作り直さない（ワークスペースを 2 回読まない）。 */}
+        <Route path="/w/:workspaceId" element={<WorkspaceRoute />}>
+          <Route index element={null} />
+          <Route path="c/:conversationId" element={null} />
+        </Route>
+        {/* どれにも当てはまらない場所。ログインしていない人には、あるかないかを教えずにログインの画面へ移す。 */}
+        <Route path="*" element={<NotFound />} />
+      </Route>
     </Routes>
   )
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
 // Pinger は「DB が生きているか」を確かめられるもの。
@@ -28,8 +29,9 @@ type Options struct {
 const healthTimeout = 2 * time.Second
 
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
-func NewHandler(db Pinger, authService *auth.Service, opts Options) http.Handler {
+func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, opts Options) http.Handler {
 	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure}
+	ws := &workspaceHandlers{auth: a, service: workspaceService}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -37,6 +39,9 @@ func NewHandler(db Pinger, authService *auth.Service, opts Options) http.Handler
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/me", a.me)
+	mux.HandleFunc("GET /api/workspaces", ws.list)
+	mux.HandleFunc("POST /api/workspaces", ws.create)
+	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 
 	// よそのサイトのページから、ブラウザにこっそり送らせた呼び出しを断る（CSRF：シーサーフ）。
 	// ブラウザは、呼び出しに「どのサイトのページから送ったか」を付ける。それが自分のサイトでなければ、

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loginPathWithNext, safeNext } from './next.ts'
+import { carryNext, destinationAfterLogin, loginPathWithNext, safeNext } from './next.ts'
 
 describe('safeNext（ログインしたあとの戻り先）', () => {
   it.each([
@@ -60,5 +60,53 @@ describe('loginPathWithNext', () => {
 
   it('ふつうの行き先のときは、戻り先を付けない', () => {
     expect(loginPathWithNext('/')).toBe('/login')
+  })
+
+  it('だれの戻り先かを渡すと、その人の番号も付ける', () => {
+    expect(loginPathWithNext('/w/3/c/7', 1)).toBe('/login?next=%2Fw%2F3%2Fc%2F7&for=1')
+  })
+
+  it('ふつうの行き先のときは、人の番号も付けない', () => {
+    expect(loginPathWithNext('/', 1)).toBe('/login')
+  })
+})
+
+describe('destinationAfterLogin（ログインしたあとの行き先）', () => {
+  it('人の印がない戻り先は、だれがログインしても使う', () => {
+    expect(destinationAfterLogin('/invite/abc', null, 2)).toBe('/invite/abc')
+  })
+
+  it('人の印が、ログインした人と同じなら、戻り先を使う', () => {
+    expect(destinationAfterLogin('/w/3/c/7', '1', 1)).toBe('/w/3/c/7')
+  })
+
+  it.each(['2', '', 'abc', '01', '1 ', '1.0'])('人の印 %j が、ログインした人（1）とちがうなら、ふつうの行き先にする', (forRaw) => {
+    expect(destinationAfterLogin('/w/3/c/7', forRaw, 1)).toBe('/')
+  })
+
+  it('人の印が合っていても、外のサイトには送らない', () => {
+    expect(destinationAfterLogin('https://warui.example/', '1', 1)).toBe('/')
+  })
+
+  it('戻り先がないときは、ふつうの行き先', () => {
+    expect(destinationAfterLogin(null, null, 1)).toBe('/')
+  })
+})
+
+describe('carryNext（登録とログインを行き来するリンク）', () => {
+  it('戻り先がなければ、何も付けない', () => {
+    expect(carryNext('/signup', new URLSearchParams(''))).toBe('/signup')
+  })
+
+  it('戻り先を持ちこす', () => {
+    expect(carryNext('/signup', new URLSearchParams('next=%2Finvite%2Fabc'))).toBe('/signup?next=%2Finvite%2Fabc')
+  })
+
+  it('人の印も持ちこす', () => {
+    expect(carryNext('/login', new URLSearchParams('next=%2Fw%2F3&for=1'))).toBe('/login?next=%2Fw%2F3&for=1')
+  })
+
+  it('戻り先がないのに人の印だけあるときは、何も付けない', () => {
+    expect(carryNext('/login', new URLSearchParams('for=1'))).toBe('/login')
   })
 })
