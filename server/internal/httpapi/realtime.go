@@ -31,7 +31,7 @@ const (
 
 // 線の設定の、書かないときの値。
 const (
-	// 「聞こえる？」を送る間隔。画面は、25 秒何も届かないと、切れたものとして扱う（2 回続けて逃しても待てる長さ）。
+	// 「聞こえる？」を送る間隔。画面は、25 秒何も届かないと、切れたものとして扱う（1 回逃しても待てる長さ。機能定義書の 2.1）。
 	defaultPingInterval = 10 * time.Second
 	// つないだままの線の札が、まだ使えるかを確かめる間隔。
 	defaultSessionCheckInterval = time.Minute
@@ -226,13 +226,15 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 			//      サーバーから見て相手はもういないので、閉じる（つながっていない線を持ち続けない）。
 			//   2. 知らせとしての ping。ブラウザの画面のプログラムからは 1. が見えないので、
 			//      画面が「線は生きている」と分かるように、普通の知らせでも送る。
+			// 先に 2. を書く。1. は返事を最大 10 秒待つので、あとに書くと、返事の遅い線では
+			// 知らせの間隔が延びて、画面が「何も届かない」と見てつなぎ直してしまう（遅いだけで、切れていないのに）。
+			if err := write(realtime.Event{Type: realtime.TypePing}); err != nil {
+				return
+			}
 			pctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 			err := conn.Ping(pctx)
 			cancel()
 			if err != nil {
-				return
-			}
-			if err := write(realtime.Event{Type: realtime.TypePing}); err != nil {
 				return
 			}
 		case <-check.C:
