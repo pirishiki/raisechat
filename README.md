@@ -53,7 +53,7 @@ React（リアクト）+ TypeScript（タイプスクリプト）、Go（ゴー�
 | `web/` | 画面（React + TypeScript、Vite：ヴィート） |
 | `db/` | 手元の DB の組み立て方（PostgreSQL 17 + pg_bigm） |
 | `docs/` | 設計書 |
-| `.github/workflows/` | PR ごとに動く自動のチェック |
+| `.github/workflows/` | PR ごとに動く自動のチェック（`ci.yml`）と、Claude Code（クロード コード）の自動レビュー（`claude-review.yml`） |
 
 ## 手元で動かす
 
@@ -123,3 +123,13 @@ Windows で気をつけること：
 
 - 画面のテストは PowerShell から動かす。Git Bash（ギット バッシュ）から動かすと、ドライブ名の大文字・小文字のちがいで、テストの道具（Vitest：ヴィテスト）が「Vitest failed to find the current suite」と出して止まる。
 - 自動のチェックでは、サーバーのテストに `-race`（同時に動く処理どうしのぶつかりを見つける）を付けている。手元の Windows では、C のコンパイラーがないと `-race` は使えない。
+
+## 自動レビュー
+
+PR を出すと、Claude Code が差分を読んで、PR にコメントを書く（`.github/workflows/claude-review.yml`）。
+
+- 動くのは、PR を出したときの 1 回だけ。push のたびには動かない。下書き（Draft）の PR と、外の人の枝分かれ（fork）からの PR では動かない。
+- `claude-review.yml` そのものを変える PR でも動かない（main にあるものと中身が同じときだけ動く、という部品の守り）。このとき、チェックは緑になるがコメントは付かない。変えた中身は、マージしたあとの次の PR で確かめる。
+- 手元のレビューで直したあとの、最後の確かめとして使う。必須のチェックではない（落ちてもマージは止まらない）。
+- 要るもの：リポジトリに Claude の GitHub アプリ（https://github.com/apps/claude ）が入っていることと、Secrets の `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で作る札）。札は、作った人のプランの使用量を使う。
+- 止めたいとき：GitHub の Actions → claude-review → 「Disable workflow」。
