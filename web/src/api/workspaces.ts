@@ -1,0 +1,128 @@
+import { request, type ApiResult } from './client.ts'
+
+// ワークスペース。
+export type Workspace = {
+  id: number
+  name: string
+}
+
+// 会話（いまはチャンネルだけ）。
+export type Conversation = {
+  id: number
+  kind: 'channel' | 'dm'
+  name: string
+  isPrivate: boolean
+  isGeneral: boolean
+}
+
+// ワークスペース 1 つと、その中で自分が入っているチャンネル。
+export type WorkspaceDetail = {
+  workspace: Workspace
+  conversations: Conversation[]
+}
+
+// 作った結果。
+export type CreatedWorkspace = {
+  workspace: Workspace
+  // 全員のチャンネルの番号。作ったあと、ここを開く。
+  generalConversationId: number
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+// 番号として使える数か（1 以上の整数）。
+function isId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+}
+
+// サーバーの返事を、画面で使う形に直す。形がちがうときは null。
+// サーバーとあいだの仕組みを信じきらず、ここで確かめる（形のちがう返事で、画面がこわれないように）。
+function toWorkspace(v: unknown): Workspace | null {
+  if (!isRecord(v) || !isId(v.id) || typeof v.name !== 'string') {
+    return null
+  }
+  return { id: v.id, name: v.name }
+}
+
+function toConversation(v: unknown): Conversation | null {
+  if (
+    !isRecord(v) ||
+    !isId(v.id) ||
+    (v.kind !== 'channel' && v.kind !== 'dm') ||
+    typeof v.name !== 'string' ||
+    typeof v.is_private !== 'boolean' ||
+    typeof v.is_general !== 'boolean'
+  ) {
+    return null
+  }
+  return { id: v.id, kind: v.kind, name: v.name, isPrivate: v.is_private, isGeneral: v.is_general }
+}
+
+// 一覧の中身を 1 つずつ直す。1 つでも形がちがえば、全体を null にする
+// （読めたものだけを出すと、「入っているのに出ない」ワークスペースができて、気づけない）。
+function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(v)) {
+    return null
+  }
+  const list: T[] = []
+  for (const item of v) {
+    const converted = convert(item)
+    if (converted === null) {
+      return null
+    }
+    list.push(converted)
+  }
+  return list
+}
+
+// 成功の返事を直す。中身が読めないときは、届かなかったとき（network）と同じ結果にする
+// （あいだの仕組みが、別の返事を返したとき）。
+function convertResult<T>(result: ApiResult<unknown>, convert: (data: unknown) => T | null): ApiResult<T> {
+  if (!result.ok) {
+    return result
+  }
+  const data = convert(result.data)
+  if (data === null) {
+    return { ok: false, error: { kind: 'network' } }
+  }
+  return { ok: true, data }
+}
+
+// 入っているワークスペースを、入った順に聞く。
+export async function fetchWorkspaces(signal?: AbortSignal): Promise<ApiResult<Workspace[]>> {
+  const result = await request<unknown>('GET', '/api/workspaces', undefined, signal)
+  return convertResult(result, (data) => (isRecord(data) ? toList(data.workspaces, toWorkspace) : null))
+}
+
+// ワークスペース 1 つを聞く。メンバーでない・ないときは、code が not_found の失敗が返る。
+export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<ApiResult<WorkspaceDetail>> {
+  const result = await request<unknown>('GET', `/api/workspaces/${id}`, undefined, signal)
+  return convertResult(result, (data) => {
+    if (!isRecord(data)) {
+      return null
+    }
+    const workspace = toWorkspace(data.workspace)
+    const conversations = toList(data.conversations, toConversation)
+    if (workspace === null || conversations === null) {
+      return null
+    }
+    return { workspace, conversations }
+  })
+}
+
+// ワークスペースを作る（F-21）。clientKey は、同じ送信が 2 回届いても 1 つしか作らないための合言葉。
+export async function createWorkspace(name: string, clientKey: string): Promise<ApiResult<CreatedWorkspace>> {
+  const result = await request<unknown>('POST', '/api/workspaces', { name, client_key: clientKey })
+  return convertResult(result, (data) => {
+    if (!isRecord(data) || !isId(data.general_conversation_id)) {
+      return null
+    }
+    const workspace = toWorkspace(data.workspace)
+    if (workspace === null) {
+      return null
+    }
+    return { workspace, generalConversationId: data.general_conversation_id }
+  })
+}

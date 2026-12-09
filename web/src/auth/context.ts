@@ -7,7 +7,9 @@ import type { User } from '../api/auth.ts'
 export type AuthState =
   | { status: 'loading' }
   // loggedOut は、この画面で自分からログアウトしたとき true。ログインの画面へ移すときに、戻り先を付けない。
-  | { status: 'anonymous'; loggedOut?: boolean }
+  // previousUserId は、このタブで直前までログインしていた人（ログインが切れて、ここに来たとき）。
+  // ログインの画面に付ける戻り先を、その人のものとして印を付けるのに使う（別の人がログインしたら、戻り先を使わない）。
+  | { status: 'anonymous'; loggedOut?: boolean; previousUserId?: number }
   | { status: 'authenticated'; user: User }
   | { status: 'error' }
 
@@ -15,8 +17,13 @@ export type AuthContextValue = {
   state: AuthState
   // ログイン・登録に成功したときに呼ぶ。
   setUser: (user: User) => void
-  // ログアウトしたときに呼ぶ。
-  setLoggedOut: () => void
+  // ログアウトできたときに呼ぶ。userId は、ログアウトを押した人。
+  // 返事を待っている間に、この画面が別の人に切りかわっていたら、何もしない（新しい人をログアウトしたことにしない）。
+  setLoggedOut: (userId: number) => void
+  // ログアウトを送っている間、true にしておく。この間に確かめ直しが「ログインしていない」と気づいたら、
+  // 「ログインが切れた」ではなく「自分でログアウトした」として扱う（戻り先を付けない）。
+  // userId は、ログアウトを押した人。だれのログアウトかを持つ（待っている間に画面が別の人に切りかわっても、取りちがえない）。
+  setLoggingOut: (userId: number, inFlight: boolean) => void
   // サーバーに聞き直す。聞いている間は「読みこんでいます」を出すので、中の画面（入力中の文）は消える。
   // 「サーバーに届きません」の画面の「もう一度試す」で使う。
   reload: () => void

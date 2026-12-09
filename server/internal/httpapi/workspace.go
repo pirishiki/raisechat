@@ -1,0 +1,220 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/workspace"
+)
+
+// 返事に入れる、エラーの種類（ワークスペースで足したもの）。
+const (
+	codeNotFound      = "not_found"       // ない・開けない（あるかどうかは教えない。C-02）
+	codeClientKeyUsed = "client_key_used" // 同じ合言葉で前に作ったものが、もう開けない
+	codeUserChanged   = "user_changed"    // 画面が思っている人と、ログインの札の人がちがう（別のタブで入れかわった）
+)
+
+type workspaceResponse struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type conversationResponse struct {
+	ID        int64  `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	IsPrivate bool   `json:"is_private"`
+	IsGeneral bool   `json:"is_general"`
+}
+
+type workspaceListResponse struct {
+	Workspaces []workspaceResponse `json:"workspaces"`
+}
+
+type workspaceCreatedResponse struct {
+	Workspace             workspaceResponse `json:"workspace"`
+	GeneralConversationID int64             `json:"general_conversation_id"`
+}
+
+type workspaceDetailResponse struct {
+	Workspace     workspaceResponse      `json:"workspace"`
+	Conversations []conversationResponse `json:"conversations"`
+}
+
+type workspaceHandlers struct {
+	auth    *authHandlers
+	service *workspace.Service
+}
+
+// requireUser は、ログインしている人を返す。ログインしていない・確かめられないときは、返事を書いて false を返す。
+func (a *authHandlers) requireUser(w http.ResponseWriter, r *http.Request) (auth.User, bool) {
+	user, loggedIn, err := a.currentUser(w, r)
+	if err != nil {
+		// DB の失敗などで確かめられない。「ログインしていない」とは分ける
+		// （ログインしている人を、ログインの画面に移してしまわないように）。
+		writeInternalError(w, r, "札を確かめられませんでした", err)
+		return auth.User{}, false
+	}
+	if !loggedIn {
+		writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
+		return auth.User{}, false
+	}
+	if !checkExpectedUser(w, r, user) {
+		return auth.User{}, false
+	}
+	return user, true
+}
+
+// 画面が「自分は、この人としてログインしているつもり」という番号を入れて送るヘッダー。
+const expectedUserHeader = "X-RaiseChat-User"
+
+// checkExpectedUser は、画面が思っている人と、ログインの札の人が同じかを確かめる（機能定義書の C-11）。
+// ちがうときは、返事（409）を書いて false を返す。
+//
+// なぜ要るか：ログインの札（Cookie）は、ブラウザの全部のタブで 1 つ。別のタブでログアウトして
+// 別の人でログインすると、開いたままの古い画面は前の人のままなのに、そこからの呼び出しには新しい人の札が付く。
+// そのまま通すと、前の人が入れた名前・文が、新しい人のものとして作られてしまう。
+// 古い画面には「人が変わった」と知らせ、画面のほうで確かめ直してもらう。
+//
+// ヘッダーがない呼び出しは、確かめずに通す（札の人として扱う）。よそのサイトからの呼び出しは、
+// 別の守り（CrossOriginProtection）で断っているので、ヘッダーを外しても、得をする人はいない。
+func checkExpectedUser(w http.ResponseWriter, r *http.Request, user auth.User) bool {
+	raw := r.Header.Get(expectedUserHeader)
+	if raw == "" {
+		return true
+	}
+	expected, ok := parseID(raw)
+	if !ok {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return false
+	}
+	if expected != user.ID {
+		writeError(w, http.StatusConflict, errorResponse{
+			Code:    codeUserChanged,
+			Message: "ログインしている人が変わっています。画面を確かめ直します",
+		})
+		return false
+	}
+	return true
+}
+
+// list は、ログインしている人が入っているワークスペースを、入った順に返す。
+func (h *workspaceHandlers) list(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.service.List(r.Context(), user.ID)
+	if err != nil {
+		writeInternalError(w, r, "ワークスペースの一覧を読めませんでした", err)
+		return
+	}
+	// 0 個のときも、null ではなく空の一覧（[]）を返す。
+	res := workspaceListResponse{Workspaces: make([]workspaceResponse, 0, len(list))}
+	for _, ws := range list {
+		res.Workspaces = append(res.Workspaces, workspaceResponse{ID: ws.ID, Name: ws.Name})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type createWorkspaceRequest struct {
+	Name      string `json:"name"`
+	ClientKey string `json:"client_key"`
+}
+
+// create は、ワークスペースを作る（F-21）。
+// 新しく作ったら 201、同じ合言葉が前にも届いていて前のものを返すときは 200。返事の中身は同じ形。
+func (h *workspaceHandlers) create(w http.ResponseWriter, r *http.Request) {
+	// 先に、ログインしているかを確かめる（ログインしていない人の入力は、読まない）。
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	var req createWorkspaceRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+
+	created, err := h.service.Create(r.Context(), user.ID, req.Name, req.ClientKey)
+	var verr *workspace.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		writeError(w, http.StatusUnprocessableEntity, errorResponse{
+			Code:    codeValidation,
+			Message: "入力を確かめてください",
+			Fields:  verr.Fields,
+		})
+		return
+	case errors.Is(err, workspace.ErrBadClientKey):
+		// 画面のプログラムのまちがい。入力した人には直せないので、入力のエラーとは分ける。
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
+	case errors.Is(err, workspace.ErrClientKeyUsed):
+		writeError(w, http.StatusConflict, errorResponse{
+			Code:    codeClientKeyUsed,
+			Message: "前に作ったワークスペースを開けませんでした。もう一度「作る」を押してください",
+		})
+		return
+	case err != nil:
+		writeInternalError(w, r, "ワークスペースを作れませんでした", err)
+		return
+	}
+
+	status := http.StatusCreated
+	if created.Replayed {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, workspaceCreatedResponse{
+		Workspace:             workspaceResponse{ID: created.Workspace.ID, Name: created.Workspace.Name},
+		GeneralConversationID: created.GeneralConversationID,
+	})
+}
+
+// get は、ワークスペース 1 つと、その中で自分が入っているチャンネルを返す。
+// ない・メンバーでない・番号の形がちがうときは、どれも同じ 404（あるかどうかを教えない。C-02）。
+func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		writeNotFound(w)
+		return
+	}
+	detail, err := h.service.Get(r.Context(), user.ID, id)
+	if errors.Is(err, workspace.ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w, r, "ワークスペースを読めませんでした", err)
+		return
+	}
+	res := workspaceDetailResponse{
+		Workspace:     workspaceResponse{ID: detail.Workspace.ID, Name: detail.Workspace.Name},
+		Conversations: make([]conversationResponse, 0, len(detail.Conversations)),
+	}
+	for _, c := range detail.Conversations {
+		res.Conversations = append(res.Conversations, conversationResponse{
+			ID: c.ID, Kind: c.Kind, Name: c.Name, IsPrivate: c.IsPrivate, IsGeneral: c.IsGeneral,
+		})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// parseID は、URL の中の番号を読む。1 以上の数字を、ふつうの書き方で書いたものだけを受けつける。
+// 「+3」「03」「3.0」のような、同じ数を表す別の書き方は断る（1 つの場所に、URL が何通りもできないように）。
+func parseID(s string) (int64, bool) {
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
+		return 0, false
+	}
+	return id, true
+}
+
+func writeNotFound(w http.ResponseWriter) {
+	writeError(w, http.StatusNotFound, errorResponse{Code: codeNotFound, Message: "見つかりません"})
+}

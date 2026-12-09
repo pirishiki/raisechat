@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router'
 import { signup } from '../api/auth.ts'
 import { useAuth } from '../auth/context.ts'
 import { PasswordInput } from '../components/PasswordInput.tsx'
+import { carryNext } from '../lib/next.ts'
 
 // サーバーが返す、入力の名前。
 type FieldName = 'login_id' | 'display_name' | 'password'
@@ -31,8 +32,7 @@ export function SignupPage() {
   }
 
   // ログインの画面へのリンクにも、戻り先を持ちこす。
-  const next = searchParams.get('next')
-  const loginPath = next === null ? '/login' : `/login?next=${encodeURIComponent(next)}`
+  const loginPath = carryNext('/login', searchParams)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()

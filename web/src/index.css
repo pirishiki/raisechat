@@ -191,6 +191,192 @@ button.secondary {
   color: var(--text-sub);
 }
 
+/* 知らせ（エラーではないもの）。色だけに頼らず、枠と文で伝える。 */
+.info-box {
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text-sub);
+}
+
+/* 長い名前でも、枠からはみ出さない。 */
+.account-line {
+  overflow-wrap: anywhere;
+}
+
+/* ---- メインの画面（S-05）：左から、ワークスペースの列・一覧の列・会話の列 ---- */
+.ws-layout {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+}
+
+.ws-layout ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* ワークスペースの列。印を縦に並べ、「+」をいちばん下に置く。 */
+.ws-rail {
+  flex: 0 0 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.ws-rail ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ワークスペースの印（名前の最初の 1 文字）。 */
+.ws-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  text-decoration: none;
+  /* 幅の広い絵文字でも、印からはみ出さない。 */
+  overflow: hidden;
+}
+
+/* 開いているワークスペースは、オレンジ。色だけに頼らないよう、枠も太くする。 */
+.ws-badge[aria-current='page'] {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--text);
+}
+
+.ws-badge-add,
+.ws-badge-retry {
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+  color: var(--text-sub);
+}
+
+.ws-badge-add {
+  /* 印の並びのいちばん下に置く。 */
+  margin-top: auto;
+}
+
+/* 一覧の列。 */
+.ws-list {
+  flex: 0 0 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.ws-name {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 16px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.ws-channels {
+  flex: 1;
+  padding: 12px 8px;
+  overflow-y: auto;
+}
+
+.ws-channels h2 {
+  margin: 0 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sub);
+}
+
+.ws-channels a {
+  display: block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+/* 開いている会話。色だけに頼らないよう、太字にもする。 */
+.ws-channels a[aria-current='page'] {
+  background: var(--line);
+  font-weight: 600;
+}
+
+.ws-me {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.ws-me p {
+  margin: 0;
+}
+
+.ws-me-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* 会話の列。 */
+.ws-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-main-header {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-main-header h2 {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.ws-messages {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.ws-messages p {
+  margin: 0;
+}
+
+/* 読みこみ中・届かないときの知らせ。 */
+.ws-notice {
+  padding: 16px;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.ws-notice p {
+  margin: 0;
+}
+
 /* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
 @media (max-width: 767px) {
   :root {
@@ -209,6 +395,16 @@ button.secondary {
   .switch a {
     display: inline-block;
     padding: 12px 4px;
+  }
+
+  /* メインの画面を 1 画面ずつ出す形は、スマホの幅のかたまり（作る順番の表の 18）で作る。
+     それまでは、列を細くして、はみ出さないようにだけする。 */
+  .ws-list {
+    flex-basis: 40%;
+  }
+
+  .ws-channels a {
+    padding: 11px 8px;
   }
 }
 

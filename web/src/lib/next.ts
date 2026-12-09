@@ -55,7 +55,35 @@ export function safeNext(raw: string | null): string {
 }
 
 // ログインの画面への行き先を、戻り先つきで作る。
-export function loginPathWithNext(next: string): string {
+// forUserId は、その戻り先が「だれの画面のものか」。開いていた画面でログインが切れて移るときに付ける。
+// 付いているとき、別の人がログインしたら、戻り先を使わない（前の人の場所に送らない。F-02）。
+export function loginPathWithNext(next: string, forUserId?: number): string {
   const safe = safeNext(next)
-  return safe === HOME_PATH ? '/login' : `/login?next=${encodeURIComponent(safe)}`
+  if (safe === HOME_PATH) {
+    return '/login'
+  }
+  const owner = forUserId === undefined ? '' : `&for=${forUserId}`
+  return `/login?next=${encodeURIComponent(safe)}${owner}`
+}
+
+// ログインしたあとの行き先を決める。
+// next は戻り先、forRaw は「だれの戻り先か」（URL の for。なければ null）、userId はいまログインした人。
+export function destinationAfterLogin(next: string | null, forRaw: string | null, userId: number): string {
+  // 「だれの戻り先か」が付いていて、いまログインした人とちがうときは、戻り先を捨てて、ふつうの行き先へ。
+  // 印が付いていない戻り先（自分で開いたリンク・招待リンクなど）は、だれがログインしても使う（C-01）。
+  if (forRaw !== null && forRaw !== String(userId)) {
+    return HOME_PATH
+  }
+  return safeNext(next)
+}
+
+// 登録の画面とログインの画面を行き来するリンクに、戻り先と「だれの戻り先か」を持ちこす。
+export function carryNext(path: '/login' | '/signup', searchParams: URLSearchParams): string {
+  const next = searchParams.get('next')
+  if (next === null) {
+    return path
+  }
+  const forRaw = searchParams.get('for')
+  const owner = forRaw === null ? '' : `&for=${encodeURIComponent(forRaw)}`
+  return `${path}?next=${encodeURIComponent(next)}${owner}`
 }

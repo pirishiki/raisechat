@@ -5,6 +5,7 @@ import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { PasswordInput } from '../components/PasswordInput.tsx'
+import { carryNext, HOME_PATH, safeNext } from '../lib/next.ts'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -40,7 +41,9 @@ export function LoginPage() {
 
   // 登録の画面へのリンクにも、戻り先を持ちこす。
   const next = searchParams.get('next')
-  const signupPath = next === null ? '/signup' : `/signup?next=${encodeURIComponent(next)}`
+  const signupPath = carryNext('/signup', searchParams)
+  // 戻り先が、本当に使われるものか（このアプリの中の場所か）。外のサイトなどは無視されるので、知らせも出さない。
+  const hasNext = next !== null && safeNext(next) !== HOME_PATH
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -90,6 +93,9 @@ export function LoginPage() {
     <main className="auth-page">
       <h1>RaiseChat</h1>
       <h2>ログイン</h2>
+
+      {/* 開こうとしていた画面があって、ここに移ってきた人（C-01）。開いたままの画面でログインが切れていた人もここに来る。 */}
+      {hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>}
 
       {error !== null && (
         <p role="alert" className="alert-box">
