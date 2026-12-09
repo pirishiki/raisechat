@@ -82,8 +82,13 @@ export function clearDraft(userId: number): void {
 
 // 合言葉を引くときの名前の形。サーバーと同じように、前後の空白を取り、文字の形をそろえてから比べる
 // （「 開発 」と「開発」を、別の送信にしないため）。
+//
+// 空白の取り方は、サーバー（Go の strings.TrimSpace）と同じ文字の集まり（Unicode の White_Space）にする。
+// JavaScript の trim() は、集まりが少しちがう（「次の行」U+0085 を取らず、「幅のない空白」U+FEFF を取る）。
+// ちがうままだと、サーバーには同じ名前なのに、画面が別の送信と見て別の合言葉を付け、2 つできることがある。
+// 同じ決まりを、サーバー側は names_test.go、こちらは newWorkspaceDraft.test.ts で、同じ文字で確かめている。
 export function draftKeyName(name: string): string {
-  return name.trim().normalize('NFC')
+  return name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').normalize('NFC')
 }
 
 // 新しい合言葉を作る。当てられない乱数で、サーバーの受けつける形（英数字と - で 36 文字か 32 文字）。
