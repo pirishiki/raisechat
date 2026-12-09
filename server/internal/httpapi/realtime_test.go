@@ -503,7 +503,7 @@ func TestWSLogoutClosesOnlyThatSession(t *testing.T) {
 	}
 }
 
-// 25 秒ごとの ping（テストでは 50 ミリ秒）が、繰り返し届く。
+// 10 秒ごとの ping（テストでは 50 ミリ秒）が、繰り返し届く。
 func TestWSPingIsRepeated(t *testing.T) {
 	e := newRTEnv(t, Options{PingInterval: 50 * time.Millisecond})
 	c := e.connect(t, e.c, "")

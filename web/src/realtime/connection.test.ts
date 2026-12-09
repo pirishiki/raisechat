@@ -15,7 +15,11 @@ import {
 // 偽物の線（FakeWebSocket）は、画面が close() しても onclose を呼ばない（サーバーが閉じたときだけ呼ぶ）。
 // なので「画面から閉じたあと」は、部品が自分でつなぎ直しに入る必要がある。
 
-const MESSAGE_FROM_SERVER = { type: 'message', workspace_id: 3, conversation_id: 7, seq: 12 }
+// テストの名前に出す秒数。定数から作る（値を変えたときに、名前だけ古いまま残らないように）。
+const HELLO_SEC = HELLO_TIMEOUT_MS / 1000
+const SILENCE_SEC = SILENCE_TIMEOUT_MS / 1000
+
+const MESSAGE_FROM_SERVER ={ type: 'message', workspace_id: 3, conversation_id: 7, seq: 12 }
 
 let stops: (() => void)[] = []
 
@@ -77,10 +81,10 @@ describe('つなぎ始め', () => {
     expect(onStatus).not.toHaveBeenCalled()
   })
 
-  it('約束の定数は、設計書どおり（1・2・4・8・16・30 秒、hello は 20 秒、無音は 60 秒）', () => {
+  it(`約束の定数は、設計書どおり（1・2・4・8・16・30 秒、hello は ${HELLO_SEC} 秒、無音は ${SILENCE_SEC} 秒）`, () => {
     expect(RECONNECT_STEPS_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000])
     expect(HELLO_TIMEOUT_MS).toBe(20_000)
-    expect(SILENCE_TIMEOUT_MS).toBe(60_000)
+    expect(SILENCE_TIMEOUT_MS).toBe(25_000)
   })
 })
 
@@ -308,7 +312,7 @@ describe('生きているかの確かめ', () => {
     expect(first.closedByPage).toBe(true)
   })
 
-  it('hello が届けば、20 秒たっても閉じない（無音の 60 秒までは待つ）', () => {
+  it(`hello が届けば、${HELLO_SEC} 秒たっても閉じない（無音の ${SILENCE_SEC} 秒までは待つ）`, () => {
     start()
     const first = lastSocket()
     hello(first)
@@ -318,7 +322,7 @@ describe('生きているかの確かめ', () => {
     expect(first.closedByPage).toBe(false)
   })
 
-  it('hello のあと 60 秒何も来なければ、閉じて、つなぎ直す', () => {
+  it(`hello のあと ${SILENCE_SEC} 秒何も来なければ、閉じて、つなぎ直す`, () => {
     const { onStatus } = start()
     const first = lastSocket()
     hello(first)
@@ -331,16 +335,16 @@ describe('生きているかの確かめ', () => {
     expect(FakeWebSocket.instances).toHaveLength(2)
   })
 
-  it('59 秒目に ping が来れば、そこからまた 60 秒待つ', () => {
+  it(`${SILENCE_SEC - 1} 秒目に ping が来れば、そこからまた ${SILENCE_SEC} 秒待つ`, () => {
     start()
     const first = lastSocket()
     hello(first)
 
-    vi.advanceTimersByTime(59_000)
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1000)
     first.serverSend({ type: 'ping' })
 
-    // 60 秒（最初の hello から数えて）を過ぎても閉じない。
-    vi.advanceTimersByTime(59_999)
+    // 無音の長さ（最初の hello から数えて）を過ぎても閉じない。
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1)
     expect(first.closedByPage).toBe(false)
     vi.advanceTimersByTime(1)
     expect(first.closedByPage).toBe(true)
@@ -599,7 +603,7 @@ describe('つなぎ直したあとの、前の線', () => {
 
     // 前の線が、もう一度「閉じた」と言ってくる。
     first.serverClose(1006)
-    vi.advanceTimersByTime(60_000 - 1)
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1)
 
     expect(onStatus).not.toHaveBeenCalled()
     expect(FakeWebSocket.instances).toHaveLength(2)

@@ -123,6 +123,8 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 
    すぐ届くのを確かめるには、同じブラウザでタブをもう 1 つ開き、同じ会話を出す。片方で送ると、もう片方にも読み込み直さずに出る。サーバーを Ctrl+C で止めると、画面の上に「接続が切れています。つなぎ直しています…」と出て、立ち上げ直すと消える。
 
+   閉じる合図が来ないまま切れた線（黙って切れた線）に、25 秒以内に気づくことを確かめるには、サーバーを止めずに「一時停止」にする（止めると閉じる合図が届くので、この確かめにならない）。Windows は、リソース モニター（`resmon`）の「CPU」タブでサーバーのプロセス（`server.exe`）を右クリックして「プロセスの中断」。Linux（リナックス）は `kill -STOP （プロセスの番号）`。25 秒以内に帯が出れば成功。確かめたら「プロセスの再開」（Linux は `kill -CONT`）で戻すと、帯が消える。
+
    「サーバーに届きません」と出たら、手順 1・2 が動いているかを確かめる。
 
 止めるとき：サーバーと画面は Ctrl+C。DB と置き場は `docker compose stop`。
@@ -144,8 +146,8 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 | つなぐ場所 | `/ws?user=（人の番号）`。ページが HTTPS なら `wss://`、HTTP なら `ws://` | `web/src/realtime/connection.ts` の `realtimeUrl` |
 | 手元での回し方 | 画面（5177）への `/ws` を、サーバー（8090）へ回す。宛先（Host）は書き換えない | `web/vite.config.ts` の `proxy` |
 | つなげるサイト | ページと同じ場所からだけ（送り元 Origin と宛先 Host を比べる）。広げる設定は足していない | `server/internal/httpapi/realtime.go` の `websocket.Accept` |
-| 「聞こえる？」の間隔 | 25 秒 | `server/internal/httpapi/realtime.go` の `defaultPingInterval` |
-| 画面が「切れた」とみなすまで | 何も届かないまま 60 秒。つなぎ始めは 20 秒 | `web/src/realtime/connection.ts` の `SILENCE_TIMEOUT_MS`・`HELLO_TIMEOUT_MS` |
+| 「聞こえる？」の間隔 | 10 秒 | `server/internal/httpapi/realtime.go` の `defaultPingInterval` |
+| 画面が「切れた」とみなすまで | 何も届かないまま 25 秒。つなぎ始めは 20 秒 | `web/src/realtime/connection.ts` の `SILENCE_TIMEOUT_MS`・`HELLO_TIMEOUT_MS` |
 | つなぎ直しの間 | 1・2・4・8・16・30 秒を目安に、毎回 50〜100% でばらつかせる | `web/src/realtime/connection.ts` の `RECONNECT_STEPS_MS` |
 | 札の確かめ直し | 1 分ごと | `server/internal/httpapi/realtime.go` の `defaultSessionCheckInterval` |
 | 1 本の線にためておける知らせ | 64 | `server/internal/realtime/hub.go` の `BufferSize` |

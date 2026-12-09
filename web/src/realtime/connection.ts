@@ -24,9 +24,9 @@ export type RealtimeStatus = 'connecting' | 'open' | 'reconnecting'
 export const RECONNECT_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000]
 // つなぎ始めてから、hello が届くまで待つ長さ。こえたら、つながらなかったものとして、つなぎ直す。
 export const HELLO_TIMEOUT_MS = 20_000
-// つながったあと、何も届かないまま待つ長さ。サーバーは 25 秒ごとに ping を送るので、
+// つながったあと、何も届かないまま待つ長さ。サーバーは 10 秒ごとに ping を送るので、1 回逃しても、次の 1 回（20 秒）が届けば間に合う長さにする。
 // これだけ何も来なければ、「つながっているように見えて、じつは切れている」ものとして扱う。
-export const SILENCE_TIMEOUT_MS = 60_000
+export const SILENCE_TIMEOUT_MS = 25_000
 
 // サーバーが線を閉じるときの番号（サーバーの httpapi/realtime.go と同じ）。
 const CLOSE_UNAUTHENTICATED = 4401 // ログインしていない・ログアウトした

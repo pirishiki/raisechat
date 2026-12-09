@@ -25,7 +25,7 @@ type Options struct {
 	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
 	// 本番は true。手元（HTTP）で動かすときだけ false にする。
 	CookieSecure bool
-	// PingInterval は、つなぎっぱなしの線に「聞こえる？」を送る間隔。0 なら 25 秒。
+	// PingInterval は、つなぎっぱなしの線に「聞こえる？」を送る間隔。0 なら 10 秒。
 	PingInterval time.Duration
 	// SessionCheckInterval は、つないだままの線の札が、まだ使えるかを確かめる間隔。0 なら 1 分。
 	SessionCheckInterval time.Duration
