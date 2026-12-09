@@ -28,13 +28,17 @@ const LIST_8 = 'GET /api/workspaces/3/conversations/8/messages'
 const POST = 'POST /api/workspaces/3/conversations/7/messages'
 const KEY_FORMAT = /^[A-Za-z0-9_-]{16,64}$/
 
-const NETWORK_ALERT = '送れませんでした。通信を確かめて、もう一度送ってください。'
+// 送れなかったときの形（かたまり 4 で変更）：薄いメッセージに「送れませんでした」と「もう一度送る」「取り消す」。
+// 入力欄の下の「通信を確かめて、もう一度送ってください。」は、もうない。
+const FAILED = '送れませんでした'
+// 薄いメッセージの名前。送っている間と、送れなかったあとで、名前が変わる。
+const THIN_NAME = /^(送信中のメッセージ|送れなかったメッセージ)$/
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const OLDER_FAILED = '古いメッセージを読み込めませんでした。'
 const EMPTY_TEXT = 'まだメッセージがありません。最初のメッセージを送りましょう'
 const NOT_FOUND_ALERT = 'この会話は見つかりません。送れませんでした。'
 const MISMATCH_ALERT = '送れませんでした。もう一度送ってください。'
-const LOGIN_EXPIRED = 'ログインが切れています。ログインし直してください。'
+const LOGIN_EXPIRED = 'ログインが切れていたため、送れませんでした。ログインし直して、もう一度送ってください。'
 const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const DRAFT_NOT_KEPT =
   'このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが 2 つできることがあります。'
@@ -154,6 +158,18 @@ function posts(server: Server): { body: string; client_key: string }[] {
 
 function sentKeys(server: Server): string[] {
   return posts(server).map((p) => p.client_key)
+}
+
+// 一覧の最後の「薄いメッセージ」（送っている間・送れなかったときに出る）。
+async function findThinMessage() {
+  return screen.findByRole('listitem', { name: THIN_NAME })
+}
+
+// 薄いメッセージが「送れませんでした」の形になるのを待つ。
+async function findFailedThin() {
+  const thin = await findThinMessage()
+  await waitFor(() => expect(within(thin).getByRole('alert')).toHaveTextContent(FAILED))
+  return thin
 }
 
 function messageList() {
@@ -490,7 +506,9 @@ describe('送る（F-11）', () => {
     expect(sendButton()).toBeEnabled()
   })
 
-  it('送っている間は、入力欄が書き換えられず、ボタンは「送っています…」で押せない。送れたら元に戻る（Q-29）', async () => {
+  // かたまり 4 で変わった：送っている間、ボタンの名前は「送信」のまま（disabled）。「送っています…」は薄いメッセージに出る。
+  // 入力欄に文は残らず、空になる（送った文は薄いメッセージに移る）。くわしい形は messages.outbox.test.tsx。
+  it('送っている間は、入力欄が空になり書き換えられず、「送信」は押せない（名前は変わらない）。薄いメッセージに「送っています…」が出る。送れたら元に戻る（Q-29・Q-38）', async () => {
     const user = userEvent.setup()
     const slow = pending()
     stubServer(base({ [POST]: slow.handler, ...emptyAfter(0) }))
@@ -498,14 +516,20 @@ describe('送る（F-11）', () => {
 
     const box = await typeAndClick(user, 'ゆっくり')
 
+    const thin = await findThinMessage()
+    expect(within(thin).getByText('ゆっくり')).toBeInTheDocument()
+    expect(within(thin).getByRole('status')).toHaveTextContent('送っています…')
     expect(box).toHaveAttribute('readonly')
-    expect(screen.getByRole('button', { name: '送っています…' })).toBeDisabled()
+    expect(box).toHaveValue('')
+    expect(sendButton()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '送っています…' })).not.toBeInTheDocument()
 
     slow.resolve(json(201, { message: msg(1) }))
 
     await expectSeqs([1])
     expect(box).not.toHaveAttribute('readonly')
     expect(box).toHaveValue('')
+    expect(screen.queryByRole('listitem', { name: THIN_NAME })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '送信' })).toBeInTheDocument()
   })
 })
@@ -571,7 +595,8 @@ describe('古い分を読む（F-11）', () => {
     const button = screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' })
     await user.dblClick(button)
 
-    await waitFor(() => expect(button).toBeDisabled())
+    // 読み込み中は、aria-disabled で「押せない」と伝える（disabled にすると、押した人のフォーカスが外れる）。
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
     expect(server.count(beforeKey(11))).toBe(1)
 
     slow.resolve(json(200, { messages: seqRange(9, 10), has_older: false, has_newer: false }))
@@ -704,7 +729,9 @@ describe('サーバーに断られたとき（F-11）', () => {
     const box = await typeAndClick(user, 'ながすぎる文')
 
     expect(await screen.findByRole('alert')).toHaveTextContent('メッセージは 4,000 文字までにしてください')
-    expect(box).toHaveValue('ながすぎる文')
+    // 直さないと送れない断りなので、薄いメッセージは消え、文は入力欄に戻る。
+    await waitFor(() => expect(box).toHaveValue('ながすぎる文'))
+    expect(screen.queryByRole('listitem', { name: THIN_NAME })).not.toBeInTheDocument()
     expect(sendButton()).toBeEnabled()
     expect(screen.queryByText(EMPTY_TEXT)).toBeInTheDocument()
   })
@@ -746,7 +773,7 @@ describe('サーバーに断られたとき（F-11）', () => {
     const box = await typeAndClick(user, '消えた会話への文')
 
     expect(await screen.findByRole('alert')).toHaveTextContent(NOT_FOUND_ALERT)
-    expect(box).toHaveValue('消えた会話への文')
+    await waitFor(() => expect(box).toHaveValue('消えた会話への文'))
     expect(screen.queryByRole('alert')).not.toHaveTextContent('通信を確かめて')
   })
 })
@@ -783,7 +810,8 @@ describe('2 回押しと、合言葉（C-04）', () => {
     expect(server.count(POST)).toBe(1)
   })
 
-  it('届かなかったあと、同じ文でもう一度送ると、同じ合言葉で送る（場面 13）', async () => {
+  // かたまり 4 で変わった：届かなかったあと、送れなかった文は薄いメッセージに残り、「もう一度送る」で同じ合言葉で送り直す。
+  it('届かなかったあと、「もう一度送る」を押すと、同じ合言葉・同じ本文で送る（場面 13）', async () => {
     const user = userEvent.setup()
     let attempt = 0
     const server = stubServer(
@@ -791,30 +819,34 @@ describe('2 回押しと、合言葉（C-04）', () => {
     )
     renderApp('/w/3/c/7')
     await typeAndClick(user, 'もういちど')
-    await screen.findByRole('alert')
+    const thin = await findFailedThin()
 
-    await user.click(sendButton())
+    await user.click(within(thin).getByRole('button', { name: 'もう一度送る' }))
 
     await expectSeqs([1])
     const keys = sentKeys(server)
     expect(keys).toHaveLength(2)
     expect(keys[0]).toMatch(KEY_FORMAT)
     expect(keys[1]).toBe(keys[0])
+    expect(posts(server)[1]?.body).toBe('もういちど')
   })
 
-  it('届かなかったあと、画面を作り直して同じ文で送っても、同じ合言葉で送る（場面 13）', async () => {
+  it('届かなかったあと、画面を作り直しても、薄いメッセージは「送れませんでした」の形で残り、「もう一度送る」は同じ合言葉で送る（場面 13）', async () => {
     const user = userEvent.setup()
     const first = stubServer(base({ [POST]: networkDown }))
     renderApp('/w/3/c/7')
     await typeAndClick(user, '作り直しても同じ')
-    await screen.findByRole('alert')
+    await findFailedThin()
     cleanup()
 
     const second = stubServer(base({ [POST]: sent(msg(1)), ...emptyAfter(0) }))
     renderApp('/w/3/c/7')
     const box = await findBox()
-    expect(box).toHaveValue('作り直しても同じ')
-    await user.click(sendButton())
+    // 文は入力欄ではなく、薄いメッセージに残っている。
+    expect(box).toHaveValue('')
+    const thin = await findFailedThin()
+    expect(within(thin).getByText('作り直しても同じ')).toBeInTheDocument()
+    await user.click(within(thin).getByRole('button', { name: 'もう一度送る' }))
 
     await expectSeqs([1])
     const firstKeys = sentKeys(first)
@@ -824,28 +856,8 @@ describe('2 回押しと、合言葉（C-04）', () => {
     expect(secondKeys[0]).toBe(firstKeys[0])
   })
 
-  it('届かなかったあと、文を書き換えて送ると、違う合言葉で送る（場面 14）', async () => {
-    const user = userEvent.setup()
-    let attempt = 0
-    const server = stubServer(
-      base({ [POST]: (body, signal) => (++attempt === 1 ? networkDown(body, signal) : json(201, { message: msg(1) })), ...emptyAfter(0) }),
-    )
-    renderApp('/w/3/c/7')
-    const box = await typeAndClick(user, 'まえの文')
-    await screen.findByRole('alert')
-
-    await user.clear(box)
-    await user.type(box, 'かきかえた文')
-    await user.click(sendButton())
-
-    await expectSeqs([1])
-    const keys = sentKeys(server)
-    expect(keys).toHaveLength(2)
-    expect(keys[0]).toMatch(KEY_FORMAT)
-    expect(keys[1]).toMatch(KEY_FORMAT)
-    expect(keys[1]).not.toBe(keys[0])
-    expect(posts(server)[1]?.body).toBe('かきかえた文')
-  })
+  // 「届かなかったあと、入力欄の文を書き換えて送ると、違う合言葉」は、入力欄が書き換えられなくなったので意味がなくなった。
+  // 同じ場面は、messages.outbox.test.tsx の「取り消す」（次に送る文は別の合言葉）と「直さないと送れない断り」で確かめる。
 
   it('同じ合言葉で本文が違うと断られたら（409 client_key_mismatch）、「送れませんでした。もう一度送ってください。」を出し、文は残る。次の送信は違う合言葉（場面 14）', async () => {
     const user = userEvent.setup()
@@ -864,7 +876,7 @@ describe('2 回押しと、合言葉（C-04）', () => {
     const box = await typeAndClick(user, 'ずれた文')
 
     expect(await screen.findByRole('alert')).toHaveTextContent(MISMATCH_ALERT)
-    expect(box).toHaveValue('ずれた文')
+    await waitFor(() => expect(box).toHaveValue('ずれた文'))
 
     await user.click(sendButton())
 
@@ -991,7 +1003,9 @@ describe('ログインが切れたとき・人が変わったとき（C-01・C-1
     const box = await typeAndClick(user, '2 人目に入った')
 
     expect(await screen.findByRole('alert')).toHaveTextContent(USER_CHANGED_ALERT)
-    expect(box).toHaveValue('2 人目に入った')
+    await waitFor(() => expect(box).toHaveValue('2 人目に入った'))
+    // 直さないと送れない断りと同じ扱い：薄いメッセージは残らず、文が入力欄に戻る。
+    expect(screen.queryByRole('listitem', { name: THIN_NAME })).not.toBeInTheDocument()
     expect(server.count(POST)).toBe(1)
   })
 
@@ -1068,7 +1082,11 @@ describe('ログインが切れたとき・人が変わったとき（C-01・C-1
 // ---- 21 通信 ----
 
 describe('届かなかったとき（C-07）', () => {
-  it('fetch が投げるときは、「送れませんでした。通信を確かめて…」を出し、文は残り、もう一度送れる（場面 21）', async () => {
+  // かたまり 4 で変わった：入力欄の下の赤い文ではなく、薄いメッセージに「送れませんでした」と「もう一度送る」「取り消す」。
+  // 送れなかった文は、入力欄に戻さず、薄いメッセージに残す。入力欄は、薄いメッセージが残っている間は書き換えられない。
+  const FAILED_NOTICE = '送れなかったメッセージがあります。「もう一度送る」か「取り消す」を選ぶと、次のメッセージを書けます。'
+
+  it('fetch が投げるときは、薄いメッセージに「送れませんでした」と「もう一度送る」「取り消す」を出し、入力欄は書き換えられない。もう一度送れる（場面 21）', async () => {
     const user = userEvent.setup()
     let attempt = 0
     const server = stubServer(
@@ -1078,33 +1096,41 @@ describe('届かなかったとき（C-07）', () => {
 
     const box = await typeAndClick(user, '届かない文')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)
-    expect(box).toHaveValue('届かない文')
-    expect(box).not.toHaveAttribute('readonly')
-    expect(sendButton()).toBeEnabled()
-    expect(screen.queryByText(EMPTY_TEXT)).toBeInTheDocument()
+    const thin = await findFailedThin()
+    expect(within(thin).getByText('届かない文')).toBeInTheDocument()
+    expect(within(thin).getByRole('button', { name: '取り消す' })).toBeInTheDocument()
+    expect(box).toHaveValue('')
+    expect(box).toHaveAttribute('readonly')
+    expect(sendButton()).toBeDisabled()
+    expect(screen.getByText(FAILED_NOTICE)).toBeInTheDocument()
+    // 昔の「通信を確かめて、もう一度送ってください。」は、出さない。
+    expect(screen.queryByText(/通信を確かめて、もう一度送ってください/)).not.toBeInTheDocument()
 
-    await user.click(sendButton())
+    await user.click(within(thin).getByRole('button', { name: 'もう一度送る' }))
 
     await expectSeqs([1])
     expect(server.count(POST)).toBe(2)
     expect(box).toHaveValue('')
+    expect(box).not.toHaveAttribute('readonly')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(FAILED_NOTICE)).not.toBeInTheDocument()
   })
 
-  it('サーバーの中の失敗（500）のときも、送れなかったものとして、文を残す（場面 21）', async () => {
+  it('サーバーの中の失敗（500）のときも、送れなかったものとして、薄いメッセージに文を残す（場面 21）', async () => {
     const user = userEvent.setup()
     stubServer(base({ [POST]: () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。' }) }))
     renderApp('/w/3/c/7')
 
     const box = await typeAndClick(user, '中の失敗')
 
-    expect(await screen.findByRole('alert')).toBeInTheDocument()
-    expect(box).toHaveValue('中の失敗')
-    expect(sendButton()).toBeEnabled()
+    const thin = await findFailedThin()
+    expect(within(thin).getByText('中の失敗')).toBeInTheDocument()
+    expect(within(thin).getByRole('button', { name: 'もう一度送る' })).toBeInTheDocument()
+    expect(box).toHaveAttribute('readonly')
+    expect(sendButton()).toBeDisabled()
   })
 
-  it('20 秒返事が来ないときも、同じ知らせを出し、文は残り、もう一度送れる（場面 21）', async () => {
+  it('20 秒返事が来ないときも、同じ形を出し、もう一度送れる（場面 21）', async () => {
     // 実際の時間でも進みながら、こちらからも時計を進められるようにする。
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
@@ -1116,14 +1142,15 @@ describe('届かなかったとき（C-07）', () => {
       renderApp('/w/3/c/7')
 
       const box = await typeAndClick(user, '返事がない文')
-      expect(screen.getByRole('button', { name: '送っています…' })).toBeDisabled()
+      const waiting = await findThinMessage()
+      expect(within(waiting).getByText('送っています…')).toBeInTheDocument()
       await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
 
-      expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)
-      expect(box).toHaveValue('返事がない文')
-      expect(sendButton()).toBeEnabled()
+      const thin = await findFailedThin()
+      expect(within(thin).getByText('返事がない文')).toBeInTheDocument()
+      expect(box).toHaveAttribute('readonly')
 
-      await user.click(sendButton())
+      await user.click(within(thin).getByRole('button', { name: 'もう一度送る' }))
       await expectSeqs([1])
       const keys = sentKeys(server)
       expect(keys).toHaveLength(2)

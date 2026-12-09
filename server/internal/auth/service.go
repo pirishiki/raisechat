@@ -327,6 +327,23 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	return nil
 }
 
+// SessionAlive は、札がまだ使えるかを返す。期限はのばさない。
+// つなぎっぱなしの線（WebSocket）が、つないだあとで札が使えなくなっていないかを確かめるのに使う
+// （線がつながっているだけで、ログインがいつまでも続くことがないように）。
+func (s *Service) SessionAlive(ctx context.Context, token string) (bool, error) {
+	if token == "" {
+		return false, nil
+	}
+	var alive bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > $2)`,
+		hashToken(token), s.now()).Scan(&alive)
+	if err != nil {
+		return false, fmt.Errorf("札を読めません: %w", err)
+	}
+	return alive, nil
+}
+
 // Authenticate は、札からログインしている人を調べる。使えない札なら ErrNoSession を返す。
 // 期限をのばしたときは、のばしたあとの期限を renewed に入れて返す（のばしていなければ nil）。
 // 呼ぶ側は、ブラウザの持つ札の期限も同じだけのばす。

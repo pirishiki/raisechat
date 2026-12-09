@@ -89,7 +89,7 @@ describe('画面の行き先（C-01）', () => {
   it.each([
     ['サーバーに届かない', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['サーバーの中の失敗（500）', () => json(500, { code: 'internal', message: 'x' })],
-    ['間の仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
+    ['あいだの仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
     ['成功なのに中身が読めない', () => new Response('<html></html>', { status: 200 })],
   ] satisfies [string, Handler][])(
     '%s ときは、ログインの画面に移さず、届かないことを出す。もう一度試せる',

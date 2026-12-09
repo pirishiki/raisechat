@@ -12,6 +12,9 @@ export type Message = {
   body: string
   // 書いた時刻（ISO の形の文字）。
   createdAt: string
+  // 送ったときの合言葉。サーバーは、見ている本人が書いたメッセージにだけ付ける（Q-40）。
+  // 「送っている途中の薄いメッセージ」と同じ送信かどうかを、これで見分ける。
+  clientKey?: string
 }
 
 // 読んだメッセージのひとまとまり。messages は、いつも古い順。
@@ -45,6 +48,8 @@ function toMessage(v: unknown): Message | null {
     userDisplayName: v.user.display_name,
     body: v.body,
     createdAt: v.created_at,
+    // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
+    ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
 }
 

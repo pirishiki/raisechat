@@ -1,0 +1,130 @@
+// メッセージを 1 つ送り、結果を、ページ全体の知らせで伝える（機能定義書の F-11「送っている間」「送れなかったとき」）。
+//
+// なぜ、画面の部品の中で送らないか：
+//   送った部品は、返事を待っている間に消えることがある（会話を移った・別の場所へ移って戻った）。
+//   戻ったときには、同じ会話の新しい部品が出ている。返事は、その新しい部品に届けたい。
+//   だから、送る処理は部品の外に置き、結果は「ページ全体の知らせ」で配る。受け取るのは、そのとき出ている部品。
+//   出ている部品がなくても、結果は覚える場所（messageDrafts）に書くので、次に開いたときに正しく出る。
+
+import { sendMessage, type Message } from '../api/messages.ts'
+import { forgetSentMessage, returnPendingToDraft } from '../lib/messageDrafts.ts'
+import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+
+// 送信の結果の知らせの名前。
+export const OUTBOX_EVENT = 'raisechat:outbox'
+
+// 送信の結果。
+//   sent：送れた。
+//   failed：もう一度送れば通るかもしれない失敗（届かない・時間切れ・サーバーの中の失敗）。薄いメッセージは残す。
+//   returned：直さないと送れない断り。文は、もう書きかけに戻してある。error は、入力欄の下に出す理由。
+export type OutboxResult = { kind: 'sent'; message: Message } | { kind: 'failed' } | { kind: 'returned'; error: string }
+
+export type OutboxDetail = {
+  userId: number
+  conversationId: number
+  clientKey: string
+  result: OutboxResult
+}
+
+// 今、返事を待っている送信（人の番号と合言葉）。
+// 部品が作り直されたとき、覚えてある送信が「まだ返事を待っている」のか「もう待っていない」のかを見分けるのに使う。
+// 読み込み直すと空になる（そのときは、もう誰も返事を待っていない）。
+const inFlight = new Set<string>()
+
+function flightKey(userId: number, clientKey: string): string {
+  return `${userId}:${clientKey}`
+}
+
+export function isInFlight(userId: number, clientKey: string): boolean {
+  return inFlight.has(flightKey(userId, clientKey))
+}
+
+// 「返事を待っている送信」を、全部忘れる。テストが、ページの読み込み直しをまねるために使う
+// （本当の読み込み直しでは、ページの中の覚えは全部消える）。
+export function resetOutboxInFlight(): void {
+  inFlight.clear()
+}
+
+// 送る。結果は OUTBOX_EVENT で知らせる。同じ送信の返事を待っている最中なら、何もしない（2 回送らない）。
+// 呼ぶ前に、呼ぶ側が、送る文と合言葉を覚える場所に書いておく（読み込み直しても、同じ合言葉で送り直せるように）。
+//
+// rawBody は、入力欄に入れたままの文（前後の空白を取る前）。最初に送るときに渡す。
+// 文を直すのはサーバーの仕事なので、入れたままを送る（F-11「本文の直し方」）。
+// 送り直すときは、覚えてある文（pending.body。空白を取ったあと）を送る。サーバーが直した結果は同じになる。
+export async function deliver(
+  userId: number,
+  workspaceId: number,
+  conversationId: number,
+  pending: { body: string; clientKey: string },
+  rawBody: string = pending.body,
+): Promise<void> {
+  const key = flightKey(userId, pending.clientKey)
+  if (inFlight.has(key)) {
+    return
+  }
+  inFlight.add(key)
+
+  let result: OutboxResult
+  try {
+    const response = await sendMessage(workspaceId, conversationId, rawBody, pending.clientKey)
+    if (response.ok) {
+      result = { kind: 'sent', message: response.data }
+    } else {
+      const err = response.error
+      if (err.kind === 'network') {
+        result = { kind: 'failed' }
+      } else if (err.code === 'unauthenticated') {
+        // ほかのタブでログアウトしていた。このあと、外側がログインの画面に移す。
+        // 文は書きかけに戻すので、同じ人がログインし直して戻ると、入力欄に残っている。
+        // この理由は、文と一緒に覚えて、ログインし直して戻ったあとにも出る。
+        // だから「今切れている」ではなく、「切れていたので送れなかった」と分かる文にする。
+        result = { kind: 'returned', error: 'ログインが切れていたため、送れませんでした。ログインし直して、もう一度送ってください。' }
+      } else if (err.code === 'user_changed') {
+        // ほかのタブで、別の人がログインしていた。サーバーは入れていない（前の人の文で、新しい人のメッセージを作らない）。
+        result = { kind: 'returned', error: USER_CHANGED_MESSAGE }
+      } else if (err.code === 'validation') {
+        result = {
+          kind: 'returned',
+          error: err.fields?.body ?? (err.message !== '' ? err.message : '送れませんでした。もう一度送ってください。'),
+        }
+      } else if (err.code === 'not_found') {
+        result = { kind: 'returned', error: 'この会話は見つかりません。送れませんでした。' }
+      } else if (err.status === 413) {
+        // 送ったデータ全体が、サーバーの受け付ける大きさをこえた。
+        result = { kind: 'returned', error: 'メッセージのデータが大きすぎます。絵文字や記号を減らしてください' }
+      } else if (err.code === 'client_key_mismatch') {
+        // この合言葉は、別の送信でもう使われている（Q-31）。合言葉を捨てて、文を戻す。
+        result = { kind: 'returned', error: '送れませんでした。もう一度送ってください。' }
+      } else if (err.code === 'bad_request') {
+        // 送られた内容を、サーバーが読めなかった。サーバーの言う理由を出す
+        // （理由を出さないと、同じ失敗を繰り返すことになる）。
+        result = {
+          kind: 'returned',
+          error: err.message !== '' ? `送れませんでした。${err.message}` : '送れませんでした。もう一度送ってください。',
+        }
+      } else {
+        // サーバーの中の失敗など。もう一度送れば、通るかもしれない。
+        result = { kind: 'failed' }
+      }
+    }
+  } catch {
+    result = { kind: 'failed' }
+  }
+
+  // 知らせる前に、覚える場所を結果に合わせる。知らせを受ける部品が出ていなくても、次に開いたときに正しく出る。
+  // 覚える場所は人ごとなので、待っている間に別の人の画面に切り替わっていても、その人のものには触れない（C-11）。
+  if (result.kind === 'sent') {
+    forgetSentMessage(userId, conversationId, pending.clientKey)
+  } else if (result.kind === 'returned') {
+    // 理由も一緒に覚える。会話を開いていない間に断られても、戻ったときに「なぜ文が戻ったか」を出せる。
+    returnPendingToDraft(userId, conversationId, pending.clientKey, result.error)
+  }
+  // failed のときは、送った文と合言葉を覚えたままにする（「もう一度送る」で、同じ合言葉を使う）。
+  inFlight.delete(key)
+
+  window.dispatchEvent(
+    new CustomEvent<OutboxDetail>(OUTBOX_EVENT, {
+      detail: { userId, conversationId, clientKey: pending.clientKey, result },
+    }),
+  )
+}

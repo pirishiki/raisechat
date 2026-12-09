@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/realtime"
 )
 
 // ログインの札を入れる Cookie（クッキー）の名前。
@@ -64,6 +65,16 @@ func toUserResponse(u auth.User) userResponse {
 type authHandlers struct {
 	service      *auth.Service
 	cookieSecure bool
+	// つなぎっぱなしの線の集まり。札を使えなくしたとき、その札の線を閉じるのに使う。
+	hub *realtime.Hub
+}
+
+// closeSessionLines は、その札でつないでいた線を閉じる（機能定義書の 2.1「ログアウトしたとき」）。
+// 閉じないと、ログアウトしたあとも、開いたままの別のタブに知らせが届き続ける。
+func (a *authHandlers) closeSessionLines(token string) {
+	if a.hub != nil {
+		a.hub.CloseSession(sessionKey(token))
+	}
 }
 
 // cookieName は、今の設定で使う札の名前を返す。
@@ -118,6 +129,9 @@ func (a *authHandlers) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ブラウザが持っていた古い札（上で「使えない」と分かったもの）の線が残っていれば、閉じる。
+	// ログインのときと同じ形にそろえる（定期の確かめを待たずに、すぐ閉じる）。
+	a.closeSessionLines(a.sessionToken(r))
 	a.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusCreated, sessionResponse{User: toUserResponse(user)})
 }
@@ -172,6 +186,8 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 古い札は、ログインのときに DB から消した。その札の線が残っていれば、閉じる。
+	a.closeSessionLines(oldToken)
 	a.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, sessionResponse{User: toUserResponse(user)})
 }
@@ -192,12 +208,14 @@ func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.service.Logout(r.Context(), a.sessionToken(r)); err != nil {
+	token := a.sessionToken(r)
+	if err := a.service.Logout(r.Context(), token); err != nil {
 		// 札を消せなかった。ここでブラウザの札だけ消すと、画面は「ログアウトした」と見えるのに
 		// サーバーには使える札が残る。消さずに失敗を返して、もう一度押してもらう。
 		writeInternalError(w, r, "ログアウトに失敗しました", err)
 		return
 	}
+	a.closeSessionLines(token)
 	a.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }

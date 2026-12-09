@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
-import { fetchMessages, sendMessage, type Message } from '../api/messages.ts'
+import { fetchMessages, type Message } from '../api/messages.ts'
 import { firstChar } from '../lib/firstChar.ts'
-import { cleanBody, forgetSentMessage, readMessageDraft, writeMessageDraft } from '../lib/messageDrafts.ts'
+import {
+  cleanBody,
+  discardPending,
+  draftBodyApartFromPending,
+  forgetSentMessage,
+  readMessageDraft,
+  writeMessageDraft,
+} from '../lib/messageDrafts.ts'
 import { formatTime, toRows } from '../lib/messageRows.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { useRealtime } from '../realtime/context.ts'
+import { deliver, isInFlight, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -30,6 +39,30 @@ type ListState =
       older: 'idle' | 'loading' | 'error'
     }
 
+// 送って、まだ「送れた」と分かっていないメッセージ（画面には、薄く出す。C-07）。会話に 1 つまで（Q-38）。
+//   sending：返事を待っている（「送っています…」）
+//   failed：送れなかった（「送れませんでした」「もう一度送る」「取り消す」）
+type Outbox = { body: string; clientKey: string; status: 'sending' | 'failed' }
+
+// フォーカスの行き先。input は入力欄、list はメッセージの枠、notFound は「この会話は見つかりません。」の文。
+type FocusTarget = 'input' | 'list' | 'notFound'
+
+// 付けた相手が画面から消えるとき、その中にフォーカスがあったら、行き先を rescueRef に書く。
+// React は、消す相手を画面から外す前に、ref を null で呼ぶ。そのときはまだ、フォーカスは消える相手の中にある
+// （外したあとで見ても、フォーカスはもうページ全体に落ちていて、消えた相手の中にあったかどうかが分からない）。
+function useVanishWatch(rescueRef: RefObject<FocusTarget | null>, target: FocusTarget): (node: HTMLElement | null) => void {
+  const nodeRef = useRef<HTMLElement | null>(null)
+  return useCallback(
+    (node: HTMLElement | null) => {
+      if (node === null && nodeRef.current !== null && nodeRef.current.contains(document.activeElement)) {
+        rescueRef.current = target
+      }
+      nodeRef.current = node
+    },
+    [rescueRef, target],
+  )
+}
+
 // 2 つの並びを 1 つにする。同じ番号のメッセージは 1 つにし（あとから来たほうを使う）、通し番号の順に並べる。
 // 送信の返事・新しい分の取り直し・古い分の読み込みが、同じメッセージを別々に運んでくることがあるため。
 function mergeMessages(current: Message[], incoming: Message[]): Message[] {
@@ -43,16 +76,12 @@ function mergeMessages(current: Message[], incoming: Message[]): Message[] {
   return [...byId.values()].sort((a, b) => a.seq - b.seq)
 }
 
-// 「送れた」という、ページの中の知らせの名前と中身。
-// 送った入力欄が、返事を待っている間に消えて（会話を移って戻った）、同じ会話の新しい入力欄が出ていることがある。
-// 新しい入力欄にも「その合言葉の送信は送れた」と伝えるために、部品どうしの受け渡しではなく、ページ全体の知らせにする。
-const MESSAGE_SENT_EVENT = 'raisechat:message-sent'
-type MessageSentDetail = { userId: number; conversationId: number; clientKey: string; message: Message }
-
 // 一番下の近くを見ているとみなす、下からの長さ。
 const STICK_TO_BOTTOM_PX = 40
 // 一番上の近くまで来たとみなす、上からの長さ。ここまで来たら、古い分を読みにいく。
 const LOAD_OLDER_PX = 80
+// 新しい分の取り直しに失敗したとき、もう一度聞くまでに待つ長さ。失敗が続くたびに、次の段へ進む（最後の段が上限）。
+const REFRESH_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
 
 export function MessagePane({
   user,
@@ -68,8 +97,10 @@ export function MessagePane({
   const [reloadCount, setReloadCount] = useState(0)
 
   // 画面の中の今の状態を、あとから動く処理（スクロール・取り直し）から読むための写し。
+  // 画面を書き換えた直後に写す（useLayoutEffect）。あとで写すと、書き換えてから写すまでの短い間に届いた知らせが、
+  // 1 つ前の状態を見て動く（「読めなかった」に変わったのに「読み込み中」と見て、読み直さない）。
   const stateRef = useRef(state)
-  useEffect(() => {
+  useLayoutEffect(() => {
     stateRef.current = state
   }, [state])
 
@@ -122,19 +153,62 @@ export function MessagePane({
     return () => controller.abort()
   }, [workspaceId, conversationId, reloadCount])
 
-  function retry() {
+  const retry = useCallback(() => {
     setState({ status: 'loading' })
     setReloadCount((n) => n + 1)
-  }
+  }, [])
+
+  // ---- 押したものが消えるときの、フォーカスの行き先 ----
+  // 押したボタンが画面から消えると、フォーカスは行き場を失い、キーボードや読み上げの人が場所を見失う。
+  // 「フォーカスの入っているものが消えた」ことを下の useVanishWatch が覚え、画面を書き換えた直後に、
+  // ここで、決めた行き先（入力欄か、メッセージの枠）へ移す。
+  const rescueFocusRef = useRef<FocusTarget | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  // 「読み込めなかった」の知らせと「もう一度試す」。消えたら、入力欄へ。
+  const errorNoticeRef = useVanishWatch(rescueFocusRef, 'input')
+  // 古い分を読むボタン。全部読み終えて消えたら、メッセージの枠へ。
+  const olderBoxRef = useVanishWatch(rescueFocusRef, 'list')
+  // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
+  const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
+  // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
+  const composerRef = useVanishWatch(rescueFocusRef, 'notFound')
+  const notFoundRef = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    const target = rescueFocusRef.current
+    if (target === null) {
+      return
+    }
+    rescueFocusRef.current = null
+    if (target === 'input' && inputRef.current !== null) {
+      inputRef.current.focus()
+    } else if (target === 'list') {
+      listRef.current?.focus()
+    } else {
+      // 入力欄がもうない（会話が見つからない）。その知らせの文へ移す。
+      notFoundRef.current?.focus()
+    }
+  })
 
   // ---- 新しい分の取り直し ----
   // 取り直しの最中かどうか。最中にもう一度頼まれたら、終わったあとにもう 1 回だけ動かす。
   const refreshingRef = useRef(false)
   const refreshAgainRef = useRef(false)
+  // 開いたときの読み込みの最中に、取り直しを頼まれたか。読み込みが終わったら、取り直す。
+  // 読み込みは、頼まれる前の DB の中身を読んでいるかもしれない。頼みを捨てると、その間に入ったメッセージが出ない。
+  const refreshAfterLoadRef = useRef(false)
+  // 取り直しに失敗したあとの、もう一度聞くためのタイマーと、続けて失敗した回数。
+  const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refreshFailuresRef = useRef(0)
+  // タイマーから呼ぶための、一番新しい refreshNew の写し（下で入れる）。
+  const refreshNewRef = useRef<() => Promise<void>>(async () => {})
 
   const refreshNew = useCallback(async () => {
+    if (stateRef.current.status === 'loading') {
+      refreshAfterLoadRef.current = true
+      return
+    }
     if (stateRef.current.status !== 'ready') {
-      // まだ一覧が出ていない。開いたときの読み込みが、新しいところまで読む。
+      // 一覧を読めなかった・会話が見つからない。「もう一度試す」が、新しいところまで読む。
       return
     }
     if (refreshingRef.current) {
@@ -142,19 +216,31 @@ export function MessagePane({
       return
     }
     refreshingRef.current = true
+    // 待っている「もう一度聞く」があれば、今聞くので、やめる。
+    if (refreshRetryTimerRef.current !== null) {
+      clearTimeout(refreshRetryTimerRef.current)
+      refreshRetryTimerRef.current = null
+    }
+    // この回の結果。retry は、間を空けてもう一度聞く失敗（届かない・サーバーの中の失敗）。
+    let outcome: 'ok' | 'retry' | 'stop' = 'ok'
     try {
       do {
         refreshAgainRef.current = false
+        outcome = 'ok'
         // 1 回に 50 件まで。まだ先があれば、続きを聞く。
         for (;;) {
           const signal = abortRef.current?.signal
           const result = await fetchMessages(workspaceId, conversationId, { kind: 'after', seq: syncedSeqRef.current }, signal)
           if (signal?.aborted === true) {
+            outcome = 'stop'
             return
           }
           if (!result.ok) {
-            // 取り直せなかった。出ている分は変えず、次の機会（次の送信・タブに戻ったとき）にもう一度聞く。
-            // この取り直しの最中に、もう 1 回頼まれていたら（送信のあとなど）、その分は捨てずに、下でもう 1 回だけ試す。
+            // 取り直せなかった。出ている分は変えない。
+            // 届かない・サーバーの中の失敗は、間を空けてもう一度聞く（知らせを受けたのに出ない、を残さない）。
+            // 「見つかりません」「ログインが切れている」などは、聞き直しても変わらないので、繰り返さない。
+            const err = result.error
+            outcome = err.kind === 'network' || err.status >= 500 ? 'retry' : 'stop'
             break
           }
           const { messages, hasNewer } = result.data
@@ -167,14 +253,75 @@ export function MessagePane({
           }
         }
       } while (refreshAgainRef.current)
-    } catch {
-      // 呼び出しをやめた・思わぬ失敗。出ている分は変えない。
+    } catch (err) {
+      // 呼び出しをやめたときは、何もしない。思わぬ失敗は、間を空けてもう一度聞く。
+      outcome = isAbortError(err) || abortRef.current?.signal.aborted === true ? 'stop' : 'retry'
     } finally {
       refreshingRef.current = false
+      if (outcome === 'ok') {
+        refreshFailuresRef.current = 0
+      } else if (outcome === 'retry' && abortRef.current?.signal.aborted !== true) {
+        const step = Math.min(refreshFailuresRef.current, REFRESH_RETRY_STEPS_MS.length - 1)
+        refreshFailuresRef.current += 1
+        refreshRetryTimerRef.current = setTimeout(() => {
+          refreshRetryTimerRef.current = null
+          void refreshNewRef.current()
+        }, REFRESH_RETRY_STEPS_MS[step])
+      }
     }
   }, [workspaceId, conversationId])
 
-  // タブに戻ったとき、新しい分を取り直す（かたまり 4 で「すぐ届く」ができるまでの、追いつく方法）。
+  useEffect(() => {
+    refreshNewRef.current = refreshNew
+  }, [refreshNew])
+
+  // この画面が消えたら、待っている「もう一度聞く」をやめる。
+  useEffect(() => {
+    return () => {
+      if (refreshRetryTimerRef.current !== null) {
+        clearTimeout(refreshRetryTimerRef.current)
+        refreshRetryTimerRef.current = null
+      }
+    }
+  }, [])
+
+  // 開いたときの読み込みが終わったとき、その間に頼まれていた取り直しを動かす。
+  const listStatus = state.status
+  useEffect(() => {
+    if (listStatus === 'ready' && refreshAfterLoadRef.current) {
+      refreshAfterLoadRef.current = false
+      void refreshNew()
+    }
+  }, [listStatus, refreshNew])
+
+  // 知らせを受けたとき（機能定義書の「2.1 すぐ届く仕組み」）。
+  //   resync：つながった・サーバーが「何か変わったかもしれない」と言った → 取り直す
+  //   message：今開いている会話に、まだ読めていない番号のメッセージが入った → 取り直す
+  // 知らせにメッセージの中身は入っていない（Q-36）。中身は、いつもの読み方（続けて読めた番号の先を聞く）で取る。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync') {
+        if (stateRef.current.status === 'error') {
+          // 一覧を読めなかったままのところへ、「つながった」の知らせが来た。
+          // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、読み直す。
+          retry()
+          return
+        }
+        void refreshNew()
+        return
+      }
+      if (
+        event.workspaceId === workspaceId &&
+        event.conversationId === conversationId &&
+        event.seq > syncedSeqRef.current
+      ) {
+        void refreshNew()
+      }
+    })
+  }, [subscribe, refreshNew, retry, workspaceId, conversationId])
+
+  // タブに戻ったときも、新しい分を取り直す（知らせが届かなかったときのための、二重の守り）。
   useEffect(() => {
     const run = () => void refreshNew()
     const onVisible = () => {
@@ -230,36 +377,33 @@ export function MessagePane({
     }
   }, [workspaceId, conversationId])
 
-  // ---- スクロール ----
+  // ---- 入力欄と、送っているメッセージ ----
 
-  function handleScroll() {
-    const list = listRef.current
-    if (list === null) {
-      return
-    }
-    stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < STICK_TO_BOTTOM_PX
-    // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
-    const current = stateRef.current
-    if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
-      void loadOlder()
-    }
-  }
-
-  const messages = state.status === 'ready' ? state.messages : null
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (list === null || messages === null) {
-      return
-    }
-    const anchor = anchorRef.current
-    if (anchor !== null) {
-      // 古い分を上に足した。足した分の高さだけ下へずらして、見ていたメッセージを同じ場所に残す。
-      anchorRef.current = null
-      list.scrollTop = anchor.scrollTop + (list.scrollHeight - anchor.scrollHeight)
-    } else if (stickToBottomRef.current) {
-      list.scrollTop = list.scrollHeight
-    }
-  }, [messages])
+  // 覚えてある書きかけ（入力欄の文と、送って「送れた」とまだ分かっていない送信）。
+  // 会話に戻ってきたとき・読み込み直したときに、ここから戻す。
+  const [initialDraft] = useState(() => readMessageDraft(user.id, conversationId))
+  const [body, setBody] = useState(() => draftBodyApartFromPending(initialDraft))
+  // 入力欄の下に出す理由。会話を開いていない間に「直さないと送れない」と断られていたら、
+  // 文と一緒に覚えてある理由を、開いたときから出す（文だけが黙って戻っている、にしない）。
+  const [error, setError] = useState<string | null>(() => initialDraft.returnedError ?? null)
+  // 送っているメッセージ。覚えてあった送信は、今も返事を待っているなら sending、
+  // もう待っていない（読み込み直したあとなど）なら failed として出す。
+  const [outbox, setOutboxState] = useState<Outbox | null>(() =>
+    initialDraft.pending === null
+      ? null
+      : { ...initialDraft.pending, status: isInFlight(user.id, initialDraft.pending.clientKey) ? 'sending' : 'failed' },
+  )
+  // 押した瞬間に読むための写し（2 回押し・Enter の連打で、2 回送らないように）。
+  const outboxRef = useRef(outbox)
+  const setOutbox = useCallback((next: Outbox | null) => {
+    outboxRef.current = next
+    setOutboxState(next)
+  }, [])
+  // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
+  const [canRemember, setCanRemember] = useState(() =>
+    // 覚えてある理由（returnedError）は、そのまま残す。
+    writeMessageDraft(user.id, conversationId, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
+  )
 
   // ---- 送れたとき ----
   const handleSent = useCallback(
@@ -279,51 +423,274 @@ export function MessagePane({
     [refreshNew],
   )
 
+  // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
+  // （返事を待っている間に、会話を移って戻ると、送った画面は消えて、この画面が新しく出ている）。
+  useEffect(() => {
+    const onOutbox = (event: Event) => {
+      const detail = (event as CustomEvent<OutboxDetail>).detail
+      // 別の人・別の会話の知らせは、使わない（前の人のメッセージを、新しい人の画面に出さない。C-11）。
+      if (detail.userId !== user.id || detail.conversationId !== conversationId) {
+        return
+      }
+      const current = outboxRef.current
+      const mine = current !== null && current.clientKey === detail.clientKey
+      const result = detail.result
+      if (result.kind === 'sent') {
+        if (mine) {
+          setOutbox(null)
+        }
+        setCanRemember(true)
+        handleSent(result.message)
+      } else if (!mine) {
+        // もう薄いメッセージがない（先に、取り直しで届いていた）。失敗の知らせは、使わない。
+      } else if (result.kind === 'failed') {
+        setOutbox({ ...current, status: 'failed' })
+      } else {
+        // 直さないと送れない断り。文は、もう書きかけに戻してある。入力欄に出して、下に理由を出す。
+        setOutbox(null)
+        setBody(draftBodyApartFromPending(readMessageDraft(user.id, conversationId)))
+        setError(result.error)
+      }
+    }
+    window.addEventListener(OUTBOX_EVENT, onOutbox)
+
+    // 知らせを受け始める前に、結果がもう出ていたかもしれない（画面を出す準備をしている、短い間）。
+    // 覚える場所と見比べて、合わせる。合わせないと、「送っています…」のまま、入力欄が止まり続ける。
+    const current = outboxRef.current
+    if (current !== null) {
+      const draft = readMessageDraft(user.id, conversationId)
+      if (draft.pending === null || draft.pending.clientKey !== current.clientKey) {
+        // 送れた・文が書きかけに戻った。戻ったときは、覚えてある理由も出す。
+        setOutbox(null)
+        setBody(draftBodyApartFromPending(draft))
+        setError(draft.returnedError ?? null)
+        void refreshNew()
+      } else if (current.status === 'sending' && !isInFlight(user.id, current.clientKey)) {
+        setOutbox({ ...current, status: 'failed' })
+      }
+    }
+    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
+  }, [user.id, conversationId, handleSent, refreshNew, setOutbox])
+
+  const messages = state.status === 'ready' ? state.messages : null
+
+  // 一覧の中に、薄いメッセージと同じ合言葉のものがあれば、その送信はもう届いている
+  // （返事より先に取り直しで届いた・読み込み直したら、じつは届いていたと分かった）。
+  // 薄いメッセージは出さず（同じ文を 2 つ並べない）、その送信を「送れた」ものとして忘れる。
+  const outboxKey = outbox?.clientKey ?? null
+  const delivered = outboxKey !== null && messages !== null && messages.some((m) => m.clientKey === outboxKey)
+  useEffect(() => {
+    if (delivered && outboxKey !== null) {
+      forgetSentMessage(user.id, conversationId, outboxKey)
+      if (outboxRef.current?.clientKey === outboxKey) {
+        setOutbox(null)
+      }
+    }
+  }, [delivered, outboxKey, user.id, conversationId, setOutbox])
+  const shownOutbox = delivered ? null : outbox
+
+  function handleChange(event: ChangeEvent<HTMLTextAreaElement>) {
+    if (outboxRef.current !== null) {
+      // 薄いメッセージがある間は、書き換えられない（Q-38）。
+      return
+    }
+    setBody(event.target.value)
+    setError(null)
+    setCanRemember(writeMessageDraft(user.id, conversationId, { body: event.target.value, pending: null }))
+  }
+
+  function send() {
+    if (outboxRef.current !== null) {
+      // 前の送信の返事を待っている・送れなかったメッセージが残っている。1 つずつ送る（Q-38）。
+      return
+    }
+    const cleaned = cleanBody(body)
+    if (cleaned === '') {
+      // 空（空白だけ）のときは、何もしない。
+      return
+    }
+    // 壊れた文字（絵文字の半分など）が入っていたら、送らずに理由を出す。
+    // 送っても、サーバーは「読めない文字が入っています」と断る。先に、どこを直せばよいかが分かる文を出す。
+    // 相手のいない「半分の文字」は、文字ごとに見る読み方（u）で、Surrogate という種類の 1 文字として見つかる。
+    if (/\p{Surrogate}/u.test(body)) {
+      setError('メッセージに、使えない文字が入っています')
+      return
+    }
+    // この送信の合言葉。同じ送信が 2 回届いても、サーバーは 1 つしか入れない（C-04）。
+    // 送る前に、文と合言葉を覚える（送ったあとで読み込み直しても、同じ合言葉で送り直せるように）。
+    // 文は、入力欄から「送っているメッセージ」に移す。入力欄は空になる。
+    const pending = { body: cleaned, clientKey: newClientKey() }
+    setCanRemember(writeMessageDraft(user.id, conversationId, { body: '', pending }))
+    setBody('')
+    setError(null)
+    setOutbox({ ...pending, status: 'sending' })
+    // 送った文が見えるように、一番下を見せる。
+    stickToBottomRef.current = true
+    // 「送信」ボタンは、入力欄が空になると押せなくなる。ボタンを押して送った人のフォーカスが
+    // 行き場を失わないように、入力欄へ移す（Enter で送った人は、もう入力欄にいる）。
+    inputRef.current?.focus()
+    void deliver(user.id, workspaceId, conversationId, pending, body)
+  }
+
+  // 「もう一度送る」。同じ合言葉で送り直す（じつは届いていたときも、2 つにならない）。
+  function resend() {
+    const current = outboxRef.current
+    if (current === null || current.status !== 'failed') {
+      return
+    }
+    setOutbox({ ...current, status: 'sending' })
+    stickToBottomRef.current = true
+    void deliver(user.id, workspaceId, conversationId, { body: current.body, clientKey: current.clientKey })
+  }
+
+  // 「取り消す」。薄いメッセージと合言葉を捨てる。文は、入力欄に戻さない（Q-39）。
+  function cancelOutbox() {
+    const current = outboxRef.current
+    if (current === null || current.status !== 'failed') {
+      return
+    }
+    discardPending(user.id, conversationId, current.clientKey)
+    setOutbox(null)
+    // じつは届いていたかもしれない。すぐ取り直して、届いていた分を一覧に出す
+    // （出るのが遅いと、届いていないと思って同じ文を書き直し、2 つになる）。
+    void refreshNew()
+    // 押したボタンは消える。キーボードの人が場所を見失わないように、入力欄へ移す。
+    inputRef.current?.focus()
+  }
+
+  // ---- スクロール ----
+
+  function handleScroll() {
+    const list = listRef.current
+    if (list === null) {
+      return
+    }
+    stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < STICK_TO_BOTTOM_PX
+    // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
+    const current = stateRef.current
+    if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
+      void loadOlder()
+    }
+  }
+
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (list === null || messages === null) {
+      return
+    }
+    const anchor = anchorRef.current
+    if (anchor !== null) {
+      // 古い分を上に足した。足した分の高さだけ下へずらして、見ていたメッセージを同じ場所に残す。
+      anchorRef.current = null
+      list.scrollTop = anchor.scrollTop + (list.scrollHeight - anchor.scrollHeight)
+    } else if (stickToBottomRef.current) {
+      list.scrollTop = list.scrollHeight
+    }
+    // 薄いメッセージが出た・変わったときも、一番下を見ている人には、見えるところまで送る。
+  }, [messages, shownOutbox])
+
   const rows = useMemo(() => (messages === null ? [] : toRows(messages)), [messages])
 
-  let body
+  // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
+  const outboxItem =
+    shownOutbox === null ? null : (
+      <li
+        className="msg msg-head msg-pending"
+        aria-label={shownOutbox.status === 'sending' ? '送信中のメッセージ' : '送れなかったメッセージ'}
+      >
+        <div className="msg-row">
+          <span className="msg-avatar" aria-hidden="true">
+            {firstChar(user.displayName)}
+          </span>
+          <div className="msg-content">
+            <p className="msg-meta">
+              <strong className="msg-name">{user.displayName}</strong>
+            </p>
+            <p className="msg-body msg-body-pending">{shownOutbox.body}</p>
+            {shownOutbox.status === 'sending' ? (
+              <p role="status" className="msg-pending-note">
+                送っています…
+              </p>
+            ) : (
+              <div className="msg-failed" ref={failedBoxRef}>
+                <p role="alert" className="field-error">
+                  送れませんでした
+                </p>
+                <button type="button" className="secondary" onClick={resend}>
+                  もう一度送る
+                </button>
+                <button type="button" className="secondary" onClick={cancelOutbox}>
+                  取り消す
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </li>
+    )
+
+  let content
   if (state.status === 'loading') {
-    body = (
+    content = (
       <p role="status" className="sub">
         読み込んでいます…
       </p>
     )
   } else if (state.status === 'notFound') {
-    body = (
-      <p role="alert" className="alert-box">
+    content = (
+      // tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。
+      <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
         この会話は見つかりません。
       </p>
     )
   } else if (state.status === 'error') {
-    body = (
-      <div className="msg-notice">
-        <p role="alert" className="alert-box">
-          {state.userChanged ? USER_CHANGED_MESSAGE : 'サーバーに届きません。通信を確かめて、もう一度試してください。'}
-        </p>
-        <button type="button" className="secondary" onClick={retry}>
-          もう一度試す
-        </button>
-      </div>
-    )
-  } else if (state.messages.length === 0) {
-    body = <p className="sub">まだメッセージがありません。最初のメッセージを送りましょう</p>
-  } else {
-    body = (
+    content = (
       <>
-        {state.older === 'error' && (
-          <div className="msg-older">
-            <p role="alert" className="field-error">
-              古いメッセージを読み込めませんでした。
-            </p>
-            <button type="button" className="secondary" onClick={() => void loadOlder()}>
-              もう一度試す
-            </button>
-          </div>
+        <div className="msg-notice" ref={errorNoticeRef}>
+          <p role="alert" className="alert-box">
+            {state.userChanged ? USER_CHANGED_MESSAGE : 'サーバーに届きません。通信を確かめて、もう一度試してください。'}
+          </p>
+          <button type="button" className="secondary" onClick={retry}>
+            もう一度試す
+          </button>
+        </div>
+        {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
+        {outboxItem !== null && (
+          <ol aria-label="メッセージの一覧" className="msg-list">
+            {outboxItem}
+          </ol>
         )}
-        {state.hasOlder && state.older !== 'error' && (
-          <div className="msg-older">
-            <button type="button" className="secondary" onClick={() => void loadOlder()} disabled={state.older === 'loading'}>
-              {state.older === 'loading' ? '読み込んでいます…' : 'さらに古いメッセージを読み込む'}
+      </>
+    )
+  } else if (state.messages.length === 0 && outboxItem === null) {
+    content = <p className="sub">まだメッセージがありません。最初のメッセージを送りましょう</p>
+  } else {
+    content = (
+      <>
+        {/*
+          古い分を読むボタンは、読み込み中・失敗のあとも、同じ 1 つのボタンのまま名前だけ変える。
+          別のボタンに置き換えると、押した人のフォーカスが消える。
+          読み込み中は、disabled ではなく aria-disabled にする（disabled にすると、フォーカスが外れるブラウザがある）。
+          2 回押しは、loadOlder の中で止めている。
+        */}
+        {state.hasOlder && (
+          <div className="msg-older" ref={olderBoxRef}>
+            {state.older === 'error' && (
+              <p role="alert" className="field-error">
+                古いメッセージを読み込めませんでした。
+              </p>
+            )}
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void loadOlder()}
+              aria-disabled={state.older === 'loading' ? true : undefined}
+            >
+              {state.older === 'loading'
+                ? '読み込んでいます…'
+                : state.older === 'error'
+                  ? 'もう一度試す'
+                  : 'さらに古いメッセージを読み込む'}
             </button>
           </div>
         )}
@@ -361,12 +728,14 @@ export function MessagePane({
               </div>
             </li>
           ))}
+          {outboxItem}
         </ol>
       </>
     )
   }
 
-  const hasMessages = state.status === 'ready' && state.messages.length > 0
+  // 読み進めるもの（メッセージ・薄いメッセージ）が出ているか。
+  const hasMessages = (state.status === 'ready' && state.messages.length > 0) || (state.status !== 'loading' && outboxItem !== null)
 
   return (
     <>
@@ -380,12 +749,22 @@ export function MessagePane({
         className="ws-messages"
         ref={listRef}
         onScroll={handleScroll}
-        {...(hasMessages ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
+        {...(hasMessages && state.status !== 'notFound' ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
       >
-        {body}
+        {content}
       </div>
       {state.status !== 'notFound' && (
-        <Composer user={user} workspaceId={workspaceId} conversationId={conversationId} onSent={handleSent} />
+        <Composer
+          formRef={composerRef}
+          inputRef={inputRef}
+          body={body}
+          error={error}
+          locked={outbox !== null}
+          hasFailed={outbox !== null && outbox.status === 'failed'}
+          canRemember={canRemember}
+          onChange={handleChange}
+          onSend={send}
+        />
       )}
     </>
   )
@@ -400,74 +779,31 @@ function isNarrowScreen(): boolean {
 const COMPOSER_MAX_HEIGHT_PX = 200
 
 // 入力欄と「送信」（F-11）。本文の決まり（文字の数など）は、サーバーだけが確かめる。
+// 送る処理と状態は、外側（MessagePane）が持つ。ここは、出すだけ。
 function Composer({
-  user,
-  workspaceId,
-  conversationId,
-  onSent,
+  formRef,
+  inputRef,
+  body,
+  error,
+  locked,
+  hasFailed,
+  canRemember,
+  onChange,
+  onSend,
 }: {
-  user: User
-  workspaceId: number
-  conversationId: number
-  onSent: (message: Message) => void
+  // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
+  formRef: (node: HTMLElement | null) => void
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  body: string
+  error: string | null
+  // 薄いメッセージがある間（送っている・送れなかった）は、書き換えも送信もできない（Q-38）。
+  locked: boolean
+  // 送れなかったメッセージが残っているか。
+  hasFailed: boolean
+  canRemember: boolean
+  onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
+  onSend: () => void
 }) {
-  // 書きかけ（前に入れた文と、送信の合言葉）。会話に戻ってきたとき・読み込み直したときに、ここから戻す。
-  const [initialDraft] = useState(() => readMessageDraft(user.id, conversationId))
-  const [body, setBody] = useState(initialDraft.body)
-  // 送ろうとして、まだ「送れた」と分かっていない送信の、本文と合言葉。
-  // 同じ文で送り直すときは、同じ合言葉を使う（サーバーが 2 つ目を入れない。C-04）。
-  // 文を書き換えたら、別の送信として新しい合言葉にする（書き換えた文が、黙って捨てられないように）。
-  const pendingRef = useRef(initialDraft.pending)
-  const [error, setError] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  // 送っている最中かどうか。2 回押し・Enter の連打を止めるのに使う。
-  const sendingRef = useRef(false)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  const [canRemember, setCanRemember] = useState(() => writeMessageDraft(user.id, conversationId, initialDraft))
-
-  // この画面が消えたあとに返事が届いても、何もしないための印
-  // （返事を待っている間に、会話を切り替えた・別の人の画面に作り直された。C-11）。
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  // 「送れた」という知らせを受ける。送ったのがこの入力欄でも、消えた前の入力欄でも、同じように扱う。
-  useEffect(() => {
-    const onMessageSent = (event: Event) => {
-      const detail = (event as CustomEvent<MessageSentDetail>).detail
-      // 別の人・別の会話の知らせは、使わない（前の人のメッセージを、新しい人の画面に出さない。C-11）。
-      if (detail.userId !== user.id || detail.conversationId !== conversationId) {
-        return
-      }
-      const pending = pendingRef.current
-      if (pending !== null && pending.clientKey === detail.clientKey) {
-        // この入力欄が覚えている送信が、送れた。合言葉を忘れ、入力欄がその文のままなら空にする。
-        // 文を書き換えてあるときは、新しい書きかけとして残す。
-        pendingRef.current = null
-        setBody((prev) => (cleanBody(prev) === pending.body ? '' : prev))
-      }
-      setCanRemember(true)
-      onSent(detail.message)
-    }
-    window.addEventListener(MESSAGE_SENT_EVENT, onMessageSent)
-    return () => window.removeEventListener(MESSAGE_SENT_EVENT, onMessageSent)
-  }, [user.id, conversationId, onSent])
-
-  function saveDraft(nextBody: string) {
-    setCanRemember(writeMessageDraft(user.id, conversationId, { body: nextBody, pending: pendingRef.current }))
-  }
-
-  function handleChange(event: ChangeEvent<HTMLTextAreaElement>) {
-    setBody(event.target.value)
-    setError(null)
-    saveDraft(event.target.value)
-  }
-
   // 文の長さに合わせて、入力欄の高さを広げる（1 行から、上限まで）。
   useLayoutEffect(() => {
     const input = inputRef.current
@@ -476,115 +812,11 @@ function Composer({
     }
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
-  }, [body])
-
-  const cleaned = cleanBody(body)
-
-  async function send() {
-    if (sendingRef.current || cleaned === '') {
-      // 送っている最中・空（空白だけ）のときは、何もしない。
-      return
-    }
-    // 壊れた文字（絵文字の半分など）が入っていたら、送らずに理由を出す。
-    // 送っても、サーバーは「読めない文字が入っています」と断る。先に、どこを直せばよいかが分かる文を出す。
-    // 相手のいない「半分の文字」は、文字ごとに見る読み方（u）で、Surrogate という種類の 1 文字として見つかる。
-    if (/\p{Surrogate}/u.test(body)) {
-      setError('メッセージに、使えない文字が入っています')
-      return
-    }
-    sendingRef.current = true
-    setSending(true)
-    setError(null)
-
-    // この文の合言葉。同じ文の送り直しなら前のものを使い、そうでなければ作って、送る前に覚える
-    // （送ったあとで読み込み直しても、同じものを使えるように）。
-    let pending = pendingRef.current
-    if (pending === null || pending.body !== cleaned) {
-      pending = { body: cleaned, clientKey: newClientKey() }
-      pendingRef.current = pending
-      saveDraft(body)
-    }
-    const { clientKey } = pending
-
-    try {
-      const result = await sendMessage(workspaceId, conversationId, body, clientKey)
-      if (result.ok) {
-        // 送れた。覚えてある書きかけから、この送信の分だけを消す。
-        // 会話ごと全部は消さない。返事を待っている間に、会話を移って戻り、別の文を書いていることがある
-        // （そのとき、あとから届いたこの返事で、新しい書きかけまで消してしまわないように）。
-        forgetSentMessage(user.id, conversationId, clientKey)
-        // 入力欄を空にする・一覧に出すのは、下の「送れた」という知らせを受けた入力欄が行う。
-        // 送った入力欄がもう消えていて、同じ会話の新しい入力欄が出ているときも、そちらに届く。
-        window.dispatchEvent(
-          new CustomEvent<MessageSentDetail>(MESSAGE_SENT_EVENT, {
-            detail: { userId: user.id, conversationId, clientKey, message: result.data },
-          }),
-        )
-        return
-      }
-      if (!mountedRef.current) {
-        return
-      }
-
-      const err = result.error
-      if (err.kind === 'network') {
-        // 送れなかっただけなので、文は残す。合言葉も残すので、もう一度送っても 2 つできない。
-        setError('送れませんでした。通信を確かめて、もう一度送ってください。')
-        return
-      }
-      if (err.code === 'unauthenticated') {
-        // ほかのタブでログアウトしていた。このあと、外側がログインの画面に移す。
-        // 文は上で覚えてあるので、同じ人がログインし直して戻ると、入力欄に残っている。
-        setError('ログインが切れています。ログインし直してください。')
-        return
-      }
-      if (err.code === 'user_changed') {
-        // ほかのタブで、別の人がログインしていた。サーバーは入れていない（前の人の文で、新しい人のメッセージを作らない）。
-        setError(USER_CHANGED_MESSAGE)
-        return
-      }
-      if (err.code === 'validation' && err.fields?.body !== undefined) {
-        setError(err.fields.body)
-        return
-      }
-      if (err.code === 'not_found') {
-        setError('この会話は見つかりません。送れませんでした。')
-        return
-      }
-      if (err.status === 413) {
-        // 送ったデータ全体が、サーバーの受け付ける大きさをこえた。
-        setError('メッセージのデータが大きすぎます。絵文字や記号を減らしてください')
-        return
-      }
-      if (err.code === 'client_key_mismatch' || err.code === 'bad_request') {
-        // この合言葉は、もう使えない。捨てて、次に送るときは新しい合言葉にする。
-        pendingRef.current = null
-        saveDraft(body)
-        // 送られた内容を読めなかった（bad_request）ときは、サーバーの言う理由を出す
-        // （「読めない文字が入っています」など。理由を出さないと、同じ失敗を繰り返すことになる）。
-        setError(
-          err.code === 'bad_request' && err.message !== ''
-            ? `送れませんでした。${err.message}`
-            : '送れませんでした。もう一度送ってください。',
-        )
-        return
-      }
-      setError(err.message !== '' ? err.message : '送れませんでした。少ししてから、もう一度試してください。')
-    } catch {
-      if (mountedRef.current) {
-        setError('送れませんでした。少ししてから、もう一度試してください。')
-      }
-    } finally {
-      sendingRef.current = false
-      if (mountedRef.current) {
-        setSending(false)
-      }
-    }
-  }
+  }, [body, inputRef])
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    void send()
+    onSend()
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -601,34 +833,43 @@ function Composer({
       return
     }
     event.preventDefault()
-    void send()
+    onSend()
   }
 
+  // 入力欄が指す説明の文。出ている文だけを指す（ない文を指さない）。
+  const describedBy = [error !== null ? 'composer-error' : null, hasFailed ? 'composer-blocked' : null]
+    .filter((id) => id !== null)
+    .join(' ')
+
   return (
-    <form className="composer" onSubmit={handleSubmit} noValidate>
+    <form className="composer" ref={formRef} onSubmit={handleSubmit} noValidate>
       <div className="composer-row">
         <textarea
           ref={inputRef}
           aria-label="メッセージ"
-          // エラーの文は、エラーがあるときだけ画面に出る。ないときに id を指すと、ない要素を指すことになるので付けない。
-          aria-describedby={error !== null ? 'composer-error' : undefined}
+          aria-describedby={describedBy !== '' ? describedBy : undefined}
           aria-invalid={error !== null}
           rows={1}
           value={body}
-          onChange={handleChange}
+          onChange={onChange}
           onKeyDown={handleKeyDown}
-          // 送っている間は、書き換えられないようにする（送った文と、入力欄の文がずれないように）。
+          // 薄いメッセージがある間は、書き換えられないようにする。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
-          readOnly={sending}
+          readOnly={locked}
           placeholder="メッセージを書く"
         />
-        <button type="submit" className="primary" disabled={sending || cleaned === ''}>
-          {sending ? '送っています…' : '送信'}
+        <button type="submit" className="primary" disabled={locked || cleanBody(body) === ''}>
+          送信
         </button>
       </div>
       {error !== null && (
         <p id="composer-error" className="field-error" role="alert">
           {error}
+        </p>
+      )}
+      {hasFailed && (
+        <p id="composer-blocked" role="status" className="info-box">
+          送れなかったメッセージがあります。「もう一度送る」か「取り消す」を選ぶと、次のメッセージを書けます。
         </p>
       )}
       {!canRemember && (

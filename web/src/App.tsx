@@ -10,6 +10,7 @@ import { LoginPage } from './pages/LoginPage.tsx'
 import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
 import { WorkspacePage } from './pages/WorkspacePage.tsx'
+import { ConnectionBanner, RealtimeProvider } from './realtime/RealtimeProvider.tsx'
 import { useWorkspaces } from './workspaces/context.ts'
 import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
 
@@ -67,9 +68,19 @@ function SignedInLayout() {
       {(user) => (
         // key に人の番号を渡す。ほかのタブで別の人にログインし直したら、一覧も中の画面も作り直す
         // （前の人のワークスペース・作りかけの名前を、出したままにしない。F-21）。
-        <WorkspacesProvider key={user.id}>
-          <Outlet context={user} />
-        </WorkspacesProvider>
+        // RealtimeProvider は、つなぎっぱなしの線（WebSocket）を 1 本張る。これも key が人の番号なので、
+        // 人が変わったら、前の人の線を閉じて、新しい人の線を張り直す（機能定義書の 2.1）。
+        <RealtimeProvider key={user.id} userId={user.id}>
+          <WorkspacesProvider>
+            <div className="signed-in">
+              {/* 線が切れている間だけ出る帯（C-06）。 */}
+              <ConnectionBanner />
+              <div className="signed-in-body">
+                <Outlet context={user} />
+              </div>
+            </div>
+          </WorkspacesProvider>
+        </RealtimeProvider>
       )}
     </RequireAuth>
   )

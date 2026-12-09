@@ -170,7 +170,8 @@ button {
   cursor: pointer;
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   cursor: default;
   opacity: 0.6;
 }
@@ -495,6 +496,60 @@ button.secondary {
 .msg-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 送っている・送れなかったメッセージ（C-07）。薄い色で出す。
+   透かして薄くすると、暗い背景で読みにくくなるので、薄いほうの文字の色を使う。 */
+.msg-body-pending {
+  color: var(--text-sub);
+  font-style: italic;
+}
+
+.msg-pending-note {
+  color: var(--text-sub);
+  font-size: 13px;
+}
+
+.msg-failed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+/* ---- ログインしたあとの画面の外側と、接続が切れたときの帯（C-06） ---- */
+
+/* 帯を上に、画面をその下に置く。帯が出ても、画面の高さが窓からはみ出さないようにする。 */
+.signed-in {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.signed-in-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.signed-in-body > .ws-layout {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+/* 黄色い帯。色だけに頼らず、文で伝える。 */
+.connection-banner {
+  margin: 0;
+  padding: 8px 16px;
+  background: #4a3a0c;
+  color: #ffe08a;
+  border-bottom: 1px solid #8a6d1a;
+  text-align: center;
+  font-size: 14px;
 }
 
 /* 入力欄。会話の列の一番下に置く。 */
