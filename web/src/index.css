@@ -377,6 +377,162 @@ button.secondary {
   margin: 0;
 }
 
+/* ---- メッセージの一覧と入力欄（F-11・S-05） ---- */
+
+/* 開いたときの読みこみに失敗したときの知らせ。 */
+.msg-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+/* いちばん上の「さらに古いメッセージを読みこむ」。 */
+.msg-older {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 12px;
+}
+
+.msg-older button.secondary {
+  align-self: center;
+}
+
+.msg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* まとめられた続きは、行の間をつめる。名前を出す行の前は、少し空ける。 */
+.msg {
+  padding: 1px 0;
+}
+
+.msg-head {
+  padding-top: 10px;
+}
+
+/* 日付の線。左右に線を引き、まん中に日付を置く。 */
+.msg-date {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.msg-date::before,
+.msg-date::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.msg-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+/* アバター（画像がないので、表示名の最初の 1 文字の丸）。 */
+.msg-avatar,
+.msg-avatar-space {
+  flex: none;
+  width: 36px;
+}
+
+.msg-avatar {
+  height: 36px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+
+.msg-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.msg-meta {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.msg-name {
+  overflow-wrap: anywhere;
+}
+
+.msg-meta time {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+/* まとめられた続きの時刻は、見た目には出さない（読み上げには残す）。 */
+.msg-time-quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 本文。改行と続いた空白は、入れたまま出す。長い英字や URL でも、枠からはみ出さない。 */
+.msg-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 入力欄。会話の列のいちばん下に置く。 */
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.composer p {
+  margin: 0;
+}
+
+.composer-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  /* 高さは、文の長さに合わせてプログラムが決める。手で引っぱって変える印は出さない。 */
+  resize: none;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  font: inherit;
+  color: inherit;
+  line-height: 1.5;
+}
+
+.composer textarea::placeholder {
+  color: var(--text-sub);
+}
+
+.composer button {
+  flex: none;
+}
+
 /* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
 @media (max-width: 767px) {
   :root {

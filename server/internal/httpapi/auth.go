@@ -285,8 +285,13 @@ func (a *authHandlers) clearSessionCookie(w http.ResponseWriter) {
 
 // decodeBody は、送られた JSON を読む。読めないときは返事を書いて false を返す。
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeBodyLimit(w, r, dst, maxBodyBytes)
+}
+
+// decodeBodyLimit は、上限の大きさを決めて、送られた JSON を読む。
+func decodeBodyLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	// 大きすぎる入力は、読み切る前に止める（メモリーを使い切らされないように）。
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

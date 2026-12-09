@@ -34,6 +34,11 @@ export function stubServer(handlers: Handlers) {
     const headers = Object.fromEntries(new Headers(init?.headers).entries())
     calls.push({ key, body, headers })
     const handler = all[key]
+    // メッセージを開いたときの読みこみ（何も付けない GET）は、決めていないときは「0 件」と答える
+    // （メインの画面を開くと必ず呼ばれるので、メッセージに関わらないテストが、毎回決めなくてよいように）。
+    if (handler === undefined && /^GET \/api\/workspaces\/\d+\/conversations\/\d+\/messages$/.test(key)) {
+      return json(200, { messages: [], has_older: false, has_newer: false })
+    }
     if (handler === undefined) {
       throw new Error(`決めていない呼び出し: ${key}`)
     }

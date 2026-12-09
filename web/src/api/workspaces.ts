@@ -28,12 +28,12 @@ export type CreatedWorkspace = {
   generalConversationId: number
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
+export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 // 番号として使える数か（1 以上の整数）。
-function isId(v: unknown): v is number {
+export function isId(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 }
 
@@ -62,7 +62,7 @@ function toConversation(v: unknown): Conversation | null {
 
 // 一覧の中身を 1 つずつ直す。1 つでも形がちがえば、全体を null にする
 // （読めたものだけを出すと、「入っているのに出ない」ワークスペースができて、気づけない）。
-function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[] | null {
+export function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[] | null {
   if (!Array.isArray(v)) {
     return null
   }
@@ -79,7 +79,7 @@ function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[] | null
 
 // 成功の返事を直す。中身が読めないときは、届かなかったとき（network）と同じ結果にする
 // （あいだの仕組みが、別の返事を返したとき）。
-function convertResult<T>(result: ApiResult<unknown>, convert: (data: unknown) => T | null): ApiResult<T> {
+export function convertResult<T>(result: ApiResult<unknown>, convert: (data: unknown) => T | null): ApiResult<T> {
   if (!result.ok) {
     return result
   }
