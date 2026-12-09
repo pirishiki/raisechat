@@ -13,7 +13,7 @@ import (
 const (
 	codeNotFound      = "not_found"       // ない・開けない（あるかどうかは教えない。C-02）
 	codeClientKeyUsed = "client_key_used" // 同じ合言葉で前に作ったものが、もう開けない
-	codeUserChanged   = "user_changed"    // 画面が思っている人と、ログインの札の人がちがう（別のタブで入れかわった）
+	codeUserChanged   = "user_changed"    // 画面が思っている人と、ログインの札の人が違う（別のタブで入れ替わった）
 )
 
 type workspaceResponse struct {
@@ -71,7 +71,7 @@ func (a *authHandlers) requireUser(w http.ResponseWriter, r *http.Request) (auth
 const expectedUserHeader = "X-RaiseChat-User"
 
 // checkExpectedUser は、画面が思っている人と、ログインの札の人が同じかを確かめる（機能定義書の C-11）。
-// ちがうときは、返事（409）を書いて false を返す。
+// 違うときは、返事（409）を書いて false を返す。
 //
 // なぜ要るか：ログインの札（Cookie）は、ブラウザの全部のタブで 1 つ。別のタブでログアウトして
 // 別の人でログインすると、開いたままの古い画面は前の人のままなのに、そこからの呼び出しには新しい人の札が付く。
@@ -148,7 +148,7 @@ func (h *workspaceHandlers) create(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case errors.Is(err, workspace.ErrBadClientKey):
-		// 画面のプログラムのまちがい。入力した人には直せないので、入力のエラーとは分ける。
+		// 画面のプログラムの間違い。入力した人には直せないので、入力のエラーとは分ける。
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 		return
 	case errors.Is(err, workspace.ErrClientKeyUsed):
@@ -173,7 +173,7 @@ func (h *workspaceHandlers) create(w http.ResponseWriter, r *http.Request) {
 }
 
 // get は、ワークスペース 1 つと、その中で自分が入っているチャンネルを返す。
-// ない・メンバーでない・番号の形がちがうときは、どれも同じ 404（あるかどうかを教えない。C-02）。
+// ない・メンバーでない・番号の形が違うときは、どれも同じ 404（あるかどうかを教えない。C-02）。
 func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.auth.requireUser(w, r)
 	if !ok {
@@ -205,7 +205,7 @@ func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// parseID は、URL の中の番号を読む。1 以上の数字を、ふつうの書き方で書いたものだけを受けつける。
+// parseID は、URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける。
 // 「+3」「03」「3.0」のような、同じ数を表す別の書き方は断る（1 つの場所に、URL が何通りもできないように）。
 func parseID(s string) (int64, bool) {
 	id, err := strconv.ParseInt(s, 10, 64)

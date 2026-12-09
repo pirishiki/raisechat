@@ -9,7 +9,7 @@ export function LogoutButton() {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う。
-  // submitting（画面の表示用）は、書きかえが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
+  // submitting（画面の表示用）は、書き換えが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
   const submittingRef = useRef(false)
 
   async function handleLogout() {
@@ -29,7 +29,7 @@ export function LogoutButton() {
       const alreadyOut = !result.ok && result.error.kind === 'http' && result.error.code === 'unauthenticated'
       if (result.ok || alreadyOut) {
         // ログインしていない状態にする。ログインの画面への移動は、画面の外側（RequireAuth）が行う。
-        // 待っている間に別の人の画面に切りかわっていたら、何も変えない（番号を渡して、中で比べる）。
+        // 待っている間に別の人の画面に切り替わっていたら、何も変えない（番号を渡して、中で比べる）。
         setLoggedOut(userId)
         return
       }

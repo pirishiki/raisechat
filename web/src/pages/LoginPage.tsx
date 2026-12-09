@@ -14,11 +14,11 @@ function errorMessage(error: ApiError): string {
   }
   switch (error.code) {
     case 'invalid_credentials':
-      return 'ユーザー ID かパスワードがちがいます。'
+      return 'ユーザー ID かパスワードが違います。'
     case 'locked': {
       // 残りは分に直して切り上げる（30 秒残っているのに「0 分」と言わない）。
       const minutes = Math.max(1, Math.ceil((error.retryAfterSeconds ?? 0) / 60))
-      return `まちがいが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`
+      return `間違いが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`
     }
     default:
       return error.message !== '' ? error.message : 'ログインできませんでした。少ししてから、もう一度試してください。'
@@ -35,7 +35,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う。
-  // submitting（画面の表示用）は、書きかえが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
+  // submitting（画面の表示用）は、書き換えが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
   const submittingRef = useRef(false)
   const passwordRef = useRef<HTMLInputElement>(null)
 
@@ -51,17 +51,17 @@ export function LoginPage() {
       return
     }
     submittingRef.current = true
-    // 送る前に、パスワードをかくした状態に戻す（A-09）。
-    // 見せたまま（ふつうの文字の入力のまま）送ると、ブラウザがパスワードの入力だと分からず、
-    // 保存の案内が出なかったり、入力の履歴にパスワードが残ったりするおそれがある。
-    // flushSync は「いますぐ画面に反映する」。ふつうの書きかえは少しあとになり、送るのに間に合わないため。
+    // 送る前に、パスワードを隠した状態に戻す（A-09）。
+    // 見せたまま（普通の文字の入力のまま）送ると、ブラウザがパスワードの入力だと分からず、
+    // 保存の案内が出なかったり、入力の履歴にパスワードが残ったりする恐れがある。
+    // flushSync は「いますぐ画面に反映する」。普通の書き換えは少しあとになり、送るのに間に合わないため。
     flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
     setError(null)
     try {
       const result = await login(loginId, password)
       if (result.ok) {
-        // ログインした状態にする。行き先（戻り先か、ふつうの行き先）への移動は、この画面の外側（GuestOnly）が行う。
+        // ログインした状態にする。行き先（戻り先か、普通の行き先）への移動は、この画面の外側（GuestOnly）が行う。
         setUser(result.data)
         return
       }
@@ -75,7 +75,7 @@ export function LoginPage() {
         return
       }
       setError(errorMessage(result.error))
-      // パスワードがちがったときは、入れ直せるように空にして、そこへ移す。
+      // パスワードが違ったときは、入れ直せるように空にして、そこへ移す。
       // 送れなかったときは、入力をそのまま残す（もう一度押すだけですむように）。
       if (result.error.kind === 'http' && result.error.code === 'invalid_credentials') {
         setPassword('')

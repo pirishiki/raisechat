@@ -14,12 +14,12 @@ services:
       - "127.0.0.1:5434:5432"
     volumes:
       # PostgreSQL 18 のイメージは、データを /var/lib/postgresql/18/docker に置く（17 までは /var/lib/postgresql/data）。
-      # 差しこみ先を 1 つ上の /var/lib/postgresql にしないと、データがボリュームの外に書かれ、入れ物を作り直すと消える。
+      # 差し込み先を 1 つ上の /var/lib/postgresql にしないと、データがボリュームの外に書かれ、入れ物を作り直すと消える。
       # ボリュームの名前も新しくした（17 の形のデータが入った古い db-data を、18 が読もうとして起動に失敗しないように）。
       - db-data-pg18:/var/lib/postgresql
     healthcheck:
       # -h 127.0.0.1 を付けて、ネットワークの口で確かめる。
-      # 付けないと、最初の起動のとちゅう（テスト用の DB を作っている間だけ動く仮の DB）でも「準備できた」と出てしまい、
+      # 付けないと、最初の起動の途中（テスト用の DB を作っている間だけ動く仮の DB）でも「準備できた」と出てしまい、
       # テスト用の DB がまだないうちにテストが始まることがある。
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U raisechat -d raisechat"]
       interval: 5s

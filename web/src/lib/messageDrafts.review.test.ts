@@ -40,7 +40,7 @@ describe('forgetSentMessage：送れた送信の分だけを消す', () => {
     expect(readMessageDraft(1, 7)).toEqual({ body: '', pending: null })
   })
 
-  it('返事を待つ間に文を書きかえていたら、合言葉だけ忘れて、文は残す', () => {
+  it('返事を待つ間に文を書き換えていたら、合言葉だけ忘れて、文は残す', () => {
     writeMessageDraft(1, 7, { body: 'B', pending: { body: 'A', clientKey: KEY_1 } })
     forgetSentMessage(1, 7, KEY_1)
     expect(readMessageDraft(1, 7)).toEqual({ body: 'B', pending: null })

@@ -30,7 +30,7 @@ CREATE INDEX sessions_expires_at_idx ON sessions (expires_at);
 -- ユーザーから札をたどるときに使う（外部キーの相手側）。
 CREATE INDEX sessions_user_id_idx ON sessions (user_id);
 
--- ログインをまちがえた回数。登録されていない ID でも記録する（ID があるかどうかを教えないため）。
+-- ログインを間違えた回数。登録されていない ID でも記録する（ID があるかどうかを教えないため）。
 CREATE TABLE login_failures (
     login_id       text PRIMARY KEY CHECK (login_id ~ '^[a-z0-9_]{3,20}$'),
     fail_count     integer NOT NULL CHECK (fail_count >= 0),

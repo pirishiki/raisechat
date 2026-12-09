@@ -14,7 +14,7 @@ import (
 )
 
 // テストの決まりは workspace のテストと同じ：表を空にせず、テストごとに重ならないユーザー・ワークスペースを作り、
-// その会話の行だけを数える。見えない文字・NUL・こわれた文字は、ソースに直接書かない。
+// その会話の行だけを数える。見えない文字・NUL・壊れた文字は、ソースに直接書かない。
 // wsKey・wsCount・wsUserID・wsNoStore・wsWantError・wsMustCreate・itoa・meID・expectHeader は、
 // 同じパッケージの workspace_test.go・expected_user_test.go のものをそのまま使う。
 
@@ -212,7 +212,7 @@ func TestMessageAPINormalizesBody(t *testing.T) {
 	if m := e.mustSend(t, "  \r\n1 行目\r\n2 行目\t末尾  \n"); m.Body != "1 行目\n2 行目\t末尾" {
 		t.Errorf("本文 = %q", m.Body)
 	}
-	// HTML のタグは、サーバーでは書きかえない（表示のときに文字のまま出す。C-10）。
+	// HTML のタグは、サーバーでは書き換えない（表示のときに文字のまま出す。C-10）。
 	if m := e.mustSend(t, "<script>alert(1)</script>"); m.Body != "<script>alert(1)</script>" {
 		t.Errorf("本文 = %q", m.Body)
 	}
@@ -236,12 +236,12 @@ func TestMessageAPIReplay(t *testing.T) {
 	_ = json.Unmarshal(first.Body.Bytes(), &a)
 	_ = json.Unmarshal(second.Body.Bytes(), &b)
 	if a != b {
-		t.Errorf("返事がちがう: %+v / %+v", a, b)
+		t.Errorf("返事が違う: %+v / %+v", a, b)
 	}
-	// 前後の空白だけちがう本文は、同じ送信。
+	// 前後の空白だけ違う本文は、同じ送信。
 	third := e.post(t, "  こんにちは \n", key)
 	if third.Code != http.StatusOK {
-		t.Errorf("前後の空白だけちがう 3 回目 = %d（%s）、200 のはず", third.Code, third.Body.String())
+		t.Errorf("前後の空白だけ違う 3 回目 = %d（%s）、200 のはず", third.Code, third.Body.String())
 	}
 	if n := e.rows(t); n != 1 {
 		t.Errorf("行 = %d、ほしいのは 1", n)
@@ -251,15 +251,15 @@ func TestMessageAPIReplay(t *testing.T) {
 	}
 }
 
-// 同じ合言葉で本文か会話がちがう → 409 client_key_mismatch。何も入らず、last_seq も進まない。
+// 同じ合言葉で本文か会話が違う → 409 client_key_mismatch。何も入らず、last_seq も進まない。
 func TestMessageAPIClientKeyMismatch(t *testing.T) {
 	e := newMsgEnv(t)
 	key := wsKey(t)
-	if rec := e.post(t, "さいしょの文", key); rec.Code != http.StatusCreated {
+	if rec := e.post(t, "最初の文", key); rec.Code != http.StatusCreated {
 		t.Fatalf("1 回目 = %d", rec.Code)
 	}
 
-	wsWantError(t, e.post(t, "ちがう文", key), http.StatusConflict, "client_key_mismatch")
+	wsWantError(t, e.post(t, "違う文", key), http.StatusConflict, "client_key_mismatch")
 
 	// 同じ人が入っている、同じワークスペースの別の会話。
 	var other int64
@@ -270,7 +270,7 @@ func TestMessageAPIClientKeyMismatch(t *testing.T) {
 	if _, err := e.pool.Exec(context.Background(), `INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)`, other, e.uid); err != nil {
 		t.Fatal(err)
 	}
-	rec := call(t, e.h, http.MethodPost, msgPath(e.wid, other, ""), map[string]string{"body": "さいしょの文", "client_key": key}, e.c, nil)
+	rec := call(t, e.h, http.MethodPost, msgPath(e.wid, other, ""), map[string]string{"body": "最初の文", "client_key": key}, e.c, nil)
 	wsWantError(t, rec, http.StatusConflict, "client_key_mismatch")
 
 	if n := e.rows(t); n != 1 {
@@ -362,7 +362,7 @@ func TestMessageAPIValidation(t *testing.T) {
 	}
 }
 
-// 合言葉の形がちがう・ない・読めない JSON → 400 bad_request。何も入らない。
+// 合言葉の形が違う・ない・読めない JSON → 400 bad_request。何も入らない。
 func TestMessageAPIBadRequest(t *testing.T) {
 	e := newMsgEnv(t)
 	good := wsKey(t)
@@ -387,8 +387,8 @@ func TestMessageAPIBadRequest(t *testing.T) {
 			wsWantError(t, rec, http.StatusBadRequest, "bad_request")
 		})
 	}
-	// こわれた文字（UTF-8 でない・相手のいないサロゲート）は、400 か 422 のどちらかで断り、入れない。
-	// （F-11 の表は「使えない文字」の 422 だが、auth・workspace の読みこみ部分は 400 にしているため、どちらも許す）
+	// 壊れた文字（UTF-8 でない・相手のいないサロゲート）は、400 か 422 のどちらかで断り、入れない。
+	// （F-11 の表は「使えない文字」の 422 だが、auth・workspace の読み込み部分は 400 にしているため、どちらも許す）
 	for label, raw := range map[string]string{
 		"UTF-8 でない":    "{\"body\":\"\xff\xfe\",\"client_key\":\"" + good + "\"}",
 		"相手のいないサロゲート":  `{"body":"\ud800","client_key":"` + good + `"}`,
@@ -483,7 +483,7 @@ func TestMessageAPIPaging(t *testing.T) {
 	}
 }
 
-// before・after の書き方がふつうでない・両方ある → 400 bad_request。
+// before・after の書き方が普通でない・両方ある → 400 bad_request。
 func TestMessageAPIBadQuery(t *testing.T) {
 	e := newMsgEnv(t)
 	e.mustSend(t, "あ")
@@ -507,7 +507,7 @@ func TestMessageAPIBadQuery(t *testing.T) {
 	}
 }
 
-// 入っていない人・ほかのワークスペースの会話・ない番号・形がちがう番号・やめた人 → 404 not_found で、中身は全部同じ。
+// 入っていない人・ほかのワークスペースの会話・ない番号・形が違う番号・やめた人 → 404 not_found で、中身は全部同じ。
 func TestMessageAPINotFoundAllSame(t *testing.T) {
 	e := newMsgEnv(t)
 	mine := e.mustSend(t, "自分の")
@@ -570,7 +570,7 @@ func TestMessageAPINotFoundAllSame(t *testing.T) {
 			if i == 0 && method == http.MethodGet {
 				first = rec.Body.String()
 			} else if rec.Body.String() != first {
-				t.Errorf("%s %s: 中身がちがう: %s / %s", method, tc.name, rec.Body.String(), first)
+				t.Errorf("%s %s: 中身が違う: %s / %s", method, tc.name, rec.Body.String(), first)
 			}
 		}
 	}
@@ -618,7 +618,7 @@ func TestMessageAPILeftAndRemoved(t *testing.T) {
 	}
 }
 
-// ログインしていない → 401。POST は、入力がこわれていても 401（先にログインを確かめる）。
+// ログインしていない → 401。POST は、入力が壊れていても 401（先にログインを確かめる）。
 func TestMessageAPIUnauthenticated(t *testing.T) {
 	e := newMsgEnv(t)
 
@@ -626,7 +626,7 @@ func TestMessageAPIUnauthenticated(t *testing.T) {
 	wsWantError(t, call(t, e.h, http.MethodGet, msgPath(e.wid, e.cid, "before=abc"), nil, nil, nil), http.StatusUnauthorized, "unauthenticated")
 	wsWantError(t, call(t, e.h, http.MethodGet, "/api/workspaces/abc/conversations/abc/messages", nil, nil, nil), http.StatusUnauthorized, "unauthenticated")
 	for label, body := range map[string]any{
-		"ふつうの送信":    map[string]string{"body": "あ", "client_key": wsKey(t)},
+		"普通の送信":     map[string]string{"body": "あ", "client_key": wsKey(t)},
 		"読めない JSON": `{"body":`,
 		"空の本文":      map[string]string{"body": "", "client_key": wsKey(t)},
 		"合言葉がない":    `{"body":"あ"}`,
@@ -642,7 +642,7 @@ func TestMessageAPIUnauthenticated(t *testing.T) {
 	}
 }
 
-// 画面が思っている人と札の人がちがう（X-RaiseChat-User）→ 409 user_changed。何も入らない（C-11）。
+// 画面が思っている人と札の人が違う（X-RaiseChat-User）→ 409 user_changed。何も入らない（C-11）。
 func TestMessageAPIUserChanged(t *testing.T) {
 	e := newMsgEnv(t)
 	cookieA := signup(t, e.h, newID(t))
@@ -661,7 +661,7 @@ func TestMessageAPIUserChanged(t *testing.T) {
 		t.Errorf("断ったのに last_seq が進みました: %d", n)
 	}
 
-	// 番号が合っていれば、ふつうに送れる。
+	// 番号が合っていれば、普通に送れる。
 	rec = call(t, e.h, http.MethodPost, msgPath(e.wid, e.cid, ""), map[string]string{"body": "合っている", "client_key": wsKey(t)}, e.c, expectHeader(e.uid))
 	if rec.Code != http.StatusCreated {
 		t.Errorf("合っている番号の送信 = %d（%s）、201 のはず", rec.Code, rec.Body.String())
@@ -699,7 +699,7 @@ func TestMessageAPINoStore(t *testing.T) {
 
 	wsNoStore(t, e.post(t, "あ", key), "201")
 	wsNoStore(t, e.post(t, "あ", key), "200（2 回目）")
-	wsNoStore(t, e.post(t, "ちがう", key), "409")
+	wsNoStore(t, e.post(t, "違う", key), "409")
 	wsNoStore(t, e.post(t, "", wsKey(t)), "422")
 	wsNoStore(t, e.post(t, "あ", "short"), "400")
 	wsNoStore(t, e.get(t, ""), "読む 200")

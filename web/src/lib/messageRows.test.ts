@@ -57,7 +57,7 @@ describe('toRows（名前を出すか・日付の線）', () => {
     expect(rows.map((r) => r.showHeader)).toEqual([true, false, false, false])
   })
 
-  it('前のメッセージと人がちがうときは、間が短くても名前を出す。戻ってきたときも出す', () => {
+  it('前のメッセージと人が違うときは、間が短くても名前を出す。戻ってきたときも出す', () => {
     const rows = toRows([m(1, 1, iso(10, 0)), m(2, 2, iso(10, 1)), m(3, 1, iso(10, 2))])
     expect(rows.map((r) => r.showHeader)).toEqual([true, true, true])
     expect(rows[1]?.dateLine).toBeNull()
@@ -81,13 +81,13 @@ describe('toRows（名前を出すか・日付の線）', () => {
     expect(rows.map((r) => r.dateLine)).toEqual(['2026年12月9日（水）', null, null, '2026年12月10日（木）', null])
   })
 
-  it('日付が変わるとき、前の人とちがう人でも、線を付ける', () => {
+  it('日付が変わるとき、前の人と違う人でも、線を付ける', () => {
     const rows = toRows([m(1, 1, iso(23, 59)), m(2, 2, iso(0, 0, 0, 10))])
     expect(rows[1]?.showHeader).toBe(true)
     expect(rows[1]?.dateLine).toBe('2026年12月10日（木）')
   })
 
-  it('年がかわるときも、日付の線を付ける', () => {
+  it('年が変わるときも、日付の線を付ける', () => {
     const rows = toRows([
       m(1, 1, new Date(2026, 11, 31, 23, 59).toISOString()),
       m(2, 1, new Date(2027, 0, 1, 0, 0).toISOString()),

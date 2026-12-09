@@ -26,7 +26,7 @@ import (
 const (
 	wantMsgEmpty   = "ワークスペースの名前を入れてください"
 	wantMsgTooLong = "ワークスペースの名前は 50 文字までにしてください"
-	wantMsgTooBig  = "名前のデータが大きすぎます。絵文字や記号をへらしてください"
+	wantMsgTooBig  = "名前のデータが大きすぎます。絵文字や記号を減らしてください"
 	wantMsgMarks   = "名前に、記号を重ねすぎた文字があります"
 	wantMsgControl = "名前に、改行などの見えない文字や、空白に見える文字は使えません"
 )
@@ -97,7 +97,7 @@ func ownedWorkspaces(t *testing.T, pool *pgxpool.Pool, userID int64) int {
 	return count(t, pool, `SELECT count(*) FROM workspaces WHERE created_by = $1`, userID)
 }
 
-// rowsOf は、その人にかかわる 4 つの表の行の数を返す（作った人は新しいので、ほかの人の行は混ざらない）。
+// rowsOf は、その人に関わる 4 つの表の行の数を返す（作った人は新しいので、ほかの人の行は混ざらない）。
 func rowsOf(t *testing.T, pool *pgxpool.Pool, userID int64) (workspaces, members, conversations, convMembers int) {
 	t.Helper()
 	workspaces = ownedWorkspaces(t, pool, userID)
@@ -215,7 +215,7 @@ func TestCreateNormalizesName(t *testing.T) {
 		{"前後の半角の空白", "  あい  ", "あい"},
 		{"前後の全角の空白", r(0x3000) + "あい" + r(0x3000) + r(0x3000), "あい"},
 		{"全角と半角の空白が混ざる", " " + r(0x3000) + "あい" + r(0x3000) + " ", "あい"},
-		{"とちゅうの空白は残す", "あ い", "あ い"},
+		{"途中の空白は残す", "あ い", "あ い"},
 		{"「か」＋濁点（別々）は「が」と同じ形", r(0x304B) + r(0x3099), r(0x304C)},
 		{"はじめから「が」", r(0x304C), r(0x304C)},
 	}
@@ -274,7 +274,7 @@ func TestCreateCountsEmojiAsOne(t *testing.T) {
 	}
 }
 
-// 場面 ⑤：名前が同じでも、合言葉がちがえば 2 つ作れる。
+// 場面 ⑤：名前が同じでも、合言葉が違えば 2 つ作れる。
 func TestCreateSameNameTwice(t *testing.T) {
 	svc, pool := newTestService(t)
 	uid := newUser(t, pool)
@@ -309,7 +309,7 @@ func TestCreateRejectsBadNames(t *testing.T) {
 		{"改行入り", "あ\nい", wantMsgControl},
 		{"改行（CR）入り", "あ\rい", wantMsgControl},
 		{"幅のない空白だけ", r(0x200B), wantMsgControl},
-		{"幅のない空白がとちゅうにある", "あ" + r(0x200B) + "い", wantMsgControl},
+		{"幅のない空白が途中にある", "あ" + r(0x200B) + "い", wantMsgControl},
 		{"向きを変える文字", "あい" + r(0x202E), wantMsgControl},
 		{"ハングルのうめ草", "あ" + r(0x3164), wantMsgControl},
 		{"50 文字以内で 1,024 バイトをこえる", strings.Repeat(heavy, 30), wantMsgTooBig},
@@ -331,7 +331,7 @@ func TestCreateRejectsBadNames(t *testing.T) {
 	}
 }
 
-// 合言葉の形がちがうと断る。名前より先に確かめる。
+// 合言葉の形が違うと断る。名前より先に確かめる。
 func TestCreateBadClientKey(t *testing.T) {
 	svc, pool := newTestService(t)
 	uid := newUser(t, pool)
@@ -391,14 +391,14 @@ func TestGetNotFound(t *testing.T) {
 	}
 }
 
-// 場面 ⑩：同じ合言葉を 2 回送ると、1 つだけ。2 回目は前のものを返す（名前がちがっても前の名前）。
+// 場面 ⑩：同じ合言葉を 2 回送ると、1 つだけ。2 回目は前のものを返す（名前が違っても前の名前）。
 func TestCreateReplay(t *testing.T) {
 	svc, pool := newTestService(t)
 	ctx := context.Background()
 	uid := newUser(t, pool)
 	key := newKey(t)
 
-	first, err := svc.Create(ctx, uid, "さいしょの名前", key)
+	first, err := svc.Create(ctx, uid, "最初の名前", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,9 +410,9 @@ func TestCreateReplay(t *testing.T) {
 		t.Errorf("Replayed = %v / %v、ほしいのは false / true", first.Replayed, second.Replayed)
 	}
 	if second.Workspace.ID != first.Workspace.ID || second.GeneralConversationID != first.GeneralConversationID {
-		t.Errorf("番号がちがう: %+v / %+v", first, second)
+		t.Errorf("番号が違う: %+v / %+v", first, second)
 	}
-	if second.Workspace.Name != "さいしょの名前" {
+	if second.Workspace.Name != "最初の名前" {
 		t.Errorf("2 回目の名前 = %q、前の名前のはず", second.Workspace.Name)
 	}
 	w, m, c, cm := rowsOf(t, pool, uid)
@@ -482,7 +482,7 @@ func TestCreateConcurrentSameKey(t *testing.T) {
 			continue
 		}
 		if results[i].Workspace.ID != results[0].Workspace.ID || results[i].GeneralConversationID != results[0].GeneralConversationID {
-			t.Errorf("%d 本目の番号がちがう: %+v / %+v", i, results[i], results[0])
+			t.Errorf("%d 本目の番号が違う: %+v / %+v", i, results[i], results[0])
 		}
 		if !results[i].Replayed {
 			fresh++
@@ -584,7 +584,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	}
 }
 
-// 場面 ⑪(b)：同じ人がちがう合言葉で同時に 8 本 → 8 つできる。どれにも general が 1 つずつ、オーナーが入っている。
+// 場面 ⑪(b)：同じ人が違う合言葉で同時に 8 本 → 8 つできる。どれにも general が 1 つずつ、オーナーが入っている。
 func TestCreateConcurrentDifferentKeys(t *testing.T) {
 	svc, pool := newTestService(t)
 	uid := newUser(t, pool)
@@ -644,7 +644,7 @@ func TestCreateConcurrentDifferentKeys(t *testing.T) {
 	}
 }
 
-// 場面 ⑫：作る途中のどの段で失敗しても、その人の行が 1 つも残らない。そのあと同じ合言葉で、ふつうに作れる。
+// 場面 ⑫：作る途中のどの段で失敗しても、その人の行が 1 つも残らない。そのあと同じ合言葉で、普通に作れる。
 func TestCreateRollsBackAtEveryStep(t *testing.T) {
 	boom := errors.New("わざとの失敗")
 	for _, step := range []string{"workspace", "member", "conversation", "conversation_member"} {
@@ -712,13 +712,13 @@ func TestLeftAndKickedAreHidden(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(list) != 1 || list[0].ID != stay.Workspace.ID {
-				t.Errorf("List = %+v、のこるだけのはず", list)
+				t.Errorf("List = %+v、残るだけのはず", list)
 			}
 			if _, err := svc.Get(ctx, uid, gone.Workspace.ID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("Get: err = %v、ほしいのは ErrNotFound", err)
 			}
 			if _, err := svc.Get(ctx, uid, stay.Workspace.ID); err != nil {
-				t.Errorf("のこるほうが開けません: %v", err)
+				t.Errorf("残るほうが開けません: %v", err)
 			}
 		})
 	}
@@ -745,7 +745,7 @@ func TestListOrderedByJoinedAt(t *testing.T) {
 		t.Fatalf("入った順 = %+v", list)
 	}
 
-	// 3 つめを、いちばん前に入ったことにする。id の順なら 1 つめが先頭のまま。
+	// 3 つめを、一番前に入ったことにする。id の順なら 1 つめが先頭のまま。
 	if _, err := pool.Exec(ctx, `UPDATE workspace_members SET joined_at = now() - interval '2 days' WHERE workspace_id = $1 AND user_id = $2`,
 		third.Workspace.ID, uid); err != nil {
 		t.Fatal(err)
@@ -817,7 +817,7 @@ func TestGetConversations(t *testing.T) {
 		}
 	}
 	if !d.Conversations[0].IsGeneral || d.Conversations[1].IsGeneral || !d.Conversations[1].IsPrivate {
-		t.Errorf("印がちがう: %+v", d.Conversations)
+		t.Errorf("印が違う: %+v", d.Conversations)
 	}
 }
 
@@ -895,7 +895,7 @@ func TestDBConstraints(t *testing.T) {
 		{"同じ会話に同じ人が 2 回入る",
 			`INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)`,
 			[]any{c.GeneralConversationID, u1}, unique},
-		{"client_key の形がちがう",
+		{"client_key の形が違う",
 			`INSERT INTO workspaces (name, owner_id, created_by, client_key) VALUES ('別', $1, $1, 'short')`,
 			[]any{u1}, check},
 		{"ワークスペースの名前が空",

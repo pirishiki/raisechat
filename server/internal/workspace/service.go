@@ -26,7 +26,7 @@ const FieldName = "name"
 const (
 	msgNameEmpty        = "ワークスペースの名前を入れてください"
 	msgNameTooLong      = "ワークスペースの名前は 50 文字までにしてください"
-	msgNameTooBig       = "名前のデータが大きすぎます。絵文字や記号をへらしてください"
+	msgNameTooBig       = "名前のデータが大きすぎます。絵文字や記号を減らしてください"
 	msgNameTooManyMarks = "名前に、記号を重ねすぎた文字があります"
 	msgNameInvisible    = "名前に、改行などの見えない文字や、空白に見える文字は使えません"
 )
@@ -38,8 +38,8 @@ var clientKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 // ErrNotFound は、ワークスペースがない・メンバーでないとき。この 2 つは分けない（あることを教えない。C-02）。
 var ErrNotFound = errors.New("見つかりません")
 
-// ErrBadClientKey は、合言葉の形がちがうとき。画面のプログラムのまちがいで、入力した人には直せない。
-var ErrBadClientKey = errors.New("合言葉の形がちがいます")
+// ErrBadClientKey は、合言葉の形が違うとき。画面のプログラムの間違いで、入力した人には直せない。
+var ErrBadClientKey = errors.New("合言葉の形が違います")
 
 // ErrClientKeyUsed は、同じ合言葉で前に作ったワークスペースが、もう開けないとき（作ったあとでやめた、など）。
 // 前のものを返すと開けない場所へ送ることになり、黙って新しく作ると「前のものを返す」という決まりとずれる。
@@ -120,7 +120,7 @@ func checkName(name string) string {
 	}
 }
 
-// step は、テスト用の失敗の差しこみ口を呼ぶ。
+// step は、テスト用の失敗の差し込み口を呼ぶ。
 func (s *Service) step(name string) error {
 	if s.failAt == nil {
 		return nil
@@ -133,7 +133,7 @@ func (s *Service) step(name string) error {
 // clientKey は、画面が送信ごとに作る合言葉。同じ人から同じ合言葉がもう一度届いたら、新しく作らず、
 // 前に作ったものを返す（2 回押し・返事が届かなかったあとのやり直しで、2 つできないように。C-04）。
 //
-// 名前が決まりに合わないときは *ValidationError、合言葉の形がちがうときは ErrBadClientKey を返す。
+// 名前が決まりに合わないときは *ValidationError、合言葉の形が違うときは ErrBadClientKey を返す。
 func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey string) (Created, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Created{}, ErrBadClientKey
@@ -211,8 +211,8 @@ func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey s
 // replay は、同じ合言葉で前に作ったワークスペースを読んで返す。
 func (s *Service) replay(ctx context.Context, tx pgx.Tx, userID int64, clientKey string) (Created, error) {
 	created := Created{Replayed: true}
-	// 前に作ったものを、いまも開けるときだけ返す（メンバーとして入っていて、全員のチャンネルがある）。
-	// 名前は、前に作ったときのものを返す（今回送られた名前がちがっていても、作り直さない）。
+	// 前に作ったものを、今も開けるときだけ返す（メンバーとして入っていて、全員のチャンネルがある）。
+	// 名前は、前に作ったときのものを返す（今回送られた名前が違っていても、作り直さない）。
 	err := tx.QueryRow(ctx,
 		`SELECT w.id, w.name, c.id
 		   FROM workspaces w
@@ -230,7 +230,7 @@ func (s *Service) replay(ctx context.Context, tx pgx.Tx, userID int64, clientKey
 }
 
 // List は、その人が入っているワークスペースを、入った順（古い順）に返す。
-// やめた・キックされたものは入れない。先頭が「いちばん前に入ったワークスペース」（F-02）。
+// やめた・キックされたものは入れない。先頭が「一番前に入ったワークスペース」（F-02）。
 func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT w.id, w.name
@@ -256,8 +256,8 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 // Get は、ワークスペース 1 つと、その中で自分が入っているチャンネルを返す。
 // ワークスペースがない・メンバーでない（やめた・キックされた）ときは ErrNotFound を返す。
 func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, error) {
-	// 2 つの読みこみ（ワークスペースと、チャンネルの一覧）を、同じ瞬間の DB の中身で行う。
-	// 別々に読むと、あいだにキックされたときに「ワークスペースは見えるのにチャンネルが 0 個」という、
+	// 2 つの読み込み（ワークスペースと、チャンネルの一覧）を、同じ瞬間の DB の中身で行う。
+	// 別々に読むと、間にキックされたときに「ワークスペースは見えるのにチャンネルが 0 個」という、
 	// どの瞬間にもなかった組み合わせを返すことがある。
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {
-		return Detail{}, fmt.Errorf("読みこみを終えられません: %w", err)
+		return Detail{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return detail, nil
 }

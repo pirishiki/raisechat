@@ -6,7 +6,7 @@ import { LocationProbe } from './LocationProbe.tsx'
 
 // 画面のテストで、いくつものテストファイルが使う手伝いの部品。
 
-// ---- にせもののサーバー ----
+// ---- 偽物のサーバー ----
 
 // 第 2 引数は、呼び出しをやめる合図。返事をしないサーバーが、やめられたことを知るために使う。
 export type Handler = (body: unknown, signal?: AbortSignal | null) => Response | Promise<Response>
@@ -21,7 +21,7 @@ export function json(status: number, body: unknown): Response {
 export const loggedIn: Handler = () => json(200, { user: taro })
 export const notLoggedIn: Handler = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
 
-// fetch をにせものにする。「POST /api/login」のような名前ごとに、返事を決める。
+// fetch を偽物にする。「POST /api/login」のような名前ごとに、返事を決める。
 // 決めていない呼び出しが来たら、テストを失敗させる（知らない呼び出しを見のがさない）。
 // ただし GET /api/workspaces だけは、決めていないときは「入っているワークスペースが 0 個」と答える。
 export function stubServer(handlers: Handlers) {
@@ -30,11 +30,11 @@ export function stubServer(handlers: Handlers) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? 'GET'} ${String(input)}`
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
-    // 送られたヘッダーも残す（「だれのつもりで送ったか」の番号を確かめるため）。
+    // 送られたヘッダーも残す（「誰のつもりで送ったか」の番号を確かめるため）。
     const headers = Object.fromEntries(new Headers(init?.headers).entries())
     calls.push({ key, body, headers })
     const handler = all[key]
-    // メッセージを開いたときの読みこみ（何も付けない GET）は、決めていないときは「0 件」と答える
+    // メッセージを開いたときの読み込み（何も付けない GET）は、決めていないときは「0 件」と答える
     // （メインの画面を開くと必ず呼ばれるので、メッセージに関わらないテストが、毎回決めなくてよいように）。
     if (handler === undefined && /^GET \/api\/workspaces\/\d+\/conversations\/\d+\/messages$/.test(key)) {
       return json(200, { messages: [], has_older: false, has_newer: false })

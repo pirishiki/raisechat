@@ -9,20 +9,20 @@ CREATE TABLE workspaces (
     name       text NOT NULL CHECK (name <> ''),
     -- オーナー。メンバーの表の印ではなく、この 1 つの列で持つ（オーナーが 0 人・2 人の形を作れないように。A-02）。
     owner_id   bigint NOT NULL REFERENCES users (id),
-    -- 作った人。オーナーをゆずっても変えない。
+    -- 作った人。オーナーを譲っても変えない。
     created_by bigint NOT NULL REFERENCES users (id),
     -- 作る送信ごとに画面が作る合言葉。同じ送信が 2 回届いても、1 つしか作らないために使う（C-04・Q-25）。
     client_key text NOT NULL CHECK (client_key ~ '^[A-Za-z0-9_-]{16,64}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
     -- 重なりを見る相手は、オーナーではなく作った人。
-    -- オーナーをゆずったときに、ゆずられた人の合言葉と重なって失敗することがないようにするため。
+    -- オーナーを譲ったときに、譲られた人の合言葉と重なって失敗することがないようにするため。
     UNIQUE (created_by, client_key)
 );
 
 -- オーナーからワークスペースをたどるときに使う（外部キーの相手側）。
 CREATE INDEX workspaces_owner_id_idx ON workspaces (owner_id);
 
--- だれがどのワークスペースに入っているか。
+-- 誰がどのワークスペースに入っているか。
 -- やめた・キックされたときは、行を消さずに status を変える（過去のメッセージに名前を出し続けるため）。
 CREATE TABLE workspace_members (
     workspace_id bigint NOT NULL REFERENCES workspaces (id),
@@ -49,10 +49,10 @@ CREATE TABLE conversations (
     is_general   boolean NOT NULL DEFAULT false,
     dm_user_a    bigint REFERENCES users (id),
     dm_user_b    bigint REFERENCES users (id),
-    -- この会話でいちばん新しいメッセージの通し番号（D-04）。
+    -- この会話で一番新しいメッセージの通し番号（D-04）。
     last_seq     bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
     created_at   timestamptz NOT NULL DEFAULT now(),
-    -- チャンネルなら名前があり DM の 2 人は空、DM ならその逆、という形だけを受けつける。
+    -- チャンネルなら名前があり DM の 2 人は空、DM ならその逆、という形だけを受け付ける。
     -- DM はいつもプライベート。2 人は、番号の小さいほうを a に入れる（同じ組が、逆の順で 2 つできないように）。
     CHECK (
         (kind = 'channel' AND name IS NOT NULL AND name <> '' AND dm_user_a IS NULL AND dm_user_b IS NULL)
@@ -71,7 +71,7 @@ CREATE UNIQUE INDEX conversations_dm_pair_key ON conversations (workspace_id, dm
 -- 同じワークスペースの中で、全員のチャンネルは 1 つだけ（A-07）。
 CREATE UNIQUE INDEX conversations_general_key ON conversations (workspace_id) WHERE is_general;
 
--- だれがどの会話に入っているか・どこまで読んだか。
+-- 誰がどの会話に入っているか・どこまで読んだか。
 CREATE TABLE conversation_members (
     -- 会話が消されたら、一緒に消える（F-33）。
     conversation_id bigint NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,

@@ -1,4 +1,4 @@
-// サーバーを呼ぶ、いちばん下の部品。どの呼び出しも、ここを通す。
+// サーバーを呼ぶ、一番下の部品。どの呼び出しも、ここを通す。
 
 // 呼び出しの失敗。
 // network: サーバーに届かなかった（通信が切れている・サーバーが止まっている）
@@ -29,7 +29,7 @@ export const UNAUTHENTICATED_EVENT = 'raisechat:unauthenticated'
 //
 // どの呼び出しにも、この番号を付けて送る。ログインの札（Cookie）は、ブラウザの全部のタブで 1 つなので、
 // 別のタブでログアウトして別の人でログインすると、開いたままのこの画面は前の人のままなのに、
-// 呼び出しには新しい人の札が付く。サーバーは、番号と札の人がちがえば断る（code が user_changed）。
+// 呼び出しには新しい人の札が付く。サーバーは、番号と札の人が違えば断る（code が user_changed）。
 // こうしないと、前の人が入れた名前・文が、新しい人のものとして作られてしまう。
 let expectedUserId: number | null = null
 
@@ -136,7 +136,7 @@ async function send<T>(
     return { ok: false, error: { kind: 'network' } }
   }
 
-  // 返事の中身を読む。中身がない（204）・JSON でない（あいだの仕組みのエラーの画面など）ときは undefined。
+  // 返事の中身を読む。中身がない（204）・JSON でない（間の仕組みのエラーの画面など）ときは undefined。
   let data: unknown
   try {
     const text = await res.text()
@@ -153,7 +153,7 @@ async function send<T>(
   }
 
   // サーバーのプログラムが書いたエラーには、必ず code がある。
-  // ないものは、あいだの仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
+  // ないものは、間の仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
   if (!isRecord(data) || typeof data.code !== 'string') {
     return { ok: false, error: { kind: 'network' } }
   }

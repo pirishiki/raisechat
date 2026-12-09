@@ -22,7 +22,7 @@ import (
 // テストの決まり：
 //   - ほかのパッケージのテストと同じ DB を同時に使うので、表を空にしない（TRUNCATE・条件なしの DELETE をしない）。
 //   - テストごとに、重ならないユーザー・ワークスペース・会話を作り、数えるときは「その会話の行」だけを数える。
-//   - 見えない文字・NUL・こわれた文字は、番号や \x の書き方から作る（ソースに直接書かない）。
+//   - 見えない文字・NUL・壊れた文字は、番号や \x の書き方から作る（ソースに直接書かない）。
 
 // 画面に出す文（機能定義書 F-11 の「できないとき（入力）」）。
 const (
@@ -135,7 +135,7 @@ func tAddMember(t *testing.T, pool *pgxpool.Pool, c tChat) int64 {
 	return u
 }
 
-// tAddChannel は、ワークスペースに新しいチャンネルを作る（だれも入っていない）。
+// tAddChannel は、ワークスペースに新しいチャンネルを作る（誰も入っていない）。
 func tAddChannel(t *testing.T, pool *pgxpool.Pool, wsID int64) int64 {
 	t.Helper()
 	var id int64
@@ -184,7 +184,7 @@ func tSendMany(t *testing.T, svc *Service, c tChat, n int) {
 	}
 }
 
-// tWantRange は、messages が seq の from〜to（両端をふくむ）を、小さい順に 1 つずつ並べたものかを確かめる。
+// tWantRange は、messages が seq の from〜to（両端を含む）を、小さい順に 1 つずつ並べたものかを確かめる。
 // from > to のときは「0 件」を意味する。
 func tWantRange(t *testing.T, label string, got []Message, from, to int64) {
 	t.Helper()
@@ -283,7 +283,7 @@ func TestSeqIsPerConversation(t *testing.T) {
 	}
 }
 
-// 表示名は、メッセージを送ったときのものではなく、いまの users.display_name を返す（F-03・F-11）。
+// 表示名は、メッセージを送ったときのものではなく、今の users.display_name を返す（F-03・F-11）。
 func TestDisplayNameIsCurrent(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	ctx := context.Background()
@@ -303,13 +303,13 @@ func TestDisplayNameIsCurrent(t *testing.T) {
 	if page.Messages[0].UserDisplayName != "花子" {
 		t.Errorf("あとで変えた表示名 = %q、ほしいのは「花子」", page.Messages[0].UserDisplayName)
 	}
-	// 新しく送ったものにも、いまの名前が付く。
+	// 新しく送ったものにも、今の名前が付く。
 	if m := tSend(t, svc, c, c.ownerID, "二つ目"); m.UserDisplayName != "花子" {
 		t.Errorf("新しく送ったものの表示名 = %q", m.UserDisplayName)
 	}
 }
 
-// 本文の直しかた：前後の空白と改行は取る。中の改行・タブ・絵文字はそのまま。CRLF は LF にそろえる。
+// 本文の直し方：前後の空白と改行は取る。中の改行・タブ・絵文字はそのまま。CRLF は LF にそろえる。
 func TestSendNormalizesBody(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	c := tNewChat(t, ws, pool)
@@ -329,7 +329,7 @@ func TestSendNormalizesBody(t *testing.T) {
 		{"中の空白の並びは残す", "a   b", "a   b"},
 		{"絵文字はそのまま", "こんにちは " + tChar(0x1F600) + tChar(0x1F44D), "こんにちは " + tChar(0x1F600) + tChar(0x1F44D)},
 		{"CRLF は LF になる", "1 行目\r\n2 行目\r\n3 行目", "1 行目\n2 行目\n3 行目"},
-		{"HTML のタグは書きかえない（表示のときに文字として出す）", "<b>a</b> & <script>", "<b>a</b> & <script>"},
+		{"HTML のタグは書き換えない（表示のときに文字として出す）", "<b>a</b> & <script>", "<b>a</b> & <script>"},
 		{"文字の形をそろえ直さない（か＋濁点は別々のまま）", tChar(0x304B) + tChar(0x3099), tChar(0x304B) + tChar(0x3099)},
 		{"中の見えない文字もそのまま", "a" + tChar(0x200B) + "b", "a" + tChar(0x200B) + "b"},
 	}
@@ -400,7 +400,7 @@ func TestLatestAndBeforePaging(t *testing.T) {
 		}
 		tWantRange(t, "Before(2)", older.Messages, 1, 1)
 		if older.HasOlder {
-			t.Error("いちばん古いところまで出たのに HasOlder が true")
+			t.Error("一番古いところまで出たのに HasOlder が true")
 		}
 	})
 
@@ -446,7 +446,7 @@ func TestLatestAndBeforePaging(t *testing.T) {
 			t.Error("Before(51) は残りがちょうど 50 件。HasOlder は false のはず")
 		}
 
-		// いちばん古い seq より前には、何もない。
+		// 一番古い seq より前には、何もない。
 		p5, err := svc.Before(ctx, c.ownerID, c.wsID, c.convID, 1)
 		if err != nil {
 			t.Fatal(err)
@@ -543,8 +543,8 @@ func TestSendRejectsBadBodies(t *testing.T) {
 		{"4,001 文字（前後の空白は数えない）", " " + strings.Repeat("a", 4001) + " ", wantMsgTooLong},
 		{"絵文字 4,001 個", strings.Repeat(tChar(0x1F600), 4001), wantMsgTooLong},
 		{"4,000 文字以内で 64KB をこえる", strings.Repeat(heavy, 1900), wantMsgTooBig},
-		{"こわれた UTF-8", "a\xffb", wantMsgBadChar},
-		{"こわれた UTF-8 だけ", "\xff\xfe", wantMsgBadChar},
+		{"壊れた UTF-8", "a\xffb", wantMsgBadChar},
+		{"壊れた UTF-8 だけ", "\xff\xfe", wantMsgBadChar},
 		{"NUL", "a\x00b", wantMsgBadChar},
 		{"NUL だけ", "\x00", wantMsgBadChar},
 	}
@@ -593,7 +593,7 @@ func TestSendAcceptsLimits(t *testing.T) {
 	}
 }
 
-// 合言葉の形がちがうと ErrBadClientKey。本文より先に確かめる。行は増えない。
+// 合言葉の形が違うと ErrBadClientKey。本文より先に確かめる。行は増えない。
 func TestSendBadClientKey(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	c := tNewChat(t, ws, pool)
@@ -662,7 +662,7 @@ func TestNotFoundEverywhere(t *testing.T) {
 	onlyWS := tNewUser(t, pool)
 	tJoinWorkspace(t, pool, a.wsID, onlyWS)
 
-	// 同じワークスペースの、だれも入っていない別のチャンネル。
+	// 同じワークスペースの、誰も入っていない別のチャンネル。
 	emptyChannel := tAddChannel(t, pool, a.wsID)
 
 	// 会話から外された人（conversation_members を直接消す）。
@@ -687,7 +687,7 @@ func TestNotFoundEverywhere(t *testing.T) {
 	}{
 		{"ワークスペースのメンバーでない人", outsider, a.wsID, a.convID},
 		{"ワークスペースには入っているが会話には入っていない人", onlyWS, a.wsID, a.convID},
-		{"だれも入っていないチャンネル", a.ownerID, a.wsID, emptyChannel},
+		{"誰も入っていないチャンネル", a.ownerID, a.wsID, emptyChannel},
 		{"B の会話の番号を、A のワークスペースの番号と組み合わせた", a.ownerID, a.wsID, b.convID},
 		{"B の会話の番号を、A の人が B のワークスペースの番号と組み合わせた", a.ownerID, b.wsID, b.convID},
 		{"B の人が、B の会話の番号を A のワークスペースの番号と組み合わせた", b.ownerID, a.wsID, b.convID},
@@ -733,7 +733,7 @@ func TestNotFoundEverywhere(t *testing.T) {
 		})
 	}
 
-	// 比べるための確認：入っている人は、ふつうに読める・送れる。
+	// 比べるための確認：入っている人は、普通に読める・送れる。
 	if _, err := svc.Send(ctx, a.ownerID, a.wsID, a.convID, "入っている人", tKey()); err != nil {
 		t.Errorf("入っている人が送れません: %v", err)
 	}
@@ -802,14 +802,14 @@ func TestSendReplay(t *testing.T) {
 	}
 }
 
-// 前後の空白だけちがう本文・CRLF と LF のちがいは、同じ送信として扱う（直したあとの本文で比べる）。
+// 前後の空白だけ違う本文・CRLF と LF の違いは、同じ送信として扱う（直したあとの本文で比べる）。
 func TestSendReplayComparesNormalizedBody(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	ctx := context.Background()
 	c := tNewChat(t, ws, pool)
 
 	tests := []struct{ name, first, second string }{
-		{"前後の空白だけちがう", "こんにちは", "  こんにちは \n"},
+		{"前後の空白だけ違う", "こんにちは", "  こんにちは \n"},
 		{"前後の空白が逆", "\n こんにちは  ", "こんにちは"},
 		{"CRLF と LF", "a\r\nb", "a\nb"},
 	}
@@ -835,18 +835,18 @@ func TestSendReplayComparesNormalizedBody(t *testing.T) {
 	}
 }
 
-// 同じ合言葉で本文がちがう → ErrClientKeyMismatch。行は 1 つのまま、last_seq も進まない。次の送信は飛ばない。
+// 同じ合言葉で本文が違う → ErrClientKeyMismatch。行は 1 つのまま、last_seq も進まない。次の送信は飛ばない。
 func TestSendKeyMismatchBody(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	ctx := context.Background()
 	c := tNewChat(t, ws, pool)
 	key := tKey()
 
-	first, err := svc.Send(ctx, c.ownerID, c.wsID, c.convID, "さいしょの文", key)
+	first, err := svc.Send(ctx, c.ownerID, c.wsID, c.convID, "最初の文", key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.Send(ctx, c.ownerID, c.wsID, c.convID, "ちがう文", key)
+	_, err = svc.Send(ctx, c.ownerID, c.wsID, c.convID, "違う文", key)
 	if !errors.Is(err, ErrClientKeyMismatch) {
 		t.Fatalf("err = %v、ほしいのは ErrClientKeyMismatch", err)
 	}
@@ -857,8 +857,8 @@ func TestSendKeyMismatchBody(t *testing.T) {
 		t.Errorf("last_seq = %d、ほしいのは 1 のまま", n)
 	}
 	var stored string
-	if err := pool.QueryRow(ctx, `SELECT body FROM messages WHERE id = $1`, first.Message.ID).Scan(&stored); err != nil || stored != "さいしょの文" {
-		t.Errorf("前のメッセージの本文 = %q, %v（書きかわっていないはず）", stored, err)
+	if err := pool.QueryRow(ctx, `SELECT body FROM messages WHERE id = $1`, first.Message.ID).Scan(&stored); err != nil || stored != "最初の文" {
+		t.Errorf("前のメッセージの本文 = %q, %v（書き換わっていないはず）", stored, err)
 	}
 	if next := tSend(t, svc, c, c.ownerID, "次"); next.Seq != 2 {
 		t.Errorf("断られたあとの次の seq = %d、ほしいのは 2（番号を飛ばさない）", next.Seq)
@@ -911,9 +911,9 @@ func TestSendSameKeyDifferentUsers(t *testing.T) {
 	if n := tMsgCount(t, pool, c.convID); n != 2 {
 		t.Errorf("行 = %d、ほしいのは 2", n)
 	}
-	// B が同じ合言葉で本文をかえたら、B 自身の前のものと比べるので食いちがい（A の前のものとは比べない）。
+	// B が同じ合言葉で本文を変えたら、B 自身の前のものと比べるので食い違い（A の前のものとは比べない）。
 	if _, err := svc.Send(ctx, other, c.wsID, c.convID, "A の", key); !errors.Is(err, ErrClientKeyMismatch) {
-		t.Errorf("B が同じ合言葉で本文をかえた: err = %v、ほしいのは ErrClientKeyMismatch", err)
+		t.Errorf("B が同じ合言葉で本文を変えた: err = %v、ほしいのは ErrClientKeyMismatch", err)
 	}
 	// B が同じ本文で送り直せば、B の前のものが返る。
 	again, err := svc.Send(ctx, other, c.wsID, c.convID, "B の", key)
@@ -1024,7 +1024,7 @@ func TestConcurrentSameKey(t *testing.T) {
 	}
 }
 
-// 同時：同じ合言葉で、本文がちがう 2 つを同時に送る → 1 つだけ入り、もう 1 つは ErrClientKeyMismatch。半分ずつ混ざらない。
+// 同時：同じ合言葉で、本文が違う 2 つを同時に送る → 1 つだけ入り、もう 1 つは ErrClientKeyMismatch。半分ずつ混ざらない。
 func TestConcurrentSameKeyDifferentBody(t *testing.T) {
 	svc, ws, pool := tOpen(t)
 	c := tNewChat(t, ws, pool)
@@ -1055,7 +1055,7 @@ func TestConcurrentSameKeyDifferentBody(t *testing.T) {
 		}
 	}
 	if ok+mismatch != n || ok < 1 {
-		t.Errorf("成功 %d・食いちがい %d", ok, mismatch)
+		t.Errorf("成功 %d・食い違い %d", ok, mismatch)
 	}
 	if got := tMsgCount(t, pool, c.convID); got != 1 {
 		t.Errorf("DB の行 = %d、ほしいのは 1", got)
@@ -1079,7 +1079,7 @@ func TestConcurrentSameKeyDifferentBody(t *testing.T) {
 // 同時：送信と、会話から外されるのが同時に起きても、「外されたあとに入ったメッセージ」がない（C-08）。
 //
 // 確かめ方：外す側は、会話の行に鍵をかけ（設計書のキックと同じ順）、その鍵の中で last_seq を読んでから行を消す。
-// 鍵を持っている間は、送信は番号をふれず待つので、そのときの last_seq が「外された時点の最後の番号」になる。
+// 鍵を持っている間は、送信は番号を振れず待つので、そのときの last_seq が「外された時点の最後の番号」になる。
 // あとから確定した送信が外したあとで入っていれば、seq がそれをこえる。
 func TestSendWhileBeingRemoved(t *testing.T) {
 	svc, ws, pool := tOpen(t)
@@ -1103,9 +1103,9 @@ func TestSendWhileBeingRemoved(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				// 外されて ErrNotFound になるまで、送りつづける（外す側が必ず外すので、止まる）。
+				// 外されて ErrNotFound になるまで、送り続ける（外す側が必ず外すので、止まる）。
 				for n := 0; n < 5000; n++ {
-					sent, err := svc.Send(ctx, u, c.wsID, conv, "送りつづける", tKey())
+					sent, err := svc.Send(ctx, u, c.wsID, conv, "送り続ける", tKey())
 					if errors.Is(err, ErrNotFound) {
 						return
 					}

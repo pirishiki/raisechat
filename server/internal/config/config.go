@@ -23,7 +23,7 @@ const defaultListenAddr = "127.0.0.1:8090"
 
 // Load は環境変数から設定を読む。
 // DB のつなぎ先がないときは、既定の値でごまかさずにエラーにする
-// （まちがった DB に黙ってつながるのを防ぐため）。
+// （間違った DB に黙ってつながるのを防ぐため）。
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: os.Getenv("DATABASE_URL"),

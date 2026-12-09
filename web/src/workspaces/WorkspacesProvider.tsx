@@ -8,13 +8,13 @@ import { WorkspacesContext, type WorkspacesContextValue, type WorkspacesState } 
 // 作り直すと、前の人の一覧が残らない（別の人でログインし直したとき、前の人のワークスペースを出したままにしない）。
 export function WorkspacesProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<WorkspacesState>({ status: 'loading' })
-  // いま出している呼び出し。新しく聞くときは、前のものをやめる
-  // （おそい古い答えが、あとから届いて、新しい答えを上書きしないように。使うのは、最後に聞いたものの答えだけ）。
+  // 今出している呼び出し。新しく聞くときは、前のものをやめる
+  // （遅い古い答えが、あとから届いて、新しい答えを上書きしないように。使うのは、最後に聞いたものの答えだけ）。
   const currentRef = useRef<AbortController | null>(null)
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
-  // サーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書きかえる。
+  // サーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書き換える。
   const load = useCallback(() => {
     currentRef.current?.abort()
     const controller = new AbortController()
@@ -60,7 +60,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
     }
   }, [load])
 
-  // このタブにもどってきたときに、うしろで読み直す（ほかのタブで作ったワークスペースを、印に出す。F-21）。
+  // このタブに戻ってきたときに、後ろで読み直す（ほかのタブで作ったワークスペースを、印に出す。F-21）。
   useEffect(() => {
     const run = () => load()
     const onVisible = () => {
@@ -76,7 +76,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
     }
   }, [load])
 
-  // 聞き直す。「読みこんでいます」に切りかえてから聞く。
+  // 聞き直す。「読み込んでいます」に切り替えてから聞く。
   const reload = useCallback(() => {
     setState({ status: 'loading' })
     load()
@@ -85,7 +85,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
 
   const add = useCallback(
     (workspace: Workspace) => {
-      // もう片づけられている（「作る」の返事を待っている間に、別の人の画面に切りかわった）。
+      // もう片づけられている（「作る」の返事を待っている間に、別の人の画面に切り替わった）。
       // 前の人のワークスペースを、新しい人の画面に足さない・聞き直さない。呼んだ側も、そこへ移らない。
       if (!aliveRef.current) {
         return false
@@ -99,7 +99,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
       })
       // 一覧を聞いている途中だったとき・まだ 1 回も読めていないときは、サーバーに聞き直す。
       // 途中の呼び出しは、作る前に出したものかもしれない。その答え（新しいものが入っていない一覧）が
-      // あとから届くと、いま足した印が消える。聞き直すと、古い呼び出しはやめになり、新しい一覧が届く。
+      // あとから届くと、今足した印が消える。聞き直すと、古い呼び出しはやめになり、新しい一覧が届く。
       if (currentRef.current !== null || !loadedRef.current) {
         load()
       }

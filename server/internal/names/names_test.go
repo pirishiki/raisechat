@@ -4,7 +4,7 @@ import "testing"
 
 // Clean の「前後の空白」の決まり。
 // 画面も、同じ決まりで名前をそろえてから、送信の合言葉を引く（web/src/lib/newWorkspaceDraft.ts の draftKeyName）。
-// 食いちがうと、サーバーには同じ名前なのに、画面が別の送信と見て、同じ名前のワークスペースが 2 つできる。
+// 食い違うと、サーバーには同じ名前なのに、画面が別の送信と見て、同じ名前のワークスペースが 2 つできる。
 // こちらを変えたら、画面のテスト（newWorkspaceDraft.test.ts）の同じ文字も変えること。
 func TestCleanTrimsSameSpacesAsScreen(t *testing.T) {
 	trimmed := []struct {

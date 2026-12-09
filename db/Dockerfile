@@ -8,10 +8,10 @@ ARG PG_BIGM_VERSION=1.2-20250903
 ARG PG_BIGM_SHA256=4d4fb48161e3f9e99207851299379c83b3e5d1d3c1a07c35f6a3153d577b3142
 
 RUN apt-get update \
- # libicu-dev は、PostgreSQL の部品（pg_locale.h）が読みこむ文字の扱いの部品。ないと組み立てが止まる
+ # libicu-dev は、PostgreSQL の部品（pg_locale.h）が読み込む文字の扱いの部品。ないと組み立てが止まる
  && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 libicu-dev curl ca-certificates \
  && curl -fsSL "https://github.com/pgbigm/pg_bigm/archive/refs/tags/v${PG_BIGM_VERSION}.tar.gz" -o /tmp/pg_bigm.tar.gz \
- # 落としたファイルが、確かめた日のものと同じかを指紋（sha256）で比べる。ちがえば組み立てを止める
+ # 落としたファイルが、確かめた日のものと同じかを指紋（sha256）で比べる。違えば組み立てを止める
  && echo "${PG_BIGM_SHA256}  /tmp/pg_bigm.tar.gz" | sha256sum -c - \
  && mkdir /tmp/pg_bigm \
  && tar -xzf /tmp/pg_bigm.tar.gz -C /tmp/pg_bigm --strip-components=1 \

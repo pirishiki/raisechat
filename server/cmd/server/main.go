@@ -52,7 +52,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// 期限の切れた札などの片づけ（DB 設計書の sessions・login_failures）を、うしろで動かす。ctx が終わると止まる。
+	// 期限の切れた札などの片づけ（DB 設計書の sessions・login_failures）を、後ろで動かす。ctx が終わると止まる。
 	go authService.RunCleanupLoop(ctx)
 
 	srv := &http.Server{

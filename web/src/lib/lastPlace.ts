@@ -1,8 +1,8 @@
 // 最後に開いていた場所（ワークスペースと会話）を、ブラウザに、人ごとに覚える（機能定義書の F-02・Q-24）。
 //
 // 覚えるのは便利のためだけで、なくても動く。読めない・書けない（ブラウザの設定で止められている・
-// 入れ物がいっぱい・中身がこわれている）ときは、「覚えていない」として扱い、エラーにしない。
-// そのときの行き先は決まっている（いちばん前に入ったワークスペース・全員のチャンネル）。
+// 入れ物がいっぱい・中身が壊れている）ときは、「覚えていない」として扱い、エラーにしない。
+// そのときの行き先は決まっている（一番前に入ったワークスペース・全員のチャンネル）。
 
 export type LastPlace = {
   // 最後に開いていたワークスペース。
@@ -35,11 +35,11 @@ export function readLastPlace(userId: number): LastPlace {
     const record = data as Record<string, unknown>
     const conversations: Record<string, number> = {}
     const rawConversations = record.conversations
-    // 入れ物の形そのものがちがう記録は、このアプリが書いたものではない。全部を使わない。
+    // 入れ物の形そのものが違う記録は、このアプリが書いたものではない。全部を使わない。
     if (typeof rawConversations !== 'object' || rawConversations === null || Array.isArray(rawConversations)) {
       return EMPTY
     }
-    // 中の 1 つずつは、形の合うものだけを拾う（1 つこわれていても、ほかは使う）。
+    // 中の 1 つずつは、形の合うものだけを拾う（1 つ壊れていても、ほかは使う）。
     for (const [key, value] of Object.entries(rawConversations)) {
       if (/^[1-9]\d*$/.test(key) && isId(value)) {
         conversations[key] = value
@@ -68,7 +68,7 @@ export function forgetWorkspace(userId: number, workspaceId: number): void {
   }
 }
 
-// いま開いている場所を覚える。
+// 今開いている場所を覚える。
 export function rememberPlace(userId: number, workspaceId: number, conversationId: number): void {
   try {
     // ほかのタブが書いた分を消さないように、書く直前に読み直して、そこへ足す。

@@ -32,7 +32,7 @@ func newAuthHandler(t *testing.T, opts Options) http.Handler {
 	return newAuthHandlerWithClock(t, opts, time.Now)
 }
 
-// newAuthHandlerWithClock は、「いまの時刻」を返す関数を渡して受け口を作る（時刻を進めるテスト用）。
+// newAuthHandlerWithClock は、「今の時刻」を返す関数を渡して受け口を作る（時刻を進めるテスト用）。
 func newAuthHandlerWithClock(t *testing.T, opts Options, now func() time.Time) http.Handler {
 	t.Helper()
 	h, _ := newHandlerAndPool(t, opts, now)
@@ -40,7 +40,7 @@ func newAuthHandlerWithClock(t *testing.T, opts Options, now func() time.Time) h
 }
 
 // newHandlerAndPool は、受け口と一緒に、DB のつなぎも返す。
-// テストが DB の中身を直接見たり、書きかえたりするとき（「やめた人には見えない」など）に使う。
+// テストが DB の中身を直接見たり、書き換えたりするとき（「やめた人には見えない」など）に使う。
 func newHandlerAndPool(t *testing.T, opts Options, now func() time.Time) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -164,13 +164,13 @@ func TestSignupSetsSessionCookie(t *testing.T) {
 		t.Fatal("札がありません")
 	}
 	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
-		t.Errorf("札の設定がちがいます: %+v", c)
+		t.Errorf("札の設定が違います: %+v", c)
 	}
 	// 本番（Secure）では __Host- つきの名前。この名前は、Domain を付けると ブラウザが受け取らない。
 	if c.Name != "__Host-raisechat_session" || c.Domain != "" {
 		t.Errorf("札の名前 = %q、Domain = %q", c.Name, c.Domain)
 	}
-	// __Host- なしの名前の札は、本番では札として読まない（となりのサイトから差しこまれた札を使わない）。
+	// __Host- なしの名前の札は、本番では札として読まない（となりのサイトから差し込まれた札を使わない）。
 	planted := &http.Cookie{Name: sessionCookieName, Value: c.Value}
 	if rec := call(t, h, http.MethodGet, "/api/me", nil, planted, nil); rec.Code != http.StatusUnauthorized {
 		t.Errorf("__Host- なしの名前の札が使えました: %d", rec.Code)
@@ -190,7 +190,7 @@ func TestSignupSetsSessionCookie(t *testing.T) {
 func TestSessionCookieNotSecureWhenDisabled(t *testing.T) {
 	h := newAuthHandler(t, Options{CookieSecure: false})
 	if c := signup(t, h, newID(t)); c.Secure || c.Name != "raisechat_session" {
-		t.Errorf("手元用の札の設定がちがいます: %+v", c)
+		t.Errorf("手元用の札の設定が違います: %+v", c)
 	}
 }
 
@@ -257,7 +257,7 @@ func TestSignupWithStaleCookie(t *testing.T) {
 	}
 }
 
-// 場面 13・14：ログイン。ちがうときは、どちらがちがっても同じ返事。
+// 場面 13・14：ログイン。違うときは、どちらが違っても同じ返事。
 func TestLogin(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	id := newID(t)
@@ -274,14 +274,14 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("ステータス = %d と %d", wrongPassword.Code, unknownID.Code)
 	}
 	if wrongPassword.Body.String() != unknownID.Body.String() {
-		t.Errorf("返事がちがいます（ID があるかどうかが分かってしまう）:\n%s\n%s", wrongPassword.Body.String(), unknownID.Body.String())
+		t.Errorf("返事が違います（ID があるかどうかが分かってしまう）:\n%s\n%s", wrongPassword.Body.String(), unknownID.Body.String())
 	}
 	if decodeError(t, wrongPassword).Code != codeInvalidCredentials || sessionCookie(wrongPassword) != nil {
 		t.Errorf("返事 = %s", wrongPassword.Body.String())
 	}
 }
 
-// 場面 16・18：5 回まちがえると 429 と残りの秒数。登録のない ID でも同じ返事。
+// 場面 16・18：5 回間違えると 429 と残りの秒数。登録のない ID でも同じ返事。
 func TestLoginLocked(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	known, unknown := newID(t), newID(t)
@@ -304,7 +304,7 @@ func TestLoginLocked(t *testing.T) {
 		}
 	}
 	if last[0].Body.String() != last[1].Body.String() {
-		t.Errorf("登録のある ID とない ID で返事がちがいます:\n%s\n%s", last[0].Body.String(), last[1].Body.String())
+		t.Errorf("登録のある ID とない ID で返事が違います:\n%s\n%s", last[0].Body.String(), last[1].Body.String())
 	}
 
 	// 止まっている間は、正しいパスワードでも入れない。
@@ -382,8 +382,8 @@ func TestCrossOriginPostIsRejected(t *testing.T) {
 	}
 
 	// 自分のサイトのページからは通る。
-	// Sec-Fetch-Site を付けない古いブラウザでは、送り元（Origin）とあて先（Host）が同じかで見分ける。
-	// テストの呼び出しのあて先は example.com。
+	// Sec-Fetch-Site を付けない古いブラウザでは、送り元（Origin）と宛先（Host）が同じかで見分ける。
+	// テストの呼び出しの宛先は example.com。
 	sameOrigin := []map[string]string{
 		{"Origin": "http://example.com"},
 		{"Sec-Fetch-Site": "same-origin"},
@@ -396,7 +396,7 @@ func TestCrossOriginPostIsRejected(t *testing.T) {
 	}
 }
 
-// 読めない入力・大きすぎる入力は、500 ではなく、入力のまちがいとして断る。
+// 読めない入力・大きすぎる入力は、500 ではなく、入力の間違いとして断る。
 func TestBadBody(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	tests := []struct {
@@ -406,9 +406,9 @@ func TestBadBody(t *testing.T) {
 	}{
 		{"JSON でない", "これは JSON ではない", http.StatusBadRequest},
 		{"空", "", http.StatusBadRequest},
-		{"型がちがう", `{"login_id": 123, "password": true}`, http.StatusBadRequest},
+		{"型が違う", `{"login_id": 123, "password": true}`, http.StatusBadRequest},
 		{"JSON のあとに余分なもの", `{"login_id":"abc"} {"x":1}`, http.StatusBadRequest},
-		// こわれた文字（UTF-8 でない）。黙って別の文字に置きかえて保存しない。
+		// 壊れた文字（UTF-8 でない）。黙って別の文字に置き換えて保存しない。
 		{"文字として正しくない", "{\"login_id\":\"abc\",\"password\":\"nagai-aikotoba-1\",\"display_name\":\"\x83X\x83\x82\"}", http.StatusBadRequest},
 		{"大きすぎる", `{"login_id":"` + strings.Repeat("a", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
 	}
@@ -472,7 +472,7 @@ func TestMeReturns500WhenDBIsDown(t *testing.T) {
 }
 
 // ログインしているのにログインを送ったら（別のタブでログインした、古いログインの画面など）、
-// ログインし直さず 409。札は入れかわらない。
+// ログインし直さず 409。札は入れ替わらない。
 func TestLoginWhileLoggedIn(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	first, second := newID(t), newID(t)
@@ -484,14 +484,14 @@ func TestLoginWhileLoggedIn(t *testing.T) {
 		t.Fatalf("返事 = %d %s", rec.Code, rec.Body.String())
 	}
 	if sessionCookie(rec) != nil {
-		t.Error("札を入れかえています")
+		t.Error("札を入れ替えています")
 	}
 	me := call(t, h, http.MethodGet, "/api/me", nil, c, nil)
 	if me.Code != http.StatusOK || decodeUser(t, me).LoginID != first {
 		t.Errorf("前の人のままではありません: %d %s", me.Code, me.Body.String())
 	}
 
-	// まちがったパスワードでも同じ返事（ログイン済みの人は、まちがいの数をふやさない）。
+	// 間違ったパスワードでも同じ返事（ログイン済みの人は、間違いの数をふやさない）。
 	for range 6 {
 		rec = call(t, h, http.MethodPost, "/api/login", loginRequest{LoginID: second, Password: "chigau-aikotoba"}, c, nil)
 		if rec.Code != http.StatusConflict {
@@ -501,7 +501,7 @@ func TestLoginWhileLoggedIn(t *testing.T) {
 	// second は止まっていない。
 	ok := call(t, h, http.MethodPost, "/api/login", loginRequest{LoginID: second, Password: goodPassword}, nil, nil)
 	if ok.Code != http.StatusOK {
-		t.Errorf("ログイン済みの人のまちがいで、ほかの人が止まりました: %d", ok.Code)
+		t.Errorf("ログイン済みの人の間違いで、ほかの人が止まりました: %d", ok.Code)
 	}
 
 	// 切れた札を持っているだけの人は、ログインできる。
@@ -551,7 +551,7 @@ func TestSessionCookieIsRenewed(t *testing.T) {
 		t.Fatalf("10 日後 = %d、札 = %+v", me.Code, renewed)
 	}
 	if renewed.Value != c.Value || !renewed.HttpOnly || renewed.SameSite != http.SameSiteLaxMode || renewed.Path != "/" {
-		t.Errorf("渡し直した札がちがいます: %+v", renewed)
+		t.Errorf("渡し直した札が違います: %+v", renewed)
 	}
 	if want := clock.Now().Add(auth.SessionLifetime); !renewed.Expires.Equal(want) {
 		t.Errorf("のびた期限 = %v、ほしいのは %v", renewed.Expires, want)
@@ -564,7 +564,7 @@ func TestSessionCookieIsRenewed(t *testing.T) {
 	}
 }
 
-// 相手のいない「半分の文字」の書き方（\ud800 など）は、黙って別の文字に置きかえず、断る。
+// 相手のいない「半分の文字」の書き方（\ud800 など）は、黙って別の文字に置き換えず、断る。
 func TestUnpairedSurrogateEscapeIsRejected(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	bs := string(rune(92)) // 逆斜線
@@ -588,7 +588,7 @@ func TestUnpairedSurrogateEscapeIsRejected(t *testing.T) {
 
 	good := map[string]string{
 		"2 つ 1 組の絵文字":   bs + "ud83d" + bs + "ude00",
-		"ふつうの番号の書き方":    bs + "u592a" + bs + "u90ce",
+		"普通の番号の書き方":     bs + "u592a" + bs + "u90ce",
 		"逆斜線そのもののあとの文字": bs + bs + "ud800",
 		"引用符の逃がし":       "a" + bs + `"b`,
 	}
@@ -617,7 +617,7 @@ func TestSecureSessionCookieLifecycle(t *testing.T) {
 			t.Fatalf("%s：札がありません", what)
 		}
 		if c.Name != "__Host-raisechat_session" || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode {
-			t.Errorf("%s：札の設定がちがいます: %+v", what, c)
+			t.Errorf("%s：札の設定が違います: %+v", what, c)
 		}
 	}
 	// 返事に、__Host- なしの名前の札が 1 つも入っていないこと。

@@ -11,7 +11,7 @@ type FieldName = 'login_id' | 'display_name' | 'password'
 type FieldErrors = Partial<Record<FieldName, string>>
 
 // S-01 新規登録（F-01）。
-// 入力の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食いちがうため）。
+// 入力の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食い違うため）。
 // 画面は、決まりを入力の下に小さく出し、サーバーが返した理由をその入力の下に出す。
 export function SignupPage() {
   const { setUser, recheck } = useAuth()
@@ -40,8 +40,8 @@ export function SignupPage() {
       return
     }
     submittingRef.current = true
-    // 送る前に、パスワードをかくした状態に戻す（A-09。理由は LoginPage と同じ：
-    // 見せたまま送ると、ブラウザがパスワードの入力だと分からず、保存の案内が出ないなどのおそれがある）。
+    // 送る前に、パスワードを隠した状態に戻す（A-09。理由は LoginPage と同じ：
+    // 見せたまま送ると、ブラウザがパスワードの入力だと分からず、保存の案内が出ないなどの恐れがある）。
     flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
     setError(null)
@@ -56,7 +56,7 @@ export function SignupPage() {
 
       const err = result.error
       if (err.kind === 'network') {
-        // 送れなかっただけなので、入力はパスワードもふくめて残す。
+        // 送れなかっただけなので、入力はパスワードも含めて残す。
         setError('送れませんでした。通信を確かめて、もう一度「登録する」を押してください。')
         return
       }
@@ -78,7 +78,7 @@ export function SignupPage() {
         setFieldErrors(fields)
         // パスワードは入れ直してもらう（F-01）。ほかの入力は残す。
         setPassword('')
-        // 上から見て、最初にまちがっている入力へ移す。パスワードは空にしたので、ほかにまちがいがなければそこへ。
+        // 上から見て、最初に間違っている入力へ移す。パスワードは空にしたので、ほかに間違いがなければそこへ。
         const first = (['login_id', 'display_name', 'password'] as const).find((name) => fields[name] !== undefined)
         inputRefs[first ?? 'password'].current?.focus()
         return
