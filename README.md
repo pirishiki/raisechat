@@ -129,6 +129,7 @@ Windows で気をつけること：
 PR を出すと、Claude Code が差分を読んで、PR にコメントを書く（`.github/workflows/claude-review.yml`）。
 
 - 動くのは、PR を出したときの 1 回だけ。push のたびには動かない。下書き（Draft）の PR と、外の人の枝分かれ（fork）からの PR では動かない。
+- `claude-review.yml` そのものを変える PR でも動かない（main にあるものと中身が同じときだけ動く、という部品の守り）。このとき、チェックは緑になるがコメントは付かない。変えた中身は、マージしたあとの次の PR で確かめる。
 - 手元のレビューで直したあとの、最後の確かめとして使う。必須のチェックではない（落ちてもマージは止まらない）。
 - 要るもの：リポジトリに Claude の GitHub アプリ（https://github.com/apps/claude ）が入っていることと、Secrets の `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で作る札）。札は、作った人のプランの使用量を使う。
 - 止めたいとき：GitHub の Actions → claude-review → 「Disable workflow」。
