@@ -31,8 +31,8 @@ const (
 
 // 線の設定の、書かないときの値。
 const (
-	// 「聞こえる？」を送る間隔。画面は、60 秒何も届かないと、切れたものとして扱う。
-	defaultPingInterval = 25 * time.Second
+	// 「聞こえる？」を送る間隔。画面は、25 秒何も届かないと、切れたものとして扱う（2 回続けて逃しても待てる長さ）。
+	defaultPingInterval = 10 * time.Second
 	// つないだままの線の札が、まだ使えるかを確かめる間隔。
 	defaultSessionCheckInterval = time.Minute
 	// 1 回の書き込み・「聞こえる？」の返事を待つ長さ。これをこえたら、切れたものとして閉じる。

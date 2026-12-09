@@ -144,8 +144,8 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 | つなぐ場所 | `/ws?user=（人の番号）`。ページが HTTPS なら `wss://`、HTTP なら `ws://` | `web/src/realtime/connection.ts` の `realtimeUrl` |
 | 手元での回し方 | 画面（5177）への `/ws` を、サーバー（8090）へ回す。宛先（Host）は書き換えない | `web/vite.config.ts` の `proxy` |
 | つなげるサイト | ページと同じ場所からだけ（送り元 Origin と宛先 Host を比べる）。広げる設定は足していない | `server/internal/httpapi/realtime.go` の `websocket.Accept` |
-| 「聞こえる？」の間隔 | 25 秒 | `server/internal/httpapi/realtime.go` の `defaultPingInterval` |
-| 画面が「切れた」とみなすまで | 何も届かないまま 60 秒。つなぎ始めは 20 秒 | `web/src/realtime/connection.ts` の `SILENCE_TIMEOUT_MS`・`HELLO_TIMEOUT_MS` |
+| 「聞こえる？」の間隔 | 10 秒 | `server/internal/httpapi/realtime.go` の `defaultPingInterval` |
+| 画面が「切れた」とみなすまで | 何も届かないまま 25 秒。つなぎ始めは 20 秒 | `web/src/realtime/connection.ts` の `SILENCE_TIMEOUT_MS`・`HELLO_TIMEOUT_MS` |
 | つなぎ直しの間 | 1・2・4・8・16・30 秒を目安に、毎回 50〜100% でばらつかせる | `web/src/realtime/connection.ts` の `RECONNECT_STEPS_MS` |
 | 札の確かめ直し | 1 分ごと | `server/internal/httpapi/realtime.go` の `defaultSessionCheckInterval` |
 | 1 本の線にためておける知らせ | 64 | `server/internal/realtime/hub.go` の `BufferSize` |
