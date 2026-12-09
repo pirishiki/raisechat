@@ -10,12 +10,12 @@ function sameUser(a: User, b: User): boolean {
 // ログインの状態を持ち、中の画面に配る。
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: 'loading' })
-  // 聞き直すたびに 1 ふえる数。変わると、下の useEffect がもう一度動く。
+  // 聞き直すたびに 1 増える数。変わると、下の useEffect がもう一度動く。
   const [reloadCount, setReloadCount] = useState(0)
-  // うしろで動いている「確かめ直し」の呼び出し。やめるときに使う。
+  // 後ろで動いている「確かめ直し」の呼び出し。やめるときに使う。
   const recheckRef = useRef<AbortController | null>(null)
 
-  // うしろの確かめ直しをやめる。
+  // 後ろの確かめ直しをやめる。
   // この画面でログイン・ログアウトをしたら、その前に出した確かめ直しの答えは古い。
   // 古い答え（「ログインしていない」）が、あとから届いて、ログインしたばかりの状態を上書きしないようにする。
   const cancelRecheck = useCallback(() => {
@@ -23,11 +23,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     recheckRef.current = null
   }, [])
 
-  // この画面が「だれのつもりか」を、サーバーを呼ぶ部品に伝える（client.ts の setExpectedUser の説明を参照）。
+  // この画面が「誰のつもりか」を、サーバーを呼ぶ部品に伝える（client.ts の setExpectedUser の説明を参照）。
   // 画面に出すのと同じタイミング（useLayoutEffect）で入れる。あとから入れる（useEffect）と、
   // 新しい画面が出てから番号が入るまでの短い間に押された送信に、古い番号が付く。
   const currentUserId = state.status === 'authenticated' ? state.user.id : null
-  // いま画面に出ている人の番号（あとから届いた返事が、だれの画面のものかを比べるのに使う）。
+  // 今画面に出ている人の番号（あとから届いた返事が、誰の画面のものかを比べるのに使う）。
   const userIdRef = useRef<number | null>(null)
   // ログアウトを送っている最中の人の番号（LogoutButton が入れる）。送っていなければ null。
   const loggingOutRef = useRef<number | null>(null)
@@ -41,9 +41,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [currentUserId])
 
   // 最初に開いたとき・「もう一度試す」のとき：サーバーに聞いて、状態を決める。
-  // 聞いている間は「読みこんでいます」を出す（中の画面は消える）。
+  // 聞いている間は「読み込んでいます」を出す（中の画面は消える）。
   useEffect(() => {
-    // 画面が消えたあと・聞き直したあとに、古い答えが返ってきても、状態を書きかえないようにする。
+    // 画面が消えたあと・聞き直したあとに、古い答えが返ってきても、状態を書き換えないようにする。
     const controller = new AbortController()
     fetchMe(controller.signal)
       .then((result) => {
@@ -53,8 +53,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (result.ok) {
           setState({ status: 'authenticated', user: result.data })
         } else if (result.error.kind === 'http' && result.error.code === 'unauthenticated') {
-          // ここでは「前にログインしていた人」を付けない。開いたばかり（読みこみ直したばかり）の画面では、
-          // いまの場所が、前の人の古い画面のものか、だれかが新しく開いたリンク（招待リンクなど）かを区別できない。
+          // ここでは「前にログインしていた人」を付けない。開いたばかり（読み込み直したばかり）の画面では、
+          // 今の場所が、前の人の古い画面のものか、誰かが新しく開いたリンク（招待リンクなど）かを区別できない。
           // 区別できないものを捨てると、開こうとしたリンクが黙って使われないので、戻り先はそのまま使う。
           setState({ status: 'anonymous' })
         } else {
@@ -72,9 +72,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => controller.abort()
   }, [reloadCount])
 
-  // 確かめ直し：画面はそのままで（入力中の文を消さずに）、うしろでサーバーに聞き、変わっていたら状態を直す。
+  // 確かめ直し：画面はそのままで（入力中の文を消さずに）、後ろでサーバーに聞き、変わっていたら状態を直す。
   // 「ログインしていない」と言われただけで、すぐログインしていない状態にはしない。
-  // ログインし直す前に出した古い呼び出しの答えかもしれないので、いまの本当の状態を聞いてから決める。
+  // ログインし直す前に出した古い呼び出しの答えかもしれないので、今の本当の状態を聞いてから決める。
   const recheck = useCallback((): Promise<RecheckResult> => {
     cancelRecheck()
     const controller = new AbortController()
@@ -87,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (result.ok) {
           const user = result.data
           setState((prev) => {
-            // 聞いている途中・聞けなかったときの表示は、上の流れ（最初の読みこみ・「もう一度試す」）に任せる。
+            // 聞いている途中・聞けなかったときの表示は、上の流れ（最初の読み込み・「もう一度試す」）に任せる。
             if (prev.status !== 'authenticated' && prev.status !== 'anonymous') {
               return prev
             }
@@ -103,12 +103,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // ログアウトを送っている最中なら、自分でログアウトした結果が、返事より先に見えただけ。
           // 「ログインが切れた」として戻り先を付けると、ログアウトしたのに「元の画面に戻ります」と出てしまう。
           const loggingOutUserId = loggingOutRef.current
-          // ログインしていた人を覚えておく（ログインの画面に付ける戻り先が、だれのものかを分けるため）。
+          // ログインしていた人を覚えておく（ログインの画面に付ける戻り先が、誰のものかを分けるため）。
           setState((prev) => {
             if (prev.status !== 'authenticated') {
               return prev
             }
-            // ログアウトを押したのが、いまの画面の人のときだけ（待っている間に別の人の画面に切りかわっていたら、当てはめない）。
+            // ログアウトを押したのが、今の画面の人のときだけ（待っている間に別の人の画面に切り替わっていたら、当てはめない）。
             return loggingOutUserId === prev.user.id
               ? { status: 'anonymous', loggedOut: true }
               : { status: 'anonymous', previousUserId: prev.user.id }
@@ -122,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [cancelRecheck])
 
   // 確かめ直しを、次のときに動かす。
-  //   - このタブにもどってきたとき（ほかのタブでログアウトした・別の人でログインし直した、を拾う）
+  //   - このタブに戻ってきたとき（ほかのタブでログアウトした・別の人でログインし直した、を拾う）
   //   - どこかの呼び出しに、サーバーが「ログインしていない」と答えたとき
   useEffect(() => {
     const run = () => {
@@ -153,7 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
   const setLoggedOut = useCallback(
     (userId: number) => {
-      // 返事を待っている間に、ほかのタブで別の人がログインし、この画面がその人に切りかわっていた。
+      // 返事を待っている間に、ほかのタブで別の人がログインし、この画面がその人に切り替わっていた。
       // 消えたのは前の人の札で、新しい人はログインしたまま。新しい人の画面を、ログインの画面に移さない。
       if (userIdRef.current !== null && userIdRef.current !== userId) {
         return

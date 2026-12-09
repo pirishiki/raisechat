@@ -141,7 +141,7 @@ describe('ワークスペースを作る画面（S-04）', () => {
     expect(await screen.findByRole('heading', { name: 'ワークスペースを作る' })).toBeInTheDocument()
     await expectLocation('/workspaces/new')
     expect(await screen.findByText('招待リンクをもらった人は、そのリンクを開いてください。')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'もどる' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '戻る' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('ワークスペースの名前')).toBeInTheDocument()
     expect(screen.getByText('1〜50 文字。あとから変えられません。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '作る' })).toBeEnabled()
@@ -151,15 +151,15 @@ describe('ワークスペースを作る画面（S-04）', () => {
     expect(screen.getByRole('button', { name: 'ログアウト' })).toBeInTheDocument()
   })
 
-  it('入っているワークスペースが 1 個以上のときは、案内を出さず、リンク「もどる」を出す（場面 ①）', async () => {
+  it('入っているワークスペースが 1 個以上のときは、案内を出さず、リンク「戻る」を出す（場面 ①）', async () => {
     stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': listOf(team) })
     renderApp('/workspaces/new')
 
-    expect(await screen.findByRole('link', { name: 'もどる' })).toHaveAttribute('href', '/')
+    expect(await screen.findByRole('link', { name: '戻る' })).toHaveAttribute('href', '/')
     expect(screen.queryByText('招待リンクをもらった人は、そのリンクを開いてください。')).not.toBeInTheDocument()
   })
 
-  it('一覧を読みこめなかったときは、案内も「もどる」も出さない。入力とボタンは使える（場面 ①）', async () => {
+  it('一覧を読み込めなかったときは、案内も「戻る」も出さない。入力とボタンは使える（場面 ①）', async () => {
     const server = stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': networkDown })
     renderApp('/workspaces/new')
 
@@ -167,7 +167,7 @@ describe('ワークスペースを作る画面（S-04）', () => {
     await waitFor(() => expect(server.count('GET /api/workspaces')).toBe(1))
     await settle()
     expect(screen.queryByText('招待リンクをもらった人は、そのリンクを開いてください。')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'もどる' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '戻る' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('ワークスペースの名前')).toBeEnabled()
     expect(screen.getByRole('button', { name: '作る' })).toBeEnabled()
   })
@@ -192,7 +192,7 @@ describe('ワークスペースを作る画面（S-04）', () => {
 describe('作って、メインの画面に移る（F-21・S-05）', () => {
   it.each([201, 200])('作れたら（%d）、入力をそのまま送り、メインの画面に移る。左に頭文字の印、一覧に名前と # general が出る（場面 ②）', async (status) => {
     const user = userEvent.setup()
-    // 一覧は、いつ聞いても 0 個と答える。印が出るなら、作った返事から出ている（読みこみ直していない）。
+    // 一覧は、いつ聞いても 0 個と答える。印が出るなら、作った返事から出ている（読み込み直していない）。
     const server = stubServer({
       'GET /api/me': loggedIn,
       'GET /api/workspaces': listOf(),
@@ -219,7 +219,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     expect(await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')).toBeInTheDocument()
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'ログアウト' })).toBeInTheDocument()
-    // 読みこみ直していない。
+    // 読み込み直していない。
     expect(server.count('GET /api/workspaces')).toBe(1)
   })
 
@@ -271,7 +271,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     expect(await screen.findByLabelText('ワークスペースの名前')).toHaveValue('')
   })
 
-  it('読みこみ中は「読みこんでいます…」と出す（場面 ②）', async () => {
+  it('読み込み中は「読み込んでいます…」と出す（場面 ②）', async () => {
     stubServer({
       'GET /api/me': loggedIn,
       'GET /api/workspaces': listOf(team),
@@ -279,7 +279,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     })
     renderApp('/w/3/c/7')
 
-    expect(await screen.findByRole('status')).toHaveTextContent('読みこんでいます…')
+    expect(await screen.findByRole('status')).toHaveTextContent('読み込んでいます…')
   })
 })
 
@@ -332,11 +332,11 @@ describe('/ の行き先（覚えた場所）', () => {
     })
   })
 
-  it('一覧を待つ間は「読みこんでいます…」と出す（場面 ③）', async () => {
+  it('一覧を待つ間は「読み込んでいます…」と出す（場面 ③）', async () => {
     stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': pending().handler })
     renderApp('/')
 
-    expect(await screen.findByRole('status')).toHaveTextContent('読みこんでいます…')
+    expect(await screen.findByRole('status')).toHaveTextContent('読み込んでいます…')
   })
 
   it('入っているワークスペースが 0 個なら、作る画面に移る（場面 ①）', async () => {
@@ -348,10 +348,10 @@ describe('/ の行き先（覚えた場所）', () => {
   })
 })
 
-// ---- ④ 2 つ目を作る・切りかえ ----
+// ---- ④ 2 つ目を作る・切り替え ----
 
-describe('2 つ目のワークスペース（切りかえ）', () => {
-  it('「+」で 2 つ目を作ると、印が 2 つになり、押して切りかえられる。開いているほうに aria-current が付く（場面 ④）', async () => {
+describe('2 つ目のワークスペース（切り替え）', () => {
+  it('「+」で 2 つ目を作ると、印が 2 つになり、押して切り替えられる。開いているほうに aria-current が付く（場面 ④）', async () => {
     const user = userEvent.setup()
     let all = [team]
     stubServer({
@@ -392,7 +392,7 @@ describe('印は名前の最初の 1 文字（C-09）', () => {
   it.each([
     ['家族の絵文字（つなぎの文字つき）', `${family}チーム`, family],
     ['1 つの絵文字（2 つ分の長さ）', '😀笑い', '😀'],
-    ['ふつうの文字', 'Alpha', 'A'],
+    ['普通の文字', 'Alpha', 'A'],
   ])('%s で始まる名前でも、印は 1 文字（場面 ⑤）', async (_label, name, mark) => {
     stubServer({
       'GET /api/me': loggedIn,
@@ -483,7 +483,7 @@ describe('見つからないとき（C-02）', () => {
 
 // ---- ⑧ ほかのワークスペースの会話の番号 ----
 
-describe('会話の番号がちがうとき（C-02）', () => {
+describe('会話の番号が違うとき（C-02）', () => {
   it('ほかのワークスペースの会話の番号は「見つかりません。」（あることを教えない）（場面 ⑧）', async () => {
     stubServer({
       'GET /api/me': loggedIn,
@@ -671,13 +671,13 @@ describe('2 回押しと、やり直し（C-04）', () => {
 
 // ---- ⑬ ほかのタブで作った ----
 
-describe('ほかのタブで作ったワークスペース（開いたままの画面にもどったとき）', () => {
+describe('ほかのタブで作ったワークスペース（開いたままの画面に戻ったとき）', () => {
   const twoTeams = [team, ws(5, 'デザイン')]
 
   it.each([
     ['focus', () => window.dispatchEvent(new Event('focus'))],
     ['visibilitychange', () => document.dispatchEvent(new Event('visibilitychange'))],
-  ])('%s で一覧を読み直し、印が増える。「読みこんでいます…」にはしない（場面 ⑬）', async (_name, comeBack) => {
+  ])('%s で一覧を読み直し、印が増える。「読み込んでいます…」にはしない（場面 ⑬）', async (_name, comeBack) => {
     let all = [team]
     const server = stubServer({
       'GET /api/me': loggedIn,
@@ -686,7 +686,7 @@ describe('ほかのタブで作ったワークスペース（開いたままの�
     })
     renderApp('/w/3/c/7')
     await screen.findByRole('heading', { name: '# general' })
-    // メッセージの一覧の読みこみ（こちらも role=status を出す）が終わってから、タブに戻る。
+    // メッセージの一覧の読み込み（こちらも role=status を出す）が終わってから、タブに戻る。
     await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')
     expect(within(navigation()).queryByRole('link', { name: 'デザイン' })).not.toBeInTheDocument()
 
@@ -834,7 +834,7 @@ describe('ログアウト後の古い作る画面（F-21）', () => {
 describe('送れなかったとき（C-07）', () => {
   it.each([
     ['届かない', networkDown, NETWORK_ALERT],
-    ['あいだの仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 }), NETWORK_ALERT],
+    ['間の仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 }), NETWORK_ALERT],
     [
       'サーバーの中の失敗（500）',
       () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。' }),
@@ -903,14 +903,14 @@ describe('送れなかったとき（C-07）', () => {
   })
 })
 
-// ---- ⑰ 一覧を読みこめない ----
+// ---- ⑰ 一覧を読み込めない ----
 
-describe('/ で一覧を読みこめないとき', () => {
+describe('/ で一覧を読み込めないとき', () => {
   it.each([
     ['届かない', networkDown],
     ['サーバーの中の失敗（500）', () => json(500, { code: 'internal', message: 'x' })],
     ['成功なのに中身が読めない（HTML）', () => new Response('<html></html>', { status: 200 })],
-    ['成功なのに形がちがう', () => json(200, { workspaces: 'x' })],
+    ['成功なのに形が違う', () => json(200, { workspaces: 'x' })],
   ] satisfies [string, Handler][])(
     '%s ときは、「サーバーに届きません」と「もう一度試す」を出し、作る画面には移らない。押すと読み直して進む（場面 ⑰）',
     async (_name, failing) => {
@@ -940,7 +940,7 @@ describe('/ で一覧を読みこめないとき', () => {
 
 // ---- メインの画面の失敗 ----
 
-describe('メインの画面の読みこみの失敗', () => {
+describe('メインの画面の読み込みの失敗', () => {
   it.each([
     ['届かない', networkDown],
     ['サーバーの中の失敗（500）', () => json(500, { code: 'internal', message: 'x' })],
@@ -964,7 +964,7 @@ describe('メインの画面の読みこみの失敗', () => {
     expect(server.count('GET /api/workspaces/3')).toBe(2)
   })
 
-  it('一覧だけ読みこめなかったときは、nav に読みこみ直すボタンを出し、メインの中身はそのまま出す。押すと一覧をもう一度呼ぶ', async () => {
+  it('一覧だけ読み込めなかったときは、nav に読み込み直すボタンを出し、メインの中身はそのまま出す。押すと一覧をもう一度呼ぶ', async () => {
     const user = userEvent.setup()
     let fail = true
     const server = stubServer({
@@ -975,7 +975,7 @@ describe('メインの画面の読みこみの失敗', () => {
     renderApp('/w/3/c/7')
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    const retry = await within(navigation()).findByRole('button', { name: 'ワークスペースの一覧を読みこみ直す' })
+    const retry = await within(navigation()).findByRole('button', { name: 'ワークスペースの一覧を読み込み直す' })
     expect(await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')).toBeInTheDocument()
 
     fail = false
@@ -990,7 +990,7 @@ describe('メインの画面の読みこみの失敗', () => {
 // ---- ⑱ 別の人の覚えた場所 ----
 
 describe('別の人がログインしたとき（覚えた場所）', () => {
-  it('前の人の覚えた場所は使わず、その人の先頭のワークスペースに着く。前の人の記録は書きかえない（場面 ⑱）', async () => {
+  it('前の人の覚えた場所は使わず、その人の先頭のワークスペースに着く。前の人の記録は書き換えない（場面 ⑱）', async () => {
     const before = JSON.stringify({ workspaceId: 4, conversations: { '4': 9 } })
     remember(1, before)
     stubServer({
@@ -1032,7 +1032,7 @@ describe('覚えた場所が使えないとき', () => {
     ['ワークスペースの番号が文字', { workspaceId: '4', conversations: { '4': 9 } }, '/w/3/c/7'],
     ['ワークスペースの番号がない', { conversations: { '4': 9 } }, '/w/3/c/7'],
     ['会話の番号が文字', { workspaceId: 4, conversations: { '4': 'random' } }, '/w/4/c/8'],
-    ['会話の表の形がちがう', { workspaceId: 4, conversations: 'x' }, '/w/3/c/7'],
+    ['会話の表の形が違う', { workspaceId: 4, conversations: 'x' }, '/w/3/c/7'],
   ])('%s のときは、使わずに、先頭のワークスペース／全員のチャンネルへ（場面 ⑲）', async (_name, saved, expected) => {
     stubServer(twoWorkspaces)
     remember(1, saved)
@@ -1061,7 +1061,7 @@ describe('覚えた場所が使えないとき', () => {
 // ---- レビューで見つかった形（先に、落ちるテストを足してから直した） ----
 
 describe('レビューで見つかった形', () => {
-  // 名前ごとの合言葉の表を、ふつうのオブジェクトで持つと、「constructor」などの名前で、
+  // 名前ごとの合言葉の表を、普通のオブジェクトで持つと、「constructor」などの名前で、
   // 表にもとからある関数が出てきて、合言葉として送られてしまう（何回押しても作れない）。
   it.each(['constructor', 'toString', 'hasOwnProperty', 'valueOf', '__proto__'])(
     '名前が「%s」でも、合言葉を付けて送り、作れる',
@@ -1085,7 +1085,7 @@ describe('レビューで見つかった形', () => {
     },
   )
 
-  it('読みこみ直しても、名前「constructor」には同じ合言葉を使う', async () => {
+  it('読み込み直しても、名前「constructor」には同じ合言葉を使う', async () => {
     const user = userEvent.setup()
     const server = stubServer({
       'GET /api/me': loggedIn,
@@ -1112,7 +1112,7 @@ describe('レビューで見つかった形', () => {
     let listCalls = 0
     stubServer({
       'GET /api/me': loggedIn,
-      // 1 回目は古い一覧（もう開けない 4 が入っている）。そのあとは、いまの一覧。
+      // 1 回目は古い一覧（もう開けない 4 が入っている）。そのあとは、今の一覧。
       'GET /api/workspaces': () =>
         json(200, { workspaces: ++listCalls === 1 ? [ws(4, 'デザイン'), team] : [team] }),
       'GET /api/workspaces/4': notFound,
@@ -1129,18 +1129,18 @@ describe('レビューで見つかった形', () => {
   })
 })
 
-// ---- 人が入れかわった古い画面からの送信（C-11）----
+// ---- 人が入れ替わった古い画面からの送信（C-11）----
 
-// 送るときに付ける「この画面はだれのつもりか」の番号。Headers は、名前を小文字にして返す。
+// 送るときに付ける「この画面は誰のつもりか」の番号。Headers は、名前を小文字にして返す。
 const EXPECTED_USER = 'x-raisechat-user'
-const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切りかわらないときは、読みこみ直してください。'
+const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const userChanged: Handler = () => json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。' })
 
 function headersOf(server: ReturnType<typeof stubServer>, key: string): (string | undefined)[] {
   return server.calls.filter((c) => c.key === key).map((c) => c.headers[EXPECTED_USER])
 }
 
-describe('この画面がだれのつもりかを、サーバーに伝える（C-11）', () => {
+describe('この画面が誰のつもりかを、サーバーに伝える（C-11）', () => {
   it('ログインしている間の呼び出しには、その人の番号を付ける', async () => {
     const user = userEvent.setup()
     const server = stubServer({
@@ -1200,7 +1200,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
     await waitFor(() => expect(headersOf(server, 'GET /api/workspaces').at(-1)).toBe('2'))
   })
 
-  it('断られたあと、だれがログインしているかを確かめられなかったときは、理由を出し、名前を残す', async () => {
+  it('断られたあと、誰がログインしているかを確かめられなかったときは、理由を出し、名前を残す', async () => {
     const user = userEvent.setup()
     let meCalls = 0
     const server = stubServer({
@@ -1238,7 +1238,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
 
   // ---- 差分の再レビューで見つかった形（先に、落ちるテストを足してから直した） ----
 
-  it('「作る」の返事を待っている間に別の人に切りかわったら、返事が届いても、新しい人の画面を勝手に移さない', async () => {
+  it('「作る」の返事を待っている間に別の人に切り替わったら、返事が届いても、新しい人の画面を勝手に移さない', async () => {
     const user = userEvent.setup()
     let who: 'taro' | 'jiro' = 'taro'
     const slow = pending()
@@ -1251,7 +1251,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
     renderApp('/workspaces/new')
     await createWorkspace(user, '開発チーム')
 
-    // 返事が届く前に、ほかのタブで次郎がログインし、このタブにもどってきた。
+    // 返事が届く前に、ほかのタブで次郎がログインし、このタブに戻ってきた。
     who = 'jiro'
     window.dispatchEvent(new Event('focus'))
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
@@ -1268,7 +1268,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
     expect(screen.getByText('鈴木 次郎')).toBeInTheDocument()
   })
 
-  it('「ログアウト」の返事を待っている間に別の人に切りかわったら、返事が届いても、新しい人をログインの画面に移さない', async () => {
+  it('「ログアウト」の返事を待っている間に別の人に切り替わったら、返事が届いても、新しい人をログインの画面に移さない', async () => {
     const user = userEvent.setup()
     let who: 'taro' | 'jiro' = 'taro'
     const slow = pending()
@@ -1354,7 +1354,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
     expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew&for=2')
   })
 
-  it('一覧の読みこみが「人が変わった」と断られ、確かめ直しても同じ人だったときは、理由を出し、もう一度試せる', async () => {
+  it('一覧の読み込みが「人が変わった」と断られ、確かめ直しても同じ人だったときは、理由を出し、もう一度試せる', async () => {
     const user = userEvent.setup()
     let listCalls = 0
     stubServer({
@@ -1370,7 +1370,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
     expect(await screen.findByLabelText('ワークスペースの名前')).toBeInTheDocument()
   })
 
-  it('ワークスペースの読みこみが「人が変わった」と断られ、確かめ直しても同じ人だったときは、理由を出し、もう一度試せる', async () => {
+  it('ワークスペースの読み込みが「人が変わった」と断られ、確かめ直しても同じ人だったときは、理由を出し、もう一度試せる', async () => {
     const user = userEvent.setup()
     let detailCalls = 0
     stubServer({
@@ -1388,7 +1388,7 @@ describe('この画面がだれのつもりかを、サーバーに伝える（C
   })
 })
 
-// ---- 戻り先は、だれのものか（F-02）----
+// ---- 戻り先は、誰のものか（F-02）----
 
 describe('ログインが切れた画面の戻り先は、同じ人にだけ使う（F-02）', () => {
   // 太郎が /w/3/c/7 を開いている間に、ほかのタブでログアウトされ、このタブがログインの画面に移るところまで進める。
@@ -1419,7 +1419,7 @@ describe('ログインが切れた画面の戻り先は、同じ人にだけ使�
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
   }
 
-  it('ログインの画面に移るとき、戻り先に「だれのものか」を付ける。登録の画面へのリンクにも持ちこす', async () => {
+  it('ログインの画面に移るとき、戻り先に「誰のものか」を付ける。登録の画面へのリンクにも持ちこす', async () => {
     await loggedOutAtTaroPlace(taro)
 
     expect(currentLocation()).toBe('/login?next=%2Fw%2F3%2Fc%2F7&for=1')
@@ -1474,7 +1474,7 @@ describe('ログインが切れた画面の戻り先は、同じ人にだけ使�
     expect(server.count('GET /api/workspaces/3')).toBe(before)
   })
 
-  it('自分で開いた場所（人の印がない戻り先）は、だれがログインしても使う', async () => {
+  it('自分で開いた場所（人の印がない戻り先）は、誰がログインしても使う', async () => {
     const user = userEvent.setup()
     stubServer({
       'GET /api/me': notLoggedIn,
@@ -1563,7 +1563,7 @@ describe('作りかけを覚えられないとき（F-21）', () => {
     }
   })
 
-  it('とちゅうから覚えられなくなったら、そのときに知らせを出す', async () => {
+  it('途中から覚えられなくなったら、そのときに知らせを出す', async () => {
     const user = userEvent.setup()
     stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': listOf() })
     renderApp('/workspaces/new')
@@ -1573,7 +1573,7 @@ describe('作りかけを覚えられないとき（F-21）', () => {
     const spy = breakStorage()
     try {
       await user.type(screen.getByLabelText('ワークスペースの名前'), 'チーム')
-      // 入力のとちゅうで出る知らせなので、読み上げにも伝わる形（status）で出す。
+      // 入力の途中で出る知らせなので、読み上げにも伝わる形（status）で出す。
       expect(await screen.findByRole('status')).toHaveTextContent(CANNOT_REMEMBER)
     } finally {
       spy.mockRestore()

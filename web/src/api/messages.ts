@@ -7,7 +7,7 @@ export type Message = {
   // 会話の中の通し番号。並びは、この番号で決める。
   seq: number
   userId: number
-  // 書いた人の、いまの表示名。
+  // 書いた人の、今の表示名。
   userDisplayName: string
   body: string
   // 書いた時刻（ISO の形の文字）。

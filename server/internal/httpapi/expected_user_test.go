@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// 「画面が思っている人」と「ログインの札の人」がちがうときの守り（X-RaiseChat-User）。
+// 「画面が思っている人」と「ログインの札の人」が違うときの守り（X-RaiseChat-User）。
 //
 // 場面：ウィンドウ 1 で A さんが画面を開いたまま、ウィンドウ 2 でログアウトして B さんがログインした。
 // ブラウザの札は B さんのものになる。ウィンドウ 1 の古い画面からの呼び出しは、A さんのつもりなのに B さんの札で届く。
@@ -73,7 +73,7 @@ func TestExpectedUserMismatchIsRejected(t *testing.T) {
 	}
 }
 
-// /api/me は、人が変わったことを画面が知るための呼び出しなので、番号がちがっても断らず、いまの人を返す。
+// /api/me は、人が変わったことを画面が知るための呼び出しなので、番号が違っても断らず、今の人を返す。
 func TestMeIgnoresExpectedUser(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	cookieA := signup(t, h, newID(t))
@@ -90,7 +90,7 @@ func TestMeIgnoresExpectedUser(t *testing.T) {
 	}
 }
 
-// 番号が合っていれば、ふつうに通る。番号の形がこわれていれば 400。
+// 番号が合っていれば、普通に通る。番号の形が壊れていれば 400。
 func TestExpectedUserMatchAndMalformed(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	cookie := signup(t, h, newID(t))
@@ -105,7 +105,7 @@ func TestExpectedUserMatchAndMalformed(t *testing.T) {
 			t.Errorf("番号 %q の一覧 = %d、ほしいのは 400", bad, rec.Code)
 		}
 	}
-	// 合っている番号のログアウトは、ふつうにログアウトできる。
+	// 合っている番号のログアウトは、普通にログアウトできる。
 	if rec := call(t, h, http.MethodPost, "/api/logout", nil, cookie, expectHeader(id)); rec.Code != http.StatusNoContent {
 		t.Errorf("合っている番号のログアウト = %d、ほしいのは 204", rec.Code)
 	}
@@ -115,7 +115,7 @@ func TestExpectedUserMatchAndMalformed(t *testing.T) {
 	}
 }
 
-// 番号の決まりのはしの形。
+// 番号の決まりの端の形。
 func TestExpectedUserEdges(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	cookie := signup(t, h, newID(t))

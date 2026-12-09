@@ -2,7 +2,7 @@
 //
 // なぜ覚えるか：
 //   - ログインが切れていて、ログインの画面に移ったあと、戻ってきたときに名前を残すため（機能定義書の F-21）。
-//   - 送ったのに返事が届かず、画面を読みこみ直してからやり直したときも、同じ合言葉を使うため
+//   - 送ったのに返事が届かず、画面を読み込み直してからやり直したときも、同じ合言葉を使うため
 //     （合言葉が変わると、サーバーは別の送信と見て、同じ名前のワークスペースが 2 つできる。C-04）。
 //
 // 覚える場所は sessionStorage（このタブだけ・タブを閉じると消える）。人ごとに名前を分け、別の人には出さない。
@@ -12,8 +12,8 @@ export type Draft = {
   // 入力に入っている名前（入れたまま）。
   name: string
   // 名前ごとの合言葉。同じ名前で送り直すときは、同じ合言葉を使う。
-  // 表は Map で持つ。ふつうのオブジェクト（{}）で持つと、「constructor」「toString」のような名前を引いたときに、
-  // オブジェクトにもとからある関数が出てきて、「この名前の合言葉はもうある」とまちがえる。
+  // 表は Map で持つ。普通のオブジェクト（{}）で持つと、「constructor」「toString」のような名前を引いたときに、
+  // オブジェクトにもとからある関数が出てきて、「この名前の合言葉はもうある」と間違える。
   keys: Map<string, string>
 }
 
@@ -21,7 +21,7 @@ function storageKey(userId: number): string {
   return `raisechat:new-workspace-draft:${userId}`
 }
 
-// サーバーが受けつける合言葉の形。
+// サーバーが受け付ける合言葉の形。
 export const CLIENT_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
 
 export function readDraft(userId: number): Draft {
@@ -66,7 +66,7 @@ export function writeDraft(userId: number, draft: Draft): boolean {
     return true
   } catch {
     // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。
-    // このページを開いている間は、合言葉を手元に持っているので守れる。読みこみ直すと守れない。
+    // このページを開いている間は、合言葉を手元に持っているので守れる。読み込み直すと守れない。
     return false
   }
 }
@@ -84,14 +84,14 @@ export function clearDraft(userId: number): void {
 // （「 開発 」と「開発」を、別の送信にしないため）。
 //
 // 空白の取り方は、サーバー（Go の strings.TrimSpace）と同じ文字の集まり（Unicode の White_Space）にする。
-// JavaScript の trim() は、集まりが少しちがう（「次の行」U+0085 を取らず、「幅のない空白」U+FEFF を取る）。
-// ちがうままだと、サーバーには同じ名前なのに、画面が別の送信と見て別の合言葉を付け、2 つできることがある。
+// JavaScript の trim() は、集まりが少し違う（「次の行」U+0085 を取らず、「幅のない空白」U+FEFF を取る）。
+// 違うままだと、サーバーには同じ名前なのに、画面が別の送信と見て別の合言葉を付け、2 つできることがある。
 // 同じ決まりを、サーバー側は names_test.go、こちらは newWorkspaceDraft.test.ts で、同じ文字で確かめている。
 export function draftKeyName(name: string): string {
   return name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').normalize('NFC')
 }
 
-// 新しい合言葉を作る。当てられない乱数で、サーバーの受けつける形（英数字と - で 36 文字か 32 文字）。
+// 新しい合言葉を作る。当てられない乱数で、サーバーの受け付ける形（英数字と - で 36 文字か 32 文字）。
 export function newClientKey(): string {
   // randomUUID は、HTTPS か localhost でだけ使える。使えない場所では、乱数から自分で作る。
   if (typeof crypto.randomUUID === 'function') {

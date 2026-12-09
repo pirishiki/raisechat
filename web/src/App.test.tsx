@@ -29,10 +29,10 @@ async function fillSignup(user: ReturnType<typeof userEvent.setup>, id: string, 
 // ---- テスト ----
 
 describe('画面の行き先（C-01）', () => {
-  it('サーバーの答えを待つ間は「読みこんでいます」と出す', () => {
+  it('サーバーの答えを待つ間は「読み込んでいます」と出す', () => {
     stubServer({ 'GET /api/me': pending().handler })
     renderApp('/')
-    expect(screen.getByRole('status')).toHaveTextContent('読みこんでいます')
+    expect(screen.getByRole('status')).toHaveTextContent('読み込んでいます')
   })
 
   it('ログインしていない人が / を開くと、ログインの画面に移る', async () => {
@@ -55,7 +55,7 @@ describe('画面の行き先（C-01）', () => {
     expect(currentLocation()).toBe('/workspaces/new?from=test')
   })
 
-  it('戻り先が外のサイトなら無視して、ふつうの行き先に移る（場面 21）', async () => {
+  it('戻り先が外のサイトなら無視して、普通の行き先に移る（場面 21）', async () => {
     const user = userEvent.setup()
     stubServer({ 'GET /api/me': notLoggedIn, 'POST /api/login': loggedIn })
     renderApp('/login?next=https%3A%2F%2Fwarui.example%2F')
@@ -89,7 +89,7 @@ describe('画面の行き先（C-01）', () => {
   it.each([
     ['サーバーに届かない', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['サーバーの中の失敗（500）', () => json(500, { code: 'internal', message: 'x' })],
-    ['あいだの仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
+    ['間の仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
     ['成功なのに中身が読めない', () => new Response('<html></html>', { status: 200 })],
   ] satisfies [string, Handler][])(
     '%s ときは、ログインの画面に移さず、届かないことを出す。もう一度試せる',
@@ -120,7 +120,7 @@ describe('新規登録（S-01・F-01）', () => {
     expect(screen.getByText(/8〜72 文字/)).toBeInTheDocument()
   })
 
-  it('パスワードは最初かくれていて、ボタンで見せる・かくすを切りかえられる。押しても送らない（A-09）', async () => {
+  it('パスワードは最初隠れていて、ボタンで見せる・隠すを切り替えられる。押しても送らない（A-09）', async () => {
     const user = userEvent.setup()
     const server = stubServer({ 'GET /api/me': notLoggedIn })
     renderApp('/signup')
@@ -140,13 +140,13 @@ describe('新規登録（S-01・F-01）', () => {
     expect(password).toHaveAccessibleDescription(/8〜72 文字/)
     expect(password).toHaveValue('nagai-aikotoba-1')
 
-    await user.click(screen.getByRole('button', { name: 'パスワードをかくす' }))
+    await user.click(screen.getByRole('button', { name: 'パスワードを隠す' }))
     expect(password).toHaveAttribute('type', 'password')
     expect(password).toHaveValue('nagai-aikotoba-1')
     expect(server.count('POST /api/signup')).toBe(0)
   })
 
-  it('見せたまま送ると、送る前にかくす。断られたら、パスワードを空にして理由を出す（A-09）', async () => {
+  it('見せたまま送ると、送る前に隠す。断られたら、パスワードを空にして理由を出す（A-09）', async () => {
     const user = userEvent.setup()
     // サーバーに届いた時点で、入力がどちらの形だったかを覚えておく。
     let typeWhenSent: string | null = null
@@ -219,13 +219,13 @@ describe('新規登録（S-01・F-01）', () => {
     expect(id).toHaveAccessibleDescription(/ID の理由/)
     expect(screen.getByLabelText('表示名')).toHaveValue('なまえ')
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
-    // 最初にまちがっている入力に移る。
+    // 最初に間違っている入力に移る。
     expect(id).toHaveFocus()
     // 送り終わったら、もう一度押せる。
     expect(screen.getByRole('button', { name: '登録する' })).toBeEnabled()
   })
 
-  it('1 つだけまちがっているときは、その入力にだけ理由を出す（場面 4）', async () => {
+  it('1 つだけ間違っているときは、その入力にだけ理由を出す（場面 4）', async () => {
     const user = userEvent.setup()
     stubServer({
       'GET /api/me': notLoggedIn,
@@ -265,7 +265,7 @@ describe('新規登録（S-01・F-01）', () => {
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
   })
 
-  it('送れなかったときは、そのことを出し、入力をパスワードもふくめて残す（場面 10）', async () => {
+  it('送れなかったときは、そのことを出し、入力をパスワードも含めて残す（場面 10）', async () => {
     const user = userEvent.setup()
     stubServer({ 'GET /api/me': notLoggedIn, 'POST /api/signup': () => Promise.reject(new TypeError('Failed to fetch')) })
     renderApp('/signup')
@@ -343,7 +343,7 @@ describe('新規登録（S-01・F-01）', () => {
 })
 
 describe('ログイン（S-02・F-02）', () => {
-  it('パスワードを見せる・かくすを切りかえられる。見せたまま送ると、送る前にかくす。送れなかったら、入力は残す（A-09）', async () => {
+  it('パスワードを見せる・隠すを切り替えられる。見せたまま送ると、送る前に隠す。送れなかったら、入力は残す（A-09）', async () => {
     const user = userEvent.setup()
     let mode: 'wrong' | 'down' = 'down'
     const typesWhenSent: (string | null)[] = []
@@ -366,16 +366,16 @@ describe('ログイン（S-02・F-02）', () => {
     expect(password).toHaveAttribute('type', 'text')
     expect(password).toHaveAttribute('autocomplete', 'current-password')
     expect(password).toHaveAttribute('autocorrect', 'off')
-    // 切りかえのボタンでは送らない。
+    // 切り替えのボタンでは送らない。
     expect(server.count('POST /api/login')).toBe(0)
 
-    // 送れなかったときは、入力は残る。見せ方は、送る前にかくした状態に戻っている。
+    // 送れなかったときは、入力は残る。見せ方は、送る前に隠した状態に戻っている。
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
     expect(password).toHaveValue('nagai-aikotoba-1')
     expect(password).toHaveAttribute('type', 'password')
 
-    // もう一度見せて送る。ちがったときは、空にする。
+    // もう一度見せて送る。違ったときは、空にする。
     await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
     expect(password).toHaveValue('nagai-aikotoba-1')
     mode = 'wrong'
@@ -383,11 +383,11 @@ describe('ログイン（S-02・F-02）', () => {
     await waitFor(() => expect(password).toHaveValue(''))
     expect(password).toHaveAttribute('type', 'password')
     expect(password).toHaveFocus()
-    // どちらの回も、サーバーに届いた時点で、もうかくれていた。
+    // どちらの回も、サーバーに届いた時点で、もう隠れていた。
     expect(typesWhenSent).toEqual(['password', 'password'])
   })
 
-  it('ちがうときは、どちらがちがうかを言わない文を出し、パスワードだけ空にする（場面 14）', async () => {
+  it('違うときは、どちらが違うかを言わない文を出し、パスワードだけ空にする（場面 14）', async () => {
     const user = userEvent.setup()
     stubServer({
       'GET /api/me': notLoggedIn,
@@ -398,7 +398,7 @@ describe('ログイン（S-02・F-02）', () => {
     await fillLogin(user, 'taro', 'chigau-aikotoba')
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('ユーザー ID かパスワードがちがいます。')
+    expect(await screen.findByRole('alert')).toHaveTextContent('ユーザー ID かパスワードが違います。')
     expect(screen.getByLabelText('ユーザー ID')).toHaveValue('taro')
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
     expect(screen.getByLabelText('パスワード')).toHaveFocus()
@@ -424,7 +424,7 @@ describe('ログイン（S-02・F-02）', () => {
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      `まちがいが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`,
+      `間違いが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`,
     )
   })
 
@@ -550,7 +550,7 @@ describe('ログアウト（F-02）', () => {
 describe('開いたままの画面（ほかのタブでの変化）', () => {
   const jiro = { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }
 
-  it('タブにもどったとき、ほかのタブでログアウトしていたら、ログインの画面に移る', async () => {
+  it('タブに戻ったとき、ほかのタブでログアウトしていたら、ログインの画面に移る', async () => {
     let isLoggedIn = true
     stubServer({ 'GET /api/me': (body) => (isLoggedIn ? loggedIn(body) : notLoggedIn(body)) })
     renderApp('/workspaces/new')
@@ -562,7 +562,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
   })
 
-  it('タブにもどったとき、ほかのタブで別の人としてログインし直していたら、その人の表示に変わる', async () => {
+  it('タブに戻ったとき、ほかのタブで別の人としてログインし直していたら、その人の表示に変わる', async () => {
     let current = taro
     stubServer({ 'GET /api/me': () => json(200, { user: current }) })
     renderApp('/workspaces/new')
@@ -575,7 +575,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(screen.queryByText('山田 太郎')).not.toBeInTheDocument()
   })
 
-  it('ログインの画面を開いたままのタブにもどったとき、ほかのタブでログインしていたら、中の画面に移る', async () => {
+  it('ログインの画面を開いたままのタブに戻ったとき、ほかのタブでログインしていたら、中の画面に移る', async () => {
     let isLoggedIn = false
     stubServer({ 'GET /api/me': (body) => (isLoggedIn ? loggedIn(body) : notLoggedIn(body)) })
     renderApp('/login')
@@ -588,7 +588,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(currentLocation()).toBe('/workspaces/new')
   })
 
-  it('タブにもどったときの確かめ直しが失敗しても（通信が切れているだけ）、画面は変えない', async () => {
+  it('タブに戻ったときの確かめ直しが失敗しても（通信が切れているだけ）、画面は変えない', async () => {
     let fail = false
     const server = stubServer({
       'GET /api/me': (body) => (fail ? Promise.reject(new TypeError('Failed to fetch')) : loggedIn(body)),
@@ -609,7 +609,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     const slowMe = pending()
     let meCalls = 0
     stubServer({
-      // 1 回目（最初の読みこみ）はすぐ答える。2 回目（確かめ直し）は、あとで答える。
+      // 1 回目（最初の読み込み）はすぐ答える。2 回目（確かめ直し）は、あとで答える。
       'GET /api/me': (body) => (++meCalls === 1 ? notLoggedIn(body) : slowMe.handler(body)),
       'POST /api/login': loggedIn,
     })
@@ -621,7 +621,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
-    // 古い答えが、いまごろ届く。
+    // 古い答えが、今ごろ届く。
     slowMe.resolve(json(401, { code: 'unauthenticated', message: 'x' }))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -650,7 +650,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
 
 describe('確かめ直しの細かい場面', () => {
   it.each([
-    ['そのあいだにログアウトされていた', notLoggedIn],
+    ['その間にログアウトされていた', notLoggedIn],
     ['確かめ直しが届かなかった', () => Promise.reject(new TypeError('Failed to fetch'))],
   ] satisfies [string, Handler][])(
     'ログイン済みと言われて確かめ直したら %s ときは、入力を残して、もう一度押してもらう（ログイン）',
@@ -667,7 +667,7 @@ describe('確かめ直しの細かい場面', () => {
       await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
       expect(await screen.findByRole('alert')).toHaveTextContent('もう一度「ログイン」を押してください')
-      // 「読みこんでいます」や「サーバーに届きません」の画面に切りかえず、入力をそのまま残す。
+      // 「読み込んでいます」や「サーバーに届きません」の画面に切り替えず、入力をそのまま残す。
       expect(screen.getByLabelText('ユーザー ID')).toHaveValue('taro')
       expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
       expect(screen.getByRole('button', { name: 'ログイン' })).toBeEnabled()
@@ -675,7 +675,7 @@ describe('確かめ直しの細かい場面', () => {
   )
 
   it.each([
-    ['そのあいだにログアウトされていた', notLoggedIn],
+    ['その間にログアウトされていた', notLoggedIn],
     ['確かめ直しが届かなかった', () => Promise.reject(new TypeError('Failed to fetch'))],
   ] satisfies [string, Handler][])(
     'ログイン済みと言われて確かめ直したら %s ときは、入力を残して、もう一度押してもらう（登録）',
@@ -708,7 +708,7 @@ describe('確かめ直しの細かい場面', () => {
     await waitFor(() => expect(server.count('GET /api/me')).toBe(2))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
-    // 最初の読みこみ＋ focus の 1 回だけ。
+    // 最初の読み込み＋ focus の 1 回だけ。
     expect(server.count('GET /api/me')).toBe(2)
     expect(dispatched.mock.calls.filter(([event]) => event.type === 'raisechat:unauthenticated')).toHaveLength(0)
   })
@@ -721,7 +721,7 @@ describe('確かめ直しの細かい場面', () => {
     expect(dispatched.mock.calls.filter(([event]) => event.type === 'raisechat:unauthenticated')).toHaveLength(1)
   })
 
-  it('「サーバーに届きません」の表示中にタブにもどっても、表示を勝手に変えない', async () => {
+  it('「サーバーに届きません」の表示中にタブに戻っても、表示を勝手に変えない', async () => {
     let fail = true
     const server = stubServer({
       'GET /api/me': (body) => (fail ? Promise.reject(new TypeError('Failed to fetch')) : loggedIn(body)),
@@ -738,17 +738,17 @@ describe('確かめ直しの細かい場面', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('サーバーに届きません')
   })
 
-  it('最初の読みこみ中にタブにもどっても、最初の読みこみの答えで画面が決まる', async () => {
+  it('最初の読み込み中にタブに戻っても、最初の読み込みの答えで画面が決まる', async () => {
     const first = pending()
     let meCalls = 0
     stubServer({ 'GET /api/me': (body) => (++meCalls === 1 ? first.handler(body) : notLoggedIn(body)) })
     renderApp('/workspaces/new')
-    expect(screen.getByRole('status')).toHaveTextContent('読みこんでいます')
+    expect(screen.getByRole('status')).toHaveTextContent('読み込んでいます')
 
-    // 確かめ直し（2 回目の呼び出し）は「ログインしていない」と答えるが、読みこみ中なので何も変えない。
+    // 確かめ直し（2 回目の呼び出し）は「ログインしていない」と答えるが、読み込み中なので何も変えない。
     window.dispatchEvent(new Event('focus'))
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.getByRole('status')).toHaveTextContent('読みこんでいます')
+    expect(screen.getByRole('status')).toHaveTextContent('読み込んでいます')
 
     first.resolve(json(200, { user: taro }))
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
@@ -769,7 +769,7 @@ describe('確かめ直しの細かい場面', () => {
     renderApp('/workspaces/new')
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
-    window.dispatchEvent(new Event('focus')) // 1 つ目（おそい）
+    window.dispatchEvent(new Event('focus')) // 1 つ目（遅い）
     window.dispatchEvent(new Event('focus')) // 2 つ目（すぐ答える）
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
 
@@ -846,7 +846,7 @@ describe('返事が来ないとき', () => {
     vi.stubGlobal('fetch', hangingFetch())
     const controller = new AbortController()
     controller.abort()
-    // fetch は、もう止まっている合図を受け取ると、すぐ失敗する。にせものでも同じ動きにする。
+    // fetch は、もう止まっている合図を受け取ると、すぐ失敗する。偽物でも同じ動きにする。
     vi.stubGlobal(
       'fetch',
       vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>

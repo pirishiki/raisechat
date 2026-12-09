@@ -48,7 +48,7 @@ describe('safeNext（ログインしたあとの戻り先）', () => {
     ['/login/.'],
     ['/./login'],
     ['/a/../login'],
-  ])('外のサイトや使えない場所 %j は、ふつうの行き先にする', (raw) => {
+  ])('外のサイトや使えない場所 %j は、普通の行き先にする', (raw) => {
     expect(safeNext(raw)).toBe('/')
   })
 })
@@ -58,21 +58,21 @@ describe('loginPathWithNext', () => {
     expect(loginPathWithNext('/invite/abc?x=1')).toBe('/login?next=%2Finvite%2Fabc%3Fx%3D1')
   })
 
-  it('ふつうの行き先のときは、戻り先を付けない', () => {
+  it('普通の行き先のときは、戻り先を付けない', () => {
     expect(loginPathWithNext('/')).toBe('/login')
   })
 
-  it('だれの戻り先かを渡すと、その人の番号も付ける', () => {
+  it('誰の戻り先かを渡すと、その人の番号も付ける', () => {
     expect(loginPathWithNext('/w/3/c/7', 1)).toBe('/login?next=%2Fw%2F3%2Fc%2F7&for=1')
   })
 
-  it('ふつうの行き先のときは、人の番号も付けない', () => {
+  it('普通の行き先のときは、人の番号も付けない', () => {
     expect(loginPathWithNext('/', 1)).toBe('/login')
   })
 })
 
 describe('destinationAfterLogin（ログインしたあとの行き先）', () => {
-  it('人の印がない戻り先は、だれがログインしても使う', () => {
+  it('人の印がない戻り先は、誰がログインしても使う', () => {
     expect(destinationAfterLogin('/invite/abc', null, 2)).toBe('/invite/abc')
   })
 
@@ -80,7 +80,7 @@ describe('destinationAfterLogin（ログインしたあとの行き先）', () =
     expect(destinationAfterLogin('/w/3/c/7', '1', 1)).toBe('/w/3/c/7')
   })
 
-  it.each(['2', '', 'abc', '01', '1 ', '1.0'])('人の印 %j が、ログインした人（1）とちがうなら、ふつうの行き先にする', (forRaw) => {
+  it.each(['2', '', 'abc', '01', '1 ', '1.0'])('人の印 %j が、ログインした人（1）と違うなら、普通の行き先にする', (forRaw) => {
     expect(destinationAfterLogin('/w/3/c/7', forRaw, 1)).toBe('/')
   })
 
@@ -88,7 +88,7 @@ describe('destinationAfterLogin（ログインしたあとの行き先）', () =
     expect(destinationAfterLogin('https://warui.example/', '1', 1)).toBe('/')
   })
 
-  it('戻り先がないときは、ふつうの行き先', () => {
+  it('戻り先がないときは、普通の行き先', () => {
     expect(destinationAfterLogin(null, null, 1)).toBe('/')
   })
 })

@@ -3,13 +3,13 @@ import type { InputHTMLAttributes, Ref } from 'react'
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'id'> & {
   id: string
   ref?: Ref<HTMLInputElement>
-  // 入れた文字を見せているかどうか。持ち主は画面のほう（送る直前に、画面がかくす側に戻すため）。
+  // 入れた文字を見せているかどうか。持ち主は画面のほう（送る直前に、画面が隠す側に戻すため）。
   visible: boolean
   onVisibleChange: (visible: boolean) => void
 }
 
-// パスワードの入力と、「表示／かくす」の切りかえ（A-09）。
-// 入れた文字を目で確かめられるようにする。最初はかくしておく。
+// パスワードの入力と、「表示／隠す」の切り替え（A-09）。
+// 入れた文字を目で確かめられるようにする。最初は隠しておく。
 export function PasswordInput({ id, ref, visible, onVisibleChange, ...inputProps }: Props) {
   return (
     <div className="password-row">
@@ -17,9 +17,9 @@ export function PasswordInput({ id, ref, visible, onVisibleChange, ...inputProps
         {...inputProps}
         id={id}
         ref={ref}
-        // 見せている間は、ふつうの文字の入力になる。そのときブラウザが、
+        // 見せている間は、普通の文字の入力になる。そのときブラウザが、
         // 先頭を大文字にする・自動で直す・つづりの確かめに外へ送る、をしないように止める
-        // （黙ってパスワードが変わる・外にもれるのを防ぐ）。
+        // （黙ってパスワードが変わる・外に漏れるのを防ぐ）。
         type={visible ? 'text' : 'password'}
         autoCapitalize="none"
         autoCorrect="off"
@@ -29,11 +29,11 @@ export function PasswordInput({ id, ref, visible, onVisibleChange, ...inputProps
         // type を書かないと「送る」ボタンになり、押すたびにフォームが送られてしまう。
         type="button"
         className="toggle"
-        aria-label={visible ? 'パスワードをかくす' : 'パスワードを表示する'}
+        aria-label={visible ? 'パスワードを隠す' : 'パスワードを表示する'}
         aria-controls={id}
         onClick={() => onVisibleChange(!visible)}
       >
-        {visible ? 'かくす' : '表示'}
+        {visible ? '隠す' : '表示'}
       </button>
     </div>
   )

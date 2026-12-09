@@ -29,7 +29,7 @@ body {
   margin: 0;
 }
 
-/* キーボードで移ったとき、いまどこにいるかが見えるようにする。 */
+/* キーボードで移ったとき、今どこにいるかが見えるようにする。 */
 :focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 2px;
@@ -100,14 +100,14 @@ button {
   min-width: 0;
 }
 
-/* まちがっている入力は、色だけでなく枠の太さでも分かるようにする。 */
+/* 間違っている入力は、色だけでなく枠の太さでも分かるようにする。 */
 .field input[aria-invalid='true'] {
   border-color: var(--danger);
   border-width: 2px;
   padding: 7px 9px;
 }
 
-/* パスワードの入力と、「表示／かくす」のボタンを横に並べる（A-09）。 */
+/* パスワードの入力と、「表示／隠す」のボタンを横に並べる（A-09）。 */
 .password-row {
   display: flex;
   gap: 8px;
@@ -118,7 +118,7 @@ button {
 }
 
 /* Edge（エッジ）は、パスワードの入力に自前の「目」のボタンを出す。
-   こちらのボタンと 2 つ並び、押すと画面の持っている状態と食いちがうので、ブラウザ側を消す。 */
+   こちらのボタンと 2 つ並び、押すと画面の持っている状態と食い違うので、ブラウザ側を消す。 */
 .password-row input::-ms-reveal,
 .password-row input::-ms-clear {
   display: none;
@@ -127,7 +127,7 @@ button {
 .password-row .toggle {
   background: transparent;
   border-color: var(--line-strong);
-  /* 「表示」と「かくす」で幅が変わって、入力の幅が動かないようにする。 */
+  /* 「表示」と「隠す」で幅が変わって、入力の幅が動かないようにする。 */
   min-width: 72px;
   white-space: nowrap;
 }
@@ -217,7 +217,7 @@ button.secondary {
   padding: 0;
 }
 
-/* ワークスペースの列。印を縦に並べ、「+」をいちばん下に置く。 */
+/* ワークスペースの列。印を縦に並べ、「+」を一番下に置く。 */
 .ws-rail {
   flex: 0 0 60px;
   display: flex;
@@ -270,7 +270,7 @@ button.secondary {
 }
 
 .ws-badge-add {
-  /* 印の並びのいちばん下に置く。 */
+  /* 印の並びの一番下に置く。 */
   margin-top: auto;
 }
 
@@ -362,11 +362,16 @@ button.secondary {
   overflow-y: auto;
 }
 
+/* キーボードで枠に移ったときの線は、内側に引く（外側だと、となりの部品に隠れて見えない）。 */
+.ws-messages:focus-visible {
+  outline-offset: -2px;
+}
+
 .ws-messages p {
   margin: 0;
 }
 
-/* 読みこみ中・届かないときの知らせ。 */
+/* 読み込み中・届かないときの知らせ。 */
 .ws-notice {
   padding: 16px;
   gap: 12px;
@@ -379,7 +384,7 @@ button.secondary {
 
 /* ---- メッセージの一覧と入力欄（F-11・S-05） ---- */
 
-/* 開いたときの読みこみに失敗したときの知らせ。 */
+/* 開いたときの読み込みに失敗したときの知らせ。 */
 .msg-notice {
   display: flex;
   flex-direction: column;
@@ -387,7 +392,7 @@ button.secondary {
   align-items: flex-start;
 }
 
-/* いちばん上の「さらに古いメッセージを読みこむ」。 */
+/* 一番上の「さらに古いメッセージを読み込む」。 */
 .msg-older {
   display: flex;
   flex-direction: column;
@@ -492,7 +497,7 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
-/* 入力欄。会話の列のいちばん下に置く。 */
+/* 入力欄。会話の列の一番下に置く。 */
 .composer {
   display: flex;
   flex-direction: column;

@@ -6,7 +6,7 @@ export type Workspace = {
   name: string
 }
 
-// 会話（いまはチャンネルだけ）。
+// 会話（今はチャンネルだけ）。
 export type Conversation = {
   id: number
   kind: 'channel' | 'dm'
@@ -37,8 +37,8 @@ export function isId(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 }
 
-// サーバーの返事を、画面で使う形に直す。形がちがうときは null。
-// サーバーとあいだの仕組みを信じきらず、ここで確かめる（形のちがう返事で、画面がこわれないように）。
+// サーバーの返事を、画面で使う形に直す。形が違うときは null。
+// サーバーと間の仕組みを信じきらず、ここで確かめる（形の違う返事で、画面が壊れないように）。
 function toWorkspace(v: unknown): Workspace | null {
   if (!isRecord(v) || !isId(v.id) || typeof v.name !== 'string') {
     return null
@@ -60,7 +60,7 @@ function toConversation(v: unknown): Conversation | null {
   return { id: v.id, kind: v.kind, name: v.name, isPrivate: v.is_private, isGeneral: v.is_general }
 }
 
-// 一覧の中身を 1 つずつ直す。1 つでも形がちがえば、全体を null にする
+// 一覧の中身を 1 つずつ直す。1 つでも形が違えば、全体を null にする
 // （読めたものだけを出すと、「入っているのに出ない」ワークスペースができて、気づけない）。
 export function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[] | null {
   if (!Array.isArray(v)) {
@@ -78,7 +78,7 @@ export function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[]
 }
 
 // 成功の返事を直す。中身が読めないときは、届かなかったとき（network）と同じ結果にする
-// （あいだの仕組みが、別の返事を返したとき）。
+// （間の仕組みが、別の返事を返したとき）。
 export function convertResult<T>(result: ApiResult<unknown>, convert: (data: unknown) => T | null): ApiResult<T> {
   if (!result.ok) {
     return result

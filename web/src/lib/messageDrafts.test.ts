@@ -44,7 +44,7 @@ describe('書きかけの読み書き', () => {
     expect(readMessageDraft(1, 7)).toEqual(draft)
   })
 
-  it('改行や空白をふくむ本文も、入れたまま読める', () => {
+  it('改行や空白を含む本文も、入れたまま読める', () => {
     const draft: MessageDraft = { body: '  一行目\n二行目\t\n', pending: null }
     writeMessageDraft(1, 7, draft)
     expect(readMessageDraft(1, 7)).toEqual(draft)
@@ -58,7 +58,7 @@ describe('書きかけの読み書き', () => {
 })
 
 describe('人ごと・会話ごとに分かれる', () => {
-  it('会話がちがえば、別の書きかけ', () => {
+  it('会話が違えば、別の書きかけ', () => {
     writeMessageDraft(1, 7, { body: '七番', pending: null })
     writeMessageDraft(1, 8, { body: '八番', pending: null })
     expect(readMessageDraft(1, 7).body).toBe('七番')
@@ -66,7 +66,7 @@ describe('人ごと・会話ごとに分かれる', () => {
     expect(readMessageDraft(1, 9)).toEqual(EMPTY)
   })
 
-  it('人がちがえば、同じ会話でも別の書きかけ。ほかの人の分は読めない', () => {
+  it('人が違えば、同じ会話でも別の書きかけ。ほかの人の分は読めない', () => {
     writeMessageDraft(1, 7, { body: '太郎の分', pending: null })
     expect(readMessageDraft(2, 7)).toEqual(EMPTY)
     writeMessageDraft(2, 7, { body: '次郎の分', pending: null })
@@ -110,8 +110,8 @@ describe('人ごと・会話ごとに分かれる', () => {
 
 describe('合言葉（clientKey）の形', () => {
   it.each([
-    ['16 文字（いちばん短い）', 'a'.repeat(16)],
-    ['64 文字（いちばん長い）', 'B'.repeat(64)],
+    ['16 文字（一番短い）', 'a'.repeat(16)],
+    ['64 文字（一番長い）', 'B'.repeat(64)],
     ['英数字と _ と -', 'Ab09_-Ab09_-Ab09_-'],
   ])('%s は、使える', (_name, key) => {
     writeMessageDraft(1, 7, { body: 'あ', pending: { body: 'い', clientKey: key } })
@@ -121,9 +121,9 @@ describe('合言葉（clientKey）の形', () => {
   it.each([
     ['15 文字（短すぎる）', 'a'.repeat(15)],
     ['65 文字（長すぎる）', 'a'.repeat(65)],
-    ['使えない記号をふくむ', 'abcdefghijklmno!pqr'],
-    ['空白をふくむ', 'abcdefgh ijklmnop'],
-    ['日本語をふくむ', 'abcdefghijklmnop合言葉'],
+    ['使えない記号を含む', 'abcdefghijklmno!pqr'],
+    ['空白を含む', 'abcdefgh ijklmnop'],
+    ['日本語を含む', 'abcdefghijklmnop合言葉'],
     ['空', ''],
   ])('%s 合言葉の記録は、送っている最中の記録なしとして読む（本文は残る）', (_name, key) => {
     writeMessageDraft(1, 7, { body: '本文', pending: { body: '送った文', clientKey: key } })
@@ -133,9 +133,9 @@ describe('合言葉（clientKey）の形', () => {
   })
 })
 
-describe('こわれた記録・覚えられない入れ物', () => {
+describe('壊れた記録・覚えられない入れ物', () => {
   it.each([
-    ['JSON として読めない', '{こわれた'],
+    ['JSON として読めない', '{壊れた'],
     ['null', 'null'],
     ['数字', '123'],
     ['文字列', '"あ"'],
@@ -148,9 +148,9 @@ describe('こわれた記録・覚えられない入れ物', () => {
     expect(readMessageDraft(1, 7)).toEqual(EMPTY)
   })
 
-  it('こわれた記録のあとでも、新しく書けて、読める。ほかの人の記録には影響しない', () => {
+  it('壊れた記録のあとでも、新しく書けて、読める。ほかの人の記録には影響しない', () => {
     writeMessageDraft(2, 7, { body: '次郎の分', pending: null })
-    sessionStorage.setItem(storageKeyOf(1), '{こわれた')
+    sessionStorage.setItem(storageKeyOf(1), '{壊れた')
 
     expect(writeMessageDraft(1, 7, { body: '新しい', pending: null })).toBe(true)
     expect(readMessageDraft(1, 7).body).toBe('新しい')
@@ -188,7 +188,7 @@ describe('こわれた記録・覚えられない入れ物', () => {
   })
 })
 
-describe('cleanBody（サーバーと同じ本文の直しかた）', () => {
+describe('cleanBody（サーバーと同じ本文の直し方）', () => {
   it('CRLF と CR を LF にする', () => {
     expect(cleanBody('あ\r\nい\rう\nえ')).toBe('あ\nい\nう\nえ')
   })

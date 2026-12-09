@@ -18,7 +18,7 @@ import (
 
 // テストの決まり：
 //   - ほかのパッケージのテストと同じ DB を同時に使うので、表を空にしない。テストごとに、ほかと重ならない ID を作る。
-//   - 時刻は進めるだけにする（戻さない）。Cleanup は、本当のいまの時刻のままのときだけ呼ぶ
+//   - 時刻は進めるだけにする（戻さない）。Cleanup は、本当の今の時刻のままのときだけ呼ぶ
 //     （時刻を進めたまま呼ぶと、ほかのテストの札まで「切れた」として消してしまう）。
 
 // テストでは、パスワードの計算を軽くする（本番の重さだと、テストが遅くなる）。
@@ -98,7 +98,7 @@ func wantLocked(t *testing.T, err error) time.Duration {
 func wantInvalid(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("「ちがいます」になりません: err = %v", err)
+		t.Fatalf("「違います」になりません: err = %v", err)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestSignup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(hash, "$argon2id$") || strings.Contains(hash, goodPassword) {
-		t.Errorf("パスワードの持ち方がちがいます: %s", hash)
+		t.Errorf("パスワードの持ち方が違います: %s", hash)
 	}
 	var rawTokens int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, session.Token).Scan(&rawTokens); err != nil {
@@ -158,7 +158,7 @@ func TestSignupValidationCreatesNothing(t *testing.T) {
 		t.Fatalf("入力のエラーになりません: %v", err)
 	}
 	if verr.Fields[FieldPassword] == "" || verr.Fields[FieldDisplayName] == "" || verr.Fields[FieldLoginID] != "" {
-		t.Errorf("エラーの入力がちがいます: %v", verr.Fields)
+		t.Errorf("エラーの入力が違います: %v", verr.Fields)
 	}
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE login_id = $1`, id).Scan(&n); err != nil {
@@ -169,7 +169,7 @@ func TestSignupValidationCreatesNothing(t *testing.T) {
 	}
 }
 
-// 場面 4：もう使われている ID（大文字ちがいもふくむ）。
+// 場面 4：もう使われている ID（大文字違いも含む）。
 func TestSignupDuplicate(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	id := newID(t)
@@ -234,7 +234,7 @@ func TestSignupConcurrentSameID(t *testing.T) {
 	}
 }
 
-// 場面 13・14：ログイン。ID の大文字は気にしない。ちがうときは、どちらがちがっても同じエラー。
+// 場面 13・14：ログイン。ID の大文字は気にしない。違うときは、どちらが違っても同じエラー。
 func TestLogin(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	ctx := context.Background()
@@ -273,7 +273,7 @@ func TestLoginPasswordNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := svc.Login(ctx, id, decomposed, ""); err != nil {
-		t.Errorf("形のちがう同じ文字でログインできません: %v", err)
+		t.Errorf("形の違う同じ文字でログインできません: %v", err)
 	}
 }
 
@@ -301,7 +301,7 @@ func TestLoginInvalidFormatIsNotRecorded(t *testing.T) {
 	}
 }
 
-// 大きすぎるパスワードも、まちがいとして数える（計算はしない）。
+// 大きすぎるパスワードも、間違いとして数える（計算はしない）。
 func TestLoginHugePasswordCounts(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	id := newID(t)
@@ -316,7 +316,7 @@ func TestLoginHugePasswordCounts(t *testing.T) {
 	wantLocked(t, err)
 }
 
-// 場面 15：4 回まちがえて 5 回目に正しく入れると入れて、数は 0 に戻る。
+// 場面 15：4 回間違えて 5 回目に正しく入れると入れて、数は 0 に戻る。
 func TestLoginSuccessResetsCount(t *testing.T) {
 	svc, _, pool := newTestService(t)
 	ctx := context.Background()
@@ -328,7 +328,7 @@ func TestLoginSuccessResetsCount(t *testing.T) {
 			wantInvalid(t, failLogin(svc, id))
 		}
 		if _, _, err := svc.Login(ctx, id, goodPassword, ""); err != nil {
-			t.Fatalf("%d 周目：4 回まちがえたあと、正しいパスワードで入れません: %v", round, err)
+			t.Fatalf("%d 周目：4 回間違えたあと、正しいパスワードで入れません: %v", round, err)
 		}
 	}
 	var n int
@@ -336,11 +336,11 @@ func TestLoginSuccessResetsCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Error("成功したのに、まちがいの記録が残っています")
+		t.Error("成功したのに、間違いの記録が残っています")
 	}
 }
 
-// 場面 16・17：5 回まちがえると止まり、正しいパスワードでも入れない。15 分たつと入れる。
+// 場面 16・17：5 回間違えると止まり、正しいパスワードでも入れない。15 分たつと入れる。
 func TestLoginLock(t *testing.T) {
 	svc, c, _ := newTestService(t)
 	ctx := context.Background()
@@ -350,7 +350,7 @@ func TestLoginLock(t *testing.T) {
 	for range maxLoginFailures - 1 {
 		wantInvalid(t, failLogin(svc, id))
 	}
-	// 5 回目のまちがいのときから、止めていることを知らせる。
+	// 5 回目の間違いのときから、止めていることを知らせる。
 	if got := wantLocked(t, failLogin(svc, id)); got != lockDuration {
 		t.Errorf("残り = %s、ほしいのは %s", got, lockDuration)
 	}
@@ -360,7 +360,7 @@ func TestLoginLock(t *testing.T) {
 	if got := wantLocked(t, err); got != 10*time.Minute {
 		t.Errorf("5 分後の残り = %s、ほしいのは 10 分", got)
 	}
-	// 止まっている間のまちがいは、止める時間をのばさない。
+	// 止まっている間の間違いは、止める時間をのばさない。
 	wantLocked(t, failLogin(svc, id))
 
 	// ちょうど 15 分ではまだ…ではなく、15 分たったら入れる。1 秒前はまだ入れない。
@@ -374,7 +374,7 @@ func TestLoginLock(t *testing.T) {
 	}
 }
 
-// 止まったあと 15 分たつと、数は 0 から数え直す（1 回まちがえただけでまた止まらない）。
+// 止まったあと 15 分たつと、数は 0 から数え直す（1 回間違えただけでまた止まらない）。
 func TestLoginCountRestartsAfterLock(t *testing.T) {
 	svc, c, _ := newTestService(t)
 	id := newID(t)
@@ -392,7 +392,7 @@ func TestLoginCountRestartsAfterLock(t *testing.T) {
 	wantLocked(t, failLogin(svc, id))
 }
 
-// Q1：最後のまちがいから 15 分たったら、数は 0 に戻る。
+// Q1：最後の間違いから 15 分たったら、数は 0 に戻る。
 func TestLoginCountExpires(t *testing.T) {
 	svc, c, _ := newTestService(t)
 	id := newID(t)
@@ -407,7 +407,7 @@ func TestLoginCountExpires(t *testing.T) {
 		wantInvalid(t, failLogin(svc, id))
 	}
 
-	// 15 分たつ前のまちがいは、続きとして数える。
+	// 15 分たつ前の間違いは、続きとして数える。
 	c.Advance(failureWindow - time.Second)
 	wantLocked(t, failLogin(svc, id))
 }
@@ -425,7 +425,7 @@ func TestLoginLockUnknownID(t *testing.T) {
 	}
 }
 
-// 場面 19：まちがいを同時にたくさん送っても、試せるのは 5 回まで。
+// 場面 19：間違いを同時にたくさん送っても、試せるのは 5 回まで。
 func TestLoginConcurrentFailures(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	id := newID(t)
@@ -455,15 +455,15 @@ func TestLoginConcurrentFailures(t *testing.T) {
 			t.Errorf("思っていないエラー: %v", err)
 		}
 	}
-	// パスワードを確かめてもらえたのは 5 回（4 回が「ちがいます」、5 回目が「止めました」）。残りは確かめずに断られる。
+	// パスワードを確かめてもらえたのは 5 回（4 回が「違います」、5 回目が「止めました」）。残りは確かめずに断られる。
 	if invalid != maxLoginFailures-1 || locked != n-(maxLoginFailures-1) {
-		t.Errorf("ちがいます = %d 回、止めています = %d 回（ほしいのは %d 回と %d 回）", invalid, locked, maxLoginFailures-1, n-(maxLoginFailures-1))
+		t.Errorf("違います = %d 回、止めています = %d 回（ほしいのは %d 回と %d 回）", invalid, locked, maxLoginFailures-1, n-(maxLoginFailures-1))
 	}
 	_, _, err := svc.Login(context.Background(), id, goodPassword, "")
 	wantLocked(t, err)
 }
 
-// 4 回まちがえたあと、正しいパスワードとまちがいが同時に来ても、結果が混ざらない。
+// 4 回間違えたあと、正しいパスワードと間違いが同時に来ても、結果が混ざらない。
 func TestLoginConcurrentSuccessAndFailure(t *testing.T) {
 	svc, _, pool := newTestService(t)
 	ctx := context.Background()
@@ -491,18 +491,18 @@ func TestLoginConcurrentSuccessAndFailure(t *testing.T) {
 	err := pool.QueryRow(ctx, `SELECT fail_count, locked_until FROM login_failures WHERE login_id = $1`, id).Scan(&count, &lockedUntil)
 	var le *LockedError
 	switch {
-	// 成功が先：数が 0 に戻ってから、まちがいが 1 回。
+	// 成功が先：数が 0 に戻ってから、間違いが 1 回。
 	case okErr == nil && errors.Is(ngErr, ErrInvalidCredentials):
 		if err != nil || count != 1 || lockedUntil != nil {
 			t.Errorf("成功が先のとき：count=%d locked=%v err=%v", count, lockedUntil, err)
 		}
-	// まちがいが先：5 回目なので止まり、正しいパスワードも断られる。
+	// 間違いが先：5 回目なので止まり、正しいパスワードも断られる。
 	case errors.As(okErr, &le) && errors.As(ngErr, &le):
 		if err != nil || count != maxLoginFailures || lockedUntil == nil {
-			t.Errorf("まちがいが先のとき：count=%d locked=%v err=%v", count, lockedUntil, err)
+			t.Errorf("間違いが先のとき：count=%d locked=%v err=%v", count, lockedUntil, err)
 		}
 	default:
-		t.Errorf("あってはいけない組み合わせ：正しいほう = %v、まちがいのほう = %v", okErr, ngErr)
+		t.Errorf("あってはいけない組み合わせ：正しいほう = %v、間違いのほう = %v", okErr, ngErr)
 	}
 }
 
@@ -546,11 +546,11 @@ func TestLoginReplacesOldToken(t *testing.T) {
 		}
 	}
 
-	// まちがえたログインでは、古い札を捨てない。
+	// 間違えたログインでは、古い札を捨てない。
 	_, _, err = svc.Login(ctx, id, "chigau-aikotoba", second.Token)
 	wantInvalid(t, err)
 	if _, _, err := svc.Authenticate(ctx, second.Token); err != nil {
-		t.Errorf("ログインをまちがえただけで、前の札が使えなくなりました: %v", err)
+		t.Errorf("ログインを間違えただけで、前の札が使えなくなりました: %v", err)
 	}
 }
 
@@ -633,11 +633,11 @@ func TestSessionExpiryAndRenewal(t *testing.T) {
 	}
 }
 
-// 場面 28：切れた札と古いまちがいの記録を片づける。生きているものは消さない。
+// 場面 28：切れた札と古い間違いの記録を片づける。生きているものは消さない。
 func TestCleanup(t *testing.T) {
 	svc, c, pool := newTestService(t)
 	ctx := context.Background()
-	now := c.Now() // 本当のいまの時刻のまま。進めない。
+	now := c.Now() // 本当の今の時刻のまま。進めない。
 
 	user, live := mustSignup(t, svc, newID(t))
 	// 期限から 1 時間より長くたった札は消す。1 時間たっていない札は、まだ消さない
@@ -660,7 +660,7 @@ func TestCleanup(t *testing.T) {
 		lockedUntil *time.Time
 	}{
 		{oldID, now.Add(-failureKeep - time.Minute), nil},
-		// 古いが、まだ止めている最中（ふつうは起きないが、消すと止めたはずの ID でまた試せてしまう）。
+		// 古いが、まだ止めている最中（普通は起きないが、消すと止めたはずの ID でまた試せてしまう）。
 		{lockedID, now.Add(-failureKeep - time.Minute), ptr(now.Add(time.Minute))},
 		{recentID, now.Add(-time.Hour), nil},
 	}
@@ -697,19 +697,19 @@ func TestCleanup(t *testing.T) {
 	}
 	const q = `SELECT count(*) FROM login_failures WHERE login_id = $1`
 	if n := count(q, oldID); n != 0 {
-		t.Error("古いまちがいの記録が残っています")
+		t.Error("古い間違いの記録が残っています")
 	}
 	if n := count(q, lockedID); n != 1 {
 		t.Error("止めている最中の記録が消えました")
 	}
 	if n := count(q, recentID); n != 1 {
-		t.Error("新しいまちがいの記録が消えました")
+		t.Error("新しい間違いの記録が消えました")
 	}
 }
 
 func ptr[T any](v T) *T { return &v }
 
-// 切れた札は、片づけの前でも使えない（片づけがおくれても、使えるようにはならない）。
+// 切れた札は、片づけの前でも使えない（片づけが遅れても、使えるようにはならない）。
 func TestExpiredSessionIsRejectedBeforeCleanup(t *testing.T) {
 	svc, c, pool := newTestService(t)
 	ctx := context.Background()
@@ -727,7 +727,7 @@ func TestExpiredSessionIsRejectedBeforeCleanup(t *testing.T) {
 }
 
 // 場面 18・Q4：登録のない ID でも、登録のある ID と同じようにパスワードの計算をする
-// （計算をはぶくと、返事の早さから「この ID は登録されていない」と分かってしまう）。
+// （計算を省くと、返事の早さから「この ID は登録されていない」と分かってしまう）。
 func TestLoginComputesForUnknownID(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	known := newID(t)
@@ -790,7 +790,7 @@ func TestLockedLoginDoesNotCompute(t *testing.T) {
 	}
 }
 
-// 場面 28：片づけは、すぐに 1 回動き、成功したら長い間かく、失敗したら短い間かくで、次が動く。止める合図で帰る。
+// 場面 28：片づけは、すぐに 1 回動き、成功したら長い間隔、失敗したら短い間隔で、次が動く。止める合図で帰る。
 func TestRunLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

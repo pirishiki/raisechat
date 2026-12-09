@@ -11,8 +11,8 @@ import (
 )
 
 // URL は、テスト用の DB のつなぎ先を返す。
-// 手元でふつうに使う DB（DATABASE_URL）とは別の名前にしてある。
-// テストが、使っている DB をまちがって書きかえないようにするため。
+// 手元で普通に使う DB（DATABASE_URL）とは別の名前にしてある。
+// テストが、使っている DB を間違って書き換えないようにするため。
 func URL(t testing.TB) string {
 	t.Helper()
 	databaseURL := os.Getenv("RAISECHAT_TEST_DATABASE_URL")
@@ -23,7 +23,7 @@ func URL(t testing.TB) string {
 		}
 		t.Skip("RAISECHAT_TEST_DATABASE_URL がないので、DB を使うテストを飛ばします")
 	}
-	// まちがって、ふだんの DB のつなぎ先を入れてしまったときに止める。
+	// 間違って、ふだんの DB のつなぎ先を入れてしまったときに止める。
 	// テスト用の DB は、名前が _test で終わるものだけにする。
 	if err := CheckName(databaseURL); err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func CheckName(databaseURL string) error {
 	}
 	name := strings.TrimPrefix(u.Path, "/")
 	if !strings.HasSuffix(name, "_test") {
-		return fmt.Errorf("RAISECHAT_TEST_DATABASE_URL の DB の名前 %q が _test で終わっていません（ふだんの DB をテストで書きかえないための確かめ）", name)
+		return fmt.Errorf("RAISECHAT_TEST_DATABASE_URL の DB の名前 %q が _test で終わっていません（ふだんの DB をテストで書き換えないための確かめ）", name)
 	}
 	return nil
 }

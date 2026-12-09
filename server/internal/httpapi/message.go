@@ -15,7 +15,7 @@ const (
 	codeClientKeyMismatch = "client_key_mismatch"
 )
 
-// メッセージを送る呼び出しで受けつける、入力の大きさの上限。
+// メッセージを送る呼び出しで受け付ける、入力の大きさの上限。
 // 本文は 64KB まで。JSON では、改行や制御の文字が 2〜6 倍の長さで書かれるので、余裕を持たせる。
 // これをこえる入力は、本文の決まり（64KB）もこえているので、読み切る前に断ってよい。
 const maxMessageBodyBytes = 512 * 1024
@@ -71,7 +71,7 @@ func conversationPath(w http.ResponseWriter, r *http.Request) (workspaceID, conv
 	return workspaceID, conversationID, true
 }
 
-// parseSeq は、通し番号を読む。min 以上の数字を、ふつうの書き方で書いたものだけを受けつける。
+// parseSeq は、通し番号を読む。min 以上の数字を、普通の書き方で書いたものだけを受け付ける。
 func parseSeq(s string, min int64) (int64, bool) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n < min || strconv.FormatInt(n, 10) != s {

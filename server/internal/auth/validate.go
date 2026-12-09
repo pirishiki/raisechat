@@ -33,7 +33,7 @@ const (
 // 画面に出すエラーの文。
 const (
 	msgLoginIDFormat           = "ユーザー ID は、半角の英小文字・数字・_ で 3〜20 文字にしてください"
-	msgLoginIDTaken            = "この ID はもう使われています。いま登録したところなら、ログインしてください"
+	msgLoginIDTaken            = "この ID はもう使われています。今登録したところなら、ログインしてください"
 	msgPasswordTooShort        = "パスワードは 8 文字以上にしてください"
 	msgPasswordTooLong         = "パスワードは 72 文字までにしてください"
 	msgPasswordWeak            = "よく使われるパスワードなので使えません。別のものにしてください"
@@ -41,7 +41,7 @@ const (
 	msgPasswordUnassigned      = "パスワードに、使えない文字が入っています。別の文字にしてください"
 	msgDisplayNameEmpty        = "表示名を入れてください"
 	msgDisplayNameTooLong      = "表示名は 30 文字までにしてください"
-	msgDisplayNameTooBig       = "表示名のデータが大きすぎます。絵文字や記号をへらしてください"
+	msgDisplayNameTooBig       = "表示名のデータが大きすぎます。絵文字や記号を減らしてください"
 	msgDisplayNameTooManyMarks = "表示名に、記号を重ねすぎた文字があります"
 	msgDisplayNameControl      = "表示名に、改行などの見えない文字や、空白に見える文字は使えません"
 )
@@ -83,7 +83,7 @@ func NormalizePassword(s string) string {
 }
 
 // validateSignup は、登録の入力を直して確かめる。
-// まちがいがいくつもあれば、全部を一度に返す（1 つ直すたびに次のエラーが出る、とならないように）。
+// 間違いがいくつもあれば、全部を一度に返す（1 つ直すたびに次のエラーが出る、とならないように）。
 func validateSignup(in SignupInput) (SignupInput, FieldErrors) {
 	errs := FieldErrors{}
 	clean := SignupInput{

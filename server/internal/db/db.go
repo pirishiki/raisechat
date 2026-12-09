@@ -14,7 +14,7 @@ import (
 	"github.com/pressly/goose/v3/lock"
 )
 
-// migrations フォルダーの SQL を、できあがったプログラムの中に埋めこむ。
+// migrations フォルダーの SQL を、できあがったプログラムの中に埋め込む。
 // こうすると、プログラム 1 つを置くだけで表を作れる（SQL のファイルを別に運ばなくてよい）。
 //
 //go:embed migrations/*.sql

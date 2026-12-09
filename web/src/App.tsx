@@ -14,7 +14,7 @@ import { useWorkspaces } from './workspaces/context.ts'
 import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
 
 // ログインしていない人だけが開ける画面（登録・ログイン）を包む。
-// ログインしている人は、戻り先（なければ、ふつうの行き先）へ移す。
+// ログインしている人は、戻り先（なければ、普通の行き先）へ移す。
 function GuestOnly({ children }: { children: ReactNode }) {
   const { state, reload } = useAuth()
   const [searchParams] = useSearchParams()
@@ -33,7 +33,7 @@ function GuestOnly({ children }: { children: ReactNode }) {
 }
 
 // ログインしている人だけが開ける画面を包む（C-01）。
-// ログインしていない人は、いまの場所を戻り先に付けて、ログインの画面へ移す。
+// ログインしていない人は、今の場所を戻り先に付けて、ログインの画面へ移す。
 function RequireAuth({ children }: { children: (user: User) => ReactNode }) {
   const { state, reload } = useAuth()
   const location = useLocation()
@@ -47,7 +47,7 @@ function RequireAuth({ children }: { children: (user: User) => ReactNode }) {
       if (state.loggedOut === true) {
         return <Navigate to="/login" replace />
       }
-      // 開いていた画面でログインが切れたとき（previousUserId がある）は、戻り先に「だれのものか」を付ける。
+      // 開いていた画面でログインが切れたとき（previousUserId がある）は、戻り先に「誰のものか」を付ける。
       return (
         <Navigate
           to={loginPathWithNext(location.pathname + location.search + location.hash, state.previousUserId)}
@@ -94,7 +94,7 @@ function HomeRedirect() {
       if (state.workspaces.length === 0) {
         return <Navigate to="/workspaces/new" replace />
       }
-      // 最後に開いていたワークスペースへ。覚えていない・もう入っていないときは、いちばん前に入ったものへ。
+      // 最後に開いていたワークスペースへ。覚えていない・もう入っていないときは、一番前に入ったものへ。
       // 会話は、移った先（WorkspacePage）が決める。
       const last = readLastPlace(user.id).workspaceId
       const target = state.workspaces.find((w) => w.id === last) ?? state.workspaces[0]
@@ -147,7 +147,7 @@ export function AppRoutes() {
   )
 }
 
-// アプリ全体。行き先を切りかえるしくみ（Router）は、この外側で包む
+// アプリ全体。行き先を切り替える仕組み（Router）は、この外側で包む
 // （本番はブラウザの URL、テストはメモリーの中の URL を使うため）。
 function App() {
   return (

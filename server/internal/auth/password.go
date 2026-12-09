@@ -12,11 +12,11 @@ import (
 )
 
 // HashParams は、パスワードを元に戻せない形に変えるときの重さ（Argon2id）。
-// 重いほど、DB の中身がもれたときに総当たりで元のパスワードを探すのに時間がかかる。
+// 重いほど、DB の中身が漏れたときに総当たりで元のパスワードを探すのに時間がかかる。
 type HashParams struct {
 	// MemoryKiB は、1 回の計算で使うメモリー（KiB）。
 	MemoryKiB uint32
-	// Time は、くり返す回数。
+	// Time は、繰り返す回数。
 	Time uint32
 	// Threads は、同時に使う流れの数。
 	Threads uint8
@@ -32,7 +32,7 @@ const (
 )
 
 // 保存した文字からパラメーターを読むときの上限。
-// DB の中身がこわれていても、けた外れのメモリーを使おうとしないようにする。
+// DB の中身が壊れていても、けた外れのメモリーを使おうとしないようにする。
 const (
 	maxMemoryKiB = 256 * 1024
 	maxTime      = 16
@@ -55,7 +55,7 @@ func hashPassword(password string, p HashParams) (string, error) {
 }
 
 // verifyPassword は、パスワードが保存した形と合うかを確かめる。
-// 保存した文字が読めないときはエラーを返す（「合わない」とは分ける。DB がこわれているのに気づけるように）。
+// 保存した文字が読めないときはエラーを返す（「合わない」とは分ける。DB が壊れているのに気づけるように）。
 func verifyPassword(encoded, password string) (bool, error) {
 	// 先頭が $ なので、分けると最初は空になる： ["", "argon2id", "v=19", "m=..,t=..,p=..", 塩, 結果]
 	parts := strings.Split(encoded, "$")
@@ -82,7 +82,7 @@ func verifyPassword(encoded, password string) (bool, error) {
 		return false, errors.New("保存されたパスワードの結果が読めません")
 	}
 
-	// 読んだ値から同じ形の文字を作り直し、元と 1 文字もちがわないことを確かめる。
+	// 読んだ値から同じ形の文字を作り直し、元と 1 文字も違わないことを確かめる。
 	// Sscanf は「v=19junk」のような後ろのごみを見のがすので、ここでまとめて止める。
 	rebuilt := fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", version, p.MemoryKiB, p.Time, p.Threads, parts[4], parts[5])
 	if rebuilt != encoded {

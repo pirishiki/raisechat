@@ -9,7 +9,7 @@ export function Loading() {
     <main className="auth-page">
       <h1>RaiseChat</h1>
       <p role="status" className="sub">
-        読みこんでいます…
+        読み込んでいます…
       </p>
     </main>
   )

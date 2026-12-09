@@ -10,10 +10,10 @@ import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
-// 呼ぶ側は、key に会話の番号を渡して、会話を切りかえたら中の状態を作り直す
+// 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
 // （前の会話のメッセージや書きかけを、次の会話に出さないため）。
 
-// 一覧の読みこみの状態。
+// 一覧の読み込みの状態。
 // error（聞けなかった）と、0 件で読めた ready は分ける（聞けなかっただけなのに「まだメッセージがありません」と出さない）。
 type ListState =
   | { status: 'loading' }
@@ -26,12 +26,12 @@ type ListState =
       messages: Message[]
       // これより古いメッセージが、まだあるか。
       hasOlder: boolean
-      // 古い分の読みこみの状態。
+      // 古い分の読み込みの状態。
       older: 'idle' | 'loading' | 'error'
     }
 
 // 2 つの並びを 1 つにする。同じ番号のメッセージは 1 つにし（あとから来たほうを使う）、通し番号の順に並べる。
-// 送信の返事・新しい分の取り直し・古い分の読みこみが、同じメッセージを別々に運んでくることがあるため。
+// 送信の返事・新しい分の取り直し・古い分の読み込みが、同じメッセージを別々に運んでくることがあるため。
 function mergeMessages(current: Message[], incoming: Message[]): Message[] {
   const byId = new Map<number, Message>()
   for (const m of current) {
@@ -49,9 +49,9 @@ function mergeMessages(current: Message[], incoming: Message[]): Message[] {
 const MESSAGE_SENT_EVENT = 'raisechat:message-sent'
 type MessageSentDetail = { userId: number; conversationId: number; clientKey: string; message: Message }
 
-// いちばん下の近くを見ているとみなす、下からの長さ。
+// 一番下の近くを見ているとみなす、下からの長さ。
 const STICK_TO_BOTTOM_PX = 40
-// いちばん上の近くまで来たとみなす、上からの長さ。ここまで来たら、古い分を読みにいく。
+// 一番上の近くまで来たとみなす、上からの長さ。ここまで来たら、古い分を読みにいく。
 const LOAD_OLDER_PX = 80
 
 export function MessagePane({
@@ -64,10 +64,10 @@ export function MessagePane({
   conversationId: number
 }) {
   const [state, setState] = useState<ListState>({ status: 'loading' })
-  // 「もう一度試す」を押すたび・一覧が出ていないうちに送れたときに 1 増える数。変わると、開いたときの読みこみがもう一度動く。
+  // 「もう一度試す」を押すたび・一覧が出ていないうちに送れたときに 1 増える数。変わると、開いたときの読み込みがもう一度動く。
   const [reloadCount, setReloadCount] = useState(0)
 
-  // 画面の中のいまの状態を、あとから動く処理（スクロール・取り直し）から読むための写し。
+  // 画面の中の今の状態を、あとから動く処理（スクロール・取り直し）から読むための写し。
   const stateRef = useRef(state)
   useEffect(() => {
     stateRef.current = state
@@ -82,15 +82,15 @@ export function MessagePane({
   }, [])
 
   // 「ここまでは続けて読めた」という通し番号。新しい分の取り直しは、いつもここから先を聞く。
-  // 送信の返事で届いた自分のメッセージの番号は、ここに入れない。あいだに別のタブの発言があると、
+  // 送信の返事で届いた自分のメッセージの番号は、ここに入れない。間に別のタブの発言があると、
   // それを読まないまま先へ進んで、抜けたままになるため（F-11「取り直しで抜けを作らない」）。
   const syncedSeqRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
-  // いちばん下を見ているか。見ているときだけ、新しいメッセージが来たら下へ送る
+  // 一番下を見ているか。見ているときだけ、新しいメッセージが来たら下へ送る
   // （古いところを読んでいる人を、勝手に下へ動かさない）。
   const stickToBottomRef = useRef(true)
 
-  // ---- 開いたときの読みこみ（新しい 50 件） ----
+  // ---- 開いたときの読み込み（新しい 50 件） ----
   useEffect(() => {
     const controller = new AbortController()
     fetchMessages(workspaceId, conversationId, { kind: 'latest' }, controller.signal)
@@ -101,7 +101,7 @@ export function MessagePane({
         if (result.ok) {
           const { messages, hasOlder } = result.data
           syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
-          // 読めたら、いちばん下（新しいところ）を見せる。
+          // 読めたら、一番下（新しいところ）を見せる。
           stickToBottomRef.current = true
           setState({ status: 'ready', messages, hasOlder, older: 'idle' })
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
@@ -134,7 +134,7 @@ export function MessagePane({
 
   const refreshNew = useCallback(async () => {
     if (stateRef.current.status !== 'ready') {
-      // まだ一覧が出ていない。開いたときの読みこみが、新しいところまで読む。
+      // まだ一覧が出ていない。開いたときの読み込みが、新しいところまで読む。
       return
     }
     if (refreshingRef.current) {
@@ -190,7 +190,7 @@ export function MessagePane({
     }
   }, [refreshNew])
 
-  // ---- 古い分の読みこみ ----
+  // ---- 古い分の読み込み ----
   const olderLoadingRef = useRef(false)
   // 古い分を上に足す直前の、スクロールの場所。足したあと、見ていた場所が動かないように直すのに使う。
   const anchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
@@ -238,7 +238,7 @@ export function MessagePane({
       return
     }
     stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < STICK_TO_BOTTOM_PX
-    // いちばん上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
+    // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
     const current = stateRef.current
     if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
       void loadOlder()
@@ -265,15 +265,15 @@ export function MessagePane({
   const handleSent = useCallback(
     (message: Message) => {
       if (stateRef.current.status !== 'ready') {
-        // 一覧がまだ出ていない（読みこみ中・読めなかった）。送れたメッセージを出すために、読みこみ直す。
+        // 一覧がまだ出ていない（読み込み中・読めなかった）。送れたメッセージを出すために、読み込み直す。
         setState({ status: 'loading' })
         setReloadCount((n) => n + 1)
         return
       }
-      // 自分が送ったら、いちばん下を見せる。
+      // 自分が送ったら、一番下を見せる。
       stickToBottomRef.current = true
       setState((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeMessages(prev.messages, [message]) } : prev))
-      // あいだに入った、ほかの画面からの発言も取り直す。
+      // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
     [refreshNew],
@@ -285,7 +285,7 @@ export function MessagePane({
   if (state.status === 'loading') {
     body = (
       <p role="status" className="sub">
-        読みこんでいます…
+        読み込んでいます…
       </p>
     )
   } else if (state.status === 'notFound') {
@@ -313,7 +313,7 @@ export function MessagePane({
         {state.older === 'error' && (
           <div className="msg-older">
             <p role="alert" className="field-error">
-              古いメッセージを読みこめませんでした。
+              古いメッセージを読み込めませんでした。
             </p>
             <button type="button" className="secondary" onClick={() => void loadOlder()}>
               もう一度試す
@@ -323,7 +323,7 @@ export function MessagePane({
         {state.hasOlder && state.older !== 'error' && (
           <div className="msg-older">
             <button type="button" className="secondary" onClick={() => void loadOlder()} disabled={state.older === 'loading'}>
-              {state.older === 'loading' ? '読みこんでいます…' : 'さらに古いメッセージを読みこむ'}
+              {state.older === 'loading' ? '読み込んでいます…' : 'さらに古いメッセージを読み込む'}
             </button>
           </div>
         )}
@@ -366,9 +366,22 @@ export function MessagePane({
     )
   }
 
+  const hasMessages = state.status === 'ready' && state.messages.length > 0
+
   return (
     <>
-      <div className="ws-messages" ref={listRef} onScroll={handleScroll}>
+      {/*
+        スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
+        tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
+        付けるのは、メッセージが出ているときだけ（読み込み中・エラー・0 件・見つかりませんのときは、
+        読み進めるものがないので、何もできない Tab の止まり場所を作らない）。
+      */}
+      <div
+        className="ws-messages"
+        ref={listRef}
+        onScroll={handleScroll}
+        {...(hasMessages ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
+      >
         {body}
       </div>
       {state.status !== 'notFound' && (
@@ -398,12 +411,12 @@ function Composer({
   conversationId: number
   onSent: (message: Message) => void
 }) {
-  // 書きかけ（前に入れた文と、送信の合言葉）。会話に戻ってきたとき・読みこみ直したときに、ここから戻す。
+  // 書きかけ（前に入れた文と、送信の合言葉）。会話に戻ってきたとき・読み込み直したときに、ここから戻す。
   const [initialDraft] = useState(() => readMessageDraft(user.id, conversationId))
   const [body, setBody] = useState(initialDraft.body)
   // 送ろうとして、まだ「送れた」と分かっていない送信の、本文と合言葉。
   // 同じ文で送り直すときは、同じ合言葉を使う（サーバーが 2 つ目を入れない。C-04）。
-  // 文を書きかえたら、別の送信として新しい合言葉にする（書きかえた文が、黙って捨てられないように）。
+  // 文を書き換えたら、別の送信として新しい合言葉にする（書き換えた文が、黙って捨てられないように）。
   const pendingRef = useRef(initialDraft.pending)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -414,7 +427,7 @@ function Composer({
   const [canRemember, setCanRemember] = useState(() => writeMessageDraft(user.id, conversationId, initialDraft))
 
   // この画面が消えたあとに返事が届いても、何もしないための印
-  // （返事を待っている間に、会話を切りかえた・別の人の画面に作り直された。C-11）。
+  // （返事を待っている間に、会話を切り替えた・別の人の画面に作り直された。C-11）。
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -434,7 +447,7 @@ function Composer({
       const pending = pendingRef.current
       if (pending !== null && pending.clientKey === detail.clientKey) {
         // この入力欄が覚えている送信が、送れた。合言葉を忘れ、入力欄がその文のままなら空にする。
-        // 文を書きかえてあるときは、新しい書きかけとして残す。
+        // 文を書き換えてあるときは、新しい書きかけとして残す。
         pendingRef.current = null
         setBody((prev) => (cleanBody(prev) === pending.body ? '' : prev))
       }
@@ -484,7 +497,7 @@ function Composer({
     setError(null)
 
     // この文の合言葉。同じ文の送り直しなら前のものを使い、そうでなければ作って、送る前に覚える
-    // （送ったあとで読みこみ直しても、同じものを使えるように）。
+    // （送ったあとで読み込み直しても、同じものを使えるように）。
     let pending = pendingRef.current
     if (pending === null || pending.body !== cleaned) {
       pending = { body: cleaned, clientKey: newClientKey() }
@@ -539,7 +552,7 @@ function Composer({
         return
       }
       if (err.status === 413) {
-        // 送ったデータ全体が、サーバーの受けつける大きさをこえた。
+        // 送ったデータ全体が、サーバーの受け付ける大きさをこえた。
         setError('メッセージのデータが大きすぎます。絵文字や記号を減らしてください')
         return
       }
@@ -548,7 +561,7 @@ function Composer({
         pendingRef.current = null
         saveDraft(body)
         // 送られた内容を読めなかった（bad_request）ときは、サーバーの言う理由を出す
-        // （「読めない文字が入っています」など。理由を出さないと、同じ失敗をくり返すことになる）。
+        // （「読めない文字が入っています」など。理由を出さないと、同じ失敗を繰り返すことになる）。
         setError(
           err.code === 'bad_request' && err.message !== ''
             ? `送れませんでした。${err.message}`
@@ -597,13 +610,14 @@ function Composer({
         <textarea
           ref={inputRef}
           aria-label="メッセージ"
-          aria-describedby="composer-error"
+          // エラーの文は、エラーがあるときだけ画面に出る。ないときに id を指すと、ない要素を指すことになるので付けない。
+          aria-describedby={error !== null ? 'composer-error' : undefined}
           aria-invalid={error !== null}
           rows={1}
           value={body}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          // 送っている間は、書きかえられないようにする（送った文と、入力欄の文がずれないように）。
+          // 送っている間は、書き換えられないようにする（送った文と、入力欄の文がずれないように）。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
           readOnly={sending}
           placeholder="メッセージを書く"
@@ -619,7 +633,7 @@ function Composer({
       )}
       {!canRemember && (
         <p role="status" className="info-box">
-          このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読みこみ直して送り直すと、同じメッセージが
+          このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが
           2 つできることがあります。
         </p>
       )}

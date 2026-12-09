@@ -17,21 +17,21 @@ import (
 // ログインの札を入れる Cookie（クッキー）の名前。
 // 本番（HTTPS）では、頭に __Host- を付ける。この名前の Cookie は、ブラウザが
 // 「HTTPS で・この場所そのものから・Path=/ で」入れたものしか受け取らない。
-// 同じ親ドメインのとなりのサイト（別のサブドメイン）から、にせの札を差しこまれるのを防ぐ。
+// 同じ親ドメインのとなりのサイト（別のサブドメイン）から、偽の札を差し込まれるのを防ぐ。
 // 手元（HTTP）ではこの名前を使えないので、付けない。
 const (
 	sessionCookieName       = "raisechat_session"
 	secureSessionCookieName = "__Host-raisechat_session"
 )
 
-// 受けつける入力の大きさの上限。登録の入力は、いちばん大きくても 3KB ほど。
+// 受け付ける入力の大きさの上限。登録の入力は、一番大きくても 3KB ほど。
 const maxBodyBytes = 16 * 1024
 
 // 返事に入れる、エラーの種類。画面は、この種類を見て出す文や動きを決める。
 const (
 	codeValidation         = "validation"          // 入力が決まりに合わない（fields に入力ごとの理由）
-	codeInvalidCredentials = "invalid_credentials" // ユーザー ID かパスワードがちがう
-	codeLocked             = "locked"              // まちがいが続いて止めている（retry_after_seconds に残り）
+	codeInvalidCredentials = "invalid_credentials" // ユーザー ID かパスワードが違う
+	codeLocked             = "locked"              // 間違いが続いて止めている（retry_after_seconds に残り）
 	codeUnauthenticated    = "unauthenticated"     // ログインしていない
 	codeAlreadyLoggedIn    = "already_logged_in"   // もうログインしている
 	codeBadRequest         = "bad_request"         // 送られたものが読めない
@@ -66,7 +66,7 @@ type authHandlers struct {
 	cookieSecure bool
 }
 
-// cookieName は、いまの設定で使う札の名前を返す。
+// cookieName は、今の設定で使う札の名前を返す。
 func (a *authHandlers) cookieName() string {
 	if a.cookieSecure {
 		return secureSessionCookieName
@@ -88,7 +88,7 @@ func (a *authHandlers) signup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// もうログインしている人（別のタブでログインした、古い登録の画面など）は、登録せずに知らせる。
-	// 黙って別のアカウントを作って入れかえると、いまのログインが知らないうちに変わってしまう。
+	// 黙って別のアカウントを作って入れ替えると、今のログインが知らないうちに変わってしまう。
 	_, loggedIn, err := a.currentUser(w, r)
 	if err != nil {
 		writeInternalError(w, r, "札を確かめられませんでした", err)
@@ -135,7 +135,7 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// もうログインしている人（別のタブでログインした、古いログインの画面など）は、ログインし直さずに知らせる。
-	// そのまま通すと、先にログインしたタブは前の人の画面のまま、札だけが別の人に入れかわる。
+	// そのまま通すと、先にログインしたタブは前の人の画面のまま、札だけが別の人に入れ替わる。
 	_, loggedIn, err := a.currentUser(w, r)
 	if err != nil {
 		writeInternalError(w, r, "札を確かめられませんでした", err)
@@ -146,7 +146,7 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// いまブラウザが持っている札（上で「使えない」と分かったもの）。ログインできたら、古い札として捨てる。
+	// 今ブラウザが持っている札（上で「使えない」と分かったもの）。ログインできたら、古い札として捨てる。
 	oldToken := a.sessionToken(r)
 
 	user, session, err := a.service.Login(r.Context(), req.LoginID, req.Password, oldToken)
@@ -155,7 +155,7 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		writeError(w, http.StatusUnauthorized, errorResponse{
 			Code:    codeInvalidCredentials,
-			Message: "ユーザー ID かパスワードがちがいます",
+			Message: "ユーザー ID かパスワードが違います",
 		})
 		return
 	case errors.As(err, &locked):
@@ -163,7 +163,7 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		seconds := int(math.Ceil(locked.RetryAfter.Seconds()))
 		writeError(w, http.StatusTooManyRequests, errorResponse{
 			Code:              codeLocked,
-			Message:           "まちがいが続いたため、ログインを止めています",
+			Message:           "間違いが続いたため、ログインを止めています",
 			RetryAfterSeconds: max(seconds, 1),
 		})
 		return
@@ -180,7 +180,7 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 // もうログアウトしていても、同じ返事（204）を返す。
 func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	// 古い画面（前の人のままの画面）の「ログアウト」で、別のタブでログインし直した新しい人を
-	// ログアウトさせない。画面が思っている人と札の人がちがえば、断って知らせる。
+	// ログアウトさせない。画面が思っている人と札の人が違えば、断って知らせる。
 	// 確かめるのは、画面が番号を付けてきたときだけ（付いていなければ、前と同じ動き）。
 	if r.Header.Get(expectedUserHeader) != "" {
 		user, loggedIn, err := a.currentUser(w, r)
@@ -205,7 +205,7 @@ func (a *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 // me は、ログインしている人を返す。ログインしていなければ 401。
 func (a *authHandlers) me(w http.ResponseWriter, r *http.Request) {
 	// ここでは、「画面が思っている人と同じか」（checkExpectedUser）を確かめない。
-	// この呼び出しは、画面が「いまはだれか」を知るためのもの。人が変わっていたら、新しい人を返す。
+	// この呼び出しは、画面が「今は誰か」を知るためのもの。人が変わっていたら、新しい人を返す。
 	user, loggedIn, err := a.currentUser(w, r)
 	if err != nil {
 		// DB の失敗などで確かめられない。「ログインしていない」と答えると、
@@ -302,7 +302,7 @@ func decodeBodyLimit(w http.ResponseWriter, r *http.Request, dst any, limit int6
 		return false
 	}
 	// 文字として正しくないデータ（UTF-8 でないもの）は断る。
-	// Go の JSON の読みこみは、こわれた文字を黙って「�」に置きかえる。そのまま通すと、
+	// Go の JSON の読み込みは、壊れた文字を黙って「�」に置き換える。そのまま通すと、
 	// 送った人の知らないうちに、名前やパスワードが別の文字で保存されてしまう。
 	if !utf8.Valid(raw) || hasUnpairedSurrogateEscape(raw) {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容に、読めない文字が入っています"})
@@ -320,7 +320,7 @@ func writeError(w http.ResponseWriter, status int, body errorResponse) {
 }
 
 // writeInternalError は、サーバーの中の失敗を記録して 500 を返す。
-// くわしい理由は記録にだけ書き、画面には出さない（中のしくみを教えない）。
+// 詳しい理由は記録にだけ書き、画面には出さない（中の仕組みを教えない）。
 func writeInternalError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	// 相手が先にいなくなった（画面を閉じた）だけなら、エラーとして記録しない。
 	if r.Context().Err() != nil {
@@ -333,7 +333,7 @@ func writeInternalError(w http.ResponseWriter, r *http.Request, what string, err
 
 // hasUnpairedSurrogateEscape は、JSON の中に、相手のいない「半分の文字」の書き方（\ud800 など）があるかを返す。
 // 絵文字などは、JSON では \ud83d\ude00 のように 2 つ 1 組で書ける。片方だけのものは文字として成り立たず、
-// Go の JSON の読みこみは、これも黙って「�」に置きかえる。ブラウザは、こわれた文字をこの形で送ってくる。
+// Go の JSON の読み込みは、これも黙って「�」に置き換える。ブラウザは、壊れた文字をこの形で送ってくる。
 func hasUnpairedSurrogateEscape(raw []byte) bool {
 	// i の位置から \uXXXX を読む。読めたら、その番号を返す。
 	readEscape := func(i int) (rune, bool) {
@@ -352,7 +352,7 @@ func hasUnpairedSurrogateEscape(raw []byte) bool {
 		}
 		r, ok := readEscape(i)
 		if !ok {
-			// \\ や \" など、ほかの逃がし文字。次の 1 文字も一緒に飛ばす（\\ud800 を、まちがって読まないように）。
+			// \\ や \" など、ほかの逃がし文字。次の 1 文字も一緒に飛ばす（\\ud800 を、間違って読まないように）。
 			i++
 			continue
 		}

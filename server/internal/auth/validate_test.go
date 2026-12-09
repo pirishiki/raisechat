@@ -42,9 +42,9 @@ func TestValidateSignupLoginID(t *testing.T) {
 		{"記号", "taro-1", false},
 		{"全角", "ｔａｒｏ", false},
 		{"日本語", "たろう", false},
-		{"とちゅうの空白", "ta ro", false},
+		{"途中の空白", "ta ro", false},
 		{"改行つき", "taro\n", true}, // 前後の空白として取る
-		{"とちゅうの改行", "ta\nro", false},
+		{"途中の改行", "ta\nro", false},
 		{"K に見える別の文字", "\u212Aaro", false},
 	}
 	for _, tt := range tests {
@@ -112,7 +112,7 @@ func TestValidateSignupDisplayName(t *testing.T) {
 		{"絵文字 30 個", strings.Repeat(familyEmoji, 30), strings.Repeat(familyEmoji, 30), ""},
 		{"前後の空白は取る", "  太郎  ", "太郎", ""},
 		{"全角の空白も取る", "　太郎　", "太郎", ""},
-		{"とちゅうの空白は残す", "山田 太郎", "山田 太郎", ""},
+		{"途中の空白は残す", "山田 太郎", "山田 太郎", ""},
 		{"空白を取ると 30 文字", " " + strings.Repeat("あ", 30) + " ", strings.Repeat("あ", 30), ""},
 		{"HTML のタグは文字として通る", "<b>太郎</b>", "<b>太郎</b>", ""},
 		{"空", "", "", msgDisplayNameEmpty},
@@ -121,7 +121,7 @@ func TestValidateSignupDisplayName(t *testing.T) {
 		{"幅のない空白だけ", "\u200B\u200B", "", msgDisplayNameControl},
 		{"31 文字", strings.Repeat("あ", 31), "", msgDisplayNameTooLong},
 		{"30 文字以内だがデータが大きすぎる", "a" + strings.Repeat("\u0301", 600), "", msgDisplayNameTooBig},
-		{"とちゅうの改行", "太\n郎", "", msgDisplayNameControl},
+		{"途中の改行", "太\n郎", "", msgDisplayNameControl},
 		{"タブ", "太\t郎", "", msgDisplayNameControl},
 	}
 	for _, tt := range tests {
@@ -137,7 +137,7 @@ func TestValidateSignupDisplayName(t *testing.T) {
 	}
 }
 
-// まちがいがいくつもあれば、全部を一度に返す。
+// 間違いがいくつもあれば、全部を一度に返す。
 func TestValidateSignupReturnsAllErrors(t *testing.T) {
 	_, errs := validateSignup(SignupInput{LoginID: "a", Password: "short", DisplayName: " "})
 	for _, field := range []string{FieldLoginID, FieldPassword, FieldDisplayName} {
@@ -159,7 +159,7 @@ func TestValidateSignupDisplayNameInvisible(t *testing.T) {
 		{"文字の並びを右から左に変える文字（U+202E）", "太郎" + r(0x202E) + "admin", msgDisplayNameControl},
 		{"向きを分ける文字（U+2066）", r(0x2066) + "太郎", msgDisplayNameControl},
 		{"左から右の印（U+200E）", "太郎" + r(0x200E), msgDisplayNameControl},
-		{"幅のない空白（U+200B）がとちゅうにある", "太" + r(0x200B) + "郎", msgDisplayNameControl},
+		{"幅のない空白（U+200B）が途中にある", "太" + r(0x200B) + "郎", msgDisplayNameControl},
 		{"データの頭の印（U+FEFF）", r(0xFEFF) + "太郎", msgDisplayNameControl},
 		{"ハングルのうめ草（U+3164）だけ", r(0x3164) + r(0x3164), msgDisplayNameControl},
 		{"ハングルのうめ草（U+115F・U+1160・U+FFA0）だけ", r(0x115F) + r(0x1160) + r(0xFFA0), msgDisplayNameControl},
@@ -188,7 +188,7 @@ func TestValidateSignupDisplayNameInvisible(t *testing.T) {
 		{"頭のない音符（U+1D159）だけ", r(0x1D159), msgDisplayNameControl},
 		// 見える文字のそばに、見えない文字を隠して付ける。
 		{"旗でないところのタグ文字", "太郎" + r(0xE0061) + r(0xE0064) + r(0xE006D), msgDisplayNameControl},
-		{"旗のあと、別の文字をはさんだタグ文字", r(0x1F3F4) + "a" + r(0xE0067), msgDisplayNameControl},
+		{"旗のあと、別の文字を挟んだタグ文字", r(0x1F3F4) + "a" + r(0xE0067), msgDisplayNameControl},
 		{"名前の頭の U+200D", r(0x200D) + "太郎", msgDisplayNameControl},
 		{"名前の終わりの U+200D", "太郎" + r(0x200D), msgDisplayNameControl},
 		{"空白のとなりの U+200D", "太郎 " + r(0x200D) + "次郎", msgDisplayNameControl},
@@ -216,7 +216,7 @@ func TestValidateSignupDisplayNameInvisible(t *testing.T) {
 		{"旗のあとにタグ文字を 200 個", r(0x1F3F4) + strings.Repeat(r(0xE0061), 200), msgDisplayNameControl},
 		{"旗の並びの終わりの印のあとに、またタグ文字", r(0x1F3F4) + r(0xE0067) + r(0xE0062) + r(0xE0065) + r(0xE006E) + r(0xE0067) + r(0xE007F) + r(0xE0061), msgDisplayNameControl},
 		{"旗のあとに終わりの印だけ", r(0x1F3F4) + r(0xE007F), msgDisplayNameControl},
-		{"旗の並びがとちゅうで終わる", r(0x1F3F4) + r(0xE0067) + r(0xE0062), msgDisplayNameControl},
+		{"旗の並びが途中で終わる", r(0x1F3F4) + r(0xE0067) + r(0xE0062), msgDisplayNameControl},
 		{"黒い旗だけ", r(0x1F3F4), ""},
 		{"海賊の旗（黒い旗 + U+200D + どくろ）", r(0x1F3F4) + r(0x200D) + r(0x2620) + r(0xFE0F), ""},
 		// 見える文字に、見えない印をたくさん重ねる。
@@ -226,7 +226,7 @@ func TestValidateSignupDisplayNameInvisible(t *testing.T) {
 		{"重ねる印が 8 つ", "x" + strings.Repeat(r(0x0301), 8), ""},
 		{"重ねる印が 9 つ", "x" + strings.Repeat(r(0x0301), 9), msgDisplayNameTooManyMarks},
 		{"重ねる印が 28 個", "x" + strings.Repeat(r(0x0301), 28), msgDisplayNameTooManyMarks},
-		// いろいろな国の文字が、まちがって断られないこと。
+		// いろいろな国の文字が、間違って断られないこと。
 		{"韓国語の字母を並べたもの", r(0x1100) + r(0x1161), ""},
 		{"韓国語", "김민준", ""},
 		{"ベトナム語（記号を 2 つ重ねる）", "Nguyễn", ""},
@@ -236,7 +236,7 @@ func TestValidateSignupDisplayNameInvisible(t *testing.T) {
 		{"半角カナの濁点", "ｶﾞ", ""},
 		{"マラヤーラム語の古い書き方（終わりの U+200D。前が母音を消す印）", r(0x0D28) + r(0x0D4D) + r(0x200D), ""},
 		{"ハートと火の絵文字", r(0x2764) + r(0xFE0F) + r(0x200D) + r(0x1F525), ""},
-		{"目とふきだしの絵文字", r(0x1F441) + r(0xFE0F) + r(0x200D) + r(0x1F5E8) + r(0xFE0F), ""},
+		{"目と吹き出しの絵文字", r(0x1F441) + r(0xFE0F) + r(0x200D) + r(0x1F5E8) + r(0xFE0F), ""},
 		{"性別つきの絵文字", r(0x26F9) + r(0x1F3FD) + r(0x200D) + r(0x2642) + r(0xFE0F), ""},
 		{"アポストロフィつきの名前", "O'Brien", ""},
 		{"中黒つきの名前", "ア・イ", ""},
@@ -299,7 +299,7 @@ func TestPasswordHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(hash, "$argon2id$v=19$m=64,t=1,p=1$") {
-		t.Errorf("形がちがいます: %s", hash)
+		t.Errorf("形が違います: %s", hash)
 	}
 	if strings.Contains(hash, "aikotoba") {
 		t.Error("元のパスワードが入っています")
@@ -309,10 +309,10 @@ func TestPasswordHash(t *testing.T) {
 		t.Errorf("正しいパスワードが合いません: ok=%v err=%v", ok, err)
 	}
 	if ok, err := verifyPassword(hash, "aikotoba-2"); err != nil || ok {
-		t.Errorf("ちがうパスワードが合いました: ok=%v err=%v", ok, err)
+		t.Errorf("違うパスワードが合いました: ok=%v err=%v", ok, err)
 	}
 
-	// 同じパスワードでも、毎回ちがう結果になる（塩がちがうため）。
+	// 同じパスワードでも、毎回違う結果になる（塩が違うため）。
 	again, err := hashPassword("aikotoba-1", params)
 	if err != nil {
 		t.Fatal(err)
@@ -321,20 +321,20 @@ func TestPasswordHash(t *testing.T) {
 		t.Error("2 回とも同じ結果になりました")
 	}
 
-	// こわれた文字は「合わない」ではなくエラーにする。
-	// 後ろにごみが付いたもの・数字の書き方がちがうものも、読めたことにしない。
+	// 壊れた文字は「合わない」ではなくエラーにする。
+	// 後ろにごみが付いたもの・数字の書き方が違うものも、読めたことにしない。
 	for _, tweak := range [][2]string{{"$v=19$", "$v=19junk$"}, {"$m=64,", "$m=064,"}, {"p=1$", "p=1 $"}, {"t=1,", "t=+1,"}} {
 		tampered := strings.Replace(hash, tweak[0], tweak[1], 1)
 		if tampered == hash {
-			t.Fatalf("置きかえる場所 %q がありません: %s", tweak[0], hash)
+			t.Fatalf("置き換える場所 %q がありません: %s", tweak[0], hash)
 		}
 		if _, err := verifyPassword(tampered, "aikotoba-1"); err == nil {
-			t.Errorf("書きかえた文字 %q がエラーになりません", tampered)
+			t.Errorf("書き換えた文字 %q がエラーになりません", tampered)
 		}
 	}
 	for _, broken := range []string{"", "plain", "$argon2id$v=19$m=262145,t=1,p=1$YQ$YQ", "$argon2id$v=19$m=64,t=1,p=1$", "$bcrypt$v=19$m=64,t=1,p=1$YQ$YQ", "$argon2id$v=19$m=99999999,t=1,p=1$YQ$YQ", "$argon2id$v=19$m=64,t=0,p=1$YQ$YQ"} {
 		if _, err := verifyPassword(broken, "x"); err == nil {
-			t.Errorf("こわれた文字 %q がエラーになりません", broken)
+			t.Errorf("壊れた文字 %q がエラーになりません", broken)
 		}
 	}
 }

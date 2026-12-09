@@ -30,14 +30,14 @@ const KEY_FORMAT = /^[A-Za-z0-9_-]{16,64}$/
 
 const NETWORK_ALERT = '送れませんでした。通信を確かめて、もう一度送ってください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
-const OLDER_FAILED = '古いメッセージを読みこめませんでした。'
+const OLDER_FAILED = '古いメッセージを読み込めませんでした。'
 const EMPTY_TEXT = 'まだメッセージがありません。最初のメッセージを送りましょう'
 const NOT_FOUND_ALERT = 'この会話は見つかりません。送れませんでした。'
 const MISMATCH_ALERT = '送れませんでした。もう一度送ってください。'
 const LOGIN_EXPIRED = 'ログインが切れています。ログインし直してください。'
-const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切りかわらないときは、読みこみ直してください。'
+const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const DRAFT_NOT_KEPT =
-  'このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読みこみ直して送り直すと、同じメッセージが 2 つできることがあります。'
+  'このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが 2 つできることがあります。'
 
 type Conversation = { id: number; kind: string; name: string; is_private: boolean; is_general: boolean }
 
@@ -93,7 +93,7 @@ function seqRange(from: number, to: number): ApiMessage[] {
   return out
 }
 
-// メッセージの読みこみの返事。
+// メッセージの読み込みの返事。
 function page(messages: ApiMessage[], opts: { hasOlder?: boolean; hasNewer?: boolean } = {}): Handler {
   return () => json(200, { messages, has_older: opts.hasOlder ?? false, has_newer: opts.hasNewer ?? false })
 }
@@ -111,7 +111,7 @@ function emptyAfter(...seqs: number[]): Handlers {
   return Object.fromEntries(seqs.map((seq) => [afterKey(seq), page([])]))
 }
 
-// どのテストでも要る前提の呼び出し。extra で、そのテストに要るものを足す・差しかえる。
+// どのテストでも要る前提の呼び出し。extra で、そのテストに要るものを足す・差し替える。
 function base(extra: Handlers = {}): Handlers {
   return {
     'GET /api/me': loggedIn,
@@ -160,7 +160,7 @@ function messageList() {
   return screen.getByRole('list', { name: 'メッセージの一覧' })
 }
 
-// 一覧の中の、メッセージ 1 つ分の行（時刻をふくむもの）。日付の線は、ふくまれない。
+// 一覧の中の、メッセージ 1 つ分の行（時刻を含むもの）。日付の線は、含まれない。
 function rows(): HTMLElement[] {
   return within(messageList())
     .getAllByRole('listitem')
@@ -180,7 +180,7 @@ function hasName(li: HTMLElement, name: string): boolean {
   return within(li).queryByText(name) !== null
 }
 
-// 画面の幅がせまい（768px より小さい）ことにする。
+// 画面の幅が狭い（768px より小さい）ことにする。
 function stubNarrowScreen() {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(max-width: 767px)',
@@ -194,7 +194,7 @@ function stubNarrowScreen() {
   }))
 }
 
-// タブにもどってきたことにする。
+// タブに戻ってきたことにする。
 function showTab() {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
   document.dispatchEvent(new Event('visibilitychange'))
@@ -229,7 +229,7 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
     renderApp('/w/3/c/7')
 
     expect(await screen.findByText(EMPTY_TEXT)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読みこむ' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読み込む' })).not.toBeInTheDocument()
   })
 
   it('メッセージがあるときは、0 件の文を出さない', async () => {
@@ -238,6 +238,51 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
 
     await expectSeqs([1])
     expect(screen.queryByText(EMPTY_TEXT)).not.toBeInTheDocument()
+  })
+
+  it('メッセージの枠は、キーボードだけで移れて（Tab）、名前が付いている（矢印キーでスクロールして読める）', async () => {
+    const user = userEvent.setup()
+    stubServer(base({ [LIST]: page([msg(1)]) }))
+    renderApp('/w/3/c/7')
+    await expectSeqs([1])
+
+    const region = screen.getByRole('region', { name: '会話のメッセージ' })
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(region).toContainElement(messageList())
+
+    // 入力欄から Shift+Tab で戻ると、メッセージの枠に移る（間に、押せるものがないとき）。
+    const box = await findBox()
+    box.focus()
+    await user.tab({ shift: true })
+    expect(region).toHaveFocus()
+  })
+
+  it('「さらに古いメッセージを読み込む」があるときは、Tab で、枠 → そのボタン → 入力欄の順に移る', async () => {
+    const user = userEvent.setup()
+    stubServer(base({ [LIST]: page([msg(1)], { hasOlder: true }) }))
+    renderApp('/w/3/c/7')
+    await expectSeqs([1])
+
+    const region = screen.getByRole('region', { name: '会話のメッセージ' })
+    region.focus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' })).toHaveFocus()
+    await user.tab()
+    expect(await findBox()).toHaveFocus()
+  })
+
+  // 読み進めるものがないときは、何もできない Tab の止まり場所を作らない。
+  it.each<[string, Handler, string]>([
+    ['0 件', page([]), EMPTY_TEXT],
+    ['読み込めなかった', () => json(500, { code: 'internal', message: 'x' }), UNREACHABLE],
+    ['見つかりません', notFound, 'この会話は見つかりません。'],
+  ])('%s のときは、メッセージの枠に Tab で止まらず、枠としての名前も付けない', async (_name, list, text) => {
+    stubServer(base({ [LIST]: list }))
+    renderApp('/w/3/c/7')
+
+    const shown = await screen.findByText(text)
+    expect(screen.queryByRole('region', { name: '会話のメッセージ' })).not.toBeInTheDocument()
+    expect(shown.closest('.ws-messages')).not.toHaveAttribute('tabindex')
   })
 
   it('古いものが上、新しいものが下に並ぶ（場面 4）', async () => {
@@ -285,7 +330,7 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
 })
 
 describe('まとめ表示と日付の線（場面 6）', () => {
-  it('同じ人の 5 分以内（ちょうど 5 分もふくむ）は名前をはぶき、5 分をこえるか人がちがえば出す。日付が変わるところに線を入れる', async () => {
+  it('同じ人の 5 分以内（ちょうど 5 分も含む）は名前を省き、5 分をこえるか人が違えば出す。日付が変わるところに線を入れる', async () => {
     const nextDay = new Date(2026, 11, 10, 0, 1).toISOString()
     stubServer(
       base({
@@ -320,7 +365,7 @@ describe('まとめ表示と日付の線（場面 6）', () => {
 // ---- 2・3・9 送る ----
 
 describe('送る（F-11）', () => {
-  it('打って Enter で送ると、本文のまま・合言葉つきで POST し、いちばん下に出て、入力欄は空になる（場面 2）', async () => {
+  it('打って Enter で送ると、本文のまま・合言葉つきで POST し、一番下に出て、入力欄は空になる（場面 2）', async () => {
     const user = userEvent.setup()
     const server = stubServer(
       base({
@@ -390,7 +435,7 @@ describe('送る（F-11）', () => {
     await waitFor(() => expect(server.count(POST)).toBe(1))
   })
 
-  it('せまい画面（768px より小さい）では、Enter は改行になり、送らない。「送信」ボタンで送る（場面 3）', async () => {
+  it('狭い画面（768px より小さい）では、Enter は改行になり、送らない。「送信」ボタンで送る（場面 3）', async () => {
     stubNarrowScreen()
     const user = userEvent.setup()
     const server = stubServer(base({ [POST]: sent(msg(1)), ...emptyAfter(0) }))
@@ -445,7 +490,7 @@ describe('送る（F-11）', () => {
     expect(sendButton()).toBeEnabled()
   })
 
-  it('送っている間は、入力欄が書きかえられず、ボタンは「送っています…」で押せない。送れたら元に戻る（Q-29）', async () => {
+  it('送っている間は、入力欄が書き換えられず、ボタンは「送っています…」で押せない。送れたら元に戻る（Q-29）', async () => {
     const user = userEvent.setup()
     const slow = pending()
     stubServer(base({ [POST]: slow.handler, ...emptyAfter(0) }))
@@ -468,7 +513,7 @@ describe('送る（F-11）', () => {
 // ---- 5 古い分 ----
 
 describe('古い分を読む（F-11）', () => {
-  it('has_older が true の間だけ「さらに古いメッセージを読みこむ」を出す。押すと、いちばん古い番号より前を聞き、上に足す。いちばん古いところまで出たら、ボタンを消す（場面 5）', async () => {
+  it('has_older が true の間だけ「さらに古いメッセージを読み込む」を出す。押すと、一番古い番号より前を聞き、上に足す。一番古いところまで出たら、ボタンを消す（場面 5）', async () => {
     const user = userEvent.setup()
     const server = stubServer(
       base({
@@ -479,11 +524,11 @@ describe('古い分を読む（F-11）', () => {
     renderApp('/w/3/c/7')
     await expectSeqs([11, 12, 13, 14, 15])
 
-    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読みこむ' }))
+    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' }))
 
     await expectSeqs([6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
     expect(server.count(beforeKey(11))).toBe(1)
-    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読みこむ' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読み込む' })).not.toBeInTheDocument()
   })
 
   it('has_older が false のときは、ボタンを出さず、読みにいかない（場面 5）', async () => {
@@ -491,7 +536,7 @@ describe('古い分を読む（F-11）', () => {
     renderApp('/w/3/c/7')
 
     await expectSeqs([1, 2, 3])
-    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読みこむ' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読み込む' })).not.toBeInTheDocument()
     expect(server.calls.filter((c) => c.key.includes('?before='))).toHaveLength(0)
   })
 
@@ -507,23 +552,23 @@ describe('古い分を読む（F-11）', () => {
     renderApp('/w/3/c/7')
     await expectSeqs([21, 22])
 
-    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読みこむ' }))
+    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' }))
     await expectSeqs([...seqRange(11, 22).map((m) => m.seq)])
-    await user.click(await screen.findByRole('button', { name: 'さらに古いメッセージを読みこむ' }))
+    await user.click(await screen.findByRole('button', { name: 'さらに古いメッセージを読み込む' }))
 
     await expectSeqs([...seqRange(1, 22).map((m) => m.seq)])
     expect(server.count(beforeKey(11))).toBe(1)
-    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読みこむ' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'さらに古いメッセージを読み込む' })).not.toBeInTheDocument()
   })
 
-  it('読みこみ中の 2 回押しでも、呼び出しは 1 回。読みこみ中はボタンが押せない（場面 5）', async () => {
+  it('読み込み中の 2 回押しでも、呼び出しは 1 回。読み込み中はボタンが押せない（場面 5）', async () => {
     const user = userEvent.setup()
     const slow = pending()
     const server = stubServer(base({ [LIST]: page(seqRange(11, 12), { hasOlder: true }), [beforeKey(11)]: slow.handler }))
     renderApp('/w/3/c/7')
     await expectSeqs([11, 12])
 
-    const button = screen.getByRole('button', { name: 'さらに古いメッセージを読みこむ' })
+    const button = screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' })
     await user.dblClick(button)
 
     await waitFor(() => expect(button).toBeDisabled())
@@ -534,13 +579,13 @@ describe('古い分を読む（F-11）', () => {
     expect(server.count(beforeKey(11))).toBe(1)
   })
 
-  it('読みこんだ分に、すでに出ているメッセージがまじっていても、二重に出ない（場面 5）', async () => {
+  it('読み込んだ分に、既に出ているメッセージがまじっていても、二重に出ない（場面 5）', async () => {
     const user = userEvent.setup()
     stubServer(base({ [LIST]: page(seqRange(11, 13), { hasOlder: true }), [beforeKey(11)]: page(seqRange(9, 11)) }))
     renderApp('/w/3/c/7')
     await expectSeqs([11, 12, 13])
 
-    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読みこむ' }))
+    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' }))
 
     await expectSeqs([9, 10, 11, 12, 13])
     expect(screen.getAllByText('本文11')).toHaveLength(1)
@@ -664,6 +709,35 @@ describe('サーバーに断られたとき（F-11）', () => {
     expect(screen.queryByText(EMPTY_TEXT)).toBeInTheDocument()
   })
 
+  it('入力欄は、エラーが出ている間だけ、エラーの文を説明として指す（ない要素を指さない）', async () => {
+    const user = userEvent.setup()
+    stubServer(
+      base({
+        [POST]: () =>
+          json(422, {
+            code: 'validation',
+            message: '入力を確かめてください',
+            fields: { body: 'メッセージは 4,000 文字までにしてください' },
+          }),
+      }),
+    )
+    renderApp('/w/3/c/7')
+
+    // エラーがないうちは、指す先（id）の要素がまだないので、何も指さない。
+    expect(await findBox()).not.toHaveAttribute('aria-describedby')
+
+    const box = await typeAndClick(user, 'ながすぎる文')
+    const alert = await screen.findByRole('alert')
+
+    expect(box).toHaveAttribute('aria-describedby', alert.id)
+    expect(box).toHaveAccessibleDescription('メッセージは 4,000 文字までにしてください')
+
+    // 文を書き換えてエラーが消えたら、また何も指さない。
+    await user.type(box, 'a')
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(box).not.toHaveAttribute('aria-describedby')
+  })
+
   it('404 のときは、「この会話は見つかりません。送れませんでした。」を出し、文は残る（場面 11）', async () => {
     const user = userEvent.setup()
     stubServer(base({ [POST]: notFound }))
@@ -750,7 +824,7 @@ describe('2 回押しと、合言葉（C-04）', () => {
     expect(secondKeys[0]).toBe(firstKeys[0])
   })
 
-  it('届かなかったあと、文を書きかえて送ると、ちがう合言葉で送る（場面 14）', async () => {
+  it('届かなかったあと、文を書き換えて送ると、違う合言葉で送る（場面 14）', async () => {
     const user = userEvent.setup()
     let attempt = 0
     const server = stubServer(
@@ -773,7 +847,7 @@ describe('2 回押しと、合言葉（C-04）', () => {
     expect(posts(server)[1]?.body).toBe('かきかえた文')
   })
 
-  it('同じ合言葉で本文がちがうと断られたら（409 client_key_mismatch）、「送れませんでした。もう一度送ってください。」を出し、文は残る。次の送信はちがう合言葉（場面 14）', async () => {
+  it('同じ合言葉で本文が違うと断られたら（409 client_key_mismatch）、「送れませんでした。もう一度送ってください。」を出し、文は残る。次の送信は違う合言葉（場面 14）', async () => {
     const user = userEvent.setup()
     let attempt = 0
     const server = stubServer(
@@ -817,7 +891,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     renderApp('/w/3/c/7')
     await expectSeqs([6, 7])
 
-    await typeText(user, 'ほかのタブの発言をはさむ{Enter}')
+    await typeText(user, 'ほかのタブの発言を挟む{Enter}')
 
     await expectSeqs([6, 7, 8, 9, 10])
     expect(server.count(afterKey(7))).toBe(1)
@@ -830,13 +904,13 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     const server = stubServer(base({ [POST]: sent(msg(1)), ...emptyAfter(0) }))
     renderApp('/w/3/c/7')
 
-    await typeText(user, 'さいしょ{Enter}')
+    await typeText(user, '最初{Enter}')
 
     await expectSeqs([1])
     await waitFor(() => expect(server.count(afterKey(0))).toBe(1))
   })
 
-  it('タブにもどったとき（window の focus）、「?after=」を聞き、新しい分が出る（場面 18）', async () => {
+  it('タブに戻ったとき（window の focus）、「?after=」を聞き、新しい分が出る（場面 18）', async () => {
     const server = stubServer(base({ [LIST]: page([msg(1), msg(2)]), [afterKey(2)]: page([msg(3)]) }))
     renderApp('/w/3/c/7')
     await expectSeqs([1, 2])
@@ -847,7 +921,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     expect(server.count(afterKey(2))).toBe(1)
   })
 
-  it('タブにもどったとき（visibilitychange で visible）も、「?after=」を聞く（場面 18）', async () => {
+  it('タブに戻ったとき（visibilitychange で visible）も、「?after=」を聞く（場面 18）', async () => {
     const server = stubServer(base({ [LIST]: page([msg(1), msg(2)]), [afterKey(2)]: page([msg(3)]) }))
     renderApp('/w/3/c/7')
     await expectSeqs([1, 2])
@@ -900,7 +974,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
 // ---- 19・20 人が変わった・ログインが切れた ----
 
 describe('ログインが切れたとき・人が変わったとき（C-01・C-11）', () => {
-  it('送信が 409 user_changed で、だれがログインしているかを確かめられなかったときは、C-11 の文を出し、文は残る（場面 19）', async () => {
+  it('送信が 409 user_changed で、誰がログインしているかを確かめられなかったときは、C-11 の文を出し、文は残る（場面 19）', async () => {
     const user = userEvent.setup()
     let meDown = false
     const server = stubServer(
@@ -914,10 +988,10 @@ describe('ログインが切れたとき・人が変わったとき（C-01・C-1
     )
     renderApp('/w/3/c/7')
 
-    const box = await typeAndClick(user, 'ふたりめに入った')
+    const box = await typeAndClick(user, '2 人目に入った')
 
     expect(await screen.findByRole('alert')).toHaveTextContent(USER_CHANGED_ALERT)
-    expect(box).toHaveValue('ふたりめに入った')
+    expect(box).toHaveValue('2 人目に入った')
     expect(server.count(POST)).toBe(1)
   })
 
@@ -1060,10 +1134,10 @@ describe('届かなかったとき（C-07）', () => {
   })
 })
 
-// ---- 22・23 読みこみの失敗 ----
+// ---- 22・23 読み込みの失敗 ----
 
-describe('読みこめなかったとき（F-11）', () => {
-  it('開いたときの読みこみが失敗したら、「サーバーに届きません…」と「もう一度試す」を出す。0 件の文は出さない。押すと読める（場面 22）', async () => {
+describe('読み込めなかったとき（F-11）', () => {
+  it('開いたときの読み込みが失敗したら、「サーバーに届きません…」と「もう一度試す」を出す。0 件の文は出さない。押すと読める（場面 22）', async () => {
     const user = userEvent.setup()
     let fail = true
     const server = stubServer(base({ [LIST]: (body, signal) => (fail ? networkDown(body, signal) : json(200, { messages: [msg(1)], has_older: false, has_newer: false })) }))
@@ -1089,7 +1163,7 @@ describe('読みこめなかったとき（F-11）', () => {
     expect(screen.queryByText(EMPTY_TEXT)).not.toBeInTheDocument()
   })
 
-  it('古い分の読みこみが失敗したら、「古いメッセージを読みこめませんでした。」と「もう一度試す」を出す。出ている分は残る。やり直しても二重に出ない（場面 23）', async () => {
+  it('古い分の読み込みが失敗したら、「古いメッセージを読み込めませんでした。」と「もう一度試す」を出す。出ている分は残る。やり直しても二重に出ない（場面 23）', async () => {
     const user = userEvent.setup()
     let fail = true
     const server = stubServer(
@@ -1101,7 +1175,7 @@ describe('読みこめなかったとき（F-11）', () => {
     renderApp('/w/3/c/7')
     await expectSeqs([11, 12, 13, 14, 15])
 
-    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読みこむ' }))
+    await user.click(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' }))
 
     expect(await screen.findByText(OLDER_FAILED)).toBeInTheDocument()
     expect(seqsShown()).toEqual([11, 12, 13, 14, 15])

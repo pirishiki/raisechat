@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { draftKeyName } from './newWorkspaceDraft.ts'
 
 // 合言葉を引くときの名前の形は、サーバーが名前を保存する形（names.Clean：前後の空白を取り、NFC にそろえる）と同じにする。
-// 食いちがうと、サーバーには同じ名前なのに、画面が別の送信と見て別の合言葉を付け、2 つできる。
+// 食い違うと、サーバーには同じ名前なのに、画面が別の送信と見て別の合言葉を付け、2 つできる。
 // 見えない文字は、番号から作る（ファイルに直接書くと、見分けがつかないため）。
 const ch = (code: number) => String.fromCodePoint(code)
 
 describe('draftKeyName（合言葉を引くときの名前の形）', () => {
-  it('前後のふつうの空白を取る', () => {
+  it('前後の普通の空白を取る', () => {
     expect(draftKeyName('  開発チーム  ')).toBe('開発チーム')
   })
 

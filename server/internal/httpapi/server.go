@@ -14,7 +14,7 @@ import (
 )
 
 // Pinger は「DB が生きているか」を確かめられるもの。
-// 本物は DB のつなぎ、テストではにせものを渡す。
+// 本物は DB のつなぎ、テストでは偽物を渡す。
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
@@ -54,14 +54,14 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	// 攻撃者のアカウントでログインさせられたりする。
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusForbidden, errorResponse{Code: codeCrossOrigin, Message: "この呼び出しは受けつけられません"})
+		writeError(w, http.StatusForbidden, errorResponse{Code: codeCrossOrigin, Message: "この呼び出しは受け付けられません"})
 	}))
 
 	return noStore(protection.Handler(mux))
 }
 
-// noStore は、返事をブラウザやあいだの仕組みにためさせない。
-// ログインしている人ごとにちがう返事を、別の人に出してしまわないようにする。
+// noStore は、返事をブラウザや間の仕組みにためさせない。
+// ログインしている人ごとに違う返事を、別の人に出してしまわないようにする。
 func noStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

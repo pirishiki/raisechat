@@ -51,7 +51,7 @@ afterEach(() => {
 })
 
 describe('返事を待っている間に、会話を移って戻ったとき', () => {
-  it('戻って書きかえた文は、あとから届いた前の送信の返事で消えない。読みこみ直しても残る', async () => {
+  it('戻って書き換えた文は、あとから届いた前の送信の返事で消えない。読み込み直しても残る', async () => {
     const user = userEvent.setup()
     const slow = pending()
     const server = stubServer(base({ [POST_7]: slow.handler }))
@@ -69,18 +69,18 @@ describe('返事を待っている間に、会話を移って戻ったとき', (
     const box = await findBox()
     await waitFor(() => expect(box).toHaveValue('A'))
 
-    // 「B」に書きかえる（送らない）。
+    // 「B」に書き換える（送らない）。
     await user.clear(box)
     await user.type(box, 'B')
 
-    // 前の「A」の返事が、いま届く。
+    // 前の「A」の返事が、今届く。
     slow.resolve(json(201, { message: message(1, 'A') }))
 
-    // 「A」は一覧に出る。書きかえた「B」は、入力欄に残る。
+    // 「A」は一覧に出る。書き換えた「B」は、入力欄に残る。
     expect(await screen.findByText('A')).toBeInTheDocument()
     expect(await findBox()).toHaveValue('B')
 
-    // 読みこみ直しても、「B」が残っている。
+    // 読み込み直しても、「B」が残っている。
     cleanup()
     stubServer(base())
     renderApp('/w/3/c/7')

@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
 
-# このチェックは、リポジトリの中身を読むだけ。書きこむ権限は渡さない。
+# このチェックは、リポジトリの中身を読むだけ。書き込む権限は渡さない。
 permissions:
   contents: read
 

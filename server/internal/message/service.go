@@ -50,7 +50,7 @@ var ErrNotFound = errors.New("見つかりません")
 var ErrBadClientKey = errors.New("合言葉の形が違います")
 
 // ErrClientKeyMismatch は、同じ人の同じ合言葉が、別の会話か別の本文でもう使われているとき（Q-31）。
-// 前のメッセージを返すと、いま送った文が黙って捨てられるので、断って画面に知らせる。
+// 前のメッセージを返すと、今送った文が黙って捨てられるので、断って画面に知らせる。
 var ErrClientKeyMismatch = errors.New("この合言葉は、別の送信でもう使われています")
 
 // ValidationError は、入力が決まりに合わないとき。
@@ -69,7 +69,7 @@ type Message struct {
 	// Seq は、会話の中の通し番号（D-04）。並びは、この番号で決める。
 	Seq    int64
 	UserID int64
-	// UserDisplayName は、書いた人の、いまの表示名（あとで名前を変えたら、過去のメッセージも新しい名前で出す。F-03）。
+	// UserDisplayName は、書いた人の、今の表示名（あとで名前を変えたら、過去のメッセージも新しい名前で出す。F-03）。
 	UserDisplayName string
 	Body            string
 	CreatedAt       time.Time
@@ -113,7 +113,7 @@ func CleanBody(raw string) string {
 // checkBody は、本文（直したあと）が決まりに合わないときに、その理由の文を返す。合えば空の文字を返す。
 func checkBody(body string) string {
 	// 壊れた文字（UTF-8 として成り立たないもの）と NUL は、DB に入れられない。
-	// 黙って別の文字に置きかえず、断る。
+	// 黙って別の文字に置き換えず、断る。
 	if !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
 		return msgBodyInvalid
 	}
@@ -139,7 +139,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Sent{}, ErrBadClientKey
 	}
-	// 壊れた文字が入っていると、空白を取る処理が別の文字に置きかえることがある。直す前にも確かめる。
+	// 壊れた文字が入っていると、空白を取る処理が別の文字に置き換えることがある。直す前にも確かめる。
 	if !utf8.ValidString(rawBody) {
 		return Sent{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyInvalid}}
 	}
@@ -164,8 +164,8 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// 先に、ワークスペースのメンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、
-	// いまもメンバー（やめていない・キックされていない）かを確かめる（Q-34）。
-	// キック・やめる処理は、この行の status を書きかえる。鍵があるので、その処理は、この送信が終わるまで待つ。
+	// 今もメンバー（やめていない・キックされていない）かを確かめる（Q-34）。
+	// キック・やめる処理は、この行の status を書き換える。鍵があるので、その処理は、この送信が終わるまで待つ。
 	// 逆に、キックが先に確定していれば、ここで kicked と読めて断れる。
 	// こうしないと、「メンバーだと確かめた直後にキックが確定し、そのあとで送信が確定する」順になり、
 	// キックされたあとの発言が入る（DM は会話に入っている行を消さないので、下の確かめだけでは守れない）。
@@ -186,7 +186,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 
 	// 会話の通し番号を 1 進める。この UPDATE は、会話の行に鍵をかける。
 	// 同じ会話へのほかの送信は、このまとまりが終わるまで、ここで待つ。だから、
-	//   - 番号の順と、書きこみが終わった順が、いつも同じになる（D-04。あとの番号が先に見えることがない）。
+	//   - 番号の順と、書き込みが終わった順が、いつも同じになる（D-04。あとの番号が先に見えることがない）。
 	//   - 下の「入っているか」の確かめは、鍵を取ったあとに行える（会話から外す処理も、同じ行に鍵をかける。C-08）。
 	// 途中で断るとき・2 回目の送信だったときは、まとまりごと取り消すので、番号は進まない。
 	var seq int64
@@ -211,7 +211,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	}
 
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
-	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話あてに同時に届いたときに、2 つとも「ない」と見てしまう。
+	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
 	msg := Message{Seq: seq, UserID: userID, Body: body}
 	err = tx.QueryRow(ctx,
@@ -256,7 +256,7 @@ func (s *Service) replay(ctx context.Context, userID, conversationID int64, body
 		&sent.Message.ID, &sent.Message.Seq, &sent.Message.UserID, &sent.Message.UserDisplayName,
 		&sent.Message.Body, &sent.Message.CreatedAt, &prevConversationID, &deleted)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// 重なりで入らなかったのに、読むと無い（あいだに会話ごと消された）。前のものは返せない。
+		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
 		return Sent{}, ErrClientKeyMismatch
 	}
 	if err != nil {
@@ -304,7 +304,7 @@ func (s *Service) Before(ctx context.Context, userID, workspaceID, conversationI
 }
 
 // After は、通し番号 seq より新しいもののうち、古い 50 件を、古い順に返す（新しい分の取り直し）。
-// HasNewer が true なら、まだ先がある。返ったいちばん新しい番号から、もう一度聞く。
+// HasNewer が true なら、まだ先がある。返った一番新しい番号から、もう一度聞く。
 func (s *Service) After(ctx context.Context, userID, workspaceID, conversationID, seq int64) (Page, error) {
 	return s.read(ctx, userID, workspaceID, conversationID, readAfter, seq)
 }
@@ -318,7 +318,7 @@ const (
 )
 
 // 読むときの SQL。出すのは、本流の、消されていないメッセージだけ
-// （スレッドの返信はかたまり 8、消したメッセージの出しかたはかたまり 7 で足す）。
+// （スレッドの返信はかたまり 8、消したメッセージの出し方はかたまり 7 で足す）。
 // 1 件多く読んで、「まだ先があるか」を知る。
 const (
 	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at
@@ -331,8 +331,8 @@ const (
 )
 
 func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID int64, kind readKind, seq int64) (Page, error) {
-	// 「入っているか」の確かめと、メッセージの読みこみを、同じ瞬間の DB の中身で行う。
-	// 別々に読むと、あいだに外されたときに、外されたあとのメッセージまで返すことがある。
+	// 「入っているか」の確かめと、メッセージの読み込みを、同じ瞬間の DB の中身で行う。
+	// 別々に読むと、間に外されたときに、外されたあとのメッセージまで返すことがある。
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Page{}, fmt.Errorf("トランザクションを始められません: %w", err)
@@ -369,11 +369,11 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {
-		return Page{}, fmt.Errorf("読みこみを終えられません: %w", err)
+		return Page{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 
 	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
-	// （どの読みかたでも、多い 1 件は並びの最後にある：新しい順なら「いちばん古い」、古い順なら「いちばん新しい」）。
+	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
 	page := Page{Messages: list}
 	more := len(list) > PageSize
 	if more {

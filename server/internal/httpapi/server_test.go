@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// fakePinger は、決めた結果を返すにせものの DB。
+// fakePinger は、決めた結果を返す偽物の DB。
 type fakePinger struct{ err error }
 
 func (f fakePinger) Ping(context.Context) error { return f.err }

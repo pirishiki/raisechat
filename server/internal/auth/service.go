@@ -22,25 +22,25 @@ const (
 	// SessionLifetime は、ログインの続く長さ。使うたびに、そこからこの長さにのびる。
 	SessionLifetime = 30 * 24 * time.Hour
 	// 札の期限をのばすのは、前にのばしてからこれだけたったあと。
-	// 呼び出しのたびに DB を書きかえると重いので、1 時間に 1 回までにする。
+	// 呼び出しのたびに DB を書き換えると重いので、1 時間に 1 回までにする。
 	sessionRenewAfter = time.Hour
 
-	// 続けてこの回数まちがえたら止める。
+	// 続けてこの回数間違えたら止める。
 	maxLoginFailures = 5
 	// 止める長さ。
 	lockDuration = 15 * time.Minute
-	// 最後のまちがいからこれだけたったら、回数を 0 として数え直す。
+	// 最後の間違いからこれだけたったら、回数を 0 として数え直す。
 	failureWindow = 15 * time.Minute
-	// まちがいの記録を残す長さ。これより古く、止めてもいない行は片づける。
+	// 間違いの記録を残す長さ。これより古く、止めてもいない行は片づける。
 	failureKeep = 24 * time.Hour
 	// 片づけで札を消すのは、期限からこれだけたったあと。
 	// サーバーが 2 つあって時計が少しずれていても、進んでいるほうが、まだ使える札を消さないようにする。
-	// 切れた札は、確かめるときに毎回期限を見て断っているので、消すのがおくれても使えるようにはならない。
+	// 切れた札は、確かめるときに毎回期限を見て断っているので、消すのが遅れても使えるようにはならない。
 	cleanupGrace = time.Hour
 
-	// 片づけを動かす間かく。
+	// 片づけを動かす間隔。
 	cleanupInterval = 24 * time.Hour
-	// 片づけに失敗したとき、次に試すまでの間かく。
+	// 片づけに失敗したとき、次に試すまでの間隔。
 	cleanupRetryInterval = time.Hour
 
 	// パスワードの計算を同時に動かす数。1 回で 19MiB のメモリーを使うので、
@@ -51,13 +51,13 @@ const (
 // PostgreSQL の「重なり禁止に当たった」というエラーの番号。
 const pgUniqueViolation = "23505"
 
-// ErrInvalidCredentials は、ユーザー ID かパスワードがちがうとき。どちらがちがうかは分けない。
-var ErrInvalidCredentials = errors.New("ユーザー ID かパスワードがちがいます")
+// ErrInvalidCredentials は、ユーザー ID かパスワードが違うとき。どちらが違うかは分けない。
+var ErrInvalidCredentials = errors.New("ユーザー ID かパスワードが違います")
 
 // ErrNoSession は、ログインの札がない・切れている・ログアウト済みのとき。
 var ErrNoSession = errors.New("ログインしていません")
 
-// LockedError は、まちがいが続いてログインを止めているとき。
+// LockedError は、間違いが続いてログインを止めているとき。
 type LockedError struct {
 	// RetryAfter は、また試せるようになるまでの長さ。
 	RetryAfter time.Duration
@@ -99,14 +99,14 @@ type Service struct {
 	// 登録のない ID でログインされたときに、代わりに確かめる相手。
 	// 登録のある ID と同じだけ時間をかけて、かかった時間から ID があるかどうかを分からなくする。
 	// 気をつけること：計算の重さ（HashParams）をあとで変えるときは、前の重さで登録した人のパスワードを
-	// ログインのときに新しい重さで作り直す仕組みも一緒に入れる。そうしないと、古い人だけ計算の時間がちがい、
+	// ログインのときに新しい重さで作り直す仕組みも一緒に入れる。そうしないと、古い人だけ計算の時間が違い、
 	// 「登録のある ID」だと分かってしまう。
 	dummyHash string
 	// パスワードの計算をした回数。テストで「試せたのは 5 回まで」「登録のない ID でも計算した」を確かめるのに使う。
 	verifyCount atomic.Int64
 }
 
-// NewService は Service を作る。now は「いまの時刻」を返す関数（テストでは時刻を進められるものを渡す）。
+// NewService は Service を作る。now は「今の時刻」を返す関数（テストでは時刻を進められるものを渡す）。
 func NewService(pool *pgxpool.Pool, params HashParams, now func() time.Time) (*Service, error) {
 	dummy := make([]byte, 16)
 	if _, err := rand.Read(dummy); err != nil {
@@ -125,7 +125,7 @@ func NewService(pool *pgxpool.Pool, params HashParams, now func() time.Time) (*S
 	}, nil
 }
 
-// acquireSlot は、パスワードの計算の順番を待つ。返ってきた関数を呼ぶと、順番をゆずる。
+// acquireSlot は、パスワードの計算の順番を待つ。返ってきた関数を呼ぶと、順番を譲る。
 func (s *Service) acquireSlot(ctx context.Context) (func(), error) {
 	select {
 	case s.slots <- struct{}{}:
@@ -188,12 +188,12 @@ func (s *Service) Signup(ctx context.Context, in SignupInput) (User, Session, er
 }
 
 // Login は、ユーザー ID とパスワードを確かめて、ログインの札を作る（F-02）。
-// oldToken は、いまブラウザが持っている札（なければ空）。ログインできたら、古い札は捨てる。
-// ちがうときは ErrInvalidCredentials、止めているときは *LockedError を返す。
+// oldToken は、今ブラウザが持っている札（なければ空）。ログインできたら、古い札は捨てる。
+// 違うときは ErrInvalidCredentials、止めているときは *LockedError を返す。
 func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken string) (User, Session, error) {
 	loginID := NormalizeLoginID(rawLoginID)
 	// 決まりに合わない ID は、登録されているはずがない。記録せずに断る
-	// （でたらめな文字を送り続けられても、まちがいの記録が増え続けないように）。
+	// （でたらめな文字を送り続けられても、間違いの記録が増え続けないように）。
 	if !ValidLoginID(loginID) {
 		return User{}, Session{}, ErrInvalidCredentials
 	}
@@ -213,7 +213,7 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// まちがいの記録の行を、なければ作り、あれば鍵をかけて読む。1 つの文でやる。
+	// 間違いの記録の行を、なければ作り、あれば鍵をかけて読む。1 つの文でやる。
 	// 「DO UPDATE SET login_id = 同じ値」は中身を変えないが、行に鍵をかけて RETURNING で読めるようにするためのもの。
 	// 鍵はこのトランザクションが終わるまで持つ。同じ ID のログインが同時に来ても、ここで 1 つずつ順番になり、
 	// 「まだ 4 回」と見た人が何人も同時にパスワードを試す、ということが起きない。
@@ -228,7 +228,7 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 		 RETURNING fail_count, locked_until, last_failed_at`,
 		loginID, s.now()).Scan(&failCount, &lockedUntil, &lastFailedAt)
 	if err != nil {
-		return User{}, Session{}, fmt.Errorf("まちがいの記録を読めません: %w", err)
+		return User{}, Session{}, fmt.Errorf("間違いの記録を読めません: %w", err)
 	}
 
 	// 時刻は、鍵を取ったあとに読む（鍵を待っている間に進んだ分を入れるため）。
@@ -239,7 +239,7 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 	if lockedUntil != nil && lockedUntil.After(now) {
 		return User{}, Session{}, &LockedError{RetryAfter: lockedUntil.Sub(now)}
 	}
-	// 最後のまちがいから時間がたっていたら、数え直す。
+	// 最後の間違いから時間がたっていたら、数え直す。
 	if now.Sub(lastFailedAt) >= failureWindow {
 		failCount = 0
 	}
@@ -253,7 +253,7 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 		`SELECT id, login_id, display_name, password_hash FROM users WHERE login_id = $1`,
 		loginID).Scan(&user.ID, &user.LoginID, &user.DisplayName, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// 登録のない ID。ここで帰らず、にせものの相手で同じ計算をする。
+		// 登録のない ID。ここで帰らず、偽物の相手で同じ計算をする。
 		found = false
 		hash = s.dummyHash
 	} else if err != nil {
@@ -261,7 +261,7 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 	}
 
 	match := false
-	// 大きすぎるパスワードは、登録できないので合うはずがない。計算せずに「ちがう」とする。
+	// 大きすぎるパスワードは、登録できないので合うはずがない。計算せずに「違う」とする。
 	if len(password) <= maxFieldBytes {
 		s.verifyCount.Add(1)
 		match, err = verifyPassword(hash, password)
@@ -278,27 +278,27 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 			if _, err := tx.Exec(ctx,
 				`UPDATE login_failures SET fail_count = $2, last_failed_at = $3, locked_until = $4 WHERE login_id = $1`,
 				loginID, failCount, now, until); err != nil {
-				return User{}, Session{}, fmt.Errorf("まちがいの記録を書けません: %w", err)
+				return User{}, Session{}, fmt.Errorf("間違いの記録を書けません: %w", err)
 			}
 			if err := tx.Commit(ctx); err != nil {
-				return User{}, Session{}, fmt.Errorf("まちがいの記録を確定できません: %w", err)
+				return User{}, Session{}, fmt.Errorf("間違いの記録を確定できません: %w", err)
 			}
 			return User{}, Session{}, &LockedError{RetryAfter: lockDuration}
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE login_failures SET fail_count = $2, last_failed_at = $3, locked_until = NULL WHERE login_id = $1`,
 			loginID, failCount, now); err != nil {
-			return User{}, Session{}, fmt.Errorf("まちがいの記録を書けません: %w", err)
+			return User{}, Session{}, fmt.Errorf("間違いの記録を書けません: %w", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return User{}, Session{}, fmt.Errorf("まちがいの記録を確定できません: %w", err)
+			return User{}, Session{}, fmt.Errorf("間違いの記録を確定できません: %w", err)
 		}
 		return User{}, Session{}, ErrInvalidCredentials
 	}
 
-	// 成功。まちがいの記録を消し、古い札を捨て、新しい札を作る。全部まとめて確定する。
+	// 成功。間違いの記録を消し、古い札を捨て、新しい札を作る。全部まとめて確定する。
 	if _, err := tx.Exec(ctx, `DELETE FROM login_failures WHERE login_id = $1`, loginID); err != nil {
-		return User{}, Session{}, fmt.Errorf("まちがいの記録を消せません: %w", err)
+		return User{}, Session{}, fmt.Errorf("間違いの記録を消せません: %w", err)
 	}
 	if oldToken != "" {
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(oldToken)); err != nil {
@@ -368,7 +368,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (user User, re
 	return user, renewed, nil
 }
 
-// Cleanup は、期限の切れた札と、古いまちがいの記録を消す。1 日 1 回動かす。
+// Cleanup は、期限の切れた札と、古い間違いの記録を消す。1 日 1 回動かす。
 func (s *Service) Cleanup(ctx context.Context) error {
 	now := s.now()
 	if _, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, now.Add(-cleanupGrace)); err != nil {
@@ -378,7 +378,7 @@ func (s *Service) Cleanup(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM login_failures WHERE last_failed_at < $1 AND (locked_until IS NULL OR locked_until <= $2)`,
 		now.Add(-failureKeep), now); err != nil {
-		return fmt.Errorf("古いまちがいの記録を消せません: %w", err)
+		return fmt.Errorf("古い間違いの記録を消せません: %w", err)
 	}
 	return nil
 }
@@ -389,7 +389,7 @@ func (s *Service) RunCleanupLoop(ctx context.Context) {
 	runLoop(ctx, s.Cleanup, cleanupInterval, cleanupRetryInterval)
 }
 
-// runLoop は、work をくり返し動かす。成功したら interval 後、失敗したら retry 後に、次を動かす。
+// runLoop は、work を繰り返し動かす。成功したら interval 後、失敗したら retry 後に、次を動かす。
 func runLoop(ctx context.Context, work func(context.Context) error, interval, retry time.Duration) {
 	for {
 		// 1 回の作業が、いつまでも終わらないことがないようにする。
@@ -437,7 +437,7 @@ func insertSession(ctx context.Context, tx pgx.Tx, userID int64, now time.Time) 
 }
 
 // hashToken は、札を DB に置く形（元に戻せない形）に変える。
-// 札はじゅうぶん長いでたらめな値なので、パスワードのような重い計算は要らない。
+// 札は十分長いでたらめな値なので、パスワードのような重い計算は要らない。
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

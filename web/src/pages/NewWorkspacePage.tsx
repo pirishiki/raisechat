@@ -8,11 +8,11 @@ import { clearDraft, draftKeyName, newClientKey, readDraft, writeDraft } from '.
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-04 ワークスペースを作る（F-21）。
-// 名前の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食いちがうため）。
+// 名前の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食い違うため）。
 export function NewWorkspacePage({ user }: { user: User }) {
   const { state: list, add } = useWorkspaces()
   const navigate = useNavigate()
-  // 作りかけ（前に入れた名前と、送信の合言葉）。ログインし直して戻ってきたとき・読みこみ直したときに、ここから戻す。
+  // 作りかけ（前に入れた名前と、送信の合言葉）。ログインし直して戻ってきたとき・読み込み直したときに、ここから戻す。
   const [initialDraft] = useState(() => readDraft(user.id))
   const [name, setName] = useState(initialDraft.name)
   // 名前ごとの合言葉。同じ名前で送り直すときは、同じ合言葉を使う。
@@ -27,7 +27,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   const inputRef = useRef<HTMLInputElement>(null)
 
   // 作りかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「返事が来ないうちに読みこみ直してやり直す」と
+  // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「返事が来ないうちに読み込み直してやり直す」と
   // 合言葉が変わり、同じ名前のワークスペースが 2 つできる。黙ってそうならないように、先に知らせを出す。
   const [canRemember, setCanRemember] = useState(() => writeDraft(user.id, initialDraft))
 
@@ -51,7 +51,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     setError(null)
     setFieldError(null)
 
-    // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読みこみ直しても、同じものを使えるように）。
+    // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const keyName = draftKeyName(name)
     let clientKey = keysRef.current.get(keyName)
     if (clientKey === undefined) {
@@ -64,8 +64,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
       const result = await createWorkspace(name, clientKey)
       if (result.ok) {
         clearDraft(user.id)
-        // 左の印に、読みこみ直しを待たずに出す。
-        // 返事を待っている間に、別の人の画面に切りかわっていたら（足せない）、ここでやめる。
+        // 左の印に、読み込み直しを待たずに出す。
+        // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
         // 作ったのは前の人のワークスペースなので、新しい人の画面を、そこへ移さない。
         if (!add(result.data.workspace)) {
           return
@@ -151,8 +151,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
 
         {!canRemember && (
           <p role="status" className="info-box">
-            このブラウザでは、作りかけを覚えておけません。「作る」を押したあと、返事が来ないうちに画面を読みこみ直してやり直すと、同じ名前のワークスペースが
-            2 つできることがあります。読みこみ直したときは、先に、もうできていないかを確かめてください。
+            このブラウザでは、作りかけを覚えておけません。「作る」を押したあと、返事が来ないうちに画面を読み込み直してやり直すと、同じ名前のワークスペースが
+            2 つできることがあります。読み込み直したときは、先に、もうできていないかを確かめてください。
           </p>
         )}
 
@@ -167,7 +167,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
       )}
       {list.status === 'ready' && list.workspaces.length > 0 && (
         <p>
-          <Link to="/">もどる</Link>
+          <Link to="/">戻る</Link>
         </p>
       )}
 

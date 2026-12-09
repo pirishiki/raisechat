@@ -187,7 +187,7 @@ func itoa(n int64) string {
 	return string(b)
 }
 
-// 場面 ⑩：同じ合言葉を 2 回 → 1 つだけ。2 回目は 200 で同じ id（名前がちがっても前の名前）。
+// 場面 ⑩：同じ合言葉を 2 回 → 1 つだけ。2 回目は 200 で同じ id（名前が違っても前の名前）。
 func TestWorkspaceAPIReplay(t *testing.T) {
 	h, pool := newHandlerAndPool(t, Options{}, time.Now)
 	id := newID(t)
@@ -195,7 +195,7 @@ func TestWorkspaceAPIReplay(t *testing.T) {
 	uid := wsUserID(t, pool, id)
 	key := wsKey(t)
 
-	first := wsPost(t, h, c, "さいしょ", key)
+	first := wsPost(t, h, c, "最初", key)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("1 回目 = %d（%s）", first.Code, first.Body.String())
 	}
@@ -208,9 +208,9 @@ func TestWorkspaceAPIReplay(t *testing.T) {
 	_ = json.Unmarshal(first.Body.Bytes(), &a)
 	_ = json.Unmarshal(second.Body.Bytes(), &b)
 	if a != b {
-		t.Errorf("返事がちがう: %+v / %+v", a, b)
+		t.Errorf("返事が違う: %+v / %+v", a, b)
 	}
-	if b.Workspace.Name != "さいしょ" {
+	if b.Workspace.Name != "最初" {
 		t.Errorf("2 回目の名前 = %q", b.Workspace.Name)
 	}
 	if n := wsCount(t, pool, `SELECT count(*) FROM workspaces WHERE created_by = $1`, uid); n != 1 {
@@ -218,7 +218,7 @@ func TestWorkspaceAPIReplay(t *testing.T) {
 	}
 }
 
-// 場面 ⑤：前後の空白（全角もふくむ）を取る。同じ名前で 2 つ作れる。
+// 場面 ⑤：前後の空白（全角も含む）を取る。同じ名前で 2 つ作れる。
 func TestWorkspaceAPINameTrimAndDuplicates(t *testing.T) {
 	h, pool := newHandlerAndPool(t, Options{}, time.Now)
 	id := newID(t)
@@ -256,7 +256,7 @@ func TestWorkspaceAPIValidation(t *testing.T) {
 		{"改行入り", "あ\nい", "名前に、改行などの見えない文字や、空白に見える文字は使えません"},
 		{"幅のない空白", "あ" + string(rune(0x200B)) + "い", "名前に、改行などの見えない文字や、空白に見える文字は使えません"},
 		{"印の重ねすぎ", "x" + strings.Repeat(string(rune(0x0301)), 9), "名前に、記号を重ねすぎた文字があります"},
-		{"データが大きすぎる", strings.Repeat(string(rune(0x1F469))+string(rune(0x1F3FD))+string(rune(0x200D))+string(rune(0x2764))+string(rune(0xFE0F))+string(rune(0x200D))+string(rune(0x1F48B))+string(rune(0x200D))+string(rune(0x1F468))+string(rune(0x1F3FC)), 30), "名前のデータが大きすぎます。絵文字や記号をへらしてください"},
+		{"データが大きすぎる", strings.Repeat(string(rune(0x1F469))+string(rune(0x1F3FD))+string(rune(0x200D))+string(rune(0x2764))+string(rune(0xFE0F))+string(rune(0x200D))+string(rune(0x1F48B))+string(rune(0x200D))+string(rune(0x1F468))+string(rune(0x1F3FC)), 30), "名前のデータが大きすぎます。絵文字や記号を減らしてください"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -290,7 +290,7 @@ func TestWorkspaceAPIEmojiLimit(t *testing.T) {
 	}
 }
 
-// client_key の形がちがう・ない・読めない JSON・こわれた文字 → 400 bad_request。
+// client_key の形が違う・ない・読めない JSON・壊れた文字 → 400 bad_request。
 func TestWorkspaceAPIBadRequest(t *testing.T) {
 	h, pool := newHandlerAndPool(t, Options{}, time.Now)
 	id := newID(t)
@@ -355,7 +355,7 @@ func TestWorkspaceAPIGetNotFoundAllSame(t *testing.T) {
 		if i == 0 {
 			first = rec.Body.String()
 		} else if rec.Body.String() != first {
-			t.Errorf("%s: 中身がちがう: %s / %s", p, rec.Body.String(), first)
+			t.Errorf("%s: 中身が違う: %s / %s", p, rec.Body.String(), first)
 		}
 	}
 	// 自分のものは開ける。
@@ -424,7 +424,7 @@ func TestWorkspaceAPIClientKeyUsed(t *testing.T) {
 	wsWantError(t, call(t, h, http.MethodGet, "/api/workspaces/"+itoa(created.Workspace.ID), nil, c, nil), http.StatusNotFound, "not_found")
 }
 
-// ログインしていない → 401。POST は、入力がこわれていても 401（先にログインを確かめる）。
+// ログインしていない → 401。POST は、入力が壊れていても 401（先にログインを確かめる）。
 func TestWorkspaceAPIUnauthenticated(t *testing.T) {
 	h := newAuthHandler(t, Options{})
 	c := signup(t, h, newID(t))
@@ -438,7 +438,7 @@ func TestWorkspaceAPIUnauthenticated(t *testing.T) {
 		"読めない JSON": `{"name":`,
 		"空の名前":      map[string]string{"name": "", "client_key": wsKey(t)},
 		"合言葉がない":    `{"name":"あ"}`,
-		"こわれた文字":    "{\"name\":\"\xff\",\"client_key\":\"" + wsKey(t) + "\"}",
+		"壊れた文字":     "{\"name\":\"\xff\",\"client_key\":\"" + wsKey(t) + "\"}",
 	} {
 		rec := call(t, h, http.MethodPost, "/api/workspaces", body, nil, nil)
 		if rec.Code != http.StatusUnauthorized || decodeError(t, rec).Code != "unauthenticated" {

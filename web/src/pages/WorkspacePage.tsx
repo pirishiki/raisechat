@@ -11,7 +11,7 @@ import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 
-// URL の中の番号を読む。1 以上の数字を、ふつうの書き方で書いたものだけを受けつける（サーバーと同じ決まり）。
+// URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（サーバーと同じ決まり）。
 // 「03」「+3」「3.5」「abc」は、番号として扱わない。
 function parseId(raw: string | undefined): number | null {
   if (raw === undefined || !/^[1-9]\d{0,14}$/.test(raw)) {
@@ -20,7 +20,7 @@ function parseId(raw: string | undefined): number | null {
   return Number(raw)
 }
 
-// S-05 メインの画面（いまは骨組み：ワークスペースの列・一覧の列・会話の列）。
+// S-05 メインの画面（今は骨組み：ワークスペースの列・一覧の列・会話の列）。
 // 場所は /w/（ワークスペースの番号）か、/w/（ワークスペースの番号）/c/（会話の番号）。
 export function WorkspacePage({ user }: { user: User }) {
   const params = useParams()
@@ -28,16 +28,16 @@ export function WorkspacePage({ user }: { user: User }) {
   const hasConversation = params.conversationId !== undefined
   const conversationId = parseId(params.conversationId)
 
-  // 番号の形がちがう場所は、サーバーに聞くまでもなく「見つかりません」。
+  // 番号の形が違う場所は、サーバーに聞くまでもなく「見つかりません」。
   if (workspaceId === null || (hasConversation && conversationId === null)) {
     return <NotFound />
   }
-  // key にワークスペースの番号を渡して、切りかえたら中の状態を作り直す
+  // key にワークスペースの番号を渡して、切り替えたら中の状態を作り直す
   // （前のワークスペースのチャンネルの一覧を、次のワークスペースの名前の下に出さないため）。
   return <WorkspaceView key={workspaceId} user={user} workspaceId={workspaceId} conversationId={conversationId} />
 }
 
-// ワークスペース 1 つの読みこみの状態。
+// ワークスペース 1 つの読み込みの状態。
 // notFound（ない・メンバーでない）と error（聞けなかった）は分ける。
 // 聞けなかっただけの人に「見つかりません」と出すと、やめさせられたと思ってしまう。
 type DetailState =
@@ -58,11 +58,11 @@ function WorkspaceView({
 }) {
   const { state: list, refresh, reload: reloadList } = useWorkspaces()
   const [state, setState] = useState<DetailState>({ status: 'loading' })
-  // 「もう一度試す」を押すたびに 1 ふえる数。変わると、下の読みこみがもう一度動く。
+  // 「もう一度試す」を押すたびに 1 増える数。変わると、下の読み込みがもう一度動く。
   const [reloadCount, setReloadCount] = useState(0)
 
   useEffect(() => {
-    // 画面が消えたあと・読み直したあとに、古い答えが返ってきても、状態を書きかえないようにする。
+    // 画面が消えたあと・読み直したあとに、古い答えが返ってきても、状態を書き換えないようにする。
     const controller = new AbortController()
     fetchWorkspace(workspaceId, controller.signal)
       .then((result) => {
@@ -110,13 +110,13 @@ function WorkspaceView({
     }
   }, [missingFromList, refresh])
 
-  // いま開いている会話（読みこめていて、URL の会話が、このワークスペースの会話の一覧にあるとき）。
+  // 今開いている会話（読み込めていて、URL の会話が、このワークスペースの会話の一覧にあるとき）。
   const conversation =
     state.status === 'ready' && conversationId !== null
       ? (state.detail.conversations.find((c) => c.id === conversationId) ?? null)
       : null
 
-  // 開けた場所を覚える。次にログインしたとき・このワークスペースに切りかえたときに、ここへ戻す（F-02）。
+  // 開けた場所を覚える。次にログインしたとき・このワークスペースに切り替えたときに、ここへ戻す（F-02）。
   const openConversationId = conversation?.id ?? null
   useEffect(() => {
     if (openConversationId !== null) {
@@ -133,7 +133,7 @@ function WorkspaceView({
     content = (
       <section className="ws-main ws-notice">
         <p role="status" className="sub">
-          読みこんでいます…
+          読み込んでいます…
         </p>
       </section>
     )
@@ -159,7 +159,7 @@ function WorkspaceView({
         detail.conversations.find((c) => c.isGeneral) ??
         detail.conversations[0]
       if (target === undefined) {
-        // 入っている会話が 1 つもない。全員のチャンネルには必ず入っているので、ふつうは起きない。
+        // 入っている会話が 1 つもない。全員のチャンネルには必ず入っているので、普通は起きない。
         return <NotFound />
       }
       return <Navigate to={`/w/${workspaceId}/c/${target.id}`} replace />
@@ -194,7 +194,7 @@ function WorkspaceView({
           <header className="ws-main-header">
             <h2># {conversation.name}</h2>
           </header>
-          {/* key に会話の番号を渡して、会話を切りかえたら、一覧と入力欄を作り直す。 */}
+          {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane key={conversation.id} user={user} workspaceId={workspaceId} conversationId={conversation.id} />
         </section>
       </>
@@ -209,7 +209,7 @@ function WorkspaceView({
   )
 }
 
-// ワークスペースの列（左はし）。入っているワークスペースの印を、入った順に並べる（F-21）。
+// ワークスペースの列（左端）。入っているワークスペースの印を、入った順に並べる（F-21）。
 function WorkspaceRail({ currentId }: { currentId: number }) {
   const { state, refresh } = useWorkspaces()
   return (
@@ -238,11 +238,11 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
           type="button"
           className="ws-badge ws-badge-retry"
           onClick={refresh}
-          aria-label="ワークスペースの一覧を読みこみ直す"
+          aria-label="ワークスペースの一覧を読み込み直す"
           title={
             state.userChanged === true
-              ? `${USER_CHANGED_MESSAGE}押すと、一覧をもう一度読みこみます。`
-              : 'ワークスペースの一覧を読みこめませんでした。押すと、もう一度読みこみます。'
+              ? `${USER_CHANGED_MESSAGE}押すと、一覧をもう一度読み込みます。`
+              : 'ワークスペースの一覧を読み込めませんでした。押すと、もう一度読み込みます。'
           }
         >
           <span aria-hidden="true">↻</span>

@@ -1,8 +1,8 @@
 // メッセージの書きかけ（入力欄の文と、送信の合言葉）を、タブの中に、人ごと・会話ごとに覚える（機能定義書の F-11・Q-30）。
 //
 // なぜ覚えるか：
-//   - ほかの会話に移って戻ったとき・読みこみ直したとき・ログインし直したときに、書きかけを残すため。
-//   - 送ったのに返事が届かず、読みこみ直してから送り直したときも、同じ合言葉を使うため
+//   - ほかの会話に移って戻ったとき・読み込み直したとき・ログインし直したときに、書きかけを残すため。
+//   - 送ったのに返事が届かず、読み込み直してから送り直したときも、同じ合言葉を使うため
 //     （合言葉が変わると、サーバーは別の送信と見て、同じメッセージが 2 つできる。C-04）。
 //
 // 覚える場所は sessionStorage（このタブだけ・タブを閉じると消える）。人ごとに名前を分け、別の人には出さない。
@@ -14,7 +14,7 @@ export type MessageDraft = {
   // 入力欄に入っている文（入れたまま）。
   body: string
   // 送ろうとして、まだ「送れた」と分かっていない送信。body は、送った文を直したもの（cleanBody）。
-  // 同じ文で送り直すときは、この合言葉をもう一度使う。文を書きかえたら、別の送信として新しい合言葉にする。
+  // 同じ文で送り直すときは、この合言葉をもう一度使う。文を書き換えたら、別の送信として新しい合言葉にする。
   pending: { body: string; clientKey: string } | null
 }
 
@@ -59,7 +59,7 @@ function toDraft(v: unknown): MessageDraft {
 }
 
 // その人の、全部の会話の書きかけを読む。会話の番号（文字）から引く表で返す。
-// 表は Map で持つ（ふつうのオブジェクトだと、もとからある名前を引いたときに、関数が出てくることがある）。
+// 表は Map で持つ（普通のオブジェクトだと、もとからある名前を引いたときに、関数が出てくることがある）。
 function readAll(userId: number): Map<string, MessageDraft> {
   const all = new Map<string, MessageDraft>()
   try {
@@ -115,7 +115,7 @@ export function writeMessageDraft(userId: number, conversationId: number, draft:
 
 // 送れた送信の分だけを、覚えてある書きかけから消す。
 // 覚えてある合言葉が、送れた合言葉と違うときは、何もしない（返事を待っている間に書いた、別の書きかけ。消さない）。
-// 同じときは、合言葉を忘れる。文は、送った文のままなら消し、書きかえてあれば残す。
+// 同じときは、合言葉を忘れる。文は、送った文のままなら消し、書き換えてあれば残す。
 export function forgetSentMessage(userId: number, conversationId: number, clientKey: string): void {
   const draft = readMessageDraft(userId, conversationId)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
