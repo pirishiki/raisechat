@@ -2,7 +2,7 @@
 # ここにある ID・パスワードは手元専用で、Git に入れてよい値。本番では絶対に使わない。
 services:
   db:
-    # PostgreSQL 17 に pg_bigm（日本語の部分一致を速くする拡張）を足したもの。db/Dockerfile で組み立てる
+    # PostgreSQL 18 に pg_bigm（日本語の部分一致を速くする拡張）を足したもの。db/Dockerfile で組み立てる
     build: ./db
     environment:
       POSTGRES_DB: raisechat
@@ -13,7 +13,10 @@ services:
       # 127.0.0.1 を付けて、この PC の中からだけつながるようにした（同じ Wi-Fi の別の機械から入られないように）
       - "127.0.0.1:5434:5432"
     volumes:
-      - db-data:/var/lib/postgresql/data
+      # PostgreSQL 18 のイメージは、データを /var/lib/postgresql/18/docker に置く（17 までは /var/lib/postgresql/data）。
+      # 差しこみ先を 1 つ上の /var/lib/postgresql にしないと、データがボリュームの外に書かれ、入れ物を作り直すと消える。
+      # ボリュームの名前も新しくした（17 の形のデータが入った古い db-data を、18 が読もうとして起動に失敗しないように）。
+      - db-data-pg18:/var/lib/postgresql
     healthcheck:
       # -h 127.0.0.1 を付けて、ネットワークの口で確かめる。
       # 付けないと、最初の起動のとちゅう（テスト用の DB を作っている間だけ動く仮の DB）でも「準備できた」と出てしまい、
@@ -26,7 +29,7 @@ services:
   # 手元の画像・動画の置き場（S3 と同じ決まりで話せる SeaweedFS：シーウィードエフエス）。本番は本物の S3 を使う
   storage:
     # 版を固定した（既定の設定が版で変わりうるので latest にしない）。上げるときは、起動とファイルの出し入れをもう一度確かめる
-    image: chrislusf/seaweedfs:4.48
+    image: chrislusf/seaweedfs:4.57
     # mini＝必要な部品を 1 つのプロセスで動かす手元用
     command: mini
     environment:
@@ -47,5 +50,5 @@ services:
       retries: 10
 
 volumes:
-  db-data:
+  db-data-pg18:
   storage-data:

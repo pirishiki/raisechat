@@ -51,22 +51,24 @@ React（リアクト）+ TypeScript（タイプスクリプト）、Go（ゴー�
 
 | 部分 | 技術 | 使っている版 | 立ち位置 | 決めている場所 |
 | --- | --- | --- | --- | --- |
-| サーバー | Go | 1.27.4 | いちばん新しい系列（1.27）。Go に LTS（エルティーエス：長く直しが出る版）という区分はなく、新しい 2 つの系列に直しが出る。小さい直しの版は 1.27.5 が出ている | `server/go.mod` |
+| サーバー | Go | 1.27.5 | 最新。いちばん新しい系列（1.27）。Go に LTS（エルティーエス：長く直しが出る版）という区分はなく、新しい 2 つの系列に直しが出る | `server/go.mod` |
 | サーバー | pgx（ピージーエックス：DB につなぐ部品） | 5.13.0 | 最新 | `server/go.mod` |
 | サーバー | goose（グース：表を作る・直す部品） | 3.30.2 | 最新 | `server/go.mod` |
 | 画面 | Node.js（ノード） | 26 系（手元 26.13.1） | LTS（2026-10 から。直しは 2029-04 まで）。系列の中の最新は 26.14.0 | `.github/workflows/ci.yml` |
 | 画面 | React | 19.3.1 | 最新 | `web/package-lock.json` |
 | 画面 | React Router（リアクト ルーター） | 8.5.3 | 最新 | `web/package-lock.json` |
 | 画面 | TypeScript | 7.0.2 | 最新 | `web/package-lock.json` |
-| 画面 | Vite（ヴィート） | 8.4.1 | いちばん新しい系列（8）。小さい直しの版は 8.4.2 が出ている | `web/package-lock.json` |
+| 画面 | Vite（ヴィート） | 8.4.2 | 最新 | `web/package-lock.json` |
 | 画面 | Vitest（ヴィテスト：テストの道具） | 5.1.2 | 最新 | `web/package-lock.json` |
 | 画面 | oxlint（オーエックスリント：書き方の検査） | 1.97.0 | 最新 | `web/package-lock.json` |
-| DB | PostgreSQL | 17.12 | 17 系の中では最新。直しは 2029-11 まで出る。いちばん新しい系列は 19（PostgreSQL に LTS という区分はなく、どの系列も出てから 5 年間直しが出る）。17 にしているのは、pg_bigm が AWS の RDS で使えることを 17 で確かめたため（DB 設計書の V-01） | `db/Dockerfile` |
-| DB | pg_bigm（ピージーバイグラム：日本語の検索の拡張） | 1.2-20250903 | AWS の RDS の PostgreSQL 17 に入っている版にそろえている。配っている元には、新しい 1.2-20261118 がある | `db/Dockerfile` |
-| 手元の置き場 | SeaweedFS | 4.48 | 最新は 4.57。手元でだけ使う（本番は S3） | `docker-compose.yml` |
-| 自動のチェック | actions/checkout・setup-go・setup-node | v4・v5・v4 | 最新は v7・v7・v7 | `.github/workflows/` |
+| DB | PostgreSQL | 18.7 | 18 系の中では最新。直しは 2030-11 まで出る。いちばん新しい系列は 19（PostgreSQL に LTS という区分はなく、どの系列も出てから 5 年間直しが出る）。19 にしていないのは、AWS の RDS で 19 がまだお試しの版だけのため。18 は、pg_bigm が RDS で使えることを確かめた（DB 設計書の V-01） | `db/Dockerfile`（系列だけを決めている。小さい直しの版は、組み立てたときの最新になる） |
+| DB | pg_bigm（ピージーバイグラム：日本語の検索の拡張） | 1.2-20250903 | AWS の RDS の PostgreSQL 18 に入っている版にそろえている。配っている元には、新しい 1.2-20261118 がある | `db/Dockerfile` |
+| 手元の置き場 | SeaweedFS | 4.57 | 最新。手元でだけ使う（本番は S3） | `docker-compose.yml` |
+| 自動のチェック | actions/checkout・setup-go・setup-node | v7・v7・v7 | 最新の系列 | `.github/workflows/` |
 
-「最新」と書いていないもの（Go・Vite の小さい直し、SeaweedFS、自動のチェックの部品）は、版を上げるだけの小さい PR で上げる。PostgreSQL の系列を上げるかどうかは、pg_bigm が RDS の新しい系列で使えるかを確かめてから決める。
+pg_bigm を「最新」にしていないのは、本番（RDS）に入っている版と手元をそろえるため。RDS の版が上がったら、手元も上げる。
+
+PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB のボリューム（データの入れ物）を新しい名前（`db-data-pg18`）にした。17 のころの手元のデータは引きつがない（登録し直す）。古いボリューム `raisechat_db-data` は、要らなければ `docker volume rm raisechat_db-data` で消せる。
 
 ## フォルダー
 
@@ -74,7 +76,7 @@ React（リアクト）+ TypeScript（タイプスクリプト）、Go（ゴー�
 | --- | --- |
 | `server/` | サーバー（Go） |
 | `web/` | 画面（React + TypeScript、Vite：ヴィート） |
-| `db/` | 手元の DB の組み立て方（PostgreSQL 17 + pg_bigm） |
+| `db/` | 手元の DB の組み立て方（PostgreSQL 18 + pg_bigm） |
 | `docs/` | 設計書 |
 | `.github/workflows/` | PR ごとに動く自動のチェック（`ci.yml`）と、Claude Code（クロード コード）の自動レビュー（`claude-review.yml`） |
 
