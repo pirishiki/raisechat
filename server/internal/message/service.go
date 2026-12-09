@@ -73,6 +73,8 @@ type Message struct {
 	UserDisplayName string
 	Body            string
 	CreatedAt       time.Time
+	// ClientKey は、送ったときの合言葉。画面に返すのは、書いた本人が見るときだけ（Q-40）。
+	ClientKey string
 }
 
 // Page は、読んだメッセージのひとまとまり。
@@ -213,7 +215,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
 	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
-	msg := Message{Seq: seq, UserID: userID, Body: body}
+	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key)
 		 VALUES ($1, $2, $3, $4, $5)
@@ -245,6 +247,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 // 呼ぶ前に、今回の会話に入っていることは確かめてある。
 func (s *Service) replay(ctx context.Context, userID, conversationID int64, body, clientKey string) (Sent, error) {
 	sent := Sent{Replayed: true}
+	sent.Message.ClientKey = clientKey
 	var prevConversationID int64
 	var deleted bool
 	err := s.pool.QueryRow(ctx,
@@ -293,6 +296,27 @@ func isMember(ctx context.Context, q querier, userID, workspaceID, conversationI
 	return ok, nil
 }
 
+// Readers は、その会話を読める人の番号を返す（機能定義書の 2.1「知らせる相手」）。
+// 今は、会話に入っていて、ワークスペースのメンバー（やめていない・キックされていない）の人。isMember と同じ決まり。
+// 会話がないときは、空の一覧を返す。
+func (s *Service) Readers(ctx context.Context, conversationID int64) ([]int64, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT cm.user_id
+		   FROM conversations c
+		   JOIN conversation_members cm ON cm.conversation_id = c.id
+		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = cm.user_id AND wm.status = 'active'
+		  WHERE c.id = $1`,
+		conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("会話を読める人を調べられません: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("会話を読める人を調べられません: %w", err)
+	}
+	return ids, nil
+}
+
 // Latest は、会話の新しい 50 件を、古い順に返す（F-11：開いたとき）。
 func (s *Service) Latest(ctx context.Context, userID, workspaceID, conversationID int64) (Page, error) {
 	return s.read(ctx, userID, workspaceID, conversationID, readLatest, 0)
@@ -321,7 +345,7 @@ const (
 // （スレッドの返信はかたまり 8、消したメッセージの出し方はかたまり 7 で足す）。
 // 1 件多く読んで、「まだ先があるか」を知る。
 const (
-	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at
+	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key
 	                    FROM messages m
 	                    JOIN users u ON u.id = m.user_id
 	                   WHERE m.conversation_id = $1 AND m.parent_id IS NULL AND m.deleted_at IS NULL`
@@ -361,7 +385,7 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
 		var m Message
-		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt)
+		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey)
 		return m, err
 	})
 	if err != nil {

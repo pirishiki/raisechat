@@ -38,7 +38,7 @@ export function isId(v: unknown): v is number {
 }
 
 // サーバーの返事を、画面で使う形に直す。形が違うときは null。
-// サーバーと間の仕組みを信じきらず、ここで確かめる（形の違う返事で、画面が壊れないように）。
+// サーバーとあいだの仕組みを信じきらず、ここで確かめる（形の違う返事で、画面が壊れないように）。
 function toWorkspace(v: unknown): Workspace | null {
   if (!isRecord(v) || !isId(v.id) || typeof v.name !== 'string') {
     return null
@@ -78,7 +78,7 @@ export function toList<T>(v: unknown, convert: (item: unknown) => T | null): T[]
 }
 
 // 成功の返事を直す。中身が読めないときは、届かなかったとき（network）と同じ結果にする
-// （間の仕組みが、別の返事を返したとき）。
+// （あいだの仕組みが、別の返事を返したとき）。
 export function convertResult<T>(result: ApiResult<unknown>, convert: (data: unknown) => T | null): ApiResult<T> {
   if (!result.ok) {
     return result

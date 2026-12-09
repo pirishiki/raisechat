@@ -136,7 +136,7 @@ async function send<T>(
     return { ok: false, error: { kind: 'network' } }
   }
 
-  // 返事の中身を読む。中身がない（204）・JSON でない（間の仕組みのエラーの画面など）ときは undefined。
+  // 返事の中身を読む。中身がない（204）・JSON でない（あいだの仕組みのエラーの画面など）ときは undefined。
   let data: unknown
   try {
     const text = await res.text()
@@ -153,7 +153,7 @@ async function send<T>(
   }
 
   // サーバーのプログラムが書いたエラーには、必ず code がある。
-  // ないものは、間の仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
+  // ないものは、あいだの仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
   if (!isRecord(data) || typeof data.code !== 'string') {
     return { ok: false, error: { kind: 'network' } }
   }

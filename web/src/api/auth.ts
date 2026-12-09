@@ -13,7 +13,7 @@ type SessionResponse = {
 }
 
 // サーバーの返事を、画面で使う形に直す。形が違うときは null。
-// サーバーと間の仕組みを信じきらず、ここで確かめる（形の違う返事で、画面が壊れないように）。
+// サーバーとあいだの仕組みを信じきらず、ここで確かめる（形の違う返事で、画面が壊れないように）。
 function toUser(data: unknown): User | null {
   const user = (data as Partial<SessionResponse> | undefined)?.user
   if (
@@ -34,7 +34,7 @@ function toUserResult(result: ApiResult<unknown>): ApiResult<User> {
   }
   const user = toUser(result.data)
   if (user === null) {
-    // 成功の返事なのに中身が読めない。間の仕組みが別の返事を返したとき。
+    // 成功の返事なのに中身が読めない。あいだの仕組みが別の返事を返したとき。
     return { ok: false, error: { kind: 'network' } }
   }
   return { ok: true, data: user }

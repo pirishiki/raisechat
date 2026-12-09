@@ -16,6 +16,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/httpapi"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -55,9 +56,12 @@ func run() error {
 	// 期限の切れた札などの片づけ（DB 設計書の sessions・login_failures）を、後ろで動かす。ctx が終わると止まる。
 	go authService.RunCleanupLoop(ctx)
 
+	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。
+	hub := realtime.NewHub()
+
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), message.NewService(pool), httpapi.Options{CookieSecure: cfg.CookieSecure}),
+		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), message.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -74,14 +78,33 @@ func run() error {
 		// ポートがもう使われている、など。
 		return err
 	case <-ctx.Done():
+		// 合図の受け取りをやめる。止まるのを待っている間（最大 15 秒ほど）に、もう一度 Ctrl+C を押したら、
+		// 待たずにすぐ止められるようにする（受け取ったままだと、2 回目は何も起きない）。
+		stop()
 		slog.Info("止める合図を受けました。処理中の呼び出しが終わるのを待ちます")
 	}
+
+	// つなぎっぱなしの線を、先に全部閉じる。下の Shutdown は、普通の呼び出しが終わるのは待つが、
+	// つなぎっぱなしの線は待たないし、閉じもしない。閉じられた画面は、自分でつなぎ直す（機能定義書の 2.1）。
+	hub.Shutdown()
 
 	// 処理中の呼び出しを最大 10 秒待ってから止める（途中で切って、書きかけを作らないため）。
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return err
+	shutdownErr := srv.Shutdown(shutdownCtx)
+
+	// つなぎっぱなしの線が、閉じる番号（1001）を書き終えるのを、最大 5 秒待つ。
+	// 待たずにプログラムを終えると、画面には番号が届かず、「急に切れた」としか見えない。
+	// 上の Shutdown のあとに待つのは、待ち受けを止めてからなら、新しい線がもう来ないため。
+	// 5 秒は、部品が相手の「閉じます」の返事を待つ長さと同じ。返事をしない相手は、待たずに切る。
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWait()
+	if !hub.Wait(waitCtx) {
+		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
+	}
+
+	if shutdownErr != nil {
+		return shutdownErr
 	}
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

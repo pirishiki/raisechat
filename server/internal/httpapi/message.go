@@ -31,6 +31,9 @@ type messageResponse struct {
 	User      messageUserResponse `json:"user"`
 	Body      string              `json:"body"`
 	CreatedAt string              `json:"created_at"`
+	// 送ったときの合言葉。見ている本人が書いたメッセージにだけ付ける（Q-40）。
+	// 画面は、これで「送っている途中の薄いメッセージ」と「届いたメッセージ」が同じ送信だと見分ける。
+	ClientKey string `json:"client_key,omitempty"`
 }
 
 type messageListResponse struct {
@@ -43,12 +46,18 @@ type messageSentResponse struct {
 	Message messageResponse `json:"message"`
 }
 
-func toMessageResponse(m message.Message) messageResponse {
+// toMessageResponse は、メッセージを返事の形に直す。viewerID は、見ている人の番号。
+func toMessageResponse(m message.Message, viewerID int64) messageResponse {
+	clientKey := ""
+	if m.UserID == viewerID {
+		clientKey = m.ClientKey
+	}
 	return messageResponse{
-		ID:   m.ID,
-		Seq:  m.Seq,
-		User: messageUserResponse{ID: m.UserID, DisplayName: m.UserDisplayName},
-		Body: m.Body,
+		ClientKey: clientKey,
+		ID:        m.ID,
+		Seq:       m.Seq,
+		User:      messageUserResponse{ID: m.UserID, DisplayName: m.UserDisplayName},
+		Body:      m.Body,
 		// 時刻は、世界共通の時刻（UTC）で返す。見ている人の時計に直すのは、画面の仕事。
 		CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
@@ -57,6 +66,8 @@ func toMessageResponse(m message.Message) messageResponse {
 type messageHandlers struct {
 	auth    *authHandlers
 	service *message.Service
+	// 送れたあとで、読める人に知らせるのに使う。
+	realtime *realtimeHandlers
 }
 
 // conversationPath は、URL の中のワークスペースと会話の番号を読む。
@@ -142,7 +153,7 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 		HasNewer: page.HasNewer,
 	}
 	for _, m := range page.Messages {
-		res.Messages = append(res.Messages, toMessageResponse(m))
+		res.Messages = append(res.Messages, toMessageResponse(m, user.ID))
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -197,9 +208,14 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 読める人に、「新しいメッセージが入った」と知らせる（機能定義書の 2.1）。
+	// 2 回目の送信（前のものを返すとき）でも、もう一度知らせる。
+	// 1 回目の知らせが届いていなかった画面があっても、ここで取り直せる。
+	h.realtime.messageCreated(r.Context(), workspaceID, conversationID, sent.Message.Seq)
+
 	status := http.StatusCreated
 	if sent.Replayed {
 		status = http.StatusOK
 	}
-	writeJSON(w, status, messageSentResponse{Message: toMessageResponse(sent.Message)})
+	writeJSON(w, status, messageSentResponse{Message: toMessageResponse(sent.Message, user.ID)})
 }

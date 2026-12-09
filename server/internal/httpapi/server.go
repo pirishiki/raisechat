@@ -10,6 +10,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -24,16 +25,34 @@ type Options struct {
 	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
 	// 本番は true。手元（HTTP）で動かすときだけ false にする。
 	CookieSecure bool
+	// PingInterval は、つなぎっぱなしの線に「聞こえる？」を送る間隔。0 なら 25 秒。
+	PingInterval time.Duration
+	// SessionCheckInterval は、つないだままの線の札が、まだ使えるかを確かめる間隔。0 なら 1 分。
+	SessionCheckInterval time.Duration
 }
 
 // DB の確かめを待つ長さ。これより長くかかるなら、動いていないものとして答える。
 const healthTimeout = 2 * time.Second
 
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
-func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, opts Options) http.Handler {
-	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure}
+// hub は、つなぎっぱなしの線の集まり。サーバーを止めるときは、呼ぶ側が hub.Shutdown() を呼ぶ。
+func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, hub *realtime.Hub, opts Options) http.Handler {
+	if opts.PingInterval <= 0 {
+		opts.PingInterval = defaultPingInterval
+	}
+	if opts.SessionCheckInterval <= 0 {
+		opts.SessionCheckInterval = defaultSessionCheckInterval
+	}
+	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure, hub: hub}
 	ws := &workspaceHandlers{auth: a, service: workspaceService}
-	msg := &messageHandlers{auth: a, service: messageService}
+	rt := &realtimeHandlers{
+		auth:                 a,
+		hub:                  hub,
+		messages:             messageService,
+		pingInterval:         opts.PingInterval,
+		sessionCheckInterval: opts.SessionCheckInterval,
+	}
+	msg := &messageHandlers{auth: a, service: messageService, realtime: rt}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -46,6 +65,9 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
+	// つなぎっぱなしの通信（WebSocket）の入り口。最初の頼みは、普通の GET で届く。
+	// 下の CSRF の守りは GET を通すので、よそのサイトからの頼みは、入り口の中（realtime.go）で断る。
+	mux.HandleFunc("GET /ws", rt.serve)
 
 	// よそのサイトのページから、ブラウザにこっそり送らせた呼び出しを断る（CSRF：シーサーフ）。
 	// ブラウザは、呼び出しに「どのサイトのページから送ったか」を付ける。それが自分のサイトでなければ、
@@ -60,7 +82,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	return noStore(protection.Handler(mux))
 }
 
-// noStore は、返事をブラウザや間の仕組みにためさせない。
+// noStore は、返事をブラウザやあいだの仕組みにためさせない。
 // ログインしている人ごとに違う返事を、別の人に出してしまわないようにする。
 func noStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

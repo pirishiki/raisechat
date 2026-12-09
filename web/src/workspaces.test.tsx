@@ -834,7 +834,7 @@ describe('ログアウト後の古い作る画面（F-21）', () => {
 describe('送れなかったとき（C-07）', () => {
   it.each([
     ['届かない', networkDown, NETWORK_ALERT],
-    ['間の仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 }), NETWORK_ALERT],
+    ['あいだの仕組みのエラー（502）', () => new Response('<html>Bad Gateway</html>', { status: 502 }), NETWORK_ALERT],
     [
       'サーバーの中の失敗（500）',
       () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。' }),
