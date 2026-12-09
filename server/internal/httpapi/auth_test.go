@@ -17,6 +17,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
@@ -58,7 +59,7 @@ func newHandlerAndPool(t *testing.T, opts Options, now func() time.Time) (http.H
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewHandler(pool, svc, workspace.NewService(pool), opts), pool
+	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), opts), pool
 }
 
 // newID は、ほかのテストと重ならないユーザー ID を作る（形は auth のテストと同じ）。
@@ -446,7 +447,7 @@ func TestMeReturns500WhenDBIsDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(pool, svc, workspace.NewService(pool), Options{})
+	h := NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), Options{})
 	c := signup(t, h, newID(t))
 
 	// つなぎを閉じて、DB が使えない状態にする。

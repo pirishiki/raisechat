@@ -216,7 +216,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     expect(screen.getByRole('heading', { name: '開発チーム' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'チャンネル' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '# general' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByText('まだメッセージがありません。')).toBeInTheDocument()
+    expect(await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')).toBeInTheDocument()
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'ログアウト' })).toBeInTheDocument()
     // 読みこみ直していない。
@@ -239,7 +239,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     expect(last).toHaveAttribute('href', '/workspaces/new')
   })
 
-  it('まだ動かないもの（検索・メッセージの入力らん）は出さない（場面 ②）', async () => {
+  it('まだ動かないもの（検索）は出さない。入力欄は、メッセージのものだけ（場面 ②）', async () => {
     stubServer({
       'GET /api/me': loggedIn,
       'GET /api/workspaces': listOf(team),
@@ -248,7 +248,9 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     renderApp('/w/3/c/7')
 
     await screen.findByRole('heading', { name: '# general' })
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    // かたまり 3 で、メッセージの入力欄ができた。ほかの入力（検索など）は、まだ出さない。
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    expect(screen.getByRole('textbox', { name: 'メッセージ' })).toBeInTheDocument()
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
   })
 
@@ -684,6 +686,8 @@ describe('ほかのタブで作ったワークスペース（開いたままの�
     })
     renderApp('/w/3/c/7')
     await screen.findByRole('heading', { name: '# general' })
+    // メッセージの一覧の読みこみ（こちらも role=status を出す）が終わってから、タブに戻る。
+    await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')
     expect(within(navigation()).queryByRole('link', { name: 'デザイン' })).not.toBeInTheDocument()
 
     all = twoTeams
@@ -972,7 +976,7 @@ describe('メインの画面の読みこみの失敗', () => {
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
     const retry = await within(navigation()).findByRole('button', { name: 'ワークスペースの一覧を読みこみ直す' })
-    expect(screen.getByText('まだメッセージがありません。')).toBeInTheDocument()
+    expect(await screen.findByText('まだメッセージがありません。最初のメッセージを送りましょう')).toBeInTheDocument()
 
     fail = false
     await user.click(retry)

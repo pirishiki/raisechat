@@ -1,0 +1,67 @@
+// メッセージの一覧の、見せ方の計算（画面設計書の S-05「メッセージ 1 つの形」）。
+//   - 同じ人が 5 分以内に続けて書いたものは、アバターと名前を省いてまとめる。
+//   - 日付が変わるところに、日付の線を入れる。
+// 日付と時刻は、見ている人の時計（ブラウザの設定の場所）で決める。
+
+export type MessageLike = {
+  id: number
+  seq: number
+  userId: number
+  // 書いた時刻（ISO の形の文字）。
+  createdAt: string
+}
+
+export type Row<T> = {
+  message: T
+  // アバターと名前を出すか（まとめられた続きなら false）。
+  showHeader: boolean
+  // このメッセージの前に入れる日付の線の文字。入れないときは null。
+  dateLine: string | null
+}
+
+// まとめる長さ。前のメッセージから、これをこえて空いたら、名前を出し直す（ちょうど 5 分はまとめる）。
+const GROUP_WINDOW_MS = 5 * 60 * 1000
+
+const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+// 24 時間の「14:05」「09:03」の形。
+export function formatTime(iso: string): string {
+  const d = new Date(iso)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+// 「2026年12月9日（水）」の形。
+export function formatDateLine(iso: string): string {
+  const d = new Date(iso)
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`
+}
+
+// 同じ日（見ている人の時計で）かどうか。
+function sameDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+}
+
+// 古い順に並んだメッセージに、「名前を出すか」「前に日付の線を入れるか」を付ける。
+export function toRows<T extends MessageLike>(messages: T[]): Row<T>[] {
+  const rows: Row<T>[] = []
+  let prev: T | null = null
+  for (const message of messages) {
+    const at = new Date(message.createdAt)
+    if (prev === null) {
+      rows.push({ message, showHeader: true, dateLine: formatDateLine(message.createdAt) })
+    } else {
+      const prevAt = new Date(prev.createdAt)
+      const newDay = !sameDay(prevAt, at)
+      const gap = at.getTime() - prevAt.getTime()
+      // 人が違う・日付が変わった・5 分をこえて空いた（時計が戻って前より古い時刻になっているときも）なら、名前を出し直す。
+      const showHeader = newDay || prev.userId !== message.userId || gap > GROUP_WINDOW_MS || gap < 0
+      rows.push({ message, showHeader, dateLine: newDay ? formatDateLine(message.createdAt) : null })
+    }
+    prev = message
+  }
+  return rows
+}

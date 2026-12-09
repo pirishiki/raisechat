@@ -22,7 +22,7 @@ function storageKey(userId: number): string {
 }
 
 // サーバーが受けつける合言葉の形。
-const CLIENT_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
+export const CLIENT_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
 
 export function readDraft(userId: number): Draft {
   const empty: Draft = { name: '', keys: new Map() }

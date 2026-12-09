@@ -8,6 +8,7 @@ import { NotFound } from '../components/StatusPages.tsx'
 import { firstChar } from '../lib/firstChar.ts'
 import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { MessagePane } from '../messages/MessagePane.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // URL の中の番号を読む。1 以上の数字を、ふつうの書き方で書いたものだけを受けつける（サーバーと同じ決まり）。
@@ -193,9 +194,8 @@ function WorkspaceView({
           <header className="ws-main-header">
             <h2># {conversation.name}</h2>
           </header>
-          <div className="ws-messages">
-            <p className="sub">まだメッセージがありません。</p>
-          </div>
+          {/* key に会話の番号を渡して、会話を切りかえたら、一覧と入力欄を作り直す。 */}
+          <MessagePane key={conversation.id} user={user} workspaceId={workspaceId} conversationId={conversation.id} />
         </section>
       </>
     )
