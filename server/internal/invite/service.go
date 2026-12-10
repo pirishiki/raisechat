@@ -218,9 +218,14 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientK
 	// 期限は、DB の時計で決める（サーバーの時計と DB の時計がずれていても、判定と同じ時計になる）。
 	// 同じ人の同じ合言葉が、別のワークスペース宛てに同時に届いたときは、上の鍵では止まらない（鍵は別の行）。
 	// そのときは、DB の重なり禁止で、あとのほうが 1 行も入らない（DO NOTHING）。
+	//
+	// 作った日時（created_at）は、now()（まとまりを始めた時刻）ではなく、上の鍵を取ったあとの今の時刻にする。
+	// キック（かたまり 17）も workspaces の行に鍵をかけてから、そのときの時刻を kicked_at に入れる。
+	// どちらも「鍵を取ったあとの時刻」にすると、先に確定したほうが必ず早い時刻になり、
+	// 「キックより前に作られたリンクでは入れない」（Q-07）の前後が、鍵の順とずれない。
 	inv, err := scanInvite(tx.QueryRow(ctx,
-		`INSERT INTO invites AS i (workspace_id, token, created_by, expires_at, client_key)
-		 VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5)
+		`INSERT INTO invites AS i (workspace_id, token, created_by, created_at, expires_at, client_key)
+		 VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5)
 		 ON CONFLICT (created_by, client_key) DO NOTHING
 		 RETURNING `+inviteColumns,
 		workspaceID, token, userID, TTL.Seconds(), clientKey))

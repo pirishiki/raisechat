@@ -337,14 +337,5 @@ func (h *realtimeHandlers) channelsChanged(ctx context.Context, workspaceID, con
 
 // publishChannels は、その人たちに channels の知らせを送る。同じ人が 2 回入っていても、1 回だけ送る。
 func (h *realtimeHandlers) publishChannels(workspaceID int64, userIDs []int64) {
-	seen := make(map[int64]struct{}, len(userIDs))
-	unique := make([]int64, 0, len(userIDs))
-	for _, id := range userIDs {
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
-	}
-	h.hub.Publish(unique, realtime.Event{Type: realtime.TypeChannels, WorkspaceID: workspaceID})
+	h.hub.Publish(uniqueIDs(userIDs), realtime.Event{Type: realtime.TypeChannels, WorkspaceID: workspaceID})
 }

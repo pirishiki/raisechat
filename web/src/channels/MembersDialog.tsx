@@ -105,10 +105,15 @@ export function MembersDialog({
   })
 
   // ほかの人が入った・抜けた・招待したときは、すぐ届く知らせで、一覧を読み直す。
+  // ワークスペースからキックされた・やめた人（members の知らせ。Q-84）も、チャンネルから外れるので読み直す
+  // （読み直さないと、もういない人が「入っている人」「招待できる人」に残り、押すと断られる）。
   const { subscribe } = useRealtime()
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+      if (
+        event.type === 'resync' ||
+        ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
+      ) {
         load()
       }
     })

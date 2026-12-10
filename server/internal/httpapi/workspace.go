@@ -38,7 +38,15 @@ type conversationResponse struct {
 }
 
 type workspaceListResponse struct {
-	Workspaces []workspaceResponse `json:"workspaces"`
+	Workspaces []workspaceListItem `json:"workspaces"`
+}
+
+// workspaceListItem は、入っているワークスペースの一覧の 1 行。
+type workspaceListItem struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// 見ている人が、オーナーか（自分の設定の画面で、「やめる」を出すかを決める。A-05）。
+	IsOwner bool `json:"is_owner"`
 }
 
 type workspaceCreatedResponse struct {
@@ -126,9 +134,9 @@ func (h *workspaceHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 0 個のときも、null ではなく空の一覧（[]）を返す。
-	res := workspaceListResponse{Workspaces: make([]workspaceResponse, 0, len(list))}
+	res := workspaceListResponse{Workspaces: make([]workspaceListItem, 0, len(list))}
 	for _, ws := range list {
-		res.Workspaces = append(res.Workspaces, workspaceResponse{ID: ws.ID, Name: ws.Name})
+		res.Workspaces = append(res.Workspaces, workspaceListItem{ID: ws.ID, Name: ws.Name, IsOwner: ws.IsOwner})
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -187,7 +195,8 @@ func (h *workspaceHandlers) create(w http.ResponseWriter, r *http.Request) {
 }
 
 // get は、ワークスペース 1 つと、その中で自分が入っているチャンネルを返す。
-// ない・メンバーでない・番号の形が違うときは、どれも同じ 404（あるかどうかを教えない。C-02）。
+// ない・入ったことがない・番号の形が違うときは、どれも同じ 404（あるかどうかを教えない。C-02）。
+// 自分がキックされた・やめたワークスペースは、404 のまま種類（kicked・left）を分ける（Q-85）。
 func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.auth.requireUser(w, r)
 	if !ok {
@@ -199,8 +208,8 @@ func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail, err := h.service.Get(r.Context(), user.ID, id)
-	if errors.Is(err, workspace.ErrNotFound) {
-		writeNotFound(w)
+	// ない・入ったことがない →「見つかりません」。キックされた・やめた → そのことを分けて返す（Q-85）。
+	if writeWorkspaceError(w, err) {
 		return
 	}
 	if err != nil {

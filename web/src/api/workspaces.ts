@@ -6,6 +6,11 @@ export type Workspace = {
   name: string
 }
 
+// 入っているワークスペースの一覧の 1 行。見ている人がオーナーかも付く（S-08 の「やめる」に使う。A-05）。
+export type WorkspaceListItem = Workspace & {
+  isOwner: boolean
+}
+
 // 会話（今はチャンネルだけ）。
 export type Conversation = {
   id: number
@@ -120,13 +125,24 @@ export function convertResult<T>(result: ApiResult<unknown>, convert: (data: unk
   return { ok: true, data }
 }
 
+// 一覧の 1 行を直す。is_owner が付いていない・形が違う行は、オーナーでないものとして扱う
+// （オーナーだけの案内を出さない側に倒す。やめる・譲るの本当の守りは、サーバーにある）。
+function toListItem(v: unknown): WorkspaceListItem | null {
+  const workspace = toWorkspace(v)
+  if (workspace === null || !isRecord(v)) {
+    return null
+  }
+  return { ...workspace, isOwner: v.is_owner === true }
+}
+
 // 入っているワークスペースを、入った順に聞く。
-export async function fetchWorkspaces(signal?: AbortSignal): Promise<ApiResult<Workspace[]>> {
+export async function fetchWorkspaces(signal?: AbortSignal): Promise<ApiResult<WorkspaceListItem[]>> {
   const result = await request<unknown>('GET', '/api/workspaces', undefined, signal)
-  return convertResult(result, (data) => (isRecord(data) ? toList(data.workspaces, toWorkspace) : null))
+  return convertResult(result, (data) => (isRecord(data) ? toList(data.workspaces, toListItem) : null))
 }
 
 // ワークスペース 1 つを聞く。メンバーでない・ないときは、code が not_found の失敗が返る。
+// 自分がキックされた・やめたワークスペースなら、code は kicked・left（Q-85）。
 export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<ApiResult<WorkspaceDetail>> {
   const result = await request<unknown>('GET', `/api/workspaces/${id}`, undefined, signal)
   return convertResult(result, (data) => {
