@@ -1046,8 +1046,24 @@ button.danger-text {
     padding: 11px 14px;
   }
 
+  /* 会話の列は細い（375px の幅で 160px ほど）。「チャンネルから抜ける」が 1 行に入らず右で切れるので、
+     スマホの幅では、ボタンの中で折り返す（列の幅を超えない）。 */
+  .ws-main-actions {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 会話の名前は 1 行まるごと使い、ボタンはその下に並べる（横に並べると、名前が「# gen / era / l」のように細かく折れる）。 */
+  .ws-main-title {
+    flex-basis: 100%;
+  }
+
   .ws-main-actions button {
     padding: 8px 10px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
 
   .channel-kind label {
@@ -1064,8 +1080,12 @@ button.danger-text {
     min-height: 44px;
   }
 
+  /* 文（段落）の中のリンクと、ページにじかに置いたリンクは、全部、押せる高さを 44px 以上にする。
+     画面ごとに足すと漏れる（かたまり 17 の「設定へ」「〇〇へ移る」が漏れた）ので、1 つの決まりにまとめる。
+     メッセージの本文の中のリンク（かたまり 9）は、行の高さが崩れるので外す。 */
   .switch a,
-  .auth-page p a {
+  p a:not(.msg-body a),
+  main > a {
     display: inline-block;
     padding: 12px 4px;
   }
@@ -1080,7 +1100,8 @@ button.danger-text {
     padding: 11px 8px;
   }
 
-  /* 設定への入り口と、設定の画面の「戻る」も、押せる高さを 44px 以上にする。 */
+  /* 設定への入り口と、設定の画面の「戻る」と、自分の設定への入り口（左下の自分の名前）も、押せる高さを 44px 以上にする。 */
+  .ws-me-name,
   .ws-settings-link,
   .settings-page > p > a {
     display: inline-block;
