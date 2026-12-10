@@ -60,6 +60,8 @@ func (e *ValidationError) Error() string {
 type Workspace struct {
 	ID   int64
 	Name string
+	// IsOwner は、見ている人がオーナーか。一覧（List）でだけ入れる（自分の設定の画面の「やめる」に使う。A-05）。
+	IsOwner bool
 }
 
 // Conversation は、会話（チャンネルか DM）。
@@ -104,6 +106,7 @@ type Service struct {
 	// failAt は、テスト用。作る途中の、名前で言われた段（"workspace"・"member"・"conversation"・"conversation_member"）の
 	// すぐあとで呼ばれ、エラーを返すと、そこで失敗したことになる。
 	// 「途中で失敗しても、半分だけできたワークスペースが残らない」を確かめるのに使う。ふだんは nil。
+	// キック・やめる・譲るの precheck でも、"precheck_after_find"（合言葉の記録を最初に見たあと）で呼ばれる。
 	failAt func(step string) error
 }
 
@@ -245,7 +248,7 @@ func (s *Service) replay(ctx context.Context, tx pgx.Tx, userID int64, clientKey
 // やめた・キックされたものは入れない。先頭が「一番前に入ったワークスペース」（F-02）。
 func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT w.id, w.name
+		`SELECT w.id, w.name, w.owner_id = $1
 		   FROM workspace_members m
 		   JOIN workspaces w ON w.id = m.workspace_id
 		  WHERE m.user_id = $1 AND m.status = 'active'
@@ -256,7 +259,7 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Workspace, error) {
 		var w Workspace
-		err := row.Scan(&w.ID, &w.Name)
+		err := row.Scan(&w.ID, &w.Name, &w.IsOwner)
 		return w, err
 	})
 	if err != nil {
@@ -285,6 +288,16 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 		  WHERE w.id = $1 AND m.user_id = $2 AND m.status = 'active'`,
 		workspaceID, userID).Scan(&detail.Workspace.ID, &detail.Workspace.Name, &detail.IsOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// 開けない。自分がキックされた・やめたワークスペースなら、そのことを返す（Q-85。画面が「退出になりました」と出す）。
+		// 行がなければ ErrNotFound（ないワークスペースと、入ったことのないワークスペースは分けない。C-02）。
+		status, err := memberStatus(ctx, tx, workspaceID, userID)
+		if err != nil {
+			return Detail{}, err
+		}
+		if err := stateError(status); err != nil {
+			return Detail{}, err
+		}
+		// active なのに上で読めなかった（普通は起きない）。見つからないとして扱う。
 		return Detail{}, ErrNotFound
 	}
 	if err != nil {

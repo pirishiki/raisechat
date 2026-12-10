@@ -8,6 +8,7 @@ import { readLastPlace } from './lib/lastPlace.ts'
 import { destinationAfterLogin, loginPathWithNext } from './lib/next.ts'
 import { InvitePage } from './pages/InvitePage.tsx'
 import { LoginPage } from './pages/LoginPage.tsx'
+import { MePage } from './pages/MePage.tsx'
 import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
 import { WorkspacePage } from './pages/WorkspacePage.tsx'
@@ -124,6 +125,10 @@ function WorkspaceRoute() {
   return <WorkspacePage user={useSignedInUser()} />
 }
 
+function MeRoute() {
+  return <MePage user={useSignedInUser()} />
+}
+
 function WorkspaceSettingsRoute() {
   return <WorkspaceSettingsPage user={useSignedInUser()} />
 }
@@ -155,6 +160,7 @@ export function AppRoutes() {
         <Route path="/workspaces/new" element={<NewWorkspaceRoute />} />
         {/* 会話のある場所とない場所を、同じ画面の中の枝にする。
             /w/3 から /w/3/c/7 に移るときに、画面を作り直さない（ワークスペースを 2 回読まない）。 */}
+        <Route path="/me" element={<MeRoute />} />
         <Route path="/w/:workspaceId/settings" element={<WorkspaceSettingsRoute />} />
         <Route path="/w/:workspaceId" element={<WorkspaceRoute />}>
           <Route index element={null} />

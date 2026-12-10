@@ -67,7 +67,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
         // 左の印に、読み込み直しを待たずに出す。
         // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
         // 作ったのは前の人のワークスペースなので、新しい人の画面を、そこへ移さない。
-        if (!add(result.data.workspace)) {
+        // 作った人は、そのワークスペースのオーナー（F-21）。
+        if (!add({ ...result.data.workspace, isOwner: true })) {
           return
         }
         // 全員のチャンネルを開く。

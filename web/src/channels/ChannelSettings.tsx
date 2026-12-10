@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { createChannel, deleteChannel } from '../api/channels.ts'
 import type { Conversation } from '../api/workspaces.ts'
@@ -291,6 +291,8 @@ export function NewChannelSection({
   stamp,
   onReload,
   onNotFound,
+  liveDraftRef,
+  restoreDraft,
 }: {
   userId: number
   workspaceId: number
@@ -301,11 +303,26 @@ export function NewChannelSection({
   onReload: () => void
   // もうオーナーでない・メンバーでないと分かったときに呼ぶ（設定の画面ごと「見つかりません」にする）。
   onNotFound: () => void
+  // 入力の今の名前・説明を、外側へ写す入れ物。外側が画面ごと切り替えて、このまとまりが消えるとき
+  // （オーナーでなくなった。Q-87）に、入れた文を残すために使う。タブの中に書けないとき（canRemember が false）は、
+  // 入力はこの部品の中にしかないので、これがないと黙って消える。
+  liveDraftRef?: RefObject<{ name: string; description: string; isPrivate: boolean } | null>
+  // 開いたときに戻す入力（オーナーでなくなった画面から戻ったとき。Q-87）。タブの中に作りかけがあれば、そちらを使う。
+  restoreDraft?: { name: string; description: string; isPrivate: boolean } | null
 }) {
   const navigate = useNavigate()
   const location = useLocation()
   // 作りかけ（前に入れた内容と、送信の合言葉）。ログインし直して戻ってきたとき・読み込み直したときに、ここから戻す。
-  const [initialDraft] = useState(() => readChannelDraft(userId, workspaceId))
+  // タブの中に何もなく、外側が戻す入力（restoreDraft）を持っているときは、それから戻す（タブの中に書けないブラウザで、
+  // オーナーでなくなった画面から、譲り返されて戻ったとき。これがないと、入れた文が黙って消える）。
+  const [initialDraft] = useState(() => {
+    const stored = readChannelDraft(userId, workspaceId)
+    const back = restoreDraft ?? null
+    if (back !== null && stored.name === '' && stored.description === '' && (back.name !== '' || back.description !== '')) {
+      return { ...stored, name: back.name, description: back.description, isPrivate: back.isPrivate }
+    }
+    return stored
+  })
   const [name, setName] = useState(initialDraft.name)
   const [description, setDescription] = useState(initialDraft.description)
   const [isPrivate, setIsPrivate] = useState(initialDraft.isPrivate)
@@ -356,8 +373,17 @@ export function NewChannelSection({
   const atLimit = remaining <= 0 || (limitHit !== null && limitHit.stamp === stamp && count >= limitHit.count)
 
   function saveDraft(next: Omit<ChannelDraft, 'keys'>) {
+    if (liveDraftRef) {
+      liveDraftRef.current = { name: next.name, description: next.description, isPrivate: next.isPrivate }
+    }
     setCanRemember(writeChannelDraft(userId, workspaceId, { ...next, keys: keysRef.current }))
   }
+  // 開いたときの作りかけも、外側へ写しておく。
+  useEffect(() => {
+    if (liveDraftRef) {
+      liveDraftRef.current = { name: initialDraft.name, description: initialDraft.description, isPrivate: initialDraft.isPrivate }
+    }
+  }, [liveDraftRef, initialDraft])
 
   function changeName(value: string) {
     if (atLimit) {
@@ -410,6 +436,9 @@ export function NewChannelSection({
       const result = await createChannel(workspaceId, { name, description, isPrivate }, clientKey)
       if (result.ok) {
         clearChannelDraft(userId, workspaceId)
+        if (liveDraftRef) {
+          liveDraftRef.current = null
+        }
         // 返事を待っている間に、この画面が片づけられていたら（ほかの場所へ移った・別の人の画面に切り替わった）、
         // 作ったチャンネルへは移さない。
         if (aliveRef.current) {

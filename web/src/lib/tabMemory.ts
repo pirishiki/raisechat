@@ -25,6 +25,8 @@ export const USER_KEY_KINDS = [
   'channel-notices',
   'known-channels',
   'invite-create-key',
+  // 見たことのあるワークスペースの名前（かたまり 17 の退出の画面で使う。lib/leftDrafts.ts）。
+  'known-workspaces',
 ] as const
 
 // 人ごとに分けて覚えないもの・この仕組み自身が使うもの（消す一覧に入れない理由つき）。rules.test.ts が、この一覧も使う。

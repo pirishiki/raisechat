@@ -549,6 +549,25 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     expect(await screen.findByRole('button', { name: memberText(3) })).toBeInTheDocument()
   })
 
+  it('窓を開いている間に members の知らせ（ワークスペースからキックされた人がいる。Q-84）が届いたら、一覧を読み直す', async () => {
+    const user = userEvent.setup()
+    const world = privateWorld()
+    const server = open('/w/3/c/9', world)
+    await connect()
+
+    await user.click(await screen.findByRole('button', { name: memberText(2) }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/佐藤 三郎/)
+    const before = server.count(MEMBERS(9))
+
+    // 佐藤 三郎（招待できる人）が、ワークスペースからキックされた。
+    world.members.set(9, { members: [taro, jiro], candidates: [] })
+    push({ type: 'members', workspace_id: 3 })
+
+    await waitFor(() => expect(server.count(MEMBERS(9))).toBeGreaterThan(before))
+    expect(await within(dialog).findByText('招待できる人はいません。')).toBeInTheDocument()
+  })
+
   it('招待できる人が 0 人なら「招待できる人はいません。」（場面 10）', async () => {
     const user = userEvent.setup()
     open('/w/3/c/9', privateWorld([]))

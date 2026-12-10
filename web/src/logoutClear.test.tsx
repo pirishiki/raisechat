@@ -499,6 +499,20 @@ describe('同じブラウザのほかのタブ（Q-69・Q-70）', () => {
 
 // ---- 場面 10：別の人の分 ----
 
+describe('見たことのあるワークスペースの名前の控え（Q-67・F-32）', () => {
+  it('場面 10-2：ワークスペースを開くと覚えた名前の控えは、自分で押したログアウトで消える', async () => {
+    const user = userEvent.setup()
+    makeServer()
+    renderApp('/w/3/c/7')
+    await findBox()
+    await waitFor(() => expect(sessionStorage.getItem('raisechat:known-workspaces:1')).toContain('開発チーム'))
+
+    await logoutNormally(user)
+
+    expect(sessionStorage.getItem('raisechat:known-workspaces:1')).toBeNull()
+  })
+})
+
 describe('別の人の分は消さない（Q-67）', () => {
   it('場面 10：次郎の書きかけは、太郎がログアウトしても消えず、次郎がログインし直すと残っている', async () => {
     const user = userEvent.setup()

@@ -1,0 +1,400 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isAbortError } from '../api/client.ts'
+import { fetchMembers, kickMember, transferOwner, type WorkspaceMember } from '../api/members.ts'
+import { actionErrorMessage } from '../lib/actionError.ts'
+import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+import { useRealtime } from '../realtime/context.ts'
+
+// S-07 ワークスペースの設定の「メンバー」のまとまり（機能定義書の F-32 キック・A-02 オーナーを譲る、画面設計書の S-07）。
+//
+// 一覧は、このまとまりが自分で読む（開いたとき・タブに戻ったとき・members の知らせが届いたとき）。
+// 自分がオーナーでなくなっていた（ほかのタブで譲った・キックされた）と分かったら、外側に知らせる（外側が、画面ごと変える。Q-87）。
+
+// 確かめを出している行と、その種類。key は、確かめを開いたときに作る合言葉（Q-90）。
+// 届かなかったときの押し直しでは、同じ合言葉を送る（サーバーが「もう済んでいる」と分かるように）。
+type Confirm = { id: number; kind: 'kick' | 'transfer'; key: string }
+
+// 返事を待っている間に、ほかの行のボタンに添える理由（押しても何も起きない理由を、読み上げる道具にも伝える）。
+// 待っている行の「やめる」にも結び付ける（返事を待つ間は、取り消しも効かないため）。
+const MEMBER_BUSY_HINT = '返事を待っている間は、ほかの操作はできません。'
+
+// フォーカスの行き先（ボタンを画面から消す前に決めておく）。
+type FocusTarget = { kind: 'heading' } | { kind: 'button'; id: number; action: 'kick' | 'transfer' }
+
+type ListState =
+  | { status: 'loading' }
+  | { status: 'ready'; members: WorkspaceMember[] }
+  | { status: 'error'; failure?: LoadFailure }
+
+// 自分がオーナーでない・メンバーでないことを表す答え（外側が、画面を読み直す）。
+function lostOwnership(code: string): boolean {
+  return code === 'not_owner' || code === 'not_found' || code === 'kicked' || code === 'left'
+}
+
+export function MemberSection({
+  workspaceId,
+  onLostOwnership,
+  onTransferred,
+}: {
+  workspaceId: number
+  // オーナーでなくなっていたと分かったときに呼ぶ（外側が、ワークスペースを読み直す）。
+  onLostOwnership: () => void
+  // この画面で譲れたときに呼ぶ（外側が、「譲りました」の画面に変える）。name は、譲った相手の表示名。
+  onTransferred: (name: string) => void
+}) {
+  const [list, setList] = useState<ListState>({ status: 'loading' })
+  const [error, setError] = useState<string | null>(null)
+  // うまくいった操作の知らせ（読み上げる道具に伝える）。
+  const [notice, setNotice] = useState('')
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  // 返事を待っている行の番号（表示用と、2 回押しを止める用。待っている間は、ほかの行の操作もしない）。
+  const [busyId, setBusyId] = useState<number | null>(null)
+  const busyRef = useRef<number | null>(null)
+
+  const aliveRef = useRef(false)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  // フォーカスの行き先に使う部品と印。
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
+  const questionRef = useRef<HTMLParagraphElement | null>(null)
+  const focusTargetRef = useRef<FocusTarget | null>(null)
+  // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
+  const focusRowRef = useRef<number | null>(null)
+
+  // ---- 一覧の読み込み ----
+  const currentRef = useRef<AbortController | null>(null)
+  const load = useCallback(() => {
+    currentRef.current?.abort()
+    const controller = new AbortController()
+    currentRef.current = controller
+    fetchMembers(workspaceId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        currentRef.current = null
+        if (result.ok) {
+          setList({ status: 'ready', members: result.data })
+          return
+        }
+        const err = result.error
+        if (err.kind === 'http' && lostOwnership(err.code)) {
+          onLostOwnership()
+          return
+        }
+        // 読めなかった。前に読めた一覧があれば、それを出し続ける（後ろの読み直しの失敗で、一覧を消さない）。
+        const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
+        setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        currentRef.current = null
+        setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+      })
+  }, [workspaceId, onLostOwnership])
+
+  useEffect(() => {
+    load()
+    return () => {
+      currentRef.current?.abort()
+      currentRef.current = null
+    }
+  }, [load])
+
+  const retry = useCallback(() => {
+    // 「もう一度試す」は押すと消える。フォーカスを見出しへ移す。
+    focusTargetRef.current = { kind: 'heading' }
+    setList({ status: 'loading' })
+    load()
+  }, [load])
+  // 読めなかったまま止まっているときは、タブに戻ってきたときに、自分から読み直す。読めているときも、後ろで読み直す。
+  const retryQuietly = useCallback(() => load(), [load])
+  useRetryOnReturn(true, retryQuietly)
+
+  // キックされた・やめた・譲られた（ほかのタブ・ほかの人）は、すぐ届く知らせで読み直す（Q-84）。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
+        load()
+      }
+    })
+  }, [subscribe, workspaceId, load])
+
+  const members = list.status === 'ready' ? list.members : []
+
+  // 確かめを出している行が、一覧から消えたら（ほかのタブで退出させた・相手がやめた）、確かめも閉じる。
+  const confirmVisible = confirm !== null && members.some((m) => m.id === confirm.id && !m.isOwner)
+  if (confirm !== null && !confirmVisible && list.status === 'ready') {
+    setConfirm(null)
+  }
+
+  // ---- フォーカス ----
+  // 画面を書き直すたびに動かし、移す先が決まっているときだけ移す（チャンネルのまとまりと同じ決まり）。
+  useEffect(() => {
+    let target = focusTargetRef.current
+    focusTargetRef.current = null
+    // フォーカスがあった行が、押していないのに消えた。フォーカスがどこにもなくなっていたら、見出しへ移す。
+    const focusRow = focusRowRef.current
+    if (focusRow !== null && sectionRef.current?.querySelector(`li[data-member-id="${focusRow}"]`) == null) {
+      focusRowRef.current = null
+      if (target === null && (document.activeElement === null || document.activeElement === document.body)) {
+        target = { kind: 'heading' }
+      }
+    }
+    if (target === null) {
+      return
+    }
+    if (target.kind === 'button') {
+      const button = sectionRef.current?.querySelector<HTMLButtonElement>(
+        `button[data-member-action="${target.action}:${target.id}"]`,
+      )
+      if (button) {
+        button.focus()
+        return
+      }
+      // その行が、もうない。見出しへ移す。
+    }
+    headingRef.current?.focus()
+  })
+
+  // 確かめを開いたら、フォーカスを、確かめの文へ移す。
+  useEffect(() => {
+    if (confirmVisible) {
+      questionRef.current?.focus()
+    }
+  }, [confirmVisible, confirm])
+
+  function openConfirm(next: Omit<Confirm, 'key'>) {
+    if (busyRef.current !== null) {
+      // 返事を待っている間は開かない（理由は、ボタンに結び付けた 1 行に出ている）。
+      return
+    }
+    setError(null)
+    setNotice('')
+    setConfirm({ ...next, key: newClientKey() })
+  }
+
+  function cancelConfirm() {
+    if (busyRef.current !== null || confirm === null) {
+      // 返事を待っている間は、やめられない（もう送っている）。
+      return
+    }
+    focusTargetRef.current = { kind: 'button', id: confirm.id, action: confirm.kind }
+    setConfirm(null)
+  }
+
+  // 失敗の返事を、画面に出す。相手がもういない・自分がオーナーでなくなっていたときは、読み直す。
+  function showFailure(err: Parameters<typeof actionErrorMessage>[0], fallback: string) {
+    if (err.kind === 'http' && err.code === 'client_key_mismatch') {
+      // 合言葉が取り違えになっていた（ふだんは起きない）。同じ合言葉で押し続けても通らないので、作り直す。
+      setConfirm((prev) => (prev === null ? prev : { ...prev, key: newClientKey() }))
+    }
+    if (err.kind === 'http' && err.code === 'target_not_member') {
+      load()
+    } else if (err.kind === 'http' && lostOwnership(err.code)) {
+      onLostOwnership()
+    }
+    if (aliveRef.current) {
+      setError(actionErrorMessage(err, fallback))
+    }
+  }
+
+  async function run(member: WorkspaceMember, kind: 'kick' | 'transfer', key: string) {
+    if (busyRef.current !== null) {
+      return
+    }
+    busyRef.current = member.id
+    setBusyId(member.id)
+    setError(null)
+    setNotice('')
+    const fallback =
+      kind === 'kick'
+        ? '退出させられませんでした。少ししてから、もう一度試してください。'
+        : 'オーナーを譲れませんでした。少ししてから、もう一度試してください。'
+    try {
+      const result =
+        kind === 'kick'
+          ? await kickMember(workspaceId, member.id, key)
+          : await transferOwner(workspaceId, member.id, key)
+      if (!result.ok) {
+        showFailure(result.error, fallback)
+        return
+      }
+      if (kind === 'transfer') {
+        // 外側が、画面ごと「譲りました」に変える（フォーカスも、外側が移す）。
+        onTransferred(member.displayName)
+        return
+      }
+      if (!aliveRef.current) {
+        return
+      }
+      // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所へ自分で移っていた人のフォーカスは、動かさない。
+      const active = document.activeElement
+      const row = sectionRef.current?.querySelector(`li[data-member-id="${member.id}"]`)
+      if (active === null || active === document.body || (row != null && row.contains(active))) {
+        focusTargetRef.current = { kind: 'heading' }
+      }
+      setConfirm(null)
+      setList((prev) =>
+        prev.status === 'ready' ? { status: 'ready', members: prev.members.filter((m) => m.id !== member.id) } : prev,
+      )
+      setNotice(`${member.displayName}さんを退出させました。`)
+      load()
+    } catch {
+      if (aliveRef.current) {
+        setError(fallback)
+      }
+    } finally {
+      busyRef.current = null
+      if (aliveRef.current) {
+        setBusyId(null)
+      }
+    }
+  }
+
+  return (
+    <section
+      ref={sectionRef}
+      className="settings-section"
+      aria-labelledby="members-heading"
+      // フォーカスが、どの行にあるかを覚える（その行が消えたときに、行き先を決めるため）。
+      onFocus={(e) => {
+        const row = e.target.closest('li[data-member-id]')
+        focusRowRef.current = row === null ? null : Number(row.getAttribute('data-member-id'))
+      }}
+    >
+      <div className="settings-heading-row">
+        {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（行が消えたあとの行き先）。 */}
+        <h2 id="members-heading" ref={headingRef} tabIndex={-1}>
+          メンバー
+        </h2>
+        {list.status === 'ready' && <p className="limit-count sub">（{members.length} 人）</p>}
+      </div>
+
+      {error !== null && (
+        <p role="alert" className="alert-box">
+          {error}
+        </p>
+      )}
+      {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
+      <p role="status" className="sub status-line">
+        {notice}
+      </p>
+
+      {list.status === 'loading' && <p className="sub">読み込んでいます…</p>}
+      {list.status === 'error' && (
+        <>
+          <p role="alert" className="alert-box">
+            {loadFailureMessage(list.failure)}
+          </p>
+          <button type="button" className="secondary" onClick={retry}>
+            もう一度試す
+          </button>
+        </>
+      )}
+      {list.status === 'ready' && (
+        <>
+          <ul className="invite-list">
+            {members.map((m) => {
+              const nameId = `member-name-${m.id}`
+              const busy = busyId === m.id
+              const confirming = confirm !== null && confirm.id === m.id ? confirm.kind : null
+              const confirmKey = confirm !== null && confirm.id === m.id ? confirm.key : ''
+              // ほかの行の返事を待っている（この行のボタンは、押しても何も起きない。理由を結び付ける）。
+              const othersBusy = busyId !== null && busyId !== m.id
+              return (
+                <li key={m.id} className="invite-row" data-member-id={m.id}>
+                  <div className="channel-main">
+                    <span id={nameId} className="channel-name">
+                      {m.displayName}
+                    </span>
+                    <span className="sub">
+                      @{m.loginId}
+                      {m.isOwner && <span className="owner-mark">オーナー</span>}
+                    </span>
+                  </div>
+                  {m.isOwner ? null : confirming !== null ? (
+                    <div className="invite-confirm">
+                      <p ref={questionRef} tabIndex={-1}>
+                        {confirming === 'kick'
+                          ? `${m.displayName}さんを退出させますか？`
+                          : `${m.displayName}さんにオーナーを譲りますか？ あなたはオーナーではなくなります`}
+                      </p>
+                      <div className="invite-actions">
+                        {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+                        <button
+                          type="button"
+                          className="danger"
+                          aria-describedby={nameId}
+                          aria-disabled={busy}
+                          onClick={() => void run(m, confirming, confirmKey)}
+                        >
+                          {confirming === 'kick'
+                            ? busy
+                              ? '退出させています…'
+                              : '退出させる'
+                            : busy
+                              ? '譲っています…'
+                              : '譲る'}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          aria-describedby={busy ? `${nameId} member-busy-hint` : nameId}
+                          aria-disabled={busy}
+                          onClick={cancelConfirm}
+                        >
+                          やめる
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="invite-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-describedby={othersBusy ? `${nameId} member-busy-hint` : nameId}
+                        aria-disabled={othersBusy}
+                        data-member-action={`transfer:${m.id}`}
+                        onClick={() => openConfirm({ id: m.id, kind: 'transfer' })}
+                      >
+                        オーナーを譲る
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary danger-text"
+                        aria-describedby={othersBusy ? `${nameId} member-busy-hint` : nameId}
+                        aria-disabled={othersBusy}
+                        data-member-action={`kick:${m.id}`}
+                        onClick={() => openConfirm({ id: m.id, kind: 'kick' })}
+                      >
+                        退出させる
+                      </button>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          {busyId !== null && (
+            <p id="member-busy-hint" className="sub">
+              {MEMBER_BUSY_HINT}
+            </p>
+          )}
+          {members.every((m) => m.isOwner) && <p className="sub">譲れる人はいません。</p>}
+        </>
+      )}
+    </section>
+  )
+}

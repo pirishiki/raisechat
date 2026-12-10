@@ -39,6 +39,11 @@ export function stubServer(handlers: Handlers) {
     if (handler === undefined && /^GET \/api\/workspaces\/\d+\/conversations\/\d+\/messages$/.test(key)) {
       return json(200, { messages: [], has_older: false, has_newer: false })
     }
+    // 設定の画面の「メンバー」のまとまり（かたまり 17）が、開いたときに必ず読む一覧も、決めていないときは「0 人」と答える
+    // （メンバーに関わらない、設定の画面のテストが、毎回決めなくてよいように）。
+    if (handler === undefined && /^GET \/api\/workspaces\/\d+\/members$/.test(key)) {
+      return json(200, { members: [] })
+    }
     if (handler === undefined) {
       throw new Error(`決めていない呼び出し: ${key}`)
     }

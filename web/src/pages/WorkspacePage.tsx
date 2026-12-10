@@ -18,15 +18,23 @@ import {
   writeChannelNotices,
   writeKnownChannels,
   type ChannelNotice,
+  type KnownChannel,
 } from '../lib/channelNotices.ts'
 import { firstChar } from '../lib/firstChar.ts'
 import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.ts'
+import {
+  collectLeftovers,
+  knownWorkspaceName,
+  rememberWorkspaceName,
+  workspacesWithKnownChannels,
+} from '../lib/leftDrafts.ts'
 import { clearMessageDraft, readMessageDraft, writeMessageDraft } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
 import { NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
+import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 
 // URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（サーバーと同じ決まり）。
 // 「03」「+3」「3.5」「abc」は、番号として扱わない。
@@ -86,6 +94,9 @@ type DetailState =
   | { status: 'loading' }
   | { status: 'ready'; detail: WorkspaceDetail }
   | { status: 'notFound' }
+  // 自分がキックされた（kicked）・ほかのタブでやめた（left）ワークスペース（Q-85）。退出の画面を出す。
+  // name・known は、切り替えた瞬間に写した、画面が知っていた名前と、見たことのあるチャンネル（書きかけを拾うため）。
+  | { status: 'gone'; reason: 'kicked' | 'left'; name: string | null; known: ReadonlyMap<number, KnownChannel> }
   // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
   | { status: 'error'; failure?: LoadFailure }
 
@@ -158,7 +169,8 @@ function WorkspaceView({
     // まだ 1 回も読めていないときは、「読めなかった」と出す（そこからは「もう一度試す」と、つながった知らせで読み直す）。
     const failed = (failure: LoadFailure | undefined, retryable: boolean) => {
       const stale = stateRef.current.status === 'ready'
-      setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      // 退出の画面も、読み直しの失敗で消さない（タブに戻ったときの読み直しが届かなかっただけで、書きかけの枠を隠さない）。
+      setState((prev) => (prev.status === 'ready' || prev.status === 'gone' ? prev : { status: 'error', failure }))
       if (stale && retryable) {
         const step = Math.min(failuresRef.current, RELOAD_RETRY_STEPS_MS.length - 1)
         failuresRef.current += 1
@@ -187,6 +199,24 @@ function WorkspaceView({
           // 同じ開けない場所へ送られ、抜け出せない。覚えた場所から消し、一覧を読み直す。
           forgetWorkspace(user.id, workspaceId)
           reloadList()
+        } else if (result.error.kind === 'http' && (result.error.code === 'kicked' || result.error.code === 'left')) {
+          // 自分がキックされた・やめた（Q-85）。退出の画面に変える。覚えた場所から消し、左の一覧を読み直すのは、上と同じ理由。
+          // 左の一覧は「読み込んでいます」にしない（後ろで読み直す。退出の画面の「〇〇へ移る」を、読めるまで消さないため）。
+          const prev = stateRef.current
+          setState({
+            status: 'gone',
+            reason: result.error.code,
+            // 前に読めていれば、その名前。なければ、タブに覚えた名前（読み込み直したあと）。
+            name:
+              prev.status === 'ready'
+                ? prev.detail.workspace.name
+                : prev.status === 'gone'
+                  ? prev.name
+                  : knownWorkspaceName(user.id, workspaceId),
+            known: new Map(knownRef.current),
+          })
+          forgetWorkspace(user.id, workspaceId)
+          refresh()
         } else {
           // 届かない・サーバーの中の失敗・ログインが切れていた（このときは、外側がログインの画面に移す）。
           // 人が変わっていた（C-11）ときは、外側が新しい人の画面に作り直す。作り直されなかったときのために、理由を分けて持つ。
@@ -201,7 +231,7 @@ function WorkspaceView({
         currentRef.current = null
         failed(undefined, true)
       })
-  }, [workspaceId, user.id, reloadList])
+  }, [workspaceId, user.id, reloadList, refresh])
 
   useEffect(() => {
     loadRef.current = load
@@ -258,7 +288,11 @@ function WorkspaceView({
   const { subscribe } = useRealtime()
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+      // members：キックされた・やめた・オーナーが変わった（Q-84）。読み直すと、退出の画面・設定の入り口・人数が今の様子になる。
+      if (
+        event.type === 'resync' ||
+        ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
+      ) {
         load()
       }
     })
@@ -326,6 +360,52 @@ function WorkspaceView({
       shownRef.current = conversation.id
     }
   }, [detail, visible, general, conversation, user.id, workspaceId])
+
+  // ワークスペースの名前を覚える。キックされたあと（サーバーは名前を返さない）に、退出の画面・知らせの枠で名前を出すため。
+  const detailName = detail?.workspace.name ?? null
+  useEffect(() => {
+    if (detailName !== null) {
+      rememberWorkspaceName(user.id, workspaceId, detailName)
+    }
+  }, [detailName, user.id, workspaceId])
+
+  // ---- もう入っていないワークスペースの書きかけ（Q-88） ----
+  // ほかのワークスペースでキックされた・やめたあと、退出の画面を見ないまま、ここに来たとき。
+  // このタブでチャンネルを見たことがあり、書きかけが残っていて、左の一覧にないワークスペースを、サーバーに確かめる。
+  // 「入っていない」と確かめられたものだけを、知らせの枠に出す（一覧が古いだけのときに、書きかけを捨てさせない）。
+  const [leftDrafts, setLeftDrafts] = useState<number[]>([])
+  const listIds = list.status === 'ready' ? list.workspaces.map((w) => w.id).join(',') : null
+  // 左の一覧にまた出てきた（入り直した）ワークスペースの枠は、出さない。出したままにすると、
+  // 「もう入っていない」と違う文を出し続ける（「閉じる」でも、捨てる前に確かめ直す。LeftDraftsNotice）。
+  const shownLeftDrafts =
+    list.status === 'ready' ? leftDrafts.filter((id) => !list.workspaces.some((w) => w.id === id)) : leftDrafts
+  useEffect(() => {
+    if (listIds === null) {
+      return
+    }
+    const inList = new Set(listIds.split(',').filter((s) => s !== '').map(Number))
+    const controller = new AbortController()
+    for (const id of workspacesWithKnownChannels(user.id)) {
+      if (id === workspaceId || inList.has(id) || collectLeftovers(user.id, id).length === 0) {
+        continue
+      }
+      fetchWorkspace(id, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted || result.ok || result.error.kind !== 'http') {
+            // 読めた（一覧が古いだけ）・確かめられなかった。次に一覧を読めたときに、また確かめる。
+            return
+          }
+          const code = result.error.code
+          if (code === 'kicked' || code === 'left' || code === 'not_found') {
+            setLeftDrafts((prev) => (prev.includes(id) ? prev : [...prev, id]))
+          }
+        })
+        .catch(() => {
+          // 確かめられなかった。次に一覧を読めたときに、また確かめる。
+        })
+    }
+    return () => controller.abort()
+  }, [listIds, user.id, workspaceId])
 
   // 開けた場所を覚える。次にログインしたとき・このワークスペースに切り替えたときに、ここへ戻す（F-02）。
   const openConversationId = conversation?.id ?? null
@@ -596,7 +676,7 @@ function WorkspaceView({
   }
 
   const noticeBoxes =
-    notices.length === 0 ? null : (
+    notices.length === 0 && shownLeftDrafts.length === 0 ? null : (
       <div className="channel-notices">
         {notices.map((notice) => (
           <NoticeBox
@@ -606,11 +686,36 @@ function WorkspaceView({
             onClose={() => closeNotice(notice)}
           />
         ))}
+        {shownLeftDrafts.map((id) => (
+          <LeftDraftsNotice
+            key={`left-ws:${id}`}
+            userId={user.id}
+            workspaceId={id}
+            name={knownWorkspaceName(user.id, id)}
+            onClosed={() => {
+              setLeftDrafts((prev) => prev.filter((x) => x !== id))
+              // 押したボタンは消える。フォーカスを、会話の名前へ移す。会話を開いていないときは、会話の列へ。
+              ;(mainHeadingRef.current ?? mainRef.current)?.focus()
+            }}
+          />
+        ))}
       </div>
     )
 
   let content
-  if (state.status === 'loading') {
+  if (state.status === 'gone') {
+    // キックされた・やめた（Q-85）。一覧の列と会話の列の代わりに、退出の画面を出す。
+    content = (
+      <LeftWorkspaceView
+        userId={user.id}
+        workspaceId={workspaceId}
+        reason={state.reason}
+        name={state.name}
+        knownChannels={state.known}
+        onStillMember={load}
+      />
+    )
+  } else if (state.status === 'loading') {
     content = retrying ? (
       // 「もう一度試す」を押したあと。下の「読めなかった」と同じ形（文 1 つとボタン 1 つ）にして、
       // React が同じボタンをそのまま使うようにする（フォーカスがボタンに残る）。
@@ -788,9 +893,12 @@ function WorkspaceView({
               </>
             )}
           </nav>
-          {/* ログアウトは、自分の設定の画面（S-08）ができるまで、ここに仮に置く。 */}
+          {/* 自分の名前は、自分の設定の画面（S-08）への入り口。
+              ログアウトは、自分の名前とステータスの行を作るかたまり 15 まで、ここにも仮に置く（S-08 にもある）。 */}
           <div className="ws-me">
-            <p className="ws-me-name">{user.displayName}</p>
+            <Link to="/me" className="ws-me-name" aria-label={`自分の設定（${user.displayName}）`}>
+              {user.displayName}
+            </Link>
             <LogoutButton />
           </div>
         </aside>
