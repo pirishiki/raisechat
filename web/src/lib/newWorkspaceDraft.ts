@@ -8,6 +8,8 @@
 // 覚える場所は sessionStorage（このタブだけ・タブを閉じると消える）。人ごとに名前を分け、別の人には出さない。
 // 読めない・書けないときは、覚えていないものとして動く（そのときは、このページを開いている間だけ有効）。
 
+import { isClosed, noteWritten } from './tabGuard.ts'
+
 export type Draft = {
   // 入力に入っている名前（入れたまま）。
   name: string
@@ -60,9 +62,16 @@ export function readDraft(userId: number): Draft {
 // 作りかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
 export function writeDraft(userId: number, draft: Draft): boolean {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
+  if (isClosed(userId)) {
+    return true
+  }
   try {
     // Map はそのままでは JSON にならないので、[名前, 合言葉] の組の並びにして保存する。
     window.sessionStorage.setItem(storageKey(userId), JSON.stringify({ name: draft.name, keys: [...draft.keys] }))
+    // 書いたときのログアウトの回数を覚える（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）。
+    noteWritten(userId, storageKey(userId))
     return true
   } catch {
     // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。

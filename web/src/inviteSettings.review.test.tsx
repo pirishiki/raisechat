@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { json, loggedIn, pending, renderApp, stubServer, taro, type Handler } from './test/helpers.tsx'
+import { json, loggedIn, pending, renderApp, returnToTab, stubServer, taro, type Handler } from './test/helpers.tsx'
 
 // 「かたまり 5：招待リンク」の、PR 前のレビューで見つかった穴をふさぐテスト（設定の画面の側）。
 // どれも、「まれにしか起きないが、起きると困る」場面：
@@ -282,7 +282,7 @@ describe('古い一覧の答えが、操作のあとに届いたとき（C-05）
     await openSettings()
     await screen.findByText(EMPTY)
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await user.click(createButton())
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2)]))
 
@@ -309,7 +309,7 @@ describe('古い一覧の答えが、操作のあとに届いたとき（C-05）
     await openSettings()
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await user.click(screen.getByRole('button', { name: '無効にする' }))
     await screen.findByText(CONFIRM_TEXT)
     await user.click(screen.getByRole('button', { name: '無効にする' }))
@@ -368,7 +368,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
     await user.click(screen.getByRole('button', { name: 'やめる' }))
 
     await waitFor(() => expect(screen.queryByText(CONFIRM_TEXT)).not.toBeInTheDocument())
-    expect(screen.getAllByRole('button', { name: '無効にする' })[1]).toHaveFocus()
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '無効にする' })[1]).toHaveFocus())
   })
 
   it('無効にして行が消えたら、フォーカスは見出し「招待リンク」へ移り、結果を知らせる', async () => {
@@ -429,7 +429,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
       slow.resolve(created(inviteOf(10, TOKEN_2)))
     })
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2)]))
-    expect(screen.getByRole('button', { name: '新しいリンクを作る' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: '新しいリンクを作る' })).toHaveFocus())
     expect(screen.getByText('リンクを作りました。')).toHaveAttribute('role', 'status')
   })
 
@@ -484,7 +484,7 @@ describe('設定の画面を読めなかったあと（C-07）', () => {
     renderApp(SETTINGS)
     expect(await screen.findByText(UNREACHABLE)).toBeInTheDocument()
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByRole('heading', { name: '開発チーム の設定' })).toBeInTheDocument()
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
@@ -530,7 +530,7 @@ describe('押していないのに、フォーカスのある所が消えると�
     await user.click(await screen.findByRole('button', { name: 'もう一度試す' }))
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'もう一度試す' })).not.toBeInTheDocument())
-    expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus())
   })
 
   it('フォーカスのある行が、読み直しで一覧から消えたら（ほかのタブで無効にされた）、フォーカスは見出しへ移る', async () => {
@@ -543,10 +543,11 @@ describe('押していないのに、フォーカスのある所が消えると�
     const copy = screen.getAllByRole('button', { name: 'コピー' })[1]
     act(() => copy.focus())
     expect(copy).toHaveFocus()
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
-    expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus()
+    // フォーカスを移すのは、描画のあと（useEffect）。一覧が変わった直後には、まだ移っていないことがあるので待つ。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus())
   })
 
   it('確かめを出していた行が消えて、あとで同じ行が一覧に戻っても、確かめは開かない', async () => {
@@ -558,11 +559,11 @@ describe('押していないのに、フォーカスのある所が消えると�
     await user.click(await screen.findByRole('button', { name: '無効にする' }))
     await screen.findByText(CONFIRM_TEXT)
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await screen.findByText(EMPTY)
     expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus()
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
     expect(screen.queryByText(CONFIRM_TEXT)).not.toBeInTheDocument()
   })

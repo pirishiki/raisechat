@@ -3,21 +3,42 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
+import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
+import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 
 // テストごとに、WebSocket（つなぎっぱなしの通信）を偽物に置き換える。
 // 置き換えないと、テストの環境が、本当にどこかへつなごうとする。
 beforeEach(() => {
   FakeWebSocket.instances = []
   vi.stubGlobal('WebSocket', FakeWebSocket)
+  // フォーカスの迷子の見張りを始める（Q-71。focusWatch.ts）。
+  startFocusWatch()
 })
 
 // テストが終わるたびに、出した画面を片づける（次のテストに前の画面が残らないように）。
 afterEach(() => {
+  // 画面を片づける前に、フォーカスの迷子を判定する（片づけると、どの画面も消えるので）。
+  const focusLost = finishFocusWatch()
   cleanup()
   // sessionStorage に書けなかったときにページの中に覚えた書きかけを、次のテストに持ちこさない。
   resetMessageDraftMemory()
   // 返事が来ないまま終わったテストの「返事を待っている送信」も、持ちこさない。
   resetOutboxInFlight()
+  // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。
+  resetTabGuard()
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (const name of Object.keys(storage)) {
+      if (name.startsWith('raisechat:logged-out:') || name.startsWith('raisechat:written:')) {
+        storage.removeItem(name)
+      }
+    }
+  }
+  // 片づけを全部終えてから落とす（途中で落とすと、次のテストに前の画面や印が残る）。
+  if (focusLost !== null) {
+    throw new Error(`フォーカスの迷子（画面設計書「フォーカスの迷子を、機械で見張る」）：
+${focusLost}
+行き先を決めて移すか、わざとなら allowFocusLoss(理由) を呼び、focusScenes.test.tsx の表に書く`)
+  }
 })

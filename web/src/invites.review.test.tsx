@@ -13,6 +13,7 @@ import {
   stubServer,
   taro,
   type Handler,
+  returnToTab,
 } from './test/helpers.tsx'
 import { LocationProbe } from './test/LocationProbe.tsx'
 
@@ -254,7 +255,7 @@ describe('招待リンクの確かめができなかったとき（C-07）', () 
     renderApp(INVITE_PATH)
     expect(await screen.findByText(UNREACHABLE)).toBeInTheDocument()
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByText(ASK_JOIN)).toBeInTheDocument()
   })

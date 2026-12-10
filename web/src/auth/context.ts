@@ -15,6 +15,8 @@ export type AuthState =
 
 export type AuthContextValue = {
   state: AuthState
+  // ログアウトを送っている最中の人の番号（いなければ null）。この間、その人のメッセージは送れない（Q-72）。
+  loggingOutUserId: number | null
   // ログイン・登録に成功したときに呼ぶ。
   setUser: (user: User) => void
   // ログアウトできたときに呼ぶ。userId は、ログアウトを押した人。

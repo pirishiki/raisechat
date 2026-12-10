@@ -10,6 +10,7 @@
 // （内容を変えたら別の送信、元の内容に戻したら元の合言葉）。
 
 import { CLIENT_KEY_PATTERN, draftKeyName } from './newWorkspaceDraft.ts'
+import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type ChannelDraft = {
   name: string
@@ -74,6 +75,11 @@ export function readChannelDraft(userId: number, workspaceId: number): ChannelDr
 // 作りかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
 export function writeChannelDraft(userId: number, workspaceId: number, draft: ChannelDraft): boolean {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
+  if (isClosed(userId)) {
+    return true
+  }
   try {
     window.sessionStorage.setItem(
       storageKey(userId, workspaceId),
@@ -84,6 +90,8 @@ export function writeChannelDraft(userId: number, workspaceId: number, draft: Ch
         keys: [...draft.keys],
       }),
     )
+    // 書いたときのログアウトの回数を覚える（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）。
+    noteWritten(userId, storageKey(userId, workspaceId))
     return true
   } catch {
     // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。

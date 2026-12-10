@@ -9,6 +9,7 @@
 // 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
 
 import { draftBodyApartFromPending, readMessageDraft } from './messageDrafts.ts'
+import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type ChannelNotice = {
   // deleted：開いていたチャンネルが削除された。left：プライベートチャンネルから抜けた。
@@ -60,11 +61,17 @@ export function readChannelNotices(userId: number, workspaceId: number): Channel
 }
 
 export function writeChannelNotices(userId: number, workspaceId: number, notices: ChannelNotice[]): void {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  if (isClosed(userId)) {
+    return
+  }
   try {
     if (notices.length === 0) {
       window.sessionStorage.removeItem(storageKey(userId, workspaceId))
     } else {
       window.sessionStorage.setItem(storageKey(userId, workspaceId), JSON.stringify(notices))
+      // 書いたときのログアウトの回数を覚える（Q-73）。
+      noteWritten(userId, storageKey(userId, workspaceId))
     }
   } catch {
     // 書けなくても、画面は、手元に持っている分を出し続ける。
@@ -129,8 +136,14 @@ export function readKnownChannels(userId: number, workspaceId: number): Map<numb
 }
 
 export function writeKnownChannels(userId: number, workspaceId: number, known: Map<number, KnownChannel>): void {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  if (isClosed(userId)) {
+    return
+  }
   try {
     window.sessionStorage.setItem(knownKey(userId, workspaceId), JSON.stringify([...known]))
+    // 書いたときのログアウトの回数を覚える（Q-73）。
+    noteWritten(userId, knownKey(userId, workspaceId))
   } catch {
     // 書けなくても、画面は、手元に持っている分で動く（読み込み直すと、名前は分からなくなる）。
   }

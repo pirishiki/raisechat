@@ -190,7 +190,7 @@ describe('押したボタンが消える・押せなくなるとき、フォー�
     })
 
     await waitFor(() => expect(button).not.toBeInTheDocument())
-    expect(screen.getByRole('region', { name: '会話のメッセージ' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('region', { name: '会話のメッセージ' })).toHaveFocus())
   })
 
   it('古い分の読み込みに失敗しても、同じボタンが「もう一度試す」に変わるだけで、フォーカスは残る', async () => {
@@ -266,6 +266,8 @@ describe('「取り消す」のあと、すぐ取り直す（Q-39）', () => {
 
     cancelled = true
     await user.click(cancel)
+    // 押した「取り消す」は消えるので、フォーカスは入力欄へ（F-11「押したものが消えるとき」。focusScenes.test.tsx の表）。
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
 
     const list = await screen.findByRole('list', { name: 'メッセージの一覧' })
     await waitFor(() => expect(within(list).getByText('じつは届いた文')).toBeInTheDocument())

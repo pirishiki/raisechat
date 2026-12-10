@@ -448,6 +448,8 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     expect(currentLocation()).toBe('/w/3/c/8')
     expect(screen.queryByText(/から抜けますか/)).not.toBeInTheDocument()
     expect(screen.getByText(JOIN_NOTICE)).toBeInTheDocument()
+    // 押したボタンが消えるので、フォーカスは会話の名前へ（画面設計書。focusScenes.test.tsx の表）。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '# random' })).toHaveFocus())
   })
 
   it('プライベートは「#〇〇 から抜けますか？ …」を出す。「やめる」で閉じ、leave は呼ばれない（場面 8）', async () => {
@@ -585,7 +587,7 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     await user.keyboard('{Escape}')
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus())
   })
 
   it('「閉じる」で閉じ、フォーカスは「メンバー 〇 人」へ戻る（場面 10）', async () => {
@@ -597,7 +599,7 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     await user.click(within(dialog).getByRole('button', { name: '閉じる' }))
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus())
   })
 
   it('パブリックでは「メンバー 〇 人」は文だけで、ボタンでない（場面 10）', async () => {
@@ -863,6 +865,8 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     await user.click(within(rowOf('random')).getByRole('button', { name: '削除' }))
     expect(await screen.findByText(DELETE_CONFIRM('random'))).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '削除する' })).toBeInTheDocument()
+    // 確かめを開いたら、フォーカスは確かめの文へ（画面設計書。focusScenes.test.tsx の表）。
+    await waitFor(() => expect(screen.getByText(DELETE_CONFIRM('random'))).toHaveFocus())
 
     await user.click(screen.getByRole('button', { name: 'やめる' }))
     expect(screen.queryByText(DELETE_CONFIRM('random'))).not.toBeInTheDocument()
@@ -891,6 +895,8 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     await waitFor(() => expect(queryRow('random')).toBeNull())
     expect(await screen.findByText('11 / 100 個')).toBeInTheDocument()
     expect(server.count(DELETE(8))).toBe(1)
+    // 行が消えたので、フォーカスは見出し「チャンネル」へ（画面設計書。focusScenes.test.tsx の表）。
+    expect(screen.getByRole('heading', { name: 'チャンネル' })).toHaveFocus()
   })
 
   it('削除が届かなかったら「送れませんでした。通信を確かめて、もう一度押してください。」が出て、行は残る（場面 19）', async () => {

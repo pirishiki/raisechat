@@ -15,6 +15,7 @@ import {
   type KnownChannel,
 } from './channelNotices.ts'
 import { clearMessageDraft } from './messageDrafts.ts'
+import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type Leftover = {
   conversationId: number
@@ -52,8 +53,14 @@ function readNames(userId: number): Record<string, string> {
 }
 
 function writeNames(userId: number, names: Record<string, string>): void {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  if (isClosed(userId)) {
+    return
+  }
   try {
     window.sessionStorage.setItem(namesKey(userId), JSON.stringify(names))
+    // 書いたときのログアウトの回数を覚える（Q-73）。
+    noteWritten(userId, namesKey(userId))
   } catch {
     // 書けなくても、名前なしの文で動く。
   }
