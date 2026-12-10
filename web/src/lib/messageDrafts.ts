@@ -10,6 +10,7 @@
 // このときは、会話を移って戻っても残るが、読み込み直すと消える。
 
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
+import { isClosed, logoutCount } from './tabGuard.ts'
 
 export type MessageDraft = {
   // 入力欄に入っている文（入れたまま）。
@@ -32,10 +33,14 @@ function makeDraft(body: string, pending: MessageDraft['pending'], returnedError
   return returnedError !== undefined && returnedError !== '' ? { body, pending, returnedError } : { body, pending }
 }
 
+// 覚えるときの 1 つ分：書きかけと、それを書いたときの「その人がログアウトした回数」（tabGuard.ts の logoutCount）。
+// ほかのタブでログアウトして回数が増えたら、増える前に書いた分だけを消す（Q-73）。外へは書きかけだけを返す。
+type Stored = { draft: MessageDraft; n: number }
+
 // sessionStorage に書けなかった分を、ページの中に覚えておく場所。人の番号 → 会話の番号（文字）→ 書きかけ。
 // 「消した」も、空の書きかけとして覚える（sessionStorage に古い分が残っていても、消したほうを使うため）。
 // 次に sessionStorage に書けたら、その人の分は sessionStorage に全部入るので、ここからは消す。
-const memory = new Map<number, Map<string, MessageDraft>>()
+const memory = new Map<number, Map<string, Stored>>()
 
 // ページの中に覚えた分を、全部忘れる。テストが、前のテストの分を持ちこさないために使う。
 export function resetMessageDraftMemory(): void {
@@ -87,8 +92,8 @@ function toDraft(v: unknown): MessageDraft {
 
 // その人の、全部の会話の書きかけを読む。会話の番号（文字）から引く表で返す。
 // 表は Map で持つ（普通のオブジェクトだと、もとからある名前を引いたときに、関数が出てくることがある）。
-function readAll(userId: number): Map<string, MessageDraft> {
-  const all = new Map<string, MessageDraft>()
+function readEntries(userId: number): Map<string, Stored> {
+  const all = new Map<string, Stored>()
   try {
     const raw = window.sessionStorage.getItem(storageKey(userId))
     const data: unknown = raw === null ? null : JSON.parse(raw)
@@ -97,7 +102,9 @@ function readAll(userId: number): Map<string, MessageDraft> {
         if (/^[1-9]\d*$/.test(key)) {
           const draft = toDraft(value)
           if (!isEmpty(draft)) {
-            all.set(key, draft)
+            // 回数がない（前の版が覚えた）・形が違うときは 0（ログアウトがあれば、その前に書いたものとして扱う）。
+            const n = isRecord(value) && Number.isSafeInteger(value.n) && (value.n as number) >= 0 ? (value.n as number) : 0
+            all.set(key, { draft, n })
           }
         }
       }
@@ -106,14 +113,28 @@ function readAll(userId: number): Map<string, MessageDraft> {
     // 読めないときは、sessionStorage には覚えていないものとして扱う。
   }
   // ページの中に覚えた分（sessionStorage に書けなかった分）を、上から重ねる。こちらのほうが新しい。
-  for (const [key, draft] of memory.get(userId) ?? []) {
-    if (isEmpty(draft)) {
+  for (const [key, entry] of memory.get(userId) ?? []) {
+    if (isEmpty(entry.draft)) {
       all.delete(key)
     } else {
-      all.set(key, draft)
+      all.set(key, entry)
     }
   }
   return all
+}
+
+function readAll(userId: number): Map<string, MessageDraft> {
+  return new Map([...readEntries(userId)].map(([key, entry]) => [key, entry.draft]))
+}
+
+// 表を sessionStorage に書く。書けなかったら投げる（呼ぶ側が、ページの中に覚える）。
+function storeEntries(userId: number, all: Map<string, Stored>): void {
+  if (all.size === 0) {
+    window.sessionStorage.removeItem(storageKey(userId))
+  } else {
+    const data = Object.fromEntries([...all].map(([key, entry]) => [key, { ...entry.draft, n: entry.n }]))
+    window.sessionStorage.setItem(storageKey(userId), JSON.stringify(data))
+  }
 }
 
 export function readMessageDraft(userId: number, conversationId: number): MessageDraft {
@@ -123,22 +144,25 @@ export function readMessageDraft(userId: number, conversationId: number): Messag
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
 export function writeMessageDraft(userId: number, conversationId: number, draft: MessageDraft): boolean {
+  // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
+  // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
+  if (isClosed(userId)) {
+    return true
+  }
   try {
     // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
     // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
-    const all = readAll(userId)
+    const all = readEntries(userId)
     if (isEmpty(draft)) {
       // 何も残っていない会話の分は、持たない。
       all.delete(String(conversationId))
     } else {
-      all.set(String(conversationId), draft)
+      // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
+      all.set(String(conversationId), { draft, n: logoutCount(userId) })
     }
-    if (all.size === 0) {
-      window.sessionStorage.removeItem(storageKey(userId))
-    } else {
-      window.sessionStorage.setItem(storageKey(userId), JSON.stringify(Object.fromEntries(all)))
-    }
+    storeEntries(userId, all)
     memory.delete(userId)
+    notifyChanged(userId)
     return true
   } catch {
     // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。ページの中に覚える。
@@ -148,9 +172,21 @@ export function writeMessageDraft(userId: number, conversationId: number, draft:
       mine = new Map()
       memory.set(userId, mine)
     }
-    mine.set(String(conversationId), makeDraft(draft.body, draft.pending, draft.returnedError))
+    mine.set(String(conversationId), {
+      draft: makeDraft(draft.body, draft.pending, draft.returnedError),
+      n: logoutCount(userId),
+    })
+    notifyChanged(userId)
     return false
   }
+}
+
+// 書きかけが変わった、というページの中の知らせ。detail は人の番号。
+// ログアウトの確かめ（LogoutButton）が、送れていないメッセージがなくなった（送れた・取り消した）ことに気づくのに使う。
+export const DRAFTS_CHANGED_EVENT = 'raisechat:drafts-changed'
+
+function notifyChanged(userId: number): void {
+  window.dispatchEvent(new CustomEvent<number>(DRAFTS_CHANGED_EVENT, { detail: userId }))
 }
 
 // 入力欄の文のうち、「送った文」とは別の書きかけ。
@@ -203,4 +239,56 @@ export function forgetSentMessage(userId: number, conversationId: number, client
 // その会話の書きかけを、全部消す。
 export function clearMessageDraft(userId: number, conversationId: number): void {
   writeMessageDraft(userId, conversationId, EMPTY)
+}
+
+// その人に、送れていないメッセージ（送っている最中・送れなかった＝薄いメッセージ）が、このタブに 1 つでもあるか。
+// ログアウトの前の確かめ（Q-68）に使う。
+export function hasUnsentMessages(userId: number): boolean {
+  for (const draft of readAll(userId).values()) {
+    if (draft.pending !== null) {
+      return true
+    }
+  }
+  return false
+}
+
+// その人の書きかけを、このタブから消す（ログアウト。Q-67）。ページの中に覚えた控えも消す。
+// 何か消したら true。
+//
+// olderThan を渡したとき（ほかのタブでログアウトしたとき。Q-69・Q-73）：
+//   回数 olderThan より前に書いた分だけを消し、それ以降に書いた分（ログアウトのあとに書いたもの）は残す。
+//   消す分のうち、送れていないメッセージ（薄いメッセージ）だけは残す（押したタブの確かめからは、このタブの
+//   中身が見えないため。Q-70）。残すのは送った文と合言葉だけで、入力欄の文と断られた理由は消す。
+// 渡さないとき（このタブで自分でログアウトしたとき）：全部消す。
+export function forgetMessageDrafts(userId: number, olderThan?: number): boolean {
+  const before = readEntries(userId)
+  const kept = new Map<string, Stored>()
+  let removed = false
+  for (const [key, entry] of before) {
+    if (olderThan !== undefined && entry.n >= olderThan) {
+      kept.set(key, entry)
+    } else if (olderThan !== undefined && entry.draft.pending !== null) {
+      kept.set(key, { draft: { body: '', pending: entry.draft.pending }, n: entry.n })
+      // 入力欄の文か理由があったなら、それは消した。
+      removed ||= entry.draft.body !== '' || entry.draft.returnedError !== undefined
+    } else {
+      removed = true
+    }
+  }
+  if (!removed) {
+    return false
+  }
+  memory.delete(userId)
+  try {
+    storeEntries(userId, kept)
+  } catch {
+    // sessionStorage に書けない・消せないときは、ページの中に覚える。
+    // 消した会話は空の書きかけとして覚え、sessionStorage に残った古い分より、こちらを使わせる。
+    const mine = new Map<string, Stored>()
+    for (const key of before.keys()) {
+      mine.set(key, kept.get(key) ?? { draft: EMPTY, n: 0 })
+    }
+    memory.set(userId, mine)
+  }
+  return true
 }

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { vi } from 'vitest'
 import App from '../App.tsx'
@@ -74,4 +74,37 @@ export function renderApp(path: string) {
 
 export function currentLocation(): string {
   return screen.getByTestId('location').textContent ?? ''
+}
+
+// ---- このタブに戻ってきた ----
+
+// このタブに戻ってきた（ウィンドウが focus を受けた）、を起こす。
+// 画面は「戻ってきたら読み直す」の受け取りを、表示が変わった少しあと（effect）に準備する
+// （たとえば、「サーバーに届きません」になってから、戻ってきたら読み直す受け取りを付ける画面がある）。
+// 表示が出た直後に合図を出すと、準備が間に合わずに聞きのがすことがある（全部のテストを同時に動かして重いと、まれに起きた）。
+// なので、先に、待っている準備（effect）を済ませてから合図を出す。
+export async function returnToTab(): Promise<void> {
+  await act(async () => {})
+  window.dispatchEvent(new Event('focus'))
+}
+
+// ---- ほかのタブ ----
+
+// 同じブラウザのほかのタブで、userId の人が自分で「ログアウト」を押してログアウトできた、を起こす（Q-69）。
+// ほかのタブは、ブラウザ全体（localStorage）の「その人がログアウトした回数」を 1 増やし、
+// ブラウザがこのタブに storage の知らせを送る（Q-69・Q-73）。
+export function simulateLogoutInOtherTab(userId: number): void {
+  const key = `raisechat:logged-out:${userId}`
+  const value = String(Number(window.localStorage.getItem(key) ?? '0') + 1)
+  window.localStorage.setItem(key, value)
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value, storageArea: window.localStorage }))
+  })
+}
+
+// このタブが閉じていた・止まっていた間に、ほかのタブで userId の人が自分でログアウトした、を起こす（知らせは届かない）。
+// 回数だけが増える。このタブが次に開いたとき・ログインの状態を確かめ直したときに気づく。
+export function simulateLogoutWhileAway(userId: number): void {
+  const key = `raisechat:logged-out:${userId}`
+  window.localStorage.setItem(key, String(Number(window.localStorage.getItem(key) ?? '0') + 1))
 }

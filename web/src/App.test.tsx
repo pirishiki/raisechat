@@ -13,6 +13,7 @@ import {
   stubServer,
   taro,
   type Handler,
+  returnToTab,
 } from './test/helpers.tsx'
 
 async function fillLogin(user: ReturnType<typeof userEvent.setup>, id: string, password: string) {
@@ -583,7 +584,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
     isLoggedIn = false
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
   })
@@ -608,7 +609,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
 
     isLoggedIn = true
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
     expect(currentLocation()).toBe('/workspaces/new')
@@ -623,7 +624,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
     fail = true
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await waitFor(() => expect(server.count('GET /api/me')).toBe(2))
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
@@ -643,7 +644,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     await fillLogin(user, 'taro', 'nagai-aikotoba-1')
 
     // 確かめ直しが出たあと、その答えが返る前にログインする。
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
@@ -730,7 +731,7 @@ describe('確かめ直しの細かい場面', () => {
     renderApp('/login')
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count('GET /api/me')).toBe(2))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -756,7 +757,7 @@ describe('確かめ直しの細かい場面', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('サーバーに届きません')
 
     fail = false
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count('GET /api/me')).toBe(2))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -772,7 +773,7 @@ describe('確かめ直しの細かい場面', () => {
     expect(screen.getByRole('status')).toHaveTextContent('読み込んでいます')
 
     // 確かめ直し（2 回目の呼び出し）は「ログインしていない」と答えるが、読み込み中なので何も変えない。
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.getByRole('status')).toHaveTextContent('読み込んでいます')
 
@@ -795,8 +796,8 @@ describe('確かめ直しの細かい場面', () => {
     renderApp('/workspaces/new')
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
 
-    window.dispatchEvent(new Event('focus')) // 1 つ目（遅い）
-    window.dispatchEvent(new Event('focus')) // 2 つ目（すぐ答える）
+    await returnToTab() // 1 つ目（遅い）
+    await returnToTab() // 2 つ目（すぐ答える）
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
 
     // 1 つ目の古い答え（ログインしていない）が、あとから届く。
@@ -816,7 +817,7 @@ describe('確かめ直しの細かい場面', () => {
     renderApp('/workspaces/new')
     const button = await screen.findByRole('button', { name: 'ログアウト' })
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await user.click(button)
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
 

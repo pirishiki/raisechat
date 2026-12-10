@@ -10,6 +10,7 @@ import {
   stubServer,
   taro,
   type Handler,
+  returnToTab,
 } from './test/helpers.tsx'
 
 // 「かたまり 5：招待リンク」のうち、オーナーの側の画面のテスト（F-24・F-31・S-05 の「設定」の入り口・S-07）。
@@ -586,7 +587,7 @@ describe('タブに戻ったときと、古い一覧（C-05）', () => {
     const before = server.count(LIST)
 
     table.invites.unshift(stored(3, TOKEN_3))
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_3), urlOf(TOKEN_1)]))
     expect(server.count(LIST)).toBe(before + 1)
@@ -603,7 +604,7 @@ describe('タブに戻ったときと、古い一覧（C-05）', () => {
     const before = server.count(LIST)
 
     fail = true
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count(LIST)).toBe(before + 1))
     await settle()
 

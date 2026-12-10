@@ -4,6 +4,7 @@ import type { User } from '../api/auth.ts'
 import { joinChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
 import { fetchMessages, type Message } from '../api/messages.ts'
+import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { firstChar } from '../lib/firstChar.ts'
 import {
@@ -17,6 +18,7 @@ import {
 import { formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { deliver, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
 
@@ -105,6 +107,8 @@ export function MessagePane({
   // （削除されていた・入っていなかった・見つからなかった・参加できた）。外側が、チャンネルの一覧を読み直す。
   onChannelsStale: () => void
 }) {
+  // この人のログアウトを送っている最中か（Q-72）。この間は、送らない（押したあとに送った文が、確かめなしで消えないように）。
+  const loggingOut = useAuth().loggingOutUserId === user.id
   // あとから動く処理（取り直し・送信の結果の知らせ）から呼ぶための、一番新しい onChannelsStale の写し。
   const staleRef = useRef(onChannelsStale)
   useEffect(() => {
@@ -572,6 +576,11 @@ export function MessagePane({
   }
 
   function send() {
+    // ログアウトを送っている最中は、送らない（Q-72）。理由は、入力欄の下に出ている。
+    // 画面の書き換えを待たずに確かめられる印を読む（押した直後に Enter を押しても止める）。
+    if (isLoggingOut(user.id)) {
+      return
+    }
     if (outboxRef.current !== null) {
       // 前の送信の返事を待っている・送れなかったメッセージが残っている。1 つずつ送る（Q-38）。
       return
@@ -607,7 +616,7 @@ export function MessagePane({
   // 「もう一度送る」。同じ合言葉で送り直す（じつは届いていたときも、2 つにならない）。
   function resend() {
     const current = outboxRef.current
-    if (current === null || current.status !== 'failed') {
+    if (current === null || current.status !== 'failed' || isLoggingOut(user.id)) {
       return
     }
     setOutbox({ ...current, status: 'sending' })
@@ -688,7 +697,7 @@ export function MessagePane({
                 <p role="alert" className="field-error">
                   送れませんでした
                 </p>
-                <button type="button" className="secondary" onClick={resend}>
+                <button type="button" className="secondary" onClick={resend} aria-disabled={loggingOut || undefined}>
                   もう一度送る
                 </button>
                 <button type="button" className="secondary" onClick={cancelOutbox}>
@@ -859,6 +868,7 @@ export function MessagePane({
           error={error}
           locked={outbox !== null}
           hasFailed={outbox !== null && outbox.status === 'failed'}
+          loggingOut={loggingOut}
           canRemember={canRemember}
           onChange={handleChange}
           onSend={send}
@@ -987,6 +997,7 @@ function Composer({
   error,
   locked,
   hasFailed,
+  loggingOut,
   canRemember,
   onChange,
   onSend,
@@ -1000,6 +1011,8 @@ function Composer({
   locked: boolean
   // 送れなかったメッセージが残っているか。
   hasFailed: boolean
+  // ログアウトを送っている最中か。この間は送れない（Q-72）。
+  loggingOut: boolean
   canRemember: boolean
   onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
   onSend: () => void
@@ -1037,7 +1050,11 @@ function Composer({
   }
 
   // 入力欄が指す説明の文。出ている文だけを指す（ない文を指さない）。
-  const describedBy = [error !== null ? 'composer-error' : null, hasFailed ? 'composer-blocked' : null]
+  const describedBy = [
+    error !== null ? 'composer-error' : null,
+    hasFailed ? 'composer-blocked' : null,
+    loggingOut ? 'composer-logging-out' : null,
+  ]
     .filter((id) => id !== null)
     .join(' ')
 
@@ -1058,7 +1075,7 @@ function Composer({
           readOnly={locked}
           placeholder="メッセージを書く"
         />
-        <button type="submit" className="primary" disabled={locked || cleanBody(body) === ''}>
+        <button type="submit" className="primary" disabled={locked || loggingOut || cleanBody(body) === ''}>
           送信
         </button>
       </div>
@@ -1070,6 +1087,11 @@ function Composer({
       {hasFailed && (
         <p id="composer-blocked" role="status" className="info-box">
           送れなかったメッセージがあります。「もう一度送る」か「取り消す」を選ぶと、次のメッセージを書けます。
+        </p>
+      )}
+      {loggingOut && (
+        <p id="composer-logging-out" role="status" className="info-box">
+          ログアウトしています。この間は、メッセージを送れません。
         </p>
       )}
       {!canRemember && (

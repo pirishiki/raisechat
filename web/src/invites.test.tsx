@@ -10,6 +10,7 @@ import {
   stubServer,
   taro,
   type Handler,
+  returnToTab,
 } from './test/helpers.tsx'
 
 // 「かたまり 5：招待リンク」のうち、招待リンクを開く側の画面のテスト（F-24・F-31・S-01・S-02・S-03）。
@@ -461,7 +462,7 @@ describe('招待から登録の画面に移ったあと、自分では送信せ�
 
     // ほかのタブでログインした。このタブは、登録の画面を出したまま。タブに戻る（focus）と確かめ直す。
     state.me = taro
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByText(ASK_JOIN)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '参加する' })).toBeEnabled()

@@ -44,14 +44,39 @@ export function WorkspacePage({ user }: { user: User }) {
   const workspaceId = parseId(params.workspaceId)
   const hasConversation = params.conversationId !== undefined
   const conversationId = parseId(params.conversationId)
+  // 中（WorkspaceView）が今「見つかりません」を出しているか（中が知らせる）。
+  const [viewNotFound, setViewNotFound] = useState(false)
+  // ワークスペースを切り替えたら、前の「見つかりません」を忘れる（中は作り直されて、もう一度サーバーに聞く）。
+  // 画面を出す計算の中で直す（React の「前の値と比べて状態を直す」書き方。effect で直すと、古い表示が一瞬出る）。
+  const [shownId, setShownId] = useState(workspaceId)
+  if (shownId !== workspaceId) {
+    setShownId(workspaceId)
+    setViewNotFound(false)
+  }
 
   // 番号の形が違う場所は、サーバーに聞くまでもなく「見つかりません」。
   if (workspaceId === null || (hasConversation && conversationId === null)) {
     return <NotFound />
   }
-  // key にワークスペースの番号を渡して、切り替えたら中の状態を作り直す
+  // 中（WorkspaceView）には key にワークスペースの番号を渡して、切り替えたら中の状態を作り直す
   // （前のワークスペースのチャンネルの一覧を、次のワークスペースの名前の下に出さないため）。
-  return <WorkspaceView key={workspaceId} user={user} workspaceId={workspaceId} conversationId={conversationId} />
+  // 左はしのワークスペースの列は、作り直しの外に置く。中といっしょに作り直すと、切り替えるために押した印が
+  // 消えて、フォーカスの行き場がなくなる（Q-71 の見張りで見つかった）。
+  // 中が「見つかりません」を出している間は、左はしの列を出さない（列を外に出す前と同じ見た目）。
+  // 中は外さない（見つからなかった会話が、招待などで見えるようになったら、そのまま切り替わるように）。
+  // 列の場所（1 番目）は、出さない間も空けておく（中の部品の場所が変わると、React が中を作り直してしまう）。
+  return (
+    <div className={viewNotFound ? undefined : 'ws-layout'}>
+      {!viewNotFound && <WorkspaceRail currentId={workspaceId} />}
+      <WorkspaceView
+        key={workspaceId}
+        user={user}
+        workspaceId={workspaceId}
+        conversationId={conversationId}
+        onNotFoundChange={setViewNotFound}
+      />
+    </div>
+  )
 }
 
 // ワークスペース 1 つの読み込みの状態。
@@ -84,10 +109,13 @@ function WorkspaceView({
   user,
   workspaceId,
   conversationId,
+  onNotFoundChange,
 }: {
   user: User
   workspaceId: number
   conversationId: number | null
+  // 「見つかりません」を出し始めた・やめたときに呼ぶ。外側が、左はしの列を出し入れする。
+  onNotFoundChange: (notFound: boolean) => void
 }) {
   const navigate = useNavigate()
   const { state: list, refresh, reload: reloadList } = useWorkspaces()
@@ -192,10 +220,39 @@ function WorkspaceView({
     }
   }, [load])
 
+  // 「もう一度試す」を押して、読み込んでいる最中か。
+  // この間は、同じボタンのまま名前を「読み込んでいます…」に変える（ボタンを消すと、押した人のフォーカスの行き場がなくなる。
+  // 古いメッセージを読むボタンと同じ決まり。機能定義書の F-11「押したものが消えるとき」）。
+  const [retrying, setRetrying] = useState(false)
+  // 読めたときにフォーカスを移す先（ワークスペースの名前の見出し）。
+  const workspaceHeadingRef = useRef<HTMLHeadingElement>(null)
+
   function retry() {
+    if (retrying) {
+      return
+    }
+    setRetrying(true)
     setState({ status: 'loading' })
     load()
   }
+
+  // 「もう一度試す」の結果が出たら：読めたときは、ボタンが消えるので、フォーカスをワークスペースの名前へ移す。
+  // 読めなかったときは、同じボタンが「もう一度試す」に戻るので、フォーカスはそのまま。
+  useEffect(() => {
+    if (!retrying || state.status === 'loading') {
+      return
+    }
+    if (state.status === 'ready') {
+      const heading = workspaceHeadingRef.current
+      // 会話のない場所（/w/3）では、読めた直後に会話の場所へ移るので、見出しはまだない。出てから移す
+      // （場所が変わると conversationId が変わり、ここがもう一度動く）。
+      if (heading === null) {
+        return
+      }
+      heading.focus()
+    }
+    setRetrying(false)
+  }, [retrying, state.status, conversationId])
 
   // すぐ届く知らせ。
   const { subscribe } = useRealtime()
@@ -513,6 +570,27 @@ function WorkspaceView({
     [addNotice, goGeneral, load],
   )
 
+  // 「見つかりません」の画面にする場所か。3 つある：
+  //   ワークスペースが見つからない／会話のない場所（/w/3）で、開ける会話が 1 つもない／
+  //   会話がこのワークスペースのものではない（サーバーに確かめて、見つからなかった）。
+  // そのことを外側（WorkspacePage）に知らせる。外側は、その間、左はしの列を出さない（列を外に出す前と同じ見た目）。
+  const currentProbeForNotFound = probe !== null && probe.id === conversationId ? probe : null
+  const notFound =
+    state.status === 'notFound' ||
+    (state.status === 'ready' &&
+      ((conversationId === null && general === null && visible.length === 0) ||
+        (conversationId !== null && conversation === null && currentProbeForNotFound?.status === 'notFound')))
+  // 画面に出すのと同じタイミング（useLayoutEffect）で知らせる。あとから知らせると、列が一瞬、横に出る。
+  useLayoutEffect(() => {
+    onNotFoundChange(notFound)
+  }, [notFound, onNotFoundChange])
+  // 「もう一度試す」のあと、読めたが「見つかりません」になった：見出しは出ないので、待つのをやめる
+  // （ページごと「見つかりません」の画面に変わる。フォーカスは、ページが変わったときと同じ扱い）。
+  // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
+  if (notFound && retrying) {
+    setRetrying(false)
+  }
+
   if (state.status === 'notFound') {
     return <NotFound />
   }
@@ -533,7 +611,18 @@ function WorkspaceView({
 
   let content
   if (state.status === 'loading') {
-    content = (
+    content = retrying ? (
+      // 「もう一度試す」を押したあと。下の「読めなかった」と同じ形（文 1 つとボタン 1 つ）にして、
+      // React が同じボタンをそのまま使うようにする（フォーカスがボタンに残る）。
+      <section className="ws-main ws-notice">
+        <p role="status" className="sub">
+          読み込んでいます…
+        </p>
+        <button type="button" className="secondary" onClick={retry} aria-disabled="true">
+          読み込んでいます…
+        </button>
+      </section>
+    ) : (
       <section className="ws-main ws-notice">
         <p role="status" className="sub">
           読み込んでいます…
@@ -662,7 +751,10 @@ function WorkspaceView({
       <>
         <aside className="ws-list">
           <div className="ws-name-row">
-            <h1 className="ws-name">{current.workspace.name}</h1>
+            {/* tabIndex -1：プログラムからフォーカスを移せる（「もう一度試す」で読めたあとの行き先）。 */}
+            <h1 className="ws-name" ref={workspaceHeadingRef} tabIndex={-1}>
+              {current.workspace.name}
+            </h1>
             {/* 設定への入り口は、オーナーにだけ出す（S-07。本当の守りは、サーバーと設定の画面の側にある）。 */}
             {current.isOwner && (
               <Link to={`/w/${workspaceId}/settings`} className="ws-settings-link">
@@ -707,12 +799,7 @@ function WorkspaceView({
     )
   }
 
-  return (
-    <div className="ws-layout">
-      <WorkspaceRail currentId={workspaceId} />
-      {content}
-    </div>
-  )
+  return content
 }
 
 // 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
@@ -998,8 +1085,22 @@ function ConversationHeader({
 // ワークスペースの列（左端）。入っているワークスペースの印を、入った順に並べる（F-21）。
 function WorkspaceRail({ currentId }: { currentId: number }) {
   const { state, refresh } = useWorkspaces()
+  const navRef = useRef<HTMLElement>(null)
+  // 「読み込み直す」を押したか。読めるとボタンが消えるので、フォーカスを、開いているワークスペースの印へ移す
+  // （読めなかったときは、同じボタンが残るので、フォーカスもそのまま）。
+  const focusAfterRefreshRef = useRef(false)
+  useEffect(() => {
+    if (!focusAfterRefreshRef.current || state.status !== 'ready') {
+      return
+    }
+    focusAfterRefreshRef.current = false
+    const nav = navRef.current
+    // 開いているワークスペースの印。一覧になければ（やめた・キックされた）、最初の印（なければ「+」）。
+    const target = nav?.querySelector<HTMLElement>('[aria-current="page"]') ?? nav?.querySelector<HTMLElement>('a')
+    target?.focus()
+  }, [state])
   return (
-    <nav aria-label="ワークスペース" className="ws-rail">
+    <nav aria-label="ワークスペース" className="ws-rail" ref={navRef}>
       {state.status === 'ready' && (
         <ul>
           {state.workspaces.map((w) => (
@@ -1023,7 +1124,10 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
         <button
           type="button"
           className="ws-badge ws-badge-retry"
-          onClick={refresh}
+          onClick={() => {
+            focusAfterRefreshRef.current = true
+            refresh()
+          }}
           aria-label="ワークスペースの一覧を読み込み直す"
           title={
             state.failure === 'userChanged'

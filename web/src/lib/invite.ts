@@ -3,6 +3,7 @@
 import { INVITE_TOKEN_PATTERN } from '../api/invites.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { safeNext } from './next.ts'
+import { isClosed, logoutCount, noteWritten } from './tabGuard.ts'
 
 // 使えないリンクのときに出す文（機能定義書の F-24・F-31）。
 export const INVITE_UNUSABLE_MESSAGE = 'この招待リンクは使えません。オーナーに新しいリンクをもらってください。'
@@ -87,7 +88,12 @@ export const AUTO_JOIN_TTL_MS = 5 * 60 * 1000
 
 export function markAutoJoin(token: string, userId: number): void {
   try {
-    window.sessionStorage.setItem(AUTO_JOIN_KEY, JSON.stringify({ token, userId, at: Date.now() }))
+    // n は、置いたときのその人のログアウトの回数（Q-73）。ログインした直後に置く印なので、そのあとの確かめで
+    // 「ログアウトより前の古い印」と間違えて消さないように、今の回数を入れておく。
+    window.sessionStorage.setItem(
+      AUTO_JOIN_KEY,
+      JSON.stringify({ token, userId, at: Date.now(), n: logoutCount(userId) }),
+    )
   } catch {
     // 置けなくても、動きは変えない（招待の画面が、確かめを出す）。
   }
@@ -162,8 +168,16 @@ export function readPendingCreateKey(userId: number, workspaceId: number): strin
 // 合言葉を覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す。newWorkspaceDraft.ts の writeDraft と同じ流儀）。
 export function writePendingCreateKey(userId: number, workspaceId: number, key: string): boolean {
+  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
+  // 画面はもう消えるところなので、「覚えておけません」の知らせは出さない（true を返す。ほかの書く部品と同じ）。
+  // 送っても、サーバーが「ログインしていない」と断る。
+  if (isClosed(userId)) {
+    return true
+  }
   try {
     window.sessionStorage.setItem(pendingKeyName(userId, workspaceId), key)
+    // 書いたときのログアウトの回数を覚える（Q-73）。
+    noteWritten(userId, pendingKeyName(userId, workspaceId))
     return true
   } catch {
     // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。

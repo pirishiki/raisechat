@@ -12,6 +12,7 @@ import {
   stubServer,
   type Handler,
   type Handlers,
+  returnToTab,
 } from './test/helpers.tsx'
 
 // 「かたまり 3：メッセージを送る」の画面のテスト（F-11・C-04・C-05・C-07・C-10・C-11・S-05）。
@@ -935,7 +936,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     renderApp('/w/3/c/7')
     await expectSeqs([1, 2])
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await expectSeqs([1, 2, 3])
     expect(server.count(afterKey(2))).toBe(1)
@@ -963,7 +964,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     renderApp('/w/3/c/7')
     await expectSeqs([1, 2])
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count(afterKey(2))).toBe(1))
 
     expect(seqsShown()).toEqual([1, 2])
@@ -971,7 +972,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     expect(screen.queryByText(UNREACHABLE)).not.toBeInTheDocument()
 
     fail = false
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await expectSeqs([1, 2, 3])
     expect(server.count(afterKey(2))).toBe(2)
@@ -983,7 +984,7 @@ describe('新しい分の取り直し（F-11「取り直しで抜けを作らな
     renderApp('/w/3/c/7')
     await expectSeqs([1])
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count(afterKey(1))).toBe(1))
 
     expect(seqsShown()).toEqual([1])

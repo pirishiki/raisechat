@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
@@ -12,6 +12,7 @@ import {
   stubServer,
   taro,
   type Handler,
+  returnToTab,
 } from './test/helpers.tsx'
 
 // 「かたまり 2：ワークスペースを作る」の画面のテスト（F-02・F-21・S-02・S-04・S-05）。
@@ -386,6 +387,8 @@ describe('2 つ目のワークスペース（切り替え）', () => {
 
     await user.click(within(navigation()).getByRole('link', { name: '開発チーム' }))
     await screen.findByRole('heading', { name: '開発チーム' })
+    // 切り替えても、左はしの列は作り直さないので、押した印にフォーカスが残る（focusScenes.test.tsx の表）。
+    expect(within(navigation()).getByRole('link', { name: '開発チーム' })).toHaveFocus()
     expect(currentLocation()).toMatch(/^\/w\/3(\/c\/7)?$/)
     expect(within(navigation()).getByRole('link', { name: '開発チーム' })).toHaveAttribute('aria-current', 'page')
     expect(within(navigation()).getByRole('link', { name: 'デザイン' })).not.toHaveAttribute('aria-current')
@@ -457,6 +460,8 @@ describe('見つからないとき（C-02）', () => {
 
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
+    // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
+    expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -485,6 +490,8 @@ describe('見つからないとき（C-02）', () => {
 
       expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
       expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
+      // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
+      expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
     },
   )
 })
@@ -504,6 +511,8 @@ describe('会話の番号が違うとき（C-02）', () => {
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
     expect(screen.queryByRole('heading', { name: '# general' })).not.toBeInTheDocument()
+    // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
+    expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
   })
 })
 
@@ -699,6 +708,8 @@ describe('ほかのタブで作ったワークスペース（開いたままの�
     expect(within(navigation()).queryByRole('link', { name: 'デザイン' })).not.toBeInTheDocument()
 
     all = twoTeams
+    // 戻ってきたの受け取りの準備（effect）が済んでから合図を出す（returnToTab と同じ理由）。
+    await act(async () => {})
     comeBack()
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
@@ -720,7 +731,7 @@ describe('ほかのタブで作ったワークスペース（開いたままの�
     await screen.findByRole('heading', { name: '# general' })
 
     fail = true
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await waitFor(() => expect(server.count('GET /api/workspaces')).toBe(2))
     await settle()
 
@@ -747,11 +758,12 @@ describe('ほかのタブでログアウト・別の人でログインしたと�
     expect(within(navigation()).getByRole('link', { name: '開発チーム' })).toBeInTheDocument()
 
     who = 'jiro'
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     // 新しい人の答えが返る前から、前の人の名前は出ていない。
-    await waitFor(() => expect(server.count('GET /api/workspaces/3')).toBe(2))
-    expectGone('開発チーム')
+    // （読み直しの回数は目印にしない。戻ってきたときの読み直しが、人の確かめより先に 2 回目になることがあるため。）
+    await waitFor(() => expectGone('開発チーム'))
+    expect(server.count('GET /api/workspaces/3')).toBeGreaterThanOrEqual(2)
     expect(screen.queryByRole('heading', { name: '# general' })).not.toBeInTheDocument()
 
     jiroList.resolve(json(200, { workspaces: [ws(9, '別のチーム')] }))
@@ -772,7 +784,7 @@ describe('ほかのタブでログアウト・別の人でログインしたと�
     await screen.findByRole('heading', { name: '# general' })
 
     online = false
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
     expectGone('開発チーム')
@@ -970,6 +982,8 @@ describe('メインの画面の読み込みの失敗', () => {
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
     expect(server.count('GET /api/workspaces/3')).toBe(2)
+    // 押した「もう一度試す」は消えるので、フォーカスはワークスペースの名前へ（focusScenes.test.tsx の表）。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '開発チーム', level: 1 })).toHaveFocus())
   })
 
   it('一覧だけ読み込めなかったときは、nav に読み込み直すボタンを出し、メインの中身はそのまま出す。押すと一覧をもう一度呼ぶ', async () => {
@@ -991,6 +1005,8 @@ describe('メインの画面の読み込みの失敗', () => {
 
     expect(await within(navigation()).findByRole('link', { name: '開発チーム' })).toBeInTheDocument()
     expect(server.count('GET /api/workspaces')).toBe(2)
+    // 押したボタンは消えるので、フォーカスは開いているワークスペースの印へ（focusScenes.test.tsx の表）。
+    await waitFor(() => expect(within(navigation()).getByRole('link', { name: '開発チーム' })).toHaveFocus())
     expect(screen.getByRole('heading', { name: '# general' })).toBeInTheDocument()
   })
 })
@@ -1261,7 +1277,7 @@ describe('この画面が誰のつもりかを、サーバーに伝える（C-11
 
     // 返事が届く前に、ほかのタブで次郎がログインし、このタブに戻ってきた。
     who = 'jiro'
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
 
     // 太郎の送信の返事（太郎として作れた）が、あとから届く。
@@ -1289,7 +1305,7 @@ describe('この画面が誰のつもりかを、サーバーに伝える（C-11
     await user.click(await screen.findByRole('button', { name: 'ログアウト' }))
 
     who = 'jiro'
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
 
     // 太郎のログアウトの返事（太郎の札は消えた）が、あとから届く。次郎は、ログインしたまま。
@@ -1319,7 +1335,7 @@ describe('この画面が誰のつもりかを、サーバーに伝える（C-11
     // ログアウトがサーバーに届いてから、このタブの確かめ直しを動かす。
     await waitFor(() => expect(server.count('POST /api/logout')).toBe(1))
 
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
     expect(currentLocation()).toBe('/login')
@@ -1345,12 +1361,12 @@ describe('この画面が誰のつもりかを、サーバーに伝える（C-11
 
     // ほかのタブで次郎がログインし、このタブが次郎の画面になった。
     who = 'jiro'
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     expect(await screen.findByText('鈴木 次郎')).toBeInTheDocument()
 
     // 次郎のログインが切れた（次郎は、このタブで「ログアウト」を押していない）。
     who = null
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
     expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew&for=2')
@@ -1416,7 +1432,7 @@ describe('ログインが切れた画面の戻り先は、同じ人にだけ使�
     await screen.findByRole('heading', { name: '# general' })
 
     who = null
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await screen.findByRole('heading', { name: 'ログイン' })
     return server
   }
@@ -1471,12 +1487,12 @@ describe('ログインが切れた画面の戻り先は、同じ人にだけ使�
     renderApp('/w/3/c/7')
     await screen.findByRole('heading', { name: '# general' })
     who = null
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
     await screen.findByRole('heading', { name: 'ログイン' })
     const before = server.count('GET /api/workspaces/3')
 
     who = 'jiro'
-    window.dispatchEvent(new Event('focus'))
+    await returnToTab()
 
     await expectLocation('/w/9/c/11')
     expect(server.count('GET /api/workspaces/3')).toBe(before)

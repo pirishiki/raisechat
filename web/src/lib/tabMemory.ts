@@ -1,0 +1,173 @@
+// ログアウトしたときに、このタブに覚えた「その人の分」を消す（機能定義書の F-02「ログアウトで、ブラウザに覚えたものを消す」・
+// 「同じブラウザのほかのタブ」、Q-67・Q-69・Q-70・Q-73）。
+//
+// 覚えたものは、どれも sessionStorage に「raisechat:種類:人の番号[:ワークスペースの番号]」の名前で置いてある。
+// 消すときは、下の USER_KEY_KINDS の種類を全部探す。新しい種類を足したら、ここにも足すこと
+// （足し忘れると、ログアウトしても残る。web/src/test/rules.test.ts が、lib の中の名前と、この一覧を突き合わせる）。
+//
+// ほかのタブへの知らせ：
+//   ブラウザ全体（localStorage）に「その人が自分でログアウトした回数」を数える（tabGuard.ts の logoutCount）。
+//   ログアウトするたびに 1 増やす。ほかのタブには、ブラウザが storage という知らせを送る（AuthProvider が受け取る）。
+//   タブに覚えるものには、1 つずつ「書いたときの回数」が付いている（tabGuard.ts の noteWritten・messageDrafts.ts）。
+//   知らせを受けたタブ・止まっていて受けられなかったタブ（あとで確かめ直したときに気づく）は、
+//   今の回数より前に書いたものだけを消す（ログアウトのあとに書いたものは消さない）。
+//   時刻で比べないのは、PC の時計が戻ると、比べる向きが逆になるため。
+
+import { forgetMessageDrafts } from './messageDrafts.ts'
+import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
+
+// 人ごとに覚える種類。名前は「raisechat:種類:人の番号」で始まる。
+// message-drafts は、会話ごとに回数を持ち、送れていない分を残すことがあるので、別に扱う（forgetMessageDrafts）。
+export const USER_KEY_KINDS = [
+  'message-drafts',
+  'new-workspace-draft',
+  'new-channel-draft',
+  'channel-notices',
+  'known-channels',
+  'invite-create-key',
+] as const
+
+// 人ごとに分けて覚えないもの・この仕組み自身が使うもの（消す一覧に入れない理由つき）。rules.test.ts が、この一覧も使う。
+export const NOT_USER_KEY_KINDS: Record<string, string> = {
+  'last-place': 'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）',
+  'invite-auto-join': '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す',
+  written: 'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す',
+  'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',
+  'invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+}
+
+const AUTO_JOIN_KEY = 'raisechat:invite-auto-join'
+
+// その人の、message-drafts 以外の名前を、このタブの sessionStorage から全部集める。
+function userKeyNames(userId: number): string[] {
+  const storage = window.sessionStorage
+  const names: string[] = []
+  for (let i = 0; i < storage.length; i++) {
+    const name = storage.key(i)
+    if (name === null) {
+      continue
+    }
+    for (const kind of USER_KEY_KINDS) {
+      if (kind === 'message-drafts') {
+        continue
+      }
+      // 「raisechat:種類:12」と「raisechat:種類:12:3」は、人 12 のもの。「raisechat:種類:123」は別の人。
+      const prefix = `raisechat:${kind}:${userId}`
+      if (name === prefix || name.startsWith(`${prefix}:`)) {
+        names.push(name)
+      }
+    }
+  }
+  return names
+}
+
+// 招待の「そのまま参加する」印が、その人のもので、回数 olderThan より前に置かれたものなら消す（なければ全部の回数で消す）。
+function forgetAutoJoin(userId: number, olderThan?: number): boolean {
+  const raw = window.sessionStorage.getItem(AUTO_JOIN_KEY)
+  if (raw === null) {
+    return false
+  }
+  const data: unknown = JSON.parse(raw)
+  if (typeof data !== 'object' || data === null) {
+    return false
+  }
+  const record = data as Record<string, unknown>
+  if (record.userId !== userId) {
+    return false
+  }
+  const n = typeof record.n === 'number' ? record.n : 0
+  if (olderThan !== undefined && n >= olderThan) {
+    return false
+  }
+  window.sessionStorage.removeItem(AUTO_JOIN_KEY)
+  return true
+}
+
+// このタブで自分でログアウトしたとき：このタブから、その人の分を全部消し、このあと書かせない印を付ける。
+export function forgetUserInTab(userId: number): void {
+  // 先に印を付ける。消している途中・消したあとに来た書き込みを止めるため。
+  closeUser(userId)
+  forgetMessageDrafts(userId)
+  try {
+    for (const name of userKeyNames(userId)) {
+      window.sessionStorage.removeItem(name)
+    }
+    forgetAutoJoin(userId)
+    writeWritten(userId, new Map())
+  } catch {
+    // 読めない・消せないとき。書かせない印は付いているので、このページの間は、新しく書かれない。
+  }
+}
+
+// ほかのタブに「この人が自分でログアウトした」と知らせる：ログアウトした回数を 1 増やす。
+export function announceLogout(userId: number): void {
+  try {
+    window.localStorage.setItem(logoutMarkKey(userId), String(logoutCount(userId) + 1))
+  } catch {
+    // 増やせないとき：ほかのタブは、そのタブに戻ったときにログインの画面に移る（今までどおり）が、書きかけは残る。
+  }
+}
+
+// ほかのタブでの（このタブが知らないうちの）ログアウトより前に書いたものを、このタブから消す
+// （送れていないメッセージは残す。Q-70）。何か消したら true。
+export function consumeLogoutMark(userId: number): boolean {
+  const count = logoutCount(userId)
+  if (count === 0) {
+    return false
+  }
+  let removed = forgetMessageDrafts(userId, count)
+  try {
+    const written = readWritten(userId)
+    for (const name of userKeyNames(userId)) {
+      // 回数を覚えていないもの（前の版が書いた・書けなかった）は、0 で書いたものとして扱う。
+      if ((written.get(name) ?? 0) < count) {
+        window.sessionStorage.removeItem(name)
+        written.delete(name)
+        removed = true
+      }
+    }
+    writeWritten(userId, written)
+    removed = forgetAutoJoin(userId, count) || removed
+  } catch {
+    // 読めない・消せないとき：消せた分だけ。
+  }
+  return removed
+}
+
+// ほかのタブで、その人が自分でログアウトした知らせを受けたとき：古い分を消し、このあとの書き込みも止める
+// （このタブでも、その人はもうログインしていない。遅れて届く返事で、消したものを生き返らせない）。
+export function receiveLogout(userId: number): void {
+  consumeLogoutMark(userId)
+  closeUser(userId)
+}
+
+// このタブが覚えている人の番号を、全部集める（sessionStorage の名前から）。
+function usersInTab(): Set<number> {
+  const users = new Set<number>()
+  const storage = window.sessionStorage
+  for (let i = 0; i < storage.length; i++) {
+    const match = /^raisechat:[a-z-]+:([1-9]\d*)(?::|$)/.exec(storage.key(i) ?? '')
+    if (match !== null) {
+      users.add(Number(match[1]))
+    }
+  }
+  return users
+}
+
+// このタブが覚えている全部の人について、consumeLogoutMark をする（開いたとき・確かめ直したとき）。
+export function sweepLogoutMarks(): void {
+  try {
+    for (const userId of usersInTab()) {
+      consumeLogoutMark(userId)
+    }
+  } catch {
+    // 読めないなら、消すものも読めない。
+  }
+}
+
+// storage の知らせの名前から、ログアウトの回数の人の番号を取り出す。その名前でなければ null。
+export function userIdFromLogoutMark(name: string | null): number | null {
+  const match = /^raisechat:logged-out:([1-9]\d*)$/.exec(name ?? '')
+  return match === null ? null : Number(match[1])
+}

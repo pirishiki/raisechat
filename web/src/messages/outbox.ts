@@ -7,8 +7,9 @@
 //   出ている部品がなくても、結果は覚える場所（messageDrafts）に書くので、次に開いたときに正しく出る。
 
 import { sendMessage, type Message } from '../api/messages.ts'
-import { forgetSentMessage, returnPendingToDraft } from '../lib/messageDrafts.ts'
+import { forgetSentMessage, readMessageDraft, returnPendingToDraft } from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { generation, isClosed } from '../lib/tabGuard.ts'
 
 // 入っていないパブリックチャンネルに送って、断られたときの文（F-22）。
 // 会話の列が、「参加し直したら、この理由を消す」ために、同じ文かどうかを見る。
@@ -72,6 +73,8 @@ export async function deliver(
     return
   }
   inFlight.add(key)
+  // 送ったときの「この人の分を消した回数」（世代）。返事のときに変わっていたら、その間にログアウトして消している（Q-67）。
+  const sentGeneration = generation(userId)
 
   let result: OutboxResult
   try {
@@ -124,6 +127,39 @@ export async function deliver(
     }
   } catch {
     result = { kind: 'failed' }
+  }
+
+  // 返事を待っている間に、この人の分をログアウトで消していた（このタブで押した・ほかのタブで押した）。
+  // 断られた文を入力欄に書き戻すと、消した文が生き返る。なので、文は戻さない。
+  if (generation(userId) !== sentGeneration) {
+    inFlight.delete(key)
+    // まだログインしていない（書かせない印が付いたまま）：覚える場所にも書かず、画面にも知らせない。
+    if (isClosed(userId)) {
+      return
+    }
+    // 同じ人がログインし直したあと。ほかのタブでのログアウトでは、送れていない分を残している（Q-70）。
+    // その薄いメッセージは、今「送っています…」で出ている。知らせないと、そのまま止まり、入力欄も使えない。
+    // 覚えてある送信が、この送信のままのときだけ知らせる（自分でログアウトしたタブでは消してあるので、知らせない）。
+    const stored = readMessageDraft(userId, conversationId).pending
+    if (stored === null || stored.clientKey !== pending.clientKey) {
+      return
+    }
+    let late: OutboxResult
+    if (result.kind === 'sent') {
+      // 送れていた：今までどおり、合言葉を忘れて「送れた」と知らせる（消すだけなので、生き返らせることはない）。
+      forgetSentMessage(userId, conversationId, pending.clientKey)
+      late = result
+    } else {
+      // 断られた・届かなかった：文は戻さず、「送れなかった」として知らせる（「もう一度送る」「取り消す」が出る）。
+      // もう一度送れば、そのときの返事で、直す必要があれば理由が出る。
+      late = { kind: 'failed' }
+    }
+    window.dispatchEvent(
+      new CustomEvent<OutboxDetail>(OUTBOX_EVENT, {
+        detail: { userId, conversationId, clientKey: pending.clientKey, result: late },
+      }),
+    )
+    return
   }
 
   // 知らせる前に、覚える場所を結果に合わせる。知らせを受ける部品が出ていなくても、次に開いたときに正しく出る。
