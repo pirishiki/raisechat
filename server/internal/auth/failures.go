@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -336,9 +337,12 @@ func (t *loginTurn) release() {
 	// 元の ctx が終わっていても（相手がいなくなった、など）、札は返す。
 	ctx, cancel := context.WithTimeout(context.Background(), turnReleaseTimeout)
 	defer cancel()
-	_ = releaseTurnScript.Run(ctx, f.rdb,
+	if err := releaseTurnScript.Run(ctx, f.rdb,
 		[]string{f.turnKey(t.loginID), f.doneKey(t.loginID, t.token)},
-		t.token, f.doneTTL().Milliseconds()).Err()
+		t.token, f.doneTTL().Milliseconds()).Err(); err != nil {
+		// 「その ID のログインが、しばらく待たされた」原因を、あとで追えるように残す。ID そのものは書かない。
+		slog.Debug("順番の札を返せませんでした。札は期限で消えます", "error", err)
+	}
 }
 
 // runScript は、台本を動かして、返ってきた数を返す。

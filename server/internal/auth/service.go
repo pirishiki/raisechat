@@ -324,26 +324,35 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 		return User{}, Session{}, err
 	}
 
-	// 古い札を捨て、新しい札を作る。まとめて確定する。
+	session, err := s.replaceSession(ctx, user.ID, oldToken, now)
+	if err != nil {
+		// ログに残ったときに、「間違いの数はもう 0 に戻っている」場面だと分かるようにする。
+		return User{}, Session{}, fmt.Errorf("間違いの記録を消したあとで、ログインの札を作れませんでした（間違いの数は 0 に戻っています）: %w", err)
+	}
+	return user, session, nil
+}
+
+// replaceSession は、古い札を捨て、新しい札を作る。まとめて確定する。
+func (s *Service) replaceSession(ctx context.Context, userID int64, oldToken string, now time.Time) (Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return User{}, Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
+		return Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if oldToken != "" {
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(oldToken)); err != nil {
-			return User{}, Session{}, fmt.Errorf("古い札を消せません: %w", err)
+			return Session{}, fmt.Errorf("古い札を消せません: %w", err)
 		}
 	}
-	session, err := insertSession(ctx, tx, user.ID, now)
+	session, err := insertSession(ctx, tx, userID, now)
 	if err != nil {
-		return User{}, Session{}, err
+		return Session{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return User{}, Session{}, fmt.Errorf("ログインを確定できません: %w", err)
+		return Session{}, fmt.Errorf("ログインを確定できません: %w", err)
 	}
-	return user, session, nil
+	return session, nil
 }
 
 // Logout は、その札だけを使えなくする（その端末だけのログアウト）。
