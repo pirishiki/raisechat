@@ -43,14 +43,16 @@ jobs:
         working-directory: server
         run: go vet ./...
 
-      - name: DB を立ち上げる（pg_bigm 入り）
-        run: docker compose up -d --build --wait db
+      - name: DB（pg_bigm 入り）と Redis を立ち上げる
+        run: docker compose up -d --build --wait db redis
 
       - name: テスト
         working-directory: server
         env:
           # docker-compose.yml の手元用の値と同じ。秘密ではない
           RAISECHAT_TEST_DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat_test
+          # テスト用は、Redis の中の 1 番の場所（末尾の /1）。ふだん使う 0 番とは分けてある
+          RAISECHAT_TEST_REDIS_URL: redis://127.0.0.1:6380/1
         # -race は、同時に動く処理どうしのぶつかりを見つける
         run: go test -race ./...
 

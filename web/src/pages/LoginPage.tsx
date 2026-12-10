@@ -22,6 +22,10 @@ function errorMessage(error: ApiError): string {
       const minutes = Math.max(1, Math.ceil((error.retryAfterSeconds ?? 0) / 60))
       return `間違いが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`
     }
+    case 'login_unavailable':
+      // サーバーが、間違いの数を確かめられない（Redis に届かない）ので、ログインを止めている（F-02）。
+      // パスワードが合っているかは、まだ確かめられていない。入力は残して、もう一度押してもらう。
+      return '今はログインできません。少ししてから、もう一度「ログイン」を押してください。'
     default:
       return error.message !== '' ? error.message : 'ログインできませんでした。少ししてから、もう一度試してください。'
   }

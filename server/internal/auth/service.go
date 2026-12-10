@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,8 +32,10 @@ const (
 	lockDuration = 15 * time.Minute
 	// 最後の間違いからこれだけたったら、回数を 0 として数え直す。
 	failureWindow = 15 * time.Minute
-	// 間違いの記録を残す長さ。これより古く、止めてもいない行は片づける。
-	failureKeep = 24 * time.Hour
+	// 間違いの記録を、意味を持つ最後の時刻（止めている時刻と、数え直す時刻の、遅いほう）から、
+	// さらにこれだけ残してから Redis に消させる。サーバーと Redis の時計が少しずれていても、まだ要る記録を消さないための余裕。
+	// 「止めているか」「数え直すか」は、記録に書いた時刻で決めるので、残っていても決まりは変わらない。
+	failureKeepGrace = time.Hour
 	// 片づけで札を消すのは、期限からこれだけたったあと。
 	// サーバーが 2 つあって時計が少しずれていても、進んでいるほうが、まだ使える札を消さないようにする。
 	// 切れた札は、確かめるときに毎回期限を見て断っているので、消すのが遅れても使えるようにはならない。
@@ -91,9 +94,11 @@ type Session struct {
 
 // Service は、登録・ログイン・ログアウトの処理。
 type Service struct {
-	pool   *pgxpool.Pool
-	params HashParams
-	now    func() time.Time
+	pool *pgxpool.Pool
+	// ログインを間違えた記録の置き場（Redis）。
+	failures *FailureStore
+	params   HashParams
+	now      func() time.Time
 	// パスワードの計算の順番待ち。入れられたら計算してよく、終わったら取り出す。
 	slots chan struct{}
 	// 登録のない ID でログインされたときに、代わりに確かめる相手。
@@ -107,7 +112,7 @@ type Service struct {
 }
 
 // NewService は Service を作る。now は「今の時刻」を返す関数（テストでは時刻を進められるものを渡す）。
-func NewService(pool *pgxpool.Pool, params HashParams, now func() time.Time) (*Service, error) {
+func NewService(pool *pgxpool.Pool, failures *FailureStore, params HashParams, now func() time.Time) (*Service, error) {
 	dummy := make([]byte, 16)
 	if _, err := rand.Read(dummy); err != nil {
 		return nil, fmt.Errorf("乱数を作れません: %w", err)
@@ -118,6 +123,7 @@ func NewService(pool *pgxpool.Pool, params HashParams, now func() time.Time) (*S
 	}
 	return &Service{
 		pool:      pool,
+		failures:  failures,
 		params:    params,
 		now:       now,
 		slots:     make(chan struct{}, hashSlots),
@@ -199,57 +205,57 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 	}
 	password := NormalizePassword(rawPassword)
 
-	// パスワードの計算の順番を、DB の鍵より先に取る。
-	// 逆にすると、順番を待っている間ずっと DB のつなぎと鍵を持ったままになる。
-	release, err := s.acquireSlot(ctx)
+	// その ID の順番の札を Redis で取り、今の間違いの記録を読む（DB 設計書の「3.1 Redis に置くもの」）。
+	// 札は、結果を書くまで持つ。同じ ID のログインが同時に来ても、ここで 1 つずつ順番になり、
+	// 「まだ 4 回」と見た人が何人も同時にパスワードを試す、ということが起きない。
+	// Redis に届かないときは、ここで ErrLoginUnavailable が返り、パスワードは確かめない。
+	turn, record, err := s.failures.begin(ctx, loginID)
 	if err != nil {
 		return User{}, Session{}, err
 	}
-	defer release()
+	// 途中で帰るとき（止めている・DB の失敗など）に、札を返す。結果を書いたあとなら、何もしない。
+	defer turn.release()
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// 間違いの記録の行を、なければ作り、あれば鍵をかけて読む。1 つの文でやる。
-	// 「DO UPDATE SET login_id = 同じ値」は中身を変えないが、行に鍵をかけて RETURNING で読めるようにするためのもの。
-	// 鍵はこのトランザクションが終わるまで持つ。同じ ID のログインが同時に来ても、ここで 1 つずつ順番になり、
-	// 「まだ 4 回」と見た人が何人も同時にパスワードを試す、ということが起きない。
-	var (
-		failCount    int
-		lockedUntil  *time.Time
-		lastFailedAt time.Time
-	)
-	err = tx.QueryRow(ctx,
-		`INSERT INTO login_failures (login_id, fail_count, last_failed_at) VALUES ($1, 0, $2)
-		 ON CONFLICT (login_id) DO UPDATE SET login_id = EXCLUDED.login_id
-		 RETURNING fail_count, locked_until, last_failed_at`,
-		loginID, s.now()).Scan(&failCount, &lockedUntil, &lastFailedAt)
-	if err != nil {
-		return User{}, Session{}, fmt.Errorf("間違いの記録を読めません: %w", err)
-	}
-
-	// 時刻は、鍵を取ったあとに読む（鍵を待っている間に進んだ分を入れるため）。
+	// 時刻は、札を取ったあとに読む（札を待っている間に進んだ分を入れるため）。
 	now := s.now()
 
 	// 止めている間は、パスワードを確かめずに断る（正しいパスワードでも入れない）。
-	// ここで終わると、上で作ったばかりの行も取り消されるが、止めているなら行は前からあるので困らない。
-	if lockedUntil != nil && lockedUntil.After(now) {
-		return User{}, Session{}, &LockedError{RetryAfter: lockedUntil.Sub(now)}
+	if record.lockedUntil.After(now) {
+		return User{}, Session{}, &LockedError{RetryAfter: record.lockedUntil.Sub(now)}
 	}
+	failCount := record.count
 	// 最後の間違いから時間がたっていたら、数え直す。
-	if now.Sub(lastFailedAt) >= failureWindow {
+	if now.Sub(record.lastFailedAt) >= failureWindow {
 		failCount = 0
 	}
+
+	// 札を持ったまま待てる長さに、上限を付ける（札の期限より短い）。
+	// 下の順番待ちや DB の返事がこれより遅いときは、札の期限が切れる前に、あきらめる。
+	holdCtx, cancelHold := context.WithTimeout(ctx, s.failures.turnHold)
+	defer cancelHold()
+	// tooSlow は、上の上限に当たって止まったのかを返す（相手がいなくなって止まったのとは分ける）。
+	tooSlow := func() bool { return holdCtx.Err() != nil && ctx.Err() == nil }
+
+	// パスワードの計算の順番を待つ。札を取ったあとに待つのは、同じ ID に同時にたくさん送られたときに、
+	// 札を待っている処理が計算の順番（4 つ）までふさいで、ほかの人のログイン・登録を待たせないようにするため
+	// （札を待つ処理は、計算の順番を持たない。計算の順番を持つのは、ID ごとに 1 つだけ）。
+	release, err := s.acquireSlot(holdCtx)
+	if err != nil {
+		if tooSlow() {
+			return User{}, Session{}, unavailable("パスワードの計算の順番を待てません", err)
+		}
+		return User{}, Session{}, err
+	}
+	// 順番は、計算が終わったらすぐに譲る（下で呼ぶ）。途中で帰るときのために、defer でも呼ぶ（2 回呼んでも、譲るのは 1 回）。
+	releaseSlot := sync.OnceFunc(release)
+	defer releaseSlot()
 
 	var (
 		user User
 		hash string
 	)
 	found := true
-	err = tx.QueryRow(ctx,
+	err = s.pool.QueryRow(holdCtx,
 		`SELECT id, login_id, display_name, password_hash FROM users WHERE login_id = $1`,
 		loginID).Scan(&user.ID, &user.LoginID, &user.DisplayName, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -257,7 +263,17 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 		found = false
 		hash = s.dummyHash
 	} else if err != nil {
+		if tooSlow() {
+			return User{}, Session{}, unavailable("ユーザーを読むのが遅すぎます", err)
+		}
 		return User{}, Session{}, fmt.Errorf("ユーザーを読めません: %w", err)
+	}
+
+	// 計算の直前に、札がまだ自分のものかを確かめて、期限をのばす。
+	// ここまでに札の期限が切れていたら、計算しない（札を持たない処理が計算すると、
+	// 同じ ID を 2 つの処理が同時に試せてしまう）。のばしたあとの期限（30 秒）は、計算 1 回には十分に長い。
+	if err := turn.renew(ctx); err != nil {
+		return User{}, Session{}, err
 	}
 
 	match := false
@@ -270,36 +286,51 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 		}
 	}
 
+	// 計算が終わったので、順番を譲る。このあとの Redis・DB を待つ間は、順番を持たない（ほかの人の計算を止めない）。
+	releaseSlot()
+
 	if !found || !match {
 		failCount++
-		if failCount >= maxLoginFailures {
+		next := failureRecord{count: failCount, lastFailedAt: now}
+		// この記録が意味を持つ最後の時刻。普通は、最後の間違いから数え直すまで。
+		meaningfulUntil := now.Add(failureWindow)
+		locked := failCount >= maxLoginFailures
+		if locked {
 			// 5 回目。ここから止める。
-			until := now.Add(lockDuration)
-			if _, err := tx.Exec(ctx,
-				`UPDATE login_failures SET fail_count = $2, last_failed_at = $3, locked_until = $4 WHERE login_id = $1`,
-				loginID, failCount, now, until); err != nil {
-				return User{}, Session{}, fmt.Errorf("間違いの記録を書けません: %w", err)
+			next.lockedUntil = now.Add(lockDuration)
+			if next.lockedUntil.After(meaningfulUntil) {
+				meaningfulUntil = next.lockedUntil
 			}
-			if err := tx.Commit(ctx); err != nil {
-				return User{}, Session{}, fmt.Errorf("間違いの記録を確定できません: %w", err)
-			}
+		}
+		// 記録を書けなかったら、「違います」とは答えない（数えていない間違いを、何回でも試させない）。
+		if err := turn.recordFailure(ctx, next, meaningfulUntil.Sub(now)+failureKeepGrace); err != nil {
+			return User{}, Session{}, err
+		}
+		if locked {
 			return User{}, Session{}, &LockedError{RetryAfter: lockDuration}
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE login_failures SET fail_count = $2, last_failed_at = $3, locked_until = NULL WHERE login_id = $1`,
-			loginID, failCount, now); err != nil {
-			return User{}, Session{}, fmt.Errorf("間違いの記録を書けません: %w", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return User{}, Session{}, fmt.Errorf("間違いの記録を確定できません: %w", err)
 		}
 		return User{}, Session{}, ErrInvalidCredentials
 	}
 
-	// 成功。間違いの記録を消し、古い札を捨て、新しい札を作る。全部まとめて確定する。
-	if _, err := tx.Exec(ctx, `DELETE FROM login_failures WHERE login_id = $1`, loginID); err != nil {
-		return User{}, Session{}, fmt.Errorf("間違いの記録を消せません: %w", err)
+	// 成功。先に、Redis の間違いの記録を消して、順番の札を返す。そのあとで、DB にログインの札を作る。
+	// この順にする理由は 2 つ。
+	//   - Redis に書けなかったときに、DB の札を作らずに終われる
+	//     （逆の順だと、ログインはできたのに間違いの数が残る、という半分の状態ができる）。
+	//   - 「違うとき」と同じく、計算のすぐあとに Redis へ書く。札の期限が切れていて断るときに、
+	//     合っていたか違っていたかで、返事までの時間が変わらない。
+	// 記録を消したあとで DB の書き込みに失敗すると、ログインは失敗し、間違いの数だけが 0 に戻る。
+	// ここまで来るのは正しいパスワードを知っている人だけなので、総当たりの助けにはならない。
+	if err := turn.clear(ctx); err != nil {
+		return User{}, Session{}, err
 	}
+
+	// 古い札を捨て、新しい札を作る。まとめて確定する。
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	if oldToken != "" {
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(oldToken)); err != nil {
 			return User{}, Session{}, fmt.Errorf("古い札を消せません: %w", err)
@@ -385,17 +416,12 @@ func (s *Service) Authenticate(ctx context.Context, token string) (user User, re
 	return user, renewed, nil
 }
 
-// Cleanup は、期限の切れた札と、古い間違いの記録を消す。1 日 1 回動かす。
+// Cleanup は、期限の切れた札を消す。1 日 1 回動かす。
+// 間違いの記録は Redis にあり、期限が来ると Redis が自分で消すので、ここでは片づけない。
 func (s *Service) Cleanup(ctx context.Context) error {
 	now := s.now()
 	if _, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, now.Add(-cleanupGrace)); err != nil {
 		return fmt.Errorf("切れた札を消せません: %w", err)
-	}
-	// 止めている最中の行は消さない（消すと、止めたはずの ID でまた試せてしまう）。
-	if _, err := s.pool.Exec(ctx,
-		`DELETE FROM login_failures WHERE last_failed_at < $1 AND (locked_until IS NULL OR locked_until <= $2)`,
-		now.Add(-failureKeep), now); err != nil {
-		return fmt.Errorf("古い間違いの記録を消せません: %w", err)
 	}
 	return nil
 }

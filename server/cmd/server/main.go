@@ -18,6 +18,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/redisconn"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -50,11 +51,25 @@ func run() error {
 		return err
 	}
 
-	authService, err := auth.NewService(pool, auth.DefaultHashParams, time.Now)
+	// Redis（ログインを間違えた回数の置き場）。つなぎ先が読めない形なら、起動しない。
+	rdb, err := redisconn.Open(cfg.RedisURL)
 	if err != nil {
 		return err
 	}
-	// 期限の切れた札などの片づけ（DB 設計書の sessions・login_failures）を、後ろで動かす。ctx が終わると止まる。
+	defer func() { _ = rdb.Close() }()
+	// 起動のときに 1 回、返事をするかを確かめる。返事がなくても起動は続ける（機能定義書の F-02「Redis に届かなくても変わらないもの」）。
+	// 止めてしまうと、Redis が落ちている間はサーバーも立ち上がらず、ログイン済みの人まで使えなくなる。
+	pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
+	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		slog.Warn("Redis に届きません。届くようになるまで、新しいログインはできません", "error", err)
+	}
+	cancelPing()
+
+	authService, err := auth.NewService(pool, auth.NewFailureStore(rdb, auth.DefaultRedisPrefix), auth.DefaultHashParams, time.Now)
+	if err != nil {
+		return err
+	}
+	// 期限の切れた札の片づけ（DB 設計書の sessions）を、後ろで動かす。ctx が終わると止まる。
 	go authService.RunCleanupLoop(ctx)
 
 	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。

@@ -441,6 +441,32 @@ describe('ログイン（S-02・F-02）', () => {
     expect(screen.getByRole('button', { name: 'ログイン' })).toBeEnabled()
   })
 
+  // かたまり 5-2 の場面 11：サーバーが間違いの数を確かめられない（Redis に届かない）ときの 503。
+  it('今はログインできないとき（503 login_unavailable）は、そのことを出し、入力を残して、もう一度押せる', async () => {
+    const user = userEvent.setup()
+    const server = stubServer({
+      'GET /api/me': notLoggedIn,
+      'POST /api/login': () => json(503, { code: 'login_unavailable', message: 'x' }),
+    })
+    renderApp('/login')
+
+    await fillLogin(user, 'taro', 'nagai-aikotoba-1')
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '今はログインできません。少ししてから、もう一度「ログイン」を押してください。',
+    )
+    // パスワードが違ったわけではないので、どちらの入力も消さない（もう一度押すだけですむ）。
+    expect(screen.getByLabelText('ユーザー ID')).toHaveValue('taro')
+    expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
+    expect(currentLocation()).toBe('/login')
+
+    // 止まったままにならず、もう一度押すと、もう一度送る。
+    await waitFor(() => expect(screen.getByRole('button', { name: 'ログイン' })).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await waitFor(() => expect(server.count('POST /api/login')).toBe(2))
+  })
+
   it('2 回押しても、送るのは 1 回だけ（場面 23）', async () => {
     const user = userEvent.setup()
     const slow = pending()

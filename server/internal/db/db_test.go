@@ -78,7 +78,8 @@ func TestAuthTableConstraints(t *testing.T) {
 		{"大文字の ID", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('Taro', 'x', 'a')"},
 		{"2 文字の ID", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('ab', 'x', 'a')"},
 		{"空の表示名", "INSERT INTO users (login_id, password_hash, display_name) VALUES ('dbtest_ok_1', 'x', '')"},
-		{"マイナスの回数", "INSERT INTO login_failures (login_id, fail_count, last_failed_at) VALUES ('dbtest_ok_2', -1, now())"},
+		// ログインを間違えた回数の表は、なくした（Redis に移した。要件定義書の Q-52）。
+		{"なくした表 login_failures", "INSERT INTO login_failures (login_id, fail_count, last_failed_at) VALUES ('dbtest_ok_2', 0, now())"},
 		{"いないユーザーの札", "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('dbtest', -1, now())"},
 	}
 	for _, tt := range bad {
