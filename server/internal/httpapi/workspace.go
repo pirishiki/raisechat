@@ -41,6 +41,8 @@ type workspaceCreatedResponse struct {
 type workspaceDetailResponse struct {
 	Workspace     workspaceResponse      `json:"workspace"`
 	Conversations []conversationResponse `json:"conversations"`
+	// 見ている人が、オーナーか（画面が、設定への入り口を出すかを決めるのに使う）。
+	IsOwner bool `json:"is_owner"`
 }
 
 type workspaceHandlers struct {
@@ -196,6 +198,7 @@ func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 	res := workspaceDetailResponse{
 		Workspace:     workspaceResponse{ID: detail.Workspace.ID, Name: detail.Workspace.Name},
 		Conversations: make([]conversationResponse, 0, len(detail.Conversations)),
+		IsOwner:       detail.IsOwner,
 	}
 	for _, c := range detail.Conversations {
 		res.Conversations = append(res.Conversations, conversationResponse{

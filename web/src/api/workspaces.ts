@@ -19,6 +19,8 @@ export type Conversation = {
 export type WorkspaceDetail = {
   workspace: Workspace
   conversations: Conversation[]
+  // 自分が、このワークスペースのオーナーか（設定への入り口を出すかを決める。本当の守りはサーバーにある）。
+  isOwner: boolean
 }
 
 // 作った結果。
@@ -108,7 +110,8 @@ export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<
     if (workspace === null || conversations === null) {
       return null
     }
-    return { workspace, conversations }
+    // is_owner が付いていない・形が違う返事は、オーナーでないものとして扱う（入り口を出さない側に倒す）。
+    return { workspace, conversations, isOwner: data.is_owner === true }
   })
 }
 

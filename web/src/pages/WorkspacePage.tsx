@@ -7,7 +7,7 @@ import { LogoutButton } from '../components/LogoutButton.tsx'
 import { NotFound } from '../components/StatusPages.tsx'
 import { firstChar } from '../lib/firstChar.ts'
 import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.ts'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 
@@ -44,8 +44,8 @@ type DetailState =
   | { status: 'loading' }
   | { status: 'ready'; detail: WorkspaceDetail }
   | { status: 'notFound' }
-  // userChanged は、サーバーが「ログインしている人が変わっている」と断ったとき true（C-11）。
-  | { status: 'error'; userChanged?: boolean }
+  // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
+  | { status: 'error'; failure?: LoadFailure }
 
 function WorkspaceView({
   user,
@@ -81,7 +81,7 @@ function WorkspaceView({
         } else {
           // 届かない・サーバーの中の失敗・ログインが切れていた（このときは、外側がログインの画面に移す）。
           // 人が変わっていた（C-11）ときは、外側が新しい人の画面に作り直す。作り直されなかったときのために、理由を分けて持つ。
-          setState({ status: 'error', userChanged: result.error.kind === 'http' && result.error.code === 'user_changed' })
+          setState({ status: 'error', failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined) })
         }
       })
       .catch((err: unknown) => {
@@ -141,7 +141,7 @@ function WorkspaceView({
     content = (
       <section className="ws-main ws-notice">
         <p role="alert" className="alert-box">
-          {state.userChanged === true ? USER_CHANGED_MESSAGE : 'サーバーに届きません。通信を確かめて、もう一度試してください。'}
+          {loadFailureMessage(state.failure)}
         </p>
         <button type="button" className="secondary" onClick={retry}>
           もう一度試す
@@ -171,7 +171,15 @@ function WorkspaceView({
     content = (
       <>
         <aside className="ws-list">
-          <h1 className="ws-name">{detail.workspace.name}</h1>
+          <div className="ws-name-row">
+            <h1 className="ws-name">{detail.workspace.name}</h1>
+            {/* 設定への入り口は、オーナーにだけ出す（S-07。本当の守りは、サーバーと設定の画面の側にある）。 */}
+            {detail.isOwner && (
+              <Link to={`/w/${workspaceId}/settings`} className="ws-settings-link">
+                設定
+              </Link>
+            )}
+          </div>
           <nav aria-label="チャンネル" className="ws-channels">
             <h2>チャンネル</h2>
             <ul>
@@ -240,7 +248,7 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
           onClick={refresh}
           aria-label="ワークスペースの一覧を読み込み直す"
           title={
-            state.userChanged === true
+            state.failure === 'userChanged'
               ? `${USER_CHANGED_MESSAGE}押すと、一覧をもう一度読み込みます。`
               : 'ワークスペースの一覧を読み込めませんでした。押すと、もう一度読み込みます。'
           }

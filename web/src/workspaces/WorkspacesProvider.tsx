@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchWorkspaces, type Workspace } from '../api/workspaces.ts'
+import { loadFailureOf } from '../lib/messages.ts'
 import { WorkspacesContext, type WorkspacesContextValue, type WorkspacesState } from './context.ts'
 
 // ログインしている人が入っているワークスペースの一覧を持ち、中の画面に配る。
@@ -33,8 +34,8 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける（通信が少し切れただけで、印を消さない）。
         // まだ 1 回も読めていないときだけ、「読めなかった」にする。
-        const userChanged = result.error.kind === 'http' && result.error.code === 'user_changed'
-        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', userChanged }))
+        const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
       })
       .catch(() => {
         // やめた呼び出し・思わぬ失敗。やめたものは何もしない。

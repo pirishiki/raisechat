@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Workspace } from '../api/workspaces.ts'
+import type { LoadFailure } from '../lib/messages.ts'
 
 // 入っているワークスペースの一覧の状態。
 // loading: サーバーに聞いているところ / ready: 読めた / error: 読めなかった
@@ -7,8 +8,8 @@ import type { Workspace } from '../api/workspaces.ts'
 export type WorkspacesState =
   | { status: 'loading' }
   | { status: 'ready'; workspaces: Workspace[] }
-  // userChanged は、サーバーが「ログインしている人が変わっている」と断ったとき true（C-11）。出す文を変える。
-  | { status: 'error'; userChanged?: boolean }
+  // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
+  | { status: 'error'; failure?: LoadFailure }
 
 export type WorkspacesContextValue = {
   state: WorkspacesState

@@ -57,7 +57,9 @@ export function LogoutButton() {
           {error}
         </p>
       )}
-      <button type="button" className="secondary" onClick={handleLogout} disabled={submitting}>
+      {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
+          フォーカスが、ボタンから外れてどこにもなくなる）。押されても、handleLogout の入り口で止める。 */}
+      <button type="button" className="secondary" onClick={handleLogout} aria-disabled={submitting}>
         {submitting ? 'ログアウトしています…' : 'ログアウト'}
       </button>
     </>

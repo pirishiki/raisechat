@@ -6,10 +6,12 @@ import { useAuth } from './auth/context.ts'
 import { Loading, NotFound, Unreachable } from './components/StatusPages.tsx'
 import { readLastPlace } from './lib/lastPlace.ts'
 import { destinationAfterLogin, loginPathWithNext } from './lib/next.ts'
+import { InvitePage } from './pages/InvitePage.tsx'
 import { LoginPage } from './pages/LoginPage.tsx'
 import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
 import { WorkspacePage } from './pages/WorkspacePage.tsx'
+import { WorkspaceSettingsPage } from './pages/WorkspaceSettingsPage.tsx'
 import { ConnectionBanner, RealtimeProvider } from './realtime/RealtimeProvider.tsx'
 import { useWorkspaces } from './workspaces/context.ts'
 import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
@@ -100,7 +102,7 @@ function HomeRedirect() {
       return <Loading />
     case 'error':
       // 読めなかっただけで、0 個とは限らない。「ワークスペースを作る」画面には送らない。
-      return <Unreachable onRetry={reload} userChanged={state.userChanged === true} />
+      return <Unreachable onRetry={reload} failure={state.failure} />
     case 'ready': {
       if (state.workspaces.length === 0) {
         return <Navigate to="/workspaces/new" replace />
@@ -120,6 +122,10 @@ function NewWorkspaceRoute() {
 
 function WorkspaceRoute() {
   return <WorkspacePage user={useSignedInUser()} />
+}
+
+function WorkspaceSettingsRoute() {
+  return <WorkspaceSettingsPage user={useSignedInUser()} />
 }
 
 // 画面の行き先の表。
@@ -142,11 +148,14 @@ export function AppRoutes() {
           </GuestOnly>
         }
       />
+      {/* 招待リンクを開いた画面（S-03）。ログインしていない人も開けるので、下の「ログインが要る画面」の外に置く。 */}
+      <Route path="/invite/:token" element={<InvitePage />} />
       <Route element={<SignedInLayout />}>
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/workspaces/new" element={<NewWorkspaceRoute />} />
         {/* 会話のある場所とない場所を、同じ画面の中の枝にする。
             /w/3 から /w/3/c/7 に移るときに、画面を作り直さない（ワークスペースを 2 回読まない）。 */}
+        <Route path="/w/:workspaceId/settings" element={<WorkspaceSettingsRoute />} />
         <Route path="/w/:workspaceId" element={<WorkspaceRoute />}>
           <Route index element={null} />
           <Route path="c/:conversationId" element={null} />

@@ -593,6 +593,142 @@ button.secondary {
   flex: none;
 }
 
+/* ---- ワークスペースの設定（S-07） ---- */
+.settings-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-page h1 {
+  margin: 0;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.settings-page p {
+  margin: 0;
+}
+
+/* まとまり 1 つ（招待リンク、など）。 */
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.settings-section h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.settings-section .alert-box {
+  align-self: stretch;
+}
+
+.invite-list {
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.invite-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* リンクと、残りの長さを横に並べる。 */
+.invite-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.invite-main input {
+  flex: 1;
+  /* 長いリンクでも、枠からはみ出さない。 */
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+
+.invite-remaining {
+  white-space: nowrap;
+  color: var(--text-sub);
+}
+
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.invite-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+}
+
+/* 操作の結果の知らせ（読み上げる道具のために、空のときも画面に置いておく入れ物）。
+   空の間は、場所を取らない（display: none にはしない。消すと、文を入れたときに読まれないことがある）。 */
+.status-line {
+  margin: 0;
+}
+
+.status-line:empty {
+  position: absolute;
+}
+
+/* 元に戻せない操作のボタン。色だけに頼らず、枠でも分かるようにする。 */
+button.danger {
+  background: transparent;
+  border: 2px solid var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* 一覧の列の上：ワークスペースの名前と、設定への入り口（オーナーだけ）。 */
+.ws-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-name-row .ws-name {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+
+.ws-settings-link {
+  flex: none;
+  margin-right: 12px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
 /* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
 @media (max-width: 767px) {
   :root {
@@ -608,7 +744,8 @@ button.secondary {
     min-height: 44px;
   }
 
-  .switch a {
+  .switch a,
+  .auth-page p a {
     display: inline-block;
     padding: 12px 4px;
   }
@@ -621,6 +758,24 @@ button.secondary {
 
   .ws-channels a {
     padding: 11px 8px;
+  }
+
+  /* 設定への入り口と、設定の画面の「戻る」も、押せる高さを 44px 以上にする。 */
+  .ws-settings-link,
+  .settings-page > p > a {
+    display: inline-block;
+    padding: 11px 8px;
+  }
+
+  .invite-main input {
+    min-height: 44px;
+  }
+
+  /* 狭い幅では、リンクと残りの長さを縦に並べる。 */
+  .invite-main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
   }
 }
 

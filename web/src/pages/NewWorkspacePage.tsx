@@ -156,7 +156,9 @@ export function NewWorkspacePage({ user }: { user: User }) {
           </p>
         )}
 
-        <button type="submit" className="primary" disabled={submitting}>
+        {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
+            フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
+        <button type="submit" className="primary" aria-disabled={submitting}>
           {submitting ? '作っています…' : '作る'}
         </button>
       </form>
