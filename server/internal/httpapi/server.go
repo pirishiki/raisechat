@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
@@ -36,7 +37,7 @@ const healthTimeout = 2 * time.Second
 
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
 // hub は、つなぎっぱなしの線の集まり。サーバーを止めるときは、呼ぶ側が hub.Shutdown() を呼ぶ。
-func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, hub *realtime.Hub, opts Options) http.Handler {
+func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, inviteService *invite.Service, hub *realtime.Hub, opts Options) http.Handler {
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = defaultPingInterval
 	}
@@ -53,6 +54,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 		sessionCheckInterval: opts.SessionCheckInterval,
 	}
 	msg := &messageHandlers{auth: a, service: messageService, realtime: rt}
+	inv := &inviteHandlers{auth: a, service: inviteService}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -65,6 +67,12 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
+	// 招待リンク（F-24・F-31）。上の 3 つはオーナーだけ、下の 2 つはリンクを持っている人。
+	mux.HandleFunc("GET /api/workspaces/{id}/invites", inv.list)
+	mux.HandleFunc("POST /api/workspaces/{id}/invites", inv.create)
+	mux.HandleFunc("POST /api/workspaces/{id}/invites/{inviteID}/revoke", inv.revoke)
+	mux.HandleFunc("GET /api/invites/{token}", inv.preview)
+	mux.HandleFunc("POST /api/invites/{token}/join", inv.join)
 	// つなぎっぱなしの通信（WebSocket）の入り口。最初の頼みは、普通の GET で届く。
 	// 下の CSRF の守りは GET を通すので、よそのサイトからの頼みは、入り口の中（realtime.go）で断る。
 	mux.HandleFunc("GET /ws", rt.serve)

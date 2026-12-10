@@ -560,7 +560,7 @@ describe('2 回押しと、やり直し（C-04）', () => {
     await user.type(input, '{Enter}')
 
     expect(server.count(NEW_WORKSPACE)).toBe(1)
-    expect(screen.getByRole('button', { name: '作っています…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '作っています…' })).toHaveAttribute('aria-disabled', 'true')
 
     slow.resolve(json(201, { workspace: team, general_conversation_id: 7 }))
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
@@ -885,7 +885,7 @@ describe('送れなかったとき（C-07）', () => {
       renderApp('/workspaces/new')
 
       const input = await createWorkspace(user, '開発チーム')
-      expect(screen.getByRole('button', { name: '作っています…' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '作っています…' })).toHaveAttribute('aria-disabled', 'true')
       await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
 
       expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)

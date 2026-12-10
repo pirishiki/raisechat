@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { loadFailureMessage, type LoadFailure } from '../lib/messages.ts'
 
 // 画面の中身の代わりに出す、短い知らせの画面。
 
@@ -17,13 +17,13 @@ export function Loading() {
 
 // サーバーに聞けなかったときの表示。
 // 聞けなかっただけなので、「ログインしていない」「見つからない」「0 個」のどれとも決めつけず、もう一度試せるようにする。
-// userChanged は、サーバーが「ログインしている人が変わっている」と断ったとき（C-11）。通信のせいにしない文を出す。
-export function Unreachable({ onRetry, userChanged = false }: { onRetry: () => void; userChanged?: boolean }) {
+// failure は、読めなかった理由。人が変わっている（C-11）・ログインが切れているときは、通信のせいにしない文を出す。
+export function Unreachable({ onRetry, failure }: { onRetry: () => void; failure?: LoadFailure }) {
   return (
     <main className="auth-page">
       <h1>RaiseChat</h1>
       <p role="alert" className="alert-box">
-        {userChanged ? USER_CHANGED_MESSAGE : 'サーバーに届きません。通信を確かめて、もう一度試してください。'}
+        {loadFailureMessage(failure)}
       </p>
       <button type="button" className="secondary" onClick={onRetry}>
         もう一度試す

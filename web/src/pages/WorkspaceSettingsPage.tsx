@@ -1,0 +1,736 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useParams } from 'react-router'
+import type { User } from '../api/auth.ts'
+import { isAbortError, type ApiError } from '../api/client.ts'
+import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
+import { fetchWorkspace, type Workspace } from '../api/workspaces.ts'
+import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
+import {
+  announceInviteCreateSettled,
+  canRememberCreateKey,
+  clearPendingCreateKey,
+  INVITE_CREATE_SETTLED_EVENT,
+  inviteCreateSettledOf,
+  inviteUrl,
+  readPendingCreateKey,
+  remainingLabel,
+  writePendingCreateKey,
+} from '../lib/invite.ts'
+import {
+  LOGGED_OUT_MESSAGE,
+  loadFailureMessage,
+  loadFailureOf,
+  USER_CHANGED_MESSAGE,
+  type LoadFailure,
+} from '../lib/messages.ts'
+import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+
+// S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
+// 今あるのは「招待リンク」のまとまりだけ。メンバー・チャンネルのまとまりは、それぞれのかたまりで足す。
+export function WorkspaceSettingsPage({ user }: { user: User }) {
+  const params = useParams()
+  // URL の中の番号。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（WorkspacePage と同じ決まり）。
+  const raw = params.workspaceId
+  if (raw === undefined || !/^[1-9]\d{0,14}$/.test(raw)) {
+    return <NotFound />
+  }
+  const workspaceId = Number(raw)
+  // key にワークスペースの番号を渡して、別のワークスペースの設定に移ったら、中の状態を作り直す。
+  return <SettingsView key={workspaceId} user={user} workspaceId={workspaceId} />
+}
+
+// ワークスペースの読み込みの状態。notFound には、「オーナーでない」も入れる（あることを教えない。C-02）。
+// error の failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。
+type WorkspaceState =
+  | { status: 'loading' }
+  | { status: 'ready'; workspace: Workspace }
+  | { status: 'notFound' }
+  | { status: 'error'; failure: LoadFailure }
+
+function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }) {
+  const [state, setState] = useState<WorkspaceState>({ status: 'loading' })
+  const [reloadCount, setReloadCount] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchWorkspace(workspaceId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        if (result.ok) {
+          // オーナーでない人には、設定の画面があることも見せない。リンクの一覧も聞かない。
+          setState(result.data.isOwner ? { status: 'ready', workspace: result.data.workspace } : { status: 'notFound' })
+        } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
+          setState({ status: 'notFound' })
+        } else {
+          // ログインが切れていた・人が変わっていたときは、通信のせいにしない（理由を分けて持つ）。
+          setState({ status: 'error', failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined) })
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        setState({ status: 'error', failure: 'network' })
+      })
+    return () => controller.abort()
+  }, [workspaceId, reloadCount])
+
+  const onNotFound = useCallback(() => setState({ status: 'notFound' }), [])
+  const retry = useCallback(() => {
+    setState({ status: 'loading' })
+    setReloadCount((n) => n + 1)
+  }, [])
+  // 読めなかったまま止まっているときは、このタブに戻ってきたときに、自分から読み直す。
+  useRetryOnReturn(state.status === 'error', retry)
+
+  switch (state.status) {
+    case 'loading':
+      return <Loading />
+    case 'notFound':
+      return <NotFound />
+    case 'error':
+      return <Unreachable failure={state.failure} onRetry={retry} />
+    case 'ready':
+      return (
+        <main className="settings-page">
+          <h1>{state.workspace.name} の設定</h1>
+          <p>
+            <Link to={`/w/${workspaceId}`}>戻る</Link>
+          </p>
+          <InviteSection userId={user.id} workspaceId={workspaceId} onNotFound={onNotFound} />
+        </main>
+      )
+  }
+}
+
+// ---- 残りの長さを数える時計 ----
+//
+// サーバーがくれるのは「残りの秒」。受け取ってから何秒たったかを、この PC で数えて引く
+// （期限の日時そのものを、この PC の時計と比べない。この PC の時計が何分かずれていても、残りは正しく出る）。
+// 「何秒たったか」は、2 つの時計で数える。
+//   - perf：ページを開いてからの長さ（performance.now）。PC の時計を直しても、飛ばない。
+//           ただし、PC が眠っている間は、進まないブラウザがある。
+//   - date：PC の時計（Date.now）。眠っている間も進む。ただし、時計を直すと飛ぶ。
+// 2 つのうち、長くたったほうを使う（残りを長く見せすぎない）。
+// 2 つが食いちがったら（眠っていた・時計を直した）、一覧をサーバーから読み直して、合わせ直す。
+type Clock = { perf: number; date: number }
+
+function readClock(): Clock {
+  return { perf: performance.now(), date: Date.now() }
+}
+
+// 2 つの時計の食いちがいを、「ずれた」と見る大きさ。
+const CLOCK_DRIFT_MS = 5_000
+
+// 一覧に出すリンク 1 つ。received は、サーバーから受け取ったときの時計。
+type Row = { invite: Invite; received: Clock }
+
+// 残りの長さ（ミリ秒）。
+function remainingMs(row: Row, now: Clock): number {
+  const elapsed = Math.max(now.perf - row.received.perf, now.date - row.received.date, 0)
+  return row.invite.remainingSeconds * 1000 - elapsed
+}
+
+function drifted(row: Row, now: Clock): boolean {
+  return Math.abs(now.perf - row.received.perf - (now.date - row.received.date)) > CLOCK_DRIFT_MS
+}
+
+// 一覧に出すか。期限が切れたリンクは出さない。
+// ただし、2 つの時計が食いちがっている行は、短くたったほうの時計でまだ残りがあれば、出し続ける
+// （PC の時計を進めただけで、使えるリンクを黙って消さない。本当の残りは、読み直しで分かる）。
+function visible(row: Row, now: Clock): boolean {
+  if (remainingMs(row, now) > 0) {
+    return true
+  }
+  if (!drifted(row, now)) {
+    return false
+  }
+  const shortest = Math.max(Math.min(now.perf - row.received.perf, now.date - row.received.date), 0)
+  return row.invite.remainingSeconds * 1000 - shortest > 0
+}
+
+// 時計が食いちがっていて、残りの長さが分からない間に出す文。
+const REMAINING_UNKNOWN = '残りを確かめ直しています…'
+
+type ListState = { status: 'loading' } | { status: 'ready'; rows: Row[] } | { status: 'error'; failure: LoadFailure }
+
+// 残りの長さを直す間隔（S-07：1 分ごと）。
+const TICK_MS = 60_000
+
+// 作る・無効にする呼び出しの失敗を、画面に出す文に直す。
+function actionErrorMessage(error: ApiError, fallback: string): string {
+  if (error.kind === 'network') {
+    return '送れませんでした。通信を確かめて、もう一度押してください。'
+  }
+  if (error.code === 'unauthenticated') {
+    // ほかのタブでログアウトしていた。このあと、外側がログインの画面に移す。
+    return LOGGED_OUT_MESSAGE
+  }
+  if (error.code === 'user_changed') {
+    // ほかのタブで、別の人がログインしていた（C-11）。サーバーは何もしていない。
+    return USER_CHANGED_MESSAGE
+  }
+  return error.message !== '' ? error.message : fallback
+}
+
+// 操作のあとに、フォーカス（キーボードで今いる場所）を移す先。
+//   - revoke：その行の「無効にする」ボタン（確かめを「やめる」で閉じたとき）
+//   - heading：見出し「招待リンク」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
+type FocusTarget = { kind: 'revoke'; id: number } | { kind: 'heading' }
+
+// 「招待リンク」のまとまり（F-24・F-31）。
+function InviteSection({
+  userId,
+  workspaceId,
+  onNotFound,
+}: {
+  userId: number
+  workspaceId: number
+  onNotFound: () => void
+}) {
+  const [list, setList] = useState<ListState>({ status: 'loading' })
+  // 今の時計。1 分ごと・一番近い期限のときに進めて、残りの長さを直し、期限が切れたリンクを一覧から消す。
+  const [now, setNow] = useState<Clock>(readClock)
+  const [error, setError] = useState<string | null>(null)
+  // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
+  const [notice, setNotice] = useState('')
+  const [creating, setCreating] = useState(false)
+  // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
+  const creatingRef = useRef(false)
+  // 返事を待っている「作る」の合言葉。同じ送信をやり直すときは、同じ合言葉を使う（C-04）。
+  // 読み込み直したあとも使えるように、タブの中にも覚える。タブの中から読むのは、開いたときの 1 回だけ
+  // （下の、「作る」の結果の知らせを受ける useEffect の中で読む）。
+  const pendingKeyRef = useRef<string | null>(null)
+  // このブラウザが、合言葉をタブの中に覚えておけるか。覚えられないときは、知らせを出す。
+  const [canRemember, setCanRemember] = useState(canRememberCreateKey)
+  // 「無効にしますか？」と確かめているリンクの番号。
+  const [confirmId, setConfirmId] = useState<number | null>(null)
+  // 無効にする返事を待っているリンクの番号（表示用と、2 回押しを止める用）。
+  const [revokingIds, setRevokingIds] = useState<number[]>([])
+  const revokingRef = useRef(new Set<number>())
+  // コピーの結果（どのリンクで、できたか）。
+  const [copied, setCopied] = useState<{ id: number; ok: boolean } | null>(null)
+
+  // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる
+  // （遅い古い答えが、あとから届いて、新しい答えを上書きしないように）。
+  const currentRef = useRef<AbortController | null>(null)
+  const aliveRef = useRef(false)
+  // 一覧を 1 回でも読めたか。
+  const loadedRef = useRef(false)
+
+  // フォーカスを移すための道具。
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
+  const questionRef = useRef<HTMLParagraphElement | null>(null)
+  const focusTargetRef = useRef<FocusTarget | null>(null)
+
+  // 一覧をサーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書き換える。
+  const load = useCallback(() => {
+    currentRef.current?.abort()
+    const controller = new AbortController()
+    currentRef.current = controller
+    fetchInvites(workspaceId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        currentRef.current = null
+        if (result.ok) {
+          const received = readClock()
+          loadedRef.current = true
+          setNow(received)
+          setList({ status: 'ready', rows: result.data.map((invite) => ({ invite, received })) })
+          return
+        }
+        if (result.error.kind === 'http' && result.error.code === 'not_found') {
+          // もうオーナーでない・メンバーでない。設定の画面ごと「見つかりません」にする。
+          onNotFound()
+          return
+        }
+        // 読めなかった。前に読めた一覧があれば、それを出し続ける（通信が少し切れただけで、一覧を消さない）。
+        // まだ 1 回も読めていないときだけ、「読めなかった」にする（「0 個」とは出さない）。
+        // ログインが切れていた・人が変わっていたときは、通信のせいにしない。
+        const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+        setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        currentRef.current = null
+        setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+      })
+  }, [workspaceId, onNotFound])
+
+  // 最初に 1 回読む。
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => {
+      aliveRef.current = false
+      currentRef.current?.abort()
+      currentRef.current = null
+    }
+  }, [load])
+
+  // このタブに戻ってきたときに、後ろで読み直す（ほかのタブで作った・無効にしたリンクを、一覧に合わせる）。
+  // 一覧が「読めなかった」のまま止まっているときも、ここで読み直される。
+  useEffect(() => {
+    const run = () => load()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        run()
+      }
+    }
+    window.addEventListener('focus', run)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', run)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [load])
+
+  // 前に開いていた設定の画面（片づけ済み）が送った「作る」の結果が出た、という知らせを受ける。
+  //   - 使い終わった合言葉を、まだ持っていたら捨てる（持ったままだと、次の「作る」が同じ送信になり、
+  //     押しても、前に作られたリンクが返るだけになる）。
+  //   - リンクが作られていたら、一覧を読み直す（今の一覧には、入っていないかもしれない）。
+  useEffect(() => {
+    const onSettled = (event: Event) => {
+      const settled = inviteCreateSettledOf(event)
+      if (settled === null || settled.workspaceId !== workspaceId) {
+        return
+      }
+      if (pendingKeyRef.current === settled.clientKey) {
+        pendingKeyRef.current = null
+      }
+      if (settled.created) {
+        load()
+      }
+    }
+    window.addEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
+    // 覚えてある合言葉を読むのは、知らせを受け取り始めた「あと」にする。
+    // 先に読むと、読んでから受け取り始めるまでの間に、前の画面への返事が届いたとき、
+    // 知らせを聞きのがして、使い終わった合言葉を持ったままになる。
+    // 手元にもう合言葉があるとき（覚えられないブラウザで、押したあと）は、上書きしない。
+    if (pendingKeyRef.current === null) {
+      pendingKeyRef.current = readPendingCreateKey(userId, workspaceId)
+    }
+    return () => window.removeEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
+  }, [userId, workspaceId, load])
+
+  // 1 分ごとに、今の時計を進める。
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(readClock()), TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // 一番近い期限のときにも、時計を進める（1 分ごとだけだと、切れたリンクが、最長 1 分、一覧に残る）。
+  useEffect(() => {
+    if (list.status !== 'ready') {
+      return
+    }
+    const waits = list.rows.map((row) => remainingMs(row, now)).filter((ms) => ms > 0)
+    if (waits.length === 0) {
+      return
+    }
+    // 少しだけ遅らせて、期限をちょうど過ぎてから進める。
+    const timer = window.setTimeout(() => setNow(readClock()), Math.min(...waits) + 50)
+    return () => window.clearTimeout(timer)
+  }, [list, now])
+
+  // 2 つの時計が食いちがったら（PC が眠っていた・時計を直した）、一覧を読み直して、残りの長さを合わせ直す。
+  // 読み直せなかったときは、次に時計を進めたとき（1 分後）に、また試す。
+  useEffect(() => {
+    if (list.status === 'ready' && list.rows.some((row) => drifted(row, now))) {
+      load()
+    }
+  }, [list, now, load])
+
+  // 期限が切れていないリンクだけを出す。
+  const rows = list.status === 'ready' ? list.rows.filter((row) => visible(row, now)) : []
+  // 確かめを出している行が、今も一覧にあるか。
+  const confirmVisible = confirmId !== null && rows.some((row) => row.invite.id === confirmId)
+  // 確かめを出していた行が一覧から消えたら、確かめも閉じる。開いたままにすると、同じ行があとで
+  // 一覧に戻ったとき（時計のずれを直した読み直し、など）に、押していないのに確かめが開く。
+  // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
+  if (confirmId !== null && !confirmVisible && list.status === 'ready') {
+    setConfirmId(null)
+  }
+  // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
+  const focusRowRef = useRef<number | null>(null)
+
+  // フォーカスを移す。画面を書き直すたびに動かし、移す先が決まっているときだけ移す
+  // （ボタンを画面から消すと、キーボードのフォーカスがどこにもなくなる。消す前に、移す先を決めておく）。
+  useEffect(() => {
+    let target = focusTargetRef.current
+    focusTargetRef.current = null
+    // フォーカスがあった行が、押していないのに消えた（期限が切れた・読み直したらなくなっていた）。
+    // フォーカスがどこにもなくなっていたら、見出しへ移す。
+    const focusRow = focusRowRef.current
+    if (focusRow !== null && sectionRef.current?.querySelector(`li[data-invite-id="${focusRow}"]`) == null) {
+      focusRowRef.current = null
+      if (target === null && document.activeElement === document.body) {
+        target = { kind: 'heading' }
+      }
+    }
+    if (target === null) {
+      return
+    }
+    if (target.kind === 'revoke') {
+      const button = sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-revoke-id="${target.id}"]`)
+      if (button) {
+        button.focus()
+        return
+      }
+      // その行が、もうない。見出しへ移す。
+    }
+    headingRef.current?.focus()
+  })
+
+  // 確かめを開いたら、フォーカスを、確かめの文へ移す（読み上げる道具が、何を聞かれているかを読む）。
+  useEffect(() => {
+    if (confirmVisible) {
+      questionRef.current?.focus()
+    }
+  }, [confirmVisible, confirmId])
+
+  // 自分の操作（作った・無効にした）の結果を、一覧に当てはめたあとで呼ぶ。
+  // 一覧を聞いている途中だったら、聞き直す。途中の呼び出しは、操作の前に出したものかもしれない。
+  // その答え（作ったリンクが入っていない・無効にしたリンクが残っている一覧）があとから届くと、
+  // 今当てはめた結果が、古い中身で上書きされる。聞き直すと、古い呼び出しはやめになる。
+  // まだ 1 回も一覧を読めていないとき（読み込み中・読めなかった）も、聞き直す。
+  // そのときは、結果を当てはめる一覧がないので、聞き直さないと、作ったリンクが画面に出ないままになる。
+  function reloadIfLoading() {
+    if (currentRef.current !== null || !loadedRef.current) {
+      load()
+    }
+  }
+
+  async function handleCreate() {
+    if (creatingRef.current) {
+      return
+    }
+    creatingRef.current = true
+    setCreating(true)
+    setError(null)
+    setNotice('')
+
+    // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
+    const clientKey = pendingKeyRef.current ?? newClientKey()
+    pendingKeyRef.current = clientKey
+    if (!writePendingCreateKey(userId, workspaceId, clientKey)) {
+      // タブの中に覚えられなかった。画面に知らせを出す（下の「覚えておけません」）。
+      setCanRemember(false)
+    }
+    // 結果が分かったら（作れた・はっきり断られた）、合言葉を捨てる。次に押したときは、別の送信になる。
+    // これは、下の「この部品がまだ画面にあるか」の確かめより前に、必ず行う。
+    // 設定の画面を離れたあとに返事が届いたときも、捨てないと、使い終わった合言葉がタブの中に残り、
+    // 次に開いた画面の「作る」が、前と同じ送信になる（押しても、新しいリンクができない）。
+    const settle = (created: boolean) => {
+      // 捨てるのは、今送った合言葉のときだけ（あとの送信が覚えた別の合言葉を、消さない）。
+      if (pendingKeyRef.current === clientKey) {
+        pendingKeyRef.current = null
+      }
+      clearPendingCreateKey(userId, workspaceId, clientKey)
+      if (!aliveRef.current) {
+        // この部品は、もう片づけられている。今出ている設定の画面に、結果を伝える。
+        announceInviteCreateSettled({ workspaceId, clientKey, created })
+      }
+    }
+
+    try {
+      const result = await createInvite(workspaceId, clientKey)
+      if (result.ok) {
+        settle(true)
+        if (!aliveRef.current) {
+          return
+        }
+        const row: Row = { invite: result.data, received: readClock() }
+        // 一覧の先頭に足す（新しい順）。もうあれば（同じ送信が 2 回届いたときなど）、入れ替えるだけ。
+        setList((prev) =>
+          prev.status === 'ready'
+            ? { status: 'ready', rows: [row, ...prev.rows.filter((r) => r.invite.id !== row.invite.id)] }
+            : prev,
+        )
+        setNotice('リンクを作りました。')
+        reloadIfLoading()
+        return
+      }
+      const err = result.error
+      // 届かなかった・サーバーの中の失敗（500 番台）・ログインが切れていたときは、作られたかどうかが
+      // 分からない・やり直す送信なので、合言葉を残す。
+      // はっきり断られたとき（もうオーナーでない・上限・合言葉がもう使えない・形が違う）は、作られていないので、捨てる。
+      const refused =
+        err.kind === 'http' &&
+        (err.code === 'not_found' ||
+          err.code === 'invite_limit' ||
+          err.code === 'client_key_used' ||
+          err.code === 'bad_request')
+      if (refused) {
+        settle(false)
+      }
+      if (!aliveRef.current) {
+        return
+      }
+      if (err.kind === 'http' && err.code === 'not_found') {
+        onNotFound()
+        return
+      }
+      setError(actionErrorMessage(err, 'リンクを作れませんでした。少ししてから、もう一度試してください。'))
+    } catch {
+      if (aliveRef.current) {
+        setError('リンクを作れませんでした。少ししてから、もう一度試してください。')
+      }
+    } finally {
+      creatingRef.current = false
+      if (aliveRef.current) {
+        setCreating(false)
+      }
+    }
+  }
+
+  // 確かめを開く。
+  function openConfirm(inviteId: number) {
+    setError(null)
+    setNotice('')
+    setConfirmId(inviteId)
+  }
+
+  // 確かめを「やめる」で閉じる。フォーカスは、その行の「無効にする」へ戻す。
+  function cancelConfirm(inviteId: number) {
+    if (revokingRef.current.has(inviteId)) {
+      // 無効にする返事を待っている間は、やめられない（もう送っている）。
+      return
+    }
+    focusTargetRef.current = { kind: 'revoke', id: inviteId }
+    setConfirmId(null)
+  }
+
+  async function handleRevoke(inviteId: number) {
+    if (revokingRef.current.has(inviteId)) {
+      return
+    }
+    revokingRef.current.add(inviteId)
+    setRevokingIds((prev) => [...prev, inviteId])
+    setError(null)
+    setNotice('')
+    try {
+      const result = await revokeInvite(workspaceId, inviteId)
+      if (!aliveRef.current) {
+        return
+      }
+      // 無効にできた。「見つかりません」と返ったときも、一覧からは消す
+      // （このワークスペースの使えるリンクではない、ということ。出したままにしない）。
+      // そのあと一覧を読み直す。もうオーナーでなくなっていたのなら、読み直しが「見つかりません」になり、
+      // 設定の画面ごと閉じる。
+      const gone = !result.ok && result.error.kind === 'http' && result.error.code === 'not_found'
+      if (result.ok || gone) {
+        setList((prev) =>
+          prev.status === 'ready'
+            ? { status: 'ready', rows: prev.rows.filter((r) => r.invite.id !== inviteId) }
+            : prev,
+        )
+        // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所（別の行のボタンなど）へ
+        // 自分で移っていた人のフォーカスは、動かさない。
+        const active = document.activeElement
+        const row = sectionRef.current?.querySelector(`li[data-invite-id="${inviteId}"]`)
+        if (active === null || active === document.body || (row !== null && row !== undefined && row.contains(active))) {
+          focusTargetRef.current = { kind: 'heading' }
+        }
+        // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
+        setConfirmId((prev) => (prev === inviteId ? null : prev))
+        setNotice('リンクを無効にしました。')
+        if (gone) {
+          load()
+        } else {
+          reloadIfLoading()
+        }
+        return
+      }
+      // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
+      setError(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。'))
+    } catch {
+      if (aliveRef.current) {
+        setError('無効にできませんでした。少ししてから、もう一度試してください。')
+      }
+    } finally {
+      revokingRef.current.delete(inviteId)
+      if (aliveRef.current) {
+        setRevokingIds((prev) => prev.filter((id) => id !== inviteId))
+      }
+    }
+  }
+
+  async function handleCopy(invite: Invite) {
+    let ok = false
+    try {
+      // clipboard は、HTTPS か localhost でだけ使える。ないブラウザでは、ここで例外になる。
+      await navigator.clipboard.writeText(inviteUrl(invite.token))
+      ok = true
+    } catch {
+      ok = false
+    }
+    if (aliveRef.current) {
+      setCopied({ id: invite.id, ok })
+    }
+  }
+
+  return (
+    <section
+      ref={sectionRef}
+      className="settings-section"
+      aria-labelledby="invite-heading"
+      // フォーカスが、どの行にあるかを覚える（その行が消えたときに、行き先を決めるため）。
+      onFocus={(e) => {
+        const row = e.target.closest('li[data-invite-id]')
+        focusRowRef.current = row === null ? null : Number(row.getAttribute('data-invite-id'))
+      }}
+    >
+      {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（行が消えたあとの行き先）。 */}
+      <h2 id="invite-heading" ref={headingRef} tabIndex={-1}>
+        招待リンク
+      </h2>
+      <p className="sub">
+        リンクを渡した人が、このワークスペースに参加できます。期限は 7 日で、何人でも使えます。使えるリンクは 10
+        個までです。
+      </p>
+
+      {!canRemember && (
+        <p className="info-box">
+          このブラウザでは、送信の控えを覚えておけません。「新しいリンクを作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、リンクが
+          2 つできることがあります。そのときは、一覧を確かめて、要らないほうを無効にしてください。
+        </p>
+      )}
+
+      {error !== null && (
+        <p role="alert" className="alert-box">
+          {error}
+        </p>
+      )}
+      {/* うまくいった操作の知らせ。入れ物は、いつも画面に置いておく
+          （知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
+      <p role="status" className="sub status-line">
+        {notice}
+      </p>
+
+      {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
+          フォーカスが、ボタンから外れてどこにもなくなる。押されても、handleCreate が何もしない。 */}
+      <button type="button" className="primary" onClick={() => void handleCreate()} aria-disabled={creating}>
+        {creating ? '作っています…' : '新しいリンクを作る'}
+      </button>
+
+      {list.status === 'loading' && (
+        <p role="status" className="sub">
+          読み込んでいます…
+        </p>
+      )}
+      {list.status === 'error' && (
+        <>
+          <p role="alert" className="alert-box">
+            {loadFailureMessage(list.failure)}
+          </p>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              // このボタンは、押すと消える。フォーカスを、見出しへ移す。
+              focusTargetRef.current = { kind: 'heading' }
+              setList({ status: 'loading' })
+              load()
+            }}
+          >
+            もう一度試す
+          </button>
+        </>
+      )}
+      {list.status === 'ready' && rows.length === 0 && <p className="sub">使えるリンクはありません。</p>}
+      {rows.length > 0 && (
+        <ul className="invite-list">
+          {rows.map((row) => {
+            const { invite } = row
+            // この行の「残り」の文の名前。入力とボタンに結び付けて、読み上げる道具が
+            // 「どのリンクのボタンか」を、残りの長さで言い分けられるようにする。
+            const remainingId = `invite-remaining-${invite.id}`
+            const revoking = revokingIds.includes(invite.id)
+            return (
+              <li key={invite.id} className="invite-row" data-invite-id={invite.id}>
+                <div className="invite-main">
+                  {/* 書き換えられない入力に、リンクの全部を出す（選んでコピーできるように）。押すと、全部を選ぶ。 */}
+                  <input
+                    type="text"
+                    readOnly
+                    aria-label="招待リンク"
+                    aria-describedby={remainingId}
+                    value={inviteUrl(invite.token)}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <span id={remainingId} className="invite-remaining">
+                    {drifted(row, now) ? REMAINING_UNKNOWN : remainingLabel(Math.floor(remainingMs(row, now) / 1000))}
+                  </span>
+                </div>
+                {confirmId === invite.id ? (
+                  <div className="invite-confirm">
+                    <p ref={questionRef} tabIndex={-1}>
+                      このリンクを無効にしますか？ 渡した相手は入れなくなります。
+                    </p>
+                    <div className="invite-actions">
+                      <button
+                        type="button"
+                        className="danger"
+                        aria-describedby={remainingId}
+                        aria-disabled={revoking}
+                        onClick={() => void handleRevoke(invite.id)}
+                      >
+                        {revoking ? '無効にしています…' : '無効にする'}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-describedby={remainingId}
+                        aria-disabled={revoking}
+                        onClick={() => cancelConfirm(invite.id)}
+                      >
+                        やめる
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="invite-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      aria-describedby={remainingId}
+                      onClick={() => void handleCopy(invite)}
+                    >
+                      コピー
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      aria-describedby={remainingId}
+                      data-revoke-id={invite.id}
+                      onClick={() => openConfirm(invite.id)}
+                    >
+                      無効にする
+                    </button>
+                  </div>
+                )}
+                {/* コピーの結果。入れ物は、いつも置いておく（上の知らせと同じ理由）。 */}
+                <span role="status" className={`status-line ${copied?.id === invite.id && !copied.ok ? 'field-error' : 'sub'}`}>
+                  {copied?.id === invite.id
+                    ? copied.ok
+                      ? 'コピーしました'
+                      : 'コピーできませんでした。リンクを選んで、コピーしてください。'
+                    : ''}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}

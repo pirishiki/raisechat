@@ -13,7 +13,7 @@ import {
   writeMessageDraft,
 } from '../lib/messageDrafts.ts'
 import { formatTime, toRows } from '../lib/messageRows.ts'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { deliver, isInFlight, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
@@ -26,8 +26,8 @@ import { deliver, isInFlight, OUTBOX_EVENT, type OutboxDetail } from './outbox.t
 // error（聞けなかった）と、0 件で読めた ready は分ける（聞けなかっただけなのに「まだメッセージがありません」と出さない）。
 type ListState =
   | { status: 'loading' }
-  // userChanged は、サーバーが「ログインしている人が変わっている」と断ったとき true（C-11）。
-  | { status: 'error'; userChanged: boolean }
+  // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
+  | { status: 'error'; failure: LoadFailure }
   | { status: 'notFound' }
   | {
       status: 'ready'
@@ -140,7 +140,7 @@ export function MessagePane({
         } else {
           setState({
             status: 'error',
-            userChanged: result.error.kind === 'http' && result.error.code === 'user_changed',
+            failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined),
           })
         }
       })
@@ -148,7 +148,7 @@ export function MessagePane({
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
-        setState({ status: 'error', userChanged: false })
+        setState({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
   }, [workspaceId, conversationId, reloadCount])
@@ -648,7 +648,7 @@ export function MessagePane({
       <>
         <div className="msg-notice" ref={errorNoticeRef}>
           <p role="alert" className="alert-box">
-            {state.userChanged ? USER_CHANGED_MESSAGE : 'サーバーに届きません。通信を確かめて、もう一度試してください。'}
+            {loadFailureMessage(state.failure)}
           </p>
           <button type="button" className="secondary" onClick={retry}>
             もう一度試す

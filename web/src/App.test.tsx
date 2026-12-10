@@ -305,7 +305,7 @@ describe('新規登録（S-01・F-01）', () => {
     await user.type(screen.getByLabelText('パスワード'), '{Enter}')
 
     expect(server.count('POST /api/signup')).toBe(1)
-    expect(screen.getByRole('button', { name: '登録しています…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '登録しています…' })).toHaveAttribute('aria-disabled', 'true')
 
     slow.resolve(json(201, { user: taro }))
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()

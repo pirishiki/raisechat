@@ -1,11 +1,13 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useSearchParams } from 'react-router'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
+import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
-import { carryNext, HOME_PATH, safeNext } from '../lib/next.ts'
+import { invitePath, inviteTokenFromNext, markAutoJoin } from '../lib/invite.ts'
+import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -29,6 +31,7 @@ function errorMessage(error: ApiError): string {
 export function LoginPage() {
   const { setUser, recheck } = useAuth()
   const [searchParams] = useSearchParams()
+  const location = useLocation()
   const [loginId, setLoginId] = useState('')
   const [password, setPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
@@ -44,6 +47,8 @@ export function LoginPage() {
   const signupPath = carryNext('/signup', searchParams)
   // 戻り先が、本当に使われるものか（このアプリの中の場所か）。外のサイトなどは無視されるので、知らせも出さない。
   const hasNext = next !== null && safeNext(next) !== HOME_PATH
+  // 戻り先が招待リンクなら、そのリンクの文字（招待リンクから来た人）。
+  const inviteToken = inviteTokenFromNext(next)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -61,6 +66,16 @@ export function LoginPage() {
     try {
       const result = await login(loginId, password)
       if (result.ok) {
+        // 招待リンクから来て、この画面で自分でログインした人は、確かめなしでそのまま参加する（Q-45）。
+        // 招待の画面に移る前に、その印を置く。
+        // 置くのは、このあと本当に招待の画面へ移るときだけ（「誰の戻り先か」が別の人のものだと、
+        // 最初の画面へ移る。そのときに印だけが残ると、あとで同じリンクを開いたときに効いてしまう）。
+        if (
+          inviteToken !== null &&
+          destinationAfterLogin(next, searchParams.get('for'), result.data.id) === invitePath(inviteToken)
+        ) {
+          markAutoJoin(inviteToken, result.data.id)
+        }
         // ログインした状態にする。行き先（戻り先か、普通の行き先）への移動は、この画面の外側（GuestOnly）が行う。
         setUser(result.data)
         return
@@ -95,7 +110,12 @@ export function LoginPage() {
       <h2>ログイン</h2>
 
       {/* 開こうとしていた画面があって、ここに移ってきた人（C-01）。開いたままの画面でログインが切れていた人もここに来る。 */}
-      {hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>}
+      {/* 招待リンクから来た人には、招待の知らせを出す（S-02）。 */}
+      {inviteToken !== null ? (
+        <InviteNotice key={inviteToken} token={inviteToken} action="ログイン" hint={location.state} />
+      ) : (
+        hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>
+      )}
 
       {error !== null && (
         <p role="alert" className="alert-box">
@@ -133,13 +153,19 @@ export function LoginPage() {
           />
         </div>
 
-        <button type="submit" className="primary" disabled={submitting}>
+        {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
+            フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
+        <button type="submit" className="primary" aria-disabled={submitting}>
           {submitting ? 'ログインしています…' : 'ログイン'}
         </button>
       </form>
 
       <p className="switch">
-        はじめての人は <Link to={signupPath}>新規登録</Link>
+        {/* state は、招待リンクから来たときの覚え書き（ワークスペースの名前）。登録の画面にも持ちこす。 */}
+        はじめての人は{' '}
+        <Link to={signupPath} state={location.state}>
+          新規登録
+        </Link>
       </p>
     </main>
   )

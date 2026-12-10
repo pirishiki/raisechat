@@ -75,6 +75,9 @@ type Conversation struct {
 type Detail struct {
 	Workspace     Workspace
 	Conversations []Conversation
+	// IsOwner は、見ている人が、このワークスペースのオーナーか。
+	// 画面は、これで、オーナーだけの入り口（設定）を出すかを決める。本当の守りは、それぞれの呼び出しの側にある。
+	IsOwner bool
 }
 
 // Created は、作った結果。
@@ -267,11 +270,11 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 
 	detail := Detail{}
 	err = tx.QueryRow(ctx,
-		`SELECT w.id, w.name
+		`SELECT w.id, w.name, w.owner_id = $2
 		   FROM workspaces w
 		   JOIN workspace_members m ON m.workspace_id = w.id
 		  WHERE w.id = $1 AND m.user_id = $2 AND m.status = 'active'`,
-		workspaceID, userID).Scan(&detail.Workspace.ID, &detail.Workspace.Name)
+		workspaceID, userID).Scan(&detail.Workspace.ID, &detail.Workspace.Name, &detail.IsOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Detail{}, ErrNotFound
 	}
