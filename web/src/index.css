@@ -847,6 +847,38 @@ button.danger {
   resize: vertical;
 }
 
+/* もう入っていないワークスペースの書きかけ（Q-81・Q-88）。チャンネルの名前ごとに 1 つ。 */
+.leftover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.leftover .leftover-name {
+  font-weight: 600;
+}
+
+/* 退出の画面（Q-85）。 */
+.ws-left-title {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+}
+
+/* メンバーの一覧の「オーナー」の印。色だけに頼らず、枠でも分かるようにする。 */
+.owner-mark {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 0.85em;
+}
+
+/* 赤い文字のボタン（「退出させる」「やめる」の入り口。確かめの前なので、枠は普通のまま）。 */
+button.danger-text {
+  color: var(--danger);
+}
+
 /* 入力欄の場所に出す「参加する」。 */
 .join-row {
   display: flex;

@@ -694,10 +694,12 @@ func TestCreateRollsBackAtEveryStep(t *testing.T) {
 	}
 }
 
-// 場面 ⑲：やめた・キックされたワークスペースは、List に出ず、Get は ErrNotFound。
+// 場面 ⑲：やめた・キックされたワークスペースは、List に出ず、Get は ErrLeft・ErrKicked
+// （かたまり 17 の Q-85 で、ErrNotFound から変えた。自分のことなので、分けて返す）。
 func TestLeftAndKickedAreHidden(t *testing.T) {
 	svc, pool := newTestService(t)
 	ctx := context.Background()
+	wantErr := map[string]error{"left": ErrLeft, "kicked": ErrKicked}
 	for _, status := range []string{"left", "kicked"} {
 		t.Run(status, func(t *testing.T) {
 			uid := newUser(t, pool)
@@ -714,8 +716,8 @@ func TestLeftAndKickedAreHidden(t *testing.T) {
 			if len(list) != 1 || list[0].ID != stay.Workspace.ID {
 				t.Errorf("List = %+v、残るだけのはず", list)
 			}
-			if _, err := svc.Get(ctx, uid, gone.Workspace.ID); !errors.Is(err, ErrNotFound) {
-				t.Errorf("Get: err = %v、ほしいのは ErrNotFound", err)
+			if _, err := svc.Get(ctx, uid, gone.Workspace.ID); !errors.Is(err, wantErr[status]) {
+				t.Errorf("Get: err = %v、ほしいのは %v", err, wantErr[status])
 			}
 			if _, err := svc.Get(ctx, uid, stay.Workspace.ID); err != nil {
 				t.Errorf("残るほうが開けません: %v", err)

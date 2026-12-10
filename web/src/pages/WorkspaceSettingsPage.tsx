@@ -5,6 +5,8 @@ import { isAbortError } from '../api/client.ts'
 import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
 import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
 import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.tsx'
+import { readChannelDraft } from '../lib/newChannelDraft.ts'
+import { MemberSection } from '../members/MemberSection.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
@@ -24,7 +26,7 @@ import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
 
 // S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
-// 今あるのは「招待リンク」「チャンネル」「チャンネルを作る」のまとまり。メンバーのまとまりは、そのかたまりで足す。
+// 「招待リンク」「メンバー」「チャンネル」「チャンネルを作る」の 4 つのまとまり。
 export function WorkspaceSettingsPage({ user }: { user: User }) {
   const params = useParams()
   // URL の中の番号。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（WorkspacePage と同じ決まり）。
@@ -41,9 +43,29 @@ export function WorkspaceSettingsPage({ user }: { user: User }) {
 // error の failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。
 type WorkspaceState =
   | { status: 'loading' }
-  | { status: 'ready'; detail: WorkspaceDetail }
+  // restore は、オーナーでなくなった画面から戻ったときに、「チャンネルを作る」へ戻す入力（ないときは null）。
+  | { status: 'ready'; detail: WorkspaceDetail; restore: ChannelLiveDraft | null }
   | { status: 'notFound' }
   | { status: 'error'; failure: LoadFailure }
+  // 開いている間に、オーナーでなくなった（Q-87）。transferredTo は、この画面で譲った相手の表示名（ほかのタブで変わったときは null）。
+  // draft は、切り替えたときの「チャンネルを作る」の入力（タブの中に書けなかったときも、入れた文を残すため）。
+  | { status: 'demoted'; name: string; transferredTo: string | null; draft: ChannelLiveDraft | null }
+
+// 「チャンネルを作る」の入力の今の名前・説明。
+type ChannelLiveDraft = { name: string; description: string; isPrivate: boolean }
+
+// オーナーでない・メンバーでないと分かったときの、次の状態。
+// この画面でオーナーとして読めていた（ready）なら、「オーナーではなくなった」を出す（Q-87）。
+// 初めから読めていなかった（場所を直接開いた）なら、「見つかりません」（C-02）。
+function notOwnerState(prev: WorkspaceState, draft: ChannelLiveDraft | null): WorkspaceState {
+  if (prev.status === 'ready') {
+    return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: null, draft }
+  }
+  if (prev.status === 'demoted') {
+    return prev
+  }
+  return { status: 'notFound' }
+}
 
 // チャンネルの数の上限（Q-59）。サーバーが返さなかったときにだけ使う（決まりの本体は、サーバーにある）。
 const DEFAULT_CHANNEL_LIMIT = 100
@@ -55,6 +77,8 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   // この画面で削除できたチャンネルの番号。読み直しが済むまで、一覧と数から外しておく
   // （読み直せなかったときも、消えたチャンネルを出し続けない）。
   const [deletedIds, setDeletedIds] = useState<number[]>([])
+  // 「チャンネルを作る」の入力の今の値（NewChannelSection が書く）。画面ごと切り替えるときに写す（Q-87）。
+  const channelDraftRef = useRef<ChannelLiveDraft | null>(null)
 
   // ワークスペースと、チャンネルの一覧を読む。開いたとき・「もう一度試す」のほかに、後ろでも読み直す
   // （チャンネルを削除した・channels の知らせが届いた・タブに戻ってきた）。
@@ -70,17 +94,28 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           return
         }
         currentRef.current = null
-        if (result.ok) {
-          // オーナーでない人には、設定の画面があることも見せない。リンクの一覧も聞かない。
-          setState(result.data.isOwner ? { status: 'ready', detail: result.data } : { status: 'notFound' })
+        if (result.ok && result.data.isOwner) {
+          // オーナーでなくなった画面から戻るとき（譲り返された）は、そのとき写した入力を、作り直す入力欄へ渡す。
+          setState((prev) => ({
+            status: 'ready',
+            detail: result.data,
+            restore: prev.status === 'demoted' ? prev.draft : prev.status === 'ready' ? prev.restore : null,
+          }))
           setStamp((n) => n + 1)
-        } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
-          setState({ status: 'notFound' })
+        } else if (
+          result.ok ||
+          (result.error.kind === 'http' &&
+            (result.error.code === 'not_found' || result.error.code === 'kicked' || result.error.code === 'left'))
+        ) {
+          // オーナーでない・メンバーでない。オーナーでない人には、設定の画面があることも見せない（「見つかりません」）。
+          // ただし、この画面を開いている間にオーナーでなくなったときは、そのことを出す（Q-87）。
+          const draft = channelDraftRef.current
+          setState((prev) => notOwnerState(prev, draft))
         } else {
           // 読めなかった。前に読めたものがあれば、それを出し続ける（後ろの読み直しの失敗で、画面を消さない）。
           // ログインが切れていた・人が変わっていたときは、通信のせいにしない（理由を分けて持つ）。
           const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
-          setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+          setState((prev) => (prev.status === 'ready' || prev.status === 'demoted' ? prev : { status: 'error', failure }))
         }
       })
       .catch((err: unknown) => {
@@ -88,7 +123,9 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           return
         }
         currentRef.current = null
-        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        setState((prev) =>
+          prev.status === 'ready' || prev.status === 'demoted' ? prev : { status: 'error', failure: 'network' },
+        )
       })
   }, [workspaceId])
 
@@ -100,7 +137,31 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     }
   }, [load])
 
-  const onNotFound = useCallback(() => setState({ status: 'notFound' }), [])
+  // 操作が「見つかりません」と断られた（オーナーでなくなっていた）。開いている間に変わったなら、そのことを出す（Q-87）。
+  const onNotFound = useCallback(() => {
+    const draft = channelDraftRef.current
+    setState((prev) => notOwnerState(prev, draft))
+  }, [])
+  // メンバーのまとまりが、オーナーでなくなっていたと気づいた。読み直して、今の様子に合わせる。
+  const onLostOwnership = useCallback(() => load(), [load])
+  // この画面で、オーナーを譲れた（A-02）。画面ごと「譲りました」に変える。
+  // サーバーは、返事より先に members の知らせを送るので、知らせで読み直して、先に「オーナーではなくなった」
+  // （相手なし）になっていることがある。そのときも、相手の名前を入れて「譲りました」にする（Q-87）。
+  const onTransferred = useCallback((name: string) => {
+    const draft = channelDraftRef.current
+    setState((prev) => {
+      if (prev.status === 'ready') {
+        return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: name, draft }
+      }
+      if (prev.status === 'demoted' && prev.transferredTo === null) {
+        return { ...prev, transferredTo: name }
+      }
+      return prev
+    })
+    // 譲る前に始めた読み込み（タブに戻った・知らせで始めたもの）が飛んでいると、その答え（譲る前の「オーナー」）で
+    // 設定の画面に戻ってしまう。読み直して、古い読み込みを捨てる（今の答えは「オーナーでない」なので、demoted のまま）。
+    load()
+  }, [load])
   const retry = useCallback(() => {
     setState({ status: 'loading' })
     load()
@@ -114,7 +175,11 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   const { subscribe } = useRealtime()
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+      // members：オーナーが変わった・自分がキックされた（Q-84）。読み直すと、オーナーでなくなったことが分かる（Q-87）。
+      if (
+        event.type === 'resync' ||
+        ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
+      ) {
         load()
       }
     })
@@ -135,6 +200,16 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
       return <NotFound />
     case 'error':
       return <Unreachable failure={state.failure} onRetry={retry} />
+    case 'demoted':
+      return (
+        <DemotedView
+          userId={user.id}
+          workspaceId={workspaceId}
+          name={state.name}
+          transferredTo={state.transferredTo}
+          liveDraft={state.draft}
+        />
+      )
     case 'ready': {
       const { detail } = state
       const all = detail.conversations.filter((c) => c.kind === 'channel')
@@ -149,6 +224,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
             <Link to={`/w/${workspaceId}`}>戻る</Link>
           </p>
           <InviteSection userId={user.id} workspaceId={workspaceId} onNotFound={onNotFound} />
+          <MemberSection workspaceId={workspaceId} onLostOwnership={onLostOwnership} onTransferred={onTransferred} />
           <ChannelSection
             workspaceId={workspaceId}
             channels={channels}
@@ -165,11 +241,64 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
             stamp={stamp}
             onReload={load}
             onNotFound={onNotFound}
+            liveDraftRef={channelDraftRef}
+            restoreDraft={state.restore}
           />
         </main>
       )
     }
   }
+}
+
+// 開いている間にオーナーでなくなった設定の画面（Q-87。画面設計書の S-07「メンバー」）。
+// 「チャンネルを作る」に入れてあった名前・説明は、消さずに、コピーできる形で残す（書いたものを黙って隠さない）。
+function DemotedView({
+  userId,
+  workspaceId,
+  name,
+  transferredTo,
+  liveDraft,
+}: {
+  userId: number
+  workspaceId: number
+  name: string
+  transferredTo: string | null
+  // 切り替えたときの入力。ないとき（入力のまとまりを出す前に切り替わった）は、タブの中の作りかけを使う。
+  liveDraft: ChannelLiveDraft | null
+}) {
+  const messageRef = useRef<HTMLParagraphElement>(null)
+  // 画面が切り替わったら、フォーカスを文へ移す（押したボタン・入力は、まとまりごと消えるため）。
+  useEffect(() => {
+    messageRef.current?.focus()
+  }, [])
+  const [draft] = useState(() => liveDraft ?? readChannelDraft(userId, workspaceId))
+  const draftText = [draft.name, draft.description].filter((s) => s.trim() !== '').join('\n')
+  return (
+    <main className="settings-page">
+      <h1>{name} の設定</h1>
+      <p ref={messageRef} tabIndex={-1} role="status" className="info-box">
+        {transferredTo !== null
+          ? `「${name}」のオーナーを${transferredTo}さんに譲りました。この画面は、オーナーだけが使えます。`
+          : 'オーナーではなくなったため、この画面は使えません。'}
+      </p>
+      <p>
+        <Link to={`/w/${workspaceId}`}>ワークスペースへ戻る</Link>
+      </p>
+      {draftText !== '' && (
+        <div className="leftover">
+          <p id="demoted-draft-hint">「チャンネルを作る」に入れてあった文です。要るときは、コピーしてください。</p>
+          <textarea
+            readOnly
+            aria-label="チャンネルを作るの書きかけ"
+            aria-describedby="demoted-draft-hint"
+            rows={Math.min(Math.max(draftText.split('\n').length, 2), 6)}
+            value={draftText}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </div>
+      )}
+    </main>
+  )
 }
 
 // ---- 残りの長さを数える時計 ----

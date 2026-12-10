@@ -82,8 +82,22 @@ export function writeChannelNotices(userId: number, workspaceId: number, notices
 
 export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean }
 
+// 覚え書きの名前の頭。この後ろに「人の番号:ワークスペースの番号」が付く（leftDrafts が、どのワークスペースの分があるかを拾うのに使う）。
+export const KNOWN_CHANNELS_PREFIX = 'raisechat:known-channels:'
+
 function knownKey(userId: number, workspaceId: number): string {
-  return `raisechat:known-channels:${userId}:${workspaceId}`
+  return `${KNOWN_CHANNELS_PREFIX}${userId}:${workspaceId}`
+}
+
+// そのワークスペースの、見たことのあるチャンネルと、チャンネルの知らせの覚え書きを消す
+// （もう入っていないワークスペースの残りを「閉じる」で捨てたとき。leftDrafts）。
+export function forgetChannelMemory(userId: number, workspaceId: number): void {
+  try {
+    window.sessionStorage.removeItem(knownKey(userId, workspaceId))
+    window.sessionStorage.removeItem(storageKey(userId, workspaceId))
+  } catch {
+    // 消せなくても、書きかけは別に消してあるので、残りの枠は二度と出ない（残りがなければ出さないため）。
+  }
 }
 
 export function readKnownChannels(userId: number, workspaceId: number): Map<number, KnownChannel> {

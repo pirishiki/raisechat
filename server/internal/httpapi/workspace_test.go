@@ -426,13 +426,13 @@ func TestWorkspaceAPIClientKeyUsed(t *testing.T) {
 	if n := wsCount(t, pool, `SELECT count(*) FROM workspaces WHERE created_by = $1`, uid); n != 1 {
 		t.Errorf("workspaces = %d、1 のまま", n)
 	}
-	// やめたものは一覧に出ず、詳しい中身は 404。
+	// やめたものは一覧に出ず、詳しい中身は 404（種類は left。かたまり 17 の Q-85）。
 	var list wsListBody
 	_ = json.Unmarshal(call(t, h, http.MethodGet, "/api/workspaces", nil, c, nil).Body.Bytes(), &list)
 	if len(list.Workspaces) != 0 || !strings.Contains(call(t, h, http.MethodGet, "/api/workspaces", nil, c, nil).Body.String(), `"workspaces":[]`) {
 		t.Errorf("やめたのに一覧に出ます: %+v", list)
 	}
-	wsWantError(t, call(t, h, http.MethodGet, "/api/workspaces/"+itoa(created.Workspace.ID), nil, c, nil), http.StatusNotFound, "not_found")
+	wsWantError(t, call(t, h, http.MethodGet, "/api/workspaces/"+itoa(created.Workspace.ID), nil, c, nil), http.StatusNotFound, "left")
 }
 
 // ログインしていない → 401。POST は、入力が壊れていても 401（先にログインを確かめる）。
