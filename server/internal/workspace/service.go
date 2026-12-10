@@ -69,12 +69,21 @@ type Conversation struct {
 	Name      string
 	IsPrivate bool
 	IsGeneral bool
+	// Description は、チャンネルの説明（A-08）。なければ空。
+	Description string
+	// Joined は、見ている人が、この会話に入っているか。
+	// false は、入っていないパブリックチャンネル（のぞける）か、オーナーに名前だけ見えるプライベートチャンネル。
+	Joined bool
+	// MemberCount は、入っている人の数。
+	MemberCount int
 }
 
-// Detail は、ワークスペース 1 つと、その中で自分が入っているチャンネル。
+// Detail は、ワークスペース 1 つと、その中で自分に見えるチャンネル。
 type Detail struct {
 	Workspace     Workspace
 	Conversations []Conversation
+	// ChannelCount は、今あるチャンネルの数（Q-59）。オーナーにだけ入れる（そのほかの人では 0）。
+	ChannelCount int
 	// IsOwner は、見ている人が、このワークスペースのオーナーか。
 	// 画面は、これで、オーナーだけの入り口（設定）を出すかを決める。本当の守りは、それぞれの呼び出しの側にある。
 	IsOwner bool
@@ -256,7 +265,7 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 	return list, nil
 }
 
-// Get は、ワークスペース 1 つと、その中で自分が入っているチャンネルを返す。
+// Get は、ワークスペース 1 つと、その中で自分に見えるチャンネルを返す。
 // ワークスペースがない・メンバーでない（やめた・キックされた）ときは ErrNotFound を返す。
 func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, error) {
 	// 2 つの読み込み（ワークスペースと、チャンネルの一覧）を、同じ瞬間の DB の中身で行う。
@@ -282,24 +291,37 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 		return Detail{}, fmt.Errorf("ワークスペースを読めません: %w", err)
 	}
 
-	// 自分が入っているチャンネル。全員のチャンネルを先頭に、あとは名前の順（画面設計書の S-05）。
+	// 見えるチャンネル（F-22・F-23「一覧に見える人」）：
+	//   - 自分が入っているチャンネル
+	//   - 入っていないパブリックチャンネル（のぞける。Joined が false）
+	//   - オーナーには、入っていないプライベートチャンネルも（名前と人数だけ。中は読めない）
+	// 削除されたチャンネルは出さない。全員のチャンネルを先頭に、あとは名前の順（画面設計書の S-05）。
+	// 名前の順は、重なり禁止と同じく、英字の大文字と小文字を同じと見て並べる。
 	rows, err := tx.Query(ctx,
-		`SELECT c.id, c.kind, c.name, c.is_private, c.is_general
+		`SELECT c.id, c.kind, c.name, c.description, c.is_private, c.is_general,
+		        cm.user_id IS NOT NULL,
+		        (SELECT count(*) FROM conversation_members m WHERE m.conversation_id = c.id)
 		   FROM conversations c
-		   JOIN conversation_members cm ON cm.conversation_id = c.id
-		  WHERE c.workspace_id = $1 AND cm.user_id = $2 AND c.kind = 'channel'
-		  ORDER BY c.is_general DESC, c.name, c.id`,
-		workspaceID, userID)
+		   LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
+		  WHERE c.workspace_id = $1 AND c.kind = 'channel' AND c.deleted_at IS NULL
+		    AND (cm.user_id IS NOT NULL OR NOT c.is_private OR $3)
+		  ORDER BY c.is_general DESC, lower(c.name), c.name, c.id`,
+		workspaceID, userID, detail.IsOwner)
 	if err != nil {
 		return Detail{}, fmt.Errorf("チャンネルの一覧を読めません: %w", err)
 	}
 	detail.Conversations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Conversation, error) {
 		var c Conversation
-		err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.IsPrivate, &c.IsGeneral)
+		err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.Description, &c.IsPrivate, &c.IsGeneral, &c.Joined, &c.MemberCount)
 		return c, err
 	})
 	if err != nil {
 		return Detail{}, fmt.Errorf("チャンネルの一覧を読めません: %w", err)
+	}
+	// チャンネルの数（Q-59）。オーナーには、全部のチャンネルが見えているので、一覧の数がそのまま今の数。
+	// オーナーでない人には、数を返さない（見えないプライベートチャンネルがいくつあるかを、教えない）。
+	if detail.IsOwner {
+		detail.ChannelCount = len(detail.Conversations)
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {

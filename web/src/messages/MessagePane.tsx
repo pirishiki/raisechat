@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
+import { joinChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
 import { fetchMessages, type Message } from '../api/messages.ts'
+import { actionErrorMessage } from '../lib/actionError.ts'
 import { firstChar } from '../lib/firstChar.ts'
 import {
   cleanBody,
@@ -16,7 +18,7 @@ import { formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { useRealtime } from '../realtime/context.ts'
-import { deliver, isInFlight, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
+import { deliver, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -29,6 +31,8 @@ type ListState =
   // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
   | { status: 'error'; failure: LoadFailure }
   | { status: 'notFound' }
+  // チャンネルが削除されていた（F-33）。「見つかりません」とは分けて出す（Q-33）。
+  | { status: 'deleted' }
   | {
       status: 'ready'
       // 古い順。同じメッセージは 1 つだけ。
@@ -44,7 +48,8 @@ type ListState =
 //   failed：送れなかった（「送れませんでした」「もう一度送る」「取り消す」）
 type Outbox = { body: string; clientKey: string; status: 'sending' | 'failed' }
 
-// フォーカスの行き先。input は入力欄、list はメッセージの枠、notFound は「この会話は見つかりません。」の文。
+// フォーカスの行き先。input は入力欄、list はメッセージの枠、
+// notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
 type FocusTarget = 'input' | 'list' | 'notFound'
 
 // 付けた相手が画面から消えるとき、その中にフォーカスがあったら、行き先を rescueRef に書く。
@@ -87,11 +92,25 @@ export function MessagePane({
   user,
   workspaceId,
   conversationId,
+  joined,
+  onChannelsStale,
 }: {
   user: User
   workspaceId: number
   conversationId: number
+  // 自分が、このチャンネルに入っているか。入っていないパブリックチャンネルは、読めるが書けない（F-22）。
+  // 入っていないときは、入力欄の場所に「参加する」を出す。
+  joined: boolean
+  // チャンネルの今の様子が、画面の思っているものと違うと分かったときに呼ぶ
+  // （削除されていた・入っていなかった・見つからなかった・参加できた）。外側が、チャンネルの一覧を読み直す。
+  onChannelsStale: () => void
 }) {
+  // あとから動く処理（取り直し・送信の結果の知らせ）から呼ぶための、一番新しい onChannelsStale の写し。
+  const staleRef = useRef(onChannelsStale)
+  useEffect(() => {
+    staleRef.current = onChannelsStale
+  }, [onChannelsStale])
+
   const [state, setState] = useState<ListState>({ status: 'loading' })
   // 「もう一度試す」を押すたび・一覧が出ていないうちに送れたときに 1 増える数。変わると、開いたときの読み込みがもう一度動く。
   const [reloadCount, setReloadCount] = useState(0)
@@ -137,6 +156,11 @@ export function MessagePane({
           setState({ status: 'ready', messages, hasOlder, older: 'idle' })
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
+          // 一覧にはあるのに、開けなかった（ほかのタブで抜けた、など）。一覧を読み直してもらう。
+          staleRef.current()
+        } else if (result.error.kind === 'http' && result.error.code === 'channel_deleted') {
+          setState({ status: 'deleted' })
+          staleRef.current()
         } else {
           setState({
             status: 'error',
@@ -171,8 +195,12 @@ export function MessagePane({
   // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
   const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
   // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
+  // 入っていないと分かって、入力欄が「参加する」に変わったときは、そのボタンへ。
   const composerRef = useVanishWatch(rescueFocusRef, 'notFound')
   const notFoundRef = useRef<HTMLParagraphElement>(null)
+  // 「参加する」の枠。参加できて消えたら、入力欄へ。
+  const joinBoxRef = useVanishWatch(rescueFocusRef, 'input')
+  const joinButtonRef = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     const target = rescueFocusRef.current
     if (target === null) {
@@ -184,8 +212,9 @@ export function MessagePane({
     } else if (target === 'list') {
       listRef.current?.focus()
     } else {
-      // 入力欄がもうない（会話が見つからない）。その知らせの文へ移す。
-      notFoundRef.current?.focus()
+      // 入力欄がもうない。会話が見つからない・削除されたときは、その知らせの文へ、
+      // 入っていないと分かったときは、「参加する」のボタンへ移す。
+      ;(notFoundRef.current ?? joinButtonRef.current)?.focus()
     }
   })
 
@@ -241,6 +270,13 @@ export function MessagePane({
             // 「見つかりません」「ログインが切れている」などは、聞き直しても変わらないので、繰り返さない。
             const err = result.error
             outcome = err.kind === 'network' || err.status >= 500 ? 'retry' : 'stop'
+            if (err.kind === 'http' && (err.code === 'channel_deleted' || err.code === 'not_found')) {
+              // 開いている間に、チャンネルが削除された・読めなくなった（ほかのタブで抜けた）。
+              // 出ている一覧を「まだ読める」ように見せ続けない。外側に、チャンネルの一覧を読み直してもらう
+              // （外側が、全員のチャンネルへ移して、知らせを出す）。
+              setState({ status: err.code === 'channel_deleted' ? 'deleted' : 'notFound' })
+              staleRef.current()
+            }
             break
           }
           const { messages, hasNewer } = result.data
@@ -309,6 +345,10 @@ export function MessagePane({
           return
         }
         void refreshNew()
+        return
+      }
+      if (event.type !== 'message') {
+        // チャンネルの一覧の知らせ（channels）は、外側（WorkspacePage）が受ける。
         return
       }
       if (
@@ -405,6 +445,33 @@ export function MessagePane({
     writeMessageDraft(user.id, conversationId, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
   )
 
+  // 参加し直したら、「このチャンネルに入っていません。送れませんでした。」の理由を消す（もう入っている）。
+  // 覚えてある理由も消す（消さないと、読み込み直すたびに、また出る）。戻ってきた文は、入力欄に残す。
+  // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
+  //
+  // 消すのは、「入っていない」から「入っている」に変わったときだけ。「入っている」の間いつでも消す、にはしない：
+  // 一覧が古くて「入っている」と見えているまま送って断られたとき、一覧を読み直すまでの短い間に、
+  // 出したばかりの理由を消してしまう（そのあと「参加する」の上に、理由が出ない）。
+  const [prevJoined, setPrevJoined] = useState(joined)
+  if (prevJoined !== joined) {
+    setPrevJoined(joined)
+    if (joined && error === NOT_JOINED_MESSAGE) {
+      setError(null)
+    }
+  }
+  const joinedBeforeRef = useRef(joined)
+  useEffect(() => {
+    const was = joinedBeforeRef.current
+    joinedBeforeRef.current = joined
+    if (was || !joined) {
+      return
+    }
+    const draft = readMessageDraft(user.id, conversationId)
+    if (draft.returnedError === NOT_JOINED_MESSAGE) {
+      writeMessageDraft(user.id, conversationId, { body: draft.body, pending: draft.pending })
+    }
+  }, [joined, user.id, conversationId])
+
   // ---- 送れたとき ----
   const handleSent = useCallback(
     (message: Message) => {
@@ -435,6 +502,11 @@ export function MessagePane({
       const current = outboxRef.current
       const mine = current !== null && current.clientKey === detail.clientKey
       const result = detail.result
+      if (result.kind === 'returned' && result.reason !== undefined) {
+        // 入っていない・削除されていた・見つからなかった。チャンネルの一覧を読み直してもらう
+        // （入力欄の場所を「参加する」に変える・全員のチャンネルへ移す）。
+        staleRef.current()
+      }
       if (result.kind === 'sent') {
         if (mine) {
           setOutbox(null)
@@ -643,6 +715,12 @@ export function MessagePane({
         この会話は見つかりません。
       </p>
     )
+  } else if (state.status === 'deleted') {
+    content = (
+      <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
+        このチャンネルは削除されました。
+      </p>
+    )
   } else if (state.status === 'error') {
     content = (
       <>
@@ -663,7 +741,11 @@ export function MessagePane({
       </>
     )
   } else if (state.messages.length === 0 && outboxItem === null) {
-    content = <p className="sub">まだメッセージがありません。最初のメッセージを送りましょう</p>
+    content = (
+      <p className="sub">
+        {joined ? 'まだメッセージがありません。最初のメッセージを送りましょう' : 'まだメッセージがありません。'}
+      </p>
+    )
   } else {
     content = (
       <>
@@ -737,6 +819,9 @@ export function MessagePane({
   // 読み進めるもの（メッセージ・薄いメッセージ）が出ているか。
   const hasMessages = (state.status === 'ready' && state.messages.length > 0) || (state.status !== 'loading' && outboxItem !== null)
 
+  // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
+  const gone = state.status === 'notFound' || state.status === 'deleted'
+
   return (
     <>
       {/*
@@ -749,11 +834,24 @@ export function MessagePane({
         className="ws-messages"
         ref={listRef}
         onScroll={handleScroll}
-        {...(hasMessages && state.status !== 'notFound' ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
+        {...(hasMessages && !gone ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
       >
         {content}
       </div>
-      {state.status !== 'notFound' && (
+      {!gone && !joined && (
+        <JoinBox
+          boxRef={joinBoxRef}
+          buttonRef={joinButtonRef}
+          workspaceId={workspaceId}
+          conversationId={conversationId}
+          // 送ろうとして断られた理由（「このチャンネルに入っていません。送れませんでした。」）は、ここにも出す。
+          // 文は、書きかけとして残っている。参加すると、入力欄に戻る。
+          notice={error}
+          hasDraft={body !== '' || outbox !== null}
+          onChanged={onChannelsStale}
+        />
+      )}
+      {!gone && joined && (
         <Composer
           formRef={composerRef}
           inputRef={inputRef}
@@ -767,6 +865,108 @@ export function MessagePane({
         />
       )}
     </>
+  )
+}
+
+// 入っていないパブリックチャンネルで、入力欄の場所に出す「参加する」（F-22）。
+function JoinBox({
+  boxRef,
+  buttonRef,
+  workspaceId,
+  conversationId,
+  notice,
+  hasDraft,
+  onChanged,
+}: {
+  // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
+  boxRef: (node: HTMLElement | null) => void
+  buttonRef: RefObject<HTMLButtonElement | null>
+  workspaceId: number
+  conversationId: number
+  // 送ろうとして断られたときの理由（ないときは null）。
+  notice: string | null
+  // 書きかけ・送れていない文が残っているか。
+  hasDraft: boolean
+  // 参加できた・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
+  onChanged: () => void
+}) {
+  const [joining, setJoining] = useState(false)
+  // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
+  const joiningRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
+  const aliveRef = useRef(false)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  async function handleJoin() {
+    if (joiningRef.current) {
+      return
+    }
+    joiningRef.current = true
+    setJoining(true)
+    setError(null)
+    try {
+      const result = await joinChannel(workspaceId, conversationId)
+      if (result.ok) {
+        // 入れた。外側が一覧を読み直すと、この枠が消えて、入力欄が出る。
+        onChanged()
+        return
+      }
+      const err = result.error
+      if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
+        // もう参加できない（削除された・プライベートになることはないが、ワークスペースから外れた、など）。
+        // 外側が一覧を読み直して、今の様子に合わせる。
+        onChanged()
+      }
+      if (aliveRef.current) {
+        setError(actionErrorMessage(err, '参加できませんでした。少ししてから、もう一度試してください。'))
+      }
+    } catch {
+      if (aliveRef.current) {
+        setError('参加できませんでした。少ししてから、もう一度試してください。')
+      }
+    } finally {
+      joiningRef.current = false
+      if (aliveRef.current) {
+        setJoining(false)
+      }
+    }
+  }
+
+  return (
+    <div className="composer join-box" ref={boxRef}>
+      {notice !== null && (
+        <p className="field-error" role="alert">
+          {notice}
+        </p>
+      )}
+      {error !== null && (
+        <p className="alert-box" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="join-row">
+        <p id="join-hint" className="sub">
+          このチャンネルに参加すると、書き込めます。
+          {hasDraft && '書きかけの文は、参加すると入力欄に戻ります。'}
+        </p>
+        {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+        <button
+          type="button"
+          className="primary"
+          ref={buttonRef}
+          aria-describedby="join-hint"
+          aria-disabled={joining}
+          onClick={() => void handleJoin()}
+        >
+          {joining ? '参加しています…' : '参加する'}
+        </button>
+      </div>
+    </div>
   )
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/config"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/httpapi"
@@ -77,7 +78,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
+		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: 10 * time.Second,
 	}

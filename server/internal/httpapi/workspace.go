@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -27,6 +28,13 @@ type conversationResponse struct {
 	Name      string `json:"name"`
 	IsPrivate bool   `json:"is_private"`
 	IsGeneral bool   `json:"is_general"`
+	// チャンネルの説明（A-08）。なければ空の文字。
+	Description string `json:"description"`
+	// 見ている人が、この会話に入っているか。false は、入っていないパブリックチャンネル（のぞける）か、
+	// オーナーに名前だけ見えるプライベートチャンネル。
+	Joined bool `json:"joined"`
+	// 入っている人の数。
+	MemberCount int `json:"member_count"`
 }
 
 type workspaceListResponse struct {
@@ -43,6 +51,10 @@ type workspaceDetailResponse struct {
 	Conversations []conversationResponse `json:"conversations"`
 	// 見ている人が、オーナーか（画面が、設定への入り口を出すかを決めるのに使う）。
 	IsOwner bool `json:"is_owner"`
+	// 今あるチャンネルの数と、上限（Q-59）。オーナーにだけ付ける
+	// （そのほかの人に、見えないプライベートチャンネルがいくつあるかを、教えない）。
+	ChannelCount *int `json:"channel_count,omitempty"`
+	ChannelLimit *int `json:"channel_limit,omitempty"`
 }
 
 type workspaceHandlers struct {
@@ -203,7 +215,12 @@ func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 	for _, c := range detail.Conversations {
 		res.Conversations = append(res.Conversations, conversationResponse{
 			ID: c.ID, Kind: c.Kind, Name: c.Name, IsPrivate: c.IsPrivate, IsGeneral: c.IsGeneral,
+			Description: c.Description, Joined: c.Joined, MemberCount: c.MemberCount,
 		})
+	}
+	if detail.IsOwner {
+		count, limit := detail.ChannelCount, channel.MaxPerWorkspace
+		res.ChannelCount, res.ChannelLimit = &count, &limit
 	}
 	writeJSON(w, http.StatusOK, res)
 }

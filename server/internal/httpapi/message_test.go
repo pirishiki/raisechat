@@ -510,6 +510,8 @@ func TestMessageAPIBadQuery(t *testing.T) {
 // 入っていない人・ほかのワークスペースの会話・ない番号・形が違う番号・やめた人 → 404 not_found で、中身は全部同じ。
 func TestMessageAPINotFoundAllSame(t *testing.T) {
 	e := newMsgEnv(t)
+	// 「会話に入っていない人 C」が読めないことを確かめるので、プライベートチャンネルにしておく。
+	makePrivate(t, e.pool, e.cid)
 	mine := e.mustSend(t, "自分の")
 	_ = mine
 
@@ -591,6 +593,9 @@ func TestMessageAPINotFoundAllSame(t *testing.T) {
 // ワークスペースをやめた人・会話から外された人 → 読むのも書くのも 404。
 func TestMessageAPILeftAndRemoved(t *testing.T) {
 	e := newMsgEnv(t)
+	// 外された人が読めないことを確かめるので、プライベートチャンネルにしておく
+	// （パブリックチャンネルから抜けた人は、読めるままで、書けない。チャンネルのテストで確かめる）。
+	makePrivate(t, e.pool, e.cid)
 	e.mustSend(t, "のこる")
 
 	// やめた：workspace_members.status を left にする（会話の行は残したまま）。

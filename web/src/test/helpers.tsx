@@ -57,7 +57,8 @@ export function pending(): { handler: Handler; resolve: (res: Response) => void 
   const promise = new Promise<Response>((r) => {
     resolve = r
   })
-  return { handler: () => promise, resolve }
+  // 返事の中身は 1 回しか読めないので、呼ばれるたびに写しを返す（同じ場所を 2 回呼ぶ画面でも、どちらも読める）。
+  return { handler: () => promise.then((res) => res.clone()), resolve }
 }
 
 // ---- 画面を出す ----

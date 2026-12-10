@@ -43,10 +43,18 @@ const USER_CHANGED_ALERT = 'ログインしている人が変わっています�
 const DRAFT_NOT_KEPT =
   'このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが 2 つできることがあります。'
 
-type Conversation = { id: number; kind: string; name: string; is_private: boolean; is_general: boolean }
+type Conversation = {
+  id: number
+  kind: string
+  name: string
+  is_private: boolean
+  is_general: boolean
+  joined: boolean
+  member_count: number
+}
 
 function conv(id: number, name: string, isGeneral: boolean): Conversation {
-  return { id, kind: 'channel', name, is_private: false, is_general: isGeneral }
+  return { id, kind: 'channel', name, is_private: false, is_general: isGeneral, joined: true, member_count: 1 }
 }
 
 const team = { id: 3, name: '開発チーム' }

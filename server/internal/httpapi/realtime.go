@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 )
@@ -45,6 +46,8 @@ type realtimeHandlers struct {
 	auth     *authHandlers
 	hub      *realtime.Hub
 	messages *message.Service
+	// チャンネルの一覧が変わったときに、知らせる相手を調べるのに使う。
+	channels *channel.Service
 	// 「聞こえる？」を送る間隔と、札を確かめる間隔。
 	pingInterval         time.Duration
 	sessionCheckInterval time.Duration

@@ -39,7 +39,7 @@ const UNREACHABLE = 'サーバーに届きません。通信を確かめて、�
 const LOGGED_OUT = 'ログインが切れています。ログインし直してください。'
 
 const team = { id: 3, name: '開発チーム' }
-const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true }
+const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 }
 
 const joinable: Handler = () => json(200, { workspace_name: '開発チーム', status: 'joinable' })
 const memberOf: Handler = () => json(200, { workspace_name: '開発チーム', status: 'member', workspace_id: 3 })

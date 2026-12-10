@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/names"
 )
 
@@ -45,6 +46,13 @@ var clientKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 // ErrNotFound は、会話がない・そのワークスペースの会話でない・入っていないとき。
 // どれも分けない（あることを教えない。C-02）。
 var ErrNotFound = errors.New("見つかりません")
+
+// ErrDeleted は、チャンネルが削除されているとき（Q-33）。今ワークスペースのメンバーである人にだけ返す。
+var ErrDeleted = errors.New("このチャンネルは削除されました")
+
+// ErrNotJoined は、入っていないパブリックチャンネルに送ろうとしたとき（読めるが、書けない。F-22）。
+// 入っていないプライベートチャンネルは、あることを教えないので、ErrNotFound のまま（Q-63）。
+var ErrNotJoined = errors.New("このチャンネルに入っていません")
 
 // ErrBadClientKey は、合言葉の形が違うとき。画面のプログラムの間違いで、入力した人には直せない。
 var ErrBadClientKey = errors.New("合言葉の形が違います")
@@ -153,10 +161,8 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	// 先に、鍵をかけずに「入っているか」を見る。入っていない人（会話の番号を当てただけの、よその人）の送信で、
 	// 会話の行に鍵をかけない（かけると、その会話の本当の送信を、そのたびに少し待たせてしまう）。
 	// ここは入り口で早く断るためだけのもの。正しい確かめは、下で鍵を取ったあとにもう一度行う。
-	if member, err := isMember(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+	if err := canWrite(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 		return Sent{}, err
-	} else if !member {
-		return Sent{}, ErrNotFound
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -191,25 +197,29 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	//   - 番号の順と、書き込みが終わった順が、いつも同じになる（D-04。あとの番号が先に見えることがない）。
 	//   - 下の「入っているか」の確かめは、鍵を取ったあとに行える（会話から外す処理も、同じ行に鍵をかける。C-08）。
 	// 途中で断るとき・2 回目の送信だったときは、まとまりごと取り消すので、番号は進まない。
+	// 削除されたチャンネルの番号は、進めない（deleted_at IS NULL）。削除の処理も同じ行に鍵をかけるので、
+	// 削除が先に確定していれば、ここで 1 行も当たらない（待ったあとで、条件をもう一度確かめる）。
 	var seq int64
 	err = tx.QueryRow(ctx,
 		`UPDATE conversations SET last_seq = last_seq + 1
-		  WHERE id = $1 AND workspace_id = $2
+		  WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
 		  RETURNING last_seq`,
 		conversationID, workspaceID).Scan(&seq)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// ない番号か、削除されたチャンネル。どちらかは、下の確かめが決める
+		// （削除されたチャンネルなら「削除されました」、そのほかは「見つかりません」）。
+		if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
+			return Sent{}, err
+		}
 		return Sent{}, ErrNotFound
 	}
 	if err != nil {
 		return Sent{}, fmt.Errorf("会話の通し番号を進められません: %w", err)
 	}
 
-	member, err := isMember(ctx, tx, userID, workspaceID, conversationID)
-	if err != nil {
+	// 鍵を取ったあとの、正しい確かめ（抜ける・削除の処理も、同じ会話の行に鍵をかける）。
+	if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Sent{}, err
-	}
-	if !member {
-		return Sent{}, ErrNotFound
 	}
 
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
@@ -277,35 +287,51 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// isMember は、その人が、そのワークスペースのその会話を読める・書けるかを返す。
-// 会話がそのワークスペースのもので、会話に入っていて、ワークスペースのメンバー（やめていない・キックされていない）のとき true。
-func isMember(ctx context.Context, q querier, userID, workspaceID, conversationID int64) (bool, error) {
-	var ok bool
-	err := q.QueryRow(ctx,
-		`SELECT EXISTS (
-		   SELECT 1
-		     FROM conversations c
-		     JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $1
-		     JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.status = 'active'
-		    WHERE c.id = $3 AND c.workspace_id = $2
-		 )`,
-		userID, workspaceID, conversationID).Scan(&ok)
+// canWrite は、その人が、その会話に書けるかを確かめる。書けるときは nil を返す。
+// 決まりは、チャンネルの側（channel.AccessOf）と同じ 1 つ：
+//   - 会話に入っている → 書ける
+//   - 入っていないパブリックチャンネル → ErrNotJoined（読めるが、書けない）
+//   - 削除されたチャンネル → ErrDeleted
+//   - そのほか（ない・ほかのワークスペース・入っていないプライベート・メンバーでない）→ ErrNotFound
+func canWrite(ctx context.Context, q querier, userID, workspaceID, conversationID int64) error {
+	access, err := channel.AccessOf(ctx, q, userID, workspaceID, conversationID)
 	if err != nil {
-		return false, fmt.Errorf("会話に入っているかを確かめられません: %w", err)
+		return err
 	}
-	return ok, nil
+	switch access {
+	case channel.AccessMember:
+		return nil
+	case channel.AccessReader:
+		return ErrNotJoined
+	case channel.AccessDeleted:
+		return ErrDeleted
+	default:
+		return ErrNotFound
+	}
+}
+
+// canRead は、その人が、その会話を読めるかを確かめる。読めるときは nil を返す。
+// 書けるかとの違いは、入っていないパブリックチャンネルも読めること（F-22）。
+func canRead(ctx context.Context, q querier, userID, workspaceID, conversationID int64) error {
+	err := canWrite(ctx, q, userID, workspaceID, conversationID)
+	if errors.Is(err, ErrNotJoined) {
+		return nil
+	}
+	return err
 }
 
 // Readers は、その会話を読める人の番号を返す（機能定義書の 2.1「知らせる相手」）。
-// 今は、会話に入っていて、ワークスペースのメンバー（やめていない・キックされていない）の人。isMember と同じ決まり。
-// 会話がないときは、空の一覧を返す。
+// パブリックチャンネルは、ワークスペースのメンバー（やめていない・キックされていない）全員
+// （入っていなくて、のぞいている人にも届ける。Q-62）。そのほかは、会話に入っているメンバー。canRead と同じ決まり。
+// 会話がない・削除されているときは、空の一覧を返す。
 func (s *Service) Readers(ctx context.Context, conversationID int64) ([]int64, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT cm.user_id
+		`SELECT wm.user_id
 		   FROM conversations c
-		   JOIN conversation_members cm ON cm.conversation_id = c.id
-		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = cm.user_id AND wm.status = 'active'
-		  WHERE c.id = $1`,
+		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.status = 'active'
+		  WHERE c.id = $1 AND c.deleted_at IS NULL
+		    AND ((c.kind = 'channel' AND NOT c.is_private)
+		         OR EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = wm.user_id))`,
 		conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("会話を読める人を調べられません: %w", err)
@@ -363,12 +389,8 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	member, err := isMember(ctx, tx, userID, workspaceID, conversationID)
-	if err != nil {
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Page{}, err
-	}
-	if !member {
-		return Page{}, ErrNotFound
 	}
 
 	var rows pgx.Rows

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import type { User } from '../api/auth.ts'
-import { isAbortError, type ApiError } from '../api/client.ts'
+import { isAbortError } from '../api/client.ts'
 import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
-import { fetchWorkspace, type Workspace } from '../api/workspaces.ts'
+import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
+import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
+import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   announceInviteCreateSettled,
   canRememberCreateKey,
@@ -16,18 +18,13 @@ import {
   remainingLabel,
   writePendingCreateKey,
 } from '../lib/invite.ts'
-import {
-  LOGGED_OUT_MESSAGE,
-  loadFailureMessage,
-  loadFailureOf,
-  USER_CHANGED_MESSAGE,
-  type LoadFailure,
-} from '../lib/messages.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+import { useRealtime } from '../realtime/context.ts'
 
 // S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
-// 今あるのは「招待リンク」のまとまりだけ。メンバー・チャンネルのまとまりは、それぞれのかたまりで足す。
+// 今あるのは「招待リンク」「チャンネル」「チャンネルを作る」のまとまり。メンバーのまとまりは、そのかたまりで足す。
 export function WorkspaceSettingsPage({ user }: { user: User }) {
   const params = useParams()
   // URL の中の番号。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（WorkspacePage と同じ決まり）。
@@ -44,47 +41,92 @@ export function WorkspaceSettingsPage({ user }: { user: User }) {
 // error の failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。
 type WorkspaceState =
   | { status: 'loading' }
-  | { status: 'ready'; workspace: Workspace }
+  | { status: 'ready'; detail: WorkspaceDetail }
   | { status: 'notFound' }
   | { status: 'error'; failure: LoadFailure }
 
+// チャンネルの数の上限（Q-59）。サーバーが返さなかったときにだけ使う（決まりの本体は、サーバーにある）。
+const DEFAULT_CHANNEL_LIMIT = 100
+
 function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }) {
   const [state, setState] = useState<WorkspaceState>({ status: 'loading' })
-  const [reloadCount, setReloadCount] = useState(0)
+  // 読めた回数。読めるたびに 1 増える。
+  const [stamp, setStamp] = useState(0)
+  // この画面で削除できたチャンネルの番号。読み直しが済むまで、一覧と数から外しておく
+  // （読み直せなかったときも、消えたチャンネルを出し続けない）。
+  const [deletedIds, setDeletedIds] = useState<number[]>([])
 
-  useEffect(() => {
+  // ワークスペースと、チャンネルの一覧を読む。開いたとき・「もう一度試す」のほかに、後ろでも読み直す
+  // （チャンネルを削除した・channels の知らせが届いた・タブに戻ってきた）。
+  // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
+  const currentRef = useRef<AbortController | null>(null)
+  const load = useCallback(() => {
+    currentRef.current?.abort()
     const controller = new AbortController()
+    currentRef.current = controller
     fetchWorkspace(workspaceId, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
         }
+        currentRef.current = null
         if (result.ok) {
           // オーナーでない人には、設定の画面があることも見せない。リンクの一覧も聞かない。
-          setState(result.data.isOwner ? { status: 'ready', workspace: result.data.workspace } : { status: 'notFound' })
+          setState(result.data.isOwner ? { status: 'ready', detail: result.data } : { status: 'notFound' })
+          setStamp((n) => n + 1)
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
         } else {
+          // 読めなかった。前に読めたものがあれば、それを出し続ける（後ろの読み直しの失敗で、画面を消さない）。
           // ログインが切れていた・人が変わっていたときは、通信のせいにしない（理由を分けて持つ）。
-          setState({ status: 'error', failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined) })
+          const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+          setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
         }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
-        setState({ status: 'error', failure: 'network' })
+        currentRef.current = null
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
       })
-    return () => controller.abort()
-  }, [workspaceId, reloadCount])
+  }, [workspaceId])
+
+  useEffect(() => {
+    load()
+    return () => {
+      currentRef.current?.abort()
+      currentRef.current = null
+    }
+  }, [load])
 
   const onNotFound = useCallback(() => setState({ status: 'notFound' }), [])
   const retry = useCallback(() => {
     setState({ status: 'loading' })
-    setReloadCount((n) => n + 1)
-  }, [])
+    load()
+  }, [load])
   // 読めなかったまま止まっているときは、このタブに戻ってきたときに、自分から読み直す。
   useRetryOnReturn(state.status === 'error', retry)
+  // 読めているときも、タブに戻ってきたら、後ろで読み直す（ほかのタブで作った・削除したチャンネルを合わせる）。
+  useRetryOnReturn(state.status === 'ready', load)
+
+  // チャンネルが作られた・削除された・人が入った・抜けたときは、すぐ届く知らせで読み直す（Q-56）。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+        load()
+      }
+    })
+  }, [subscribe, workspaceId, load])
+
+  const onDeleted = useCallback(
+    (conversationId: number) => {
+      setDeletedIds((prev) => (prev.includes(conversationId) ? prev : [...prev, conversationId]))
+      load()
+    },
+    [load],
+  )
 
   switch (state.status) {
     case 'loading':
@@ -93,16 +135,40 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
       return <NotFound />
     case 'error':
       return <Unreachable failure={state.failure} onRetry={retry} />
-    case 'ready':
+    case 'ready': {
+      const { detail } = state
+      const all = detail.conversations.filter((c) => c.kind === 'channel')
+      const channels = all.filter((c) => !deletedIds.includes(c.id))
+      // 数は、サーバーが数えたものを使う。この画面で削除して、まだ読み直せていない分は、引いておく。
+      const count = (detail.channelCount ?? all.length) - (all.length - channels.length)
+      const limit = detail.channelLimit ?? DEFAULT_CHANNEL_LIMIT
       return (
         <main className="settings-page">
-          <h1>{state.workspace.name} の設定</h1>
+          <h1>{detail.workspace.name} の設定</h1>
           <p>
             <Link to={`/w/${workspaceId}`}>戻る</Link>
           </p>
           <InviteSection userId={user.id} workspaceId={workspaceId} onNotFound={onNotFound} />
+          <ChannelSection
+            workspaceId={workspaceId}
+            channels={channels}
+            count={count}
+            limit={limit}
+            onDeleted={onDeleted}
+            onReload={load}
+          />
+          <NewChannelSection
+            userId={user.id}
+            workspaceId={workspaceId}
+            count={count}
+            limit={limit}
+            stamp={stamp}
+            onReload={load}
+            onNotFound={onNotFound}
+          />
         </main>
       )
+    }
   }
 }
 
@@ -159,22 +225,6 @@ type ListState = { status: 'loading' } | { status: 'ready'; rows: Row[] } | { st
 
 // 残りの長さを直す間隔（S-07：1 分ごと）。
 const TICK_MS = 60_000
-
-// 作る・無効にする呼び出しの失敗を、画面に出す文に直す。
-function actionErrorMessage(error: ApiError, fallback: string): string {
-  if (error.kind === 'network') {
-    return '送れませんでした。通信を確かめて、もう一度押してください。'
-  }
-  if (error.code === 'unauthenticated') {
-    // ほかのタブでログアウトしていた。このあと、外側がログインの画面に移す。
-    return LOGGED_OUT_MESSAGE
-  }
-  if (error.code === 'user_changed') {
-    // ほかのタブで、別の人がログインしていた（C-11）。サーバーは何もしていない。
-    return USER_CHANGED_MESSAGE
-  }
-  return error.message !== '' ? error.message : fallback
-}
 
 // 操作のあとに、フォーカス（キーボードで今いる場所）を移す先。
 //   - revoke：その行の「無効にする」ボタン（確かめを「やめる」で閉じたとき）

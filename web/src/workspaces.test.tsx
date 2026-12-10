@@ -26,14 +26,22 @@ const NETWORK_ALERT = '送れませんでした。通信を確かめて、もう
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const NEED_LOGIN = 'ログインが必要です。ログインすると、元の画面に戻ります。'
 
-type Conversation = { id: number; kind: string; name: string; is_private: boolean; is_general: boolean }
+type Conversation = {
+  id: number
+  kind: string
+  name: string
+  is_private: boolean
+  is_general: boolean
+  joined: boolean
+  member_count: number
+}
 
 function general(id = 7): Conversation {
-  return { id, kind: 'channel', name: 'general', is_private: false, is_general: true }
+  return { id, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 }
 }
 
 function channel(id: number, name: string): Conversation {
-  return { id, kind: 'channel', name, is_private: false, is_general: false }
+  return { id, kind: 'channel', name, is_private: false, is_general: false, joined: true, member_count: 1 }
 }
 
 function ws(id: number, name: string) {

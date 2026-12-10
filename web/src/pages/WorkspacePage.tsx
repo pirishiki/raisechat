@@ -1,14 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { RefObject } from 'react'
+import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import type { User } from '../api/auth.ts'
+import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
-import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
+import { fetchMessages } from '../api/messages.ts'
+import { fetchWorkspace, type Conversation, type WorkspaceDetail } from '../api/workspaces.ts'
+import { MembersDialog } from '../channels/MembersDialog.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { NotFound } from '../components/StatusPages.tsx'
+import { actionErrorMessage } from '../lib/actionError.ts'
+import {
+  hasChannelNotice,
+  leftoverText,
+  readChannelNotices,
+  readKnownChannels,
+  writeChannelNotices,
+  writeKnownChannels,
+  type ChannelNotice,
+} from '../lib/channelNotices.ts'
 import { firstChar } from '../lib/firstChar.ts'
 import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.ts'
+import { clearMessageDraft, readMessageDraft, writeMessageDraft } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
+import { NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { useRealtime } from '../realtime/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（サーバーと同じ決まり）。
@@ -20,7 +37,7 @@ function parseId(raw: string | undefined): number | null {
   return Number(raw)
 }
 
-// S-05 メインの画面（今は骨組み：ワークスペースの列・一覧の列・会話の列）。
+// S-05 メインの画面（ワークスペースの列・一覧の列・会話の列）。
 // 場所は /w/（ワークスペースの番号）か、/w/（ワークスペースの番号）/c/（会話の番号）。
 export function WorkspacePage({ user }: { user: User }) {
   const params = useParams()
@@ -47,6 +64,22 @@ type DetailState =
   // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
   | { status: 'error'; failure?: LoadFailure }
 
+// URL の会話が、チャンネルの一覧にないときに、サーバーに確かめた結果。
+//   deleted：削除されたチャンネル（Q-33）。notFound：ない・読めない。error：確かめられなかった。
+type Probe = { id: number; status: 'deleted' | 'notFound' | 'error'; failure?: LoadFailure }
+
+// チャンネルの一覧を後ろで読み直して失敗したとき、もう一度聞くまでに待つ長さ。失敗が続くたびに、次の段へ進む。
+const RELOAD_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
+
+// 鍵の印（プライベートチャンネル）。読み上げる道具には「プライベート」と読ませる。
+function Lock() {
+  return (
+    <span className="lock" role="img" aria-label="プライベート">
+      🔒
+    </span>
+  )
+}
+
 function WorkspaceView({
   user,
   workspaceId,
@@ -56,21 +89,69 @@ function WorkspaceView({
   workspaceId: number
   conversationId: number | null
 }) {
+  const navigate = useNavigate()
   const { state: list, refresh, reload: reloadList } = useWorkspaces()
   const [state, setState] = useState<DetailState>({ status: 'loading' })
-  // 「もう一度試す」を押すたびに 1 増える数。変わると、下の読み込みがもう一度動く。
-  const [reloadCount, setReloadCount] = useState(0)
+  // 読めた回数。読めるたびに 1 増える（一覧にない会話を、読み直しのあとに確かめ直すために使う）。
+  const [stamp, setStamp] = useState(0)
 
-  useEffect(() => {
-    // 画面が消えたあと・読み直したあとに、古い答えが返ってきても、状態を書き換えないようにする。
+  // あとから動く処理（読み直しの失敗）から、今の状態を読むための写し。
+  const stateRef = useRef(state)
+  useLayoutEffect(() => {
+    stateRef.current = state
+  }, [state])
+
+  // ---- ワークスペースと、チャンネルの一覧の読み込み ----
+  //
+  // 開いたとき・「もう一度試す」のほかに、次のときにも、後ろで読み直す（F-22・Q-56）。
+  //   - すぐ届く知らせ（channels：作った・削除した・入った・抜けた・招待した）が届いた
+  //   - 線がつながった・つなぎ直した（resync：切れていた間の分）
+  //   - このタブに戻ってきた（知らせが届かなかったときのための、二重の守り）
+  //   - 会話の列が、「チャンネルの様子が違う」と気づいた（削除されていた・入っていなかった）
+  // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
+  const currentRef = useRef<AbortController | null>(null)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const failuresRef = useRef(0)
+  const loadRef = useRef<() => void>(() => {})
+  // 一覧を読めたときに、画面に出す前にやること（下の「入り直したチャンネルの片づけ」）。
+  const beforeShowRef = useRef<(detail: WorkspaceDetail) => void>(() => {})
+
+  const load = useCallback(() => {
+    currentRef.current?.abort()
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
     const controller = new AbortController()
+    currentRef.current = controller
+
+    // 読めなかった。前に読めた一覧があれば、それを出し続ける（通信が少し切れただけで、画面を消さない）。
+    // そのときは、間を空けて、もう一度聞く（知らせを受けたのに、一覧が古いまま、を残さない）。
+    // まだ 1 回も読めていないときは、「読めなかった」と出す（そこからは「もう一度試す」と、つながった知らせで読み直す）。
+    const failed = (failure: LoadFailure | undefined, retryable: boolean) => {
+      const stale = stateRef.current.status === 'ready'
+      setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      if (stale && retryable) {
+        const step = Math.min(failuresRef.current, RELOAD_RETRY_STEPS_MS.length - 1)
+        failuresRef.current += 1
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null
+          loadRef.current()
+        }, RELOAD_RETRY_STEPS_MS[step])
+      }
+    }
+
     fetchWorkspace(workspaceId, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
         }
+        currentRef.current = null
         if (result.ok) {
+          failuresRef.current = 0
+          beforeShowRef.current(result.data)
           setState({ status: 'ready', detail: result.data })
+          setStamp((n) => n + 1)
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
           // 開けなかった。左の一覧や覚えた場所に、このワークスペースが残っているかもしれない
@@ -81,22 +162,66 @@ function WorkspaceView({
         } else {
           // 届かない・サーバーの中の失敗・ログインが切れていた（このときは、外側がログインの画面に移す）。
           // 人が変わっていた（C-11）ときは、外側が新しい人の画面に作り直す。作り直されなかったときのために、理由を分けて持つ。
-          setState({ status: 'error', failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined) })
+          const err = result.error
+          failed(loadFailureOf(err.kind === 'http' ? err.code : undefined), err.kind === 'network' || err.status >= 500)
         }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
-        setState({ status: 'error' })
+        currentRef.current = null
+        failed(undefined, true)
       })
-    return () => controller.abort()
-  }, [workspaceId, reloadCount, user.id, reloadList])
+  }, [workspaceId, user.id, reloadList])
+
+  useEffect(() => {
+    loadRef.current = load
+  }, [load])
+
+  // 最初に 1 回読む。画面が消えたら、出している読み込みと、待っている「もう一度聞く」をやめる。
+  useEffect(() => {
+    load()
+    return () => {
+      currentRef.current?.abort()
+      currentRef.current = null
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
+    }
+  }, [load])
 
   function retry() {
     setState({ status: 'loading' })
-    setReloadCount((n) => n + 1)
+    load()
   }
+
+  // すぐ届く知らせ。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+        load()
+      }
+    })
+  }, [subscribe, workspaceId, load])
+
+  // このタブに戻ってきたとき。
+  useEffect(() => {
+    const run = () => load()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        run()
+      }
+    }
+    window.addEventListener('focus', run)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', run)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [load])
 
   // 開けたワークスペースが、左の一覧に入っていないとき（ほかのタブで作った・入ったばかり）は、一覧を読み直す。
   // 読み直すのは、この画面を開いている間に 1 回だけ（読み直しても入っていないときに、聞き続けないように）。
@@ -110,11 +235,40 @@ function WorkspaceView({
     }
   }, [missingFromList, refresh])
 
-  // 今開いている会話（読み込めていて、URL の会話が、このワークスペースの会話の一覧にあるとき）。
-  const conversation =
-    state.status === 'ready' && conversationId !== null
-      ? (state.detail.conversations.find((c) => c.id === conversationId) ?? null)
-      : null
+  const detail = state.status === 'ready' ? state.detail : null
+  // 中を開けるチャンネル（入っているものと、入っていないパブリック）。
+  // オーナーに届く「入っていないプライベート」は、名前しか見えないので、ここには入れない（設定の画面にだけ出す）。
+  const visible = useMemo(
+    () => (detail === null ? [] : detail.conversations.filter((c) => c.joined || !c.isPrivate)),
+    [detail],
+  )
+  // 今開いている会話（読み込めていて、URL の会話が、開けるチャンネルの中にあるとき）。
+  const conversation = conversationId !== null ? (visible.find((c) => c.id === conversationId) ?? null) : null
+  // 全員のチャンネル（必ず入っている）。
+  const general = visible.find((c) => c.isGeneral) ?? null
+  // URL の会話が、開けるチャンネルの中にない。サーバーに確かめる（下）。
+  const missingId = detail !== null && conversationId !== null && conversation === null ? conversationId : null
+
+  // この画面で見たことのあるチャンネル（番号 → 名前など）。一覧から消えたあとに、名前を出すために覚える
+  // （サーバーは、削除されたチャンネルの名前を返さない。Q-61）。
+  // タブの中にも覚える（読み込み直したあとでも、書きかけの残っているチャンネルを見つけられるように。下の「見回り」）。
+  const [initialKnown] = useState(() => readKnownChannels(user.id, workspaceId))
+  const knownRef = useRef(initialKnown)
+  // 最後に、会話の列に出していた会話の番号（「開いていたチャンネルが消えた」のか、「あとから開いた」のかを分ける）。
+  const shownRef = useRef<number | null>(null)
+  const generalIdRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (detail !== null) {
+      for (const c of visible) {
+        knownRef.current.set(c.id, { name: c.name, isPrivate: c.isPrivate, joined: c.joined })
+      }
+      writeKnownChannels(user.id, workspaceId, knownRef.current)
+    }
+    generalIdRef.current = general?.id ?? null
+    if (conversation !== null) {
+      shownRef.current = conversation.id
+    }
+  }, [detail, visible, general, conversation, user.id, workspaceId])
 
   // 開けた場所を覚える。次にログインしたとき・このワークスペースに切り替えたときに、ここへ戻す（F-02）。
   const openConversationId = conversation?.id ?? null
@@ -124,9 +278,258 @@ function WorkspaceView({
     }
   }, [user.id, workspaceId, openConversationId])
 
+  // ---- 会話の列の上の知らせ（「#〇〇 は削除されました」「#〇〇 から抜けました」） ----
+  // 「閉じる」を押すまで、出したままにする。読み込み直しても出るように、タブの中にも覚える
+  // （もう開けないチャンネルの書きかけの文は、この知らせの中にだけ出る。Q-65）。
+  const [notices, setNotices] = useState<ChannelNotice[]>(() => readChannelNotices(user.id, workspaceId))
+  // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
+  const noticesRef = useRef(notices)
+  const updateNotices = useCallback(
+    (change: (prev: ChannelNotice[]) => ChannelNotice[]) => {
+      const next = change(noticesRef.current)
+      if (next === noticesRef.current) {
+        return
+      }
+      noticesRef.current = next
+      writeChannelNotices(user.id, workspaceId, next)
+      setNotices(next)
+    },
+    [user.id, workspaceId],
+  )
+  const addNotice = useCallback(
+    (notice: ChannelNotice) => updateNotices((prev) => (hasChannelNotice(prev, notice) ? prev : [...prev, notice])),
+    [updateNotices],
+  )
+
+  // ---- フォーカスの行き先 ----
+  // 会話の名前（見出し）。会話を開いているときだけある。
+  const mainHeadingRef = useRef<HTMLHeadingElement>(null)
+  // 会話の列そのもの。見出しがないとき（読み込み中・削除された場所・確かめの失敗）の行き先。
+  const mainRef = useRef<HTMLElement>(null)
+  // 画面を書き直したあとに、フォーカスを移したい知らせ（種類:番号）。
+  // 開いていたチャンネルが消えて全員のチャンネルへ移るとき、フォーカスのあった入力欄・ボタンは、会話の列ごと作り直されて消える。
+  // 行き場をなくさないように、移ったあと、その知らせの文へ移す（読み上げる道具が、何が起きたかを読む）。
+  const focusNoticeRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const key = focusNoticeRef.current
+    if (key === null) {
+      return
+    }
+    const target = mainRef.current?.querySelector<HTMLElement>(`[data-notice="${key}"]`)
+    if (target != null) {
+      focusNoticeRef.current = null
+      // 移すのは、フォーカスが行き場をなくしたとき（消えた会話の列の中にあった）か、会話の列の中にあるときだけ。
+      // 左の一覧など、ほかの所を触っている最中には、奪わない。
+      const active = document.activeElement
+      if (active === null || active === document.body || mainRef.current?.contains(active) === true) {
+        target.focus()
+      }
+    } else if (stateRef.current.status === 'ready') {
+      // 画面は出ているのに、その知らせがない（もう閉じられた）。印を残さない
+      // （残すと、ずっとあとに同じ知らせが出たとき、触っている最中のフォーカスを奪う）。
+      focusNoticeRef.current = null
+    }
+  })
+
+  // ---- 入り直したチャンネルの片づけ ----
+  // 一覧を読めたとき、画面に出す前に動かす（会話の列が、古い理由を読んで出す前に片づける）。
+  // 「入っていなかった・一覧になかった・抜けましたの枠が出ている」チャンネルが、「入っている」で届いたら：
+  //   - 「#〇〇 から抜けました」の枠を外す（もう抜けていない。書きかけは入力欄に戻るので、枠にも出すと二重になる）
+  //   - 覚えてある「このチャンネルに入っていません。送れませんでした。」の理由を消す（文は残す）
+  useEffect(() => {
+    beforeShowRef.current = (next: WorkspaceDetail) => {
+      for (const c of next.conversations) {
+        if (!c.joined) {
+          continue
+        }
+        const before = knownRef.current.get(c.id)
+        const hadLeft = noticesRef.current.some((n) => n.kind === 'left' && n.conversationId === c.id)
+        if (before !== undefined && before.joined && !hadLeft) {
+          // 前から入っていた。何もしない（一覧が古いまま送って断られた理由を、ここで消さない）。
+          continue
+        }
+        const draft = readMessageDraft(user.id, c.id)
+        if (draft.returnedError === NOT_JOINED_MESSAGE) {
+          writeMessageDraft(user.id, c.id, { body: draft.body, pending: draft.pending })
+        }
+        if (hadLeft) {
+          updateNotices((prev) => prev.filter((n) => !(n.kind === 'left' && n.conversationId === c.id)))
+        }
+      }
+    }
+  }, [user.id, updateNotices])
+
+  function closeNotice(notice: ChannelNotice) {
+    // フォーカスを知らせへ移す印が残っていたら、消す（閉じたあとに、同じ知らせがまた出たとき、フォーカスを奪わない）。
+    focusNoticeRef.current = null
+    if (notice.kind === 'deleted') {
+      // 「閉じる」を押した。削除されたチャンネルの書きかけは、ここで捨てる。
+      // 「見たことのあるチャンネル」には残す：返事を待っていた送信が、このあと「送れませんでした」で
+      // 書きかけに戻ってきたら、下の見回りが見つけて、もう一度この知らせを出す（黙って消さない）。
+      clearMessageDraft(user.id, notice.conversationId)
+    } else {
+      // 抜けたプライベートチャンネルの書きかけは、そのチャンネルの書きかけとして残す（また招待されたら、入力欄に戻る。A-06）。
+      // 「見たことのあるチャンネル」から外す（下の見回りが、残した書きかけを見て、同じ知らせをもう一度出さないように）。
+      knownRef.current.delete(notice.conversationId)
+      writeKnownChannels(user.id, workspaceId, knownRef.current)
+    }
+    updateNotices((prev) =>
+      prev.filter((n) => !(n.kind === notice.kind && n.conversationId === notice.conversationId)),
+    )
+    // 押したボタンは消える。フォーカスを、会話の名前へ移す。会話を開いていないときは、会話の列へ。
+    ;(mainHeadingRef.current ?? mainRef.current)?.focus()
+  }
+
+  // 全員のチャンネルへ移す（開いていたチャンネルが消えた・抜けた）。notice は、そのときに出した知らせ。
+  const goGeneral = useCallback(
+    (notice: ChannelNotice) => {
+      // 移ったあとに、消えたチャンネルを「開いていた」と見続けない。
+      shownRef.current = null
+      focusNoticeRef.current = `${notice.kind}:${notice.conversationId}`
+      const generalId = generalIdRef.current
+      navigate(generalId === null ? `/w/${workspaceId}` : `/w/${workspaceId}/c/${generalId}`, { replace: true })
+    },
+    [navigate, workspaceId],
+  )
+
+  // ---- 見回り：一覧から消えたのに、書きかけが残っているチャンネル ----
+  // 開いていなかったチャンネルが削除された・ほかのタブでプライベートから抜けた・読み込み直す前に消えていた、
+  // のどれでも、そのチャンネルに書きかけ・送れていない文が残っていたら、知らせの枠に出す
+  // （一覧から消えると、その文を取り出す場所がなくなる。黙って消さない。C-05・Q-65）。
+  // 一覧を読めるたびに（stamp）、見たことのあるチャンネルを見回る。
+  useEffect(() => {
+    if (detail === null) {
+      return
+    }
+    const controller = new AbortController()
+    const here = new Set(visible.map((c) => c.id))
+    for (const [id, channel] of knownRef.current) {
+      if (here.has(id) || leftoverText(user.id, id) === '') {
+        continue
+      }
+      if (noticesRef.current.some((n) => n.conversationId === id)) {
+        continue
+      }
+      // 削除されたのか、抜けたのかを、サーバーに確かめる。
+      fetchMessages(workspaceId, id, { kind: 'latest' }, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted || result.ok || result.error.kind !== 'http') {
+            // 読めた（一覧が古いだけ）・確かめられなかった。次に一覧を読めたときに、また見回る。
+            return
+          }
+          if (result.error.code === 'channel_deleted') {
+            addNotice({ kind: 'deleted', conversationId: id, name: channel.name })
+          } else if (result.error.code === 'not_found' && channel.isPrivate && channel.joined) {
+            addNotice({ kind: 'left', conversationId: id, name: channel.name })
+          }
+        })
+        .catch(() => {
+          // 確かめられなかった。次に一覧を読めたときに、また見回る。
+        })
+    }
+    return () => controller.abort()
+  }, [detail, visible, stamp, user.id, workspaceId, addNotice])
+
+  // 開いていない会話への送信が、「チャンネルの様子が違う」と断られた（削除されていた・入っていなかった）。
+  // 文は書きかけに戻っている。一覧を読み直して、上の見回りを動かす
+  // （開いている会話の分は、会話の列が同じことを頼んでくる）。
+  useEffect(() => {
+    const onOutbox = (event: Event) => {
+      const outbox = (event as CustomEvent<OutboxDetail>).detail
+      if (outbox.userId === user.id && outbox.result.kind === 'returned' && outbox.result.reason !== undefined) {
+        loadRef.current()
+      }
+    }
+    window.addEventListener(OUTBOX_EVENT, onOutbox)
+    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
+  }, [user.id])
+
+  // ---- URL の会話が、開けるチャンネルの中にないとき ----
+  // サーバーに聞いて、削除されたのか（Q-33）・ないのか・一覧が古いだけなのかを確かめる。
+  const [probe, setProbe] = useState<Probe | null>(null)
+  const [probeCount, setProbeCount] = useState(0)
+  // 「一覧が古いだけ」と見て、読み直した会話の番号（読み直しても出ないときに、聞き続けないように）。
+  const staleReloadedRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (missingId === null) {
+      return
+    }
+    const controller = new AbortController()
+    fetchMessages(workspaceId, missingId, { kind: 'latest' }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        if (result.ok) {
+          // 読めた。一覧が古いだけ（作られた・招待されたばかりで、知らせがまだ届いていない）。1 回だけ読み直す。
+          if (staleReloadedRef.current !== missingId) {
+            staleReloadedRef.current = missingId
+            loadRef.current()
+          } else {
+            setProbe({ id: missingId, status: 'notFound' })
+          }
+          return
+        }
+        const err = result.error
+        const code = err.kind === 'http' ? err.code : undefined
+        if (code !== 'channel_deleted' && code !== 'not_found') {
+          setProbe({ id: missingId, status: 'error', failure: loadFailureOf(code) })
+          return
+        }
+        const known = knownRef.current.get(missingId)
+        const wasOpen = shownRef.current === missingId && known !== undefined
+        if (code === 'channel_deleted' && wasOpen) {
+          // 開いていたチャンネルが削除された。全員のチャンネルに移して、知らせを出す（F-33）。
+          const notice: ChannelNotice = { kind: 'deleted', conversationId: missingId, name: known.name }
+          addNotice(notice)
+          goGeneral(notice)
+        } else if (code === 'not_found' && wasOpen && known.isPrivate && known.joined) {
+          // 入っていたプライベートチャンネルが、読めなくなった（ほかのタブで抜けた）。
+          const notice: ChannelNotice = { kind: 'left', conversationId: missingId, name: known.name }
+          addNotice(notice)
+          goGeneral(notice)
+        } else {
+          setProbe({ id: missingId, status: code === 'channel_deleted' ? 'deleted' : 'notFound' })
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        setProbe({ id: missingId, status: 'error', failure: 'network' })
+      })
+    return () => controller.abort()
+    // stamp：一覧を読み直したあとにも、まだなければ、もう一度確かめる。
+  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral])
+
+  // プライベートチャンネルから、この画面で抜けた（A-06）。全員のチャンネルに移して、知らせを出す。
+  const handleLeftPrivate = useCallback(
+    (left: Conversation) => {
+      const notice: ChannelNotice = { kind: 'left', conversationId: left.id, name: left.name }
+      addNotice(notice)
+      goGeneral(notice)
+      load()
+    },
+    [addNotice, goGeneral, load],
+  )
+
   if (state.status === 'notFound') {
     return <NotFound />
   }
+
+  const noticeBoxes =
+    notices.length === 0 ? null : (
+      <div className="channel-notices">
+        {notices.map((notice) => (
+          <NoticeBox
+            key={`${notice.kind}:${notice.conversationId}`}
+            userId={user.id}
+            notice={notice}
+            onClose={() => closeNotice(notice)}
+          />
+        ))}
+      </div>
+    )
 
   let content
   if (state.status === 'loading') {
@@ -149,48 +552,149 @@ function WorkspaceView({
       </section>
     )
   } else {
-    const { detail } = state
+    const current = state.detail
     if (conversationId === null) {
       // 会話のない場所（/w/3）。このワークスペースで最後に開いていた会話へ移す。
       // 覚えていない・その会話がもう一覧にない（消された・抜けた）ときは、全員のチャンネルへ。
       const remembered = readLastPlace(user.id).conversations[String(workspaceId)]
-      const target =
-        detail.conversations.find((c) => c.id === remembered) ??
-        detail.conversations.find((c) => c.isGeneral) ??
-        detail.conversations[0]
+      const target = visible.find((c) => c.id === remembered) ?? general ?? visible[0]
       if (target === undefined) {
-        // 入っている会話が 1 つもない。全員のチャンネルには必ず入っているので、普通は起きない。
+        // 開ける会話が 1 つもない。全員のチャンネルには必ず入っているので、普通は起きない。
         return <NotFound />
       }
       return <Navigate to={`/w/${workspaceId}/c/${target.id}`} replace />
     }
-    if (conversation === null) {
-      // このワークスペースの会話ではない（ほかのワークスペースの会話の番号・ない番号・入っていない会話）。
+    const currentProbe = probe !== null && probe.id === conversationId ? probe : null
+    if (conversation === null && currentProbe?.status === 'notFound') {
+      // このワークスペースの会話ではない（ほかのワークスペースの会話の番号・ない番号・入っていないプライベート）。
       return <NotFound />
     }
+
+    const joinedChannels = visible.filter((c) => c.joined)
+    const otherChannels = visible.filter((c) => !c.joined)
+    const channelLink = (c: Conversation) => (
+      <li key={c.id}>
+        <Link to={`/w/${workspaceId}/c/${c.id}`} aria-current={c.id === conversationId ? 'page' : undefined}>
+          {c.isPrivate ? <Lock /> : '# '}
+          {c.name}
+        </Link>
+      </li>
+    )
+
+    let main
+    if (conversation !== null) {
+      main = (
+        <section className="ws-main" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          {/* key に会話の番号を渡して、会話を切り替えたら、確かめ・エラーの表示を作り直す。 */}
+          <ConversationHeader
+            key={`header-${conversation.id}`}
+            workspaceId={workspaceId}
+            conversation={conversation}
+            headingRef={mainHeadingRef}
+            onChanged={load}
+            onLeftPrivate={handleLeftPrivate}
+          />
+          {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
+          <MessagePane
+            key={`messages-${conversation.id}`}
+            user={user}
+            workspaceId={workspaceId}
+            conversationId={conversation.id}
+            joined={conversation.joined}
+            onChannelsStale={load}
+          />
+        </section>
+      )
+    } else if (currentProbe?.status === 'deleted') {
+      // 削除されたチャンネルの場所を、あとから開いた（Q-33）。一覧の列は出したまま、会話の列に知らせる。
+      main = (
+        <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <p role="alert" className="alert-box">
+            このチャンネルは削除されました。
+          </p>
+          {/* 残っている書きかけ。上の知らせの枠にもう出ているときは、2 つ並べない。 */}
+          {!notices.some((n) => n.conversationId === conversationId) && (
+            <Leftover userId={user.id} conversationId={conversationId} />
+          )}
+          {general !== null && (
+            <p>
+              <Link to={`/w/${workspaceId}/c/${general.id}`}>#{general.name} へ</Link>
+            </p>
+          )}
+        </section>
+      )
+    } else if (currentProbe?.status === 'error') {
+      main = (
+        <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <p role="alert" className="alert-box">
+            {loadFailureMessage(currentProbe.failure)}
+          </p>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              // このボタンは、押すと消える。フォーカスを、会話の列へ移す。
+              mainRef.current?.focus()
+              setProbe(null)
+              setProbeCount((n) => n + 1)
+            }}
+          >
+            もう一度試す
+          </button>
+        </section>
+      )
+    } else {
+      // サーバーに確かめている途中。
+      main = (
+        <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <p role="status" className="sub">
+            読み込んでいます…
+          </p>
+        </section>
+      )
+    }
+
     content = (
       <>
         <aside className="ws-list">
           <div className="ws-name-row">
-            <h1 className="ws-name">{detail.workspace.name}</h1>
+            <h1 className="ws-name">{current.workspace.name}</h1>
             {/* 設定への入り口は、オーナーにだけ出す（S-07。本当の守りは、サーバーと設定の画面の側にある）。 */}
-            {detail.isOwner && (
+            {current.isOwner && (
               <Link to={`/w/${workspaceId}/settings`} className="ws-settings-link">
                 設定
               </Link>
             )}
           </div>
           <nav aria-label="チャンネル" className="ws-channels">
-            <h2>チャンネル</h2>
-            <ul>
-              {detail.conversations.map((c) => (
-                <li key={c.id}>
-                  <Link to={`/w/${workspaceId}/c/${c.id}`} aria-current={c.id === conversation.id ? 'page' : undefined}>
-                    # {c.name}
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <div className="ws-channels-head">
+              <h2>チャンネル</h2>
+              {/* 「+」は、オーナーにだけ出す。上限のときも出したままにする（押すと設定の画面に移り、理由が分かる）。 */}
+              {current.isOwner && (
+                <Link
+                  to={`/w/${workspaceId}/settings#new-channel`}
+                  className="ws-channel-add"
+                  aria-label="チャンネルを作る"
+                  title="チャンネルを作る"
+                >
+                  <span aria-hidden="true">+</span>
+                </Link>
+              )}
+            </div>
+            <ul>{joinedChannels.map(channelLink)}</ul>
+            {/* 入っていないパブリックチャンネル。1 つもないときは、見出しも出さない。 */}
+            {otherChannels.length > 0 && (
+              <>
+                <h2 id="other-channels-heading">ほかのチャンネル</h2>
+                <ul className="ws-channels-other" aria-labelledby="other-channels-heading">
+                  {otherChannels.map(channelLink)}
+                </ul>
+              </>
+            )}
           </nav>
           {/* ログアウトは、自分の設定の画面（S-08）ができるまで、ここに仮に置く。 */}
           <div className="ws-me">
@@ -198,13 +702,7 @@ function WorkspaceView({
             <LogoutButton />
           </div>
         </aside>
-        <section className="ws-main">
-          <header className="ws-main-header">
-            <h2># {conversation.name}</h2>
-          </header>
-          {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
-          <MessagePane key={conversation.id} user={user} workspaceId={workspaceId} conversationId={conversation.id} />
-        </section>
+        {main}
       </>
     )
   }
@@ -214,6 +712,286 @@ function WorkspaceView({
       <WorkspaceRail currentId={workspaceId} />
       {content}
     </div>
+  )
+}
+
+// 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
+function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
+  const [text, setText] = useState(() => leftoverText(userId, conversationId))
+  // 送っている途中だった文は、あとから「送れなかった」と分かって、書きかけに戻ってくる。そのときに読み直す。
+  useEffect(() => {
+    const onOutbox = (event: Event) => {
+      const detail = (event as CustomEvent<OutboxDetail>).detail
+      if (detail.userId === userId && detail.conversationId === conversationId) {
+        setText(leftoverText(userId, conversationId))
+      }
+    }
+    window.addEventListener(OUTBOX_EVENT, onOutbox)
+    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
+  }, [userId, conversationId])
+
+  if (text === '') {
+    return null
+  }
+  const hintId = `leftover-hint-${conversationId}`
+  return (
+    <div className="leftover">
+      <p id={hintId}>書きかけの文がありました。要るときは、コピーしてください。</p>
+      {/* 書き換えられない入力に出す（選んでコピーできるように）。押すと、全部を選ぶ。 */}
+      <textarea
+        readOnly
+        aria-label="書きかけの文"
+        aria-describedby={hintId}
+        rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
+        value={text}
+        onFocus={(e) => e.currentTarget.select()}
+      />
+    </div>
+  )
+}
+
+// 会話の列の上の知らせ 1 つ。
+function NoticeBox({ userId, notice, onClose }: { userId: number; notice: ChannelNotice; onClose: () => void }) {
+  return (
+    <div className="info-box channel-notice">
+      {/* 読み上げる道具に伝えるのは、この 1 文だけ（下の入力とボタンは、知らせの中身にしない）。 */}
+      {/* tabIndex -1：プログラムからフォーカスを移せる（開いていたチャンネルが消えて、全員のチャンネルへ移ったあとの行き先）。 */}
+      <p role="status" tabIndex={-1} data-notice={`${notice.kind}:${notice.conversationId}`}>
+        {notice.kind === 'deleted' ? `#${notice.name} は削除されました` : `#${notice.name} から抜けました`}
+      </p>
+      {/* 削除された・抜けたチャンネルは、もう開けない。残っていた書きかけ・送れていない文を、ここに出す（Q-65）。 */}
+      <Leftover userId={userId} conversationId={notice.conversationId} />
+      <button type="button" className="secondary" onClick={onClose}>
+        閉じる
+      </button>
+    </div>
+  )
+}
+
+// 会話の列の上：名前・説明・メンバーの数・「チャンネルから抜ける」（画面設計書の S-05）。
+function ConversationHeader({
+  workspaceId,
+  conversation,
+  headingRef,
+  onChanged,
+  onLeftPrivate,
+}: {
+  workspaceId: number
+  conversation: Conversation
+  headingRef: RefObject<HTMLHeadingElement | null>
+  // 人数・入っているかが変わった・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
+  onChanged: () => void
+  // プライベートチャンネルから抜けたときに呼ぶ（外側が、全員のチャンネルに移して、知らせを出す）。
+  onLeftPrivate: (left: Conversation) => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
+  const leavingRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
+  // うまくいった操作の知らせ（読み上げる道具に伝える）。
+  const [notice, setNotice] = useState('')
+  const [membersOpen, setMembersOpen] = useState(false)
+
+  const aliveRef = useRef(false)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const questionRef = useRef<HTMLParagraphElement>(null)
+  const leaveButtonRef = useRef<HTMLButtonElement>(null)
+  const membersButtonRef = useRef<HTMLButtonElement>(null)
+  // 画面を書き直したあとに、フォーカスを移す先（ボタンを画面から消す前に、移す先を決めておく）。
+  const focusAfterRef = useRef<'question' | 'leave' | 'members' | null>(null)
+  // フォーカスが、この見出しの行（人数・「抜ける」・確かめ）の中にあるか。
+  // ボタンが画面から消えたとき、ブラウザは「フォーカスが外れた」という合図を出さないことがあるので、
+  // 「中にあった」ことは残る。それを、下で「消えたボタンにフォーカスがあった」印に使う。
+  const focusInsideRef = useRef(false)
+  useLayoutEffect(() => {
+    const target = focusAfterRef.current
+    focusAfterRef.current = null
+    if (target === 'question') {
+      questionRef.current?.focus()
+    } else if (target === 'leave') {
+      leaveButtonRef.current?.focus()
+    } else if (target === 'members') {
+      membersButtonRef.current?.focus()
+    } else if (
+      target === null &&
+      // 窓（メンバー）が開いている間は、窓が自分でフォーカスを守る。
+      !membersOpen &&
+      focusInsideRef.current &&
+      (document.activeElement === null || document.activeElement === document.body)
+    ) {
+      // フォーカスのあったボタンが、押していないのに消えた（ほかのタブで抜けた・一覧を読み直したら入っていなかった）。
+      // 行き場をなくさないように、会話の名前へ移す。
+      focusInsideRef.current = false
+      headingRef.current?.focus()
+    }
+  })
+
+  const canLeave = conversation.joined && !conversation.isGeneral
+  // 「抜ける」が画面から消える（入っていないと分かった）ときに、確かめが開いたままなら、閉じる。
+  if (!canLeave && confirming) {
+    setConfirming(false)
+  }
+
+  async function handleLeave() {
+    if (leavingRef.current) {
+      return
+    }
+    leavingRef.current = true
+    setLeaving(true)
+    setError(null)
+    setNotice('')
+    try {
+      const result = await leaveChannel(workspaceId, conversation.id)
+      if (result.ok) {
+        if (conversation.isPrivate) {
+          // プライベートは、もう読めない。外側が、全員のチャンネルに移す。
+          onLeftPrivate(conversation)
+          return
+        }
+        // パブリックは、開いたまま。外側が一覧を読み直すと、入力欄の場所が「参加する」に変わる。
+        onChanged()
+        if (aliveRef.current) {
+          setConfirming(false)
+          setNotice('チャンネルから抜けました。')
+          // 押したボタンは、このあと消える。フォーカスを、会話の名前へ移す。
+          headingRef.current?.focus()
+        }
+        return
+      }
+      const err = result.error
+      if (err.kind === 'http' && (err.code === 'channel_deleted' || err.code === 'not_found')) {
+        // 削除されていた・ワークスペースから外れていた。外側が読み直して、今の様子に合わせる。
+        onChanged()
+      }
+      if (aliveRef.current) {
+        setError(actionErrorMessage(err, 'チャンネルから抜けられませんでした。少ししてから、もう一度試してください。'))
+      }
+    } catch {
+      if (aliveRef.current) {
+        setError('チャンネルから抜けられませんでした。少ししてから、もう一度試してください。')
+      }
+    } finally {
+      leavingRef.current = false
+      if (aliveRef.current) {
+        setLeaving(false)
+      }
+    }
+  }
+
+  function pressLeave() {
+    if (conversation.isPrivate) {
+      // プライベートは、また入るのに招待が要る。先に確かめる（Q-58）。
+      setError(null)
+      setNotice('')
+      focusAfterRef.current = 'question'
+      setConfirming(true)
+      return
+    }
+    // パブリックは、すぐ入り直せるので、確かめずに抜ける。
+    void handleLeave()
+  }
+
+  function cancelConfirm() {
+    if (leavingRef.current) {
+      // 返事を待っている間は、やめられない（もう送っている）。
+      return
+    }
+    focusAfterRef.current = 'leave'
+    setConfirming(false)
+  }
+
+  const closeMembers = useCallback(() => {
+    focusAfterRef.current = 'members'
+    setMembersOpen(false)
+  }, [])
+
+  const memberLabel = `メンバー ${conversation.memberCount} 人`
+
+  return (
+    <header
+      className="ws-main-header"
+      onFocus={() => {
+        focusInsideRef.current = true
+      }}
+      onBlur={(e) => {
+        // 自分で、この行の外へ移った。
+        if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) {
+          focusInsideRef.current = false
+        }
+      }}
+    >
+      <div className="ws-main-title">
+        {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（押したボタンが消えたあとの行き先）。 */}
+        <h2 ref={headingRef} tabIndex={-1}>
+          {conversation.isPrivate ? <Lock /> : '# '}
+          {conversation.name}
+        </h2>
+        {conversation.description !== '' && <p className="sub ws-main-description">{conversation.description}</p>}
+      </div>
+      <div className="ws-main-actions">
+        {conversation.isPrivate && conversation.joined ? (
+          <button type="button" className="secondary" ref={membersButtonRef} onClick={() => setMembersOpen(true)}>
+            {memberLabel}
+          </button>
+        ) : (
+          <span className="sub">{memberLabel}</span>
+        )}
+        {canLeave && !confirming && (
+          // 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
+          <button
+            type="button"
+            className="secondary"
+            ref={leaveButtonRef}
+            aria-disabled={leaving}
+            onClick={pressLeave}
+          >
+            {leaving ? '抜けています…' : 'チャンネルから抜ける'}
+          </button>
+        )}
+      </div>
+      {canLeave && confirming && (
+        <div className="invite-confirm ws-main-confirm">
+          <p ref={questionRef} tabIndex={-1}>
+            #{conversation.name} から抜けますか？ また入るには、入っている人からの招待が要ります。
+          </p>
+          <div className="invite-actions">
+            <button type="button" className="danger" aria-disabled={leaving} onClick={() => void handleLeave()}>
+              {leaving ? '抜けています…' : '抜ける'}
+            </button>
+            <button type="button" className="secondary" aria-disabled={leaving} onClick={cancelConfirm}>
+              やめる
+            </button>
+          </div>
+        </div>
+      )}
+      {error !== null && (
+        <p role="alert" className="alert-box ws-main-alert">
+          {error}
+        </p>
+      )}
+      {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。
+          role="status" ではなく aria-live にする（読まれ方は同じ）。会話の列の「読み込んでいます…」（role="status"）と、
+          空の入れ物を取り違えないようにするため。 */}
+      <p aria-live="polite" className="sub status-line">
+        {notice}
+      </p>
+      {membersOpen && conversation.isPrivate && conversation.joined && (
+        <MembersDialog
+          workspaceId={workspaceId}
+          conversationId={conversation.id}
+          channelName={conversation.name}
+          onClose={closeMembers}
+          onChanged={onChanged}
+        />
+      )}
+    </header>
   )
 }
 

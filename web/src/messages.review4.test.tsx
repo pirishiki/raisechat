@@ -22,8 +22,8 @@ const KEY_A = 'aaaaaaaaaaaaaaaaaaaaaa'
 
 const team = { id: 3, name: '開発チーム' }
 const conversations = [
-  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true },
-  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false },
+  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 },
+  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false, joined: true, member_count: 1 },
 ]
 const taroUser = { id: 1, display_name: '山田 太郎' }
 const BASE_TIME = new Date(2026, 11, 9, 10, 0).getTime()

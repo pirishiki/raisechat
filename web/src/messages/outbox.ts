@@ -10,6 +10,10 @@ import { sendMessage, type Message } from '../api/messages.ts'
 import { forgetSentMessage, returnPendingToDraft } from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 
+// 入っていないパブリックチャンネルに送って、断られたときの文（F-22）。
+// 会話の列が、「参加し直したら、この理由を消す」ために、同じ文かどうかを見る。
+export const NOT_JOINED_MESSAGE = 'このチャンネルに入っていません。送れませんでした。'
+
 // 送信の結果の知らせの名前。
 export const OUTBOX_EVENT = 'raisechat:outbox'
 
@@ -17,7 +21,12 @@ export const OUTBOX_EVENT = 'raisechat:outbox'
 //   sent：送れた。
 //   failed：もう一度送れば通るかもしれない失敗（届かない・時間切れ・サーバーの中の失敗）。薄いメッセージは残す。
 //   returned：直さないと送れない断り。文は、もう書きかけに戻してある。error は、入力欄の下に出す理由。
-export type OutboxResult = { kind: 'sent'; message: Message } | { kind: 'failed' } | { kind: 'returned'; error: string }
+//             reason は、チャンネルの今の様子が、画面の思っているものと違っていたときに付く
+//             （入っていない・削除されていた）。受け取った画面は、チャンネルの一覧を読み直す。
+export type OutboxResult =
+  | { kind: 'sent'; message: Message }
+  | { kind: 'failed' }
+  | { kind: 'returned'; error: string; reason?: 'not_joined' | 'channel_deleted' | 'not_found' }
 
 export type OutboxDetail = {
   userId: number
@@ -88,7 +97,13 @@ export async function deliver(
           error: err.fields?.body ?? (err.message !== '' ? err.message : '送れませんでした。もう一度送ってください。'),
         }
       } else if (err.code === 'not_found') {
-        result = { kind: 'returned', error: 'この会話は見つかりません。送れませんでした。' }
+        result = { kind: 'returned', error: 'この会話は見つかりません。送れませんでした。', reason: 'not_found' }
+      } else if (err.code === 'not_joined') {
+        // 入っていないパブリックチャンネルに送った（ほかのタブで抜けたあとの、古い画面。F-22）。
+        result = { kind: 'returned', error: NOT_JOINED_MESSAGE, reason: 'not_joined' }
+      } else if (err.code === 'channel_deleted') {
+        // チャンネルが削除されていた（F-33）。文は書きかけに戻す。画面が、削除の知らせの中に出す（Q-65）。
+        result = { kind: 'returned', error: 'このチャンネルは削除されました。送れませんでした。', reason: 'channel_deleted' }
       } else if (err.status === 413) {
         // 送ったデータ全体が、サーバーの受け付ける大きさをこえた。
         result = { kind: 'returned', error: 'メッセージのデータが大きすぎます。絵文字や記号を減らしてください' }

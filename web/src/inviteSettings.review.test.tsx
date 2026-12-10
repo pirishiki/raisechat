@@ -24,11 +24,12 @@ const TOKEN_3 = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V'
 const CONFIRM_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const LOGGED_OUT = 'ログインが切れています。ログインし直してください。'
-const CANNOT_REMEMBER = /このブラウザでは、送信の控えを覚えておけません。/
+// 招待リンクのまとまりの知らせ（「チャンネルを作る」のまとまりにも、同じ書き出しの知らせがある。続きの文で分ける）。
+const CANNOT_REMEMBER = /このブラウザでは、送信の控えを覚えておけません。「新しいリンクを作る」/
 const EMPTY = '使えるリンクはありません。'
 
 const team = { id: 3, name: '開発チーム' }
-const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true }
+const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 }
 
 const networkDown: Handler = () => Promise.reject(new TypeError('Failed to fetch'))
 const unauthenticated: Handler = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })

@@ -17,6 +17,9 @@ const (
 	TypeHello = "hello"
 	// TypeMessage は、会話に新しいメッセージが入った知らせ。中身は送らない（Q-36）。
 	TypeMessage = "message"
+	// TypeChannels は、ワークスペースのチャンネルの一覧か人数が変わった知らせ（Q-56）。
+	// 付くのはワークスペースの番号だけ。画面は、そのワークスペースを開いていれば、一覧を読み直す。
+	TypeChannels = "channels"
 	// TypeResync は、「何か変わったかもしれない」という知らせ。画面は、開いている会話を取り直す。
 	TypeResync = "resync"
 	// TypePing は、線が生きているかの確かめ。画面は、何もしない（届いたこと自体が「生きている」印）。
