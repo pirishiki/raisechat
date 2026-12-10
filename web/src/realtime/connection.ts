@@ -9,9 +9,11 @@ import { UNAUTHENTICATED_EVENT } from '../api/client.ts'
 // 画面の部品に渡す知らせ。
 //   resync：開いている会話を取り直す（つながった・サーバーが「何か変わったかもしれない」と言った）
 //   message：会話に新しいメッセージが入った
+//   channels：ワークスペースの、チャンネルの一覧か人数が変わった（作った・削除した・入った・抜けた・招待した）
 export type RealtimeEvent =
   | { type: 'resync' }
   | { type: 'message'; workspaceId: number; conversationId: number; seq: number }
+  | { type: 'channels'; workspaceId: number }
 
 // 線の状態。
 //   connecting：最初につないでいる途中（帯は出さない）
@@ -68,6 +70,11 @@ function parseServerEvent(raw: unknown): ServerEvent | null {
         return null
       }
       return { type: 'message', workspaceId: data.workspace_id, conversationId: data.conversation_id, seq: data.seq }
+    case 'channels':
+      if (!isId(data.workspace_id)) {
+        return null
+      }
+      return { type: 'channels', workspaceId: data.workspace_id }
     default:
       return null
   }

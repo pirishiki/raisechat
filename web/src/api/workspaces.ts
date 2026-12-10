@@ -13,14 +13,24 @@ export type Conversation = {
   name: string
   isPrivate: boolean
   isGeneral: boolean
+  // 説明（ないときは空の文字）。
+  description: string
+  // 自分が入っているか。入っていないパブリックチャンネルは、読めるが書けない（F-22）。
+  joined: boolean
+  // 入っている人の数。
+  memberCount: number
 }
 
-// ワークスペース 1 つと、その中で自分が入っているチャンネル。
+// ワークスペース 1 つと、その中で自分に見えるチャンネル
+// （入っているもの・入っていないパブリック・オーナーには入っていないプライベートも）。
 export type WorkspaceDetail = {
   workspace: Workspace
   conversations: Conversation[]
   // 自分が、このワークスペースのオーナーか（設定への入り口を出すかを決める。本当の守りはサーバーにある）。
   isOwner: boolean
+  // 今あるチャンネルの数と、上限（Q-59）。オーナーにだけ届く。届かないときは null。
+  channelCount: number | null
+  channelLimit: number | null
 }
 
 // 作った結果。
@@ -48,18 +58,36 @@ function toWorkspace(v: unknown): Workspace | null {
   return { id: v.id, name: v.name }
 }
 
-function toConversation(v: unknown): Conversation | null {
+// 0 以上の整数か（数を数えたもの）。
+function isCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+}
+
+export function toConversation(v: unknown): Conversation | null {
   if (
     !isRecord(v) ||
     !isId(v.id) ||
     (v.kind !== 'channel' && v.kind !== 'dm') ||
     typeof v.name !== 'string' ||
     typeof v.is_private !== 'boolean' ||
-    typeof v.is_general !== 'boolean'
+    typeof v.is_general !== 'boolean' ||
+    typeof v.joined !== 'boolean' ||
+    !isCount(v.member_count) ||
+    // 説明は、ないときに省かれて届くことがある。あるのに文字でないときだけ、形が違うと見る。
+    (v.description !== undefined && typeof v.description !== 'string')
   ) {
     return null
   }
-  return { id: v.id, kind: v.kind, name: v.name, isPrivate: v.is_private, isGeneral: v.is_general }
+  return {
+    id: v.id,
+    kind: v.kind,
+    name: v.name,
+    isPrivate: v.is_private,
+    isGeneral: v.is_general,
+    description: v.description ?? '',
+    joined: v.joined,
+    memberCount: v.member_count,
+  }
 }
 
 // 一覧の中身を 1 つずつ直す。1 つでも形が違えば、全体を null にする
@@ -111,7 +139,13 @@ export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<
       return null
     }
     // is_owner が付いていない・形が違う返事は、オーナーでないものとして扱う（入り口を出さない側に倒す）。
-    return { workspace, conversations, isOwner: data.is_owner === true }
+    return {
+      workspace,
+      conversations,
+      isOwner: data.is_owner === true,
+      channelCount: isCount(data.channel_count) ? data.channel_count : null,
+      channelLimit: isId(data.channel_limit) ? data.channel_limit : null,
+    }
   })
 }
 

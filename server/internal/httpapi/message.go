@@ -141,6 +141,10 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 		writeNotFound(w)
 		return
 	}
+	if errors.Is(err, message.ErrDeleted) {
+		writeChannelDeleted(w)
+		return
+	}
 	if err != nil {
 		writeInternalError(w, r, "メッセージを読めませんでした", err)
 		return
@@ -196,6 +200,13 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, message.ErrNotFound):
 		writeNotFound(w)
+		return
+	case errors.Is(err, message.ErrDeleted):
+		writeChannelDeleted(w)
+		return
+	case errors.Is(err, message.ErrNotJoined):
+		// 入っていないパブリックチャンネル。読めるが、書けない（403：誰かは分かっているが、させない）。
+		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined})
 		return
 	case errors.Is(err, message.ErrClientKeyMismatch):
 		writeError(w, http.StatusConflict, errorResponse{

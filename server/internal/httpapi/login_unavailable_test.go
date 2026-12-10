@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
@@ -39,7 +40,7 @@ func newDeadRedisHandler(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), realtime.NewHub(), Options{})
+	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), realtime.NewHub(), Options{})
 }
 
 // 受け口：Redis が止まっているとき、POST /api/login は 503・login_unavailable・決まった文。

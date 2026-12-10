@@ -1,0 +1,136 @@
+// メインの画面の、会話の列の上に出す知らせ（「#〇〇 は削除されました」「#〇〇 から抜けました」）を、
+// タブの中に、人ごと・ワークスペースごとに覚える（機能定義書の F-33・A-06、Q-65）。
+//
+// なぜ覚えるか：
+//   削除されたチャンネルに書きかけの文があったとき、その文は、この知らせの中にだけ出る。
+//   知らせを画面の中だけで持つと、読み込み直したとき・ほかのワークスペースへ移ったときに、
+//   「閉じる」を押していないのに知らせが消え、書いた文を取り出せなくなる（C-05）。
+//
+// 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
+
+import { draftBodyApartFromPending, readMessageDraft } from './messageDrafts.ts'
+
+export type ChannelNotice = {
+  // deleted：開いていたチャンネルが削除された。left：プライベートチャンネルから抜けた。
+  kind: 'deleted' | 'left'
+  // チャンネルの番号と、画面が知っていた名前。
+  conversationId: number
+  name: string
+}
+
+function storageKey(userId: number, workspaceId: number): string {
+  return `raisechat:channel-notices:${userId}:${workspaceId}`
+}
+
+function toNotice(v: unknown): ChannelNotice | null {
+  if (typeof v !== 'object' || v === null) {
+    return null
+  }
+  const record = v as Record<string, unknown>
+  if (
+    (record.kind !== 'deleted' && record.kind !== 'left') ||
+    typeof record.conversationId !== 'number' ||
+    !Number.isSafeInteger(record.conversationId) ||
+    record.conversationId <= 0 ||
+    typeof record.name !== 'string'
+  ) {
+    return null
+  }
+  return { kind: record.kind, conversationId: record.conversationId, name: record.name }
+}
+
+export function readChannelNotices(userId: number, workspaceId: number): ChannelNotice[] {
+  try {
+    const raw = window.sessionStorage.getItem(storageKey(userId, workspaceId))
+    const data: unknown = raw === null ? null : JSON.parse(raw)
+    if (!Array.isArray(data)) {
+      return []
+    }
+    const list: ChannelNotice[] = []
+    for (const item of data as unknown[]) {
+      const notice = toNotice(item)
+      if (notice !== null) {
+        list.push(notice)
+      }
+    }
+    return list
+  } catch {
+    return []
+  }
+}
+
+export function writeChannelNotices(userId: number, workspaceId: number, notices: ChannelNotice[]): void {
+  try {
+    if (notices.length === 0) {
+      window.sessionStorage.removeItem(storageKey(userId, workspaceId))
+    } else {
+      window.sessionStorage.setItem(storageKey(userId, workspaceId), JSON.stringify(notices))
+    }
+  } catch {
+    // 書けなくても、画面は、手元に持っている分を出し続ける。
+  }
+}
+
+// ---- 見たことのあるチャンネル ----
+//
+// 一覧に出ていたチャンネルの名前などを、タブの中に、人ごと・ワークスペースごとに覚える。
+// チャンネルが一覧から消えたあと（削除された・プライベートから抜けた）に、
+//   - 「#〇〇 は…」と、名前を付けて知らせるため（サーバーは、削除されたチャンネルの名前を返さない。Q-61）
+//   - 書きかけが残っているチャンネルを、開いていなかったとき・読み込み直したあとでも、見つけるため
+//     （書きかけは会話の番号で覚えてあり、どのワークスペースのものかは、この覚え書きで分かる）
+// に使う。
+
+export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean }
+
+function knownKey(userId: number, workspaceId: number): string {
+  return `raisechat:known-channels:${userId}:${workspaceId}`
+}
+
+export function readKnownChannels(userId: number, workspaceId: number): Map<number, KnownChannel> {
+  const known = new Map<number, KnownChannel>()
+  try {
+    const raw = window.sessionStorage.getItem(knownKey(userId, workspaceId))
+    const data: unknown = raw === null ? null : JSON.parse(raw)
+    if (!Array.isArray(data)) {
+      return known
+    }
+    // 保存するときは [番号, 中身] の組の並びにしてある。形の合う組だけを拾う。
+    for (const entry of data as unknown[]) {
+      if (!Array.isArray(entry) || entry.length !== 2) {
+        continue
+      }
+      const [id, value] = entry as [unknown, unknown]
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || typeof value !== 'object' || value === null) {
+        continue
+      }
+      const record = value as Record<string, unknown>
+      if (typeof record.name === 'string' && typeof record.isPrivate === 'boolean' && typeof record.joined === 'boolean') {
+        known.set(id, { name: record.name, isPrivate: record.isPrivate, joined: record.joined })
+      }
+    }
+  } catch {
+    // 読めないときは、覚えていないものとして扱う。
+  }
+  return known
+}
+
+export function writeKnownChannels(userId: number, workspaceId: number, known: Map<number, KnownChannel>): void {
+  try {
+    window.sessionStorage.setItem(knownKey(userId, workspaceId), JSON.stringify([...known]))
+  } catch {
+    // 書けなくても、画面は、手元に持っている分で動く（読み込み直すと、名前は分からなくなる）。
+  }
+}
+
+// 同じ知らせ（同じ種類・同じチャンネル）が、もうあるか。
+export function hasChannelNotice(notices: ChannelNotice[], notice: ChannelNotice): boolean {
+  return notices.some((n) => n.kind === notice.kind && n.conversationId === notice.conversationId)
+}
+
+// その会話に残っている文（送って、まだ「送れた」と分かっていない文と、入力欄の書きかけ）。なければ空の文字。
+// どちらもあるときは、送った文・書きかけの順に、改行でつなぐ（どちらも捨てない）。
+export function leftoverText(userId: number, conversationId: number): string {
+  const draft = readMessageDraft(userId, conversationId)
+  const rest = draftBodyApartFromPending(draft)
+  return [draft.pending?.body ?? '', rest].filter((part) => part !== '').join('\n')
+}

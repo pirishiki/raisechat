@@ -102,6 +102,17 @@ func wsUserID(t *testing.T, pool *pgxpool.Pool, loginID string) int64 {
 	return id
 }
 
+// makePrivate は、会話を、プライベートチャンネルに変える。
+// 「入っていない人には読めない・知らせが届かない」を確かめるテストで使う
+// （パブリックチャンネルは、入っていないメンバーにも読める。F-22）。
+func makePrivate(t *testing.T, pool *pgxpool.Pool, conversationID int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE conversations SET is_private = true, is_general = false WHERE id = $1`, conversationID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func wsCount(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 	t.Helper()
 	var n int

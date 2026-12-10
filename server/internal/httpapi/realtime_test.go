@@ -389,6 +389,9 @@ func TestWSMessageIsDeliveredToReaders(t *testing.T) {
 // その会話を読めない人（別のワークスペースの人・ワークスペースにいるが会話に入っていない人）の線には、知らせそのものが届かない。
 func TestWSMessageIsNotDeliveredToOutsiders(t *testing.T) {
 	e := newRTEnv(t, Options{})
+	// 「会話に入っていない人」に届かないことを確かめるので、プライベートチャンネルにしておく
+	// （パブリックチャンネルの知らせは、入っていないメンバーにも届く。Q-62）。
+	makePrivate(t, e.pool, e.cid)
 
 	// 別のワークスペースの人。
 	otherID := newID(t)

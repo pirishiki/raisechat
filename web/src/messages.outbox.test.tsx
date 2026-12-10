@@ -40,8 +40,8 @@ const DRAFT_NOT_KEPT =
 
 const team = { id: 3, name: '開発チーム' }
 const conversations = [
-  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true },
-  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false },
+  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 },
+  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false, joined: true, member_count: 1 },
 ]
 
 const networkDown: Handler = () => Promise.reject(new TypeError('Failed to fetch'))

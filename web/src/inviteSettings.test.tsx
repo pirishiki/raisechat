@@ -38,7 +38,7 @@ const LIMIT_MESSAGE = '使えるリンクは 10 個までです。古いもの�
 const COPY_FAILED = 'コピーできませんでした。リンクを選んで、コピーしてください。'
 
 const team = { id: 3, name: '開発チーム' }
-const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true }
+const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 }
 
 function detailOf(isOwner: boolean): Handler {
   return () => json(200, { workspace: team, conversations: [generalChannel], is_owner: isOwner })

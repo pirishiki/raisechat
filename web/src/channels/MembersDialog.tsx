@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { fetchChannelMembers, inviteToChannel, type ChannelMembers, type Person } from '../api/channels.ts'
+import { isAbortError } from '../api/client.ts'
+import { actionErrorMessage } from '../lib/actionError.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import { useRealtime } from '../realtime/context.ts'
+
+// 「プライベートチャンネルへの招待」の窓（F-23・Q-60。画面設計書の S-05）。
+// 入っている人の一覧と、招待できる人（まだ入っていない、ワークスペースのメンバー）の一覧を出す。
+// 出すのは、プライベートチャンネルで、自分が入っているときだけ（呼ぶ側が決める）。
+
+type ListState =
+  | { status: 'loading' }
+  | { status: 'ready'; list: ChannelMembers }
+  | { status: 'error'; failure: LoadFailure }
+
+export function MembersDialog({
+  workspaceId,
+  conversationId,
+  channelName,
+  onClose,
+  onChanged,
+}: {
+  workspaceId: number
+  conversationId: number
+  channelName: string
+  // 閉じる。呼ぶ側が、フォーカスを「メンバー 〇 人」のボタンへ戻す。
+  onClose: () => void
+  // 人が増えた・チャンネルの様子が違っていたときに呼ぶ（呼ぶ側が、チャンネルの一覧を読み直す）。
+  onChanged: () => void
+}) {
+  const [state, setState] = useState<ListState>({ status: 'loading' })
+  const [error, setError] = useState<string | null>(null)
+  // うまくいった操作の知らせ（読み上げる道具に伝える）。
+  const [notice, setNotice] = useState('')
+  // 招待の返事を待っている相手の番号（表示用と、2 回押しを止める用）。
+  const [invitingIds, setInvitingIds] = useState<number[]>([])
+  const invitingRef = useRef(new Set<number>())
+
+  const aliveRef = useRef(false)
+  // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
+  const currentRef = useRef<AbortController | null>(null)
+  const loadedRef = useRef(false)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+
+  const load = useCallback(() => {
+    currentRef.current?.abort()
+    const controller = new AbortController()
+    currentRef.current = controller
+    fetchChannelMembers(workspaceId, conversationId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        currentRef.current = null
+        if (result.ok) {
+          loadedRef.current = true
+          setState({ status: 'ready', list: result.data })
+          return
+        }
+        const err = result.error
+        if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
+          // もう読めない（抜けた・削除された）。窓を閉じて、外側に、チャンネルの一覧を読み直してもらう。
+          onChanged()
+          onClose()
+          return
+        }
+        // 読めなかった。前に読めた一覧があれば、それを出し続ける。
+        const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        currentRef.current = null
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+      })
+  }, [workspaceId, conversationId, onChanged, onClose])
+
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => {
+      aliveRef.current = false
+      currentRef.current?.abort()
+      currentRef.current = null
+    }
+  }, [load])
+
+  // 開いたら、フォーカスを見出しへ移す（読み上げる道具が、何の窓かを読む）。
+  useEffect(() => {
+    headingRef.current?.focus()
+  }, [])
+
+  // フォーカスのあった行が、押していないのに消えた（ほかの人がその人を招待した・読み直したら候補から外れていた）。
+  // フォーカスがどこにもなくなると、Esc も Tab も、この窓に届かなくなる。画面を書き直すたびに確かめて、見出しへ戻す。
+  // 「窓の外にある」ときも戻す（窓が開いている間、フォーカスは窓の中にあるはず）。
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog !== null && !dialog.contains(document.activeElement)) {
+      headingRef.current?.focus()
+    }
+  })
+
+  // ほかの人が入った・抜けた・招待したときは、すぐ届く知らせで、一覧を読み直す。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync' || (event.type === 'channels' && event.workspaceId === workspaceId)) {
+        load()
+      }
+    })
+  }, [subscribe, workspaceId, load])
+
+  async function handleInvite(person: Person) {
+    if (invitingRef.current.has(person.id)) {
+      return
+    }
+    invitingRef.current.add(person.id)
+    setInvitingIds((prev) => [...prev, person.id])
+    setError(null)
+    setNotice('')
+    try {
+      const result = await inviteToChannel(workspaceId, conversationId, person.id)
+      if (!aliveRef.current) {
+        return
+      }
+      if (result.ok) {
+        // 相手を、「招待できる人」から「入っている人」へ移す。
+        setState((prev) =>
+          prev.status === 'ready'
+            ? {
+                status: 'ready',
+                list: {
+                  members: prev.list.members.some((m) => m.id === person.id)
+                    ? prev.list.members
+                    : [...prev.list.members, person],
+                  candidates: prev.list.candidates.filter((c) => c.id !== person.id),
+                },
+              }
+            : prev,
+        )
+        setNotice(`${person.displayName} を招待しました。`)
+        // 押したボタンは消える。フォーカスを、見出しへ移す。
+        headingRef.current?.focus()
+        onChanged()
+        // 一覧を聞いている途中だったら、聞き直す（途中の答えは、招待の前のものかもしれない）。
+        if (currentRef.current !== null || !loadedRef.current) {
+          load()
+        }
+        return
+      }
+      const err = result.error
+      if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
+        // 自分が、もう招待できない（抜けた・削除された）。窓を閉じる。
+        onChanged()
+        onClose()
+        return
+      }
+      if (err.kind === 'http' && err.code === 'target_not_member') {
+        // 相手が、もうワークスペースにいない。一覧を読み直して、候補から外す。
+        load()
+      }
+      setError(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。'))
+    } catch {
+      if (aliveRef.current) {
+        setError('招待できませんでした。少ししてから、もう一度試してください。')
+      }
+    } finally {
+      invitingRef.current.delete(person.id)
+      if (aliveRef.current) {
+        setInvitingIds((prev) => prev.filter((id) => id !== person.id))
+      }
+    }
+  }
+
+  return (
+    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose()
+        }
+      }}
+    >
+      <div
+        className="dialog"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="members-dialog-heading"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            onClose()
+            return
+          }
+          if (e.key !== 'Tab') {
+            return
+          }
+          // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
+          const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+          if (buttons.length === 0) {
+            e.preventDefault()
+            return
+          }
+          const first = buttons[0]
+          const last = buttons[buttons.length - 1]
+          const active = document.activeElement
+          if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
+            e.preventDefault()
+            last.focus()
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault()
+            first.focus()
+          }
+        }}
+      >
+        <h2 id="members-dialog-heading" ref={headingRef} tabIndex={-1}>
+          #{channelName} のメンバー
+        </h2>
+        {error !== null && (
+          <p role="alert" className="alert-box">
+            {error}
+          </p>
+        )}
+        {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
+        <p role="status" className="sub status-line">
+          {notice}
+        </p>
+
+        {state.status === 'loading' && (
+          <p role="status" className="sub">
+            読み込んでいます…
+          </p>
+        )}
+        {state.status === 'error' && (
+          <>
+            <p role="alert" className="alert-box">
+              {loadFailureMessage(state.failure)}
+            </p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                // このボタンは、押すと消える。フォーカスを、見出しへ移す。
+                headingRef.current?.focus()
+                setState({ status: 'loading' })
+                load()
+              }}
+            >
+              もう一度試す
+            </button>
+          </>
+        )}
+        {state.status === 'ready' && (
+          <>
+            <h3 id="members-in-heading">入っている人（{state.list.members.length} 人）</h3>
+            <ul className="person-list" aria-labelledby="members-in-heading">
+              {state.list.members.map((p) => (
+                <li key={p.id} className="person-row">
+                  <span className="person-name">
+                    {p.displayName} <span className="sub">@{p.loginId}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <h3 id="members-candidates-heading">招待できる人</h3>
+            {state.list.candidates.length === 0 ? (
+              <p className="sub">招待できる人はいません。</p>
+            ) : (
+              <ul className="person-list" aria-labelledby="members-candidates-heading">
+                {state.list.candidates.map((p) => {
+                  const inviting = invitingIds.includes(p.id)
+                  const nameId = `candidate-name-${p.id}`
+                  return (
+                    <li key={p.id} className="person-row">
+                      <span id={nameId} className="person-name">
+                        {p.displayName} <span className="sub">@{p.loginId}</span>
+                      </span>
+                      {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-describedby={nameId}
+                        aria-disabled={inviting}
+                        onClick={() => void handleInvite(p)}
+                      >
+                        {inviting ? '招待しています…' : '招待する'}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </>
+        )}
+        <button type="button" className="secondary" onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+    </div>
+  )
+}

@@ -729,10 +729,298 @@ button.danger {
   white-space: nowrap;
 }
 
+/* ---- チャンネル（かたまり 6） ---- */
+
+/* 鍵の印（プライベートチャンネル）。名前との間を少し空ける。 */
+.lock {
+  margin-right: 4px;
+  font-size: 0.85em;
+}
+
+/* 一覧の列：「チャンネル」の見出しと、オーナーに出す「+」。 */
+.ws-channels-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ws-channels .ws-channel-add {
+  flex: none;
+  padding: 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-sub);
+}
+
+/* 「ほかのチャンネル」（入っていないパブリック）。薄い色にする。見出しとの間を空ける。 */
+.ws-channels h2#other-channels-heading {
+  margin-top: 16px;
+}
+
+.ws-channels-other a {
+  color: var(--text-sub);
+}
+
+/* 会話の列の上：左に名前と説明、右に人数と「抜ける」。狭いときは折り返す。 */
+.ws-main-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.ws-main-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-main-header p {
+  margin: 0;
+}
+
+.ws-main-description {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ws-main-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-main-actions button {
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+/* 確かめ・エラーは、上の行の下に、幅いっぱいで出す。 */
+.ws-main-confirm,
+.ws-main-alert {
+  flex-basis: 100%;
+}
+
+/* 会話の列と知らせの文は、プログラムからだけフォーカスを移す行き先。マウスで押したときには、枠を出さない
+   （キーボードで操作している人には、枠が出る）。 */
+.ws-main:focus:not(:focus-visible),
+.channel-notice p:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 会話の列の上の知らせ（削除された・抜けた）。 */
+.channel-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 0;
+}
+
+.channel-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text);
+}
+
+.channel-notice p,
+.leftover p {
+  margin: 0;
+}
+
+/* 削除されたチャンネルの書きかけ。選んでコピーできる、書き換えられない入力。 */
+.leftover {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.leftover textarea {
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+/* 入力欄の場所に出す「参加する」。 */
+.join-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+/* 窓（プライベートチャンネルへの招待）。後ろを暗い幕でおおう。 */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 60%);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  max-width: 480px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.dialog h2,
+.dialog h3,
+.dialog p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog h2 {
+  font-size: 16px;
+}
+
+.dialog h3 {
+  font-size: 13px;
+  color: var(--text-sub);
+}
+
+.dialog .alert-box {
+  align-self: stretch;
+}
+
+.person-list {
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.person-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.person-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 設定の画面：見出しと、数（12 / 100 個）を横に並べる。 */
+.settings-heading-row {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.limit-count {
+  margin: 0;
+}
+
+/* 残りが少ない・上限のとき。色（オレンジ）だけに頼らず、太字にもする（Q-59）。 */
+.limit-near {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 上限の知らせの枠。オレンジの枠で、気づけるようにする。 */
+.limit-box {
+  align-self: stretch;
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.channel-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.channel-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.channel-form {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 上限の間の、書き換えられない入力。押せない見た目にする。 */
+.channel-form input[aria-disabled='true'] {
+  opacity: 0.6;
+}
+
+.channel-kind {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.channel-kind legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.channel-kind label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.channel-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+
 /* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
 @media (max-width: 767px) {
   :root {
     font-size: 15px;
+  }
+
+  .ws-channels .ws-channel-add {
+    padding: 11px 14px;
+  }
+
+  .ws-main-actions button {
+    padding: 8px 10px;
+  }
+
+  .channel-kind label {
+    min-height: 44px;
+    align-items: center;
   }
 
   .auth-page {

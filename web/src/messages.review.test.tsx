@@ -14,8 +14,8 @@ const LIST_7 = 'GET /api/workspaces/3/conversations/7/messages'
 const POST_7 = 'POST /api/workspaces/3/conversations/7/messages'
 const team = { id: 3, name: '開発チーム' }
 const conversations = [
-  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true },
-  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false },
+  { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 },
+  { id: 8, kind: 'channel', name: 'random', is_private: false, is_general: false, joined: true, member_count: 1 },
 ]
 const empty = () => json(200, { messages: [], has_older: false, has_newer: false })
 

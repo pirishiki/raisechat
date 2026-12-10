@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
@@ -37,7 +38,7 @@ const healthTimeout = 2 * time.Second
 
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
 // hub は、つなぎっぱなしの線の集まり。サーバーを止めるときは、呼ぶ側が hub.Shutdown() を呼ぶ。
-func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, inviteService *invite.Service, hub *realtime.Hub, opts Options) http.Handler {
+func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, inviteService *invite.Service, channelService *channel.Service, hub *realtime.Hub, opts Options) http.Handler {
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = defaultPingInterval
 	}
@@ -50,11 +51,13 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 		auth:                 a,
 		hub:                  hub,
 		messages:             messageService,
+		channels:             channelService,
 		pingInterval:         opts.PingInterval,
 		sessionCheckInterval: opts.SessionCheckInterval,
 	}
 	msg := &messageHandlers{auth: a, service: messageService, realtime: rt}
 	inv := &inviteHandlers{auth: a, service: inviteService}
+	ch := &channelHandlers{auth: a, service: channelService, realtime: rt}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -67,6 +70,14 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
+	// チャンネル（F-22・F-23・F-33・A-06）。作る・削除はオーナーだけ。
+	// 削除・参加・抜けるは、何かを変える呼び出しなので POST にする（下の CSRF の守りが効く）。
+	mux.HandleFunc("POST /api/workspaces/{id}/channels", ch.create)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/delete", ch.remove)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/join", ch.join)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/leave", ch.leave)
+	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/members", ch.members)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/members", ch.invite)
 	// 招待リンク（F-24・F-31）。上の 3 つはオーナーだけ、下の 2 つはリンクを持っている人。
 	mux.HandleFunc("GET /api/workspaces/{id}/invites", inv.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/invites", inv.create)

@@ -106,6 +106,13 @@ func tNewChat(t *testing.T, ws *workspace.Service, pool *pgxpool.Pool) tChat {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// このファイルのテストは、「会話に入っている人だけが読める・書ける」を確かめる。
+	// パブリックチャンネルは、入っていないメンバーにも読める（F-22）ので、会話をプライベートチャンネルに変えておく。
+	// パブリックチャンネルの読める・書けるは、public_test.go で確かめる。
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE conversations SET is_private = true, is_general = false WHERE id = $1`, c.GeneralConversationID); err != nil {
+		t.Fatal(err)
+	}
 	return tChat{ownerID: owner, wsID: c.Workspace.ID, convID: c.GeneralConversationID}
 }
 
@@ -140,7 +147,7 @@ func tAddChannel(t *testing.T, pool *pgxpool.Pool, wsID int64) int64 {
 	t.Helper()
 	var id int64
 	if err := pool.QueryRow(context.Background(),
-		`INSERT INTO conversations (workspace_id, kind, name, is_private) VALUES ($1, 'channel', $2, false) RETURNING id`,
+		`INSERT INTO conversations (workspace_id, kind, name, is_private) VALUES ($1, 'channel', $2, true) RETURNING id`,
 		wsID, "c"+tKey()[:12]).Scan(&id); err != nil {
 		t.Fatal(err)
 	}

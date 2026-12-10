@@ -775,7 +775,8 @@ func TestListOrderedByJoinedAt(t *testing.T) {
 	}
 }
 
-// Get の会話：入っているチャンネルだけ。全員のチャンネルが先頭、あとは名前の順。
+// Get の会話：入っているチャンネルと、入っていないパブリックチャンネル。オーナーには、入っていないプライベートも。
+// 全員のチャンネルが先頭、あとは名前の順。細かい見え方は、下の TestGetConversationsVisibility で確かめる。
 func TestGetConversations(t *testing.T) {
 	svc, pool := newTestService(t)
 	ctx := context.Background()
@@ -798,26 +799,76 @@ func TestGetConversations(t *testing.T) {
 	}
 	zzz := addChannel("zzz", false, true)
 	bbb := addChannel("bbb", true, true)
-	addChannel("aaa", false, false) // 入っていない会話は出ない
-	addChannel("ccc", true, false)
+	aaa := addChannel("aaa", false, false) // 入っていないパブリック：出る（Joined が false）
+	ccc := addChannel("ccc", true, false)  // 入っていないプライベート：オーナーにだけ出る
 
+	// オーナー：全部見える。
 	d, err := svc.Get(ctx, uid, c.Workspace.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Conversations) != 3 {
-		t.Fatalf("会話 = %+v、3 つのはず", d.Conversations)
+	wantIDs := []int64{c.GeneralConversationID, aaa, bbb, ccc, zzz}
+	wantJoined := []bool{true, false, true, false, true}
+	if len(d.Conversations) != len(wantIDs) {
+		t.Fatalf("オーナーの会話 = %+v、5 つのはず", d.Conversations)
 	}
-	got := []int64{d.Conversations[0].ID, d.Conversations[1].ID, d.Conversations[2].ID}
-	want := []int64{c.GeneralConversationID, bbb, zzz}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("並び = %v、ほしいのは %v（general・bbb・zzz）", got, want)
-			break
+	for i := range wantIDs {
+		if d.Conversations[i].ID != wantIDs[i] || d.Conversations[i].Joined != wantJoined[i] {
+			t.Errorf("オーナーの %d 番目 = %+v、ほしいのは ID %d・Joined %v（general・aaa・bbb・ccc・zzz の順）",
+				i, d.Conversations[i], wantIDs[i], wantJoined[i])
 		}
 	}
-	if !d.Conversations[0].IsGeneral || d.Conversations[1].IsGeneral || !d.Conversations[1].IsPrivate {
+	if !d.Conversations[0].IsGeneral || d.Conversations[1].IsGeneral || !d.Conversations[2].IsPrivate {
 		t.Errorf("印が違う: %+v", d.Conversations)
+	}
+	if !d.IsOwner || d.ChannelCount != 5 {
+		t.Errorf("オーナー: IsOwner = %v, ChannelCount = %d、ほしいのは true・5", d.IsOwner, d.ChannelCount)
+	}
+	if d.Conversations[0].MemberCount != 1 || d.Conversations[1].MemberCount != 0 {
+		t.Errorf("人数が違う: %+v", d.Conversations)
+	}
+
+	// オーナーでないメンバー：入っていないプライベート（bbb・ccc）は見えない。数は返さない。
+	member := newUser(t, pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, status) VALUES ($1, $2, 'active')`,
+		c.Workspace.ID, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)`,
+		c.GeneralConversationID, member); err != nil {
+		t.Fatal(err)
+	}
+	d, err = svc.Get(ctx, member, c.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs = []int64{c.GeneralConversationID, aaa, zzz}
+	wantJoined = []bool{true, false, false}
+	if len(d.Conversations) != len(wantIDs) {
+		t.Fatalf("メンバーの会話 = %+v、3 つのはず（general・aaa・zzz）", d.Conversations)
+	}
+	for i := range wantIDs {
+		if d.Conversations[i].ID != wantIDs[i] || d.Conversations[i].Joined != wantJoined[i] {
+			t.Errorf("メンバーの %d 番目 = %+v、ほしいのは ID %d・Joined %v", i, d.Conversations[i], wantIDs[i], wantJoined[i])
+		}
+	}
+	if d.IsOwner || d.ChannelCount != 0 {
+		t.Errorf("メンバー: IsOwner = %v, ChannelCount = %d、ほしいのは false・0", d.IsOwner, d.ChannelCount)
+	}
+	if d.Conversations[0].MemberCount != 2 {
+		t.Errorf("general の人数 = %d、ほしいのは 2", d.Conversations[0].MemberCount)
+	}
+
+	// 削除されたチャンネルは、誰にも出ない。
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET deleted_at = now() WHERE id = $1`, aaa); err != nil {
+		t.Fatal(err)
+	}
+	d, err = svc.Get(ctx, uid, c.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Conversations) != 4 || d.ChannelCount != 4 {
+		t.Errorf("削除のあと: 会話 %d 個・ChannelCount %d、ほしいのは 4・4", len(d.Conversations), d.ChannelCount)
 	}
 }
 
