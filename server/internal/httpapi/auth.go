@@ -33,6 +33,7 @@ const (
 	codeValidation         = "validation"          // 入力が決まりに合わない（fields に入力ごとの理由）
 	codeInvalidCredentials = "invalid_credentials" // ユーザー ID かパスワードが違う
 	codeLocked             = "locked"              // 間違いが続いて止めている（retry_after_seconds に残り）
+	codeLoginUnavailable   = "login_unavailable"   // 間違いの数を確かめられないので、今はログインさせられない
 	codeUnauthenticated    = "unauthenticated"     // ログインしていない
 	codeAlreadyLoggedIn    = "already_logged_in"   // もうログインしている
 	codeBadRequest         = "bad_request"         // 送られたものが読めない
@@ -179,6 +180,16 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 			Code:              codeLocked,
 			Message:           "間違いが続いたため、ログインを止めています",
 			RetryAfterSeconds: max(seconds, 1),
+		})
+		return
+	case errors.Is(err, auth.ErrLoginUnavailable):
+		// 間違いの数を確かめられない・書けない（Redis に届かない）。パスワードが合っていたかどうかは、答えない
+		// （確かめる前に届かなかったときも、確かめたあとで書けなかったときも、同じ返事にする）。
+		// 元の理由（つながらない・返事が遅い、など）は、画面には出さず、ログにだけ残す。
+		slog.Warn("間違いの数を確かめられないので、ログインを止めました", "error", err)
+		writeError(w, http.StatusServiceUnavailable, errorResponse{
+			Code:    codeLoginUnavailable,
+			Message: "今はログインできません。少ししてから、もう一度「ログイン」を押してください。",
 		})
 		return
 	case err != nil:

@@ -14,6 +14,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testredis"
 )
 
 // テストの決まり：
@@ -60,11 +61,46 @@ func newTestService(t *testing.T) (*Service, *clock, *pgxpool.Pool) {
 
 	// DB の時刻はマイクロ秒までなので、そろえておく（入れた時刻と読んだ時刻を比べられるように）。
 	c := &clock{now: time.Now().Truncate(time.Microsecond)}
-	svc, err := NewService(pool, testParams, c.Now)
+	// Redis の記録の名前の頭は、テストごとに別のものになる（ほかのテストの記録と重ならない）。
+	rdb, prefix := testredis.New(t)
+	svc, err := NewService(pool, NewFailureStore(rdb, prefix), testParams, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return svc, c, pool
+}
+
+// readFailure は、Redis にある間違いの記録を読む。記録がなければ、exists が false。
+func readFailure(t *testing.T, svc *Service, loginID string) (rec failureRecord, exists bool) {
+	t.Helper()
+	fields, err := svc.failures.rdb.HGetAll(context.Background(), svc.failures.recordKey(loginID)).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err = parseFailureRecord(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, len(fields) > 0
+}
+
+// countRedisKeys は、このテストの Redis の記録（間違いの記録と、順番の札）の数を返す。
+// 済みの印（login:done:）は数えない（札を返したあと、しばらく残るのが正しいもの）。
+func countRedisKeys(t *testing.T, svc *Service) int {
+	t.Helper()
+	ctx := context.Background()
+	n := 0
+	iter := svc.failures.rdb.Scan(ctx, 0, svc.failures.prefix+"*", 100).Iterator()
+	for iter.Next(ctx) {
+		if strings.HasPrefix(iter.Val(), svc.failures.prefix+"login:done:") {
+			continue
+		}
+		n++
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // newID は、ほかのテストと重ならないユーザー ID を作る。
@@ -279,23 +315,18 @@ func TestLoginPasswordNormalization(t *testing.T) {
 
 // 決まりに合わない ID は、記録せずに断る。
 func TestLoginInvalidFormatIsNotRecorded(t *testing.T) {
-	svc, _, pool := newTestService(t)
+	svc, _, _ := newTestService(t)
 	ctx := context.Background()
 
-	var before int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_failures WHERE login_id !~ '^t[0-9a-f]{12}$'`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
+	before := countRedisKeys(t, svc)
 	for _, bad := range []string{"", "ab", strings.Repeat("a", 5000), "たろう", "a b c"} {
 		for range 6 {
 			_, _, err := svc.Login(ctx, bad, goodPassword, "")
 			wantInvalid(t, err)
 		}
 	}
-	var after int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_failures WHERE login_id !~ '^t[0-9a-f]{12}$'`).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
+	// 順番の札も残っていないこと（決まりに合わない ID では、Redis に何も置かない）。
+	after := countRedisKeys(t, svc)
 	if after != before {
 		t.Errorf("決まりに合わない ID が記録されました（%d → %d）", before, after)
 	}
@@ -318,7 +349,7 @@ func TestLoginHugePasswordCounts(t *testing.T) {
 
 // 場面 15：4 回間違えて 5 回目に正しく入れると入れて、数は 0 に戻る。
 func TestLoginSuccessResetsCount(t *testing.T) {
-	svc, _, pool := newTestService(t)
+	svc, _, _ := newTestService(t)
 	ctx := context.Background()
 	id := newID(t)
 	mustSignup(t, svc, id)
@@ -331,12 +362,12 @@ func TestLoginSuccessResetsCount(t *testing.T) {
 			t.Fatalf("%d 周目：4 回間違えたあと、正しいパスワードで入れません: %v", round, err)
 		}
 	}
-	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_failures WHERE login_id = $1`, id).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
+	if _, exists := readFailure(t, svc, id); exists {
 		t.Error("成功したのに、間違いの記録が残っています")
+	}
+	// 順番の札も返してあること（残っていると、次のログインが札の期限まで待たされる）。
+	if n := countRedisKeys(t, svc); n != 0 {
+		t.Errorf("Redis に記録が %d 個残っています（順番の札を返していない）", n)
 	}
 }
 
@@ -465,7 +496,7 @@ func TestLoginConcurrentFailures(t *testing.T) {
 
 // 4 回間違えたあと、正しいパスワードと間違いが同時に来ても、結果が混ざらない。
 func TestLoginConcurrentSuccessAndFailure(t *testing.T) {
-	svc, _, pool := newTestService(t)
+	svc, _, _ := newTestService(t)
 	ctx := context.Background()
 	id := newID(t)
 	mustSignup(t, svc, id)
@@ -486,20 +517,18 @@ func TestLoginConcurrentSuccessAndFailure(t *testing.T) {
 	}()
 	wg.Wait()
 
-	var count int
-	var lockedUntil *time.Time
-	err := pool.QueryRow(ctx, `SELECT fail_count, locked_until FROM login_failures WHERE login_id = $1`, id).Scan(&count, &lockedUntil)
+	rec, exists := readFailure(t, svc, id)
 	var le *LockedError
 	switch {
 	// 成功が先：数が 0 に戻ってから、間違いが 1 回。
 	case okErr == nil && errors.Is(ngErr, ErrInvalidCredentials):
-		if err != nil || count != 1 || lockedUntil != nil {
-			t.Errorf("成功が先のとき：count=%d locked=%v err=%v", count, lockedUntil, err)
+		if !exists || rec.count != 1 || !rec.lockedUntil.IsZero() {
+			t.Errorf("成功が先のとき：exists=%v count=%d locked=%v", exists, rec.count, rec.lockedUntil)
 		}
 	// 間違いが先：5 回目なので止まり、正しいパスワードも断られる。
 	case errors.As(okErr, &le) && errors.As(ngErr, &le):
-		if err != nil || count != maxLoginFailures || lockedUntil == nil {
-			t.Errorf("間違いが先のとき：count=%d locked=%v err=%v", count, lockedUntil, err)
+		if !exists || rec.count != maxLoginFailures || rec.lockedUntil.IsZero() {
+			t.Errorf("間違いが先のとき：exists=%v count=%d locked=%v", exists, rec.count, rec.lockedUntil)
 		}
 	default:
 		t.Errorf("あってはいけない組み合わせ：正しいほう = %v、間違いのほう = %v", okErr, ngErr)
@@ -653,23 +682,7 @@ func TestCleanup(t *testing.T) {
 		}
 	}
 
-	oldID, lockedID, recentID := newID(t), newID(t), newID(t)
-	rows := []struct {
-		id          string
-		lastFailed  time.Time
-		lockedUntil *time.Time
-	}{
-		{oldID, now.Add(-failureKeep - time.Minute), nil},
-		// 古いが、まだ止めている最中（普通は起きないが、消すと止めたはずの ID でまた試せてしまう）。
-		{lockedID, now.Add(-failureKeep - time.Minute), ptr(now.Add(time.Minute))},
-		{recentID, now.Add(-time.Hour), nil},
-	}
-	for _, r := range rows {
-		if _, err := pool.Exec(ctx, `INSERT INTO login_failures (login_id, fail_count, last_failed_at, locked_until) VALUES ($1, 3, $2, $3)`,
-			r.id, r.lastFailed, r.lockedUntil); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// 間違いの記録は Redis にあり、期限で Redis が消すので、ここでは見ない（下の TestFailureRecordExpiry）。
 
 	// 2 回動かしても困らない。
 	for range 2 {
@@ -695,19 +708,48 @@ func TestCleanup(t *testing.T) {
 	if _, _, err := svc.Authenticate(ctx, live.Token); err != nil {
 		t.Errorf("生きている札まで消えました: %v", err)
 	}
-	const q = `SELECT count(*) FROM login_failures WHERE login_id = $1`
-	if n := count(q, oldID); n != 0 {
-		t.Error("古い間違いの記録が残っています")
-	}
-	if n := count(q, lockedID); n != 1 {
-		t.Error("止めている最中の記録が消えました")
-	}
-	if n := count(q, recentID); n != 1 {
-		t.Error("新しい間違いの記録が消えました")
-	}
 }
 
-func ptr[T any](v T) *T { return &v }
+// 間違いの記録には、Redis が自分で消すための期限が付く（DB 設計書の「3.1 Redis に置くもの」）。
+// 長さは、記録が意味を持つ最後の時刻（数え直す時刻か、止めている時刻）までの残りに、1 時間を足したもの。
+func TestFailureRecordExpiry(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+	id := newID(t)
+
+	ttl := func() time.Duration {
+		t.Helper()
+		d, err := svc.failures.rdb.PTTL(ctx, svc.failures.recordKey(id)).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	// 期限は、書いた瞬間から減っていく。テストが少し遅れても通るように、1 分の幅で見る。
+	near := func(got, want time.Duration) bool { return got <= want && got > want-time.Minute }
+
+	// 1 回目の間違い：数え直すまでの 15 分 ＋ 1 時間。
+	wantInvalid(t, failLogin(svc, id))
+	if got, want := ttl(), failureWindow+failureKeepGrace; !near(got, want) {
+		t.Errorf("1 回間違えたあとの期限 = %s、ほしいのは %s ほど", got, want)
+	}
+
+	// 5 回目：止めている 15 分 ＋ 1 時間。
+	for range maxLoginFailures - 2 {
+		wantInvalid(t, failLogin(svc, id))
+	}
+	wantLocked(t, failLogin(svc, id))
+	if got, want := ttl(), lockDuration+failureKeepGrace; !near(got, want) {
+		t.Errorf("止めたあとの期限 = %s、ほしいのは %s ほど", got, want)
+	}
+
+	// 止めている間に試しても、期限はのびない（試し続けて、止めている時間をのばせない）。
+	before := ttl()
+	wantLocked(t, failLogin(svc, id))
+	if after := ttl(); after > before {
+		t.Errorf("止めている間に試したら、期限がのびました（%s → %s）", before, after)
+	}
+}
 
 // 切れた札は、片づけの前でも使えない（片づけが遅れても、使えるようにはならない）。
 func TestExpiredSessionIsRejectedBeforeCleanup(t *testing.T) {

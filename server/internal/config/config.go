@@ -11,6 +11,8 @@ import (
 type Config struct {
 	// DatabaseURL は DB のつなぎ先（postgres://ユーザー:パスワード@場所:ポート/DB名）。
 	DatabaseURL string
+	// RedisURL は Redis のつなぎ先（redis://場所:ポート/番号。暗号つきは rediss://）。
+	RedisURL string
 	// ListenAddr はサーバーが待ち受ける場所。
 	ListenAddr string
 	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
@@ -27,10 +29,16 @@ const defaultListenAddr = "127.0.0.1:8090"
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: os.Getenv("DATABASE_URL"),
+		RedisURL:    os.Getenv("REDIS_URL"),
 		ListenAddr:  os.Getenv("LISTEN_ADDR"),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("環境変数 DATABASE_URL がありません（README の「手元で動かす」を見てください）")
+	}
+	// Redis のつなぎ先も、既定の値でごまかさない（間違った Redis に黙ってつながるのを防ぐため）。
+	// 「つなぎ先が書いてあるのに Redis が止まっている」ときは、起動する（ログインだけが止まる）。それとは別の話。
+	if cfg.RedisURL == "" {
+		return Config{}, errors.New("環境変数 REDIS_URL がありません（README の「手元で動かす」を見てください）")
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = defaultListenAddr

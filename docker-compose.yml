@@ -26,6 +26,34 @@ services:
       timeout: 5s
       retries: 10
 
+  # ログインを間違えた回数の置き場（Redis：レディス。メモリーの上に置く、速いデータの置き場）。DB 設計書の「3.1 Redis に置くもの」
+  redis:
+    # 版を固定した（latest にしない）。上げるときは、起動と、サーバーのテストをもう一度確かめる
+    image: redis:8.12.2
+    # 下の 3 つは、止めている ID の記録を、知らないうちに消さないための設定（要件定義書の Q-53）。
+    #   --appendonly yes            … 書き込みをファイル（/data）にも残す。入れないと、起動し直したときに中身が全部消える
+    #   --appendfsync always        … 書き込みのたびにファイルへ書く（既定の「1 秒ごと」だと、急に落ちたとき直前の 1 秒が消える）
+    #   --maxmemory 256mb           … 使ってよいメモリーの上限。これがないと、下の設定は働かない（上限がないので、足りなくなることがない）
+    #   --maxmemory-policy noeviction … 上限まで使い切っても、記録を勝手に消さない（新しい書き込みを断る。そのログインは「今はログインできません」になる）
+    # 間違いの記録は 1 つ 200 バイトほどなので、256MB は 100 万個をこえる記録が入る大きさ。
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    # 落ちたら、Docker が自動で立ち上げ直す。自分で docker compose stop したときだけは、止まったままになる。
+    # Redis が止まっている間は、新しいログインができない（要件定義書の Q-51）ので、止まったままにしない。
+    restart: unless-stopped
+    ports:
+      # ほかのアプリの Redis（6379）と同時に動かせるよう、手元のポートは 6380 にした（コンテナの中は 6379 のまま）
+      # 127.0.0.1 を付けて、この PC の中からだけつながるようにした（手元の Redis にはパスワードを付けていないため）
+      - "127.0.0.1:6380:6379"
+    volumes:
+      # 書き残したファイルの置き場。入れ物を作り直しても、記録が残る
+      - redis-data:/data
+    healthcheck:
+      # 「聞こえる？」（PING）に「PONG」と返事をするかを見る
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # 手元の画像・動画の置き場（S3 と同じ決まりで話せる SeaweedFS：シーウィードエフエス）。本番は本物の S3 を使う
   storage:
     # 版を固定した（既定の設定が版で変わりうるので latest にしない）。上げるときは、起動とファイルの出し入れをもう一度確かめる
@@ -51,4 +79,5 @@ services:
 
 volumes:
   db-data-pg18:
+  redis-data:
   storage-data:

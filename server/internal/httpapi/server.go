@@ -105,6 +105,8 @@ type healthResponse struct {
 
 // healthHandler は、サーバーと DB が動いているかを答える。
 // DB につながらないときは 503 を返す（「動いています」とうそを言わない）。
+// Redis は、ここでは確かめない。Redis が止まっていても、ログイン済みの人はそのまま使える（機能定義書の F-02）。
+// ここを 503 にすると、入り口の仕組みが「このサーバーは動いていない」と見て、使えている人まで切ってしまう。
 func healthHandler(db Pinger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)

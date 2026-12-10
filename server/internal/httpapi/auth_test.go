@@ -21,6 +21,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testredis"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -65,12 +66,20 @@ func newHandlerPoolHub(t *testing.T, opts Options, now func() time.Time) (http.H
 		t.Fatal(err)
 	}
 	// パスワードの計算は軽くする（本番の重さだと、テストが遅くなる）。
-	svc, err := auth.NewService(pool, auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, now)
+	svc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hub := realtime.NewHub()
 	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), hub, opts), pool, hub
+}
+
+// newFailureStore は、ログインを間違えた記録の置き場（テスト用の Redis）を作る。
+// 記録の名前の頭は、テストごとに別のものになる。
+func newFailureStore(t *testing.T) *auth.FailureStore {
+	t.Helper()
+	rdb, prefix := testredis.New(t)
+	return auth.NewFailureStore(rdb, prefix)
 }
 
 // newID は、ほかのテストと重ならないユーザー ID を作る（形は auth のテストと同じ）。
@@ -454,7 +463,7 @@ func TestMeReturns500WhenDBIsDown(t *testing.T) {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := auth.NewService(pool, auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
+	svc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
