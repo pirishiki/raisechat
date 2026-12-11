@@ -4,6 +4,7 @@ import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
+import type { Person } from '../api/dms.ts'
 import { fetchMessages } from '../api/messages.ts'
 import { fetchWorkspace, type Conversation, type DmItem, type DmPartner, type WorkspaceDetail } from '../api/workspaces.ts'
 import { StartDmDialog } from '../dms/StartDmDialog.tsx'
@@ -649,11 +650,21 @@ function WorkspaceView({
     // 閉じたら、フォーカスを「+」へ戻す。
     startDmButtonRef.current?.focus()
   }, [setStartDmOpen])
-  // DM を開けた（窓・札の「メッセージを送る」）。一覧を読み直して、その DM へ移り、入力欄へフォーカスを置く。
-  // 一覧に、まだその DM がないときは、URL の会話を確かめる処理（missingId）が、読み直しを待つ。
+  // DM を開けた（窓・札の「メッセージを送る」）。その DM へ移り、入力欄へフォーカスを置き、一覧を読み直す。
+  // 新しい DM は、読み直しが返るまで一覧にない。その間は会話の列が出ず、閉じた窓・札にあったフォーカスの行き場がない
+  // （そのすき間にキーを押すと、打った文字がどこにも入らない）。相手はもう分かっているので、一覧の先頭に先に入れて、
+  // 会話の列と入力欄をすぐ出す。読み直しが返ったら、サーバーの答えに置き換わる。
+  // サーバーは、相手が今のメンバーのときだけ DM を開くので、相手は「いる」として入れる。
   const openStartedDm = useCallback(
-    (id: number) => {
+    (id: number, person: Person) => {
       requestComposerFocus(id)
+      setState((prev) => {
+        if (prev.status !== 'ready' || prev.detail.dms.some((d) => d.id === id)) {
+          return prev
+        }
+        const added: DmItem = { id, partner: { ...person, active: true } }
+        return { ...prev, detail: { ...prev.detail, dms: [added, ...prev.detail.dms] } }
+      })
       load()
       navigate(`/w/${workspaceId}/c/${id}`)
     },
@@ -1070,9 +1081,9 @@ function WorkspaceView({
               workspaceId={workspaceId}
               selfId={user.id}
               onClose={closeStartDm}
-              onStarted={(id) => {
+              onStarted={(id, person) => {
                 setStartDmOpen(false)
-                openStartedDm(id)
+                openStartedDm(id, person)
               }}
               onWorkspaceStale={load}
             />

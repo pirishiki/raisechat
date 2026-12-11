@@ -189,7 +189,8 @@ export function MessagePane({
   dmPartnerGone?: boolean
   // 表示名を押して出す札の「メッセージを送る」で、DM を開けたときに呼ぶ（外側が、一覧を読み直して移る）。
   // 渡さないときは、表示名を押せる形にしない。
-  onStartedDm?: (conversationId: number) => void
+  // person は相手（外側が、一覧の読み直しを待たずに、その DM を一覧に先に入れるため）。
+  onStartedDm?: (conversationId: number, person: { id: number; displayName: string; loginId: string }) => void
 }) {
   // この人のログアウトを送っている最中か（Q-72）。この間は、送らない（押したあとに送った文が、確かめなしで消えないように）。
   const loggingOut = useAuth().loggingOutUserId === user.id
@@ -1478,9 +1479,9 @@ export function MessagePane({
                       person={{ id: message.userId, displayName: message.userDisplayName, loginId: message.userLoginId }}
                       anchorRef={cardReturnRef}
                       onClose={closeCard}
-                      onStarted={(id) => {
+                      onStarted={(id, person) => {
                         setCardFor(null)
-                        onStartedDm(id)
+                        onStartedDm(id, person)
                       }}
                       onWorkspaceStale={onChannelsStale}
                     />

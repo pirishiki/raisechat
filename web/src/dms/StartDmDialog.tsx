@@ -27,8 +27,8 @@ export function StartDmDialog({
   selfId: number
   // 閉じる。呼ぶ側が、フォーカスを「+」へ戻す。
   onClose: () => void
-  // DM を開けた。呼ぶ側が、一覧を読み直して、その DM へ移る（入力欄へのフォーカスも、呼ぶ側が頼む）。
-  onStarted: (conversationId: number) => void
+  // DM を開けた。person は相手。呼ぶ側が、一覧を読み直して、その DM へ移る（入力欄へのフォーカスも、呼ぶ側が頼む）。
+  onStarted: (conversationId: number, person: Person) => void
   // 自分がワークスペースにいない・見つからないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
   onWorkspaceStale: () => void
 }) {
@@ -124,7 +124,7 @@ export function StartDmDialog({
         return
       }
       if (result.ok) {
-        onStarted(result.data)
+        onStarted(result.data, person)
         return
       }
       const err = result.error

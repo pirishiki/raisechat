@@ -31,8 +31,8 @@ export function MemberCard({
   anchorRef: RefObject<HTMLElement | null>
   // 閉じる（Esc・札の外を押した）。呼ぶ側が、フォーカスを表示名へ戻す。
   onClose: () => void
-  // DM を開けた。呼ぶ側が、札を閉じて、その DM へ移る。
-  onStarted: (conversationId: number) => void
+  // DM を開けた。person は相手（この札の人）。呼ぶ側が、札を閉じて、その DM へ移る。
+  onStarted: (conversationId: number, person: CardPerson) => void
   // 自分がワークスペースにいないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
   onWorkspaceStale: () => void
 }) {
@@ -88,7 +88,7 @@ export function MemberCard({
         return
       }
       if (result.ok) {
-        onStarted(result.data)
+        onStarted(result.data, person)
         return
       }
       const err = result.error

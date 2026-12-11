@@ -546,6 +546,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     w.dms.push(dm(20, jiroP))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(w.count(START)).toBe(1)
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 
   it('D5 相手が、もういない（窓を開いている間にやめた）→ 理由を出し、相手の一覧を読み直す。押したボタンは消え、フォーカスは見出しへ', async () => {
@@ -1347,5 +1348,37 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     await settle()
     expect(nameButtons()).toHaveLength(1)
     expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument()
+  })
+
+  it('R8 窓から新しい DM を開いたとき、一覧の読み直しの答えを待たずに、一覧にその DM が出て、入力欄にフォーカスが移る（閉じた窓のフォーカスを迷子にしない）', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld()
+    await open(w)
+    const dialog = await openDialog(user)
+    // DM を開けたあとの一覧の読み直しは、答えを止めておく（遅い通信）。
+    const hold = pending()
+    w.on('POST /api/workspaces/3/dms', () => {
+      w.on('GET /api/workspaces/3', hold.handler)
+      return json(200, { conversation_id: 20 })
+    })
+
+    await user.click(await within(dialog).findByRole('button', { name: /佐藤 三郎/ }))
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
+    expect(within(dmNav()).getByRole('link', { name: '佐藤 三郎' })).toHaveAttribute('aria-current', 'page')
+    expect(currentLocation()).toBe('/w/3/c/20')
+
+    // 読み直しの答えが届いたら、サーバーの答え（この DM 入り）に置き換わる。
+    w.dms.push(dm(20, saburoP))
+    delete w.overrides['GET /api/workspaces/3']
+    hold.resolve(json(200, {
+      workspace: { id: 3, name: '開発チーム' },
+      conversations: [general],
+      is_owner: false,
+      dms: [{ id: 20, partner: { ...saburoP, active: true } }],
+    }))
+    await settle()
+    expect(within(dmNav()).getAllByRole('link').map((a) => a.textContent)).toEqual(['佐藤 三郎'])
+    expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus()
   })
 })
