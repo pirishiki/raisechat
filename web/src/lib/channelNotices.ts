@@ -87,7 +87,8 @@ export function writeChannelNotices(userId: number, workspaceId: number, notices
 //     （書きかけは会話の番号で覚えてあり、どのワークスペースのものかは、この覚え書きで分かる）
 // に使う。
 
-export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean }
+// dm が true なら DM（name は相手の表示名。退出の画面で「〇〇さんとの DM」と出す。F-12）。
+export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean; dm?: true }
 
 // 覚え書きの名前の頭。この後ろに「人の番号:ワークスペースの番号」が付く（leftDrafts が、どのワークスペースの分があるかを拾うのに使う）。
 export const KNOWN_CHANNELS_PREFIX = 'raisechat:known-channels:'
@@ -126,7 +127,12 @@ export function readKnownChannels(userId: number, workspaceId: number): Map<numb
       }
       const record = value as Record<string, unknown>
       if (typeof record.name === 'string' && typeof record.isPrivate === 'boolean' && typeof record.joined === 'boolean') {
-        known.set(id, { name: record.name, isPrivate: record.isPrivate, joined: record.joined })
+        known.set(id, {
+          name: record.name,
+          isPrivate: record.isPrivate,
+          joined: record.joined,
+          ...(record.dm === true ? { dm: true as const } : {}),
+        })
       }
     }
   } catch {

@@ -63,8 +63,9 @@ func toInviteResponse(inv invite.Invite) inviteResponse {
 }
 
 type inviteHandlers struct {
-	auth    *authHandlers
-	service *invite.Service
+	auth     *authHandlers
+	service  *invite.Service
+	realtime *realtimeHandlers
 }
 
 func writeInviteUnusable(w http.ResponseWriter) {
@@ -233,6 +234,10 @@ func (h *inviteHandlers) join(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeInternalError(w, r, "参加できませんでした", err)
 		return
+	}
+	// 入り直した人と DM のある人の画面に、入力欄の場所を戻させる（F-12・Q-132）。
+	if len(joined.DMPartners) > 0 && h.realtime != nil {
+		h.realtime.membersChanged(joined.WorkspaceID, joined.DMPartners)
 	}
 	writeJSON(w, http.StatusOK, inviteJoinedResponse{
 		Workspace:             workspaceResponse{ID: joined.WorkspaceID, Name: joined.WorkspaceName},

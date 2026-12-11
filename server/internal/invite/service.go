@@ -91,6 +91,9 @@ type Joined struct {
 	GeneralConversationID int64
 	// AlreadyMember は、前から入っていて、今回は何も変えなかったとき true。
 	AlreadyMember bool
+	// DMPartners は、入り直した人と DM のある、今のメンバーの番号（Q-132）。
+	// その人たちの画面の、DM の入力欄の場所（「この人はワークスペースにいません」）を戻す知らせに使う。
+	DMPartners []int64
 }
 
 // Service は、招待の処理。
@@ -518,6 +521,23 @@ func (s *Service) Join(ctx context.Context, userID int64, token string) (Joined,
 			  WHERE workspace_id = $1 AND user_id = $2`,
 			inv.workspaceID, userID); err != nil {
 			return Joined{}, fmt.Errorf("ワークスペースに入り直せません: %w", err)
+		}
+		// 入り直した人と DM のある、今のメンバー（F-12「相手がまた入ったら、同じ会話の続き」）。
+		// DM の行は、やめた・キックのときも消していないので、そのまま続きから使える。
+		rows, err := tx.Query(ctx,
+			`SELECT DISTINCT wm.user_id
+			   FROM conversations c
+			   JOIN workspace_members wm
+			     ON wm.workspace_id = c.workspace_id AND wm.status = 'active'
+			    AND wm.user_id = CASE WHEN c.dm_user_a = $2 THEN c.dm_user_b ELSE c.dm_user_a END
+			  WHERE c.workspace_id = $1 AND c.kind = 'dm' AND $2 IN (c.dm_user_a, c.dm_user_b)`,
+			inv.workspaceID, userID)
+		if err != nil {
+			return Joined{}, fmt.Errorf("DM の相手を読めません: %w", err)
+		}
+		joined.DMPartners, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return Joined{}, fmt.Errorf("DM の相手を読めません: %w", err)
 		}
 	default:
 		return Joined{}, fmt.Errorf("ワークスペースに入れません: %w", err)

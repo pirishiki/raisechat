@@ -57,6 +57,8 @@ type workspaceCreatedResponse struct {
 type workspaceDetailResponse struct {
 	Workspace     workspaceResponse      `json:"workspace"`
 	Conversations []conversationResponse `json:"conversations"`
+	// 一覧の列に出す DM（F-12）。チャンネルとは別に返す。
+	DMs []dmResponse `json:"dms"`
 	// 見ている人が、オーナーか（画面が、設定への入り口を出すかを決めるのに使う）。
 	IsOwner bool `json:"is_owner"`
 	// 今あるチャンネルの数と、上限（Q-59）。オーナーにだけ付ける
@@ -226,6 +228,10 @@ func (h *workspaceHandlers) get(w http.ResponseWriter, r *http.Request) {
 			ID: c.ID, Kind: c.Kind, Name: c.Name, IsPrivate: c.IsPrivate, IsGeneral: c.IsGeneral,
 			Description: c.Description, Joined: c.Joined, MemberCount: c.MemberCount,
 		})
+	}
+	res.DMs = make([]dmResponse, 0, len(detail.DMs))
+	for _, d := range detail.DMs {
+		res.DMs = append(res.DMs, toDMResponse(d))
 	}
 	if detail.IsOwner {
 		count, limit := detail.ChannelCount, channel.MaxPerWorkspace

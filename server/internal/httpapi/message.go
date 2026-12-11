@@ -23,6 +23,8 @@ const maxMessageBodyBytes = 512 * 1024
 type messageUserResponse struct {
 	ID          int64  `json:"id"`
 	DisplayName string `json:"display_name"`
+	// ユーザー ID（表示名を押して出す小さい札に使う。F-12・Q-126）。
+	LoginID string `json:"login_id"`
 }
 
 type messageResponse struct {
@@ -49,6 +51,8 @@ type messageListResponse struct {
 	HasNewer bool              `json:"has_newer"`
 	// 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。
 	LastChange int64 `json:"last_change"`
+	// DM の相手（開いたときの読み込みで、DM のときだけ付く）。一覧にまだない DM を URL で開いたときに使う（Q-127）。
+	DMPartner *dmPartnerResponse `json:"dm_partner,omitempty"`
 }
 
 type messageChangesResponse struct {
@@ -76,7 +80,7 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		ClientKey: clientKey,
 		ID:        m.ID,
 		Seq:       m.Seq,
-		User:      messageUserResponse{ID: m.UserID, DisplayName: m.UserDisplayName},
+		User:      messageUserResponse{ID: m.UserID, DisplayName: m.UserDisplayName, LoginID: m.UserLoginID},
 		Body:      m.Body,
 		// 時刻は、世界共通の時刻（UTC）で返す。見ている人の時計に直すのは、画面の仕事。
 		CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339Nano),
@@ -197,12 +201,16 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 	if !writeMessageReadError(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, messageListResponse{
+	res := messageListResponse{
 		Messages:   toMessageResponses(page.Messages, user.ID),
 		HasOlder:   page.HasOlder,
 		HasNewer:   page.HasNewer,
 		LastChange: page.LastChange,
-	})
+	}
+	if p := page.DMPartner; p != nil {
+		res.DMPartner = &dmPartnerResponse{ID: p.ID, LoginID: p.LoginID, DisplayName: p.DisplayName, Active: p.Active}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // writeMessageReadError は、読む呼び出しの失敗を返事に書く。失敗がなければ何も書かずに true を返す。
@@ -423,9 +431,18 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 			Message: "送れませんでした。もう一度送ってください。",
 		})
 		return
+	case errors.Is(err, message.ErrPartnerGone):
+		// DM の相手が、もうワークスペースにいない（F-12・Q-131）。画面は文を書きかけに戻し、入力欄の場所を変える。
+		writeError(w, http.StatusConflict, errorResponse{Code: codeDMPartnerGone, Message: msgDMPartnerGoneSend})
+		return
 	case err != nil:
 		writeInternalError(w, r, "メッセージを送れませんでした", err)
 		return
+	}
+
+	// DM の最初のメッセージなら、2 人に「一覧が変わった」と知らせる（相手の一覧に DM を出すため。Q-127・Q-132）。
+	if len(sent.DMUsers) == 2 && sent.Message.Seq == 1 {
+		h.realtime.publishChannels(workspaceID, sent.DMUsers)
 	}
 
 	// 読める人に、「新しいメッセージが入った」と知らせる（機能定義書の 2.1）。

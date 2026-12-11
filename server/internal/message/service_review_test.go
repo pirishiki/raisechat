@@ -184,7 +184,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 		}
 		n := tCount(t, pool,
 			`SELECT count(*) FROM pg_stat_activity
-			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT true FROM workspace_members%'`)
+			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT user_id FROM workspace_members%'`)
 		if n > 0 {
 			waiting = true
 		} else {
@@ -249,7 +249,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 		}
 		n := tCount(t, pool,
 			`SELECT count(*) FROM pg_stat_activity
-			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT true FROM workspace_members%'`)
+			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT user_id FROM workspace_members%'`)
 		if n > 0 {
 			waiting = true
 		} else {

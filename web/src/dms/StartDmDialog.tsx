@@ -1,0 +1,276 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isAbortError } from '../api/client.ts'
+import { fetchPeople, startDm, type Person } from '../api/dms.ts'
+import { actionErrorMessage } from '../lib/actionError.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import { useRealtime } from '../realtime/context.ts'
+
+// 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
+// 今のメンバーのうち自分でない人を、1 人 1 つのボタンで並べる。押すと DM を開く。
+
+type ListState =
+  | { status: 'loading' }
+  | { status: 'ready'; people: Person[] }
+  | { status: 'error'; failure: LoadFailure }
+
+const START_FAILED = 'DM を始められませんでした。少ししてから、もう一度試してください。'
+
+export function StartDmDialog({
+  workspaceId,
+  selfId,
+  onClose,
+  onStarted,
+  onWorkspaceStale,
+}: {
+  workspaceId: number
+  // 自分の番号（一覧から外す）。
+  selfId: number
+  // 閉じる。呼ぶ側が、フォーカスを「+」へ戻す。
+  onClose: () => void
+  // DM を開けた。呼ぶ側が、一覧を読み直して、その DM へ移る（入力欄へのフォーカスも、呼ぶ側が頼む）。
+  onStarted: (conversationId: number) => void
+  // 自分がワークスペースにいない・見つからないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
+  onWorkspaceStale: () => void
+}) {
+  const [state, setState] = useState<ListState>({ status: 'loading' })
+  const [error, setError] = useState<string | null>(null)
+  // 返事を待っている相手の番号。待っている間は、ほかのボタンも押せない（2 つ開かないように）。
+  const [startingId, setStartingId] = useState<number | null>(null)
+  const startingRef = useRef(false)
+
+  const aliveRef = useRef(false)
+  const currentRef = useRef<AbortController | null>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+
+  const load = useCallback(() => {
+    currentRef.current?.abort()
+    const controller = new AbortController()
+    currentRef.current = controller
+    fetchPeople(workspaceId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        currentRef.current = null
+        if (result.ok) {
+          setState({ status: 'ready', people: result.data.filter((p) => p.id !== selfId) })
+          return
+        }
+        const err = result.error
+        if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'kicked' || err.code === 'left')) {
+          // 自分が、もうこのワークスペースにいない。窓を閉じて、外側にワークスペースを読み直してもらう。
+          onWorkspaceStale()
+          onClose()
+          return
+        }
+        // 読めなかった。前に読めた一覧があれば、それを出し続ける。
+        const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return
+        }
+        currentRef.current = null
+        setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+      })
+  }, [workspaceId, selfId, onClose, onWorkspaceStale])
+
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => {
+      aliveRef.current = false
+      currentRef.current?.abort()
+      currentRef.current = null
+    }
+  }, [load])
+
+  // 開いたら、フォーカスを見出しへ移す（読み上げる道具が、何の窓かを読む）。
+  useEffect(() => {
+    headingRef.current?.focus()
+  }, [])
+
+  // フォーカスのあった行が、押していないのに消えた（相手がやめて、読み直したら候補から外れた）。
+  // フォーカスが窓の外へ出ると、Esc も Tab も届かなくなる。画面を書き直すたびに確かめて、見出しへ戻す。
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog !== null && !dialog.contains(document.activeElement)) {
+      headingRef.current?.focus()
+    }
+  })
+
+  // メンバーが変わった（キック・やめる・入り直す）ときは、すぐ届く知らせで読み直す。
+  const { subscribe } = useRealtime()
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
+        load()
+      }
+    })
+  }, [subscribe, workspaceId, load])
+
+  async function handleStart(person: Person) {
+    if (startingRef.current) {
+      return
+    }
+    startingRef.current = true
+    setStartingId(person.id)
+    setError(null)
+    try {
+      const result = await startDm(workspaceId, person.id)
+      if (!aliveRef.current) {
+        return
+      }
+      if (result.ok) {
+        onStarted(result.data)
+        return
+      }
+      const err = result.error
+      // not_found：自分が、このワークスペースのメンバーでない（相手がいないときは、どの場合も target_not_member。Q-136）。
+      if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
+        onWorkspaceStale()
+        onClose()
+        return
+      }
+      if (err.kind === 'http' && err.code === 'target_not_member') {
+        // 相手が、もうワークスペースにいない。押したボタンは読み直しで消えるので、フォーカスを見出しへ移してから読み直す。
+        headingRef.current?.focus()
+        load()
+      }
+      setError(actionErrorMessage(err, START_FAILED))
+    } catch {
+      if (aliveRef.current) {
+        setError(START_FAILED)
+      }
+    } finally {
+      startingRef.current = false
+      if (aliveRef.current) {
+        setStartingId(null)
+      }
+    }
+  }
+
+  const waiting = startingId !== null
+
+  return (
+    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose()
+        }
+      }}
+    >
+      <div
+        className="dialog"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="start-dm-heading"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            onClose()
+            return
+          }
+          if (e.key !== 'Tab') {
+            return
+          }
+          // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
+          const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+          if (buttons.length === 0) {
+            e.preventDefault()
+            return
+          }
+          const first = buttons[0]
+          const last = buttons[buttons.length - 1]
+          const active = document.activeElement
+          if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
+            e.preventDefault()
+            last.focus()
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault()
+            first.focus()
+          }
+        }}
+      >
+        <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
+          DM を始める
+        </h2>
+        {error !== null && (
+          <p role="alert" className="alert-box">
+            {error}
+          </p>
+        )}
+        {state.status === 'loading' && (
+          <p role="status" className="sub">
+            読み込んでいます…
+          </p>
+        )}
+        {state.status === 'error' && (
+          <>
+            <p role="alert" className="alert-box">
+              {loadFailureMessage(state.failure)}
+            </p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                // このボタンは、押すと消える。フォーカスを、見出しへ移す。
+                headingRef.current?.focus()
+                setState({ status: 'loading' })
+                load()
+              }}
+            >
+              もう一度試す
+            </button>
+          </>
+        )}
+        {state.status === 'ready' &&
+          (state.people.length === 0 ? (
+            <p className="sub">DM を送れる人はいません。</p>
+          ) : (
+            <>
+              {/* 待っている間の理由。ほかのボタンに結び付ける（押せない理由が、読み上げで分かるように。Q-92 と同じ形）。 */}
+              {waiting && (
+                <p id="start-dm-waiting" className="sub">
+                  返事を待っている間は、ほかの操作はできません。
+                </p>
+              )}
+              <ul className="person-list" aria-labelledby="start-dm-heading">
+                {state.people.map((p) => {
+                  const mine = startingId === p.id
+                  return (
+                    <li key={p.id} className="person-row">
+                      {/* 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+                      <button
+                        type="button"
+                        className="person-pick"
+                        aria-disabled={waiting}
+                        aria-describedby={waiting && !mine ? 'start-dm-waiting' : undefined}
+                        onClick={() => void handleStart(p)}
+                      >
+                        {mine ? (
+                          '開いています…'
+                        ) : (
+                          <>
+                            {p.displayName} <span className="sub">@{p.loginId}</span>
+                          </>
+                        )}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </>
+          ))}
+        <button type="button" className="secondary" onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+    </div>
+  )
+}

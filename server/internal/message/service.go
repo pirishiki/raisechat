@@ -72,6 +72,10 @@ var ErrBadClientKey = errors.New("合言葉の形が違います")
 // 前のメッセージを返すと、今送った文が黙って捨てられるので、断って画面に知らせる。
 var ErrClientKeyMismatch = errors.New("この合言葉は、別の送信でもう使われています")
 
+// ErrPartnerGone は、DM の相手が、もうワークスペースのメンバーでない（やめた・キックされた）とき（F-12。Q-131）。
+// 残った人は読めるが、送れない。
+var ErrPartnerGone = errors.New("この人はワークスペースにいません")
+
 // ValidationError は、入力が決まりに合わないとき。
 type ValidationError struct {
 	// Fields は、入力の名前ごとのエラーの文。
@@ -90,8 +94,10 @@ type Message struct {
 	UserID int64
 	// UserDisplayName は、書いた人の、今の表示名（あとで名前を変えたら、過去のメッセージも新しい名前で出す。F-03）。
 	UserDisplayName string
-	Body            string
-	CreatedAt       time.Time
+	// UserLoginID は、書いた人のユーザー ID（表示名を押して出す小さい札の「@〇〇」。F-12・Q-126）。
+	UserLoginID string
+	Body        string
+	CreatedAt   time.Time
 	// ClientKey は、送ったときの合言葉。画面に返すのは、書いた本人が見るときだけ（Q-40）。
 	ClientKey string
 	// EditedAt は、編集した日時。編集していなければ nil（画面は、あれば「（編集済み）」と出す）。
@@ -115,6 +121,17 @@ type Page struct {
 	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。メッセージと同じ瞬間の DB の中身で読む。
 	// 画面は、開いたときの読み込みのこの数から先の変化を聞く。
 	LastChange int64
+	// DMPartner は、DM の相手（開いたときの読み込み＝Latest で、DM のときだけ入る。チャンネルでは nil）。
+	// 一覧の列にまだ出ていない DM（相手が始めた空の DM。Q-127）を URL で開いたときに、画面が見出しと入力欄の場所を出すのに使う。
+	DMPartner *DMPartner
+}
+
+// DMPartner は、DM の相手。Active は、相手が今もワークスペースのメンバーか（F-12）。
+type DMPartner struct {
+	ID          int64
+	LoginID     string
+	DisplayName string
+	Active      bool
 }
 
 // Sent は、送った結果。
@@ -122,6 +139,9 @@ type Sent struct {
 	Message Message
 	// Replayed は、同じ合言葉が前にも届いていて、新しく入れずに前のものを返したとき true。
 	Replayed bool
+	// DMUsers は、DM に新しく入れたときの 2 人の番号（チャンネル・2 回目の送信では空）。
+	// DM の最初のメッセージで、相手の一覧に DM を出す知らせ（Q-132）を送るのに使う。
+	DMUsers []int64
 }
 
 // Service は、メッセージの処理。
@@ -207,17 +227,51 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	// キックされたあとの発言が入る（DM は会話に入っている行を消さないので、下の確かめだけでは守れない）。
 	// 同じ鍵は何人でも同時に持てるので、送信どうしは、ここでは待たない。
 	// 鍵の順は、いつも「メンバーの行 → 会話の行」（逆の順で取る処理があると、待ち合って止まる）。
-	var active bool
-	err = tx.QueryRow(ctx,
-		`SELECT true FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id = $2 AND status = 'active'
-		    FOR SHARE`,
-		workspaceID, userID).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Sent{}, ErrNotFound
+	//
+	// DM では、相手の行にも同じ鍵をかけて、相手も今メンバーかを確かめる（F-12・Q-131）。
+	// 相手のキック・やめるも、相手の行を書き換えるので、この送信と順に並ぶ（キックのあとの DM が入らない）。
+	// 2 行の鍵は、人の番号の小さい順に取る（同じ 2 人が同時に送り合っても、取る順が同じなので待ち合わない）。
+	// DM の 2 人（dm_user_a・dm_user_b）は、作ったあと変わらないので、鍵なしで読んでよい。
+	partnerID, err := dmPartner(ctx, tx, userID, workspaceID, conversationID)
+	if err != nil {
+		return Sent{}, err
 	}
+	ids := []int64{userID}
+	if partnerID != 0 {
+		ids = append(ids, partnerID)
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT user_id FROM workspace_members
+		  WHERE workspace_id = $1 AND user_id = ANY($2) AND status = 'active'
+		  ORDER BY user_id
+		    FOR SHARE`,
+		workspaceID, ids)
 	if err != nil {
 		return Sent{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+	}
+	activeIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return Sent{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+	}
+	if !slices.Contains(activeIDs, userID) {
+		return Sent{}, ErrNotFound
+	}
+	if partnerID != 0 && !slices.Contains(activeIDs, partnerID) {
+		// 同じ合言葉の送信が、相手がいなくなる前にもう入っていたなら、断らずに前のものを返す
+		// （返事が届かずに送り直したとき、入っているのに「送れませんでした」と出して、文を書きかけに戻さない。C-04）。
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM messages WHERE user_id = $1 AND client_key = $2)`,
+			userID, clientKey).Scan(&exists); err != nil {
+			return Sent{}, fmt.Errorf("前の送信を確かめられません: %w", err)
+		}
+		if !exists {
+			return Sent{}, ErrPartnerGone
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
+		}
+		return s.replay(ctx, userID, conversationID, body, clientKey)
 	}
 
 	// 会話の通し番号を 1 進める。この UPDATE は、会話の行に鍵をかける。
@@ -271,13 +325,40 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 		return Sent{}, fmt.Errorf("メッセージを入れられません: %w", err)
 	}
 
-	if err := tx.QueryRow(ctx, `SELECT display_name FROM users WHERE id = $1`, userID).Scan(&msg.UserDisplayName); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT display_name, login_id FROM users WHERE id = $1`, userID).Scan(&msg.UserDisplayName, &msg.UserLoginID); err != nil {
 		return Sent{}, fmt.Errorf("書いた人の名前を読めません: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
-	return Sent{Message: msg}, nil
+	sent := Sent{Message: msg}
+	if partnerID != 0 {
+		sent.DMUsers = []int64{userID, partnerID}
+	}
+	return sent, nil
+}
+
+// dmPartner は、その会話が DM で、userID がその 2 人のうちの 1 人なら、もう 1 人の番号を返す。
+// チャンネル・ない番号・2 人に入っていない人なら 0（入れるかどうかは、このあとの確かめが決める）。
+func dmPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID int64) (int64, error) {
+	var a, b *int64
+	err := tx.QueryRow(ctx,
+		`SELECT dm_user_a, dm_user_b FROM conversations WHERE id = $1 AND workspace_id = $2 AND kind = 'dm'`,
+		conversationID, workspaceID).Scan(&a, &b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("DM の相手を読めません: %w", err)
+	}
+	switch {
+	case a != nil && b != nil && *a == userID:
+		return *b, nil
+	case a != nil && b != nil && *b == userID:
+		return *a, nil
+	default:
+		return 0, nil
+	}
 }
 
 // replay は、同じ合言葉で前に入れたメッセージを読んで返す。
@@ -289,13 +370,13 @@ func (s *Service) replay(ctx context.Context, userID, conversationID int64, body
 	var prevConversationID int64
 	var sentDigest []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.edited_at, m.change_seq,
+		`SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.edited_at, m.change_seq,
 		        m.deleted_at IS NOT NULL, m.conversation_id, m.sent_body_sha256
 		   FROM messages m
 		   JOIN users u ON u.id = m.user_id
 		  WHERE m.user_id = $1 AND m.client_key = $2`,
 		userID, clientKey).Scan(
-		&sent.Message.ID, &sent.Message.Seq, &sent.Message.UserID, &sent.Message.UserDisplayName,
+		&sent.Message.ID, &sent.Message.Seq, &sent.Message.UserID, &sent.Message.UserDisplayName, &sent.Message.UserLoginID,
 		&sent.Message.Body, &sent.Message.CreatedAt, &sent.Message.EditedAt, &sent.Message.ChangeSeq,
 		&sent.Message.Deleted, &prevConversationID, &sentDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -407,7 +488,7 @@ const (
 // （スレッドの返信はかたまり 8。消したメッセージは、返信ができるまでは、いつも出さない。F-13）。
 // 1 件多く読んで、「まだ先があるか」を知る。
 const (
-	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key,
+	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
 	                         m.edited_at, m.change_seq
 	                    FROM messages m
 	                    JOIN users u ON u.id = m.user_id
@@ -444,7 +525,7 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
 		var m Message
-		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey,
+		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
 			&m.EditedAt, &m.ChangeSeq)
 		return m, err
 	})
@@ -457,6 +538,24 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
 		return Page{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 	}
+	// 開いたときの読み込みでは、DM なら相手も読む（同じ瞬間の DB の中身で）。
+	var partner *DMPartner
+	if kind == readLatest {
+		var p DMPartner
+		err := tx.QueryRow(ctx,
+			`SELECT u.id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false)
+			   FROM conversations c
+			   JOIN users u ON u.id = CASE WHEN c.dm_user_a = $1 THEN c.dm_user_b ELSE c.dm_user_a END
+			   LEFT JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
+			  WHERE c.id = $2 AND c.kind = 'dm' AND $1 IN (c.dm_user_a, c.dm_user_b)`,
+			userID, conversationID).Scan(&p.ID, &p.LoginID, &p.DisplayName, &p.Active)
+		switch {
+		case err == nil:
+			partner = &p
+		case !errors.Is(err, pgx.ErrNoRows):
+			return Page{}, fmt.Errorf("DM の相手を読めません: %w", err)
+		}
+	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {
 		return Page{}, fmt.Errorf("読み込みを終えられません: %w", err)
@@ -464,7 +563,7 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 
 	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
 	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
-	page := Page{Messages: list, LastChange: lastChange}
+	page := Page{Messages: list, LastChange: lastChange, DMPartner: partner}
 	more := len(list) > PageSize
 	if more {
 		page.Messages = list[:PageSize]
