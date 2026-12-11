@@ -77,6 +77,12 @@ const components: Components = {
 }
 
 // 一度読んだ本文の結果は、覚えておいて使い回す（lib/bodyCache.ts。Q-106）。
+// 結果を覚えるため、Markdown は画面の部品（<Markdown />）ではなく、ただの関数として呼ぶ。
+// これが動くのは、react-markdown 10.1.0 の Markdown が、中で hooks（useState など）を使っていないため
+// （hooks を使うのは、別の MarkdownHooks のほう。取り違えないこと）。
+// hooks を使う版では、覚えがあるときだけ hooks を呼ばない形になり、React の決まりにそむいて壊れる
+// （壊れても RawOnFailure が受け止め、書いたとおりの文字で出す）。
+// そのため package.json では版を 10.1.0 に固定している。版を上げるときは、中で hooks を使っていないかを確かめること。
 function renderBody(body: string): ReactNode {
   const hit = readBodyCache(body)
   if (hit !== undefined) {
