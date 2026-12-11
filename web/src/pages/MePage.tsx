@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveWorkspace } from '../api/members.ts'
@@ -104,7 +104,9 @@ function LeaveList({ userId }: { userId: number }) {
   const questionRef = useRef<HTMLParagraphElement | null>(null)
   const focusTargetRef = useRef<FocusTarget | null>(null)
   const focusRowRef = useRef<number | null>(null)
-  useEffect(() => {
+  // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
+  // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
+  useLayoutEffect(() => {
     let target = focusTargetRef.current
     focusTargetRef.current = null
     const focusRow = focusRowRef.current

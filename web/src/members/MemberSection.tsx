@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isAbortError } from '../api/client.ts'
 import { fetchMembers, kickMember, transferOwner, type WorkspaceMember } from '../api/members.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -141,7 +141,9 @@ export function MemberSection({
 
   // ---- フォーカス ----
   // 画面を書き直すたびに動かし、移す先が決まっているときだけ移す（チャンネルのまとまりと同じ決まり）。
-  useEffect(() => {
+  // 書き直した直後（useLayoutEffect）に移す。あとで移すと、行が消えてからの短い間、フォーカスが行き場をなくす
+  // （全部のテストを同時に動かして重いと、その間を見て落ちることがあった。読み上げの人にも、その間は場所が分からない）。
+  useLayoutEffect(() => {
     let target = focusTargetRef.current
     focusTargetRef.current = null
     // フォーカスがあった行が、押していないのに消えた。フォーカスがどこにもなくなっていたら、見出しへ移す。

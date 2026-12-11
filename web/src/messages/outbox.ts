@@ -7,7 +7,13 @@
 //   出ている部品がなくても、結果は覚える場所（messageDrafts）に書くので、次に開いたときに正しく出る。
 
 import { sendMessage, type Message } from '../api/messages.ts'
-import { forgetSentMessage, readMessageDraft, returnPendingToDraft } from '../lib/messageDrafts.ts'
+import {
+  forgetSentMessage,
+  moveThreadDraftToLost,
+  readMessageDraft,
+  returnPendingToDraft,
+  type DraftPlace,
+} from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { generation, isClosed } from '../lib/tabGuard.ts'
 
@@ -24,16 +30,32 @@ export const OUTBOX_EVENT = 'raisechat:outbox'
 //   returned：直さないと送れない断り。文は、もう書きかけに戻してある。error は、入力欄の下に出す理由。
 //             reason は、チャンネルの今の様子が、画面の思っているものと違っていたときに付く
 //             （入っていない・削除されていた）。受け取った画面は、チャンネルの一覧を読み直す。
+//             返信先（スレッドの親）が消えていた・見つからなかったときは、parent_deleted・parent_not_found が付く。
+//             このときの文は、入力欄ではなく「行き場のなくなった文」に移してある（F-14「親が消えたあとの返信」）。
+export type ChannelReason = 'not_joined' | 'channel_deleted' | 'not_found'
+export type ParentReason = 'parent_deleted' | 'parent_not_found'
 export type OutboxResult =
   | { kind: 'sent'; message: Message }
   | { kind: 'failed' }
-  | { kind: 'returned'; error: string; reason?: 'not_joined' | 'channel_deleted' | 'not_found' }
+  | { kind: 'returned'; error: string; reason?: ChannelReason | ParentReason }
+
+// チャンネルの様子が違っていた断りか（外側が、チャンネルの一覧を読み直す）。返信先の断りは、スレッドの列だけの話なので入れない。
+export function isChannelReason(reason: ChannelReason | ParentReason | undefined): reason is ChannelReason {
+  return reason === 'not_joined' || reason === 'channel_deleted' || reason === 'not_found'
+}
 
 export type OutboxDetail = {
   userId: number
   conversationId: number
+  // スレッドへの返信なら親の番号。本流なら null。
+  parentId: number | null
   clientKey: string
   result: OutboxResult
+}
+
+// 送信の知らせが、その場所（本流かスレッド）のものか。
+export function isOutboxFor(detail: OutboxDetail, conversationId: number, parentId: number | null): boolean {
+  return detail.conversationId === conversationId && detail.parentId === parentId
 }
 
 // 今、返事を待っている送信（人の番号と合言葉）。
@@ -64,10 +86,12 @@ export function resetOutboxInFlight(): void {
 export async function deliver(
   userId: number,
   workspaceId: number,
-  conversationId: number,
+  place: DraftPlace,
   pending: { body: string; clientKey: string },
   rawBody: string = pending.body,
 ): Promise<void> {
+  const conversationId = typeof place === 'number' ? place : place.conversationId
+  const parentId = typeof place === 'number' ? null : place.parentId
   const key = flightKey(userId, pending.clientKey)
   if (inFlight.has(key)) {
     return
@@ -78,7 +102,7 @@ export async function deliver(
 
   let result: OutboxResult
   try {
-    const response = await sendMessage(workspaceId, conversationId, rawBody, pending.clientKey)
+    const response = await sendMessage(workspaceId, conversationId, rawBody, pending.clientKey, parentId ?? undefined)
     if (response.ok) {
       result = { kind: 'sent', message: response.data }
     } else {
@@ -114,6 +138,14 @@ export async function deliver(
         // 同じ合言葉の 2 回目の送信だが、届いていたメッセージはもう消されていた（Q-98）。入れ直さない。
         // 文は書きかけに戻す（本人は送ったつもりの文なので、黙って捨てない）。
         result = { kind: 'returned', error: 'このメッセージは削除されました。送れませんでした。' }
+      } else if (err.code === 'parent_deleted') {
+        // 返信先が消えていて、返信も残っていなかった（Q-116）。文は、スレッドの列の知らせの枠に移す。
+        result = { kind: 'returned', error: '返信先のメッセージは削除されました。送れませんでした。', reason: 'parent_deleted' }
+      } else if (err.code === 'parent_not_found') {
+        result = { kind: 'returned', error: '返信先のメッセージが見つかりません。送れませんでした。', reason: 'parent_not_found' }
+      } else if (err.code === 'parent_is_reply') {
+        // 返信への返信（画面からは送らない。古い画面など）。文は入力欄に戻して、理由を出す。
+        result = { kind: 'returned', error: 'このメッセージには返信できません。送れませんでした。' }
       } else if (err.code === 'client_key_mismatch') {
         // この合言葉は、別の送信でもう使われている（Q-31）。合言葉を捨てて、文を戻す。
         result = { kind: 'returned', error: '送れませんでした。もう一度送ってください。' }
@@ -144,14 +176,14 @@ export async function deliver(
     // 同じ人がログインし直したあと。ほかのタブでのログアウトでは、送れていない分を残している（Q-70）。
     // その薄いメッセージは、今「送っています…」で出ている。知らせないと、そのまま止まり、入力欄も使えない。
     // 覚えてある送信が、この送信のままのときだけ知らせる（自分でログアウトしたタブでは消してあるので、知らせない）。
-    const stored = readMessageDraft(userId, conversationId).pending
+    const stored = readMessageDraft(userId, place).pending
     if (stored === null || stored.clientKey !== pending.clientKey) {
       return
     }
     let late: OutboxResult
     if (result.kind === 'sent') {
       // 送れていた：今までどおり、合言葉を忘れて「送れた」と知らせる（消すだけなので、生き返らせることはない）。
-      forgetSentMessage(userId, conversationId, pending.clientKey)
+      forgetSentMessage(userId, place, pending.clientKey)
       late = result
     } else {
       // 断られた・届かなかった：文は戻さず、「送れなかった」として知らせる（「もう一度送る」「取り消す」が出る）。
@@ -160,7 +192,7 @@ export async function deliver(
     }
     window.dispatchEvent(
       new CustomEvent<OutboxDetail>(OUTBOX_EVENT, {
-        detail: { userId, conversationId, clientKey: pending.clientKey, result: late },
+        detail: { userId, conversationId, parentId, clientKey: pending.clientKey, result: late },
       }),
     )
     return
@@ -169,17 +201,23 @@ export async function deliver(
   // 知らせる前に、覚える場所を結果に合わせる。知らせを受ける部品が出ていなくても、次に開いたときに正しく出る。
   // 覚える場所は人ごとなので、待っている間に別の人の画面に切り替わっていても、その人のものには触れない（C-11）。
   if (result.kind === 'sent') {
-    forgetSentMessage(userId, conversationId, pending.clientKey)
+    forgetSentMessage(userId, place, pending.clientKey)
+  } else if (result.kind === 'returned' && parentId !== null && (result.reason === 'parent_deleted' || result.reason === 'parent_not_found')) {
+    // 返信先がもうない。入力欄に戻しても送れないので、送った文と書きかけを「行き場のなくなった文」に移す（F-14）。
+    // 覚えてある送信が、この送信のときだけ（ほかの送信の文を、知らないうちに動かさない）。
+    if (readMessageDraft(userId, place).pending?.clientKey === pending.clientKey) {
+      moveThreadDraftToLost(userId, place, parentId)
+    }
   } else if (result.kind === 'returned') {
     // 理由も一緒に覚える。会話を開いていない間に断られても、戻ったときに「なぜ文が戻ったか」を出せる。
-    returnPendingToDraft(userId, conversationId, pending.clientKey, result.error)
+    returnPendingToDraft(userId, place, pending.clientKey, result.error)
   }
   // failed のときは、送った文と合言葉を覚えたままにする（「もう一度送る」で、同じ合言葉を使う）。
   inFlight.delete(key)
 
   window.dispatchEvent(
     new CustomEvent<OutboxDetail>(OUTBOX_EVENT, {
-      detail: { userId, conversationId, clientKey: pending.clientKey, result },
+      detail: { userId, conversationId, parentId, clientKey: pending.clientKey, result },
     }),
   )
 }

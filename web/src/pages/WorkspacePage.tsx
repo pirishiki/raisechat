@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { Link, Navigate, useNavigate, useParams } from 'react-router'
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
@@ -28,10 +28,11 @@ import {
   rememberWorkspaceName,
   workspacesWithKnownChannels,
 } from '../lib/leftDrafts.ts'
-import { clearMessageDraft, readMessageDraft, writeMessageDraft } from '../lib/messageDrafts.ts'
+import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
-import { NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { useRealtime } from '../realtime/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
@@ -43,6 +44,22 @@ function parseId(raw: string | undefined): number | null {
     return null
   }
   return Number(raw)
+}
+
+// スマホの幅（768px より小さい）か。幅が変わったら、出し直す（スレッドの列を、会話の列の代わりに出すか。Q-118）。
+const NARROW_QUERY = '(max-width: 767px)'
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(NARROW_QUERY).matches)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') {
+      return
+    }
+    const query = window.matchMedia(NARROW_QUERY)
+    const onChange = () => setNarrow(query.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return narrow
 }
 
 // S-05 メインの画面（ワークスペースの列・一覧の列・会話の列）。
@@ -485,9 +502,12 @@ function WorkspaceView({
           // 前から入っていた。何もしない（一覧が古いまま送って断られた理由を、ここで消さない）。
           continue
         }
-        const draft = readMessageDraft(user.id, c.id)
-        if (draft.returnedError === NOT_JOINED_MESSAGE) {
-          writeMessageDraft(user.id, c.id, { body: draft.body, pending: draft.pending })
+        // 本流と、そのチャンネルのスレッド（親ごと）の書きかけの両方（F-14「返信の書きかけ」）。
+        for (const place of [c.id, ...threadPlacesOf(user.id, c.id)]) {
+          const draft = readMessageDraft(user.id, place)
+          if (draft.returnedError === NOT_JOINED_MESSAGE) {
+            writeMessageDraft(user.id, place, { ...draft, returnedError: undefined })
+          }
         }
         if (hadLeft) {
           updateNotices((prev) => prev.filter((n) => !(n.kind === 'left' && n.conversationId === c.id)))
@@ -516,6 +536,117 @@ function WorkspaceView({
     // 押したボタンは消える。フォーカスを、会話の名前へ移す。会話を開いていないときは、会話の列へ。
     ;(mainHeadingRef.current ?? mainRef.current)?.focus()
   }
+
+  // ---- スレッドの列（F-14） ----
+  // 開いているスレッドは、場所（URL）の ?thread=親の番号 に入れる（読み込み直しても、リンクを開いても開く。Q-117）。
+  // ほかの会話へ移ると、場所から外れるので閉じる。
+  const [searchParams] = useSearchParams()
+  const threadId = parseId(searchParams.get('thread') ?? undefined)
+  const narrow = useNarrowScreen()
+  // 開くときに押したボタン（会話・メッセージ・「スレッドで返信」か「返信 〇〇 件」か）。閉じたら、そこへフォーカスを戻す。
+  type ThreadOpener = { conversationId: number; messageId: number; from: 'thread' | 'replies' }
+  const openerRef = useRef<ThreadOpener | null>(null)
+  // 閉じたあと、画面を書き換えた直後にフォーカスを戻す先。null は戻さない。messageId が null は、押したボタンがない（リンクから開いた）。
+  const returnFocusRef = useRef<{ messageId: number | null; from: 'thread' | 'replies' } | null>(null)
+  // 「スレッドで返信」などで開いたときに、履歴に足した場所（会話とスレッド）。閉じるとき、今の場所がこれと同じなら 1 つ戻す。
+  // 閉じたら（どの道でも）null に戻す。場所まで覚えるのは、ブラウザの履歴のメニューで別のスレッドの場所へ直接飛んだあと、
+  // 「閉じる」の 1 つ戻るが、足した場所ではない所（アプリの外のこともある）へ戻らないようにするため。
+  // key は、足した履歴の 1 件に付く印（location.key）。同じ場所（URL）が履歴に 2 つあっても、足した 1 件だけを見分ける。
+  // 足した直後はまだ分からない（null）ので、その場所を描いたときに下の useLayoutEffect で入れる。
+  const location = useLocation()
+  const pushedThreadRef = useRef<{ conversationId: number; threadId: number; key: string | null } | null>(null)
+  useLayoutEffect(() => {
+    const pushed = pushedThreadRef.current
+    if (pushed !== null && pushed.key === null && pushed.conversationId === conversationId && pushed.threadId === threadId) {
+      pushed.key = location.key
+    }
+  }, [conversationId, threadId, location.key])
+
+  const openThread = useCallback(
+    (convId: number, messageId: number, from: 'thread' | 'replies') => {
+      openerRef.current = { conversationId: convId, messageId, from }
+      if (convId === conversationId && messageId === threadId) {
+        // もう開いているスレッド。場所は変わらず、列も作り直さないので、ここで返信の入力欄（なければ列の見出し）へ移す。
+        const pane = document.querySelector('.ws-thread')
+        ;(pane?.querySelector<HTMLElement>('.composer textarea') ?? pane?.querySelector<HTMLElement>('h2'))?.focus()
+        return
+      }
+      // 履歴に足すのは、スレッドを開いていないときだけ。別のスレッドへ移るときは置き換える
+      // （閉じたあとの「戻る」で、前のスレッドが開き直さないように）。
+      const opening = threadId === null
+      const pushed = pushedThreadRef.current
+      navigate(`/w/${workspaceId}/c/${convId}?thread=${messageId}`, { replace: !opening })
+      if (opening) {
+        pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
+      } else if (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) {
+        // 足した 1 件を置き換えた。足した 1 件は、今度のスレッドになる（置き換えると印も変わるので、描いたときに入れ直す）。
+        pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
+      }
+    },
+    [navigate, workspaceId, conversationId, threadId, location.key],
+  )
+  const closeThread = useCallback(
+    (convId: number) => {
+      const opener = openerRef.current
+      openerRef.current = null
+      // 押したボタンが、この会話のものなら、そこへ戻す。リンクから開いたなど、ないときは、決めた順の行き先へ。
+      returnFocusRef.current =
+        opener !== null && opener.conversationId === convId
+          ? { messageId: opener.messageId, from: opener.from }
+          : { messageId: null, from: 'thread' }
+      const pushed = pushedThreadRef.current
+      pushedThreadRef.current = null
+      if (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) {
+        // 今の場所は、開いたときに履歴に足した 1 件そのもの（同じ URL の別の 1 件ではない）。1 つ戻って閉じる
+        // （置き換えると、履歴に同じ場所が 2 つ並び、閉じたあとの「戻る」が何も変えない）。
+        navigate(-1)
+      } else {
+        // リンク・読み込み直し・履歴のメニューで飛んで開いた（1 つ前が、この会話とは限らない）。置き換えて閉じる。
+        navigate(`/w/${workspaceId}/c/${convId}`, { replace: true })
+      }
+    },
+    [navigate, workspaceId, threadId, location.key],
+  )
+  // 閉じたあとのフォーカス（F-14「押したものが消えるとき」）：押したボタン → 本流のメッセージの枠 → 入力欄 → 会話の名前。
+  // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、次の行き先へ。
+  // 前の描画で出していたスレッド（「閉じる」を押さずに閉じたことに気づくため）。
+  const shownThreadRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const wasOpen = shownThreadRef.current
+    shownThreadRef.current = threadId
+    if (threadId !== null) {
+      return
+    }
+    // 閉じた（「閉じる」・Esc・ブラウザの「戻る」・ほかの会話へ移った）。足した履歴は、もう戻す相手ではない。
+    pushedThreadRef.current = null
+    let target = returnFocusRef.current
+    if (target === null && wasOpen !== null) {
+      // 「閉じる」を押さずに閉じた（ブラウザの「戻る」など）。フォーカスが列ごと消えて行き場をなくしたときだけ、同じ行き先へ移す
+      // （ほかの会話のリンクを押して移った・知らせの枠へ移した、などでフォーカスがほかにあるときは、奪わない）。
+      const active = document.activeElement
+      if (active === null || active === document.body) {
+        const opener = openerRef.current
+        target =
+          opener !== null && opener.conversationId === conversationId && opener.messageId === wasOpen
+            ? { messageId: opener.messageId, from: opener.from }
+            : { messageId: null, from: 'thread' }
+      }
+      openerRef.current = null
+    }
+    if (target === null) {
+      return
+    }
+    returnFocusRef.current = null
+    const root = mainRef.current
+    const button =
+      target.messageId === null
+        ? null
+        : root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="${target.from}"]`)
+    const region = root?.querySelector<HTMLElement>('.ws-messages[tabindex]')
+    const input = root?.querySelector<HTMLElement>('.composer textarea')
+    const next = button ?? region ?? input ?? mainHeadingRef.current ?? root
+    next?.focus()
+  })
 
   // 全員のチャンネルへ移す（開いていたチャンネルが消えた・抜けた）。notice は、そのときに出した知らせ。
   const goGeneral = useCallback(
@@ -573,7 +704,7 @@ function WorkspaceView({
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const outbox = (event as CustomEvent<OutboxDetail>).detail
-      if (outbox.userId === user.id && outbox.result.kind === 'returned' && outbox.result.reason !== undefined) {
+      if (outbox.userId === user.id && outbox.result.kind === 'returned' && isChannelReason(outbox.result.reason)) {
         loadRef.current()
       }
     }
@@ -775,10 +906,30 @@ function WorkspaceView({
       </li>
     )
 
+    // スレッドの列を開いているか（会話を開いているときだけ）。
+    const thread =
+      conversation !== null && threadId !== null ? (
+        <ThreadPane
+          // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
+          key={`thread-${conversation.id}-${threadId}`}
+          user={user}
+          workspaceId={workspaceId}
+          conversation={conversation}
+          parentId={threadId}
+          canDeleteOthers={current.isOwner}
+          onClose={() => closeThread(conversation.id)}
+          onChannelsStale={load}
+        />
+      ) : null
+
     let main
     if (conversation !== null) {
+      // スマホの幅では、スレッドの列を、会話の列の代わりに出す（Q-118。1 画面ずつ進む形の全体は、かたまり 18）。
+      // 会話の列は外さずに隠す：外すと、閉じたときに作り直しになり、一覧の読み込みが終わる前は
+      // 押した「スレッドで返信」がまだなく、フォーカスを戻せない（12-11 に実物の画面で見つけた）。
+      const hideMain = thread !== null && narrow
       main = (
-        <section className="ws-main" ref={mainRef} tabIndex={-1}>
+        <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={hideMain}>
           {noticeBoxes}
           {/* key に会話の番号を渡して、会話を切り替えたら、確かめ・エラーの表示を作り直す。 */}
           <ConversationHeader
@@ -800,6 +951,9 @@ function WorkspaceView({
             canDeleteOthers={current.isOwner}
             onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
             onChannelsStale={load}
+            onOpenThread={(messageId, from) => openThread(conversation.id, messageId, from)}
+            // 開いているスレッドの分の「行き場のなくなった文」は、その列が出す（本流には、閉じたスレッドの分を出す。Q-125）。
+            openThreadId={threadId}
           />
         </section>
       )
@@ -906,6 +1060,7 @@ function WorkspaceView({
           </div>
         </aside>
         {main}
+        {thread}
       </>
     )
   }

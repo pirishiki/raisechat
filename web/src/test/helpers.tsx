@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { vi } from 'vitest'
 import App from '../App.tsx'
@@ -68,13 +69,17 @@ export function pending(): { handler: Handler; resolve: (res: Response) => void 
 
 // ---- 画面を出す ----
 
-export function renderApp(path: string) {
-  return render(
+// strict：開発中の画面（main.tsx）と同じく StrictMode で包む。StrictMode は、部品をいったん外したことにして付け直す
+// （ref を null で呼ぶ・効果を 2 回動かす）。その間にフォーカスを取り上げないかを確かめるときに使う。
+// ふだんは包まない（サーバーを 2 回呼ぶので、呼んだ回数を数えるテストが合わなくなる）。
+export function renderApp(path: string, opts: { strict?: boolean } = {}) {
+  const app = (
     <MemoryRouter initialEntries={[path]}>
       <App />
       <LocationProbe />
-    </MemoryRouter>,
+    </MemoryRouter>
   )
+  return render(opts.strict === true ? <StrictMode>{app}</StrictMode> : app)
 }
 
 export function currentLocation(): string {
