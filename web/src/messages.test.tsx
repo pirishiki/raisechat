@@ -266,8 +266,10 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
   })
 
   it('メッセージの枠は、キーボードだけで移れて（Tab）、名前が付いている（矢印キーでスクロールして読める）', async () => {
+    // 自分のメッセージには「編集」「削除」が付き、Tab の止まり場所が増える（かたまり 7）。
+    // ここでは枠そのものを見たいので、操作の出ない、ほかの人のメッセージにする。
     const user = userEvent.setup()
-    stubServer(base({ [LIST]: page([msg(1)]) }))
+    stubServer(base({ [LIST]: page([msg(1, { user: jiroUser })]) }))
     renderApp('/w/3/c/7')
     await expectSeqs([1])
 
@@ -284,7 +286,7 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
 
   it('「さらに古いメッセージを読み込む」があるときは、Tab で、枠 → そのボタン → 入力欄の順に移る', async () => {
     const user = userEvent.setup()
-    stubServer(base({ [LIST]: page([msg(1)], { hasOlder: true }) }))
+    stubServer(base({ [LIST]: page([msg(1, { user: jiroUser })], { hasOlder: true }) }))
     renderApp('/w/3/c/7')
     await expectSeqs([1])
 

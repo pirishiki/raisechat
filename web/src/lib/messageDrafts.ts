@@ -24,13 +24,38 @@ export type MessageDraft = {
   // （文だけが黙って入力欄に戻ると、送れたのか、なぜ戻ったのかが分からない）。
   // 入力欄を書き換えたとき・次に送ったときに消える（そのときの書き込みが、これを付けない）。
   returnedError?: string
+  // 編集中の文（F-13・Q-95）。会話の中で 1 つだけ。なければ null。
+  // 書くときに省く（undefined）と、覚えてある分をそのまま残す（入力欄の書きかけだけを書き直す処理が、
+  // 編集中の文を黙って消さないように）。消すときは null を渡す。
+  edit?: EditDraft | null
+  // 編集中にメッセージが消されて、行き場のなくなった文（F-13「編集中のメッセージが、ほかで消された」）。
+  // 知らせの枠で「閉じる」を押すまで覚える。書くときに省くと、覚えてある分を残す。
+  lostEdits?: LostEdit[]
 }
 
-const EMPTY: MessageDraft = { body: '', pending: null }
+// 編集中の文。base は、編集を始めたときのメッセージの版（changeSeq。Q-94）。
+// conflict は、保存を断られた（ほかの画面で直されていた）ときの今の本文。あれば、編集の欄の上に出す。
+// 画面を離れている間に断られても、戻ったとき・読み込み直したときに、すぐ知らせるため（X1＝B）。
+export type EditDraft = { messageId: number; body: string; base: number; conflict?: string }
 
-// 書きかけを作る。理由（returnedError）は、あるときだけ付ける。
-function makeDraft(body: string, pending: MessageDraft['pending'], returnedError?: string): MessageDraft {
-  return returnedError !== undefined && returnedError !== '' ? { body, pending, returnedError } : { body, pending }
+// 行き場のなくなった編集の文。
+export type LostEdit = { messageId: number; body: string }
+
+// 何も覚えていないときに、読む側へ返す形。
+const NONE: MessageDraft = { body: '', pending: null }
+
+// 全部を消すときに書く形（編集の分も、はっきり null・空にする。省くと残ってしまう）。
+const EMPTY: MessageDraft = { body: '', pending: null, edit: null, lostEdits: [] }
+
+// 書きかけを作る。理由（returnedError）は、あるときだけ付ける。編集の分（edit・lostEdits）は、渡されたものをそのまま付ける。
+function makeDraft(
+  body: string,
+  pending: MessageDraft['pending'],
+  returnedError?: string,
+  extra: Pick<MessageDraft, 'edit' | 'lostEdits'> = {},
+): MessageDraft {
+  const base: MessageDraft = { body, pending, ...extra }
+  return returnedError !== undefined && returnedError !== '' ? { ...base, returnedError } : base
 }
 
 // 覚えるときの 1 つ分：書きかけと、それを書いたときの「その人がログアウトした回数」（tabGuard.ts の logoutCount）。
@@ -48,7 +73,42 @@ export function resetMessageDraftMemory(): void {
 }
 
 function isEmpty(draft: MessageDraft): boolean {
-  return draft.body === '' && draft.pending === null
+  return draft.body === '' && draft.pending === null && (draft.edit ?? null) === null && (draft.lostEdits ?? []).length === 0
+}
+
+// 正の整数か（メッセージの番号）。
+function isPositiveInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+}
+
+// 覚えてある編集中の文を、使える形に直す。形が違えば null。
+function toEdit(v: unknown): EditDraft | null {
+  if (
+    !isRecord(v) ||
+    !isPositiveInt(v.messageId) ||
+    typeof v.body !== 'string' ||
+    typeof v.base !== 'number' ||
+    !Number.isSafeInteger(v.base) ||
+    v.base < 0
+  ) {
+    return null
+  }
+  // conflict は、文字のときだけ付ける（形の違うものは、ないものとして扱う）。
+  return typeof v.conflict === 'string'
+    ? { messageId: v.messageId, body: v.body, base: v.base, conflict: v.conflict }
+    : { messageId: v.messageId, body: v.body, base: v.base }
+}
+
+// 覚えてある、行き場のなくなった文の並びを、使える形に直す。形の違うものは外す。
+function toLostEdits(v: unknown): LostEdit[] {
+  if (!Array.isArray(v)) {
+    return []
+  }
+  return v.flatMap((item) =>
+    isRecord(item) && isPositiveInt(item.messageId) && typeof item.body === 'string' && item.body !== ''
+      ? [{ messageId: item.messageId, body: item.body }]
+      : [],
+  )
 }
 
 function storageKey(userId: number): string {
@@ -74,7 +134,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 // 覚えてある 1 つ分を、使える形に直す。形の違うところは、ないものとして扱う。
 function toDraft(v: unknown): MessageDraft {
   if (!isRecord(v)) {
-    return EMPTY
+    return NONE
   }
   const body = typeof v.body === 'string' ? v.body : ''
   let pending: MessageDraft['pending'] = null
@@ -87,7 +147,22 @@ function toDraft(v: unknown): MessageDraft {
     pending = { body: v.pending.body, clientKey: v.pending.clientKey }
   }
   // 理由は、戻ってきた文（body）があるときだけ意味がある。
-  return makeDraft(body, pending, typeof v.returnedError === 'string' && body !== '' ? v.returnedError : undefined)
+  // 編集の分は、あるときだけ付ける（読む側は、ないときを null・空として扱う）。
+  const edit = toEdit(v.edit)
+  const lostEdits = toLostEdits(v.lostEdits)
+  return makeDraft(body, pending, typeof v.returnedError === 'string' && body !== '' ? v.returnedError : undefined, {
+    ...(edit !== null ? { edit } : {}),
+    ...(lostEdits.length > 0 ? { lostEdits } : {}),
+  })
+}
+
+// 書く分（next）のうち、省かれた編集の分（edit・lostEdits が undefined）を、覚えてある分（prev）で埋める。
+function withKeptEdits(next: MessageDraft, prev: MessageDraft | undefined): MessageDraft {
+  return {
+    ...next,
+    edit: next.edit === undefined ? (prev?.edit ?? null) : next.edit,
+    lostEdits: next.lostEdits === undefined ? (prev?.lostEdits ?? []) : next.lostEdits,
+  }
 }
 
 // その人の、全部の会話の書きかけを読む。会話の番号（文字）から引く表で返す。
@@ -138,17 +213,19 @@ function storeEntries(userId: number, all: Map<string, Stored>): void {
 }
 
 export function readMessageDraft(userId: number, conversationId: number): MessageDraft {
-  return readAll(userId).get(String(conversationId)) ?? EMPTY
+  return readAll(userId).get(String(conversationId)) ?? NONE
 }
 
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
-export function writeMessageDraft(userId: number, conversationId: number, draft: MessageDraft): boolean {
+export function writeMessageDraft(userId: number, conversationId: number, given: MessageDraft): boolean {
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
   if (isClosed(userId)) {
     return true
   }
+  // 省かれた編集の分は、覚えてある分を残す（入力欄の書きかけだけを書き直す処理が、編集中の文を消さないように）。
+  const draft = withKeptEdits(given, readAll(userId).get(String(conversationId)))
   try {
     // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
     // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
@@ -173,7 +250,11 @@ export function writeMessageDraft(userId: number, conversationId: number, draft:
       memory.set(userId, mine)
     }
     mine.set(String(conversationId), {
-      draft: makeDraft(draft.body, draft.pending, draft.returnedError),
+      // 編集の分は、あるときだけ付ける（sessionStorage から読んだときと同じ形にそろえる）。
+      draft: makeDraft(draft.body, draft.pending, draft.returnedError, {
+        ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
+        ...((draft.lostEdits ?? []).length > 0 ? { lostEdits: draft.lostEdits } : {}),
+      }),
       n: logoutCount(userId),
     })
     notifyChanged(userId)
@@ -241,6 +322,50 @@ export function clearMessageDraft(userId: number, conversationId: number): void 
   writeMessageDraft(userId, conversationId, EMPTY)
 }
 
+// 編集中の文を覚える・消す（null）。入力欄の書きかけと送っている文は、そのまま残す。覚えられたら true。
+export function writeEditDraft(userId: number, conversationId: number, edit: EditDraft | null): boolean {
+  const draft = readMessageDraft(userId, conversationId)
+  return writeMessageDraft(userId, conversationId, { ...draft, edit })
+}
+
+// 編集中のメッセージが消されたとき、編集中の文を「行き場のなくなった文」に移す（F-13）。
+// 覚えてある編集中の文が、そのメッセージのものでなければ、何もしない。文が空なら、捨てるだけ（出す文がない）。
+// 移した（出す文がある）ときは true。
+//
+// 同じメッセージの知らせがもうあっても、文が違えば足す（捨てない）。
+// 例：保存の返事を待つ間に会話を移り、戻った画面で同じメッセージの編集を書き足したあと、
+// 古い画面の返事と新しい画面の確かめの両方が「消されていた」と知る。先の文と書き足した文は別の文なので、両方を出す。
+// まったく同じ文（同じメッセージ・同じ本文）が 2 度来たときだけ、1 つにまとめる。
+export function moveEditToLost(userId: number, conversationId: number, messageId: number): boolean {
+  const draft = readMessageDraft(userId, conversationId)
+  const edit = draft.edit ?? null
+  if (edit === null || edit.messageId !== messageId) {
+    return false
+  }
+  const lost = draft.lostEdits ?? []
+  const keep = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
+  writeMessageDraft(userId, conversationId, {
+    ...draft,
+    edit: null,
+    lostEdits: keep ? [...lost, { messageId, body: edit.body }] : lost,
+  })
+  return keep
+}
+
+// 行き場のなくなった文の知らせを、メッセージと本文の両方で見分ける（同じメッセージの知らせが 2 つあることがある）。
+export function sameLost(a: LostEdit, b: LostEdit): boolean {
+  return a.messageId === b.messageId && a.body === b.body
+}
+
+// 行き場のなくなった文の知らせを「閉じる」（その文だけを捨てる。同じメッセージのほかの文は残す）。
+export function dismissLostEdit(userId: number, conversationId: number, target: LostEdit): void {
+  const draft = readMessageDraft(userId, conversationId)
+  writeMessageDraft(userId, conversationId, {
+    ...draft,
+    lostEdits: (draft.lostEdits ?? []).filter((l) => !sameLost(l, target)),
+  })
+}
+
 // その人に、送れていないメッセージ（送っている最中・送れなかった＝薄いメッセージ）が、このタブに 1 つでもあるか。
 // ログアウトの前の確かめ（Q-68）に使う。
 export function hasUnsentMessages(userId: number): boolean {
@@ -268,9 +393,15 @@ export function forgetMessageDrafts(userId: number, olderThan?: number): boolean
     if (olderThan !== undefined && entry.n >= olderThan) {
       kept.set(key, entry)
     } else if (olderThan !== undefined && entry.draft.pending !== null) {
+      // 編集中の文・行き場のなくなった文も、入力欄の文と同じく消す（送ったつもりの文ではないため）。
+      // （ここは覚えてある分と重ねずに、そのまま書くので、省けば「ない」になる）
       kept.set(key, { draft: { body: '', pending: entry.draft.pending }, n: entry.n })
-      // 入力欄の文か理由があったなら、それは消した。
-      removed ||= entry.draft.body !== '' || entry.draft.returnedError !== undefined
+      // 入力欄の文か理由か編集の分があったなら、それは消した。
+      removed ||=
+        entry.draft.body !== '' ||
+        entry.draft.returnedError !== undefined ||
+        (entry.draft.edit ?? null) !== null ||
+        (entry.draft.lostEdits ?? []).length > 0
     } else {
       removed = true
     }

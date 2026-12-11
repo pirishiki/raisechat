@@ -17,6 +17,9 @@ const (
 	TypeHello = "hello"
 	// TypeMessage は、会話に新しいメッセージが入った知らせ。中身は送らない（Q-36）。
 	TypeMessage = "message"
+	// TypeMessageChanged は、会話のメッセージが編集・削除された知らせ（Q-93）。中身は送らない。
+	// 付くのは、ワークスペース・会話の番号と、変わった回数の番号（Change）。
+	TypeMessageChanged = "message_changed"
 	// TypeChannels は、ワークスペースのチャンネルの一覧か人数が変わった知らせ（Q-56）。
 	// 付くのはワークスペースの番号だけ。画面は、そのワークスペースを開いていれば、一覧を読み直す。
 	TypeChannels = "channels"
@@ -36,6 +39,9 @@ type Event struct {
 	ConversationID int64  `json:"conversation_id,omitempty"`
 	// Seq は、入ったメッセージの通し番号。画面は、もう読めている番号なら、取り直さない。
 	Seq int64 `json:"seq,omitempty"`
+	// Change は、編集・削除で進んだ、会話の「変わった回数」の番号（TypeMessageChanged のときだけ。Q-93）。
+	// 画面は、もう読めている番号なら、聞き直さない。
+	Change int64 `json:"change,omitempty"`
 }
 
 // CloseReason は、線を閉じた理由。

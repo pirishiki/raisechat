@@ -15,6 +15,13 @@ export type Message = {
   // 送ったときの合言葉。サーバーは、見ている本人が書いたメッセージにだけ付ける（Q-40）。
   // 「送っている途中の薄いメッセージ」と同じ送信かどうかを、これで見分ける。
   clientKey?: string
+  // 編集した時刻（ISO の形の文字）。編集していなければ null（あれば「（編集済み）」と出す）。
+  editedAt: string | null
+  // 最後に編集・削除したときの、会話の「変わった回数」の番号。一度も変えていなければ 0（Q-93）。
+  // 編集を始めたときのこの数を「版」として、保存のときに送る（Q-94）。
+  changeSeq: number
+  // 消されたメッセージか（変わったものを聞いたとき・1 つを聞いたときだけ true になりうる。本文は空）。
+  deleted: boolean
 }
 
 // 読んだメッセージのひとまとまり。messages は、いつも古い順。
@@ -24,6 +31,14 @@ export type MessagePage = {
   hasOlder: boolean
   // これより新しいメッセージが、まだあるか（新しい分を取り直したとき）。
   hasNewer: boolean
+  // 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。返事に入っていないとき（かたまり 7 より前の形）は null。
+  // null のあいだ、画面は変わったものを聞かない（どこから聞けばよいかが分からないため）。
+  lastChange: number | null
+}
+
+// 0 以上の、安全に扱える整数か。
+function isCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 }
 
 function toMessage(v: unknown): Message | null {
@@ -37,7 +52,15 @@ function toMessage(v: unknown): Message | null {
     typeof v.body !== 'string' ||
     typeof v.created_at !== 'string' ||
     // 時刻として読めない文字は、形の違う返事として扱う（画面に「Invalid Date」と出さない）。
-    Number.isNaN(Date.parse(v.created_at))
+    Number.isNaN(Date.parse(v.created_at)) ||
+    // 編集・削除の項目は、ないとき（かたまり 7 より前の形）は「変えていない」と読む。あって形が違うときは断る。
+    !(
+      v.edited_at === undefined ||
+      v.edited_at === null ||
+      (typeof v.edited_at === 'string' && !Number.isNaN(Date.parse(v.edited_at)))
+    ) ||
+    !(v.change_seq === undefined || isCount(v.change_seq)) ||
+    !(v.deleted === undefined || typeof v.deleted === 'boolean')
   ) {
     return null
   }
@@ -48,20 +71,52 @@ function toMessage(v: unknown): Message | null {
     userDisplayName: v.user.display_name,
     body: v.body,
     createdAt: v.created_at,
+    editedAt: typeof v.edited_at === 'string' ? v.edited_at : null,
+    changeSeq: isCount(v.change_seq) ? v.change_seq : 0,
+    deleted: v.deleted === true,
     // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
     ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
 }
 
 function toPage(data: unknown): MessagePage | null {
-  if (!isRecord(data) || typeof data.has_older !== 'boolean' || typeof data.has_newer !== 'boolean') {
+  if (
+    !isRecord(data) ||
+    typeof data.has_older !== 'boolean' ||
+    typeof data.has_newer !== 'boolean' ||
+    !(data.last_change === undefined || isCount(data.last_change))
+  ) {
     return null
   }
   const messages = toList(data.messages, toMessage)
   if (messages === null) {
     return null
   }
-  return { messages, hasOlder: data.has_older, hasNewer: data.has_newer }
+  return {
+    messages,
+    hasOlder: data.has_older,
+    hasNewer: data.has_newer,
+    lastChange: isCount(data.last_change) ? data.last_change : null,
+  }
+}
+
+// 変わったもの（編集・削除）を読んだひとまとまり。messages は、変わった回数の番号の小さい順。
+export type ChangePage = {
+  messages: Message[]
+  // まだ先があるか。返った一番大きい changeSeq から、もう一度聞く。
+  hasMore: boolean
+  lastChange: number
+}
+
+function toChangePage(data: unknown): ChangePage | null {
+  if (!isRecord(data) || typeof data.has_more !== 'boolean' || !isCount(data.last_change)) {
+    return null
+  }
+  const messages = toList(data.messages, toMessage)
+  if (messages === null) {
+    return null
+  }
+  return { messages, hasMore: data.has_more, lastChange: data.last_change }
 }
 
 function messagesPath(workspaceId: number, conversationId: number): string {
@@ -98,4 +153,70 @@ export async function sendMessage(
     client_key: clientKey,
   })
   return convertResult(result, (data) => (isRecord(data) ? toMessage(data.message) : null))
+}
+
+// 会話の「変わった回数」の番号 after より後に編集・削除されたメッセージを聞く（Q-93）。
+export async function fetchChanges(
+  workspaceId: number,
+  conversationId: number,
+  after: number,
+  signal?: AbortSignal,
+): Promise<ApiResult<ChangePage>> {
+  const result = await request<unknown>(
+    'GET',
+    `${messagesPath(workspaceId, conversationId)}?changed_after=${after}`,
+    undefined,
+    signal,
+  )
+  return convertResult(result, toChangePage)
+}
+
+// 会話のメッセージ 1 つを聞く（消されていれば deleted が true）。覚えてある編集中の文のメッセージを確かめるのに使う。
+export async function fetchMessage(
+  workspaceId: number,
+  conversationId: number,
+  messageId: number,
+  signal?: AbortSignal,
+): Promise<ApiResult<Message>> {
+  const result = await request<unknown>('GET', `${messagesPath(workspaceId, conversationId)}/${messageId}`, undefined, signal)
+  return convertResult(result, (data) => (isRecord(data) ? toMessage(data.message) : null))
+}
+
+// 編集の結果。changed は、本当に書き換えたか（本文が同じで何も変えなかったときは false。Q-99）。
+export type EditResult = { message: Message; changed: boolean }
+
+// 自分のメッセージの本文を直す（F-13）。base は、編集を始めたときのメッセージの版（changeSeq。Q-94）。
+export async function editMessage(
+  workspaceId: number,
+  conversationId: number,
+  messageId: number,
+  body: string,
+  base: number,
+): Promise<ApiResult<EditResult>> {
+  const result = await request<unknown>('POST', `${messagesPath(workspaceId, conversationId)}/${messageId}/edit`, {
+    body,
+    base,
+  })
+  return convertResult(result, (data) => {
+    if (!isRecord(data) || typeof data.changed !== 'boolean') {
+      return null
+    }
+    const message = toMessage(data.message)
+    return message === null ? null : { message, changed: data.changed }
+  })
+}
+
+// 編集が「ほかの画面で直されています」（edit_conflict）と断られたときの、今のメッセージ。読めなければ null。
+export function conflictCurrent(raw: Record<string, unknown> | undefined): Message | null {
+  return raw === undefined ? null : toMessage(raw.current)
+}
+
+// メッセージを消す（F-13・A-01）。もう消えていても成功。
+export async function deleteMessage(
+  workspaceId: number,
+  conversationId: number,
+  messageId: number,
+): Promise<ApiResult<undefined>> {
+  const result = await request<unknown>('POST', `${messagesPath(workspaceId, conversationId)}/${messageId}/delete`)
+  return result.ok ? { ok: true, data: undefined } : result
 }

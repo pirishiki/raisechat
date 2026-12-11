@@ -498,6 +498,132 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* メッセージの操作（編集・削除。F-13）。マウスを乗せる・キーボードで中に入ると、右上に出る。
+   見えない間も、キーボードでは Tab で移れる（opacity で隠す。visibility で隠すと、Tab で移れない）。 */
+.msg {
+  position: relative;
+}
+
+.msg:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.msg:hover,
+.msg:focus-within,
+.msg-active {
+  background: var(--panel);
+}
+
+/* 背景と枠を付ける（透けると、後ろの本文とボタンの文字が重なって、どちらも読めない）。 */
+.msg-actions {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  padding: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  opacity: 0;
+}
+
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions,
+.msg-active .msg-actions {
+  opacity: 1;
+}
+
+/* マウスのない画面（スマホ）では、見えていない操作を、うっかり押さないようにする。押して出してから使う（Q-97）。 */
+@media (hover: none) {
+  .msg-actions {
+    pointer-events: none;
+  }
+
+  .msg:focus-within .msg-actions,
+  .msg-active .msg-actions {
+    pointer-events: auto;
+  }
+}
+
+.msg-actions button {
+  padding: 2px 10px;
+  font-size: 13px;
+}
+
+/* スマホの幅では、会話の列が細いので、右上に重ねると名前・本文を隠す。
+   重ねずに、本文の下に場所を取って出す。見えない間は高さ 0 にして、場所を取らない。
+   （display: none にすると、キーボードの Tab で入れなくなるので、高さと overflow で隠す）。 */
+@media (max-width: 767px) {
+  .msg-actions {
+    position: static;
+    justify-content: flex-end;
+    max-height: 0;
+    overflow: hidden;
+    padding: 0;
+    border-width: 0;
+    background: transparent;
+  }
+
+  .msg:focus-within .msg-actions,
+  .msg-active .msg-actions {
+    max-height: none;
+    overflow: visible;
+    margin-top: 4px;
+  }
+
+  /* 編集の欄と確かめの窓のボタン。375px の幅では会話の列がとても細い（3 列を並べているため。1 画面ずつの形はかたまり 18）。
+     ふつうの大きさのままだと、「キャンセル」の文字がボタンの枠の外へはみ出した（測って確かめた）。
+     字を 14px・左右の余白を 4px に詰めて、ボタンの中に収める。それでも入らないほど細いときは、
+     文字を枠の外に出さず、ボタンの中で折り返す（上の「折らない」より、枠の外にはみ出さないほうを先にする）。 */
+  .msg-edit-buttons button,
+  .dialog-buttons button {
+    padding-inline: 4px;
+    font-size: 14px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 「（編集済み）」。時刻と同じ、小さく薄い文字。 */
+.msg-edited {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+/* 編集の欄（F-13）。入力欄と同じ見た目で、メッセージの場所に出す。 */
+.msg-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.msg-edit > textarea {
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
+
+.msg-edit-buttons,
+.dialog-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ボタンの文字は、言葉の途中で折らない（細い列で「キャン／セル」と折れた）。
+   入らないときは、ボタンごと次の行へ回す（上の flex-wrap）。 */
+.msg-edit-buttons button,
+.dialog-buttons button {
+  white-space: nowrap;
+}
+
 /* 送っている・送れなかったメッセージ（C-07）。薄い色で出す。
    透かして薄くすると、暗い背景で読みにくくなるので、薄いほうの文字の色を使う。 */
 .msg-body-pending {
@@ -837,10 +963,12 @@ button.danger {
   gap: 4px;
 }
 
+/* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、
+   背景を知らせの枠の色のまま（透明）にし、枠を点線にする。すぐ下に書ける欄が並ぶ編集のぶつかり（Q-94）で迷わないため。 */
 .leftover textarea {
   padding: 8px 10px;
-  background: var(--bg);
-  border: 1px solid var(--line-strong);
+  background: transparent;
+  border: 1px dashed var(--line-strong);
   border-radius: 6px;
   color: var(--text);
   font: inherit;

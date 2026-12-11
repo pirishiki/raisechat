@@ -34,12 +34,27 @@ type messageResponse struct {
 	// 送ったときの合言葉。見ている本人が書いたメッセージにだけ付ける（Q-40）。
 	// 画面は、これで「送っている途中の薄いメッセージ」と「届いたメッセージ」が同じ送信だと見分ける。
 	ClientKey string `json:"client_key,omitempty"`
+	// 編集した時刻（世界共通の時刻）。編集していなければ null。
+	EditedAt *string `json:"edited_at"`
+	// 最後に編集・削除したときの、会話の「変わった回数」の番号（一度も変えていなければ 0。Q-93）。
+	// 画面は、編集を始めたときのこの数を、保存のときに base として送る（Q-94）。
+	ChangeSeq int64 `json:"change_seq"`
+	// 消されたメッセージか（変わったものを聞いたとき・1 つを聞いたときだけ true になりうる。本文は空）。
+	Deleted bool `json:"deleted"`
 }
 
 type messageListResponse struct {
 	Messages []messageResponse `json:"messages"`
 	HasOlder bool              `json:"has_older"`
 	HasNewer bool              `json:"has_newer"`
+	// 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。
+	LastChange int64 `json:"last_change"`
+}
+
+type messageChangesResponse struct {
+	Messages   []messageResponse `json:"messages"`
+	HasMore    bool              `json:"has_more"`
+	LastChange int64             `json:"last_change"`
 }
 
 type messageSentResponse struct {
@@ -52,6 +67,11 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 	if m.UserID == viewerID {
 		clientKey = m.ClientKey
 	}
+	var editedAt *string
+	if m.EditedAt != nil {
+		s := m.EditedAt.UTC().Format(time.RFC3339Nano)
+		editedAt = &s
+	}
 	return messageResponse{
 		ClientKey: clientKey,
 		ID:        m.ID,
@@ -60,7 +80,19 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		Body:      m.Body,
 		// 時刻は、世界共通の時刻（UTC）で返す。見ている人の時計に直すのは、画面の仕事。
 		CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339Nano),
+		EditedAt:  editedAt,
+		ChangeSeq: m.ChangeSeq,
+		Deleted:   m.Deleted,
 	}
+}
+
+// toMessageResponses は、メッセージの並びを返事の形に直す。0 件のときも、null ではなく空の一覧にする。
+func toMessageResponses(list []message.Message, viewerID int64) []messageResponse {
+	res := make([]messageResponse, 0, len(list))
+	for _, m := range list {
+		res = append(res, toMessageResponse(m, viewerID))
+	}
+	return res
 }
 
 type messageHandlers struct {
@@ -106,13 +138,38 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := r.URL.Query()
-	hasBefore, hasAfter := query.Has("before"), query.Has("after")
+	hasBefore, hasAfter, hasChanged := query.Has("before"), query.Has("after"), query.Has("changed_after")
 	badRequest := func() {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 	}
-	// 両方を付けた・同じ名前を 2 つ付けた呼び出しは、どちらのつもりか決められないので断る。
-	if (hasBefore && hasAfter) || len(query["before"]) > 1 || len(query["after"]) > 1 {
+	// 2 つ以上を付けた・同じ名前を 2 つ付けた呼び出しは、どのつもりか決められないので断る。
+	given := 0
+	for _, has := range []bool{hasBefore, hasAfter, hasChanged} {
+		if has {
+			given++
+		}
+	}
+	if given > 1 || len(query["before"]) > 1 || len(query["after"]) > 1 || len(query["changed_after"]) > 1 {
 		badRequest()
+		return
+	}
+
+	if hasChanged {
+		// ?changed_after=N：会話の「変わった回数」の番号 N より後に編集・削除されたもの（Q-93）。0 は「最初から」。
+		after, valid := parseSeq(query.Get("changed_after"), 0)
+		if !valid {
+			badRequest()
+			return
+		}
+		changes, err := h.service.Changes(r.Context(), user.ID, workspaceID, conversationID, after)
+		if !writeMessageReadError(w, r, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, messageChangesResponse{
+			Messages:   toMessageResponses(changes.Messages, user.ID),
+			HasMore:    changes.HasMore,
+			LastChange: changes.LastChange,
+		})
 		return
 	}
 
@@ -137,29 +194,174 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 	default:
 		page, err = h.service.Latest(r.Context(), user.ID, workspaceID, conversationID)
 	}
-	if errors.Is(err, message.ErrNotFound) {
-		writeNotFound(w)
+	if !writeMessageReadError(w, r, err) {
 		return
 	}
-	if errors.Is(err, message.ErrDeleted) {
-		writeChannelDeleted(w)
-		return
-	}
-	if err != nil {
-		writeInternalError(w, r, "メッセージを読めませんでした", err)
-		return
-	}
+	writeJSON(w, http.StatusOK, messageListResponse{
+		Messages:   toMessageResponses(page.Messages, user.ID),
+		HasOlder:   page.HasOlder,
+		HasNewer:   page.HasNewer,
+		LastChange: page.LastChange,
+	})
+}
 
-	// 0 件のときも、null ではなく空の一覧（[]）を返す。
-	res := messageListResponse{
-		Messages: make([]messageResponse, 0, len(page.Messages)),
-		HasOlder: page.HasOlder,
-		HasNewer: page.HasNewer,
+// writeMessageReadError は、読む呼び出しの失敗を返事に書く。失敗がなければ何も書かずに true を返す。
+func writeMessageReadError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, message.ErrNotFound), errors.Is(err, message.ErrMessageNotFound):
+		writeNotFound(w)
+	case errors.Is(err, message.ErrDeleted):
+		writeChannelDeleted(w)
+	default:
+		writeInternalError(w, r, "メッセージを読めませんでした", err)
 	}
-	for _, m := range page.Messages {
-		res.Messages = append(res.Messages, toMessageResponse(m, user.ID))
+	return false
+}
+
+// messagePath は、URL の中のワークスペース・会話・メッセージの番号を読む。形が違うときは 404 を書いて false を返す。
+func messagePath(w http.ResponseWriter, r *http.Request) (workspaceID, conversationID, messageID int64, ok bool) {
+	workspaceID, conversationID, ok = conversationPath(w, r)
+	if !ok {
+		return 0, 0, 0, false
 	}
-	writeJSON(w, http.StatusOK, res)
+	messageID, ok = parseID(r.PathValue("messageID"))
+	if !ok {
+		writeNotFound(w)
+		return 0, 0, 0, false
+	}
+	return workspaceID, conversationID, messageID, true
+}
+
+// get は、会話のメッセージ 1 つを返す（消されたものも、deleted を true にして返す）。
+func (h *messageHandlers) get(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	workspaceID, conversationID, messageID, ok := messagePath(w, r)
+	if !ok {
+		return
+	}
+	m, err := h.service.Get(r.Context(), user.ID, workspaceID, conversationID, messageID)
+	if !writeMessageReadError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, messageSentResponse{Message: toMessageResponse(m, user.ID)})
+}
+
+// 編集・削除で足した、エラーの種類（F-13）。
+const (
+	// メッセージがもう消されている（編集・2 回目の送信。Q-98）。
+	codeMessageDeleted = "message_deleted"
+	// 編集を始めたあとに、ほかの画面で直されていた（Q-94）。message に今のメッセージを入れる。
+	codeEditConflict = "edit_conflict"
+	// 書いた本人でない・オーナーでない（C-03）。
+	codeNotAllowed = "not_allowed"
+)
+
+type editMessageRequest struct {
+	Body string `json:"body"`
+	// 編集を始めたときのメッセージの版（change_seq）。0 以上。
+	Base *int64 `json:"base"`
+}
+
+type editMessageResponse struct {
+	Message messageResponse `json:"message"`
+	// 本当に書き換えたか（本文が同じで何も変えなかったときは false。Q-99）。
+	Changed bool `json:"changed"`
+}
+
+type editConflictResponse struct {
+	errorResponse
+	// 今のメッセージ。画面は、その本文を見せ、次の保存では、その版で送る。
+	Current messageResponse `json:"current"`
+}
+
+// writeChangeError は、編集・削除の失敗を返事に書く。失敗がなければ何も書かずに true を返す。
+// notAllowed は、本人・オーナーでないときの文（編集と削除で変える）。
+func writeChangeError(w http.ResponseWriter, r *http.Request, err error, viewerID int64, notAllowed, what string) bool {
+	var verr *message.ValidationError
+	var conflict *message.EditConflictError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &verr):
+		writeError(w, http.StatusUnprocessableEntity, errorResponse{
+			Code:    codeValidation,
+			Message: "入力を確かめてください",
+			Fields:  verr.Fields,
+		})
+	case errors.As(err, &conflict):
+		writeJSON(w, http.StatusConflict, editConflictResponse{
+			errorResponse: errorResponse{
+				Code:    codeEditConflict,
+				Message: "ほかの画面で、この文に直されています。このまま保存すると、置き換わります。",
+			},
+			Current: toMessageResponse(conflict.Current, viewerID),
+		})
+	case errors.Is(err, message.ErrMessageDeleted):
+		writeError(w, http.StatusConflict, errorResponse{Code: codeMessageDeleted, Message: "このメッセージは削除されました。"})
+	case errors.Is(err, message.ErrNotAllowed):
+		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotAllowed, Message: notAllowed})
+	case errors.Is(err, message.ErrNotFound), errors.Is(err, message.ErrMessageNotFound):
+		writeNotFound(w)
+	case errors.Is(err, message.ErrDeleted):
+		writeChannelDeleted(w)
+	default:
+		writeInternalError(w, r, what, err)
+	}
+	return false
+}
+
+// edit は、自分のメッセージの本文を直す（F-13）。
+func (h *messageHandlers) edit(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	workspaceID, conversationID, messageID, ok := messagePath(w, r)
+	if !ok {
+		return
+	}
+	var req editMessageRequest
+	if !decodeBodyLimit(w, r, &req, maxMessageBodyBytes) {
+		return
+	}
+	if req.Base == nil || *req.Base < 0 {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
+	}
+	edited, err := h.service.Edit(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base)
+	if !writeChangeError(w, r, err, user.ID, "このメッセージは直せません。", "メッセージを直せませんでした") {
+		return
+	}
+	if edited.Changed {
+		// 読める人に、「メッセージが変わった」と知らせる（Q-93）。何も変えなかったときは、知らせない（Q-99）。
+		h.realtime.messageChanged(r.Context(), workspaceID, conversationID, edited.Change)
+	}
+	writeJSON(w, http.StatusOK, editMessageResponse{Message: toMessageResponse(edited.Message, user.ID), Changed: edited.Changed})
+}
+
+// remove は、メッセージを消す（F-13・A-01）。もう消えていても成功（2 回押し）。
+func (h *messageHandlers) remove(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	workspaceID, conversationID, messageID, ok := messagePath(w, r)
+	if !ok {
+		return
+	}
+	deleted, err := h.service.Delete(r.Context(), user.ID, workspaceID, conversationID, messageID)
+	if !writeChangeError(w, r, err, user.ID, "このメッセージを削除できません。", "メッセージを削除できませんでした") {
+		return
+	}
+	if deleted.Changed {
+		h.realtime.messageChanged(r.Context(), workspaceID, conversationID, deleted.Change)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type sendMessageRequest struct {
@@ -207,6 +409,13 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, message.ErrNotJoined):
 		// 入っていないパブリックチャンネル。読めるが、書けない（403：誰かは分かっているが、させない）。
 		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined})
+		return
+	case errors.Is(err, message.ErrMessageDeleted):
+		// 同じ合言葉の 2 回目の送信だが、前のメッセージはもう消されていた（Q-98）。入れ直さない。
+		writeError(w, http.StatusConflict, errorResponse{
+			Code:    codeMessageDeleted,
+			Message: "このメッセージは削除されました。送れませんでした。",
+		})
 		return
 	case errors.Is(err, message.ErrClientKeyMismatch):
 		writeError(w, http.StatusConflict, errorResponse{
