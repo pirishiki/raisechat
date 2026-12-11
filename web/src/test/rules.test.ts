@@ -132,20 +132,34 @@ const SPACE = '\u0003' // {' '}（最後に空白にする）
 const unbalancedFiles: string[] = []
 
 function screenTexts(code: string, path: string): string[] {
-  // コメントを消す（コメントの中の文は、画面に出ない）。
-  // 「//」は、前が行の頭か空白のときだけコメントとみなす（'https://…' の中の「//」を消さないため）。
-  const withoutComments = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1')
   const texts: string[] = []
   // JSX で空白 1 つを入れる書き方（{' '}）は、文字列として拾わず、印 SPACE にしておく（最後に空白に戻す）。
-  // コメントを消したあとに残る空の {} は消す。
-  const spaced = withoutComments.replace(/\{\s*(['"])\s\1\s*\}/g, SPACE).replace(/\{\s*\}/g, '')
-  // ① 文字列：`…`（${…} は「〇〇」に置き換える。Q-76）・'…'・"…"。
-  //    拾ったものは、あとで JSX の文を探すときに邪魔にならないよう、空白に置き換えておく。
-  const rest = spaced.replace(/`([^`]*)`|'([^'\n]*)'|"([^"\n]*)"/g, (_whole, tpl?: string, single?: string, double?: string) => {
-    const text = tpl !== undefined ? tpl.replace(/\$\{[^}]*\}/g, '〇〇') : (single ?? double ?? '')
-    texts.push(text)
-    return ' '
-  })
+  const spaced = code.replace(/\{\s*(['"])\s\1\s*\}/g, SPACE)
+  // ① 文字列とコメントを、1 回の読み取りで前から順に見分ける。
+  //    別々に消すと、文字列の中の「/*」「 //」をコメントの始まりとみなし、そこから先の文が消えて検査されない。
+  //    先に始まったほうが勝つので、文字列の中の「/*」は文字列のまま、コメントの中の「'」はコメントのままになる。
+  //    ・文字列：`…`（${…} は「〇〇」に置き換える。Q-76）・'…'・"…"。拾ったものは、あとで JSX の文を探すときに
+  //      邪魔にならないよう、空白に置き換えておく。
+  //    ・コメント（画面に出ない）は消す。「//」は、前が「:」や英数字のときは数えない（JSX の文の 'https://…' を消さないため）。
+  //    ・正規表現の書き方（/…/）も消す（画面に出ない。中の ` や ' を文字列の始まりと読み違えないため）。
+  //      割り算の「/」と見分けるため、前が ( , = : [ ! & | ? { } ; か return のときだけ正規表現とみなす。
+  const regexLiteral = String.raw`(?<=(?:[(,=:[!&|?{};]|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`
+  // 順に：`…`（1 つ目の組）・'…'（2 つ目）・"…"（3 つ目）・/* … */・// …・/…/。
+  const tokens = new RegExp(
+    ['`([^`]*)`', String.raw`'([^'\n]*)'`, String.raw`"([^"\n]*)"`, String.raw`\/\*[\s\S]*?\*\/`, String.raw`(?<![:\w])\/\/[^\n]*`, regexLiteral].join('|'),
+    'g',
+  )
+  const rest = spaced
+    .replace(tokens, (_whole, tpl?: string, single?: string, double?: string) => {
+      if (tpl === undefined && single === undefined && double === undefined) {
+        return ''
+      }
+      const text = tpl !== undefined ? tpl.replace(/\$\{[^}]*\}/g, '〇〇') : (single ?? double ?? '')
+      texts.push(text)
+      return ' '
+    })
+    // コメントを消したあとに残る空の {}（JSX のコメント {/* … */} の外側）は消す。
+    .replace(/\{\s*\}/g, '')
   // ② JSX の文：1 つの文が、名前（{…}）や飾りのタグ（<strong> など）で分かれていても、1 つにつないでから拾う
   //    （「<strong>{名前}</strong>さんとして参加します。」→「〇〇さんとして参加します。」。Q-76）。
   //    ・中に {}<> を含まない {…} は、印 NAME にする（中に <> や入れ子の {} があるもの＝部品や関数は、文の区切りとして残す）。
@@ -284,8 +298,8 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
     expect(screen.has('#〇〇 は削除されました'), '「。」で終えない文').toBe(true)
     expect(screen.has('オーナー'), '{条件 && <span>…</span>} の中の文').toBe(true)
     expect(screen.has('（編集済み）'), '{条件 && (<span>…</span>)} の中の文').toBe(true)
-    // 拾い方が一部だけ壊れたときにも気づけるよう、下限は今の数（2026-12-11：画面 250・サーバー 66）の近くに置く。
-    // 文を大きく減らしたときは、ここも直す。
+    // 拾い方が一部だけ壊れたときにも気づけるよう、下限は、拾った数の少し下に置く。
+    // 文を大きく減らして落ちたときは、拾い方が壊れていないことを確かめてから、下限を下げる。
     expect(screen.size).toBeGreaterThanOrEqual(240)
     expect(server.size).toBeGreaterThanOrEqual(62)
   })
