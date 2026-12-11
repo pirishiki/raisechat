@@ -49,6 +49,23 @@ type messageResponse struct {
 	ReplyCount int `json:"reply_count"`
 	// 消されていない返信のうち、一番新しいものの書いた時刻（世界共通の時刻）。返信がなければ null。
 	LastReplyAt *string `json:"last_reply_at"`
+	// 付いた絵文字（最初に付けられた順。F-17・Q-145）。ないときは空の一覧。
+	Reactions []reactionResponse `json:"reactions"`
+}
+
+// reactionResponse は、メッセージに付いた絵文字 1 種類（F-17）。
+type reactionResponse struct {
+	Emoji string `json:"emoji"`
+	Count int    `json:"count"`
+	// 見ている人が付けているか。
+	Mine bool `json:"mine"`
+	// 付けた人（付けた順に 10 人まで。Q-144）。
+	Users []reactionUserResponse `json:"users"`
+}
+
+type reactionUserResponse struct {
+	ID          int64  `json:"id"`
+	DisplayName string `json:"display_name"`
 }
 
 // threadResponse は、スレッドを読んだ返事（F-14）。
@@ -105,7 +122,21 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		ParentID:    parentID,
 		ReplyCount:  m.ReplyCount,
 		LastReplyAt: formatTime(m.LastReplyAt),
+		Reactions:   toReactionResponses(m.Reactions),
 	}
+}
+
+// toReactionResponses は、リアクションを返事の形に直す。送ったばかりのメッセージ（nil）も、空の一覧にする。
+func toReactionResponses(list []message.Reaction) []reactionResponse {
+	res := make([]reactionResponse, 0, len(list))
+	for _, r := range list {
+		users := make([]reactionUserResponse, 0, len(r.Users))
+		for _, u := range r.Users {
+			users = append(users, reactionUserResponse{ID: u.ID, DisplayName: u.DisplayName})
+		}
+		res = append(res, reactionResponse{Emoji: r.Emoji, Count: r.Count, Mine: r.Mine, Users: users})
+	}
+	return res
 }
 
 // formatTime は、時刻を世界共通の時刻の文字にする。nil は nil のまま（返事では null）。

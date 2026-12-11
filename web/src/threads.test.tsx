@@ -1481,6 +1481,8 @@ describe('CH：チャンネルが削除されたとき、スレッドの列も�
 
     expect(await screen.findByText('#random は削除されました')).toBeInTheDocument()
     await waitFor(() => expect(queryThreadColumn()).toBeNull())
-    expect(currentLocation()).not.toContain('thread=')
+    // 列は、一覧からチャンネルが消えた時点で消える。全員のチャンネルへ移る（場所が変わる）のは、そのあと。
+    // 列が消えた直後に場所を待たずに見ると、PC が重いときに間に合わず落ちた（2026-12-11、列 1 の全体のテスト）。
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })

@@ -169,7 +169,7 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 	if t.body == body {
 		// 本文が今と同じ。何も変えない（「（編集済み）」を付けない。版が違っても、同じ文なので成功）。
 		// まとまりは確定せずに閉じる（進めた変わった回数を残さない）。
-		current, err := s.readOne(ctx, tx, conversationID, messageID)
+		current, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 		if err != nil {
 			return Edited{}, err
 		}
@@ -180,7 +180,7 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 	//   - base が今の change_seq より大きい → ありえない版（でたらめな版）
 	// 返信が入って change_seq だけが進んだ親は、本文の番号が base 以下・base が今の版以下のままなので断らない（Q-123）。
 	if t.bodyChangeSeq > base || base > t.changeSeq {
-		current, err := s.readOne(ctx, tx, conversationID, messageID)
+		current, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 		if err != nil {
 			return Edited{}, err
 		}
@@ -193,7 +193,7 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 		messageID, body, t.change); err != nil {
 		return Edited{}, fmt.Errorf("メッセージを直せません: %w", err)
 	}
-	edited, err := s.readOne(ctx, tx, conversationID, messageID)
+	edited, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 	if err != nil {
 		return Edited{}, err
 	}
@@ -207,8 +207,8 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 // 消せるのは、書いた本人と、チャンネルのメッセージならオーナー（DM は本人だけ）。どちらも、その会話を読める間（Q-96）。
 // もう消えていれば、何も変えずに成功を返す（2 回押し。C-04）。
 //
-// 消すときは、行を残して本文を空にし、消した日時を入れる（D-02）。リアクション・添付・メンションは、
-// それぞれのかたまりで、この処理に足す（表がまだない）。
+// 消すときは、行を残して本文を空にし、消した日時を入れ、リアクションを全部消す（D-02・F-17「メッセージの削除」）。
+// 添付・メンションは、それぞれのかたまりで、この処理に足す（表がまだない）。
 func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Deleted, error) {
 	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 		return Deleted{}, err
@@ -247,6 +247,10 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 		messageID, t.change); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}
+	// リアクションも消す（消したメッセージには付けられないので、あとから増えることはない。F-17）。
+	if _, err := tx.Exec(ctx, `DELETE FROM reactions WHERE message_id = $1`, messageID); err != nil {
+		return Deleted{}, fmt.Errorf("メッセージのリアクションを消せません: %w", err)
+	}
 	if t.parentID != 0 {
 		// 返信を消したら、親の「返信 n 件」が変わる。親の版も同じ番号にして、変わったものの読み込みで届ける（Q-114）。
 		// 親の行は、返信の行のあとに書き換える（返信を入れる処理は、会話の行の鍵のあとに親だけを書き換えるので、
@@ -268,17 +272,21 @@ func scanOne(row pgx.Row, m *Message) error {
 	return row.Scan(messageDest(m)...)
 }
 
-// readOne は、まとまりの中で、メッセージ 1 つを読む。
-func (s *Service) readOne(ctx context.Context, q querier, conversationID, messageID int64) (Message, error) {
+// readOne は、まとまりの中で、メッセージ 1 つを、リアクションつきで読む。viewerID は、見ている人（F-17 の「自分が付けたか」）。
+func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64) (Message, error) {
 	var m Message
-	err := scanOne(q.QueryRow(ctx, selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID), &m)
+	err := scanOne(tx.QueryRow(ctx, selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID), &m)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrMessageNotFound
 	}
 	if err != nil {
 		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
-	return m, nil
+	one := []Message{m}
+	if err := attachReactions(ctx, tx, viewerID, one); err != nil {
+		return Message{}, err
+	}
+	return one[0], nil
 }
 
 // Get は、会話のメッセージ 1 つを返す。消されたものも、Deleted を true にして返す（本文は空）。
@@ -293,7 +301,7 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID, conversationID, 
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Message{}, err
 	}
-	m, err := s.readOne(ctx, tx, conversationID, messageID)
+	m, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 	if err != nil {
 		return Message{}, err
 	}
@@ -327,6 +335,10 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 	list, err := collectMessages(rows)
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
+	}
+	// 区切りで外す 1 件にも付くが、数は 51 件までなので、そのままにする。
+	if err := attachReactions(ctx, tx, userID, list); err != nil {
+		return ChangePage{}, err
 	}
 	var lastChange int64
 	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
