@@ -20,6 +20,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { MessageBody } from './MessageBody.tsx'
 import { deliver, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
@@ -687,7 +688,7 @@ export function MessagePane({
             <p className="msg-meta">
               <strong className="msg-name">{user.displayName}</strong>
             </p>
-            <p className="msg-body msg-body-pending">{shownOutbox.body}</p>
+            <MessageBody body={shownOutbox.body} className="msg-body-pending" />
             {shownOutbox.status === 'sending' ? (
               <p role="status" className="msg-pending-note">
                 送っています…
@@ -813,8 +814,8 @@ export function MessagePane({
                       {formatTime(message.createdAt)}
                     </time>
                   )}
-                  {/* 本文は文字のまま出す（HTML のタグとして動かさない。C-10）。改行は CSS でそのまま出す。 */}
-                  <p className="msg-body">{message.body}</p>
+                  {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
+                  <MessageBody body={message.body} />
                 </div>
               </div>
             </li>

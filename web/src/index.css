@@ -498,11 +498,117 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* マークダウン（F-15）。段落のすきまは作らず、空行は書いた数だけあける（Q-101。印は md-gap）。 */
+.msg-body p,
+.msg-body ul,
+.msg-body ol,
+.msg-body blockquote,
+.msg-body pre {
+  margin: 0;
+}
+
+/* 「n 行あける」の印。1lh は、その場所の 1 行の高さ。 */
+.msg-body .md-gap {
+  margin-top: calc(var(--md-gap) * 1lh);
+}
+
+.msg-body ul,
+.msg-body ol {
+  padding-left: 1.5em;
+}
+
+/* 画面の枠の一覧（.ws-layout ul）は印を消しているので、本文の箇条書きには印を付け直す。
+   入れ子は、段ごとに印の形を変える（色だけに頼らず、段の違いが分かるように）。 */
+.msg-body ul {
+  list-style: disc;
+}
+
+.msg-body ul ul {
+  list-style: circle;
+}
+
+.msg-body ul ul ul {
+  list-style: square;
+}
+
+/* 番号つきは、ブラウザの自動の番号を使わず、書いたとおりの番号（data-marker。Q-107）を、行の頭の左に出す。 */
+.msg-body ol {
+  list-style: none;
+}
+
+.msg-body ol > li[data-marker] {
+  position: relative;
+}
+
+.msg-body ol > li[data-marker]::before {
+  content: attr(data-marker);
+  position: absolute;
+  right: 100%;
+  margin-right: 0.5ch;
+  white-space: nowrap;
+}
+
+.msg-body blockquote {
+  border-left: 3px solid var(--line-strong);
+  padding-left: 10px;
+}
+
+.msg-body code {
+  font-family: ui-monospace, Consolas, 'Noto Sans Mono', monospace;
+  background: var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+/* 複数行のコード。折り返さず、枠の中で横にスクロールする。文字の大きさと行の高さは本文と同じ（空行の印をそろえるため）。 */
+.msg-body pre {
+  background: var(--line);
+  border-radius: 4px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.msg-body pre code {
+  padding: 0;
+  background: none;
+}
+
+.msg-body a {
+  text-decoration: underline;
+}
+
+/* 見せられなかった本文（Q-106）。書いたとおりの文字で出す。 */
+.msg-body-raw {
+  white-space: pre-wrap;
+}
+
+/* 目には見せず、読み上げにだけ伝える文。 */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  /* 本文をコピーしたときに、読み上げだけの文（「（新しいタブで開きます）」など）が入らないようにする。 */
+  user-select: none;
+}
+
+/* ``` のあとに書いた文字（Q-108）。コードの枠のすぐ上に、小さめの薄い文字で出す。 */
+.msg-body .md-code-info {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
 /* 送っている・送れなかったメッセージ（C-07）。薄い色で出す。
    透かして薄くすると、暗い背景で読みにくくなるので、薄いほうの文字の色を使う。 */
+/* 斜体にはしない（本文の中の *斜体* と見分けられなくなるため。F-15「送信中も同じ見た目」）。
+   送っていることは、薄い色と「送っています…」の文で分かる。 */
 .msg-body-pending {
   color: var(--text-sub);
-  font-style: italic;
 }
 
 .msg-pending-note {
@@ -1082,12 +1188,19 @@ button.danger-text {
 
   /* 文（段落）の中のリンクと、ページにじかに置いたリンクは、全部、押せる高さを 44px 以上にする。
      画面ごとに足すと漏れる（かたまり 17 の「設定へ」「〇〇へ移る」が漏れた）ので、1 つの決まりにまとめる。
-     メッセージの本文の中のリンク（かたまり 9）は、行の高さが崩れるので外す。 */
+     メッセージの本文の中のリンク（かたまり 9）は、箱にすると行の高さが崩れ、長い URL も折り返せなくなるので、下の別の決まりにする。 */
   .switch a,
   p a:not(.msg-body a),
   main > a {
     display: inline-block;
     padding: 12px 4px;
+  }
+
+  /* 本文の中のリンクは、文の中に置いたまま、押せる所だけを上下に広げる（行の高さは変わらない）。
+     文の中の要素の上下の余白は、行の高さではなく、文字そのものの高さ（文字の種類によって 1em〜1.3em ほど）に足される。
+     いちばん低い 1em でも 44px に届くよう、(44px − 1em) ÷ 2 ずつ広げる（画面設計書 2 章）。 */
+  .msg-body a {
+    padding-block: calc((44px - 1em) / 2);
   }
 
   /* メインの画面を 1 画面ずつ出す形は、スマホの幅のかたまり（作る順番の表の 18）で作る。
