@@ -245,13 +245,13 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 }
 
 // selectOne は、メッセージ 1 つを、消されたものも含めて読む SQL。
-const selectOne = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key,
+const selectOne = `SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
                           m.edited_at, m.change_seq, m.deleted_at IS NOT NULL
                      FROM messages m
                      JOIN users u ON u.id = m.user_id`
 
 func scanOne(row pgx.Row, m *Message) error {
-	return row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey,
+	return row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
 		&m.EditedAt, &m.ChangeSeq, &m.Deleted)
 }
 

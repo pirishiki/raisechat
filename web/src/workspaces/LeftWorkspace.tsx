@@ -9,6 +9,11 @@ import { useWorkspaces } from './context.ts'
 // キックされた・やめたワークスペースの画面（機能定義書の F-32「退出の画面」、画面設計書の S-05「自分がキックされた・やめた」）、
 // と、もう入っていないワークスペースの書きかけの知らせの枠（Q-88）。
 
+// 書きかけの名前の所。チャンネルは「#〇〇」、DM は「〇〇さんとの DM」（F-12）。
+function leftoverLabel(l: Leftover): string {
+  return l.dm ? `${l.name}さんとの DM` : `#${l.name}`
+}
+
 // 残っている書きかけを、チャンネルの名前ごとに出す（Q-81・Q-88）。選んでコピーできる、書き換えられない入力。
 function LeftoverList({ leftovers, hintId, hint }: { leftovers: Leftover[]; hintId: string; hint: string }) {
   return (
@@ -16,11 +21,11 @@ function LeftoverList({ leftovers, hintId, hint }: { leftovers: Leftover[]; hint
       <p id={hintId}>{hint}</p>
       {leftovers.map((l) => (
         <div key={l.conversationId} className="leftover-item">
-          <p className="leftover-name">#{l.name}</p>
+          <p className="leftover-name">{leftoverLabel(l)}</p>
           {/* 押すと全部を選ぶ（コピーしやすいように）。 */}
           <textarea
             readOnly
-            aria-label={`#${l.name} の書きかけの文`}
+            aria-label={`${leftoverLabel(l)} の書きかけの文`}
             aria-describedby={hintId}
             rows={Math.min(Math.max(l.text.split('\n').length, 2), 6)}
             value={l.text}

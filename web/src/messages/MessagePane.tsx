@@ -44,7 +44,9 @@ import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { MessageBody } from './MessageBody.tsx'
 import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
-import { deliver, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
+import { deliver, DM_PARTNER_GONE_MESSAGE, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
+import { clearComposerFocus, showComposerFor, wantsComposerFocus } from '../lib/composerFocus.ts'
+import { MemberCard } from '../dms/MemberCard.tsx'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -166,6 +168,8 @@ export function MessagePane({
   canDeleteOthers,
   onFocusHeading,
   onChannelsStale,
+  dmPartnerGone = false,
+  onStartedDm,
 }: {
   user: User
   workspaceId: number
@@ -181,6 +185,12 @@ export function MessagePane({
   // チャンネルの今の様子が、画面の思っているものと違うと分かったときに呼ぶ
   // （削除されていた・入っていなかった・見つからなかった・参加できた）。外側が、チャンネルの一覧を読み直す。
   onChannelsStale: () => void
+  // DM の相手が、もうワークスペースにいない（F-12）。入力欄の代わりに「この人はワークスペースにいません」を出す（Q-128）。
+  dmPartnerGone?: boolean
+  // 表示名を押して出す札の「メッセージを送る」で、DM を開けたときに呼ぶ（外側が、一覧を読み直して移る）。
+  // 渡さないときは、表示名を押せる形にしない。
+  // person は相手（外側が、一覧の読み直しを待たずに、その DM を一覧に先に入れるため）。
+  onStartedDm?: (conversationId: number, person: { id: number; displayName: string; loginId: string }) => void
 }) {
   // この人のログアウトを送っている最中か（Q-72）。この間は、送らない（押したあとに送った文が、確かめなしで消えないように）。
   const loggingOut = useAuth().loggingOutUserId === user.id
@@ -291,6 +301,12 @@ export function MessagePane({
   // 「参加する」の枠。参加できて消えたら、入力欄へ。
   const joinBoxRef = useVanishWatch(rescueFocusRef, 'input')
   const joinButtonRef = useRef<HTMLButtonElement>(null)
+  // DM の相手がいないときの枠（Q-128）。相手が戻って消えたら、入力欄へ。
+  const goneBoxRef = useVanishWatch(rescueFocusRef, 'input')
+  // 「この人はワークスペースにいません」の文。入力欄が消えて、この枠に変わったときの行き先。
+  const goneTextRef = useRef<HTMLParagraphElement>(null)
+  // 表示名を押して出した札。札を開いたメッセージが消された・名前の出ない行に変わったなどで、札ごと消えたら、メッセージの枠へ。
+  const cardBoxRef = useVanishWatch(rescueFocusRef, 'list')
   useLayoutEffect(() => {
     const target = rescueFocusRef.current
     if (target === null) {
@@ -304,7 +320,8 @@ export function MessagePane({
     } else {
       // 入力欄がもうない。会話が見つからない・削除されたときは、その知らせの文へ、
       // 入っていないと分かったときは、「参加する」のボタンへ移す。
-      ;(notFoundRef.current ?? joinButtonRef.current)?.focus()
+      // DM の相手がいないと分かって、入力欄が「この人はワークスペースにいません」に変わったときは、その文へ。
+      ;(notFoundRef.current ?? joinButtonRef.current ?? goneTextRef.current)?.focus()
     }
   })
 
@@ -603,6 +620,64 @@ export function MessagePane({
       setError(null)
     }
   }
+  // DM の相手が戻ったら、「この人はワークスペースにいません。送れませんでした。」の理由を消す（参加し直しと同じ形）。
+  // 覚えてある理由も消す。戻ってきた文は、入力欄に残す。
+  const [prevPartnerGone, setPrevPartnerGone] = useState(dmPartnerGone)
+  if (prevPartnerGone !== dmPartnerGone) {
+    setPrevPartnerGone(dmPartnerGone)
+    if (!dmPartnerGone && error === DM_PARTNER_GONE_MESSAGE) {
+      setError(null)
+    }
+  }
+  const partnerGoneBeforeRef = useRef(dmPartnerGone)
+  useEffect(() => {
+    const was = partnerGoneBeforeRef.current
+    partnerGoneBeforeRef.current = dmPartnerGone
+    if (!was || dmPartnerGone) {
+      return
+    }
+    const draft = readMessageDraft(user.id, conversationId)
+    if (draft.returnedError === DM_PARTNER_GONE_MESSAGE) {
+      writeMessageDraft(user.id, conversationId, { body: draft.body, pending: draft.pending })
+    }
+  }, [dmPartnerGone, user.id, conversationId])
+
+  // DM を開いた直後（窓・札の「メッセージを送る」）は、入力欄へフォーカスを置く（画面設計書の S-05）。
+  // 入力欄が出たときに 1 回だけ。相手がいなくて入力欄が出ないときは、「この人はワークスペースにいません」の文へ置いて、頼みを捨てる
+  // （窓・札はもう消えているので、どこにも置かないと、フォーカスがなくなる）。
+  useEffect(() => {
+    if (!wantsComposerFocus(conversationId)) {
+      return
+    }
+    if (inputRef.current !== null) {
+      inputRef.current.focus()
+      clearComposerFocus()
+    } else if (dmPartnerGone) {
+      goneTextRef.current?.focus()
+      clearComposerFocus()
+    }
+  })
+  // この会話の画面を離れる（ほかの会話へ移る・画面が消える）ときは、この会話あての頼みを捨てる。
+  // 読み込みが遅くて使われないまま残ると、あとでこの会話に戻ったときに、ひとりでにフォーカスを動かしてしまう。
+  // （捨てるかどうかの判断は composerFocus.ts の showComposerFor。開発用の画面の「付け外しのお試し」でも消さない。）
+  useEffect(() => showComposerFor(conversationId), [conversationId])
+
+  // 表示名を押して出す札（F-12・Q-126）。開いているメッセージの番号と、閉じたときにフォーカスを戻す表示名のボタン。
+  const [cardFor, setCardFor] = useState<number | null>(null)
+  const cardReturnRef = useRef<HTMLButtonElement | null>(null)
+  const closeCard = useCallback(() => {
+    setCardFor(null)
+    cardReturnRef.current?.focus()
+  }, [])
+  // 札を開いたメッセージが、消された・名前の出ない行に変わった（古い分を読み足して前の行とまとまった）などで、
+  // 札が画面から消えたら、「開いている」の覚えも消す。残すと、その行が名前つきに戻ったときに、札がひとりでに開き直り、
+  // 札の中へフォーカスを奪ってしまう。札が出ているかは、画面を見て確かめる（名前を出すかの判断は、並びを描く中にあるため）。
+  useEffect(() => {
+    if (cardFor !== null && listRef.current?.querySelector('.member-card') == null) {
+      setCardFor(null)
+    }
+  }, [cardFor, state])
+
   const joinedBeforeRef = useRef(joined)
   useEffect(() => {
     const was = joinedBeforeRef.current
@@ -1352,7 +1427,7 @@ export function MessagePane({
               // 操作のボタン・編集の欄の中を押したときは、ここまで上がってきても何もしない
               // （ボタンの側で消した「押して出した操作」を、ここで出し直さないため）。
               onClick={(e) => {
-                if (e.target instanceof Element && e.target.closest('.msg-actions, .msg-edit') !== null) {
+                if (e.target instanceof Element && e.target.closest('.msg-actions, .msg-edit, .msg-name-button, .member-card') !== null) {
                   return
                 }
                 setActiveId(message.id)
@@ -1374,11 +1449,45 @@ export function MessagePane({
                 <div className="msg-content">
                   {showHeader ? (
                     <p className="msg-meta">
-                      <strong className="msg-name">{message.userDisplayName}</strong>
+                      {onStartedDm === undefined ? (
+                        <strong className="msg-name">{message.userDisplayName}</strong>
+                      ) : (
+                        // 押すと、小さい札を出す（F-12・Q-126）。
+                        <button
+                          type="button"
+                          className="msg-name msg-name-button"
+                          aria-label={`${message.userDisplayName}さんの札を開く`}
+                          aria-expanded={cardFor === message.id}
+                          onClick={(e) => {
+                            cardReturnRef.current = e.currentTarget
+                            setCardFor((prev) => (prev === message.id ? null : message.id))
+                          }}
+                        >
+                          {message.userDisplayName}
+                        </button>
+                      )}
                       <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>
                       {edited}
                     </p>
-                  ) : (
+                  ) : null}
+                  {showHeader && cardFor === message.id && onStartedDm !== undefined && (
+                    // 外の div：札が消えるときに、中にフォーカスがあったかを見るため（上の cardBoxRef）。
+                    <div ref={cardBoxRef}>
+                    <MemberCard
+                      workspaceId={workspaceId}
+                      selfId={user.id}
+                      person={{ id: message.userId, displayName: message.userDisplayName, loginId: message.userLoginId }}
+                      anchorRef={cardReturnRef}
+                      onClose={closeCard}
+                      onStarted={(id, person) => {
+                        setCardFor(null)
+                        onStartedDm(id, person)
+                      }}
+                      onWorkspaceStale={onChannelsStale}
+                    />
+                    </div>
+                  )}
+                  {!showHeader && (
                     // まとめられた続き。名前は出さない。時刻は、読み上げとマウスを乗せたとき用に残す。
                     <time className="msg-time-quiet" dateTime={message.createdAt}>
                       {formatTime(message.createdAt)}
@@ -1577,7 +1686,15 @@ export function MessagePane({
           onChanged={onChannelsStale}
         />
       )}
-      {!gone && joined && (
+      {!gone && joined && dmPartnerGone && (
+        <DmGoneBox
+          boxRef={goneBoxRef}
+          textRef={goneTextRef}
+          notice={error}
+          text={[outbox?.body ?? '', body].filter((part) => part !== '').join('\n')}
+        />
+      )}
+      {!gone && joined && !dmPartnerGone && (
         <Composer
           formRef={composerRef}
           inputRef={inputRef}
@@ -1592,6 +1709,51 @@ export function MessagePane({
         />
       )}
     </>
+  )
+}
+
+// DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。
+// 書きかけ・送れていない文は、消さずに、選んでコピーできる形で出す。相手が戻ったら、入力欄に戻る。
+function DmGoneBox({
+  boxRef,
+  textRef,
+  notice,
+  text,
+}: {
+  // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
+  boxRef: (node: HTMLElement | null) => void
+  textRef: RefObject<HTMLParagraphElement | null>
+  // 送ろうとして断られたときの理由（ないときは null）。
+  notice: string | null
+  // 残っている文（送れていない文と、入力欄の書きかけ）。なければ空。
+  text: string
+}) {
+  return (
+    <div className="composer join-box dm-gone" ref={boxRef}>
+      {notice !== null && (
+        <p className="field-error" role="alert">
+          {notice}
+        </p>
+      )}
+      {/* tabIndex -1：入力欄が消えたときの、フォーカスの行き先。 */}
+      <p className="sub" ref={textRef} tabIndex={-1}>
+        この人はワークスペースにいません
+      </p>
+      {text !== '' && (
+        <div className="leftover">
+          <p id="dm-gone-hint">書きかけの文は、この人がワークスペースに戻ると入力欄に戻ります。</p>
+          {/* 押すと全部を選ぶ（コピーしやすいように）。 */}
+          <textarea
+            readOnly
+            aria-label="書きかけの文"
+            aria-describedby="dm-gone-hint"
+            rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
+            value={text}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </div>
+      )}
+    </div>
   )
 }
 

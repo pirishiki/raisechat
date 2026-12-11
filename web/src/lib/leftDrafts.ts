@@ -19,8 +19,10 @@ import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type Leftover = {
   conversationId: number
-  // 画面が知っていたチャンネルの名前。
+  // 画面が知っていたチャンネルの名前（DM なら相手の表示名）。
   name: string
+  // DM の書きかけか（名前を「#〇〇」ではなく「〇〇さんとの DM」で出す。F-12）。
+  dm: boolean
   // 残っている文（送れたと分かっていない文と、入力欄の書きかけ）。
   text: string
 }
@@ -117,10 +119,13 @@ export function collectLeftovers(
   for (const [conversationId, channel] of known) {
     const text = leftoverText(userId, conversationId)
     if (text !== '') {
-      list.push({ conversationId, name: channel.name, text })
+      list.push({ conversationId, name: channel.name, dm: channel.dm === true, text })
     }
   }
-  return list.sort((a, b) => a.name.localeCompare(b.name) || a.conversationId - b.conversationId)
+  // チャンネルを先に、DM をあとに並べる。それぞれの中は、名前の順。
+  return list.sort(
+    (a, b) => Number(a.dm) - Number(b.dm) || a.name.localeCompare(b.name) || a.conversationId - b.conversationId,
+  )
 }
 
 // そのワークスペースの残りを捨てる（「閉じる」を押したとき）。書きかけ・見たことのあるチャンネル・

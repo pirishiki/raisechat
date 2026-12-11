@@ -14,6 +14,8 @@ import { generation, isClosed } from '../lib/tabGuard.ts'
 // 入っていないパブリックチャンネルに送って、断られたときの文（F-22）。
 // 会話の列が、「参加し直したら、この理由を消す」ために、同じ文かどうかを見る。
 export const NOT_JOINED_MESSAGE = 'このチャンネルに入っていません。送れませんでした。'
+// DM の相手が、もうワークスペースにいない（F-12・Q-131）。相手が戻ったら、入力欄の下から消す。
+export const DM_PARTNER_GONE_MESSAGE = 'この人はワークスペースにいません。送れませんでした。'
 
 // 送信の結果の知らせの名前。
 export const OUTBOX_EVENT = 'raisechat:outbox'
@@ -27,7 +29,7 @@ export const OUTBOX_EVENT = 'raisechat:outbox'
 export type OutboxResult =
   | { kind: 'sent'; message: Message }
   | { kind: 'failed' }
-  | { kind: 'returned'; error: string; reason?: 'not_joined' | 'channel_deleted' | 'not_found' }
+  | { kind: 'returned'; error: string; reason?: 'not_joined' | 'channel_deleted' | 'not_found' | 'dm_partner_gone' }
 
 export type OutboxDetail = {
   userId: number
@@ -104,6 +106,10 @@ export async function deliver(
       } else if (err.code === 'not_joined') {
         // 入っていないパブリックチャンネルに送った（ほかのタブで抜けたあとの、古い画面。F-22）。
         result = { kind: 'returned', error: NOT_JOINED_MESSAGE, reason: 'not_joined' }
+      } else if (err.code === 'dm_partner_gone') {
+        // DM の相手が、もうワークスペースにいなかった（F-12・Q-131）。文は書きかけに戻す。
+        // 画面は一覧を読み直して、入力欄の場所を「この人はワークスペースにいません」に変える（Q-128）。
+        result = { kind: 'returned', error: DM_PARTNER_GONE_MESSAGE, reason: 'dm_partner_gone' }
       } else if (err.code === 'channel_deleted') {
         // チャンネルが削除されていた（F-33）。文は書きかけに戻す。画面が、削除の知らせの中に出す（Q-65）。
         result = { kind: 'returned', error: 'このチャンネルは削除されました。送れませんでした。', reason: 'channel_deleted' }

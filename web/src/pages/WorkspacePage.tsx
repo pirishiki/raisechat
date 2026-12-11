@@ -4,8 +4,11 @@ import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
+import type { Person } from '../api/dms.ts'
 import { fetchMessages } from '../api/messages.ts'
-import { fetchWorkspace, type Conversation, type WorkspaceDetail } from '../api/workspaces.ts'
+import { fetchWorkspace, type Conversation, type DmItem, type DmPartner, type WorkspaceDetail } from '../api/workspaces.ts'
+import { StartDmDialog } from '../dms/StartDmDialog.tsx'
+import { requestComposerFocus } from '../lib/composerFocus.ts'
 import { MembersDialog } from '../channels/MembersDialog.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { NotFound } from '../components/StatusPages.tsx'
@@ -102,7 +105,10 @@ type DetailState =
 
 // URL の会話が、チャンネルの一覧にないときに、サーバーに確かめた結果。
 //   deleted：削除されたチャンネル（Q-33）。notFound：ない・読めない。error：確かめられなかった。
-type Probe = { id: number; status: 'deleted' | 'notFound' | 'error'; failure?: LoadFailure }
+// dm：一覧の列にはまだないが、読める DM（相手が始めた空の DM を URL で開いた。Q-127）。partner は、読む返事で届いた相手。
+type Probe =
+  | { id: number; status: 'deleted' | 'notFound' | 'error'; failure?: LoadFailure }
+  | { id: number; status: 'dm'; partner: DmPartner }
 
 // チャンネルの一覧を後ろで読み直して失敗したとき、もう一度聞くまでに待つ長さ。失敗が続くたびに、次の段へ進む。
 const RELOAD_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
@@ -114,6 +120,20 @@ function Lock() {
       🔒
     </span>
   )
+}
+
+// DM の一覧で、ids の DM を、並んだ順に 1 つずつ先頭へ動かす（あとのものほど新しいので、最後のものが先頭になる）。
+// 一覧にない番号は飛ばす。何も変わらなければ、同じ配列を返す（描き直さないため）。
+function moveDmsToFront(dms: DmItem[], ids: number[]): DmItem[] {
+  let out = dms
+  for (const id of ids) {
+    const at = out.findIndex((d) => d.id === id)
+    const item = at > 0 ? out[at] : undefined
+    if (item !== undefined) {
+      out = [item, ...out.slice(0, at), ...out.slice(at + 1)]
+    }
+  }
+  return out
 }
 
 function WorkspaceView({
@@ -154,9 +174,13 @@ function WorkspaceView({
   const loadRef = useRef<() => void>(() => {})
   // 一覧を読めたときに、画面に出す前にやること（下の「入り直したチャンネルの片づけ」）。
   const beforeShowRef = useRef<(detail: WorkspaceDetail) => void>(() => {})
+  // 今の読み直しを出したあとに、新しいメッセージの知らせが届いた DM（届いた順）。答えが届いたら、この順に先頭へ動かす（Q-135）。
+  const movedDmsRef = useRef<number[]>([])
 
   const load = useCallback(() => {
     currentRef.current?.abort()
+    // 新しく聞く。ここより前に届いた知らせの分は、これから聞く答えに入っている。
+    movedDmsRef.current = []
     if (retryTimerRef.current !== null) {
       clearTimeout(retryTimerRef.current)
       retryTimerRef.current = null
@@ -189,8 +213,12 @@ function WorkspaceView({
         currentRef.current = null
         if (result.ok) {
           failuresRef.current = 0
-          beforeShowRef.current(result.data)
-          setState({ status: 'ready', detail: result.data })
+          // 聞いている間に知らせが届いた DM は、答えより新しいメッセージを持っている（知らせは確定のあとに届く）。先頭へ動かす。
+          const moved = moveDmsToFront(result.data.dms, movedDmsRef.current)
+          movedDmsRef.current = []
+          const detail = moved === result.data.dms ? result.data : { ...result.data, dms: moved }
+          beforeShowRef.current(detail)
+          setState({ status: 'ready', detail })
           setStamp((n) => n + 1)
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
@@ -294,6 +322,28 @@ function WorkspaceView({
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
         load()
+        return
+      }
+      // message：DM に新しいメッセージが届いた（自分が送ったもの・ほかのタブで送ったものも）。
+      // DM の一覧は「最後のメッセージが新しい順」（F-12・Q-129）なので、その DM を先頭へ動かす。
+      // 一覧を読み直さずに、手元で並べ替える（1 通ごとに通信を増やさない）。
+      // 一覧にない会話（チャンネル・まだ一覧にない DM）は、ここでは何もしない
+      // （DM の最初のメッセージは、サーバーが channels の知らせも送るので、上の読み直しで一覧に出る）。
+      if (event.type === 'message' && event.workspaceId === workspaceId) {
+        // 一覧の読み直しが、出ている途中だった。その答えは、このメッセージより前の様子かもしれず、
+        // そのまま出すと、ここで並べ替えた順を古い順に戻してしまう。届いた順に覚えておき、答えにも当てる（load の中）。
+        // 出し直しはしない（知らせが続くと、出し直しが続いて、答えがいつまでも届かないため）。
+        if (currentRef.current !== null) {
+          movedDmsRef.current.push(event.conversationId)
+        }
+        setState((prev) => {
+          if (prev.status !== 'ready') {
+            return prev
+          }
+          const dms = moveDmsToFront(prev.detail.dms, [event.conversationId])
+          // 一覧にない・もう先頭：同じものが返るので、描き直さない。
+          return dms === prev.detail.dms ? prev : { ...prev, detail: { ...prev.detail, dms } }
+        })
       }
     })
   }, [subscribe, workspaceId, load])
@@ -335,10 +385,15 @@ function WorkspaceView({
   )
   // 今開いている会話（読み込めていて、URL の会話が、開けるチャンネルの中にあるとき）。
   const conversation = conversationId !== null ? (visible.find((c) => c.id === conversationId) ?? null) : null
+  // 一覧の列に出す DM（F-12）。チャンネルとは別に届く。
+  const dms = useMemo(() => detail?.dms ?? [], [detail])
+  // 今開いている DM（URL の会話が、一覧の DM の中にあるとき）。一覧にない DM は、下の確かめ（probe）で分かる。
+  const listedDm = conversationId !== null ? (dms.find((d) => d.id === conversationId) ?? null) : null
   // 全員のチャンネル（必ず入っている）。
   const general = visible.find((c) => c.isGeneral) ?? null
   // URL の会話が、開けるチャンネルの中にない。サーバーに確かめる（下）。
-  const missingId = detail !== null && conversationId !== null && conversation === null ? conversationId : null
+  const missingId =
+    detail !== null && conversationId !== null && conversation === null && listedDm === null ? conversationId : null
 
   // この画面で見たことのあるチャンネル（番号 → 名前など）。一覧から消えたあとに、名前を出すために覚える
   // （サーバーは、削除されたチャンネルの名前を返さない。Q-61）。
@@ -353,13 +408,17 @@ function WorkspaceView({
       for (const c of visible) {
         knownRef.current.set(c.id, { name: c.name, isPrivate: c.isPrivate, joined: c.joined })
       }
+      // DM も覚える（キックされたあとの退出の画面で、DM の書きかけを「〇〇さんとの DM」として出すため。F-12）。
+      for (const d of dms) {
+        knownRef.current.set(d.id, { name: d.partner.displayName, isPrivate: true, joined: true, dm: true })
+      }
       writeKnownChannels(user.id, workspaceId, knownRef.current)
     }
     generalIdRef.current = general?.id ?? null
     if (conversation !== null) {
       shownRef.current = conversation.id
     }
-  }, [detail, visible, general, conversation, user.id, workspaceId])
+  }, [detail, visible, dms, general, conversation, user.id, workspaceId])
 
   // ワークスペースの名前を覚える。キックされたあと（サーバーは名前を返さない）に、退出の画面・知らせの枠で名前を出すため。
   const detailName = detail?.workspace.name ?? null
@@ -408,7 +467,7 @@ function WorkspaceView({
   }, [listIds, user.id, workspaceId])
 
   // 開けた場所を覚える。次にログインしたとき・このワークスペースに切り替えたときに、ここへ戻す（F-02）。
-  const openConversationId = conversation?.id ?? null
+  const openConversationId = conversation?.id ?? listedDm?.id ?? null
   useEffect(() => {
     if (openConversationId !== null) {
       rememberPlace(user.id, workspaceId, openConversationId)
@@ -539,9 +598,11 @@ function WorkspaceView({
       return
     }
     const controller = new AbortController()
-    const here = new Set(visible.map((c) => c.id))
+    const here = new Set([...visible.map((c) => c.id), ...dms.map((d) => d.id)])
     for (const [id, channel] of knownRef.current) {
-      if (here.has(id) || leftoverText(user.id, id) === '') {
+      // DM は、チャンネルの削除・抜けるの知らせの対象ではない（DM は一覧から消えない。消えるのは、自分がいなくなったときだけで、
+      // そのときは退出の画面が書きかけを出す）。
+      if (here.has(id) || channel.dm === true || leftoverText(user.id, id) === '') {
         continue
       }
       if (noticesRef.current.some((n) => n.conversationId === id)) {
@@ -565,7 +626,7 @@ function WorkspaceView({
         })
     }
     return () => controller.abort()
-  }, [detail, visible, stamp, user.id, workspaceId, addNotice])
+  }, [detail, visible, dms, stamp, user.id, workspaceId, addNotice])
 
   // 開いていない会話への送信が、「チャンネルの様子が違う」と断られた（削除されていた・入っていなかった）。
   // 文は書きかけに戻っている。一覧を読み直して、上の見回りを動かす
@@ -581,12 +642,50 @@ function WorkspaceView({
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
   }, [user.id])
 
+  // ---- DM を始める（F-12・Q-126） ----
+  const [startDmOpen, setStartDmOpen] = useState(false)
+  const startDmButtonRef = useRef<HTMLButtonElement>(null)
+  const closeStartDm = useCallback(() => {
+    setStartDmOpen(false)
+    // 閉じたら、フォーカスを「+」へ戻す。
+    startDmButtonRef.current?.focus()
+  }, [setStartDmOpen])
+  // DM を開けた（窓・札の「メッセージを送る」）。その DM へ移り、入力欄へフォーカスを置き、一覧を読み直す。
+  // 新しい DM は、読み直しが返るまで一覧にない。その間は会話の列が出ず、閉じた窓・札にあったフォーカスの行き場がない
+  // （そのすき間にキーを押すと、打った文字がどこにも入らない）。相手はもう分かっているので、一覧の先頭に先に入れて、
+  // 会話の列と入力欄をすぐ出す。読み直しが返ったら、サーバーの答えに置き換わる。
+  // サーバーは、相手が今のメンバーのときだけ DM を開くので、相手は「いる」として入れる。
+  const openStartedDm = useCallback(
+    (id: number, person: Person) => {
+      requestComposerFocus(id)
+      setState((prev) => {
+        if (prev.status !== 'ready' || prev.detail.dms.some((d) => d.id === id)) {
+          return prev
+        }
+        const added: DmItem = { id, partner: { ...person, active: true } }
+        return { ...prev, detail: { ...prev.detail, dms: [added, ...prev.detail.dms] } }
+      })
+      load()
+      navigate(`/w/${workspaceId}/c/${id}`)
+    },
+    [load, navigate, workspaceId],
+  )
+
   // ---- URL の会話が、開けるチャンネルの中にないとき ----
   // サーバーに聞いて、削除されたのか（Q-33）・ないのか・一覧が古いだけなのかを確かめる。
   const [probe, setProbe] = useState<Probe | null>(null)
   const [probeCount, setProbeCount] = useState(0)
   // 「一覧が古いだけ」と見て、読み直した会話の番号（読み直しても出ないときに、聞き続けないように）。
   const staleReloadedRef = useRef<number | null>(null)
+  // 確かめに失敗した（通信が切れた・サーバーのエラー）。
+  // 同じ会話が、前の確かめで「読める DM」と分かっていたら、そのままにする。
+  // 一覧の読み直しのたびに確かめ直すので、上書きすると、書いている途中の DM が急にエラーの枠に変わり、
+  // 入力欄とフォーカスが消えてしまう。はっきり「ない」（not_found など）と返ったときだけ、上で変える。
+  const setProbeFailed = useCallback((id: number, failure: LoadFailure) => {
+    setProbe((prev) =>
+      prev !== null && prev.id === id && prev.status === 'dm' ? prev : { id, status: 'error', failure },
+    )
+  }, [setProbe])
   useEffect(() => {
     if (missingId === null) {
       return
@@ -595,6 +694,16 @@ function WorkspaceView({
     fetchMessages(workspaceId, missingId, { kind: 'latest' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
+          return
+        }
+        if (result.ok && result.data.dmPartner !== null) {
+          // 読める DM。一覧にまだないのは、相手が始めた空の DM（Q-127）か、一覧が古いだけ。
+          // 届いた相手で、その場で開く（「見つかりません」にしない）。一覧が古いだけのときのために、1 回だけ読み直す。
+          setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
+          if (staleReloadedRef.current !== missingId) {
+            staleReloadedRef.current = missingId
+            loadRef.current()
+          }
           return
         }
         if (result.ok) {
@@ -610,7 +719,7 @@ function WorkspaceView({
         const err = result.error
         const code = err.kind === 'http' ? err.code : undefined
         if (code !== 'channel_deleted' && code !== 'not_found') {
-          setProbe({ id: missingId, status: 'error', failure: loadFailureOf(code) })
+          setProbeFailed(missingId, loadFailureOf(code))
           return
         }
         const known = knownRef.current.get(missingId)
@@ -620,7 +729,7 @@ function WorkspaceView({
           const notice: ChannelNotice = { kind: 'deleted', conversationId: missingId, name: known.name }
           addNotice(notice)
           goGeneral(notice)
-        } else if (code === 'not_found' && wasOpen && known.isPrivate && known.joined) {
+        } else if (code === 'not_found' && wasOpen && known.isPrivate && known.joined && known.dm !== true) {
           // 入っていたプライベートチャンネルが、読めなくなった（ほかのタブで抜けた）。
           const notice: ChannelNotice = { kind: 'left', conversationId: missingId, name: known.name }
           addNotice(notice)
@@ -633,11 +742,11 @@ function WorkspaceView({
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
-        setProbe({ id: missingId, status: 'error', failure: 'network' })
+        setProbeFailed(missingId, 'network')
       })
     return () => controller.abort()
     // stamp：一覧を読み直したあとにも、まだなければ、もう一度確かめる。
-  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral])
+  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral, setProbeFailed])
 
   // プライベートチャンネルから、この画面で抜けた（A-06）。全員のチャンネルに移して、知らせを出す。
   const handleLeftPrivate = useCallback(
@@ -655,11 +764,28 @@ function WorkspaceView({
   //   会話がこのワークスペースのものではない（サーバーに確かめて、見つからなかった）。
   // そのことを外側（WorkspacePage）に知らせる。外側は、その間、左はしの列を出さない（列を外に出す前と同じ見た目）。
   const currentProbeForNotFound = probe !== null && probe.id === conversationId ? probe : null
+  // 今開いている DM。一覧にあればそれ、なければ確かめで分かったもの。
+  const dm: DmItem | null =
+    listedDm ??
+    (currentProbeForNotFound?.status === 'dm' ? { id: currentProbeForNotFound.id, partner: currentProbeForNotFound.partner } : null)
+  // 一覧にない DM を開いたときも、見たことのある会話として覚える（キックされたあとの退出の画面で、
+  // その DM の書きかけを「〇〇さんとの DM」として出すため。一覧の DM は、上の覚える処理が入れている）。
+  const probeDmId = listedDm === null && dm !== null ? dm.id : null
+  const probeDmName = listedDm === null && dm !== null ? dm.partner.displayName : null
+  useEffect(() => {
+    if (probeDmId !== null && probeDmName !== null) {
+      knownRef.current.set(probeDmId, { name: probeDmName, isPrivate: true, joined: true, dm: true })
+      writeKnownChannels(user.id, workspaceId, knownRef.current)
+    }
+  }, [probeDmId, probeDmName, user.id, workspaceId])
   const notFound =
     state.status === 'notFound' ||
     (state.status === 'ready' &&
       ((conversationId === null && general === null && visible.length === 0) ||
-        (conversationId !== null && conversation === null && currentProbeForNotFound?.status === 'notFound')))
+        (conversationId !== null &&
+          conversation === null &&
+          dm === null &&
+          currentProbeForNotFound?.status === 'notFound')))
   // 画面に出すのと同じタイミング（useLayoutEffect）で知らせる。あとから知らせると、列が一瞬、横に出る。
   useLayoutEffect(() => {
     onNotFoundChange(notFound)
@@ -751,7 +877,7 @@ function WorkspaceView({
       // 会話のない場所（/w/3）。このワークスペースで最後に開いていた会話へ移す。
       // 覚えていない・その会話がもう一覧にない（消された・抜けた）ときは、全員のチャンネルへ。
       const remembered = readLastPlace(user.id).conversations[String(workspaceId)]
-      const target = visible.find((c) => c.id === remembered) ?? general ?? visible[0]
+      const target = visible.find((c) => c.id === remembered) ?? dms.find((d) => d.id === remembered) ?? general ?? visible[0]
       if (target === undefined) {
         // 開ける会話が 1 つもない。全員のチャンネルには必ず入っているので、普通は起きない。
         return <NotFound />
@@ -759,7 +885,7 @@ function WorkspaceView({
       return <Navigate to={`/w/${workspaceId}/c/${target.id}`} replace />
     }
     const currentProbe = probe !== null && probe.id === conversationId ? probe : null
-    if (conversation === null && currentProbe?.status === 'notFound') {
+    if (conversation === null && dm === null && currentProbe?.status === 'notFound') {
       // このワークスペースの会話ではない（ほかのワークスペースの会話の番号・ない番号・入っていないプライベート）。
       return <NotFound />
     }
@@ -796,10 +922,32 @@ function WorkspaceView({
             workspaceId={workspaceId}
             conversationId={conversation.id}
             joined={conversation.joined}
-            // オーナーは、チャンネルのほかの人のメッセージも消せる（A-01）。DM（かたまり 11）では false を渡す。
+            // オーナーは、チャンネルのほかの人のメッセージも消せる（A-01）。DM では false を渡す（下）。
             canDeleteOthers={current.isOwner}
             onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
             onChannelsStale={load}
+            onStartedDm={openStartedDm}
+          />
+        </section>
+      )
+    } else if (dm !== null) {
+      main = (
+        <section className="ws-main" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <DmHeader key={`dm-header-${dm.id}`} dm={dm} headingRef={mainHeadingRef} />
+          {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
+          <MessagePane
+            key={`messages-${dm.id}`}
+            user={user}
+            workspaceId={workspaceId}
+            conversationId={dm.id}
+            joined
+            // DM のメッセージは、オーナーも消せない（F-12・F-13）。
+            canDeleteOthers={false}
+            dmPartnerGone={!dm.partner.active}
+            onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
+            onChannelsStale={load}
+            onStartedDm={openStartedDm}
           />
         </section>
       )
@@ -896,6 +1044,50 @@ function WorkspaceView({
               </>
             )}
           </nav>
+          <nav aria-label="ダイレクトメッセージ" className="ws-channels ws-dms">
+            <div className="ws-channels-head">
+              <h2>ダイレクトメッセージ</h2>
+              <button
+                type="button"
+                className="ws-channel-add"
+                ref={startDmButtonRef}
+                aria-label="DM を始める"
+                title="DM を始める"
+                onClick={() => setStartDmOpen(true)}
+              >
+                <span aria-hidden="true">+</span>
+              </button>
+            </div>
+            {dms.length > 0 && (
+              <ul>
+                {dms.map((d) => (
+                  <li key={d.id}>
+                    <Link
+                      to={`/w/${workspaceId}/c/${d.id}`}
+                      aria-current={d.id === conversationId ? 'page' : undefined}
+                      // 相手がいない DM は、薄い色にし、読み上げで分かるようにする（Q-129）。
+                      className={d.partner.active ? undefined : 'ws-dm-gone'}
+                      aria-label={d.partner.active ? undefined : `${d.partner.displayName}（ワークスペースにいません）`}
+                    >
+                      {d.partner.displayName}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </nav>
+          {startDmOpen && (
+            <StartDmDialog
+              workspaceId={workspaceId}
+              selfId={user.id}
+              onClose={closeStartDm}
+              onStarted={(id, person) => {
+                setStartDmOpen(false)
+                openStartedDm(id, person)
+              }}
+              onWorkspaceStale={load}
+            />
+          )}
           {/* 自分の名前は、自分の設定の画面（S-08）への入り口。
               ログアウトは、自分の名前とステータスの行を作るかたまり 15 まで、ここにも仮に置く（S-08 にもある）。 */}
           <div className="ws-me">
@@ -967,6 +1159,20 @@ function NoticeBox({ userId, notice, onClose }: { userId: number; notice: Channe
 }
 
 // 会話の列の上：名前・説明・メンバーの数・「チャンネルから抜ける」（画面設計書の S-05）。
+// DM の見出し（画面設計書の S-05「DM を開いているとき」）。相手の表示名と「@〇〇」。人数・抜けるは出さない。
+function DmHeader({ dm, headingRef }: { dm: DmItem; headingRef: RefObject<HTMLHeadingElement | null> }) {
+  return (
+    <header className="ws-main-header">
+      <div className="ws-main-title">
+        {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（押したボタンが消えたあとの行き先）。 */}
+        <h2 ref={headingRef} tabIndex={-1}>
+          {dm.partner.displayName} <span className="sub">@{dm.partner.loginId}</span>
+        </h2>
+      </div>
+    </header>
+  )
+}
+
 function ConversationHeader({
   workspaceId,
   conversation,
