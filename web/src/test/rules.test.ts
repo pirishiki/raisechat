@@ -103,3 +103,219 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
     expect([...used].sort()).toEqual(Object.keys(allowed).sort())
   })
 })
+
+// 画面のコード（.ts・.tsx。テストを除く）と、設計書・サーバーのコードを、文字のまま全部読む。
+const screenSources = import.meta.glob<string>(
+  ['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**'],
+  { query: '?raw', import: 'default', eager: true },
+)
+const designDocs = import.meta.glob<string>(
+  ['../../../docs/features.md', '../../../docs/screen-design.md', '../../../docs/requirements.md'],
+  { query: '?raw', import: 'default', eager: true },
+)
+const serverSources = import.meta.glob<string>(['../../../server/internal/**/*.go', '!../../../server/**/*_test.go'], {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+})
+
+// 日本語の文字（ひらがな・カタカナ・漢字）。
+const JAPANESE = /[぀-ヿ一-鿿]/
+
+// JSX の文をつなぐときの、仮の印（コードには出てこない文字）。
+const TAG = '\u0001' // 外した飾りのタグ
+const NAME = '\u0002' // {…}（最後に「〇〇」にする）
+const SPACE = '\u0003' // {' '}（最後に空白にする）
+
+// 画面のコードから、画面に出す文を拾う（機能定義書の「2.2 画面に出す文」の「検査する画面の文」）。
+// 飾りのタグの開きと閉じの数が合わなかったファイル（対の見つけ方がずれると、文の区切りがずれて、検査が黙って通りうる）。
+const unbalancedFiles: string[] = []
+
+function screenTexts(code: string, path: string): string[] {
+  const texts: string[] = []
+  // JSX で空白 1 つを入れる書き方（{' '}）は、文字列として拾わず、印 SPACE にしておく（最後に空白に戻す）。
+  const spaced = code.replace(/\{\s*(['"])\s\1\s*\}/g, SPACE)
+  // ① 文字列とコメントを、1 回の読み取りで前から順に見分ける。
+  //    別々に消すと、文字列の中の「/*」「 //」をコメントの始まりとみなし、そこから先の文が消えて検査されない。
+  //    先に始まったほうが勝つので、文字列の中の「/*」は文字列のまま、コメントの中の「'」はコメントのままになる。
+  //    ・文字列：`…`（${…} は「〇〇」に置き換える。Q-76）・'…'・"…"。拾ったものは、あとで JSX の文を探すときに
+  //      邪魔にならないよう、空白に置き換えておく。
+  //    ・コメント（画面に出ない）は消す。「//」は、前が「:」や英数字のときは数えない（JSX の文の 'https://…' を消さないため）。
+  //    ・正規表現の書き方（/…/）も消す（画面に出ない。中の ` や ' を文字列の始まりと読み違えないため）。
+  //      割り算の「/」と見分けるため、前が ( , = : [ ! & | ? { } ; か return のときだけ正規表現とみなす。
+  const regexLiteral = String.raw`(?<=(?:[(,=:[!&|?{};]|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`
+  // 順に：`…`（1 つ目の組）・'…'（2 つ目）・"…"（3 つ目）・/* … */・// …・/…/。
+  const tokens = new RegExp(
+    ['`([^`]*)`', String.raw`'([^'\n]*)'`, String.raw`"([^"\n]*)"`, String.raw`\/\*[\s\S]*?\*\/`, String.raw`(?<![:\w])\/\/[^\n]*`, regexLiteral].join('|'),
+    'g',
+  )
+  const rest = spaced
+    .replace(tokens, (_whole, tpl?: string, single?: string, double?: string) => {
+      if (tpl === undefined && single === undefined && double === undefined) {
+        return ''
+      }
+      const text = tpl !== undefined ? tpl.replace(/\$\{[^}]*\}/g, '〇〇') : (single ?? double ?? '')
+      texts.push(text)
+      return ' '
+    })
+    // コメントを消したあとに残る空の {}（JSX のコメント {/* … */} の外側）は消す。
+    .replace(/\{\s*\}/g, '')
+  // ② JSX の文：1 つの文が、名前（{…}）や飾りのタグ（<strong> など）で分かれていても、1 つにつないでから拾う
+  //    （「<strong>{名前}</strong>さんとして参加します。」→「〇〇さんとして参加します。」。Q-76）。
+  //    ・中に {}<> を含まない {…} は、印 NAME にする（中に <> や入れ子の {} があるもの＝部品や関数は、文の区切りとして残す）。
+  //    ・そのあとで、文の中に置く飾りのタグを外して、印 TAG にする。リンク（a・Link）は、文とは別に押すものなので、区切りとして残す。
+  //    この順番は変えない：タグを先に外すと、{条件 && <span>オーナー</span>} の中に <> がなくなり、
+  //    中の文ごと NAME に飲みこまれて、検査されなくなる。
+  //    ただし、{条件 && <span>…</span>} のように、&&・?・:・( のすぐあとに置いた飾りのタグは、文の一部ではなく
+  //    条件で出す部品の根もとなので、外さずに区切りとして残す（開きは「>」、閉じは「<」）。
+  const named = rest.replace(/\{[^{}<>]*\}/g, NAME)
+  const decor = /<(\/?)(?:strong|span|em|b|code|kbd)(?:\s[^<>]*)?>/g
+  const opensAt = new Set<number>()
+  // 自分で閉じるタグ（<span … />）は、中に文を持たないので、深さを変えずに TAG にする。
+  const selfClosing = (tag: string) => tag.endsWith('/>')
+  for (const match of named.matchAll(decor)) {
+    if (match[1] === '' && !selfClosing(match[0]) && /(&&|\?|:|\()\s*$/.test(named.slice(0, match.index))) {
+      opensAt.add(match.index)
+    }
+  }
+  // 根もとのタグと対になる閉じタグを見つけるため、開きと閉じの深さを数える。
+  const rootDepths: number[] = []
+  let depth = 0
+  const joined = named.replace(decor, (tag: string, slash: string, offset: number) => {
+    if (selfClosing(tag)) {
+      return TAG
+    }
+    if (slash === '') {
+      depth++
+      if (opensAt.has(offset)) {
+        rootDepths.push(depth)
+        return '>'
+      }
+      return TAG
+    }
+    const isRoot = rootDepths.at(-1) === depth
+    depth--
+    if (isRoot) {
+      rootDepths.pop()
+      return '<'
+    }
+    return TAG
+  })
+  if (depth !== 0 || rootDepths.length !== 0) {
+    unbalancedFiles.push(path)
+  }
+  for (const match of joined.matchAll(/[>}]([^<>{}]*)[<{]/g)) {
+    // JSX の空白の決まり：改行をふくむ空白は、両側がどちらも文字のときだけ空白 1 つになり、
+    // 片側がタグ・{…}・{' '} のときは消える。改行をふくまない空白は、そのまま残る。
+    const text = match[1]
+      .replace(/\s*\n\s*/g, (gap, offset: number, whole: string) => {
+        const before = whole[offset - 1]
+        const after = whole[offset + gap.length]
+        const isText = (c: string | undefined) => c !== undefined && ![TAG, NAME, SPACE].includes(c)
+        return isText(before) && isText(after) ? ' ' : ''
+      })
+      .replaceAll(TAG, '')
+      .replaceAll(NAME, '〇〇')
+      .replaceAll(SPACE, ' ')
+    texts.push(text)
+  }
+  // 終わりの文字は問わない（「#〇〇 は削除されました」のように「。」で終えない文・ボタンの名前も、画面に出るため）。
+  return texts.map((text) => text.trim()).filter((text) => JAPANESE.test(text))
+}
+
+// 短い文（この文字数より短いもの）は、設計書の長い文の一部に、たまたま当たって通りやすい（「月」「見つかりません。」など）。
+// そこで、短い文は、設計書に「」でくくって同じ形で書いてあるときだけ通す。
+const SHORT_TEXT_LENGTH = 8
+
+// サーバーのコードから、画面に届く文を拾う（機能定義書の「2.2 画面に出す文」の「検査するサーバーの文」。Q-77）。
+function serverTexts(code: string): string[] {
+  const patterns = [/Message:\s*"([^"]+)"/g, /\bmsg\w+\s*=\s*"([^"]+)"/g, /writeChangeError\([^"\n]*"([^"]+)"/g]
+  return patterns.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter((text) => JAPANESE.test(text))
+}
+
+describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）', () => {
+  // なぜ：設計書にない文を画面に出す指摘が、レビューで 4 回続いた（かたまり 4・5・7）。
+  // 設計書にない文は、テストを書く人・レビューする人が確かめられない。文章の決まりだけだと、次に書くときにまた漏れる。
+  //
+  // 設計書に書かなくてよい文は、理由と一緒に、ここに書く（Q-79）。
+  const allowed: Record<string, string> = {
+    'useAuth は AuthProvider の中で使ってください': '作る人向けの間違いの知らせ（部品の置き方を間違えたときに、プログラムが止まる）。画面には出ない',
+    'useWorkspaces は WorkspacesProvider の中で使ってください': '作る人向けの間違いの知らせ（useAuth と同じ）。画面には出ない',
+    'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）':
+      'lib/tabMemory.ts の「ログアウトで消さない種類」の一覧に書いた理由（コードの中の説明）。画面には出ない',
+    '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す': '同じく、コードの中の説明',
+    'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す': '同じく、コードの中の説明',
+    'この仕組み自身が使う、ログアウトした回数（localStorage）': '同じく、コードの中の説明',
+    'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない': '同じく、コードの中の説明',
+    'メッセージの本文を見せられませんでした': 'messages/MessageBody.tsx の console.error の文（作る人向けの記録）。画面には出ない（画面には、書いたとおりの文字を出す。機能定義書の F-15「見せられなかったとき」）',
+  }
+
+  const docs = Object.values(designDocs).join('\n')
+  // 設計書にあるかの比べ方：
+  // ① 並んだ「〇〇〇〇」は 1 つの「〇〇」にまとめる（{名前}{する事} や、後ろに付く {条件 && '文'} は、設計書では 1 つの〇〇で書く。
+  //    {…} の中の文は、それだけで別に検査している）。
+  // ② 短い文（SHORT_TEXT_LENGTH より短い）は、「」でくくった同じ形があるときだけ通す（B1）。
+  // ③ 長い文は、〇〇もふくめて同じ形が、設計書のどこかにあれば通す（端の〇〇を外して比べると、
+  //    「送れませんでした。〇〇」が「送れませんでした。」だけで通ってしまうので、外さない）。
+  // どれも、文の最後の「。」の有無は見ない（Q-78）。
+  const inDocs = (text: string) => {
+    const normalized = text.replace(/(〇〇)+/g, '〇〇')
+    const candidates = [normalized, normalized.replace(/。$/, '')]
+    if (normalized.length < SHORT_TEXT_LENGTH) {
+      return candidates.some((t) => docs.includes(`「${t}」`))
+    }
+    return candidates.some((t) => docs.includes(t))
+  }
+
+  // 拾った文を、文ごとに、見つけたファイルと一緒にまとめる。
+  function collect(sources: Record<string, string>, pick: (code: string, path: string) => string[]): Map<string, string> {
+    const found = new Map<string, string>()
+    for (const [path, code] of Object.entries(sources)) {
+      for (const text of pick(code, path)) {
+        if (!found.has(text)) {
+          found.set(text, path)
+        }
+      }
+    }
+    return found
+  }
+  const screen = collect(screenSources, screenTexts)
+  const server = collect(serverSources, serverTexts)
+
+  it('コードと設計書を読めていて、文を拾えている', () => {
+    expect(unbalancedFiles, '飾りのタグの開きと閉じの対が合わない（screenTexts の対の見つけ方を直す）').toEqual([])
+    expect(Object.keys(designDocs)).toHaveLength(3)
+    expect(Object.keys(serverSources).length).toBeGreaterThan(10)
+    // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように、形ごとに 1 つずつ確かめる。
+    expect(screen.has('画面の表示に失敗しました。最初の画面から開き直してください。'), 'JSX の文').toBe(true)
+    expect(screen.has('ログアウトできませんでした。通信を確かめて、もう一度押してください。'), "'…' の文").toBe(true)
+    expect(screen.has('間違いが続いたため、ログインを止めています。あと約 〇〇 分で、また試せます。'), '`…` の文').toBe(true)
+    expect(screen.has('〇〇（@〇〇）さんとして参加します。'), 'タグと {…} をはさんだ JSX の文').toBe(true)
+    expect(server.has('もうログインしています'), 'サーバーの Message').toBe(true)
+    expect(server.has('表示名を入れてください'), 'サーバーの msg… の定数').toBe(true)
+    expect(server.has('このメッセージは直せません。'), 'サーバーの writeChangeError').toBe(true)
+    expect(screen.has('送れませんでした。〇〇'), '最後が ${…} の文').toBe(true)
+    expect(screen.has('#〇〇 は削除されました'), '「。」で終えない文').toBe(true)
+    expect(screen.has('オーナー'), '{条件 && <span>…</span>} の中の文').toBe(true)
+    expect(screen.has('（編集済み）'), '{条件 && (<span>…</span>)} の中の文').toBe(true)
+    // 拾い方が一部だけ壊れたときにも気づけるよう、下限は、拾った数の少し下に置く。
+    // 文を大きく減らして落ちたときは、拾い方が壊れていないことを確かめてから、下限を下げる。
+    expect(screen.size).toBeGreaterThanOrEqual(240)
+    expect(server.size).toBeGreaterThanOrEqual(62)
+  })
+
+  it('画面の文とサーバーの文は、全部、設計書にある（ないものは、設計書に書くか、上の一覧に理由を書く）', () => {
+    const missing: string[] = []
+    for (const [text, path] of [...screen, ...server]) {
+      if (allowed[text] === undefined && !inDocs(text)) {
+        missing.push(`${path.replace(/^(\.\.\/)+/, '')}: ${text}`)
+      }
+    }
+    expect(missing, '機能定義書・画面設計書・要件定義書のどれかに、一字一句そのまま書く').toEqual([])
+  })
+
+  it('一覧に書いた文は、まだコードにある（古い例外を残さない）', () => {
+    const gone = Object.keys(allowed).filter((text) => !screen.has(text) && !server.has(text))
+    expect(gone, '使わなくなった文は、上の一覧からも消す').toEqual([])
+  })
+})
