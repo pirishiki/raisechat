@@ -22,8 +22,14 @@ export type Message = {
   // 最後に編集・削除したときの、会話の「変わった回数」の番号。一度も変えていなければ 0（Q-93）。
   // 編集を始めたときのこの数を「版」として、保存のときに送る（Q-94）。
   changeSeq: number
-  // 消されたメッセージか（変わったものを聞いたとき・1 つを聞いたときだけ true になりうる。本文は空）。
+  // 消されたメッセージか（本文は空）。本流の一覧では、消されていない返信が残っている親だけが true で入る（F-14）。
   deleted: boolean
+  // スレッドの親の番号。本流のメッセージは null（F-14）。
+  parentId: number | null
+  // 消されていない返信の数（本流のメッセージだけ。Q-113）。
+  replyCount: number
+  // 消されていない返信のうち、一番新しいものの書いた時刻（ISO の形の文字）。返信がなければ null。
+  lastReplyAt: string | null
 }
 
 // 読んだメッセージのひとまとまり。messages は、いつも古い順。
@@ -65,7 +71,15 @@ function toMessage(v: unknown): Message | null {
       (typeof v.edited_at === 'string' && !Number.isNaN(Date.parse(v.edited_at)))
     ) ||
     !(v.change_seq === undefined || isCount(v.change_seq)) ||
-    !(v.deleted === undefined || typeof v.deleted === 'boolean')
+    !(v.deleted === undefined || typeof v.deleted === 'boolean') ||
+    // スレッドの項目も、ないとき（かたまり 8 より前の形）は「本流・返信なし」と読む。あって形が違うときは断る。
+    !(v.parent_id === undefined || v.parent_id === null || isId(v.parent_id)) ||
+    !(v.reply_count === undefined || isCount(v.reply_count)) ||
+    !(
+      v.last_reply_at === undefined ||
+      v.last_reply_at === null ||
+      (typeof v.last_reply_at === 'string' && !Number.isNaN(Date.parse(v.last_reply_at)))
+    )
   ) {
     return null
   }
@@ -80,6 +94,9 @@ function toMessage(v: unknown): Message | null {
     editedAt: typeof v.edited_at === 'string' ? v.edited_at : null,
     changeSeq: isCount(v.change_seq) ? v.change_seq : 0,
     deleted: v.deleted === true,
+    parentId: isId(v.parent_id) ? v.parent_id : null,
+    replyCount: isCount(v.reply_count) ? v.reply_count : 0,
+    lastReplyAt: typeof v.last_reply_at === 'string' ? v.last_reply_at : null,
     // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
     ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
@@ -151,17 +168,54 @@ export async function fetchMessages(
 }
 
 // メッセージを送る（F-11）。clientKey は、同じ送信が 2 回届いても 1 つしか入れないための合言葉。
+// parentId を付けると、そのメッセージのスレッドへの返信になる（F-14）。
 export async function sendMessage(
   workspaceId: number,
   conversationId: number,
   body: string,
   clientKey: string,
+  parentId?: number,
 ): Promise<ApiResult<Message>> {
   const result = await request<unknown>('POST', messagesPath(workspaceId, conversationId), {
     body,
     client_key: clientKey,
+    ...(parentId !== undefined ? { parent_id: parentId } : {}),
   })
   return convertResult(result, (data) => (isRecord(data) ? toMessage(data.message) : null))
+}
+
+// スレッドを読んだひとまとまり（F-14）。parent は親（消されていれば deleted が true）、messages は返信（古い順）。
+export type ThreadPage = MessagePage & { parent: Message }
+
+function toThreadPage(data: unknown): ThreadPage | null {
+  if (!isRecord(data)) {
+    return null
+  }
+  const page = toPage(data)
+  const parent = toMessage(data.parent)
+  // 親が返信のことはない（サーバーは見つかりませんで返す）。形の違う返事として扱う。
+  if (page === null || parent === null || parent.parentId !== null) {
+    return null
+  }
+  return { ...page, parent }
+}
+
+// スレッドの親と返信を聞く（F-14）。range の意味は fetchMessages と同じ（返信の通し番号で数える）。
+export async function fetchThread(
+  workspaceId: number,
+  conversationId: number,
+  parentId: number,
+  range: MessageRange,
+  signal?: AbortSignal,
+): Promise<ApiResult<ThreadPage>> {
+  const query = range.kind === 'latest' ? '' : `?${range.kind}=${range.seq}`
+  const result = await request<unknown>(
+    'GET',
+    `${messagesPath(workspaceId, conversationId)}/${parentId}/replies${query}`,
+    undefined,
+    signal,
+  )
+  return convertResult(result, toThreadPage)
 }
 
 // 会話の「変わった回数」の番号 after より後に編集・削除されたメッセージを聞く（Q-93）。

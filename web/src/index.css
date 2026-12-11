@@ -444,6 +444,116 @@ button.secondary {
   align-items: flex-start;
 }
 
+/* ---- スレッド（F-14・S-05「スレッドの列の細かいところ」） ---- */
+
+/* 本流のメッセージの下の「返信 〇〇 件」と「最後の返信 〇〇」。 */
+.msg-replies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+/* 「返信 〇〇 件」は、文字のリンクのような見た目のボタン（押すとスレッドの列が開く）。 */
+.msg-replies-button {
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--link);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.msg-replies-button:hover {
+  text-decoration: underline;
+}
+
+.msg-last-reply {
+  color: var(--text-sub);
+}
+
+/* 消されたが、返信が残っている親（Q-120）。薄い色の文。 */
+.msg-deleted {
+  margin: 0;
+  color: var(--text-sub);
+}
+
+/* スレッドの列。広い幅では、会話の列の右に 360px で並べる。 */
+.ws-thread {
+  flex: 0 0 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+}
+
+.ws-thread-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  /* 狭い幅で「スレッド」と「閉じる」が並びきらないときは、言葉の途中で折らずに「閉じる」を次の行へ送る。 */
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-thread-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ws-thread-header h2 {
+  margin: 0;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.ws-thread-header button {
+  white-space: nowrap;
+}
+
+.ws-thread-channel {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* スレッドの列の一番上の親。返信と区切る。 */
+.msg-thread-parent {
+  padding: 4px 0 8px;
+}
+
+/* 親の下の、区切りの線と「返信 〇〇 件」（日付の線と同じ形）。 */
+.msg-thread-count {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 12px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.msg-thread-count::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+/* スマホの幅では、会話の列の代わりに出す（Q-118）。列の幅いっぱいに使う。
+   会話の列は hidden で隠す（.ws-main の display: flex が hidden に勝たないように、ここで消す）。 */
+.ws-main[hidden] {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .ws-thread {
+    flex: 1;
+    border-left: none;
+  }
+}
+
 /* アバター（画像がないので、表示名の最初の 1 文字の丸）。 */
 .msg-avatar,
 .msg-avatar-space {
@@ -466,9 +576,11 @@ button.secondary {
   min-width: 0;
 }
 
+/* 名前・時刻・（編集済み）の行。狭い列で並びきらないときは、名前を 1 文字ずつに縮めず、うしろを次の行へ送る。 */
 .msg-meta {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  column-gap: 8px;
   align-items: baseline;
 }
 
@@ -654,6 +766,7 @@ button.secondary {
 .msg-actions button {
   padding: 2px 10px;
   font-size: 13px;
+  white-space: nowrap;
 }
 
 /* スマホの幅では、会話の列が細いので、右上に重ねると名前・本文を隠す。
@@ -663,6 +776,8 @@ button.secondary {
   .msg-actions {
     position: static;
     justify-content: flex-end;
+    /* ボタンが 3 つ（スレッドで返信・編集・削除）並びきらないときは、ボタンの言葉を折らずに次の行へ送る。 */
+    flex-wrap: wrap;
     max-height: 0;
     overflow: hidden;
     padding: 0;
@@ -693,6 +808,7 @@ button.secondary {
 
 /* 「（編集済み）」。時刻と同じ、小さく薄い文字。 */
 .msg-edited {
+  white-space: nowrap;
   font-size: 12px;
   color: var(--text-sub);
 }

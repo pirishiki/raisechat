@@ -58,11 +58,16 @@ type lockedTarget struct {
 	change int64
 	// kind は、会話の種類（channel か dm）。DM のメッセージは、オーナーも消せない（F-13）。
 	kind string
-	// 書いた人・今の本文・版・消されているか。
-	authorID  int64
-	body      string
+	// 書いた人・今の本文・本文の版・消されているか・スレッドの親（本流は 0）。
+	authorID int64
+	body     string
+	// bodyChangeSeq は、本文を最後に直したときの「変わった回数」の番号（Q-123）。
+	// 編集の「版が違えば断る」（Q-94）は、これと比べる（change_seq は、返信が入るだけでも進むため）。
+	bodyChangeSeq int64
+	// changeSeq は、今の版（返信の出入りでも進む）。
 	changeSeq int64
 	deleted   bool
+	parentID  int64
 }
 
 // lockTarget は、編集・削除の鍵を、決まった順に取る（DB 設計書の「5. 同時に起きたときの決まり」）。
@@ -110,11 +115,11 @@ func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversatio
 	}
 
 	err = tx.QueryRow(ctx,
-		`SELECT user_id, body, change_seq, deleted_at IS NOT NULL
+		`SELECT user_id, body, body_change_seq, change_seq, deleted_at IS NOT NULL, COALESCE(parent_id, 0)
 		   FROM messages
 		  WHERE id = $1 AND conversation_id = $2
 		    FOR NO KEY UPDATE`,
-		messageID, conversationID).Scan(&t.authorID, &t.body, &t.changeSeq, &t.deleted)
+		messageID, conversationID).Scan(&t.authorID, &t.body, &t.bodyChangeSeq, &t.changeSeq, &t.deleted, &t.parentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrMessageNotFound
 	}
@@ -170,7 +175,11 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 		}
 		return Edited{Message: current}, nil
 	}
-	if t.changeSeq != base {
+	// 画面が編集を始めたあとに、本文が直されていたら断る。base は、画面が編集を始めたときの change_seq。
+	//   - 本文を最後に直した番号が base より大きい → その後に誰かが直した（Q-94）
+	//   - base が今の change_seq より大きい → ありえない版（でたらめな版）
+	// 返信が入って change_seq だけが進んだ親は、本文の番号が base 以下・base が今の版以下のままなので断らない（Q-123）。
+	if t.bodyChangeSeq > base || base > t.changeSeq {
 		current, err := s.readOne(ctx, tx, conversationID, messageID)
 		if err != nil {
 			return Edited{}, err
@@ -180,7 +189,7 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 
 	// edited_at は DB の時計の「今」（clock_timestamp。まとまりの始まりの時刻ではなく、書いた瞬間）。
 	if _, err := tx.Exec(ctx,
-		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3 WHERE id = $1`,
+		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3, body_change_seq = $3 WHERE id = $1`,
 		messageID, body, t.change); err != nil {
 		return Edited{}, fmt.Errorf("メッセージを直せません: %w", err)
 	}
@@ -238,21 +247,25 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 		messageID, t.change); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}
+	if t.parentID != 0 {
+		// 返信を消したら、親の「返信 n 件」が変わる。親の版も同じ番号にして、変わったものの読み込みで届ける（Q-114）。
+		// 親の行は、返信の行のあとに書き換える（返信を入れる処理は、会話の行の鍵のあとに親だけを書き換えるので、
+		// 2 つの処理が、親と返信の行の鍵を逆の順で待ち合うことはない。どちらも先に会話の行の鍵で並ぶ）。
+		if _, err := tx.Exec(ctx, `UPDATE messages SET change_seq = $2 WHERE id = $1`, t.parentID, t.change); err != nil {
+			return Deleted{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
 	}
 	return Deleted{Changed: true, Change: t.change}, nil
 }
 
-// selectOne は、メッセージ 1 つを、消されたものも含めて読む SQL。
-const selectOne = `SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
-                          m.edited_at, m.change_seq, m.deleted_at IS NOT NULL
-                     FROM messages m
-                     JOIN users u ON u.id = m.user_id`
+// selectOne は、メッセージを、消されたものも含めて読む SQL（返信の数・最後の返信の時刻つき）。
+const selectOne = `SELECT ` + messageColumns + ` ` + messageFrom
 
 func scanOne(row pgx.Row, m *Message) error {
-	return row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
-		&m.EditedAt, &m.ChangeSeq, &m.Deleted)
+	return row.Scan(messageDest(m)...)
 }
 
 // readOne は、まとまりの中で、メッセージ 1 つを読む。
@@ -302,7 +315,7 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 		return ChangePage{}, err
 	}
 
-	// スレッドの返信（かたまり 8）も、ここに入る。返信の出し方は、かたまり 8 で画面が決める。
+	// スレッドの返信も、ここに入る（ParentID つき）。返信が入った・消えた親も、版が進むので入る（Q-114）。
 	// 「change_seq > 0」は、結果を変えない（$2 は 0 以上）。部分索引 messages_change_idx（WHERE change_seq > 0）を
 	// 使えるようにするための条件。同じ文を何度も使うと、$2 の値を見ない計画になり、$2 からは索引の条件を証明できないため。
 	rows, err := tx.Query(ctx,
@@ -311,11 +324,7 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
-		var m Message
-		err := scanOne(row, &m)
-		return m, err
-	})
+	list, err := collectMessages(rows)
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
 	}
@@ -329,7 +338,15 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 
 	page := ChangePage{Messages: list, LastChange: lastChange}
 	if len(list) > ChangePageSize {
-		page.Messages = list[:ChangePageSize]
+		// 返信を消すと、返信と親の 2 行が同じ番号になる（Q-114）。区切りがその 2 行の間に来ると、画面は
+		// 「返った一番大きい番号より後」を聞き直すので、もう片方を取りこぼす。区切りの次の行（多く読んだ 1 件）と
+		// 同じ番号の行は、このひとまとまりに入れず、次に回す（同じ番号の行は 2 つまでなので、必ず 1 行以上残る）。
+		cut := list[ChangePageSize].ChangeSeq
+		n := ChangePageSize
+		for n > 0 && list[n-1].ChangeSeq == cut {
+			n--
+		}
+		page.Messages = list[:n]
 		page.HasMore = true
 	}
 	if page.Messages == nil {

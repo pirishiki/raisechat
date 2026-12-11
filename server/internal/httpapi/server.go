@@ -73,6 +73,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
 	// メッセージの編集・削除（F-13・A-01）。1 つを読むのは、覚えてある編集中の文のメッセージを確かめるため。
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}", msg.get)
+	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/replies", msg.replies)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/edit", msg.edit)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/delete", msg.remove)
 	// チャンネル（F-22・F-23・F-33・A-06）。作る・削除はオーナーだけ。

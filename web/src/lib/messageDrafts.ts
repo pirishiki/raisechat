@@ -8,9 +8,24 @@
 // 覚える場所は sessionStorage（このタブだけ・タブを閉じると消える）。人ごとに名前を分け、別の人には出さない。
 // sessionStorage に書けないとき（入れ物がいっぱい・ブラウザの設定で止められている）は、ページの中（下の memory）に覚える。
 // このときは、会話を移って戻っても残るが、読み込み直すと消える。
+//
+// 覚える単位は「場所」：会話の本流（会話の番号）か、スレッド（会話の番号と親の番号。F-14「返信の書きかけ」）。
+// スレッドの分は、本流の分とは別に覚える。会話ごとに残りを集める・消す処理（チャンネルの削除・抜ける・退出の枠）は、
+// その会話のスレッドの分もまとめて扱う（下の threadPlacesOf・clearMessageDraft）。
 
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
+
+// 書きかけを覚える場所。数は会話の本流、{ conversationId, parentId } はスレッド。
+export type DraftPlace = number | { conversationId: number; parentId: number }
+
+// 場所を、覚えるときの名前（表の鍵）にする。本流は「7」、スレッドは「7/123」。
+function placeKey(place: DraftPlace): string {
+  return typeof place === 'number' ? String(place) : `${place.conversationId}/${place.parentId}`
+}
+
+// 鍵の形（本流か、スレッド）。形の違う鍵は、覚えていないものとして扱う。
+const PLACE_KEY_PATTERN = /^[1-9]\d*(\/[1-9]\d*)?$/
 
 export type MessageDraft = {
   // 入力欄に入っている文（入れたまま）。
@@ -174,7 +189,7 @@ function readEntries(userId: number): Map<string, Stored> {
     const data: unknown = raw === null ? null : JSON.parse(raw)
     if (isRecord(data)) {
       for (const [key, value] of Object.entries(data)) {
-        if (/^[1-9]\d*$/.test(key)) {
+        if (PLACE_KEY_PATTERN.test(key)) {
           const draft = toDraft(value)
           if (!isEmpty(draft)) {
             // 回数がない（前の版が覚えた）・形が違うときは 0（ログアウトがあれば、その前に書いたものとして扱う）。
@@ -212,30 +227,40 @@ function storeEntries(userId: number, all: Map<string, Stored>): void {
   }
 }
 
-export function readMessageDraft(userId: number, conversationId: number): MessageDraft {
-  return readAll(userId).get(String(conversationId)) ?? NONE
+export function readMessageDraft(userId: number, place: DraftPlace): MessageDraft {
+  return readAll(userId).get(placeKey(place)) ?? NONE
+}
+
+// その会話のスレッドのうち、何か覚えてある場所を、親の番号の順で返す。
+export function threadPlacesOf(userId: number, conversationId: number): { conversationId: number; parentId: number }[] {
+  const prefix = `${conversationId}/`
+  return [...readAll(userId).keys()]
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => ({ conversationId, parentId: Number(key.slice(prefix.length)) }))
+    .sort((a, b) => a.parentId - b.parentId)
 }
 
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
-export function writeMessageDraft(userId: number, conversationId: number, given: MessageDraft): boolean {
+export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft): boolean {
+  const key = placeKey(place)
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
   if (isClosed(userId)) {
     return true
   }
   // 省かれた編集の分は、覚えてある分を残す（入力欄の書きかけだけを書き直す処理が、編集中の文を消さないように）。
-  const draft = withKeptEdits(given, readAll(userId).get(String(conversationId)))
+  const draft = withKeptEdits(given, readAll(userId).get(key))
   try {
     // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
     // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
     const all = readEntries(userId)
     if (isEmpty(draft)) {
       // 何も残っていない会話の分は、持たない。
-      all.delete(String(conversationId))
+      all.delete(key)
     } else {
       // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
-      all.set(String(conversationId), { draft, n: logoutCount(userId) })
+      all.set(key, { draft, n: logoutCount(userId) })
     }
     storeEntries(userId, all)
     memory.delete(userId)
@@ -249,7 +274,7 @@ export function writeMessageDraft(userId: number, conversationId: number, given:
       mine = new Map()
       memory.set(userId, mine)
     }
-    mine.set(String(conversationId), {
+    mine.set(key, {
       // 編集の分は、あるときだけ付ける（sessionStorage から読んだときと同じ形にそろえる）。
       draft: makeDraft(draft.body, draft.pending, draft.returnedError, {
         ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
@@ -284,48 +309,119 @@ export function draftBodyApartFromPending(draft: MessageDraft): string {
 // 覚えてある合言葉が違うときは、何もしない（もう別の送信になっている）。戻したあとの書きかけを返す。
 // 入力欄に別の文が残っていたら、戻す文のあとに改行を入れて続ける（どちらの文も捨てない）。
 // error は、断られた理由。文と一緒に覚えて、その会話を次に開いたときにも出せるようにする。
-export function returnPendingToDraft(userId: number, conversationId: number, clientKey: string, error?: string): MessageDraft {
-  const draft = readMessageDraft(userId, conversationId)
+export function returnPendingToDraft(userId: number, place: DraftPlace, clientKey: string, error?: string): MessageDraft {
+  const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return draft
   }
   const rest = draftBodyApartFromPending(draft)
   const next = makeDraft(rest === '' ? draft.pending.body : `${draft.pending.body}\n${rest}`, null, error)
-  writeMessageDraft(userId, conversationId, next)
+  writeMessageDraft(userId, place, next)
   return next
 }
 
 // 送った文（薄いメッセージ）を捨てる（「取り消す」を押したとき。Q-39）。入力欄の書きかけは残す。
 // 覚えてある合言葉が違うときは、何もしない。
-export function discardPending(userId: number, conversationId: number, clientKey: string): void {
-  const draft = readMessageDraft(userId, conversationId)
+export function discardPending(userId: number, place: DraftPlace, clientKey: string): void {
+  const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return
   }
-  writeMessageDraft(userId, conversationId, { body: draftBodyApartFromPending(draft), pending: null })
+  writeMessageDraft(userId, place, { body: draftBodyApartFromPending(draft), pending: null })
 }
 
 // 送れた送信の分だけを、覚えてある書きかけから消す。
 // 覚えてある合言葉が、送れた合言葉と違うときは、何もしない（返事を待っている間に書いた、別の書きかけ。消さない）。
 // 同じときは、合言葉を忘れる。文は、送った文のままなら消し、書き換えてあれば残す。
-export function forgetSentMessage(userId: number, conversationId: number, clientKey: string): void {
-  const draft = readMessageDraft(userId, conversationId)
+export function forgetSentMessage(userId: number, place: DraftPlace, clientKey: string): void {
+  const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return
   }
   const body = cleanBody(draft.body) === draft.pending.body ? '' : draft.body
-  writeMessageDraft(userId, conversationId, { body, pending: null })
+  writeMessageDraft(userId, place, { body, pending: null })
 }
 
-// その会話の書きかけを、全部消す。
+// その会話の書きかけを、全部消す（その会話のスレッドの分も。F-14「会話が使えなくなったとき」）。
 export function clearMessageDraft(userId: number, conversationId: number): void {
+  for (const place of threadPlacesOf(userId, conversationId)) {
+    writeMessageDraft(userId, place, EMPTY)
+  }
   writeMessageDraft(userId, conversationId, EMPTY)
 }
 
+// スレッドの親が消えた・見つからなくなったとき（F-14「親が消えたあとの返信」）、そのスレッドに残っている文
+// （送って「送れた」と分かっていない文・入力欄の書きかけ・編集中の文）を、「行き場のなくなった文」に移す。
+// 知らせの枠（「このメッセージは削除されました。書いていた文がありました。…」）に出し、「閉じる」まで覚える。
+// messageId は、枠の印に使う番号（親の番号）。移した文があれば true。
+// keepPendingKey：この合言葉の送信は、まだ返事を待っている。動かさずに残し、送信の結果に任せる
+// （親が消えていたらサーバーが断り、そのとき移す。送れていたら、その返信は残る。先に移すと、送れたのに知らせの枠にも残り、
+//  送り直すと同じ返信が 2 つできる）。
+export function moveThreadDraftToLost(
+  userId: number,
+  place: DraftPlace,
+  messageId: number,
+  keepPendingKey: string | null = null,
+): boolean {
+  const draft = readMessageDraft(userId, place)
+  const lost = [...(draft.lostEdits ?? [])]
+  const keep = draft.pending !== null && draft.pending.clientKey === keepPendingKey ? draft.pending : null
+  // 送った文・入力欄の文・編集中の文の順に、空でないものを移す（同じ文が 2 度来たら、1 つにまとめる）。
+  const texts = [keep === null ? (draft.pending?.body ?? '') : '', draftBodyApartFromPending(draft), draft.edit?.body ?? '']
+  let moved = false
+  for (const body of texts) {
+    if (body.trim() === '') {
+      continue
+    }
+    const item = { messageId, body }
+    if (!lost.some((l) => sameLost(l, item))) {
+      lost.push(item)
+      moved = true
+    }
+  }
+  writeMessageDraft(userId, place, { body: '', pending: keep, edit: null, lostEdits: lost })
+  return moved
+}
+
+// 本流の列に出す、閉じたスレッドの「行き場のなくなった文」。開いているスレッド（openParentId）の分は、その列が出すので除く。
+export function threadLostEditsOf(
+  userId: number,
+  conversationId: number,
+  openParentId: number | null,
+): { place: { conversationId: number; parentId: number }; lost: LostEdit }[] {
+  // 画面を描くたび・入力のたびに呼ばれるので、覚える場所は 1 回だけ読む。
+  const all = readAll(userId)
+  const prefix = `${conversationId}/`
+  const out: { place: { conversationId: number; parentId: number }; lost: LostEdit }[] = []
+  const keys = [...all.keys()].filter((key) => key.startsWith(prefix))
+  for (const key of keys) {
+    const parentId = Number(key.slice(prefix.length))
+    if (parentId === openParentId) {
+      continue
+    }
+    for (const lost of all.get(key)?.lostEdits ?? []) {
+      out.push({ place: { conversationId, parentId }, lost })
+    }
+  }
+  // 親の番号の順（threadPlacesOf と同じ並び。同じ中身なら同じ文字になり、画面を描き直さない）。
+  return out.sort((a, b) => a.place.parentId - b.place.parentId)
+}
+
+// 閉じたスレッドのうち、まだ行き場のある文（入力欄の書きかけ・送った文・編集中の文）が残っている親の番号。
+// 本流の列が、開いたときに、その親がまだあるかを確かめるのに使う（離れている間に消されていたら、文を移す）。
+export function threadParentsWithText(userId: number, conversationId: number): number[] {
+  return threadPlacesOf(userId, conversationId)
+    .filter((place) => {
+      const draft = readMessageDraft(userId, place)
+      return draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null
+    })
+    .map((place) => place.parentId)
+}
+
 // 編集中の文を覚える・消す（null）。入力欄の書きかけと送っている文は、そのまま残す。覚えられたら true。
-export function writeEditDraft(userId: number, conversationId: number, edit: EditDraft | null): boolean {
-  const draft = readMessageDraft(userId, conversationId)
-  return writeMessageDraft(userId, conversationId, { ...draft, edit })
+export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null): boolean {
+  const draft = readMessageDraft(userId, place)
+  return writeMessageDraft(userId, place, { ...draft, edit })
 }
 
 // 編集中のメッセージが消されたとき、編集中の文を「行き場のなくなった文」に移す（F-13）。
@@ -336,15 +432,15 @@ export function writeEditDraft(userId: number, conversationId: number, edit: Edi
 // 例：保存の返事を待つ間に会話を移り、戻った画面で同じメッセージの編集を書き足したあと、
 // 古い画面の返事と新しい画面の確かめの両方が「消されていた」と知る。先の文と書き足した文は別の文なので、両方を出す。
 // まったく同じ文（同じメッセージ・同じ本文）が 2 度来たときだけ、1 つにまとめる。
-export function moveEditToLost(userId: number, conversationId: number, messageId: number): boolean {
-  const draft = readMessageDraft(userId, conversationId)
+export function moveEditToLost(userId: number, place: DraftPlace, messageId: number): boolean {
+  const draft = readMessageDraft(userId, place)
   const edit = draft.edit ?? null
   if (edit === null || edit.messageId !== messageId) {
     return false
   }
   const lost = draft.lostEdits ?? []
   const keep = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
-  writeMessageDraft(userId, conversationId, {
+  writeMessageDraft(userId, place, {
     ...draft,
     edit: null,
     lostEdits: keep ? [...lost, { messageId, body: edit.body }] : lost,
@@ -358,9 +454,9 @@ export function sameLost(a: LostEdit, b: LostEdit): boolean {
 }
 
 // 行き場のなくなった文の知らせを「閉じる」（その文だけを捨てる。同じメッセージのほかの文は残す）。
-export function dismissLostEdit(userId: number, conversationId: number, target: LostEdit): void {
-  const draft = readMessageDraft(userId, conversationId)
-  writeMessageDraft(userId, conversationId, {
+export function dismissLostEdit(userId: number, place: DraftPlace, target: LostEdit): void {
+  const draft = readMessageDraft(userId, place)
+  writeMessageDraft(userId, place, {
     ...draft,
     lostEdits: (draft.lostEdits ?? []).filter((l) => !sameLost(l, target)),
   })

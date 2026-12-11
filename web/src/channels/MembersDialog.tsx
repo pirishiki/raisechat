@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { fetchChannelMembers, inviteToChannel, type ChannelMembers, type Person } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -97,7 +97,9 @@ export function MembersDialog({
   // フォーカスがどこにもなくなると、Esc も Tab も、この窓に届かなくなる。画面を書き直すたびに確かめて、見出しへ戻す。
   // 「窓の外にある」ときも戻す（窓が開いている間、フォーカスは窓の中にあるはず）。
   const dialogRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
+  // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
+  // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
+  useLayoutEffect(() => {
     const dialog = dialogRef.current
     if (dialog !== null && !dialog.contains(document.activeElement)) {
       headingRef.current?.focus()

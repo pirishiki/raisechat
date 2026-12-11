@@ -8,7 +8,7 @@
 //
 // 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
 
-import { draftBodyApartFromPending, readMessageDraft } from './messageDrafts.ts'
+import { draftBodyApartFromPending, readMessageDraft, threadPlacesOf, type DraftPlace } from './messageDrafts.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type ChannelNotice = {
@@ -163,10 +163,15 @@ export function hasChannelNotice(notices: ChannelNotice[], notice: ChannelNotice
 // その会話に残っている文（送って、まだ「送れた」と分かっていない文・入力欄の書きかけ・編集中の文・
 // 編集中にメッセージが消されて行き場のなくなった文。F-13・Q-95）。なければ空の文字。
 // いくつもあるときは、その順に、改行でつなぐ（どれも捨てない）。
+// その会話のスレッドに残っている文も、本流の分のあとに、親の番号の順でつなぐ（F-14「会話が使えなくなったとき」）。
 export function leftoverText(userId: number, conversationId: number): string {
-  const draft = readMessageDraft(userId, conversationId)
-  const rest = draftBodyApartFromPending(draft)
-  return [draft.pending?.body ?? '', rest, draft.edit?.body ?? '', ...(draft.lostEdits ?? []).map((l) => l.body)]
+  const places: DraftPlace[] = [conversationId, ...threadPlacesOf(userId, conversationId)]
+  return places
+    .flatMap((place) => {
+      const draft = readMessageDraft(userId, place)
+      const rest = draftBodyApartFromPending(draft)
+      return [draft.pending?.body ?? '', rest, draft.edit?.body ?? '', ...(draft.lostEdits ?? []).map((l) => l.body)]
+    })
     .filter((part) => part !== '')
     .join('\n')
 }

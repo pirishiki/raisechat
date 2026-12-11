@@ -41,8 +41,23 @@ type messageResponse struct {
 	// 最後に編集・削除したときの、会話の「変わった回数」の番号（一度も変えていなければ 0。Q-93）。
 	// 画面は、編集を始めたときのこの数を、保存のときに base として送る（Q-94）。
 	ChangeSeq int64 `json:"change_seq"`
-	// 消されたメッセージか（変わったものを聞いたとき・1 つを聞いたときだけ true になりうる。本文は空）。
+	// 消されたメッセージか（本文は空）。本流の一覧では、消されていない返信が残っている親だけが true で入る（F-14）。
 	Deleted bool `json:"deleted"`
+	// スレッドの親の番号。本流のメッセージは null（F-14）。
+	ParentID *int64 `json:"parent_id"`
+	// 消されていない返信の数（本流のメッセージだけ。返信は 0。Q-113）。
+	ReplyCount int `json:"reply_count"`
+	// 消されていない返信のうち、一番新しいものの書いた時刻（世界共通の時刻）。返信がなければ null。
+	LastReplyAt *string `json:"last_reply_at"`
+}
+
+// threadResponse は、スレッドを読んだ返事（F-14）。
+type threadResponse struct {
+	Parent     messageResponse   `json:"parent"`
+	Messages   []messageResponse `json:"messages"`
+	HasOlder   bool              `json:"has_older"`
+	HasNewer   bool              `json:"has_newer"`
+	LastChange int64             `json:"last_change"`
 }
 
 type messageListResponse struct {
@@ -71,10 +86,10 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 	if m.UserID == viewerID {
 		clientKey = m.ClientKey
 	}
-	var editedAt *string
-	if m.EditedAt != nil {
-		s := m.EditedAt.UTC().Format(time.RFC3339Nano)
-		editedAt = &s
+	var parentID *int64
+	if m.ParentID != 0 {
+		id := m.ParentID
+		parentID = &id
 	}
 	return messageResponse{
 		ClientKey: clientKey,
@@ -83,11 +98,23 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		User:      messageUserResponse{ID: m.UserID, DisplayName: m.UserDisplayName, LoginID: m.UserLoginID},
 		Body:      m.Body,
 		// 時刻は、世界共通の時刻（UTC）で返す。見ている人の時計に直すのは、画面の仕事。
-		CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339Nano),
-		EditedAt:  editedAt,
-		ChangeSeq: m.ChangeSeq,
-		Deleted:   m.Deleted,
+		CreatedAt:   m.CreatedAt.UTC().Format(time.RFC3339Nano),
+		EditedAt:    formatTime(m.EditedAt),
+		ChangeSeq:   m.ChangeSeq,
+		Deleted:     m.Deleted,
+		ParentID:    parentID,
+		ReplyCount:  m.ReplyCount,
+		LastReplyAt: formatTime(m.LastReplyAt),
 	}
+}
+
+// formatTime は、時刻を世界共通の時刻の文字にする。nil は nil のまま（返事では null）。
+func formatTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339Nano)
+	return &s
 }
 
 // toMessageResponses は、メッセージの並びを返事の形に直す。0 件のときも、null ではなく空の一覧にする。
@@ -375,7 +402,20 @@ func (h *messageHandlers) remove(w http.ResponseWriter, r *http.Request) {
 type sendMessageRequest struct {
 	Body      string `json:"body"`
 	ClientKey string `json:"client_key"`
+	// 返信先（スレッドの親）の番号。ない・null なら本流に送る（F-14）。
+	// 数でないもの（文字・true・小数）は、読み込みで失敗して 400 になる。
+	ParentID *int64 `json:"parent_id"`
 }
+
+// スレッドで足した、エラーの種類（F-14）。
+const (
+	// 返信先が、その会話にない。
+	codeParentNotFound = "parent_not_found"
+	// 返信先が返信（返信への返信）。
+	codeParentIsReply = "parent_is_reply"
+	// 返信先が消されていて、消されていない返信も残っていない（Q-116）。
+	codeParentDeleted = "parent_deleted"
+)
 
 // send は、会話にメッセージを送る（F-11）。
 // 新しく入れたら 201、同じ合言葉が前にも届いていて前のものを返すときは 200。返事の中身は同じ形。
@@ -394,7 +434,18 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sent, err := h.service.Send(r.Context(), user.ID, workspaceID, conversationID, req.Body, req.ClientKey)
+	if req.ParentID != nil && *req.ParentID <= 0 {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
+	}
+
+	var sent message.Sent
+	var err error
+	if req.ParentID != nil {
+		sent, err = h.service.Reply(r.Context(), user.ID, workspaceID, conversationID, *req.ParentID, req.Body, req.ClientKey)
+	} else {
+		sent, err = h.service.Send(r.Context(), user.ID, workspaceID, conversationID, req.Body, req.ClientKey)
+	}
 	var verr *message.ValidationError
 	switch {
 	case errors.As(err, &verr):
@@ -425,6 +476,26 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 			Message: "このメッセージは削除されました。送れませんでした。",
 		})
 		return
+	case errors.Is(err, message.ErrParentNotFound):
+		// 「見つかりません」（404 の not_found）と分ける。画面は、会話ごと見つからないのではなく、
+		// スレッドだけを閉じる形にする（F-14「返信先が見つからない」）。
+		writeError(w, http.StatusNotFound, errorResponse{
+			Code:    codeParentNotFound,
+			Message: "返信先のメッセージが見つかりません。送れませんでした。",
+		})
+		return
+	case errors.Is(err, message.ErrParentIsReply):
+		writeError(w, http.StatusUnprocessableEntity, errorResponse{
+			Code:    codeParentIsReply,
+			Message: "このメッセージには返信できません。送れませんでした。",
+		})
+		return
+	case errors.Is(err, message.ErrParentDeleted):
+		writeError(w, http.StatusConflict, errorResponse{
+			Code:    codeParentDeleted,
+			Message: "返信先のメッセージは削除されました。送れませんでした。",
+		})
+		return
 	case errors.Is(err, message.ErrClientKeyMismatch):
 		writeError(w, http.StatusConflict, errorResponse{
 			Code:    codeClientKeyMismatch,
@@ -448,11 +519,76 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 	// 読める人に、「新しいメッセージが入った」と知らせる（機能定義書の 2.1）。
 	// 2 回目の送信（前のものを返すとき）でも、もう一度知らせる。
 	// 1 回目の知らせが届いていなかった画面があっても、ここで取り直せる。
-	h.realtime.messageCreated(r.Context(), workspaceID, conversationID, sent.Message.Seq)
+	// 返信は、本流の通し番号の取り直しを動かさないよう、message ではなく message_changed で知らせる
+	// （親の「返信 n 件」が変わった。開いているスレッドは、それを見て返信を取り直す。Q-114）。
+	if req.ParentID != nil {
+		h.realtime.messageChanged(r.Context(), workspaceID, conversationID, sent.Change)
+	} else {
+		h.realtime.messageCreated(r.Context(), workspaceID, conversationID, sent.Message.Seq)
+	}
 
 	status := http.StatusCreated
 	if sent.Replayed {
 		status = http.StatusOK
 	}
 	writeJSON(w, status, messageSentResponse{Message: toMessageResponse(sent.Message, user.ID)})
+}
+
+// replies は、スレッドの親と返信を返す（F-14）。
+//   - 何も付けない：新しい 50 件
+//   - ?before=N：通し番号 N より古い 50 件
+//   - ?after=N：通し番号 N より新しい分を、古いほうから 50 件まで
+//
+// 親がない・ほかの会話・返信を指したときは、404（見つかりません）。
+// 親が消されて返信も残っていないときは、失敗にせず、消された親と空の一覧を返す（画面が「削除されました」と出す）。
+func (h *messageHandlers) replies(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	workspaceID, conversationID, parentID, ok := messagePath(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	hasBefore, hasAfter := query.Has("before"), query.Has("after")
+	badRequest := func() {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+	}
+	// 2 つ付けた・同じ名前を 2 つ付けた呼び出しは、どのつもりか決められないので断る（本流の読み込みと同じ）。
+	if (hasBefore && hasAfter) || len(query["before"]) > 1 || len(query["after"]) > 1 {
+		badRequest()
+		return
+	}
+
+	var page message.ThreadPage
+	var err error
+	switch {
+	case hasBefore:
+		seq, valid := parseSeq(query.Get("before"), 1)
+		if !valid {
+			badRequest()
+			return
+		}
+		page, err = h.service.ThreadBefore(r.Context(), user.ID, workspaceID, conversationID, parentID, seq)
+	case hasAfter:
+		seq, valid := parseSeq(query.Get("after"), 0)
+		if !valid {
+			badRequest()
+			return
+		}
+		page, err = h.service.ThreadAfter(r.Context(), user.ID, workspaceID, conversationID, parentID, seq)
+	default:
+		page, err = h.service.Thread(r.Context(), user.ID, workspaceID, conversationID, parentID)
+	}
+	if !writeMessageReadError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, threadResponse{
+		Parent:     toMessageResponse(page.Parent, user.ID),
+		Messages:   toMessageResponses(page.Messages, user.ID),
+		HasOlder:   page.HasOlder,
+		HasNewer:   page.HasNewer,
+		LastChange: page.LastChange,
+	})
 }

@@ -1382,3 +1382,53 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus()
   })
 })
+
+// ======================================================================
+// DM のスレッド（かたまり 8 と 11 を合わせたとき。F-14「会話の本流」：返信は、チャンネルや DM の本流には出ない）
+// ======================================================================
+
+describe('DM のスレッド（F-14・画面設計書 S-05「スレッドの列の細かいところ」）', () => {
+  const REPLIES = 'GET /api/workspaces/3/conversations/20/messages/1/replies'
+  const thread = (parentText: string, replyText: string) => ({
+    parent: { ...mk(1, jiroP, parentText), parent_id: null, reply_count: 1, last_reply_at: mk(2, jiroP, '').created_at },
+    messages: [{ ...mk(2, jiroP, replyText), parent_id: 1, reply_count: 0, last_reply_at: null }],
+    has_older: false,
+    has_newer: false,
+    last_change: 0,
+  })
+
+  it('DT1 DM の「スレッドで返信」で列が開く：見出しの下は相手の表示名（「#」なし）。オーナーでも相手の返信に「削除」は出ない。返信の入力欄がある', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld({ isOwner: true, dms: [dm(20, jiroP)], msgs: { 20: [mk(1, jiroP, 'DM の親')] } })
+    w.on(REPLIES, () => json(200, thread('DM の親', 'DM の返信')))
+    await open(w, '/w/3/c/20')
+    await screen.findByText('DM の親')
+
+    await user.click(await actionButton(user, rowWith('DM の親'), 'スレッドで返信'))
+
+    const column = await screen.findByRole('complementary', { name: 'スレッド' })
+    expect(currentLocation()).toBe('/w/3/c/20?thread=1')
+    expect(within(column).getByText('鈴木 次郎', { selector: '.ws-thread-channel' })).toBeInTheDocument()
+    expect(within(column).queryByText(/#/)).not.toBeInTheDocument()
+    const reply = await within(column).findByText('DM の返信')
+    const replyRow = reply.closest('li')
+    if (replyRow === null) {
+      throw new Error('返信の行がない')
+    }
+    await user.hover(replyRow)
+    await user.click(replyRow)
+    expect(within(replyRow).queryByRole('button', { name: '削除' })).not.toBeInTheDocument()
+    expect(within(column).getByRole('textbox', { name: '返信' })).toBeInTheDocument()
+  })
+
+  it('DT2 相手がいない DM のスレッド：返信の入力欄の代わりに「この人はワークスペースにいません」', async () => {
+    const w = makeWorld({ dms: [dm(20, jiroP, false)], msgs: { 20: [mk(1, jiroP, 'DM の親')] } })
+    w.on(REPLIES, () => json(200, thread('DM の親', 'DM の返信')))
+    await open(w, '/w/3/c/20?thread=1')
+
+    const column = await screen.findByRole('complementary', { name: 'スレッド' })
+    await within(column).findByText('DM の返信')
+    expect(within(column).getByText(PARTNER_GONE_BOX)).toBeInTheDocument()
+    expect(within(column).queryByRole('textbox', { name: '返信' })).not.toBeInTheDocument()
+  })
+})

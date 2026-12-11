@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { joinChannel } from '../api/channels.ts'
-import { isAbortError } from '../api/client.ts'
+import { isAbortError, type ApiResult } from '../api/client.ts'
 import {
   conflictCurrent,
   deleteMessage,
@@ -10,7 +10,10 @@ import {
   fetchChanges,
   fetchMessage,
   fetchMessages,
+  fetchThread,
   type Message,
+  type MessagePage,
+  type MessageRange,
 } from '../api/messages.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
@@ -19,7 +22,9 @@ import { firstChar } from '../lib/firstChar.ts'
 import {
   applyKnownChanges,
   DELETED_BY_ME,
+  isGoneParent,
   isKnownDeleted,
+  isTombstone,
   rememberChanges,
   type KnownChanges,
 } from '../lib/messageChanges.ts'
@@ -27,30 +32,63 @@ import {
   cleanBody,
   discardPending,
   dismissLostEdit,
+  DRAFTS_CHANGED_EVENT,
   draftBodyApartFromPending,
   forgetSentMessage,
   moveEditToLost,
+  moveThreadDraftToLost,
   readMessageDraft,
   sameLost,
+  threadLostEditsOf,
+  threadParentsWithText,
   writeEditDraft,
   writeMessageDraft,
+  type DraftPlace,
   type EditDraft,
   type LostEdit,
 } from '../lib/messageDrafts.ts'
-import { formatTime, toRows } from '../lib/messageRows.ts'
+import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { MessageBody } from './MessageBody.tsx'
 import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
-import { deliver, DM_PARTNER_GONE_MESSAGE, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
+import {
+  deliver,
+  DM_PARTNER_GONE_MESSAGE,
+  isChannelReason,
+  isInFlight,
+  isOutboxFor,
+  NOT_JOINED_MESSAGE,
+  OUTBOX_EVENT,
+  type OutboxDetail,
+} from './outbox.ts'
 import { clearComposerFocus, showComposerFor, wantsComposerFocus } from '../lib/composerFocus.ts'
 import { MemberCard } from '../dms/MemberCard.tsx'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
 // （前の会話のメッセージや書きかけを、次の会話に出さないため）。
+//
+// parentId を渡すと、スレッドの列の中身になる（F-14）。一覧は親への返信、入力欄は返信の入力欄、
+// 書きかけ・送っている文・編集中の文は「会話＋親」ごとに覚える。上に親のメッセージを出す。
+// 読み方・送り方・編集・削除の決まりは本流と同じなので、同じ部品を使う（2 つ作ると、片方だけ直し忘れる）。
+
+// この画面の中で自分が変えたメッセージ（保存・削除・返信の送信）を、同じ会話のもう 1 つの列に伝える知らせ。
+// 本流とスレッドの列は別々に変化を覚えているので、知らせ（message_changed）がまだ来ていなくても、
+// 本流で直した親がスレッドの列にすぐ出るように、返信を送った・消したら本流の「返信 〇〇 件」がすぐ変わるようにする。
+const LOCAL_CHANGES_EVENT = 'raisechat:local-message-changes'
+type LocalChanges = { from: string; userId: number; conversationId: number; messages: Message[] }
+
+function announceLocalChanges(detail: LocalChanges): void {
+  window.dispatchEvent(new CustomEvent<LocalChanges>(LOCAL_CHANGES_EVENT, { detail }))
+}
+
+// 新しい分の取り直しの種類。
+//   full：新しい分（通し番号の先）と、変わったもの（編集・削除）の両方を聞く。
+//   changes：変わったものだけを聞く（message_changed を受けたとき。返信は本流の通し番号を進めないので、本流の新しい分は聞かない）。
+type RefreshKind = 'full' | 'changes'
 
 // 一覧の読み込みの状態。
 // error（聞けなかった）と、0 件で読めた ready は分ける（聞けなかっただけなのに「まだメッセージがありません」と出さない）。
@@ -79,6 +117,12 @@ type Outbox = { body: string; clientKey: string; status: 'sending' | 'failed' }
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
 // notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
 type FocusTarget = 'input' | 'list' | 'notFound'
+
+// 書きかけの覚えが変わったという知らせを受ける（閉じたスレッドに残った文を、本流の知らせの枠に出し直すため）。
+function subscribeDrafts(onChange: () => void): () => void {
+  window.addEventListener(DRAFTS_CHANGED_EVENT, onChange)
+  return () => window.removeEventListener(DRAFTS_CHANGED_EVENT, onChange)
+}
 
 // 付けた相手が画面から消えるとき、その中にフォーカスがあったら、行き先を rescueRef に書く。
 // React は、消す相手を画面から外す前に、ref を null で呼ぶ。そのときはまだ、フォーカスは消える相手の中にある
@@ -168,12 +212,22 @@ export function MessagePane({
   canDeleteOthers,
   onFocusHeading,
   onChannelsStale,
+  parentId = null,
+  onOpenThread,
+  openThreadId = null,
   dmPartnerGone = false,
   onStartedDm,
 }: {
   user: User
   workspaceId: number
   conversationId: number
+  // スレッドの列のときの、親のメッセージの番号。本流のときは null（渡さない）。
+  parentId?: number | null
+  // 本流のとき、今開いているスレッドの親の番号（開いていなければ null）。
+  // 閉じたスレッドの「行き場のなくなった文」は本流の知らせの枠に出すが、開いているスレッドの分は、その列が出す。
+  openThreadId?: number | null
+  // 本流のメッセージの「スレッドで返信」（thread）・「返信 〇〇 件」（replies）を押したときに呼ぶ。外側がスレッドの列を開く。
+  onOpenThread?: (messageId: number, from: 'thread' | 'replies') => void
   // 自分が、このチャンネルに入っているか。入っていないパブリックチャンネルは、読めるが書けない（F-22）。
   // 入っていないときは、入力欄の場所に「参加する」を出す。
   joined: boolean
@@ -194,6 +248,22 @@ export function MessagePane({
 }) {
   // この人のログアウトを送っている最中か（Q-72）。この間は、送らない（押したあとに送った文が、確かめなしで消えないように）。
   const loggingOut = useAuth().loggingOutUserId === user.id
+  const threadMode = parentId !== null
+  // 書きかけを覚える場所（本流は会話の番号、スレッドは会話＋親の番号）。
+  const place: DraftPlace = useMemo(
+    () => (parentId === null ? conversationId : { conversationId, parentId }),
+    [conversationId, parentId],
+  )
+  // この列の印。同じ画面に本流とスレッドの列の 2 つが出るので、ほかの列の知らせ・入れ物と見分けるのに使う。
+  const paneId = useId()
+  // 開いたときの読み込みの道（本流は会話のメッセージ、スレッドは親の返信。返事の形は同じで、スレッドには親も付く）。
+  const loadPage = useCallback(
+    (range: MessageRange, signal?: AbortSignal): Promise<ApiResult<MessagePage & { parent?: Message }>> =>
+      parentId === null
+        ? fetchMessages(workspaceId, conversationId, range, signal)
+        : fetchThread(workspaceId, conversationId, parentId, range, signal),
+    [workspaceId, conversationId, parentId],
+  )
   // あとから動く処理（取り直し・送信の結果の知らせ）から呼ぶための、一番新しい onChannelsStale の写し。
   const staleRef = useRef(onChannelsStale)
   useEffect(() => {
@@ -231,6 +301,38 @@ export function MessagePane({
   const changeCursorRef = useRef<number | null>(null)
   // この会話を開いている間に知った変化（メッセージごとの一番新しい形）。届く順に関係なく、一覧に当て直す。
   const knownRef = useRef<KnownChanges>(new Map())
+  // スレッドの列の親（読んだ中で一番新しい形）。本流のときは使わない。
+  const [threadParent, setThreadParent] = useState<Message | null>(null)
+  // 押した瞬間・あとから動く処理から読むための写し。
+  const threadParentRef = useRef<Message | null>(null)
+  // 親が消えて、返信も 0 件になったと分かったときの処理（下の入力欄のところで入れる）。
+  const onParentGoneRef = useRef<() => void>(() => {})
+  // 本流：閉じたスレッドの親が消えたと分かったときの処理（下の「閉じたスレッドに残った文」のところで入れる）。
+  const moveClosedThreadRef = useRef<(parentIds: number[]) => void>(() => {})
+  // 親の新しい形が届いた。届いたものと、今の形と、覚えた変化のうち、版（changeSeq）が一番大きいものを使う
+  // （読み込みが遅いと、その間の変化より古い形を持ってくることがあるため）。
+  // 消されて返信も 0 件になったと分かったら、その場で、このスレッドに残っている文を知らせの枠へ移す（F-14「親が消えたあとの返信」）。
+  const takeParent = useCallback((incoming: Message | null) => {
+    const prev = threadParentRef.current
+    let best = prev
+    for (const m of [incoming, knownRef.current.get(incoming?.id ?? prev?.id ?? 0) ?? null]) {
+      if (m !== null && (best === null || m.changeSeq > best.changeSeq || (best.changeSeq === DELETED_BY_ME && m.deleted))) {
+        best = m
+      }
+    }
+    if (best === prev) {
+      return
+    }
+    threadParentRef.current = best
+    setThreadParent(best)
+    // 自分で消した印の形では決めない（isGoneParent）。本当の形が届いたときに決める。
+    const wasGone = prev !== null && isGoneParent(prev)
+    if (best !== null && isGoneParent(best) && !wasGone) {
+      onParentGoneRef.current()
+    }
+  }, [])
+  // 送ったときに「返信先のメッセージは削除されました」と断られた（親の形が届く前でも、入力欄を消す）。
+  const [parentRejected, setParentRejected] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   // 一番下を見ているか。見ているときだけ、新しいメッセージが来たら下へ送る
   // （古いところを読んでいる人を、勝手に下へ動かさない）。
@@ -239,17 +341,20 @@ export function MessagePane({
   // ---- 開いたときの読み込み（新しい 50 件） ----
   useEffect(() => {
     const controller = new AbortController()
-    fetchMessages(workspaceId, conversationId, { kind: 'latest' }, controller.signal)
+    loadPage({ kind: 'latest' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
         }
         if (result.ok) {
-          const { messages, hasOlder, lastChange } = result.data
+          const { messages, hasOlder, lastChange, parent } = result.data
           syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
           // 読み直し（「もう一度試す」など）のときは、前に進めた番号より戻さない（戻すと、同じ変化を聞き直すだけ）。
           if (lastChange !== null) {
             changeCursorRef.current = Math.max(changeCursorRef.current ?? 0, lastChange)
+          }
+          if (parent !== undefined) {
+            takeParent(parent)
           }
           // 読めたら、一番下（新しいところ）を見せる。
           stickToBottomRef.current = true
@@ -257,6 +362,8 @@ export function MessagePane({
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
           // 一覧にはあるのに、開けなかった（ほかのタブで抜けた、など）。一覧を読み直してもらう。
+          // スレッドの「見つかりません」は、ふつうは親の番号が違うだけ（チャンネルは読める）。それでも、
+          // チャンネルから抜けていたのかもしれないので、一覧は読み直してもらう（読み直すだけで、害はない）。
           staleRef.current()
         } else if (result.error.kind === 'http' && result.error.code === 'channel_deleted') {
           setState({ status: 'deleted' })
@@ -275,7 +382,7 @@ export function MessagePane({
         setState({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
-  }, [workspaceId, conversationId, reloadCount])
+  }, [loadPage, takeParent, reloadCount])
 
   const retry = useCallback(() => {
     setState({ status: 'loading' })
@@ -313,10 +420,20 @@ export function MessagePane({
       return
     }
     rescueFocusRef.current = null
+    // 本当に消えたなら、フォーカスはページ全体（body）に落ちている。まだどこかにあるなら、移さない。
+    // （開発中の StrictMode は、部品をいったん外したことにして ref を null で呼ぶが、画面からは外さない。
+    //  そのときに「消えた」と見て移すと、開いたときに入れた返信の入力欄から、見出しへ取り上げてしまう。12-11 に実物の画面で見つけた）
+    const active = document.activeElement
+    if (active !== null && active !== document.body) {
+      return
+    }
     if (target === 'input' && inputRef.current !== null) {
       inputRef.current.focus()
     } else if (target === 'list') {
       listRef.current?.focus()
+    } else if (threadMode) {
+      // スレッドの列で、返信の入力欄がなくなった（親が消えた・見つからない）。スレッドの列の見出しへ（F-14「押したものが消えるとき」）。
+      onFocusHeading()
     } else {
       // 入力欄がもうない。会話が見つからない・削除されたときは、その知らせの文へ、
       // 入っていないと分かったときは、「参加する」のボタンへ移す。
@@ -331,15 +448,51 @@ export function MessagePane({
     (current: Message[], incoming: Message[]) => applyKnownChanges(mergeMessages(current, incoming), knownRef.current),
     [],
   )
+  // 自分で消した（自分の削除・消されていたと断られた）本流の親。サーバーから本当の形が届くまで覚える（上の applyKnownToList）。
+  const removedByMeRef = useRef(new Set<number>())
+  // 一覧に出ている形を「自分で消した」印に置き換えて覚える。本流の親なら、本当の形を待つ印も付ける。
+  const rememberDeletedByMe = useCallback(
+    (shown: Message): Message => {
+      const removed = { ...shown, deleted: true, body: '', changeSeq: DELETED_BY_ME }
+      rememberChanges(knownRef.current, [removed])
+      if (parentId === null && shown.parentId === null) {
+        removedByMeRef.current.add(shown.id)
+      }
+      return removed
+    },
+    [parentId],
+  )
   // 知っている変化が増えたときに、編集中のメッセージが消されていないかを見る処理（下の編集のところで入れる）。
   const onKnownChangedRef = useRef<() => void>(() => {})
   // 知っている変化を、出ている一覧に当てる。
   const applyKnownToList = useCallback(() => {
-    setState((prev) =>
-      prev.status === 'ready' ? { ...prev, messages: applyKnownChanges(prev.messages, knownRef.current) } : prev,
-    )
+    // 自分で消して本流から外した親に、サーバーから本当の形が届いた。消す前に読んだ数は古いことがあり、
+    // その間に返信が入っていたら「削除されました」の形で残る（Q-116）。外したままにせず、元の場所に戻す。
+    // 戻すのは、外したものだけ（ほかで消された古いメッセージを、読んでいない範囲に足さない）。
+    // 覚えた印は、ここで（画面を書き換える計算の外で）片づける（計算は 2 回動くことがあるため）。
+    const restore: Message[] = []
+    for (const id of removedByMeRef.current) {
+      const k = knownRef.current.get(id)
+      if (k === undefined || k.changeSeq === DELETED_BY_ME) {
+        continue
+      }
+      removedByMeRef.current.delete(id)
+      if (isTombstone(k)) {
+        restore.push(k)
+      }
+    }
+    setState((prev) => {
+      if (prev.status !== 'ready') {
+        return prev
+      }
+      const back = restore.filter((k) => !prev.messages.some((m) => m.id === k.id))
+      const messages = applyKnownChanges(back.length > 0 ? mergeMessages(prev.messages, back) : prev.messages, knownRef.current)
+      return messages === prev.messages ? prev : { ...prev, messages }
+    })
+    // スレッドの列の親にも当てる（本流で直された・消された親が、列の親にもすぐ出る。F-14「スレッドの列の親」）。
+    takeParent(null)
     onKnownChangedRef.current()
-  }, [])
+  }, [takeParent])
 
   // ---- 新しい分の取り直し ----
   // 取り直しの最中かどうか。最中にもう一度頼まれたら、終わったあとにもう 1 回だけ動かす。
@@ -353,8 +506,15 @@ export function MessagePane({
   const refreshFailuresRef = useRef(0)
   // タイマーから呼ぶための、一番新しい refreshNew の写し（下で入れる）。
   const refreshNewRef = useRef<() => Promise<void>>(async () => {})
+  // 次の回で、新しい分（通し番号の先）も聞くか。変わったものだけを頼まれたときは立てない。
+  // スレッドの列では、変わったものの中に「親が変わった・この親への新しい返信」があったときにも立てる
+  // （返信は message_changed でしか知らせが来ないので、それを見て返信の新しい分を取り直す。F-14「ほかの画面へ届ける」）。
+  const needAfterRef = useRef(false)
 
-  const refreshNew = useCallback(async () => {
+  const refreshNew = useCallback(async (kind: RefreshKind = 'full') => {
+    if (kind === 'full') {
+      needAfterRef.current = true
+    }
     if (stateRef.current.status === 'loading') {
       refreshAfterLoadRef.current = true
       return
@@ -393,18 +553,25 @@ export function MessagePane({
         refreshAgainRef.current = false
         outcome = 'ok'
         // 1 回に 50 件まで。まだ先があれば、続きを聞く。
-        for (;;) {
+        // 聞けなかったときは、印を戻す（間を空けてもう一度聞くとき、新しい分も聞き直す）。
+        const wantAfter = needAfterRef.current
+        needAfterRef.current = false
+        while (wantAfter) {
           const signal = abortRef.current?.signal
-          const result = await fetchMessages(workspaceId, conversationId, { kind: 'after', seq: syncedSeqRef.current }, signal)
+          const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
           if (signal?.aborted === true) {
             outcome = 'stop'
             return
           }
           if (!result.ok) {
+            needAfterRef.current = true
             outcome = failedWith(result.error)
             break
           }
-          const { messages, hasNewer } = result.data
+          const { messages, hasNewer, parent } = result.data
+          if (parent !== undefined) {
+            takeParent(parent)
+          }
           if (messages.length > 0) {
             syncedSeqRef.current = messages[messages.length - 1].seq
             setState((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
@@ -431,13 +598,27 @@ export function MessagePane({
           if (changed.length > 0) {
             rememberChanges(knownRef.current, changed)
             changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
+            // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
+            moveClosedThreadRef.current(changed.filter((m) => m.parentId === null && isGoneParent(m)).map((m) => m.id))
             applyKnownToList()
+            // スレッドの列：親が変わった（返信が入った・消えた・直された）か、まだ出ていない返信が入っていたら、
+            // 返信の新しい分を取り直す。ほかの親への返信だけなら、聞かない（F-14「ほかの画面へ届ける」）。
+            if (
+              parentId !== null &&
+              changed.some(
+                (m) => m.id === parentId || (m.parentId === parentId && !m.deleted && m.seq > syncedSeqRef.current),
+              )
+            ) {
+              needAfterRef.current = true
+            }
           }
           if (!hasMore || changed.length === 0) {
             break
           }
         }
-      } while (refreshAgainRef.current)
+        // 頼まれ直した・新しい分を聞く印が立った（上の返信の見つけ方）。もう 1 回まわす。
+        // 聞けなかった回は、ここで止めて、間を空けてからもう一度聞く（下の finally）。
+      } while (refreshAgainRef.current || (outcome === 'ok' && needAfterRef.current))
     } catch (err) {
       // 呼び出しをやめたときは、何もしない。思わぬ失敗は、間を空けてもう一度聞く。
       outcome = isAbortError(err) || abortRef.current?.signal.aborted === true ? 'stop' : 'retry'
@@ -454,7 +635,7 @@ export function MessagePane({
         }, REFRESH_RETRY_STEPS_MS[step])
       }
     }
-  }, [workspaceId, conversationId, mergeKnown, applyKnownToList])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList])
 
   useEffect(() => {
     refreshNewRef.current = refreshNew
@@ -504,12 +685,17 @@ export function MessagePane({
           event.conversationId === conversationId &&
           (changeCursorRef.current === null || event.change > changeCursorRef.current)
         ) {
-          void refreshNew()
+          // 変わったものだけを聞く。返信が入ったときも、この知らせだけが来る（本流の通し番号は聞き直さない。Q-114）。
+          void refreshNew('changes')
         }
         return
       }
       if (event.type !== 'message') {
         // チャンネルの一覧の知らせ（channels）は、外側（WorkspacePage）が受ける。
+        return
+      }
+      if (parentId !== null) {
+        // 本流に入ったメッセージの知らせ。スレッドの列には関係がない（返信は message_changed で届く）。
         return
       }
       if (
@@ -520,7 +706,29 @@ export function MessagePane({
         void refreshNew()
       }
     })
-  }, [subscribe, refreshNew, retry, workspaceId, conversationId])
+  }, [subscribe, refreshNew, retry, workspaceId, conversationId, parentId])
+
+  // 同じ会話のもう 1 つの列（本流とスレッドの列）で、自分が変えたメッセージ。覚えて当て、変わったものを聞き直す
+  // （親の「返信 〇〇 件」・スレッドの列の親を、知らせを待たずに今の形にする）。
+  useEffect(() => {
+    const onLocal = (event: Event) => {
+      const detail = (event as CustomEvent<LocalChanges>).detail
+      if (detail.from === paneId || detail.userId !== user.id || detail.conversationId !== conversationId) {
+        return
+      }
+      if (rememberChanges(knownRef.current, detail.messages)) {
+        applyKnownToList()
+      }
+      void refreshNew('changes')
+    }
+    window.addEventListener(LOCAL_CHANGES_EVENT, onLocal)
+    return () => window.removeEventListener(LOCAL_CHANGES_EVENT, onLocal)
+  }, [paneId, user.id, conversationId, applyKnownToList, refreshNew])
+  // 自分の変化を、もう 1 つの列に伝える。
+  const tellOtherPane = useCallback(
+    (messages: Message[]) => announceLocalChanges({ from: paneId, userId: user.id, conversationId, messages }),
+    [paneId, user.id, conversationId],
+  )
 
   // タブに戻ったときも、新しい分を取り直す（知らせが届かなかったときのための、二重の守り）。
   useEffect(() => {
@@ -552,7 +760,7 @@ export function MessagePane({
     setState((prev) => (prev.status === 'ready' ? { ...prev, older: 'loading' } : prev))
     const signal = abortRef.current?.signal
     try {
-      const result = await fetchMessages(workspaceId, conversationId, { kind: 'before', seq: current.messages[0].seq }, signal)
+      const result = await loadPage({ kind: 'before', seq: current.messages[0].seq }, signal)
       if (signal?.aborted === true) {
         return
       }
@@ -561,7 +769,10 @@ export function MessagePane({
         if (list !== null) {
           anchorRef.current = { scrollHeight: list.scrollHeight, scrollTop: list.scrollTop }
         }
-        const { messages, hasOlder } = result.data
+        const { messages, hasOlder, parent } = result.data
+        if (parent !== undefined) {
+          takeParent(parent)
+        }
         setState((prev) =>
           prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages), hasOlder, older: 'idle' } : prev,
         )
@@ -576,13 +787,15 @@ export function MessagePane({
     } finally {
       olderLoadingRef.current = false
     }
-  }, [workspaceId, conversationId, mergeKnown])
+  }, [loadPage, takeParent, mergeKnown])
 
   // ---- 入力欄と、送っているメッセージ ----
 
   // 覚えてある書きかけ（入力欄の文と、送って「送れた」とまだ分かっていない送信）。
   // 会話に戻ってきたとき・読み込み直したときに、ここから戻す。
-  const [initialDraft] = useState(() => readMessageDraft(user.id, conversationId))
+  const [initialDraft] = useState(() => readMessageDraft(user.id, place))
+  // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
+  const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
   const [body, setBody] = useState(() => draftBodyApartFromPending(initialDraft))
   // 入力欄の下に出す理由。会話を開いていない間に「直さないと送れない」と断られていたら、
   // 文と一緒に覚えてある理由を、開いたときから出す（文だけが黙って戻っている、にしない）。
@@ -603,7 +816,7 @@ export function MessagePane({
   // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
   const [canRemember, setCanRemember] = useState(() =>
     // 覚えてある理由（returnedError）は、そのまま残す。
-    writeMessageDraft(user.id, conversationId, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
+    writeMessageDraft(user.id, place, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
   )
 
   // 参加し直したら、「このチャンネルに入っていません。送れませんでした。」の理由を消す（もう入っている）。
@@ -685,15 +898,19 @@ export function MessagePane({
     if (was || !joined) {
       return
     }
-    const draft = readMessageDraft(user.id, conversationId)
+    const draft = readMessageDraft(user.id, place)
     if (draft.returnedError === NOT_JOINED_MESSAGE) {
-      writeMessageDraft(user.id, conversationId, { body: draft.body, pending: draft.pending })
+      writeMessageDraft(user.id, place, { body: draft.body, pending: draft.pending })
     }
-  }, [joined, user.id, conversationId])
+  }, [joined, user.id, place])
 
   // ---- 送れたとき ----
   const handleSent = useCallback(
     (message: Message) => {
+      if (parentId !== null) {
+        // 返信が入った。本流の親の「返信 〇〇 件」・最後の返信の時刻を、知らせを待たずに変える（本流の列が聞き直す）。
+        tellOtherPane([])
+      }
       if (stateRef.current.status !== 'ready') {
         // 一覧がまだ出ていない（読み込み中・読めなかった）。送れたメッセージを出すために、読み込み直す。
         setState({ status: 'loading' })
@@ -706,7 +923,7 @@ export function MessagePane({
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
-    [refreshNew, mergeKnown],
+    [parentId, tellOtherPane, refreshNew, mergeKnown],
   )
 
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
@@ -714,17 +931,33 @@ export function MessagePane({
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
-      // 別の人・別の会話の知らせは、使わない（前の人のメッセージを、新しい人の画面に出さない。C-11）。
-      if (detail.userId !== user.id || detail.conversationId !== conversationId) {
+      // 別の人・別の会話・別の場所（本流とスレッド、別の親のスレッド）の知らせは、使わない
+      // （前の人のメッセージを、新しい人の画面に出さない。C-11。返信を本流に出さない）。
+      if (detail.userId !== user.id || !isOutboxFor(detail, conversationId, parentId)) {
         return
       }
       const current = outboxRef.current
       const mine = current !== null && current.clientKey === detail.clientKey
       const result = detail.result
-      if (result.kind === 'returned' && result.reason !== undefined) {
+      if (result.kind === 'returned' && isChannelReason(result.reason)) {
         // 入っていない・削除されていた・見つからなかった。チャンネルの一覧を読み直してもらう
         // （入力欄の場所を「参加する」に変える・全員のチャンネルへ移す）。
         staleRef.current()
+      }
+      if (result.kind === 'returned' && (result.reason === 'parent_deleted' || result.reason === 'parent_not_found')) {
+        // 返信先がもうない（F-14「親が消えたあとの返信」「返信先が見つからない」）。送った文と書きかけは、
+        // 送る仕組み（deliver）が「行き場のなくなった文」に移してある。入力欄を消し、知らせの枠に出す。
+        // この知らせは、薄いメッセージがもうない（前の画面が送った）ときも使う（親がないことは変わらない）。
+        onParentGoneRef.current()
+        if (result.reason === 'parent_deleted') {
+          setParentRejected(true)
+          // 親の今の形（消された）を読み直す。本流の列も、親を一覧から外す。
+          void refreshNew()
+          tellOtherPane([])
+        } else {
+          setState({ status: 'notFound' })
+        }
+        return
       }
       if (result.kind === 'sent') {
         if (mine) {
@@ -739,7 +972,7 @@ export function MessagePane({
       } else {
         // 直さないと送れない断り。文は、もう書きかけに戻してある。入力欄に出して、下に理由を出す。
         setOutbox(null)
-        setBody(draftBodyApartFromPending(readMessageDraft(user.id, conversationId)))
+        setBody(draftBodyApartFromPending(readMessageDraft(user.id, place)))
         setError(result.error)
       }
     }
@@ -749,19 +982,21 @@ export function MessagePane({
     // 覚える場所と見比べて、合わせる。合わせないと、「送っています…」のまま、入力欄が止まり続ける。
     const current = outboxRef.current
     if (current !== null) {
-      const draft = readMessageDraft(user.id, conversationId)
+      const draft = readMessageDraft(user.id, place)
       if (draft.pending === null || draft.pending.clientKey !== current.clientKey) {
         // 送れた・文が書きかけに戻った。戻ったときは、覚えてある理由も出す。
+        // スレッドで返信先がもうなかったときは、文は「行き場のなくなった文」に移っている。それも出す。
         setOutbox(null)
         setBody(draftBodyApartFromPending(draft))
         setError(draft.returnedError ?? null)
+        setLostEdits(draft.lostEdits ?? [])
         void refreshNew()
       } else if (current.status === 'sending' && !isInFlight(user.id, current.clientKey)) {
         setOutbox({ ...current, status: 'failed' })
       }
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [user.id, conversationId, handleSent, refreshNew, setOutbox])
+  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane])
 
   const messages = state.status === 'ready' ? state.messages : null
 
@@ -772,12 +1007,12 @@ export function MessagePane({
   const delivered = outboxKey !== null && messages !== null && messages.some((m) => m.clientKey === outboxKey)
   useEffect(() => {
     if (delivered && outboxKey !== null) {
-      forgetSentMessage(user.id, conversationId, outboxKey)
+      forgetSentMessage(user.id, place, outboxKey)
       if (outboxRef.current?.clientKey === outboxKey) {
         setOutbox(null)
       }
     }
-  }, [delivered, outboxKey, user.id, conversationId, setOutbox])
+  }, [delivered, outboxKey, user.id, place, setOutbox])
   const shownOutbox = delivered ? null : outbox
 
   function handleChange(event: ChangeEvent<HTMLTextAreaElement>) {
@@ -787,7 +1022,7 @@ export function MessagePane({
     }
     setBody(event.target.value)
     setError(null)
-    setCanRemember(writeMessageDraft(user.id, conversationId, { body: event.target.value, pending: null }))
+    setCanRemember(writeMessageDraft(user.id, place, { body: event.target.value, pending: null }))
   }
 
   function send() {
@@ -816,7 +1051,7 @@ export function MessagePane({
     // 送る前に、文と合言葉を覚える（送ったあとで読み込み直しても、同じ合言葉で送り直せるように）。
     // 文は、入力欄から「送っているメッセージ」に移す。入力欄は空になる。
     const pending = { body: cleaned, clientKey: newClientKey() }
-    setCanRemember(writeMessageDraft(user.id, conversationId, { body: '', pending }))
+    setCanRemember(writeMessageDraft(user.id, place, { body: '', pending }))
     setBody('')
     setError(null)
     setOutbox({ ...pending, status: 'sending' })
@@ -825,7 +1060,7 @@ export function MessagePane({
     // 「送信」ボタンは、入力欄が空になると押せなくなる。ボタンを押して送った人のフォーカスが
     // 行き場を失わないように、入力欄へ移す（Enter で送った人は、もう入力欄にいる）。
     inputRef.current?.focus()
-    void deliver(user.id, workspaceId, conversationId, pending, body)
+    void deliver(user.id, workspaceId, place, pending, body)
   }
 
   // 「もう一度送る」。同じ合言葉で送り直す（じつは届いていたときも、2 つにならない）。
@@ -836,7 +1071,7 @@ export function MessagePane({
     }
     setOutbox({ ...current, status: 'sending' })
     stickToBottomRef.current = true
-    void deliver(user.id, workspaceId, conversationId, { body: current.body, clientKey: current.clientKey })
+    void deliver(user.id, workspaceId, place, { body: current.body, clientKey: current.clientKey })
   }
 
   // 「取り消す」。薄いメッセージと合言葉を捨てる。文は、入力欄に戻さない（Q-39）。
@@ -845,7 +1080,7 @@ export function MessagePane({
     if (current === null || current.status !== 'failed') {
       return
     }
-    discardPending(user.id, conversationId, current.clientKey)
+    discardPending(user.id, place, current.clientKey)
     setOutbox(null)
     // じつは届いていたかもしれない。すぐ取り直して、届いていた分を一覧に出す
     // （出るのが遅いと、届いていないと思って同じ文を書き直し、2 つになる）。
@@ -864,8 +1099,6 @@ export function MessagePane({
   const [editUi, setEditUi] = useState<EditUi>(() => ({ ...EDIT_UI_IDLE, conflict: initialDraft.edit?.conflict ?? null }))
   const editSavingRef = useRef(false)
   const editInputRef = useRef<HTMLTextAreaElement>(null)
-  // 編集中にメッセージが消されて、行き場のなくなった文（「閉じる」まで出す）。
-  const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
   // 画面を書き換えた直後に、フォーカスを移す先。
   const pendingFocusRef = useRef<PendingFocus | null>(null)
   // スマホの幅で、押して操作を出しているメッセージ（Q-97）。
@@ -876,26 +1109,187 @@ export function MessagePane({
     (next: EditDraft | null) => {
       editRef.current = next
       setEditState(next)
-      setCanRemember(writeEditDraft(user.id, conversationId, next))
+      setCanRemember(writeEditDraft(user.id, place, next))
     },
-    [user.id, conversationId],
+    [user.id, place],
   )
 
   // 編集中のメッセージが消されたとき：編集の文を「行き場のなくなった文」に移して、知らせの枠に出す（C-05）。
   // focus は、フォーカスが編集の欄の中にあったか（あれば、知らせの文へ移す）。
   const loseEdit = useCallback(
     (messageId: number, focus: boolean) => {
-      moveEditToLost(user.id, conversationId, messageId)
+      moveEditToLost(user.id, place, messageId)
       editRef.current = null
       setEditState(null)
       setEditUi(EDIT_UI_IDLE)
-      setLostEdits(readMessageDraft(user.id, conversationId).lostEdits ?? [])
+      setLostEdits(readMessageDraft(user.id, place).lostEdits ?? [])
       if (focus) {
         pendingFocusRef.current = { kind: 'lost', id: messageId }
       }
     },
-    [user.id, conversationId],
+    [user.id, place],
   )
+
+  // スレッドの親が消えて返信も 0 件になった（ほかで消された・送ったら断られた）とき：このスレッドに残っている文
+  // （書きかけ・送っている文・編集中の文）を「行き場のなくなった文」に移して、知らせの枠に出す（黙って消さない。F-14）。
+  // 入力欄は、描くときに消す（parentGone）。
+  useEffect(() => {
+    onParentGoneRef.current = () => {
+      if (parentId === null) {
+        return
+      }
+      // 返事を待っている送信は動かさず、薄いメッセージのまま結果を待つ（断られたら、そのとき移す。Q-125）。
+      const current = outboxRef.current
+      const waiting = current !== null && current.status === 'sending' && isInFlight(user.id, current.clientKey)
+      moveThreadDraftToLost(user.id, place, parentId, waiting ? current.clientKey : null)
+      if (!waiting) {
+        setOutbox(null)
+      }
+      setBody('')
+      setError(null)
+      editRef.current = null
+      setEditState(null)
+      setEditUi(EDIT_UI_IDLE)
+      setLostEdits(readMessageDraft(user.id, place).lostEdits ?? [])
+    }
+  }, [parentId, user.id, place, setOutbox])
+
+  // ---- 閉じたスレッドに残った文（F-14「親が消えたあとの返信」の「列を閉じているとき」。ユーザーが選んだ＝Q-125） ----
+  // 閉じたスレッドの「行き場のなくなった文」を、本流の知らせの枠に出す（書きかけを残したまま閉じたあとで親が消えると、
+  // 本流から親が外れ、スレッドを開く入り口もなくなるので、ここに出さないと取り出せない）。
+  // 覚える場所が変わった（ほかの列・送信の結果・ほかのタブ）ら読み直す。比べやすいように、文字にして受け取る。
+  const threadLostText = useSyncExternalStore(subscribeDrafts, () =>
+    threadMode ? '[]' : JSON.stringify(threadLostEditsOf(user.id, conversationId, openThreadId)),
+  )
+  const threadLost = useMemo(
+    () => JSON.parse(threadLostText) as { place: { conversationId: number; parentId: number }; lost: LostEdit }[],
+    [threadLostText],
+  )
+  // 閉じたスレッドの親が、消えて返信も 0 件になったと分かった（サーバーから届いた形で）：そのスレッドに残っている文を
+  // 「行き場のなくなった文」に移す。開いているスレッドは、その列が自分で移す。返事を待っている送信は、結果に任せる。
+  // （入れ物 moveClosedThreadRef は、取り直しの処理より前で作ってある）
+  const openThreadIdRef = useRef(openThreadId)
+  useLayoutEffect(() => {
+    openThreadIdRef.current = openThreadId
+  }, [openThreadId])
+  useEffect(() => {
+    moveClosedThreadRef.current = (parentIds) => {
+      if (threadMode) {
+        return
+      }
+      for (const id of parentIds) {
+        if (id === openThreadIdRef.current) {
+          continue
+        }
+        const place = { conversationId, parentId: id }
+        const pending = readMessageDraft(user.id, place).pending
+        moveThreadDraftToLost(user.id, place, id, pending !== null && isInFlight(user.id, pending.clientKey) ? pending.clientKey : null)
+      }
+    }
+  }, [threadMode, conversationId, user.id])
+  // 閉じたスレッドに文が残っている親が、まだあるかを確かめる。消えたという知らせを受けられない場面があるため：
+  //   - この会話を開いていない間に消された（会話を開いたときに確かめる）
+  //   - スレッドを開いている間に消された（開いている間は、本流は動かさず列に任せる。列が読み込めずにいたら、列も知らない。閉じたときに確かめる）
+  //   - 閉じたスレッドへの送信が、届かずに終わった（送れなかった文が残る。そのときに確かめる）
+  // 親は本流の一覧にも出ないので、確かめないと文が取り出せないまま残る。聞けなかったときは、間を空けてもう一度聞く。
+  const checkingThreadsRef = useRef(new Set<number>())
+  const checkClosedThreadsRef = useRef<(parentIds: number[], failures?: number) => void>(() => {})
+  useEffect(() => {
+    // 聞けずに、もう一度聞くのを待っている親（親ごとに 1 本だけ）。
+    const timers = new Map<number, ReturnType<typeof setTimeout>>()
+    checkClosedThreadsRef.current = (parentIds, failures = 0) => {
+      const signal = abortRef.current?.signal
+      if (threadMode || signal?.aborted === true) {
+        return
+      }
+      const withText = new Set(threadParentsWithText(user.id, conversationId))
+      for (const id of parentIds) {
+        // 文が残っていない・開いている（列が自分で見る）・もう聞いている親は、聞かない。
+        if (!withText.has(id) || id === openThreadIdRef.current || checkingThreadsRef.current.has(id)) {
+          continue
+        }
+        // 待っている聞き直しがあれば、それをやめて今聞く（同じ親の聞き直しを 2 本並べない）。
+        const waiting = timers.get(id)
+        if (waiting !== undefined) {
+          clearTimeout(waiting)
+          timers.delete(id)
+        }
+        checkingThreadsRef.current.add(id)
+        // スレッドの読み込みで聞く（親の今の形と「返信 〇〇 件」が一緒に返る。消された親も、消された形で返る）。
+        // 404 は、ない番号・返信の番号のときだけ（消されて返信が残る親は 404 にならない）。
+        const ask = fetchThread(workspaceId, conversationId, id, { kind: 'latest' }, signal).catch(() => null)
+        void ask.then((result) => {
+          checkingThreadsRef.current.delete(id)
+          if (signal?.aborted === true) {
+            return
+          }
+          if (result !== null && result.ok) {
+            if (isGoneParent(result.data.parent)) {
+              moveClosedThreadRef.current([id])
+            }
+            return
+          }
+          if (result !== null && result.error.kind === 'http' && result.error.code === 'not_found') {
+            moveClosedThreadRef.current([id])
+            return
+          }
+          // 聞き直しても変わらない断り（ログインが切れた・会話に入っていない、など）は、聞き直さない。
+          // 会話ごと使えなくなったときは、外側が会話の知らせに切り替え、文はその知らせの枠に出す（F-14「会話が使えなくなったとき」）。
+          if (result !== null && result.error.kind === 'http' && result.error.status < 500) {
+            return
+          }
+          // 聞けなかった（通信・サーバーの中の失敗）。文はそのまま残し、間を空けてもう一度聞く（取り直しと同じく、だんだん長く。最長 1 分）。
+          const timer = setTimeout(() => {
+            timers.delete(id)
+            checkClosedThreadsRef.current([id], failures + 1)
+          }, Math.min(2000 * 2 ** failures, 60_000))
+          timers.set(id, timer)
+        })
+      }
+    }
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer)
+      }
+    }
+  }, [threadMode, user.id, workspaceId, conversationId])
+  // 会話を開いて一覧が出たら、1 回確かめる。
+  const checkedOnOpenRef = useRef(false)
+  useEffect(() => {
+    if (threadMode || state.status !== 'ready' || checkedOnOpenRef.current) {
+      return
+    }
+    checkedOnOpenRef.current = true
+    checkClosedThreadsRef.current(threadParentsWithText(user.id, conversationId))
+  }, [threadMode, state.status, user.id, conversationId])
+  // スレッドを閉じた（または別のスレッドへ移った）ら、それまで開いていたスレッドを確かめる。
+  const prevOpenThreadRef = useRef(openThreadId)
+  useEffect(() => {
+    const prev = prevOpenThreadRef.current
+    prevOpenThreadRef.current = openThreadId
+    if (prev !== null && prev !== openThreadId && stateRef.current.status === 'ready') {
+      checkClosedThreadsRef.current([prev])
+    }
+  }, [openThreadId])
+  // 閉じたスレッドへの送信が、届かずに終わった（返事を待っていた送信は、親が消えた知らせのときに残してある）。確かめる。
+  useEffect(() => {
+    if (threadMode) {
+      return
+    }
+    const onOutbox = (e: Event) => {
+      const detail = (e as CustomEvent<OutboxDetail>).detail
+      if (
+        detail.userId === user.id &&
+        detail.conversationId === conversationId &&
+        detail.parentId !== null &&
+        detail.result.kind === 'failed'
+      ) {
+        checkClosedThreadsRef.current([detail.parentId])
+      }
+    }
+    window.addEventListener(OUTBOX_EVENT, onOutbox)
+    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
+  }, [threadMode, user.id, conversationId])
 
   // 知っている変化が増えたら、編集中のメッセージが消されていないかを見る。保存の返事を待っている間は、その返事に任せる。
   useEffect(() => {
@@ -971,13 +1365,16 @@ export function MessagePane({
       if (result.ok) {
         rememberChanges(knownRef.current, [result.data.message])
         // 覚えてある編集中の文が、保存した文のままなら、消す（画面が消えていても。戻ったときに、もう一度開かないように）。
-        const stored = readMessageDraft(user.id, conversationId).edit ?? null
+        const stored = readMessageDraft(user.id, place).edit ?? null
         if (stored !== null && stored.messageId === current.messageId && stored.body === current.body) {
-          writeEditDraft(user.id, conversationId, null)
+          writeEditDraft(user.id, place, null)
         }
         if (gone()) {
           return
         }
+        // もう 1 つの列に伝えるのは、この画面があるときだけ（消えた前の画面からは、今の画面の様子を変えない。
+        // 今の画面は、自分で知らせを受けて、取り直しで知る）。
+        tellOtherPane([result.data.message])
         editRef.current = null
         setEditState(null)
         setEditUi(EDIT_UI_IDLE)
@@ -995,13 +1392,14 @@ export function MessagePane({
           // 版と一緒に今の本文も覚える。画面を離れている間に断られても、戻ったとき・読み込み直したときに、
           // 「ほかの画面で、この文に直されています。…」をすぐ出すため（版だけ進めると、次の保存で知らせなしに上書きする。X1＝B）。
           rememberChanges(knownRef.current, [latest])
-          const stored = readMessageDraft(user.id, conversationId).edit ?? null
+          const stored = readMessageDraft(user.id, place).edit ?? null
           if (stored !== null && stored.messageId === current.messageId) {
-            writeEditDraft(user.id, conversationId, { ...stored, base: latest.changeSeq, conflict: latest.body })
+            writeEditDraft(user.id, place, { ...stored, base: latest.changeSeq, conflict: latest.body })
           }
           if (gone()) {
             return
           }
+          tellOtherPane([latest])
           if (editRef.current?.messageId === current.messageId) {
             editRef.current = { ...editRef.current, base: latest.changeSeq, conflict: latest.body }
             setEditState(editRef.current)
@@ -1015,12 +1413,13 @@ export function MessagePane({
         // もう消されていた。書いた文は、知らせの枠に移して出す（黙って消さない）。
         const shown = messages?.find((m) => m.id === current.messageId)
         if (shown !== undefined) {
-          rememberChanges(knownRef.current, [{ ...shown, deleted: true, body: '', changeSeq: DELETED_BY_ME }])
+          rememberDeletedByMe(shown)
         }
         if (gone()) {
-          moveEditToLost(user.id, conversationId, current.messageId)
+          moveEditToLost(user.id, place, current.messageId)
           return
         }
+        tellOtherPane([])
         editSavingRef.current = false
         loseEdit(current.messageId, true)
         applyKnownToList()
@@ -1049,7 +1448,7 @@ export function MessagePane({
   // 行き場のなくなった文の知らせを「閉じる」。
   function closeLost(target: LostEdit) {
     // 閉じるのは、押した枠の文だけ（同じメッセージの、ほかの文の枠は残す）。
-    dismissLostEdit(user.id, conversationId, target)
+    dismissLostEdit(user.id, place, target)
     setLostEdits((prev) => prev.filter((l) => !sameLost(l, target)))
     // 押したボタンは消える。会話の名前へ移す。
     onFocusHeading()
@@ -1167,9 +1566,9 @@ export function MessagePane({
         const list = stateRef.current.status === 'ready' ? stateRef.current.messages : []
         const at = list.findIndex((m) => m.id === id)
         const next = at === -1 ? null : (list[at + 1]?.id ?? list[at - 1]?.id ?? null)
-        if (at !== -1) {
-          rememberChanges(knownRef.current, [{ ...list[at], deleted: true, body: '', changeSeq: DELETED_BY_ME }])
-        }
+        const removed = at === -1 ? null : rememberDeletedByMe(list[at])
+        // もう 1 つの列にも伝える（本流で消した親がスレッドの列の親に・返信を消したら本流の「返信 〇〇 件」に、すぐ出る）。
+        tellOtherPane(removed === null ? [] : [removed])
         deletingRef.current = false
         setDeleteTarget(null)
         setDeleteUi({ deleting: false, error: null })
@@ -1248,13 +1647,48 @@ export function MessagePane({
       }
       case 'lost': {
         // 同じメッセージの枠が 2 つあるときは、今足した（一番あとの）枠へ。
-        const notes = document.querySelectorAll<HTMLElement>(`[data-lost-id="${target.id}"]`)
+        const notes = document.querySelectorAll<HTMLElement>(`[data-pane="${paneId}"][data-lost-id="${target.id}"]`)
         notes.item(notes.length - 1)?.focus()
         break
       }
       case 'busyNote':
-        document.querySelector<HTMLElement>('[data-busy-note]')?.focus()
+        document.querySelector<HTMLElement>(`[data-busy-note="${paneId}"]`)?.focus()
         break
+    }
+  })
+
+  // フォーカスのあった一覧の中のもの（行の「スレッドで返信」「返信 〇〇 件」など）が、ほかの人の操作で行ごと消えた
+  // （返信 0 件の親が消された、など）。行き場をなくしたら、上と同じ順（メッセージの枠 → 入力欄 → 会話の名前）で移す。
+  // 自分の操作のあとの行き先（上の pendingFocus）が先に動くので、そちらで移したときは、ここは何もしない。
+  const focusedInListRef = useRef<EventTarget | null>(null)
+  // 一覧の外を押した（何もない所を押してフォーカスが body に落ちた、もふくむ）ら、覚えを捨てる。
+  // 捨てないと、そのあとで行が消えたときに、人が一覧を離れたのに、フォーカスを一覧へ取り戻してしまう。
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (!(e.target instanceof Node) || listRef.current?.contains(e.target) !== true) {
+        focusedInListRef.current = null
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [])
+  useLayoutEffect(() => {
+    const was = focusedInListRef.current
+    if (!(was instanceof Node) || was.isConnected) {
+      return
+    }
+    focusedInListRef.current = null
+    const active = document.activeElement
+    if (active !== null && active !== document.body) {
+      return
+    }
+    const list = listRef.current
+    if (list?.hasAttribute('tabindex') === true) {
+      list.focus()
+    } else if (inputRef.current !== null) {
+      inputRef.current.focus()
+    } else {
+      onFocusHeading()
     }
   })
 
@@ -1288,6 +1722,28 @@ export function MessagePane({
     }
     // 薄いメッセージが出た・変わったときも、一番下を見ている人には、見えるところまで送る。
   }, [messages, shownOutbox])
+
+  // ---- スレッドの列の親（F-14） ----
+  // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない。
+  const parentGone =
+    threadMode &&
+    state.status === 'ready' &&
+    (parentRejected || (threadParent !== null && isGoneParent(threadParent)))
+
+  // スレッドの列が開いたら、返信の入力欄へ。入力欄がない（入っていないパブリック）ときは、列の見出しへ（F-14「押したものが消えるとき」）。
+  // 読み込みのあとで入力欄が消えた（親が消えていた・見つからない）ときは、上の「押したものが消えるとき」の見張りが見出しへ移す。
+  const openedRef = useRef(false)
+  useEffect(() => {
+    if (parentId === null || openedRef.current) {
+      return
+    }
+    openedRef.current = true
+    if (inputRef.current !== null) {
+      inputRef.current.focus()
+    } else {
+      onFocusHeading()
+    }
+  }, [parentId, onFocusHeading])
 
   const rows = useMemo(() => (messages === null ? [] : toRows(messages)), [messages])
 
@@ -1329,6 +1785,261 @@ export function MessagePane({
       </li>
     )
 
+  // 一覧の読み上げの名前。本流とスレッドの列が並ぶので、名前を分ける（同じ名前が 2 つあると、読み上げで区別できない）。
+  const listLabel = threadMode ? '返信の一覧' : 'メッセージの一覧'
+
+  // 本流のメッセージの下の「返信 〇〇 件」と「最後の返信 〇〇」（F-14「見え方」）。消されていない返信があるときだけ。
+  // 最後の返信の時刻は <time> にしない（メッセージの時刻と取り違えないため。書いた時刻は、名前の横の <time> だけ）。
+  const replySummary = (message: Message) =>
+    threadMode || message.replyCount === 0 ? null : (
+      <div className="msg-replies">
+        <button
+          type="button"
+          className="msg-replies-button"
+          data-action="replies"
+          onClick={() => onOpenThread?.(message.id, 'replies')}
+        >
+          返信 {message.replyCount} 件
+        </button>
+        {message.lastReplyAt !== null && (
+          <span className="msg-last-reply">最後の返信 {formatLastReply(message.lastReplyAt)}</span>
+        )}
+      </div>
+    )
+
+  // スレッドの列の一番上の、親のメッセージ（F-14「スレッドの列の親」）。操作は出さない（Q-119）。
+  let parentBlock = null
+  if (threadMode && state.status === 'ready' && threadParent !== null) {
+    let inner
+    if (parentGone) {
+      // 消されて、返信も残っていない。新しい返信は書けない（入力欄は出さない）。
+      inner = <p className="msg-deleted">このメッセージは削除されました。</p>
+    } else if (threadParent.deleted) {
+      // 消されたが、返信が残っている。スレッドの会話は続けられる（Q-116）。
+      inner = <p className="msg-deleted">このメッセージは削除されました</p>
+    } else {
+      inner = (
+        <div className="msg-row">
+          <span className="msg-avatar" aria-hidden="true">
+            {firstChar(threadParent.userDisplayName)}
+          </span>
+          <div className="msg-content">
+            <p className="msg-meta">
+              <strong className="msg-name">{threadParent.userDisplayName}</strong>
+              <time dateTime={threadParent.createdAt}>{formatTime(threadParent.createdAt)}</time>
+              {threadParent.editedAt !== null && <span className="msg-edited">（編集済み）</span>}
+            </p>
+            <MessageBody body={threadParent.body} />
+          </div>
+        </div>
+      )
+    }
+    parentBlock = (
+      <>
+        <div className="msg-thread-parent">{inner}</div>
+        {/* 返信が 1 つ以上あるときは、親の下に区切りの線と「返信 〇〇 件」。 */}
+        {!parentGone && threadParent.replyCount > 0 && (
+          <div role="separator" className="msg-thread-count">
+            返信 {threadParent.replyCount} 件
+          </div>
+        )}
+      </>
+    )
+  }
+
+  // 古い分を読むボタンは、読み込み中・失敗のあとも、同じ 1 つのボタンのまま名前だけ変える。
+  // 別のボタンに置き換えると、押した人のフォーカスが消える。
+  // 読み込み中は、disabled ではなく aria-disabled にする（disabled にすると、フォーカスが外れるブラウザがある）。
+  // 2 回押しは、loadOlder の中で止めている。
+  const olderBox =
+    state.status === 'ready' && state.hasOlder ? (
+      <div className="msg-older" ref={olderBoxRef}>
+        {state.older === 'error' && (
+          <p role="alert" className="field-error">
+            古いメッセージを読み込めませんでした。
+          </p>
+        )}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void loadOlder()}
+          aria-disabled={state.older === 'loading' ? true : undefined}
+        >
+          {state.older === 'loading'
+            ? '読み込んでいます…'
+            : state.older === 'error'
+              ? 'もう一度試す'
+              : 'さらに古いメッセージを読み込む'}
+        </button>
+      </div>
+    ) : null
+
+  // メッセージ 1 つの行（本流のメッセージ・スレッドの列の返信。まとめ方と日付の線は toRows が決める）。
+  const renderRow = ({ message, showHeader, dateLine }: (typeof rows)[number]) => {
+    const mine = message.userId === user.id
+    const editingThis = edit !== null && edit.messageId === message.id
+    // 消されたが、消されていない返信が残っている本流の親（Q-120）。名前・時刻・本文を出さず、操作は「スレッドで返信」だけ。
+    const tombstone = isTombstone(message)
+    // 「スレッドで返信」は、本流のメッセージにだけ、会話に入っている人に出す（S-05「メッセージの操作」）。
+    const canThread = !threadMode && joined && onOpenThread !== undefined
+    // 編集は書いた本人だけ。削除は本人と、チャンネルのオーナー（A-01）。編集中のメッセージには出さない。
+    const canEdit = mine && !editingThis && !tombstone
+    const canDelete = (mine || canDeleteOthers) && !editingThis && !tombstone
+    const edited = message.editedAt !== null && (
+      <span className="msg-edited">（編集済み）</span>
+    )
+    const className = ['msg', showHeader ? 'msg-head' : null, tombstone ? 'msg-tombstone' : null, activeId === message.id ? 'msg-active' : null]
+      .filter((c) => c !== null)
+      .join(' ')
+    const actions =
+      canThread || canEdit || canDelete ? (
+        // マウスを乗せる・キーボードで中に入る・（スマホの幅で）押すと、右上に出る。
+        <div className="msg-actions" role="group" aria-label="メッセージの操作">
+          {canThread && (
+            <button
+              type="button"
+              className="secondary"
+              data-action="thread"
+              onClick={() => {
+                setActiveId(null)
+                onOpenThread(message.id, 'thread')
+              }}
+            >
+              スレッドで返信
+            </button>
+          )}
+          {canEdit && (
+            <button type="button" className="secondary" data-action="edit" onClick={() => startEdit(message)}>
+              編集
+            </button>
+          )}
+          {canDelete && (
+            <button type="button" className="secondary" data-action="delete" onClick={() => openDelete(message.id)}>
+              削除
+            </button>
+          )}
+        </div>
+      ) : null
+    // スマホの幅では、押すと操作が出る（長押しはかたまり 18。Q-97）。
+    // 操作のボタン・編集の欄・「返信 〇〇 件」・表示名のボタンと札の中を押したときは、ここまで上がってきても何もしない
+    // （ボタンの側で消した「押して出した操作」を、ここで出し直さないため）。
+    const onRowClick = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest('.msg-actions, .msg-edit, .msg-replies, .msg-name-button, .member-card') !== null) {
+        return
+      }
+      setActiveId(message.id)
+    }
+    if (tombstone) {
+      return (
+        <li key={message.id} className={className} data-msg-id={message.id} tabIndex={-1} onClick={onRowClick}>
+          <div className="msg-row">
+            <span className="msg-avatar-space" aria-hidden="true" />
+            <div className="msg-content">
+              <p className="msg-deleted">このメッセージは削除されました</p>
+              {replySummary(message)}
+            </div>
+          </div>
+          {actions}
+        </li>
+      )
+    }
+    return (
+    <li
+      key={message.id}
+      className={className}
+      data-msg-id={message.id}
+      // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先）。
+      tabIndex={-1}
+      onClick={onRowClick}
+    >
+      {dateLine !== null && (
+        <div role="separator" className="msg-date">
+          {dateLine}
+        </div>
+      )}
+      <div className="msg-row">
+        {showHeader ? (
+          <span className="msg-avatar" aria-hidden="true">
+            {firstChar(message.userDisplayName)}
+          </span>
+        ) : (
+          <span className="msg-avatar-space" aria-hidden="true" />
+        )}
+        <div className="msg-content">
+          {showHeader ? (
+            <p className="msg-meta">
+              {onStartedDm === undefined ? (
+                <strong className="msg-name">{message.userDisplayName}</strong>
+              ) : (
+                // 押すと、小さい札を出す（F-12・Q-126）。
+                <button
+                  type="button"
+                  className="msg-name msg-name-button"
+                  aria-label={`${message.userDisplayName}さんの札を開く`}
+                  aria-expanded={cardFor === message.id}
+                  onClick={(e) => {
+                    cardReturnRef.current = e.currentTarget
+                    setCardFor((prev) => (prev === message.id ? null : message.id))
+                  }}
+                >
+                  {message.userDisplayName}
+                </button>
+              )}
+              <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>
+              {edited}
+            </p>
+          ) : (
+            // まとめられた続き。名前は出さない。時刻は、読み上げとマウスを乗せたとき用に残す。
+            <time className="msg-time-quiet" dateTime={message.createdAt}>
+              {formatTime(message.createdAt)}
+            </time>
+          )}
+          {showHeader && cardFor === message.id && onStartedDm !== undefined && (
+            // 外の div：札が消えるときに、中にフォーカスがあったかを見るため（上の cardBoxRef）。
+            <div ref={cardBoxRef}>
+              <MemberCard
+                workspaceId={workspaceId}
+                selfId={user.id}
+                person={{ id: message.userId, displayName: message.userDisplayName, loginId: message.userLoginId }}
+                anchorRef={cardReturnRef}
+                onClose={closeCard}
+                onStarted={(id, person) => {
+                  setCardFor(null)
+                  onStartedDm(id, person)
+                }}
+                onWorkspaceStale={onChannelsStale}
+              />
+            </div>
+          )}
+          {editingThis ? (
+            <EditBox
+              messageId={message.id}
+              inputRef={editInputRef}
+              body={edit.body}
+              saving={editUi.saving}
+              error={editUi.error}
+              conflictBody={editUi.conflict}
+              busyNote={editUi.busyNote}
+              onChange={changeEdit}
+              onSave={() => void saveEdit()}
+              onCancel={cancelEdit}
+            />
+          ) : (
+            <>
+              {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
+              <MessageBody body={message.body} />
+              {/* まとめられた続きでは、名前の行がないので、本文の下に出す。 */}
+              {!showHeader && edited}
+            </>
+          )}
+          {replySummary(message)}
+        </div>
+      </div>
+      {actions}
+    </li>
+    )
+  }
+
   let content
   if (state.status === 'loading') {
     content = (
@@ -1340,7 +2051,7 @@ export function MessagePane({
     content = (
       // tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。
       <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
-        この会話は見つかりません。
+        {threadMode ? 'このメッセージは見つかりません。' : 'この会話は見つかりません。'}
       </p>
     )
   } else if (state.status === 'deleted') {
@@ -1354,7 +2065,8 @@ export function MessagePane({
       <>
         <div className="msg-notice" ref={errorNoticeRef}>
           <p role="alert" className="alert-box">
-            {loadFailureMessage(state.failure)}
+            {/* スレッドが届かなかったときは、スレッドのことだと分かる文にする（F-14）。人が変わった・ログインが切れたは、本流と同じ文。 */}
+            {threadMode && state.failure === 'network' ? 'スレッドを読み込めませんでした。' : loadFailureMessage(state.failure)}
           </p>
           <button type="button" className="secondary" onClick={retry}>
             もう一度試す
@@ -1362,7 +2074,20 @@ export function MessagePane({
         </div>
         {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
         {outboxItem !== null && (
-          <ol aria-label="メッセージの一覧" className="msg-list">
+          <ol aria-label={listLabel} className="msg-list">
+            {outboxItem}
+          </ol>
+        )}
+      </>
+    )
+  } else if (threadMode) {
+    content = (
+      <>
+        {parentBlock}
+        {olderBox}
+        {(rows.length > 0 || outboxItem !== null) && (
+          <ol aria-label={listLabel} className="msg-list">
+            {rows.map((row) => renderRow(row))}
             {outboxItem}
           </ol>
         )}
@@ -1377,163 +2102,9 @@ export function MessagePane({
   } else {
     content = (
       <>
-        {/*
-          古い分を読むボタンは、読み込み中・失敗のあとも、同じ 1 つのボタンのまま名前だけ変える。
-          別のボタンに置き換えると、押した人のフォーカスが消える。
-          読み込み中は、disabled ではなく aria-disabled にする（disabled にすると、フォーカスが外れるブラウザがある）。
-          2 回押しは、loadOlder の中で止めている。
-        */}
-        {state.hasOlder && (
-          <div className="msg-older" ref={olderBoxRef}>
-            {state.older === 'error' && (
-              <p role="alert" className="field-error">
-                古いメッセージを読み込めませんでした。
-              </p>
-            )}
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void loadOlder()}
-              aria-disabled={state.older === 'loading' ? true : undefined}
-            >
-              {state.older === 'loading'
-                ? '読み込んでいます…'
-                : state.older === 'error'
-                  ? 'もう一度試す'
-                  : 'さらに古いメッセージを読み込む'}
-            </button>
-          </div>
-        )}
-        <ol aria-label="メッセージの一覧" className="msg-list">
-          {rows.map(({ message, showHeader, dateLine }) => {
-            const mine = message.userId === user.id
-            const editingThis = edit !== null && edit.messageId === message.id
-            // 編集は書いた本人だけ。削除は本人と、チャンネルのオーナー（A-01）。編集中のメッセージには出さない。
-            const canEdit = mine && !editingThis
-            const canDelete = (mine || canDeleteOthers) && !editingThis
-            const edited = message.editedAt !== null && (
-              <span className="msg-edited">（編集済み）</span>
-            )
-            return (
-            <li
-              key={message.id}
-              className={['msg', showHeader ? 'msg-head' : null, activeId === message.id ? 'msg-active' : null]
-                .filter((c) => c !== null)
-                .join(' ')}
-              data-msg-id={message.id}
-              // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先）。
-              tabIndex={-1}
-              // スマホの幅では、押すと操作が出る（長押しはかたまり 18。Q-97）。
-              // 操作のボタン・編集の欄の中を押したときは、ここまで上がってきても何もしない
-              // （ボタンの側で消した「押して出した操作」を、ここで出し直さないため）。
-              onClick={(e) => {
-                if (e.target instanceof Element && e.target.closest('.msg-actions, .msg-edit, .msg-name-button, .member-card') !== null) {
-                  return
-                }
-                setActiveId(message.id)
-              }}
-            >
-              {dateLine !== null && (
-                <div role="separator" className="msg-date">
-                  {dateLine}
-                </div>
-              )}
-              <div className="msg-row">
-                {showHeader ? (
-                  <span className="msg-avatar" aria-hidden="true">
-                    {firstChar(message.userDisplayName)}
-                  </span>
-                ) : (
-                  <span className="msg-avatar-space" aria-hidden="true" />
-                )}
-                <div className="msg-content">
-                  {showHeader ? (
-                    <p className="msg-meta">
-                      {onStartedDm === undefined ? (
-                        <strong className="msg-name">{message.userDisplayName}</strong>
-                      ) : (
-                        // 押すと、小さい札を出す（F-12・Q-126）。
-                        <button
-                          type="button"
-                          className="msg-name msg-name-button"
-                          aria-label={`${message.userDisplayName}さんの札を開く`}
-                          aria-expanded={cardFor === message.id}
-                          onClick={(e) => {
-                            cardReturnRef.current = e.currentTarget
-                            setCardFor((prev) => (prev === message.id ? null : message.id))
-                          }}
-                        >
-                          {message.userDisplayName}
-                        </button>
-                      )}
-                      <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>
-                      {edited}
-                    </p>
-                  ) : null}
-                  {showHeader && cardFor === message.id && onStartedDm !== undefined && (
-                    // 外の div：札が消えるときに、中にフォーカスがあったかを見るため（上の cardBoxRef）。
-                    <div ref={cardBoxRef}>
-                    <MemberCard
-                      workspaceId={workspaceId}
-                      selfId={user.id}
-                      person={{ id: message.userId, displayName: message.userDisplayName, loginId: message.userLoginId }}
-                      anchorRef={cardReturnRef}
-                      onClose={closeCard}
-                      onStarted={(id, person) => {
-                        setCardFor(null)
-                        onStartedDm(id, person)
-                      }}
-                      onWorkspaceStale={onChannelsStale}
-                    />
-                    </div>
-                  )}
-                  {!showHeader && (
-                    // まとめられた続き。名前は出さない。時刻は、読み上げとマウスを乗せたとき用に残す。
-                    <time className="msg-time-quiet" dateTime={message.createdAt}>
-                      {formatTime(message.createdAt)}
-                    </time>
-                  )}
-                  {editingThis ? (
-                    <EditBox
-                      messageId={message.id}
-                      inputRef={editInputRef}
-                      body={edit.body}
-                      saving={editUi.saving}
-                      error={editUi.error}
-                      conflictBody={editUi.conflict}
-                      busyNote={editUi.busyNote}
-                      onChange={changeEdit}
-                      onSave={() => void saveEdit()}
-                      onCancel={cancelEdit}
-                    />
-                  ) : (
-                    <>
-                      {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
-                      <MessageBody body={message.body} />
-                      {/* まとめられた続きでは、名前の行がないので、本文の下に出す。 */}
-                      {!showHeader && edited}
-                    </>
-                  )}
-                </div>
-              </div>
-              {(canEdit || canDelete) && (
-                // マウスを乗せる・キーボードで中に入る・（スマホの幅で）押すと、右上に出る。
-                <div className="msg-actions" role="group" aria-label="メッセージの操作">
-                  {canEdit && (
-                    <button type="button" className="secondary" data-action="edit" onClick={() => startEdit(message)}>
-                      編集
-                    </button>
-                  )}
-                  {canDelete && (
-                    <button type="button" className="secondary" data-action="delete" onClick={() => openDelete(message.id)}>
-                      削除
-                    </button>
-                  )}
-                </div>
-              )}
-            </li>
-            )
-          })}
+        {olderBox}
+        <ol aria-label={listLabel} className="msg-list">
+          {rows.map((row) => renderRow(row))}
           {outboxItem}
         </ol>
       </>
@@ -1545,6 +2116,8 @@ export function MessagePane({
 
   // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
   const gone = state.status === 'notFound' || state.status === 'deleted'
+  // 入力欄（と「参加する」）を出すか。スレッドの親が消えて返信もないときは、もう書けないので出さない（F-14）。
+  const canWrite = !gone && !parentGone
 
   // 編集中にメッセージが消されて行き場のなくなった文・覚えてある編集のメッセージを読み込めなかったときの知らせ（F-13）。
   // 編集中のメッセージが一覧に出ていないのに、別のメッセージの「編集」を押した（編集の欄がないので、ここに理由を出す）。
@@ -1569,7 +2142,7 @@ export function MessagePane({
     }
   })
   const editNotices =
-    lostEdits.length === 0 && !lookupFailed && !busyHidden ? null : (
+    lostEdits.length === 0 && threadLost.length === 0 && !lookupFailed && !busyHidden ? null : (
       <div className="channel-notices">
         {busyHidden && (
           <div className="info-box channel-notice">
@@ -1577,7 +2150,7 @@ export function MessagePane({
             <p
               role="status"
               tabIndex={-1}
-              data-busy-note=""
+              data-busy-note={paneId}
               // 人がほかへ移した（何もない所を押して body に落ちた、もふくむ）ときは、「知らせにあった」の覚えを消す。
               // 知らせが消えるときにも blur が出るブラウザがあるので、まだ画面にあるときだけ（消えるときの移動は残す）。
               onBlur={(e) => {
@@ -1596,7 +2169,7 @@ export function MessagePane({
           // 同じメッセージの枠が 2 つあることがあるので、並びの番号も鍵に入れる。
           <div key={`lost:${lost.messageId}:${index}`} className="info-box channel-notice">
             {/* tabIndex -1：プログラムからフォーカスを移せる（編集中に消されて、欄が閉じたときの行き先）。 */}
-            <p role="status" tabIndex={-1} data-lost-id={lost.messageId}>
+            <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
             </p>
             <div className="leftover">
@@ -1608,6 +2181,33 @@ export function MessagePane({
               />
             </div>
             <button type="button" className="secondary" onClick={() => closeLost(lost)}>
+              閉じる
+            </button>
+          </div>
+        ))}
+        {/* 閉じたスレッドに残った文（Q-125）。出し方は、上の枠と同じ。「閉じる」で、そのスレッドの覚えから捨てる。 */}
+        {threadLost.map(({ place: threadPlace, lost }, index) => (
+          <div key={`thread-lost:${threadPlace.parentId}:${lost.messageId}:${index}`} className="info-box channel-notice">
+            <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
+              このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
+            </p>
+            <div className="leftover">
+              <textarea
+                readOnly
+                aria-label="書いていた文"
+                value={lost.body}
+                rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
+              />
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                dismissLostEdit(user.id, threadPlace, lost)
+                // 押したボタンは消える。会話の名前へ移す。
+                onFocusHeading()
+              }}
+            >
               閉じる
             </button>
           </div>
@@ -1669,11 +2269,23 @@ export function MessagePane({
         className="ws-messages"
         ref={listRef}
         onScroll={handleScroll}
-        {...(hasMessages && !gone ? { tabIndex: 0, role: 'region', 'aria-label': '会話のメッセージ' } : {})}
+        // 一覧の中のどこにフォーカスがあるかを覚える（その行が、ほかの人の操作で消えたときの行き先を決めるため。下の見張り）。
+        onFocus={(e) => {
+          focusedInListRef.current = e.target
+        }}
+        onBlur={(e) => {
+          // ほかの所へ移った（移り先がある）ときだけ忘れる。消えて行き場をなくしたときは、移り先がない。
+          if (e.relatedTarget !== null) {
+            focusedInListRef.current = null
+          }
+        }}
+        {...(hasMessages && !gone
+          ? { tabIndex: 0, role: 'region', 'aria-label': threadMode ? 'スレッドのメッセージ' : '会話のメッセージ' }
+          : {})}
       >
         {content}
       </div>
-      {!gone && !joined && (
+      {canWrite && !joined && (
         <JoinBox
           boxRef={joinBoxRef}
           buttonRef={joinButtonRef}
@@ -1686,7 +2298,7 @@ export function MessagePane({
           onChanged={onChannelsStale}
         />
       )}
-      {!gone && joined && dmPartnerGone && (
+      {canWrite && joined && dmPartnerGone && (
         <DmGoneBox
           boxRef={goneBoxRef}
           textRef={goneTextRef}
@@ -1694,10 +2306,13 @@ export function MessagePane({
           text={[outbox?.body ?? '', body].filter((part) => part !== '').join('\n')}
         />
       )}
-      {!gone && joined && !dmPartnerGone && (
+      {canWrite && joined && !dmPartnerGone && (
         <Composer
           formRef={composerRef}
           inputRef={inputRef}
+          // 読み上げの名前と、空のときに薄く出す文（S-05。スレッドの列では「返信」「返信を書く」）。
+          label={threadMode ? '返信' : 'メッセージ'}
+          placeholder={threadMode ? '返信を書く' : 'メッセージを書く'}
           body={body}
           error={error}
           locked={outbox !== null}
@@ -1783,6 +2398,8 @@ function JoinBox({
   // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
   const joiningRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
+  // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、同じ id にしない。
+  const hintId = useId()
   const aliveRef = useRef(false)
   useEffect(() => {
     aliveRef.current = true
@@ -1839,7 +2456,7 @@ function JoinBox({
         </p>
       )}
       <div className="join-row">
-        <p id="join-hint" className="sub">
+        <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。
           {hasDraft && '書きかけの文は、参加すると入力欄に戻ります。'}
         </p>
@@ -1848,7 +2465,7 @@ function JoinBox({
           type="button"
           className="primary"
           ref={buttonRef}
-          aria-describedby="join-hint"
+          aria-describedby={hintId}
           aria-disabled={joining}
           onClick={() => void handleJoin()}
         >
@@ -1872,6 +2489,8 @@ const COMPOSER_MAX_HEIGHT_PX = 200
 function Composer({
   formRef,
   inputRef,
+  label,
+  placeholder,
   body,
   error,
   locked,
@@ -1884,6 +2503,9 @@ function Composer({
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   formRef: (node: HTMLElement | null) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
+  // 入力欄の読み上げの名前と、空のときに薄く出す文。
+  label: string
+  placeholder: string
   body: string
   error: string | null
   // 薄いメッセージがある間（送っている・送れなかった）は、書き換えも送信もできない（Q-38）。
@@ -1928,11 +2550,16 @@ function Composer({
     onSend()
   }
 
+  // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、列ごとに分ける。
+  const idBase = useId()
+  const errorId = `${idBase}-error`
+  const blockedId = `${idBase}-blocked`
+  const loggingOutId = `${idBase}-logging-out`
   // 入力欄が指す説明の文。出ている文だけを指す（ない文を指さない）。
   const describedBy = [
-    error !== null ? 'composer-error' : null,
-    hasFailed ? 'composer-blocked' : null,
-    loggingOut ? 'composer-logging-out' : null,
+    error !== null ? errorId : null,
+    hasFailed ? blockedId : null,
+    loggingOut ? loggingOutId : null,
   ]
     .filter((id) => id !== null)
     .join(' ')
@@ -1942,7 +2569,7 @@ function Composer({
       <div className="composer-row">
         <textarea
           ref={inputRef}
-          aria-label="メッセージ"
+          aria-label={label}
           aria-describedby={describedBy !== '' ? describedBy : undefined}
           aria-invalid={error !== null}
           rows={1}
@@ -1952,24 +2579,24 @@ function Composer({
           // 薄いメッセージがある間は、書き換えられないようにする。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
           readOnly={locked}
-          placeholder="メッセージを書く"
+          placeholder={placeholder}
         />
         <button type="submit" className="primary" disabled={locked || loggingOut || cleanBody(body) === ''}>
           送信
         </button>
       </div>
       {error !== null && (
-        <p id="composer-error" className="field-error" role="alert">
+        <p id={errorId} className="field-error" role="alert">
           {error}
         </p>
       )}
       {hasFailed && (
-        <p id="composer-blocked" role="status" className="info-box">
+        <p id={blockedId} role="status" className="info-box">
           送れなかったメッセージがあります。「もう一度送る」か「取り消す」を選ぶと、次のメッセージを書けます。
         </p>
       )}
       {loggingOut && (
-        <p id="composer-logging-out" role="status" className="info-box">
+        <p id={loggingOutId} role="status" className="info-box">
           ログアウトしています。この間は、メッセージを送れません。
         </p>
       )}

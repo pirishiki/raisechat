@@ -1,0 +1,94 @@
+import { useCallback, useId, useRef } from 'react'
+import type { KeyboardEvent } from 'react'
+import type { User } from '../api/auth.ts'
+import { MessagePane } from './MessagePane.tsx'
+
+// スレッドの列（機能定義書の F-14、画面設計書の S-05「スレッドの列の細かいところ」）。
+// 上の行（見出し「スレッド」・会話の名前・「閉じる」）と、親・返信・返信の入力欄（中身は MessagePane のスレッドの形）。
+// 呼ぶ側は、key に会話と親の番号を渡して、別のスレッドを開いたら中の状態を作り直す
+// （前のスレッドの返信や書きかけを、次のスレッドに出さないため）。
+export function ThreadPane({
+  user,
+  workspaceId,
+  conversation,
+  parentId,
+  dmPartner = null,
+  canDeleteOthers,
+  onClose,
+  onChannelsStale,
+  onStartedDm,
+}: {
+  user: User
+  workspaceId: number
+  // チャンネルのとき：名前・プライベートか・入っているか。DM のときは、名前の代わりに dmPartner の表示名を出す。
+  conversation: { id: number; name: string; isPrivate: boolean; joined: boolean }
+  parentId: number
+  // DM のスレッドのときの相手（F-12）。チャンネルでは null。相手がもういない（active が false）ときは、返信も送れない。
+  dmPartner?: { displayName: string; active: boolean } | null
+  // ほかの人の返信も消せるか（チャンネルのオーナー。A-01。DM では false）。
+  canDeleteOthers: boolean
+  // 「閉じる」・Esc。外側が、場所（URL）から ?thread を外し、開くときに押したボタンへフォーカスを戻す。
+  onClose: () => void
+  onChannelsStale: () => void
+  // 返信の表示名を押して出す札の「メッセージを送る」で、DM を開けたとき（F-12・Q-126。会話の列と同じ）。
+  onStartedDm?: (conversationId: number, person: { id: number; displayName: string; loginId: string }) => void
+}) {
+  const headingId = useId()
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const focusHeading = useCallback(() => headingRef.current?.focus(), [])
+
+  // Esc で閉じる。編集の欄・確かめの窓が開いているときは、そちらの Esc が先（それぞれが preventDefault で知らせる）。
+  // 列の中にフォーカスがあるときだけ（会話の列を触っているときの Esc で、スレッドを閉じない）。
+  function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) {
+      return
+    }
+    event.preventDefault()
+    onClose()
+  }
+
+  return (
+    <aside className="ws-thread" aria-labelledby={headingId} onKeyDown={handleKeyDown}>
+      <div className="ws-thread-header">
+        <div className="ws-thread-title">
+          {/* tabIndex -1：プログラムからフォーカスを移せる（入力欄がないときの、開いたときの行き先など）。 */}
+          <h2 id={headingId} ref={headingRef} tabIndex={-1}>
+            スレッド
+          </h2>
+          <p className="sub ws-thread-channel">
+            {dmPartner !== null ? (
+              // DM は、会話の列の見出しと同じく、相手の表示名（「#」も鍵の印も付けない）。
+              dmPartner.displayName
+            ) : conversation.isPrivate ? (
+              <>
+                <span className="lock" role="img" aria-label="プライベート">
+                  🔒
+                </span>
+                {conversation.name}
+              </>
+            ) : (
+              // 「#」と名前の間で改行しないよう、改行しない空白（&nbsp;）でつなぐ。
+              <>#&nbsp;{conversation.name}</>
+            )}
+          </p>
+        </div>
+        <button type="button" className="secondary" aria-label="スレッドを閉じる" onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+      <MessagePane
+        user={user}
+        workspaceId={workspaceId}
+        conversationId={conversation.id}
+        parentId={parentId}
+        joined={conversation.joined}
+        canDeleteOthers={canDeleteOthers}
+        dmPartnerGone={dmPartner !== null && !dmPartner.active}
+        // スレッドの列の中の「会話の名前」は、この列の見出しに読みかえる（F-14「押したものが消えるとき」）。
+        onFocusHeading={focusHeading}
+        onChannelsStale={onChannelsStale}
+        onStartedDm={onStartedDm}
+      />
+    </aside>
+  )
+}

@@ -189,10 +189,11 @@ export function makeWorld(opts: { messages?: WMsg[]; cid?: number; isOwner?: boo
     }
     const m = w.find(mid)
     if (action === undefined) {
-      if (m === undefined || m.deleted) {
+      // 本物のサーバー（message.Service.Get）と同じく、消されたものも、消された形（本文は空）で返す。404 は、ない番号のときだけ。
+      if (m === undefined) {
         return json(404, { code: 'not_found', message: '見つかりません' })
       }
-      return json(200, { message: out(m) })
+      return json(200, { message: m.deleted ? { ...out(m), body: '' } : out(m) })
     }
     if (action === 'edit') {
       if (m === undefined) {

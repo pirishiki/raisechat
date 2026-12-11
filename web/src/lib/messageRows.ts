@@ -9,6 +9,8 @@ export type MessageLike = {
   userId: number
   // 書いた時刻（ISO の形の文字）。
   createdAt: string
+  // 消されたが返信が残っている親か（あれば）。まとめにも日付の線にも入れない（Q-120）。
+  deleted?: boolean
 }
 
 export type Row<T> = {
@@ -45,11 +47,31 @@ function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }
 
+// 最後の返信の時刻（F-14「最後の返信の時刻」）。見ている人の時計で、今日なら「14:05」、
+// ほかの日なら「12月9日 14:05」、ほかの年なら「2025年12月9日 14:05」。
+export function formatLastReply(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso)
+  const time = formatTime(iso)
+  if (sameDay(d, now)) {
+    return time
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${time}`
+}
+
 // 古い順に並んだメッセージに、「名前を出すか」「前に日付の線を入れるか」を付ける。
+// 消された親（deleted が true。返信が残っているので「削除されました」と出すもの）は、名前も日付の線も出さず、
+// 前後のまとめは、それがないものとして決める（誰のメッセージだったかを残さない。Q-120）。
 export function toRows<T extends MessageLike>(messages: T[]): Row<T>[] {
   const rows: Row<T>[] = []
   let prev: T | null = null
   for (const message of messages) {
+    if (message.deleted === true) {
+      rows.push({ message, showHeader: false, dateLine: null })
+      continue
+    }
     const at = new Date(message.createdAt)
     if (prev === null) {
       rows.push({ message, showHeader: true, dateLine: formatDateLine(message.createdAt) })

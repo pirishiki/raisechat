@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { createChannel, deleteChannel } from '../api/channels.ts'
 import type { Conversation } from '../api/workspaces.ts'
@@ -78,7 +78,9 @@ export function ChannelSection({
 
   // フォーカスを移す。画面を書き直すたびに動かし、移す先が決まっているときだけ移す
   // （ボタンを画面から消すと、キーボードのフォーカスがどこにもなくなる。消す前に、移す先を決めておく）。
-  useEffect(() => {
+  // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
+  // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
+  useLayoutEffect(() => {
     let target = focusTargetRef.current
     focusTargetRef.current = null
     // フォーカスがあった行が、押していないのに消えた（ほかの人が削除した）。

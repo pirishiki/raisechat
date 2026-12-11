@@ -72,6 +72,15 @@ var ErrBadClientKey = errors.New("合言葉の形が違います")
 // 前のメッセージを返すと、今送った文が黙って捨てられるので、断って画面に知らせる。
 var ErrClientKeyMismatch = errors.New("この合言葉は、別の送信でもう使われています")
 
+// ErrParentNotFound は、返信先（親）が、その会話にないとき（F-14「返信先が見つからない」）。
+var ErrParentNotFound = errors.New("返信先のメッセージが見つかりません")
+
+// ErrParentIsReply は、返信先が返信のとき（返信への返信は作れない。F-14「段の数」・Q-115）。
+var ErrParentIsReply = errors.New("このメッセージには返信できません")
+
+// ErrParentDeleted は、返信先が消されていて、消されていない返信も残っていないとき（F-14「親が消えたあとの返信」・Q-116）。
+var ErrParentDeleted = errors.New("返信先のメッセージは削除されました")
+
 // ErrPartnerGone は、DM の相手が、もうワークスペースのメンバーでない（やめた・キックされた）とき（F-12。Q-131）。
 // 残った人は読めるが、送れない。
 var ErrPartnerGone = errors.New("この人はワークスペースにいません")
@@ -105,9 +114,24 @@ type Message struct {
 	// ChangeSeq は、最後に編集・削除したときの、会話の「変わった回数」の番号。一度も変えていなければ 0（Q-93）。
 	// 画面は、編集を始めたときのこの数を「版」として、保存のときに送る（Q-94）。
 	ChangeSeq int64
-	// Deleted は、消されたメッセージか。変わったものを聞いたとき（Changes）・1 つを聞いたとき（Get）だけ true になりうる
-	// （一覧の読み込みは、消されたものを返さない）。消されたものの本文は空。
+	// Deleted は、消されたメッセージか。消されたものの本文は空。
+	// 本流の一覧の読み込みでは、消されていない返信が残っている親だけが、Deleted が true で入る（F-14「親が削除済み」）。
 	Deleted bool
+	// ParentID は、スレッドの親の番号。本流のメッセージは 0（F-14）。
+	ParentID int64
+	// ReplyCount は、消されていない返信の数（本流のメッセージだけ。返信は 0）。親の行に書いておかず、読むたびに数える（Q-113）。
+	ReplyCount int
+	// LastReplyAt は、消されていない返信のうち、一番新しいものの書いた時刻。返信がなければ nil。
+	LastReplyAt *time.Time
+}
+
+// ThreadPage は、スレッドを読んだひとまとまり（F-14）。
+type ThreadPage struct {
+	// Parent は、親のメッセージ。消されていれば Deleted が true で、本文は空。
+	// 消されて返信も残っていない親は、失敗にせず、ReplyCount が 0・Messages が空で返す（画面は「削除されました」と出す。Q-116）。
+	Parent Message
+	// Page は、返信（いつも古い順）。HasOlder・HasNewer・LastChange は、本流の読み込みと同じ意味。
+	Page
 }
 
 // Page は、読んだメッセージのひとまとまり。
@@ -139,6 +163,9 @@ type Sent struct {
 	Message Message
 	// Replayed は、同じ合言葉が前にも届いていて、新しく入れずに前のものを返したとき true。
 	Replayed bool
+	// Change は、返信を送ったときに進めた、会話の「変わった回数」の番号（知らせ message_changed に付ける。Q-114）。
+	// 2 回目の送信（Replayed）では、今の会話の番号。本流のメッセージを送ったときは 0（知らせは message）。
+	Change int64
 	// DMUsers は、DM に新しく入れたときの 2 人の番号（チャンネル・2 回目の送信では空）。
 	// DM の最初のメッセージで、相手の一覧に DM を出す知らせ（Q-132）を送るのに使う。
 	DMUsers []int64
@@ -194,6 +221,27 @@ func checkBody(body string) string {
 //
 // 確かめる順は、合言葉の形 → 本文 → 会話に入っているか。
 func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID int64, rawBody, clientKey string) (Sent, error) {
+	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey)
+}
+
+// Reply は、スレッドに返信を送る（F-14）。決まりは Send と同じで、そのあと、会話の行の鍵の中で返信先を確かめる：
+//   - その会話にない → ErrParentNotFound
+//   - 返信（返信への返信）→ ErrParentIsReply
+//   - 消されていて、消されていない返信も残っていない → ErrParentDeleted（Q-116）
+//
+// 同じ合言葉の 2 回目は、会話・本文・返信先が同じときだけ前の返信を返す（返信先だけ違っても ErrClientKeyMismatch。Q-122）。
+// 返信を入れたら、会話の「変わった回数」を 1 進め、親の版（change_seq）をその数にする（親の「返信 n 件」が変わったことを、
+// 変わったものの読み込みで届けるため。Q-114）。
+func (s *Service) Reply(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string) (Sent, error) {
+	if parentID <= 0 {
+		// 画面からは来ない番号。ない番号と同じ扱いにする。
+		return Sent{}, ErrParentNotFound
+	}
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey)
+}
+
+// send は、Send と Reply の中身。parentID が 0 なら本流、1 以上なら返信。
+func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string) (Sent, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Sent{}, ErrBadClientKey
 	}
@@ -271,7 +319,7 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 		if err := tx.Rollback(ctx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
-		return s.replay(ctx, userID, conversationID, body, clientKey)
+		return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
 	}
 
 	// 会話の通し番号を 1 進める。この UPDATE は、会話の行に鍵をかける。
@@ -304,25 +352,62 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 		return Sent{}, err
 	}
 
+	// 返信なら、返信先を確かめる。会話の行の鍵を持っているので、親の削除・返信の削除（どちらも同じ鍵を取る）とは
+	// 1 つずつ順に決まる（DB 設計書の「返信と親の削除が同時」）。確かめたあとに親が消されて、返信が迷子になることはない。
+	if parentID != 0 {
+		if err := checkParent(ctx, tx, conversationID, parentID); err != nil {
+			// 返信先で断る前に、同じ合言葉の 2 回目の送信かを見る。2 回目なら、2 回目の決まり（前の返信を返す・
+			// 合言葉の食いちがい・送った返信がもう消されていた＝Q-98）を先に当てる。返信先の断りにすると、
+			// 1 回目が届いていたのに、届かなかったように見せてしまう（前の返信は残っている）。
+			var used bool
+			if qerr := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM messages WHERE user_id = $1 AND client_key = $2)`,
+				userID, clientKey).Scan(&used); qerr != nil {
+				return Sent{}, fmt.Errorf("合言葉を確かめられません: %w", qerr)
+			}
+			if !used {
+				return Sent{}, err
+			}
+			if rerr := tx.Rollback(ctx); rerr != nil {
+				return Sent{}, fmt.Errorf("送信を取り消せません: %w", rerr)
+			}
+			return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
+		}
+	}
+
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
 	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
-	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey}
+	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (user_id, client_key) DO NOTHING
 		 RETURNING id, created_at`,
-		conversationID, seq, userID, body, clientKey, bodyDigest(body)).Scan(&msg.ID, &msg.CreatedAt)
+		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID)).Scan(&msg.ID, &msg.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
 		if err := tx.Rollback(ctx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
-		return s.replay(ctx, userID, conversationID, body, clientKey)
+		return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
 	}
 	if err != nil {
 		return Sent{}, fmt.Errorf("メッセージを入れられません: %w", err)
+	}
+
+	var change int64
+	if parentID != 0 {
+		// 親の「返信 n 件」が変わったので、会話の「変わった回数」を 1 進め、親の版をその数にする（Q-114）。
+		// 会話の行の鍵は、上の通し番号のところで取ってある。
+		if err := tx.QueryRow(ctx,
+			`UPDATE conversations SET last_change = last_change + 1 WHERE id = $1 RETURNING last_change`,
+			conversationID).Scan(&change); err != nil {
+			return Sent{}, fmt.Errorf("会話の変わった回数を進められません: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE messages SET change_seq = $2 WHERE id = $1`, parentID, change); err != nil {
+			return Sent{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
+		}
 	}
 
 	if err := tx.QueryRow(ctx, `SELECT display_name, login_id FROM users WHERE id = $1`, userID).Scan(&msg.UserDisplayName, &msg.UserLoginID); err != nil {
@@ -331,11 +416,44 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	if err := tx.Commit(ctx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
-	sent := Sent{Message: msg}
+	sent := Sent{Message: msg, Change: change}
 	if partnerID != 0 {
 		sent.DMUsers = []int64{userID, partnerID}
 	}
 	return sent, nil
+}
+
+// nullableID は、番号 0 を DB の空（NULL）に直す。
+func nullableID(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
+}
+
+// checkParent は、返信先（親）が、返信を付けられるメッセージかを確かめる（F-14）。会話の行の鍵の中で呼ぶ。
+func checkParent(ctx context.Context, q querier, conversationID, parentID int64) error {
+	var isRoot, deleted, hasLiveReply bool
+	err := q.QueryRow(ctx,
+		`SELECT p.parent_id IS NULL, p.deleted_at IS NOT NULL,
+		        EXISTS (SELECT 1 FROM messages r WHERE r.parent_id = p.id AND r.deleted_at IS NULL)
+		   FROM messages p
+		  WHERE p.id = $1 AND p.conversation_id = $2`,
+		parentID, conversationID).Scan(&isRoot, &deleted, &hasLiveReply)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrParentNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("返信先のメッセージを読めません: %w", err)
+	}
+	if !isRoot {
+		return ErrParentIsReply
+	}
+	// 消されていても、消されていない返信が残っていれば、スレッドは続けられる（Q-116）。
+	if deleted && !hasLiveReply {
+		return ErrParentDeleted
+	}
+	return nil
 }
 
 // dmPartner は、その会話が DM で、userID がその 2 人のうちの 1 人なら、もう 1 人の番号を返す。
@@ -362,23 +480,26 @@ func dmPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversation
 }
 
 // replay は、同じ合言葉で前に入れたメッセージを読んで返す。
-// 会話か本文が今回の送信と違うときは、ErrClientKeyMismatch を返す（Q-31）。
+// 会話・本文・返信先（親）が今回の送信と違うときは、ErrClientKeyMismatch を返す（Q-31・Q-122）。
 // 呼ぶ前に、今回の会話に入っていることは確かめてある。
-func (s *Service) replay(ctx context.Context, userID, conversationID int64, body, clientKey string) (Sent, error) {
+//
+// 返信のときは、知らせ（message_changed）に付ける、今の会話の「変わった回数」の番号も読む（Q-114。2 回目でも知らせる）。
+// メッセージと番号は、同じ瞬間の DB の中身で読む（間に消されたのに、消す前の番号を知らせることがないように）。
+func (s *Service) replay(ctx context.Context, userID, conversationID, parentID int64, body, clientKey string) (Sent, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Sent{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	sent := Sent{Replayed: true}
-	sent.Message.ClientKey = clientKey
 	var prevConversationID int64
 	var sentDigest []byte
-	err := s.pool.QueryRow(ctx,
-		`SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.edited_at, m.change_seq,
-		        m.deleted_at IS NOT NULL, m.conversation_id, m.sent_body_sha256
-		   FROM messages m
-		   JOIN users u ON u.id = m.user_id
+	err = tx.QueryRow(ctx,
+		`SELECT `+messageColumns+`, m.conversation_id, m.sent_body_sha256
+		   `+messageFrom+`
 		  WHERE m.user_id = $1 AND m.client_key = $2`,
-		userID, clientKey).Scan(
-		&sent.Message.ID, &sent.Message.Seq, &sent.Message.UserID, &sent.Message.UserDisplayName, &sent.Message.UserLoginID,
-		&sent.Message.Body, &sent.Message.CreatedAt, &sent.Message.EditedAt, &sent.Message.ChangeSeq,
-		&sent.Message.Deleted, &prevConversationID, &sentDigest)
+		userID, clientKey).Scan(append(messageDest(&sent.Message), &prevConversationID, &sentDigest)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
 		return Sent{}, ErrClientKeyMismatch
@@ -389,12 +510,21 @@ func (s *Service) replay(ctx context.Context, userID, conversationID int64, body
 	// 比べるのは、今の本文ではなく、最初に送ったときの本文の指紋（Q-98）。
 	// 今の本文と比べると、返事が届かないうちにほかのタブで編集されたとき、同じ送信なのに「違う」と断ってしまい、
 	// 画面が文を入力欄に戻して、同じ文がもう 1 つ送られる。
-	if prevConversationID != conversationID || !bytes.Equal(sentDigest, bodyDigest(body)) {
+	// 返信先だけが違う送信も、別の送信として断る（前の返信を返すと、今送った文が黙って捨てられる。Q-122）。
+	if prevConversationID != conversationID || sent.Message.ParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) {
 		return Sent{}, ErrClientKeyMismatch
 	}
 	// 同じ送信だが、もう消されている。消したものを、送れたことにしない（入れ直しもしない）。
 	if sent.Message.Deleted {
 		return Sent{}, ErrMessageDeleted
+	}
+	if parentID != 0 {
+		if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&sent.Change); err != nil {
+			return Sent{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Sent{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return sent, nil
 }
@@ -484,21 +614,108 @@ const (
 	readAfter
 )
 
-// 読むときの SQL。出すのは、本流の、消されていないメッセージだけ
-// （スレッドの返信はかたまり 8。消したメッセージは、返信ができるまでは、いつも出さない。F-13）。
-// 1 件多く読んで、「まだ先があるか」を知る。
+// メッセージを読むときの列。どの読み方（本流・スレッド・1 つ・変わったもの・2 回目の送信）も、この並びで読む。
+// 返信の数と最後の返信の時刻は、親の行に書いておかず、読むたびに消されていない返信から数える（Q-113）。
+// 返信の行では、数は 0・時刻は空になる（返信に返信は付かない）。数えるのは、索引 messages_thread_idx の範囲だけ。
 const (
-	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
-	                         m.edited_at, m.change_seq
-	                    FROM messages m
-	                    JOIN users u ON u.id = m.user_id
-	                   WHERE m.conversation_id = $1 AND m.parent_id IS NULL AND m.deleted_at IS NULL`
-	sqlLatest = selectMessages + ` ORDER BY m.seq DESC LIMIT $2`
-	sqlBefore = selectMessages + ` AND m.seq < $3 ORDER BY m.seq DESC LIMIT $2`
-	sqlAfter  = selectMessages + ` AND m.seq > $3 ORDER BY m.seq ASC LIMIT $2`
+	messageColumns = `m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
+	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at`
+	messageFrom = `FROM messages m
+	               JOIN users u ON u.id = m.user_id
+	               CROSS JOIN LATERAL (
+	                 SELECT count(*)::int AS n, max(r.created_at) AS last_at
+	                   FROM messages r
+	                  WHERE r.parent_id = m.id AND r.deleted_at IS NULL
+	               ) rc`
 )
 
+// messageDest は、messageColumns の並びで読み込む先を返す。
+func messageDest(m *Message) []any {
+	return []any{&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
+		&m.EditedAt, &m.ChangeSeq, &m.Deleted, &m.ParentID, &m.ReplyCount, &m.LastReplyAt}
+}
+
+// collectMessages は、messageColumns の並びの行を、全部読む。
+func collectMessages(rows pgx.Rows) ([]Message, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
+		var m Message
+		err := row.Scan(messageDest(&m)...)
+		return m, err
+	})
+}
+
+// readSQL は、本流かスレッドの、どこを読むかに合う SQL と、その値を返す。1 件多く読んで、「まだ先があるか」を知る。
+//   - 本流（parentID が 0）：本流の行のうち、消されていないもの。消されていても、消されていない返信が残っていれば入れる
+//     （「このメッセージは削除されました」と出して、返信を残す。F-14「親が削除済み」）。返信は入らない。
+//   - スレッド：その親の返信のうち、消されていないもの。
+func readSQL(conversationID, parentID int64, kind readKind, seq int64) (string, []any) {
+	where := ` WHERE m.conversation_id = $1 AND m.parent_id IS NULL AND (m.deleted_at IS NULL OR rc.n > 0)`
+	args := []any{conversationID, PageSize + 1}
+	if parentID != 0 {
+		where = ` WHERE m.conversation_id = $1 AND m.parent_id = $3 AND m.deleted_at IS NULL`
+		args = append(args, parentID)
+	}
+	base := `SELECT ` + messageColumns + ` ` + messageFrom + where
+	// 通し番号の値は、いつも最後の番号（$3 か $4）。
+	seqArg := fmt.Sprintf("$%d", len(args)+1)
+	switch kind {
+	case readLatest:
+		return base + ` ORDER BY m.seq DESC LIMIT $2`, args
+	case readBefore:
+		return base + ` AND m.seq < ` + seqArg + ` ORDER BY m.seq DESC LIMIT $2`, append(args, seq)
+	default:
+		return base + ` AND m.seq > ` + seqArg + ` ORDER BY m.seq ASC LIMIT $2`, append(args, seq)
+	}
+}
+
+// Thread は、スレッドの親と、新しい 50 件の返信を、古い順に返す（F-14：開いたとき）。
+// 親がない・ほかの会話・返信を指したときは ErrMessageNotFound。
+func (s *Service) Thread(ctx context.Context, userID, workspaceID, conversationID, parentID int64) (ThreadPage, error) {
+	return s.readThread(ctx, userID, workspaceID, conversationID, parentID, readLatest, 0)
+}
+
+// ThreadBefore は、通し番号 seq より古い返信のうち、新しい 50 件を、古い順に返す（上にスクロールしたとき）。
+func (s *Service) ThreadBefore(ctx context.Context, userID, workspaceID, conversationID, parentID, seq int64) (ThreadPage, error) {
+	return s.readThread(ctx, userID, workspaceID, conversationID, parentID, readBefore, seq)
+}
+
+// ThreadAfter は、通し番号 seq より新しい返信のうち、古い 50 件を、古い順に返す（新しい分の取り直し）。
+func (s *Service) ThreadAfter(ctx context.Context, userID, workspaceID, conversationID, parentID, seq int64) (ThreadPage, error) {
+	return s.readThread(ctx, userID, workspaceID, conversationID, parentID, readAfter, seq)
+}
+
+func (s *Service) readThread(ctx context.Context, userID, workspaceID, conversationID, parentID int64, kind readKind, seq int64) (ThreadPage, error) {
+	if parentID <= 0 {
+		return ThreadPage{}, ErrMessageNotFound
+	}
+	var parent Message
+	page, err := s.readIn(ctx, userID, workspaceID, conversationID, parentID, kind, seq, func(tx pgx.Tx) error {
+		// 親も、返信と同じ瞬間の DB の中身で読む（返信の数と、読んだ返信が食いちがわないように）。
+		p, err := s.readOne(ctx, tx, conversationID, parentID)
+		if err != nil {
+			return err
+		}
+		if p.ParentID != 0 {
+			// 返信を親にしたスレッドはない（F-14「返信先が見つからない」）。
+			return ErrMessageNotFound
+		}
+		parent = p
+		return nil
+	})
+	if err != nil {
+		return ThreadPage{}, err
+	}
+	return ThreadPage{Parent: parent, Page: page}, nil
+}
+
 func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID int64, kind readKind, seq int64) (Page, error) {
+	return s.readIn(ctx, userID, workspaceID, conversationID, 0, kind, seq, nil)
+}
+
+// readIn は、本流（parentID が 0）かスレッドの、ひとまとまりを読む。before は、読める確かめのあと、
+// 同じまとまりの中でメッセージより先に呼ぶ（スレッドの親を読むため）。
+func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationID, parentID int64, kind readKind, seq int64,
+	before func(pgx.Tx) error) (Page, error) {
 	// 「入っているか」の確かめと、メッセージの読み込みを、同じ瞬間の DB の中身で行う。
 	// 別々に読むと、間に外されたときに、外されたあとのメッセージまで返すことがある。
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -510,25 +727,18 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Page{}, err
 	}
-
-	var rows pgx.Rows
-	switch kind {
-	case readLatest:
-		rows, err = tx.Query(ctx, sqlLatest, conversationID, PageSize+1)
-	case readBefore:
-		rows, err = tx.Query(ctx, sqlBefore, conversationID, PageSize+1, seq)
-	default:
-		rows, err = tx.Query(ctx, sqlAfter, conversationID, PageSize+1, seq)
+	if before != nil {
+		if err := before(tx); err != nil {
+			return Page{}, err
+		}
 	}
+
+	query, args := readSQL(conversationID, parentID, kind, seq)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
-		var m Message
-		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
-			&m.EditedAt, &m.ChangeSeq)
-		return m, err
-	})
+	list, err := collectMessages(rows)
 	if err != nil {
 		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}

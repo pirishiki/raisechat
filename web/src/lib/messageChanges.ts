@@ -18,11 +18,15 @@ export const DELETED_BY_ME = Number.MAX_SAFE_INTEGER
 
 // 変化を覚える。同じメッセージは、版（changeSeq）の大きいほうだけを残す。
 // 覚えた形が変わったら true を返す。
+//
+// 自分で消した印（DELETED_BY_ME）は、サーバーから届いた「消された」形で置き換える（本当の版に戻す）。
+// 消された親でも、返信が入る・消えると版が進み、「返信 n 件」が変わる（F-14・Q-114）。印のままだと、
+// そのあとの変化を全部はねてしまい、最後の返信が消えても「削除されました」が残り続ける。
 export function rememberChanges(known: KnownChanges, incoming: Message[]): boolean {
   let changed = false
   for (const m of incoming) {
     const prev = known.get(m.id)
-    if (prev === undefined || m.changeSeq > prev.changeSeq) {
+    if (prev === undefined || m.changeSeq > prev.changeSeq || (prev.changeSeq === DELETED_BY_ME && m.deleted)) {
       known.set(m.id, m)
       changed = true
     }
@@ -31,6 +35,7 @@ export function rememberChanges(known: KnownChanges, incoming: Message[]): boole
 }
 
 // 一覧に、覚えた変化を当てる。消されたものは外し、新しい版のものは置き換える。
+// ただし、消されていない返信が残っている本流の親は、外さずに「削除されました」の形（deleted が true）で残す（F-14・Q-120）。
 // 何も変わらなければ、渡された並びをそのまま返す（画面を書き換えさせないため）。
 export function applyKnownChanges(messages: Message[], known: KnownChanges): Message[] {
   if (known.size === 0) {
@@ -45,7 +50,7 @@ export function applyKnownChanges(messages: Message[], known: KnownChanges): Mes
       continue
     }
     changed = true
-    if (k.deleted) {
+    if (k.deleted && !isTombstone(k)) {
       continue
     }
     // 合言葉は、自分のメッセージにだけ付く。変わったものの返事に付いていなくても、前の分を残す
@@ -53,6 +58,18 @@ export function applyKnownChanges(messages: Message[], known: KnownChanges): Mes
     out.push(k.clientKey === undefined && m.clientKey !== undefined ? { ...k, clientKey: m.clientKey } : k)
   }
   return changed ? out : messages
+}
+
+// 消されたが、消されていない返信が残っている本流の親か（「このメッセージは削除されました」と出して残す。F-14）。
+export function isTombstone(m: Message): boolean {
+  return m.deleted && m.parentId === null && m.replyCount > 0
+}
+
+// スレッドの親が消えて、消されていない返信も 0 件になった（もう返信を書けない。F-14・Q-116）と分かったか。
+// 自分で消した印（DELETED_BY_ME）の形は、消す前に読んだ「返信 〇〇 件」のままなので、決め手にしない
+// （その間にほかの人の返信が入っていたら、本当は「削除されました」の形で残る）。サーバーから本当の形が届くのを待つ。
+export function isGoneParent(m: Message): boolean {
+  return m.deleted && m.replyCount === 0 && m.changeSeq !== DELETED_BY_ME
 }
 
 // そのメッセージが、消されたと分かっているか。
