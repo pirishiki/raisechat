@@ -593,6 +593,8 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     await user.click(jiroButton)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(w.count(START)).toBe(2)
+    // 「窓が消えた」で終えず、移った DM の入力欄にフォーカスが来るまで待つ（CI の遅い機械で、移る前に終わって迷子の見張りが落とした。2026-12-11 PR #22）
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 
   it('D6 サーバーの中の失敗（500）のあとも、窓は開いたままで、もう一度押せる。前の文は、押し直したら消える', async () => {
@@ -614,6 +616,8 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     await user.click(jiroButton)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(w.count(START)).toBe(2)
+    // 上と同じ（移った先の入力欄まで待つ）
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 
   it('D7 「閉じる」で閉じ、フォーカスは「+」へ戻る', async () => {
