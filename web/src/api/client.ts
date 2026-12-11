@@ -14,6 +14,8 @@ export type ApiError =
       fields?: Record<string, string>
       // また試せるようになるまでの秒数（code が locked のとき）
       retryAfterSeconds?: number
+      // 返事の中身そのもの（エラーごとに足した中身を読むとき。編集の edit_conflict の current など）。
+      raw?: Record<string, unknown>
     }
 
 // 呼び出しの結果。失敗しても例外を投げず、結果として返す
@@ -176,6 +178,7 @@ async function send<T>(
       message: typeof data.message === 'string' ? data.message : '',
       fields: readFields(data.fields),
       retryAfterSeconds: typeof data.retry_after_seconds === 'number' ? data.retry_after_seconds : undefined,
+      raw: data,
     },
   }
 }

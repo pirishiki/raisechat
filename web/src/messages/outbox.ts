@@ -110,6 +110,10 @@ export async function deliver(
       } else if (err.status === 413) {
         // 送ったデータ全体が、サーバーの受け付ける大きさをこえた。
         result = { kind: 'returned', error: 'メッセージのデータが大きすぎます。絵文字や記号を減らしてください' }
+      } else if (err.code === 'message_deleted') {
+        // 同じ合言葉の 2 回目の送信だが、届いていたメッセージはもう消されていた（Q-98）。入れ直さない。
+        // 文は書きかけに戻す（本人は送ったつもりの文なので、黙って捨てない）。
+        result = { kind: 'returned', error: 'このメッセージは削除されました。送れませんでした。' }
       } else if (err.code === 'client_key_mismatch') {
         // この合言葉は、別の送信でもう使われている（Q-31）。合言葉を捨てて、文を戻す。
         result = { kind: 'returned', error: '送れませんでした。もう一度送ってください。' }

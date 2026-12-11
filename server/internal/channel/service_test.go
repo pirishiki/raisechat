@@ -445,7 +445,7 @@ func TestS07Leave(t *testing.T) {
 	priv := e.mustCreate(t, "closed", true)
 	e.mustJoin(t, other, pub)
 	e.mustInvite(t, e.owner, priv, other)
-	tExec(t, e.pool, `INSERT INTO messages (conversation_id, seq, user_id, body, client_key) VALUES ($1, 1, $2, '残る', $3)`, pub, other, tKey())
+	tExec(t, e.pool, `INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256) VALUES ($1, 1, $2, '残る', $3, sha256(convert_to('残る', 'UTF8')))`, pub, other, tKey())
 
 	left, err := e.svc.Leave(context.Background(), other, e.wid, pub)
 	if err != nil || !left {
@@ -481,7 +481,7 @@ func TestS08Delete(t *testing.T) {
 	id := e.mustCreate(t, "temp", false)
 	e.mustJoin(t, other, id)
 	for i := 1; i <= 3; i++ {
-		tExec(t, e.pool, `INSERT INTO messages (conversation_id, seq, user_id, body, client_key) VALUES ($1, $2, $3, 'm', $4)`, id, i, other, tKey())
+		tExec(t, e.pool, `INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256) VALUES ($1, $2, $3, 'm', $4, sha256('m'))`, id, i, other, tKey())
 	}
 
 	d, err := e.svc.Delete(context.Background(), e.owner, e.wid, id)

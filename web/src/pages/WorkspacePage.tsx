@@ -796,6 +796,9 @@ function WorkspaceView({
             workspaceId={workspaceId}
             conversationId={conversation.id}
             joined={conversation.joined}
+            // オーナーは、チャンネルのほかの人のメッセージも消せる（A-01）。DM（かたまり 11）では false を渡す。
+            canDeleteOthers={current.isOwner}
+            onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
             onChannelsStale={load}
           />
         </section>

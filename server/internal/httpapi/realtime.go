@@ -261,9 +261,30 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// messageChanged は、会話のメッセージが編集・削除されたことを、その会話を読める人に知らせる（Q-93）。
+// 編集・削除が DB に確定したあとで呼ぶ。change は、進んだ「変わった回数」の番号。
+func (h *realtimeHandlers) messageChanged(ctx context.Context, workspaceID, conversationID, change int64) {
+	h.publishToReaders(ctx, conversationID, realtime.Event{
+		Type:           realtime.TypeMessageChanged,
+		WorkspaceID:    workspaceID,
+		ConversationID: conversationID,
+		Change:         change,
+	})
+}
+
 // messageCreated は、会話に新しいメッセージが入ったことを、その会話を読める人に知らせる。
 // メッセージが DB に確定したあとで呼ぶ（知らせを受けた画面が取り直したときに、必ず読めるように）。
 func (h *realtimeHandlers) messageCreated(ctx context.Context, workspaceID, conversationID, seq int64) {
+	h.publishToReaders(ctx, conversationID, realtime.Event{
+		Type:           realtime.TypeMessage,
+		WorkspaceID:    workspaceID,
+		ConversationID: conversationID,
+		Seq:            seq,
+	})
+}
+
+// publishToReaders は、知らせを、その会話を読める人に送る。
+func (h *realtimeHandlers) publishToReaders(ctx context.Context, conversationID int64, ev realtime.Event) {
 	// 送った人が、返事を待たずに画面を閉じても（呼び出しがやめられても）、ほかの人への知らせは出す。
 	// メッセージは、もう確定している。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsQueryTimeout)
@@ -278,10 +299,5 @@ func (h *realtimeHandlers) messageCreated(ctx context.Context, workspaceID, conv
 		h.hub.Broadcast(realtime.Event{Type: realtime.TypeResync})
 		return
 	}
-	h.hub.Publish(readers, realtime.Event{
-		Type:           realtime.TypeMessage,
-		WorkspaceID:    workspaceID,
-		ConversationID: conversationID,
-		Seq:            seq,
-	})
+	h.hub.Publish(readers, ev)
 }

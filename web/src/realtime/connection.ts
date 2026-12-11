@@ -14,6 +14,8 @@ import { UNAUTHENTICATED_EVENT } from '../api/client.ts'
 export type RealtimeEvent =
   | { type: 'resync' }
   | { type: 'message'; workspaceId: number; conversationId: number; seq: number }
+  // 会話のメッセージが編集・削除された。change は、進んだ「変わった回数」の番号（Q-93）。
+  | { type: 'message_changed'; workspaceId: number; conversationId: number; change: number }
   | { type: 'channels'; workspaceId: number }
   | { type: 'members'; workspaceId: number }
 
@@ -72,6 +74,16 @@ function parseServerEvent(raw: unknown): ServerEvent | null {
         return null
       }
       return { type: 'message', workspaceId: data.workspace_id, conversationId: data.conversation_id, seq: data.seq }
+    case 'message_changed':
+      if (!isId(data.workspace_id) || !isId(data.conversation_id) || !isId(data.change)) {
+        return null
+      }
+      return {
+        type: 'message_changed',
+        workspaceId: data.workspace_id,
+        conversationId: data.conversation_id,
+        change: data.change,
+      }
     case 'channels':
       if (!isId(data.workspace_id)) {
         return null

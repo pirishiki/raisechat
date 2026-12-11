@@ -2,7 +2,9 @@
 package message
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
@@ -54,6 +56,15 @@ var ErrDeleted = errors.New("このチャンネルは削除されました")
 // 入っていないプライベートチャンネルは、あることを教えないので、ErrNotFound のまま（Q-63）。
 var ErrNotJoined = errors.New("このチャンネルに入っていません")
 
+// ErrMessageNotFound は、その会話に、その番号のメッセージがないとき（会話は読める）。
+var ErrMessageNotFound = errors.New("メッセージが見つかりません")
+
+// ErrMessageDeleted は、メッセージがもう消されているとき（F-13「もうないものへの操作」・Q-98）。
+var ErrMessageDeleted = errors.New("このメッセージは削除されました")
+
+// ErrNotAllowed は、そのメッセージを編集・削除できない人のとき（書いた本人でない・オーナーでない。C-03）。
+var ErrNotAllowed = errors.New("このメッセージは直せません")
+
 // ErrBadClientKey は、合言葉の形が違うとき。画面のプログラムの間違いで、入力した人には直せない。
 var ErrBadClientKey = errors.New("合言葉の形が違います")
 
@@ -83,6 +94,14 @@ type Message struct {
 	CreatedAt       time.Time
 	// ClientKey は、送ったときの合言葉。画面に返すのは、書いた本人が見るときだけ（Q-40）。
 	ClientKey string
+	// EditedAt は、編集した日時。編集していなければ nil（画面は、あれば「（編集済み）」と出す）。
+	EditedAt *time.Time
+	// ChangeSeq は、最後に編集・削除したときの、会話の「変わった回数」の番号。一度も変えていなければ 0（Q-93）。
+	// 画面は、編集を始めたときのこの数を「版」として、保存のときに送る（Q-94）。
+	ChangeSeq int64
+	// Deleted は、消されたメッセージか。変わったものを聞いたとき（Changes）・1 つを聞いたとき（Get）だけ true になりうる
+	// （一覧の読み込みは、消されたものを返さない）。消されたものの本文は空。
+	Deleted bool
 }
 
 // Page は、読んだメッセージのひとまとまり。
@@ -93,6 +112,9 @@ type Page struct {
 	HasOlder bool
 	// HasNewer は、これより新しいメッセージがまだあるか（After で意味がある）。
 	HasNewer bool
+	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。メッセージと同じ瞬間の DB の中身で読む。
+	// 画面は、開いたときの読み込みのこの数から先の変化を聞く。
+	LastChange int64
 }
 
 // Sent は、送った結果。
@@ -118,6 +140,12 @@ func CleanBody(raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.TrimSpace(s)
+}
+
+// bodyDigest は、本文（直したあと）の指紋（SHA-256）を返す。DB の messages.sent_body_sha256 に入れる形（Q-98）。
+func bodyDigest(body string) []byte {
+	sum := sha256.Sum256([]byte(body))
+	return sum[:]
 }
 
 // checkBody は、本文（直したあと）が決まりに合わないときに、その理由の文を返す。合えば空の文字を返す。
@@ -227,11 +255,11 @@ func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID 
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
 	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key)
-		 VALUES ($1, $2, $3, $4, $5)
+		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256)
+		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT (user_id, client_key) DO NOTHING
 		 RETURNING id, created_at`,
-		conversationID, seq, userID, body, clientKey).Scan(&msg.ID, &msg.CreatedAt)
+		conversationID, seq, userID, body, clientKey, bodyDigest(body)).Scan(&msg.ID, &msg.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
 		if err := tx.Rollback(ctx); err != nil {
@@ -259,15 +287,17 @@ func (s *Service) replay(ctx context.Context, userID, conversationID int64, body
 	sent := Sent{Replayed: true}
 	sent.Message.ClientKey = clientKey
 	var prevConversationID int64
-	var deleted bool
+	var sentDigest []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.conversation_id, m.deleted_at IS NOT NULL
+		`SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.edited_at, m.change_seq,
+		        m.deleted_at IS NOT NULL, m.conversation_id, m.sent_body_sha256
 		   FROM messages m
 		   JOIN users u ON u.id = m.user_id
 		  WHERE m.user_id = $1 AND m.client_key = $2`,
 		userID, clientKey).Scan(
 		&sent.Message.ID, &sent.Message.Seq, &sent.Message.UserID, &sent.Message.UserDisplayName,
-		&sent.Message.Body, &sent.Message.CreatedAt, &prevConversationID, &deleted)
+		&sent.Message.Body, &sent.Message.CreatedAt, &sent.Message.EditedAt, &sent.Message.ChangeSeq,
+		&sent.Message.Deleted, &prevConversationID, &sentDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
 		return Sent{}, ErrClientKeyMismatch
@@ -275,9 +305,15 @@ func (s *Service) replay(ctx context.Context, userID, conversationID int64, body
 	if err != nil {
 		return Sent{}, fmt.Errorf("前に入れたメッセージを読めません: %w", err)
 	}
-	// 消されたメッセージは、本文が空になっているので、ここで「違う」になる（消したものを、送れたことにしない）。
-	if deleted || prevConversationID != conversationID || sent.Message.Body != body {
+	// 比べるのは、今の本文ではなく、最初に送ったときの本文の指紋（Q-98）。
+	// 今の本文と比べると、返事が届かないうちにほかのタブで編集されたとき、同じ送信なのに「違う」と断ってしまい、
+	// 画面が文を入力欄に戻して、同じ文がもう 1 つ送られる。
+	if prevConversationID != conversationID || !bytes.Equal(sentDigest, bodyDigest(body)) {
 		return Sent{}, ErrClientKeyMismatch
+	}
+	// 同じ送信だが、もう消されている。消したものを、送れたことにしない（入れ直しもしない）。
+	if sent.Message.Deleted {
+		return Sent{}, ErrMessageDeleted
 	}
 	return sent, nil
 }
@@ -368,10 +404,11 @@ const (
 )
 
 // 読むときの SQL。出すのは、本流の、消されていないメッセージだけ
-// （スレッドの返信はかたまり 8、消したメッセージの出し方はかたまり 7 で足す）。
+// （スレッドの返信はかたまり 8。消したメッセージは、返信ができるまでは、いつも出さない。F-13）。
 // 1 件多く読んで、「まだ先があるか」を知る。
 const (
-	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key
+	selectMessages = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key,
+	                         m.edited_at, m.change_seq
 	                    FROM messages m
 	                    JOIN users u ON u.id = m.user_id
 	                   WHERE m.conversation_id = $1 AND m.parent_id IS NULL AND m.deleted_at IS NULL`
@@ -407,11 +444,18 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
 		var m Message
-		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey)
+		err := row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey,
+			&m.EditedAt, &m.ChangeSeq)
 		return m, err
 	})
 	if err != nil {
 		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	// 同じ瞬間の DB の中身で、会話の「変わった回数」の番号を読む（Q-93）。
+	// 画面は、この数より後の変化を聞けば、ここで読んだメッセージを最新に保てる。
+	var lastChange int64
+	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
+		return Page{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {
@@ -420,7 +464,7 @@ func (s *Service) read(ctx context.Context, userID, workspaceID, conversationID 
 
 	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
 	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
-	page := Page{Messages: list}
+	page := Page{Messages: list, LastChange: lastChange}
 	more := len(list) > PageSize
 	if more {
 		page.Messages = list[:PageSize]

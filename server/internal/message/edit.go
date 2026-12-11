@@ -1,0 +1,339 @@
+package message
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// メッセージの編集・削除と、変わったものを読む処理（機能定義書の F-13・A-01、2.1 の message_changed。Q-93〜Q-99）。
+
+// ChangePageSize は、変わったものを 1 回に読む数（新しい分の取り直しと同じ 50 件）。
+const ChangePageSize = PageSize
+
+// EditConflictError は、編集を始めたあとに、ほかの画面で直されていたとき（Q-94）。
+// Current は、今のメッセージ（画面は、その本文を見せて、次の保存では、その版で送る）。
+type EditConflictError struct {
+	Current Message
+}
+
+func (e *EditConflictError) Error() string {
+	return fmt.Sprintf("ほかの画面で直されています（今の版 %d）", e.Current.ChangeSeq)
+}
+
+// Edited は、編集の結果。
+type Edited struct {
+	// Message は、編集したあとの（何も変えなかったときは、今の）メッセージ。
+	Message Message
+	// Changed は、本当に書き換えたか。本文が同じで何も変えなかったときは false（知らせを送らない。Q-99）。
+	Changed bool
+	// Change は、書き換えたときの、会話の「変わった回数」の番号（知らせに付ける）。
+	Change int64
+}
+
+// Deleted は、削除の結果。
+type Deleted struct {
+	// Changed は、本当に消したか。もう消えていて何もしなかったときは false（2 回押し。C-04）。
+	Changed bool
+	// Change は、消したときの、会話の「変わった回数」の番号（知らせに付ける）。
+	Change int64
+}
+
+// ChangePage は、変わったものを読んだひとまとまり。
+type ChangePage struct {
+	// Messages は、変わった回数の番号（ChangeSeq）の小さい順。消されたものは Deleted が true で、本文は空。
+	Messages []Message
+	// HasMore は、まだ先があるか。返った一番大きい ChangeSeq から、もう一度聞く。
+	HasMore bool
+	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号。
+	LastChange int64
+}
+
+// lockedTarget は、編集・削除で、鍵を取ったあとに読んだもの。
+type lockedTarget struct {
+	// change は、会話の「変わった回数」を 1 進めた数（このまとまりを確定したときだけ使われる）。
+	change int64
+	// kind は、会話の種類（channel か dm）。DM のメッセージは、オーナーも消せない（F-13）。
+	kind string
+	// 書いた人・今の本文・版・消されているか。
+	authorID  int64
+	body      string
+	changeSeq int64
+	deleted   bool
+}
+
+// lockTarget は、編集・削除の鍵を、決まった順に取る（DB 設計書の「5. 同時に起きたときの決まり」）。
+//
+//	② 自分の workspace_members の行に FOR SHARE（キック・やめると順に並ぶ）
+//	③ 会話の行の last_change を 1 進める（会話の行に鍵。送信・チャンネルの削除・抜けると順に並ぶ）
+//	④ 鍵を取ったあとに、読めるかを確かめる
+//	⑤ メッセージの行に FOR NO KEY UPDATE
+//
+// ①（workspaces の行。削除でオーナーかを見るとき）は、呼ぶ側が先に取る。
+func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID, messageID int64) (lockedTarget, error) {
+	var t lockedTarget
+	var active bool
+	err := tx.QueryRow(ctx,
+		`SELECT true FROM workspace_members
+		  WHERE workspace_id = $1 AND user_id = $2 AND status = 'active'
+		    FOR SHARE`,
+		workspaceID, userID).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	if err != nil {
+		return t, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+	}
+
+	// 変わった回数を 1 進める。断る・何も変えないときは、まとまりごと取り消すので、進んだ数は残らない。
+	// 削除されたチャンネルは、1 行も当たらない（下の確かめで「削除されました」と分ける）。
+	err = tx.QueryRow(ctx,
+		`UPDATE conversations SET last_change = last_change + 1
+		  WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
+		  RETURNING last_change, kind`,
+		conversationID, workspaceID).Scan(&t.change, &t.kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+			return t, err
+		}
+		return t, ErrNotFound
+	}
+	if err != nil {
+		return t, fmt.Errorf("会話の変わった回数を進められません: %w", err)
+	}
+	// 鍵を取ったあとの、正しい確かめ。読める間は、抜けたパブリックチャンネルの自分のメッセージも直せる（Q-96）。
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return t, err
+	}
+
+	err = tx.QueryRow(ctx,
+		`SELECT user_id, body, change_seq, deleted_at IS NOT NULL
+		   FROM messages
+		  WHERE id = $1 AND conversation_id = $2
+		    FOR NO KEY UPDATE`,
+		messageID, conversationID).Scan(&t.authorID, &t.body, &t.changeSeq, &t.deleted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, ErrMessageNotFound
+	}
+	if err != nil {
+		return t, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	return t, nil
+}
+
+// Edit は、自分のメッセージの本文を直す（F-13）。
+//
+// base は、画面が編集を始めたときのメッセージの版（ChangeSeq）。今の版が違えば、保存せずに *EditConflictError を返す（Q-94）。
+// ただし、今の本文が直したあとの本文と同じなら、何も変えずに成功を返す（「保存」の 2 回押し・押し直し。C-04。Q-99）。
+//
+// 確かめる順は、本文 → 鍵を取って会話を読めるか → メッセージがあるか → 消されていないか → 書いた本人か → 本文が同じか → 版。
+func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64) (Edited, error) {
+	// 本文の決まりは、送るときと同じ（F-13「編集の本文の決まり」）。
+	if !utf8.ValidString(rawBody) {
+		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyInvalid}}
+	}
+	body := CleanBody(rawBody)
+	if msg := checkBody(body); msg != "" {
+		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msg}}
+	}
+
+	// 入り口の軽い確かめ（鍵なし）。読めない人の呼び出しで、会話の行に鍵をかけない。正しい確かめは、鍵のあと。
+	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+		return Edited{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Edited{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	t, err := lockTarget(ctx, tx, userID, workspaceID, conversationID, messageID)
+	if err != nil {
+		return Edited{}, err
+	}
+	if t.deleted {
+		return Edited{}, ErrMessageDeleted
+	}
+	if t.authorID != userID {
+		return Edited{}, ErrNotAllowed
+	}
+	if t.body == body {
+		// 本文が今と同じ。何も変えない（「（編集済み）」を付けない。版が違っても、同じ文なので成功）。
+		// まとまりは確定せずに閉じる（進めた変わった回数を残さない）。
+		current, err := s.readOne(ctx, tx, conversationID, messageID)
+		if err != nil {
+			return Edited{}, err
+		}
+		return Edited{Message: current}, nil
+	}
+	if t.changeSeq != base {
+		current, err := s.readOne(ctx, tx, conversationID, messageID)
+		if err != nil {
+			return Edited{}, err
+		}
+		return Edited{}, &EditConflictError{Current: current}
+	}
+
+	// edited_at は DB の時計の「今」（clock_timestamp。まとまりの始まりの時刻ではなく、書いた瞬間）。
+	if _, err := tx.Exec(ctx,
+		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3 WHERE id = $1`,
+		messageID, body, t.change); err != nil {
+		return Edited{}, fmt.Errorf("メッセージを直せません: %w", err)
+	}
+	edited, err := s.readOne(ctx, tx, conversationID, messageID)
+	if err != nil {
+		return Edited{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Edited{}, fmt.Errorf("編集を確定できません: %w", err)
+	}
+	return Edited{Message: edited, Changed: true, Change: t.change}, nil
+}
+
+// Delete は、メッセージを消す（F-13・A-01）。
+// 消せるのは、書いた本人と、チャンネルのメッセージならオーナー（DM は本人だけ）。どちらも、その会話を読める間（Q-96）。
+// もう消えていれば、何も変えずに成功を返す（2 回押し。C-04）。
+//
+// 消すときは、行を残して本文を空にし、消した日時を入れる（D-02）。リアクション・添付・メンションは、
+// それぞれのかたまりで、この処理に足す（表がまだない）。
+func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Deleted, error) {
+	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+		return Deleted{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Deleted{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// ① workspaces の行に FOR SHARE をかけて、オーナーの番号を読む。オーナーを譲る処理（FOR NO KEY UPDATE）と順に並ぶので、
+	// 譲ったあとの前のオーナーが、オーナーとして消すことはない。
+	var ownerID int64
+	err = tx.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1 FOR SHARE`, workspaceID).Scan(&ownerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Deleted{}, ErrNotFound
+	}
+	if err != nil {
+		return Deleted{}, fmt.Errorf("ワークスペースのオーナーを読めません: %w", err)
+	}
+
+	t, err := lockTarget(ctx, tx, userID, workspaceID, conversationID, messageID)
+	if err != nil {
+		return Deleted{}, err
+	}
+	if t.deleted {
+		// もう消えている。何も変えずに、済んだものとして扱う（まとまりは確定しない）。
+		return Deleted{}, nil
+	}
+	if t.authorID != userID && !(ownerID == userID && t.kind == "channel") {
+		return Deleted{}, ErrNotAllowed
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE messages SET body = '', deleted_at = clock_timestamp(), change_seq = $2 WHERE id = $1`,
+		messageID, t.change); err != nil {
+		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
+	}
+	return Deleted{Changed: true, Change: t.change}, nil
+}
+
+// selectOne は、メッセージ 1 つを、消されたものも含めて読む SQL。
+const selectOne = `SELECT m.id, m.seq, m.user_id, u.display_name, m.body, m.created_at, m.client_key,
+                          m.edited_at, m.change_seq, m.deleted_at IS NOT NULL
+                     FROM messages m
+                     JOIN users u ON u.id = m.user_id`
+
+func scanOne(row pgx.Row, m *Message) error {
+	return row.Scan(&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.Body, &m.CreatedAt, &m.ClientKey,
+		&m.EditedAt, &m.ChangeSeq, &m.Deleted)
+}
+
+// readOne は、まとまりの中で、メッセージ 1 つを読む。
+func (s *Service) readOne(ctx context.Context, q querier, conversationID, messageID int64) (Message, error) {
+	var m Message
+	err := scanOne(q.QueryRow(ctx, selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID), &m)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, ErrMessageNotFound
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	return m, nil
+}
+
+// Get は、会話のメッセージ 1 つを返す。消されたものも、Deleted を true にして返す（本文は空）。
+// 画面が、覚えてある編集中の文のメッセージが、今もあるかを確かめるのに使う（画面設計書 S-05「編集中の文が覚えてある会話を開いた」）。
+func (s *Service) Get(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Message, error) {
+	// 「読めるか」の確かめと、メッセージの読み込みを、同じ瞬間の DB の中身で行う。
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Message{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return Message{}, err
+	}
+	m, err := s.readOne(ctx, tx, conversationID, messageID)
+	if err != nil {
+		return Message{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, fmt.Errorf("読み込みを終えられません: %w", err)
+	}
+	return m, nil
+}
+
+// Changes は、会話の「変わった回数」の番号 after より後に編集・削除されたメッセージを、番号の小さい順に 50 件まで返す（Q-93）。
+// 消されたものも返す（Deleted が true。本文は空）。画面は、それを一覧から外す。
+func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversationID, after int64) (ChangePage, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return ChangePage{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return ChangePage{}, err
+	}
+
+	// スレッドの返信（かたまり 8）も、ここに入る。返信の出し方は、かたまり 8 で画面が決める。
+	// 「change_seq > 0」は、結果を変えない（$2 は 0 以上）。部分索引 messages_change_idx（WHERE change_seq > 0）を
+	// 使えるようにするための条件。同じ文を何度も使うと、$2 の値を見ない計画になり、$2 からは索引の条件を証明できないため。
+	rows, err := tx.Query(ctx,
+		selectOne+` WHERE m.conversation_id = $1 AND m.change_seq > $2 AND m.change_seq > 0 ORDER BY m.change_seq ASC LIMIT $3`,
+		conversationID, after, ChangePageSize+1)
+	if err != nil {
+		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
+		var m Message
+		err := scanOne(row, &m)
+		return m, err
+	})
+	if err != nil {
+		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
+	}
+	var lastChange int64
+	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
+		return ChangePage{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ChangePage{}, fmt.Errorf("読み込みを終えられません: %w", err)
+	}
+
+	page := ChangePage{Messages: list, LastChange: lastChange}
+	if len(list) > ChangePageSize {
+		page.Messages = list[:ChangePageSize]
+		page.HasMore = true
+	}
+	if page.Messages == nil {
+		page.Messages = []Message{}
+	}
+	return page, nil
+}
