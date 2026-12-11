@@ -12,19 +12,26 @@ export function ThreadPane({
   workspaceId,
   conversation,
   parentId,
+  dmPartner = null,
   canDeleteOthers,
   onClose,
   onChannelsStale,
+  onStartedDm,
 }: {
   user: User
   workspaceId: number
+  // チャンネルのとき：名前・プライベートか・入っているか。DM のときは、名前の代わりに dmPartner の表示名を出す。
   conversation: { id: number; name: string; isPrivate: boolean; joined: boolean }
   parentId: number
-  // ほかの人の返信も消せるか（チャンネルのオーナー。A-01）。
+  // DM のスレッドのときの相手（F-12）。チャンネルでは null。相手がもういない（active が false）ときは、返信も送れない。
+  dmPartner?: { displayName: string; active: boolean } | null
+  // ほかの人の返信も消せるか（チャンネルのオーナー。A-01。DM では false）。
   canDeleteOthers: boolean
   // 「閉じる」・Esc。外側が、場所（URL）から ?thread を外し、開くときに押したボタンへフォーカスを戻す。
   onClose: () => void
   onChannelsStale: () => void
+  // 返信の表示名を押して出す札の「メッセージを送る」で、DM を開けたとき（F-12・Q-126。会話の列と同じ）。
+  onStartedDm?: (conversationId: number, person: { id: number; displayName: string; loginId: string }) => void
 }) {
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -49,15 +56,20 @@ export function ThreadPane({
             スレッド
           </h2>
           <p className="sub ws-thread-channel">
-            {conversation.isPrivate ? (
-              <span className="lock" role="img" aria-label="プライベート">
-                🔒
-              </span>
+            {dmPartner !== null ? (
+              // DM は、会話の列の見出しと同じく、相手の表示名（「#」も鍵の印も付けない）。
+              dmPartner.displayName
+            ) : conversation.isPrivate ? (
+              <>
+                <span className="lock" role="img" aria-label="プライベート">
+                  🔒
+                </span>
+                {conversation.name}
+              </>
             ) : (
               // 「#」と名前の間で改行しないよう、改行しない空白（&nbsp;）でつなぐ。
-              <>#&nbsp;</>
+              <>#&nbsp;{conversation.name}</>
             )}
-            {conversation.name}
           </p>
         </div>
         <button type="button" className="secondary" aria-label="スレッドを閉じる" onClick={onClose}>
@@ -71,9 +83,11 @@ export function ThreadPane({
         parentId={parentId}
         joined={conversation.joined}
         canDeleteOthers={canDeleteOthers}
+        dmPartnerGone={dmPartner !== null && !dmPartner.active}
         // スレッドの列の中の「会話の名前」は、この列の見出しに読みかえる（F-14「押したものが消えるとき」）。
         onFocusHeading={focusHeading}
         onChannelsStale={onChannelsStale}
+        onStartedDm={onStartedDm}
       />
     </aside>
   )

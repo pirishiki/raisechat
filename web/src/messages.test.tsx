@@ -278,16 +278,18 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
     expect(region).toHaveAttribute('tabindex', '0')
     expect(region).toContainElement(messageList())
 
-    // 入力欄から Shift+Tab で戻ると、メッセージの「スレッドで返信」→ メッセージの枠の順に移る。
+    // 入力欄から Shift+Tab で戻ると、メッセージの「スレッドで返信」→ 表示名のボタン（押すと札が出る。かたまり 11）→ メッセージの枠の順に移る。
     const box = await findBox()
     box.focus()
     await user.tab({ shift: true })
     expect(screen.getByRole('button', { name: 'スレッドで返信' })).toHaveFocus()
     await user.tab({ shift: true })
+    expect(screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })).toHaveFocus()
+    await user.tab({ shift: true })
     expect(region).toHaveFocus()
   })
 
-  it('「さらに古いメッセージを読み込む」があるときは、Tab で、枠 → そのボタン → メッセージの「スレッドで返信」→ 入力欄の順に移る', async () => {
+  it('「さらに古いメッセージを読み込む」があるときは、Tab で、枠 → そのボタン → 表示名 → メッセージの「スレッドで返信」→ 入力欄の順に移る', async () => {
     const user = userEvent.setup()
     stubServer(base({ [LIST]: page([msg(1, { user: jiroUser })], { hasOlder: true }) }))
     renderApp('/w/3/c/7')
@@ -297,6 +299,9 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
     region.focus()
     await user.tab()
     expect(screen.getByRole('button', { name: 'さらに古いメッセージを読み込む' })).toHaveFocus()
+    // メッセージの表示名のボタン（押すと札が出る。かたまり 11）。
+    await user.tab()
+    expect(screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })).toHaveFocus()
     await user.tab()
     expect(screen.getByRole('button', { name: 'スレッドで返信' })).toHaveFocus()
     await user.tab()

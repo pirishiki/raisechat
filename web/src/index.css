@@ -1477,3 +1477,86 @@ button.danger-text {
   }
 }
 
+
+/* ---- DM（F-12。かたまり 11） ---- */
+
+/* 一覧の列の「ダイレクトメッセージ」。チャンネルの一覧の下に置き、長くなったら、この中でスクロールする。 */
+.ws-channels.ws-dms {
+  flex: none;
+  max-height: 40%;
+  border-top: 1px solid var(--line);
+}
+
+/* 「+」はボタン（チャンネルの「+」はリンク）。ボタンの既定の枠・背景を消して、同じ見た目にする。 */
+.ws-dms button.ws-channel-add {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  line-height: 1.6;
+}
+
+/* 相手がやめた・キックされた DM。薄い色にする（読み上げには「（ワークスペースにいません）」を付けてある。Q-129）。 */
+.ws-channels a.ws-dm-gone {
+  color: var(--text-sub);
+  opacity: 0.75;
+}
+
+/* 「DM を始める」の窓の、相手を選ぶボタン。行いっぱいに広げ、名前と「@〇〇」を左に寄せる。 */
+.person-list button.person-pick {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border-color: var(--line-strong);
+  overflow-wrap: anywhere;
+}
+
+/* メッセージの表示名のボタン（押すと札が出る）。見た目は今までの名前のまま、押せることは下線で分かるようにする。 */
+.msg-meta button.msg-name-button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-weight: 700;
+  text-align: left;
+}
+
+.msg-meta button.msg-name-button:hover,
+.msg-meta button.msg-name-button[aria-expanded='true'] {
+  text-decoration: underline;
+}
+
+/* 表示名の下に出す小さい札。 */
+.member-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 280px;
+  margin: 4px 0 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.member-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.member-card-head .msg-avatar {
+  flex: none;
+  width: 36px;
+}
+
+.member-card .field-error {
+  margin: 0;
+}
+
+/* DM の相手がいないときの、入力欄の場所（Q-128）。 */
+.dm-gone > p {
+  margin: 0;
+}

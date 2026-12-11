@@ -11,7 +11,7 @@ export type WorkspaceListItem = Workspace & {
   isOwner: boolean
 }
 
-// 会話（今はチャンネルだけ）。
+// 会話（チャンネル。DM は WorkspaceDetail の dms に別に届く）。
 export type Conversation = {
   id: number
   kind: 'channel' | 'dm'
@@ -31,11 +31,49 @@ export type Conversation = {
 export type WorkspaceDetail = {
   workspace: Workspace
   conversations: Conversation[]
+  // 一覧の列に出す DM（F-12）。並びは、サーバーが決めた「最後のメッセージが新しい順」。
+  dms: DmItem[]
   // 自分が、このワークスペースのオーナーか（設定への入り口を出すかを決める。本当の守りはサーバーにある）。
   isOwner: boolean
   // 今あるチャンネルの数と、上限（Q-59）。オーナーにだけ届く。届かないときは null。
   channelCount: number | null
   channelLimit: number | null
+}
+
+// DM の相手。active が false なら、相手はやめた・キックされた（読めるが、送れない。F-12）。
+export type DmPartner = {
+  id: number
+  loginId: string
+  displayName: string
+  active: boolean
+}
+
+// 一覧の列に出す DM 1 つ。
+export type DmItem = {
+  id: number
+  partner: DmPartner
+}
+
+// DM の相手を直す。形が違うときは null。
+export function toDmPartner(p: unknown): DmPartner | null {
+  if (
+    !isRecord(p) ||
+    !isId(p.id) ||
+    typeof p.login_id !== 'string' ||
+    typeof p.display_name !== 'string' ||
+    typeof p.active !== 'boolean'
+  ) {
+    return null
+  }
+  return { id: p.id, loginId: p.login_id, displayName: p.display_name, active: p.active }
+}
+
+function toDmItem(v: unknown): DmItem | null {
+  if (!isRecord(v) || !isId(v.id)) {
+    return null
+  }
+  const partner = toDmPartner(v.partner)
+  return partner === null ? null : { id: v.id, partner }
 }
 
 // 作った結果。
@@ -151,13 +189,16 @@ export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<
     }
     const workspace = toWorkspace(data.workspace)
     const conversations = toList(data.conversations, toConversation)
-    if (workspace === null || conversations === null) {
+    // dms がない返事（かたまり 11 より前の形）は、DM なしとして読む。あって形が違うときは断る。
+    const dms = data.dms === undefined ? [] : toList(data.dms, toDmItem)
+    if (workspace === null || conversations === null || dms === null) {
       return null
     }
     // is_owner が付いていない・形が違う返事は、オーナーでないものとして扱う（入り口を出さない側に倒す）。
     return {
       workspace,
       conversations,
+      dms,
       isOwner: data.is_owner === true,
       channelCount: isCount(data.channel_count) ? data.channel_count : null,
       channelLimit: isId(data.channel_limit) ? data.channel_limit : null,

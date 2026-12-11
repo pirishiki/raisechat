@@ -1,5 +1,5 @@
 import { request, type ApiResult } from './client.ts'
-import { convertResult, isId, isRecord, toList } from './workspaces.ts'
+import { convertResult, isId, isRecord, toDmPartner, toList, type DmPartner } from './workspaces.ts'
 
 // メッセージ 1 つ。
 export type Message = {
@@ -9,6 +9,8 @@ export type Message = {
   userId: number
   // 書いた人の、今の表示名。
   userDisplayName: string
+  // 書いた人のユーザー ID（表示名を押して出す小さい札の「@〇〇」。F-12）。届かないとき（かたまり 11 より前の形）は空。
+  userLoginId: string
   body: string
   // 書いた時刻（ISO の形の文字）。
   createdAt: string
@@ -40,6 +42,9 @@ export type MessagePage = {
   // 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。返事に入っていないとき（かたまり 7 より前の形）は null。
   // null のあいだ、画面は変わったものを聞かない（どこから聞けばよいかが分からないため）。
   lastChange: number | null
+  // DM の相手（開いたときの読み込みで、DM のときだけ届く。チャンネル・届かないときは null）。
+  // 一覧の列にまだない DM を URL で開いたときに、見出しと入力欄の場所を出すのに使う（Q-127）。
+  dmPartner: DmPartner | null
 }
 
 // 0 以上の、安全に扱える整数か。
@@ -83,6 +88,7 @@ function toMessage(v: unknown): Message | null {
     seq: v.seq,
     userId: v.user.id,
     userDisplayName: v.user.display_name,
+    userLoginId: typeof v.user.login_id === 'string' ? v.user.login_id : '',
     body: v.body,
     createdAt: v.created_at,
     editedAt: typeof v.edited_at === 'string' ? v.edited_at : null,
@@ -106,7 +112,9 @@ function toPage(data: unknown): MessagePage | null {
     return null
   }
   const messages = toList(data.messages, toMessage)
-  if (messages === null) {
+  // DM の相手は、ないときは null。あって形が違うときは、形の違う返事として断る。
+  const dmPartner = data.dm_partner === undefined ? null : toDmPartner(data.dm_partner)
+  if (messages === null || (data.dm_partner !== undefined && dmPartner === null)) {
     return null
   }
   return {
@@ -114,6 +122,7 @@ function toPage(data: unknown): MessagePage | null {
     hasOlder: data.has_older,
     hasNewer: data.has_newer,
     lastChange: isCount(data.last_change) ? data.last_change : null,
+    dmPartner,
   }
 }
 

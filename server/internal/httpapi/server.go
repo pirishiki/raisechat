@@ -56,7 +56,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 		sessionCheckInterval: opts.SessionCheckInterval,
 	}
 	msg := &messageHandlers{auth: a, service: messageService, realtime: rt}
-	inv := &inviteHandlers{auth: a, service: inviteService}
+	inv := &inviteHandlers{auth: a, service: inviteService, realtime: rt}
 	ch := &channelHandlers{auth: a, service: channelService, realtime: rt}
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
 
@@ -79,6 +79,8 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	// チャンネル（F-22・F-23・F-33・A-06）。作る・削除はオーナーだけ。
 	// 削除・参加・抜けるは、何かを変える呼び出しなので POST にする（下の CSRF の守りが効く）。
 	mux.HandleFunc("GET /api/workspaces/{id}/members", mem.list)
+	mux.HandleFunc("GET /api/workspaces/{id}/people", mem.people)
+	mux.HandleFunc("POST /api/workspaces/{id}/dms", mem.startDM)
 	mux.HandleFunc("POST /api/workspaces/{id}/members/{userID}/kick", mem.kick)
 	mux.HandleFunc("POST /api/workspaces/{id}/leave", mem.leave)
 	mux.HandleFunc("POST /api/workspaces/{id}/owner", mem.transferOwner)

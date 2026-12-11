@@ -84,6 +84,8 @@ type Conversation struct {
 type Detail struct {
 	Workspace     Workspace
 	Conversations []Conversation
+	// DMs は、一覧の列に出す DM（F-12。並びは listDMs）。
+	DMs []DM
 	// ChannelCount は、今あるチャンネルの数（Q-59）。オーナーにだけ入れる（そのほかの人では 0）。
 	ChannelCount int
 	// IsOwner は、見ている人が、このワークスペースのオーナーか。
@@ -335,6 +337,11 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 	// オーナーでない人には、数を返さない（見えないプライベートチャンネルがいくつあるかを、教えない）。
 	if detail.IsOwner {
 		detail.ChannelCount = len(detail.Conversations)
+	}
+	// DM は、チャンネルの一覧とは別に返す（チャンネルの数・設定の画面の一覧に入れないため。F-12「読める人」）。
+	detail.DMs, err = listDMs(ctx, tx, userID, workspaceID)
+	if err != nil {
+		return Detail{}, err
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
 	if err := tx.Commit(ctx); err != nil {
