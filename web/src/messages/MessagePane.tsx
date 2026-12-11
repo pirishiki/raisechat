@@ -42,6 +42,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { MessageBody } from './MessageBody.tsx'
 import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
 import { deliver, isInFlight, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from './outbox.ts'
 
@@ -1230,7 +1231,7 @@ export function MessagePane({
             <p className="msg-meta">
               <strong className="msg-name">{user.displayName}</strong>
             </p>
-            <p className="msg-body msg-body-pending">{shownOutbox.body}</p>
+            <MessageBody body={shownOutbox.body} className="msg-body-pending" />
             {shownOutbox.status === 'sending' ? (
               <p role="status" className="msg-pending-note">
                 送っています…
@@ -1398,8 +1399,8 @@ export function MessagePane({
                     />
                   ) : (
                     <>
-                      {/* 本文は文字のまま出す（HTML のタグとして動かさない。C-10）。改行は CSS でそのまま出す。 */}
-                      <p className="msg-body">{message.body}</p>
+                      {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
+                      <MessageBody body={message.body} />
                       {/* まとめられた続きでは、名前の行がないので、本文の下に出す。 */}
                       {!showHeader && edited}
                     </>

@@ -13,6 +13,7 @@
 //   今の回数より前に書いたものだけを消す（ログアウトのあとに書いたものは消さない）。
 //   時刻で比べないのは、PC の時計が戻ると、比べる向きが逆になるため。
 
+import { clearBodyCache } from './bodyCache.ts'
 import { forgetMessageDrafts } from './messageDrafts.ts'
 import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
 
@@ -87,9 +88,14 @@ function forgetAutoJoin(userId: number, olderThan?: number): boolean {
 }
 
 // このタブで自分でログアウトしたとき：このタブから、その人の分を全部消し、このあと書かせない印を付ける。
+// 人ごとに、本文を読んだ結果の覚えを、ログアウトの回数がいくつのときに消したか（consumeLogoutMark が使う）。
+const bodyCacheClearedAt = new Map<number, number>()
+
 export function forgetUserInTab(userId: number): void {
   // 先に印を付ける。消している途中・消したあとに来た書き込みを止めるため。
   closeUser(userId)
+  // 本文を読んだ結果の覚え（メモリーの中）も消す。人ごとに分けていないので、全部消す（読み直すだけで困らない）。
+  clearBodyCache()
   forgetMessageDrafts(userId)
   try {
     for (const name of userKeyNames(userId)) {
@@ -117,6 +123,13 @@ export function consumeLogoutMark(userId: number): boolean {
   const count = logoutCount(userId)
   if (count === 0) {
     return false
+  }
+  // ほかのタブでログアウトした：本文を読んだ結果の覚え（メモリーの中）も全部消す。
+  // ここは、タブに戻るたびの確かめでも呼ばれ、回数は一度ログアウトすると 0 に戻らないので、
+  // 回数が前に消したときより増えたときだけ消す（毎回消すと、覚えが効かなくなる）。
+  if (count > (bodyCacheClearedAt.get(userId) ?? 0)) {
+    clearBodyCache()
+    bodyCacheClearedAt.set(userId, count)
   }
   let removed = forgetMessageDrafts(userId, count)
   try {
