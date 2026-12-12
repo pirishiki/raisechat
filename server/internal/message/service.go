@@ -123,6 +123,9 @@ type Message struct {
 	ReplyCount int
 	// LastReplyAt は、消されていない返信のうち、一番新しいものの書いた時刻。返信がなければ nil。
 	LastReplyAt *time.Time
+	// Reactions は、付いた絵文字（最初に付けられた順。F-17・Q-145）。読んだ人ごとに Mine が変わる。
+	// 読み方の処理（attachReactions）を通したものは、ないときも空の並び（nil ではない）。
+	Reactions []Reaction
 }
 
 // ThreadPage は、スレッドを読んだひとまとまり（F-14）。
@@ -524,6 +527,12 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	if sent.Message.Deleted {
 		return Sent{}, ErrMessageDeleted
 	}
+	// 2 回目の送信の返事でも、今のリアクションを返す（返事の形で行を置き換える画面が、付いたものを消さないように。F-17）。
+	one := []Message{sent.Message}
+	if err := attachReactions(ctx, tx, userID, one); err != nil {
+		return Sent{}, err
+	}
+	sent.Message = one[0]
 	if parentID != 0 {
 		if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&sent.Change); err != nil {
 			return Sent{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
@@ -697,7 +706,7 @@ func (s *Service) readThread(ctx context.Context, userID, workspaceID, conversat
 	var parent Message
 	page, err := s.readIn(ctx, userID, workspaceID, conversationID, parentID, kind, seq, func(tx pgx.Tx) error {
 		// 親も、返信と同じ瞬間の DB の中身で読む（返信の数と、読んだ返信が食いちがわないように）。
-		p, err := s.readOne(ctx, tx, conversationID, parentID)
+		p, err := s.readOne(ctx, tx, userID, conversationID, parentID)
 		if err != nil {
 			return err
 		}
@@ -747,6 +756,10 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 	list, err := collectMessages(rows)
 	if err != nil {
 		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	// リアクションも、同じ瞬間の DB の中身で読む（F-17）。
+	if err := attachReactions(ctx, tx, userID, list); err != nil {
+		return Page{}, err
 	}
 	// 同じ瞬間の DB の中身で、会話の「変わった回数」の番号を読む（Q-93）。
 	// 画面は、この数より後の変化を聞けば、ここで読んだメッセージを最新に保てる。

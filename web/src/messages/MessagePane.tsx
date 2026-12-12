@@ -11,10 +11,14 @@ import {
   fetchMessage,
   fetchMessages,
   fetchThread,
+  reactToMessage,
   type Message,
   type MessagePage,
   type MessageRange,
 } from '../api/messages.ts'
+import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
+import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
+import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -176,6 +180,31 @@ type PendingFocus =
   | { kind: 'lost'; id: number }
   // 編集中のメッセージが、まだ一覧に出ていないときの「編集中の文があります」の知らせ。
   | { kind: 'busyNote' }
+  // リアクションのあと（F-17「押したものが消えるとき」）。emoji のボタンがあればそこへ。
+  // 自分が取り消して消えていたら、同じ並びの index 番目（次のボタン）、なければ最後のボタン、並びごとなければ行へ。
+  // pressed（押したボタン）にフォーカスがあるか、どこにもない（ボタンが消えた）ときだけ移す（同じ行の中の別の場所に移った人から取り上げない）。
+  | { kind: 'reaction'; id: number; emoji: string; index: number; pressed: HTMLElement }
+  // 部品を開いたボタン（「+」・操作の「リアクションを付ける」）へ戻す。消えていたら、行へ。
+  | { kind: 'opener'; id: number; element: HTMLElement; preventScroll?: boolean }
+
+// リアクションの、メッセージごとの状態（F-17「返事を待つ間」「できなかったとき」）。
+type ReactUi = {
+  // 返事を待っている絵文字（そのボタンを押せない見た目にし、「返事を待っています…」を結び付ける）。
+  pending: string[]
+  error: string | null
+  // error が、入っていない会話で押したときに画面が出した「このチャンネルに入っていません」か（Q-148）。
+  // そのあと会話に入ったら、この文だけを隠す。サーバーが返した同じ文（一覧が古くて「入っている」と見えていた）は、
+  // 次に押すまで出し続ける（隠すと、押しても何も起きず理由も出ない、になる）。
+  notJoinedHere: boolean
+}
+const REACT_UI_IDLE: ReactUi = { pending: [], error: null, notJoinedHere: false }
+
+// リアクションが届かない・サーバーの中の失敗のときの文（F-17「できなかったとき」）。
+const REACT_ADD_FAILED = 'リアクションを付けられませんでした。少ししてから、もう一度試してください。'
+const REACT_REMOVE_FAILED = 'リアクションを取り消せませんでした。少ししてから、もう一度試してください。'
+// 入っていないパブリックチャンネルで押したとき（Q-148。サーバーの断りの文と同じ）。
+const REACT_NOT_JOINED = 'このチャンネルに入っていません'
+
 
 // 保存・削除が届かなかった・サーバーの中の失敗のときの文（F-13「画面に出す文」）。
 const SAVE_FAILED = '保存できませんでした。少ししてから、もう一度試してください。'
@@ -1110,6 +1139,17 @@ export function MessagePane({
     setCanRemember(writeMessageDraft(user.id, place, { body: event.target.value, pending: null }))
   }
 
+  // 入力欄の絵文字のボタンで選んだ絵文字を入れたあとの文（S-05。Q-147）。打った文と同じく、書きかけとして覚える。
+  function insertText(value: string) {
+    if (outboxRef.current !== null) {
+      // 薄いメッセージがある間は、書き換えられない（Q-38）。
+      return
+    }
+    setBody(value)
+    setError(null)
+    setCanRemember(writeMessageDraft(user.id, place, { body: value, pending: null }))
+  }
+
   function send() {
     // ログアウトを送っている最中は、送らない（Q-72）。理由は、入力欄の下に出ている。
     // 画面の書き換えを待たずに確かめられる印を読む（押した直後に Enter を押しても止める）。
@@ -1676,6 +1716,185 @@ export function MessagePane({
     }
   }
 
+  // ---- リアクション（F-17） ----
+  // スレッドの列の親の枠（リアクションのあとのフォーカスの行き先に使う）。
+  const parentBlockRef = useRef<HTMLDivElement | null>(null)
+  const parentRowOf = (id: number): HTMLElement | null => {
+    const block = parentBlockRef.current
+    return block !== null && block.dataset.parentMsgId === String(id) ? block : null
+  }
+  // メッセージごとの、返事を待つ間・できなかったときの状態。何もないメッセージは入れない。
+  const [reactUi, setReactUi] = useState<Record<number, ReactUi>>({})
+  // 返事を待っている「メッセージと絵文字」の組と、待っている操作（true＝付ける）。画面の書き換えを待たずに 2 回押しを止める（C-04）。
+  const reactWaitingRef = useRef(new Map<string, boolean>())
+  // 外を押して部品を閉じたあとに、フォーカスの行き先を移すための書き換えの合図（pendingFocus は書き換えのあとに動くため）。
+  const [, bumpFocus] = useState(0)
+  // 開いている絵文字を選ぶ部品（どのメッセージに付けるか・開いたボタン）。
+  const [picker, setPicker] = useState<{ messageId: number; anchor: HTMLElement } | null>(null)
+
+  // 部品から選んだが、同じメッセージと絵文字の返事を待っていたので、あとに回した「付ける」（M2：黙って捨てない）。
+  const reactQueueRef = useRef(new Set<string>())
+
+  const updateReactUi = useCallback((id: number, change: (ui: ReactUi) => ReactUi) => {
+    setReactUi((prev) => {
+      const next = change(prev[id] ?? REACT_UI_IDLE)
+      const copy = { ...prev }
+      if (next.pending.length === 0 && next.error === null) {
+        delete copy[id]
+      } else {
+        copy[id] = next
+      }
+      return copy
+    })
+  }, [])
+
+  // 出ている中から、メッセージの今の形を探す（本流・返信の一覧か、スレッドの列の親）。
+  function findShown(id: number): Message | null {
+    const list = stateRef.current.status === 'ready' ? stateRef.current.messages : []
+    const parent = threadParentRef.current
+    return list.find((m) => m.id === id) ?? (parent !== null && parent.id === id ? parent : null)
+  }
+
+  // 絵文字を付ける（add）・取り消す。押したときの状態から決めて送る（Q-142）。返事を待ってから並びを変える（Q-143）。
+  // pressed は、押した並びのボタン（部品から選んだときは null）。返事のあと、フォーカスがまだそこにあるときだけ動かす。
+  async function react(message: Message, emoji: string, add: boolean, pressed: HTMLElement | null) {
+    if (!joined) {
+      // 入っていないパブリックチャンネル。見えるが、付けられない（Q-148）。押しても何も起きない、を作らない。
+      updateReactUi(message.id, (ui) => ({ ...ui, error: REACT_NOT_JOINED, notJoinedHere: true }))
+      return
+    }
+    const key = `${message.id}\n${emoji}`
+    const waitingAdd = reactWaitingRef.current.get(key)
+    if (waitingAdd !== undefined) {
+      if (pressed === null && add && !waitingAdd) {
+        // 部品から選んだが、同じ絵文字の「取り消す」の返事を待っている。捨てずに、返事のあとに付ける（F-17「返事を待つ間」）。
+        // 待っているのが「付ける」なら、同じ結果になるので、もう送らない。
+        reactQueueRef.current.add(key)
+      }
+      // 並びのボタンは、待つ間は押せない見た目で、理由（「返事を待っています…」）を結び付けてある。
+      return
+    }
+    reactWaitingRef.current.set(key, add)
+    // 押す前の並びでの、その絵文字の場所（自分が取り消して消えたときの、フォーカスの行き先）。
+    const index = message.reactions.findIndex((r) => r.emoji === emoji)
+    updateReactUi(message.id, (ui) => ({ pending: [...ui.pending, emoji], error: null, notJoinedHere: false }))
+    const fallback = add ? REACT_ADD_FAILED : REACT_REMOVE_FAILED
+    const gone = () => abortRef.current?.signal.aborted === true
+    let error: string | null = null
+    try {
+      const result = await reactToMessage(workspaceId, conversationId, message.id, emoji, add)
+      if (result.ok) {
+        rememberChanges(knownRef.current, [result.data.message])
+        if (!gone()) {
+          // もう 1 つの列にも伝える（本流とスレッドの列の両方に出ている親など）。
+          tellOtherPane([result.data.message])
+          applyKnownToList()
+          // 間に入った、ほかの画面の変化も取り直す。
+          void refreshNew()
+        }
+      } else {
+        const err = result.error
+        if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted' || err.code === 'not_joined')) {
+          // 会話が読めなくなった（外側が、全員のチャンネルへ移す。編集・削除と同じ）か、ほかのタブで抜けていた
+          // （一覧を読み直して、「+」と「リアクションを付ける」を消し、入力欄の場所を「参加する」に変える。送信と同じ）。
+          staleRef.current()
+        }
+        if (err.kind === 'http' && err.code === 'message_deleted' && !gone()) {
+          // もう消されていた。取り直しで、行が消える（返信が残る親は「削除されました」になる）。
+          void refreshNew()
+        }
+        // 届かない・20 秒返事がないときは「送れませんでした。…」（F-17「できなかったとき」）。
+        // 編集・削除は、届かないときもサーバーの中の失敗と同じ文にする決まり（F-13）なので、ここで分ける。
+        error = err.kind === 'network' ? actionErrorMessage(err, fallback) : changeErrorMessage(err, fallback)
+      }
+    } catch {
+      // 返事を読めなかった（呼び出しの外の失敗）。サーバーの中の失敗と同じ文。
+      error = fallback
+    } finally {
+      reactWaitingRef.current.delete(key)
+      const queued = reactQueueRef.current.delete(key)
+      if (!gone()) {
+        updateReactUi(message.id, (ui) => ({ pending: ui.pending.filter((e) => e !== emoji), error, notJoinedHere: false }))
+        if (pressed !== null && index !== -1) {
+          pendingFocusRef.current = { kind: 'reaction', id: message.id, emoji, index, pressed }
+        }
+        if (queued) {
+          // あとに回した「付ける」を送る（前の操作が断られたときも。付けたいという操作は別なので、捨てない。
+          // 断られれば、その理由が並びの下に出る）。メッセージがもう出ていなければ送らない（消された＝付けられない）。
+          const latest = findShown(message.id)
+          if (latest !== null && !latest.deleted) {
+            void react(latest, emoji, true, null)
+          }
+        }
+      }
+    }
+  }
+
+  // 「+」・操作の「リアクションを付ける」を押した。もう一度押すと閉じる。
+  function openPicker(messageId: number, anchor: HTMLElement) {
+    if (picker !== null && picker.anchor === anchor) {
+      // もう一度押して閉じた。押したボタンへ（押してもフォーカスを取らないブラウザで、部品の中のフォーカスが行き場をなくさない）。
+      pendingFocusRef.current = { kind: 'opener', id: messageId, element: anchor }
+      setPicker(null)
+      return
+    }
+    setActiveId(null)
+    setPicker({ messageId, anchor })
+  }
+
+  // 部品で選んだ（emoji）・閉じた（emoji は null。reason は閉じた理由）。フォーカスの行き先は F-17「押したものが消えるとき」。
+  function closePicker(emoji: string | null, reason: PickerCloseReason) {
+    const current = picker
+    if (current === null) {
+      return
+    }
+    setPicker(null)
+    const target = { kind: 'opener' as const, id: current.messageId, element: current.anchor }
+    if (emoji !== null || reason === 'esc') {
+      // 選んだ・Esc：開いたボタンへ戻す。
+      pendingFocusRef.current = target
+    } else if (reason === 'outside') {
+      // 外を押した：押す操作が終わったあと、押した場所がフォーカスを取らなかった（どこにもない）ときだけ、
+      // 画面を動かさずに戻す（部品が消えると、フォーカスが行き場をなくすため）。外の入力欄などを押したときは、そこを使う。
+      // 開いたボタンが消えていたら（並びが空になった・操作の箱が閉じた）、opener の決まり（行 → メッセージの枠 → …）で移す。
+      refocusAfterOutsidePress(() => {
+        pendingFocusRef.current = { ...target, preventScroll: true }
+        bumpFocus((n) => n + 1)
+      })
+    }
+    // フォーカスが外へ出て閉じた（blur）ときは、移った先をそのまま使う。
+    if (emoji === null) {
+      return
+    }
+    const message = findShown(current.messageId)
+    if (message === null || message.deleted) {
+      return
+    }
+    // もう自分が付けている絵文字を選んだときも送る（付けたまま。サーバーは何も変えない。Q-142）。
+    // 画面の形だけで止めると、取り消しの返事を待つ間に選んだ「付ける」を黙って捨てるため。
+    void react(message, emoji, true, null)
+  }
+
+  // 部品を開いている間に、そのメッセージが消えた（ほかの人の操作）。部品を閉じ、フォーカスが部品の中にあったら、
+  // 行が消えたときと同じ順（メッセージの枠 → 入力欄 → 会話の名前）で移す（F-17「押したものが消えるとき」）。
+  const pickerTargetGone =
+    picker !== null &&
+    !(messages ?? []).some((m) => m.id === picker.messageId && !m.deleted) &&
+    !(threadParent !== null && threadParent.id === picker.messageId && !threadParent.deleted)
+  // 部品は、下で出さなくなる（pickerTargetGone のときは出さない）。覚えた picker は、次に開くときに置き換わる。
+  // 部品が消えてフォーカスがどこにもなくなった（部品の中にあった）ときだけ、移す。1 つの部品につき 1 回。
+  const pickerGoneHandledRef = useRef<object | null>(null)
+  useLayoutEffect(() => {
+    if (!pickerTargetGone || picker === null || pickerGoneHandledRef.current === picker) {
+      return
+    }
+    pickerGoneHandledRef.current = picker
+    const active = document.activeElement
+    if (active === null || active === document.body) {
+      pendingFocusRef.current = { kind: 'message', id: null }
+    }
+  })
+
   // 編集・削除のあとの、フォーカスの行き先。画面を書き換えた直後に移す。
   useLayoutEffect(() => {
     const target = pendingFocusRef.current
@@ -1739,6 +1958,47 @@ export function MessagePane({
       case 'busyNote':
         document.querySelector<HTMLElement>(`[data-busy-note="${paneId}"]`)?.focus()
         break
+      case 'reaction': {
+        // 返事を待つ間に、人がほかの場所へ移っていたら、取り上げない（同じ行の中の編集の欄・別のボタンでも）。
+        // 動かすのは、押したボタンにまだいるか、どこにもない（押したボタンが消えた）ときだけ。
+        const li = item(target.id) ?? parentRowOf(target.id)
+        const active = document.activeElement
+        if (active !== null && active !== document.body && active !== target.pressed) {
+          break
+        }
+        const buttons = Array.from(li?.querySelectorAll<HTMLElement>('[data-reaction], [data-reaction-add]') ?? [])
+        const same = buttons.find((b) => b.dataset.reaction === target.emoji)
+        if (same !== undefined) {
+          if (active !== same) {
+            same.focus()
+          }
+        } else if (buttons.length > 0) {
+          // 自分が取り消して消えた。同じ場所（次のボタン）、なければ最後のボタン（「+」も含む）へ。
+          ;(buttons[target.index] ?? buttons[buttons.length - 1]).focus()
+        } else if (li !== null && li !== undefined) {
+          // 並びごと消えた。そのメッセージの枠へ。
+          li.focus()
+        } else {
+          focusFallback()
+        }
+        break
+      }
+      case 'opener': {
+        // 外を押して閉じたときは、画面を動かさない（押した所から目を離させない）。
+        const options = { preventScroll: target.preventScroll === true }
+        if (target.element.isConnected) {
+          target.element.focus(options)
+        } else {
+          // 開いたボタンが消えた（操作の箱が閉じた・メッセージが消えた）。そのメッセージの枠へ、なければ行が消えたときの順。
+          const li = item(target.id) ?? parentRowOf(target.id)
+          if (li !== null && li !== undefined) {
+            li.focus(options)
+          } else {
+            focusFallback()
+          }
+        }
+        break
+      }
     }
   })
 
@@ -1953,7 +2213,25 @@ export function MessagePane({
       </div>
     )
 
+  // メッセージの下のリアクションの並び（F-17）。canAdd は「+」を出すか。
+  const reactionBar = (message: Message, canAdd: boolean) => {
+    const ui = reactUi[message.id] ?? REACT_UI_IDLE
+    return (
+      <ReactionBar
+        reactions={message.reactions}
+        pending={ui.pending}
+        // 「このチャンネルに入っていません」は、参加して書けるようになったら消す（事実が戻ったら消す）。
+        error={joined && ui.notJoinedHere ? null : ui.error}
+        canAdd={canAdd}
+        pickerOpen={picker !== null && picker.messageId === message.id && picker.anchor.dataset.reactionAdd !== undefined}
+        onToggle={(emoji, add, button) => void react(message, emoji, add, button)}
+        onOpenPicker={(button) => openPicker(message.id, button)}
+      />
+    )
+  }
+
   // スレッドの列の一番上の、親のメッセージ（F-14「スレッドの列の親」）。操作は出さない（Q-119）。
+  // リアクションのボタンは押せるが、「+」は出さない（Q-149）。
   let parentBlock = null
   if (threadMode && state.status === 'ready' && threadParent !== null) {
     let inner
@@ -1976,13 +2254,17 @@ export function MessagePane({
               {threadParent.editedAt !== null && <span className="msg-edited">（編集済み）</span>}
             </p>
             <MessageBody body={threadParent.body} />
+            {reactionBar(threadParent, false)}
           </div>
         </div>
       )
     }
     parentBlock = (
       <>
-        <div className="msg-thread-parent">{inner}</div>
+        {/* tabIndex -1：リアクションの並びが消えたときの、フォーカスの行き先（F-17「押したものが消えるとき」）。 */}
+        <div className="msg-thread-parent" ref={parentBlockRef} data-parent-msg-id={threadParent.id} tabIndex={-1}>
+          {inner}
+        </div>
         {/* 返信が 1 つ以上あるときは、親の下に区切りの線と「返信 〇〇 件」。 */}
         {!parentGone && threadParent.replyCount > 0 && (
           <div role="separator" className="msg-thread-count">
@@ -2031,6 +2313,8 @@ export function MessagePane({
     // 編集は書いた本人だけ。削除は本人と、チャンネルのオーナー（A-01）。編集中のメッセージには出さない。
     const canEdit = mine && !editingThis && !tombstone
     const canDelete = (mine || canDeleteOthers) && !editingThis && !tombstone
+    // リアクションを付けられるのは、会話に入っている人（F-17。消されたメッセージには付けられない）。
+    const canReact = joined && !tombstone
     const edited = message.editedAt !== null && (
       <span className="msg-edited">（編集済み）</span>
     )
@@ -2038,9 +2322,20 @@ export function MessagePane({
       .filter((c) => c !== null)
       .join(' ')
     const actions =
-      canThread || canEdit || canDelete ? (
+      canReact || canThread || canEdit || canDelete ? (
         // マウスを乗せる・キーボードで中に入る・（スマホの幅で）押すと、右上に出る。
         <div className="msg-actions" role="group" aria-label="メッセージの操作">
+          {canReact && (
+            <button
+              type="button"
+              className="secondary"
+              data-action="react"
+              aria-expanded={picker?.messageId === message.id && picker.anchor.dataset.action === 'react'}
+              onClick={(e) => openPicker(message.id, e.currentTarget)}
+            >
+              リアクションを付ける
+            </button>
+          )}
           {canThread && (
             <button
               type="button"
@@ -2070,7 +2365,10 @@ export function MessagePane({
     // 操作のボタン・編集の欄・「返信 〇〇 件」・表示名のボタンと札の中を押したときは、ここまで上がってきても何もしない
     // （ボタンの側で消した「押して出した操作」を、ここで出し直さないため）。
     const onRowClick = (e: MouseEvent) => {
-      if (e.target instanceof Element && e.target.closest('.msg-actions, .msg-edit, .msg-replies, .msg-name-button, .member-card') !== null) {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('.msg-actions, .msg-edit, .msg-replies, .msg-name-button, .member-card, .reactions-box') !== null
+      ) {
         return
       }
       setActiveId(message.id)
@@ -2184,6 +2482,7 @@ export function MessagePane({
               {!showHeader && edited}
             </>
           )}
+          {reactionBar(message, canReact)}
           {replySummary(message)}
         </div>
       </div>
@@ -2472,7 +2771,15 @@ export function MessagePane({
           loggingOut={loggingOut}
           canRemember={canRemember}
           onChange={handleChange}
+          onInsert={insertText}
           onSend={send}
+        />
+      )}
+      {picker !== null && !pickerTargetGone && (
+        <EmojiPicker
+          anchor={picker.anchor}
+          onPick={(emoji) => closePicker(emoji, 'esc')}
+          onClose={(reason) => closePicker(null, reason)}
         />
       )}
     </>
@@ -2650,6 +2957,7 @@ function Composer({
   loggingOut,
   canRemember,
   onChange,
+  onInsert,
   onSend,
 }: {
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
@@ -2668,8 +2976,60 @@ function Composer({
   loggingOut: boolean
   canRemember: boolean
   onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
+  // 絵文字のボタンで選んだ絵文字を入れたあとの、入力欄の文全部。
+  onInsert: (value: string) => void
   onSend: () => void
 }) {
+  // 入力欄の絵文字のボタン（S-05。Q-147）。開いている部品の置き場（押したボタン）。
+  const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null)
+  // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
+  const caretRef = useRef<number | null>(null)
+
+  // 選んだ（emoji）・閉じた（emoji は null。reason は閉じた理由）。
+  function pickEmoji(emoji: string | null, reason: PickerCloseReason | null) {
+    // 外を押して閉じたときは、押した場所がフォーカスを取らなかったときだけ、押す操作が終わったあとに戻す
+    // （行き場をなくさない。指では click のあとに見るので、外を押した途中で画面のキーボードは出ない）。Tab で外へ出たときは、移った先のまま。
+    const refocus = emoji !== null || reason === 'esc'
+    setEmojiAnchor(null)
+    const input = inputRef.current
+    if (input === null) {
+      return
+    }
+    if (refocus) {
+      input.focus()
+    } else if (reason === 'outside') {
+      // 押す操作が終わったあと、フォーカスがどこにもないときだけ戻す（pickerClose.ts の refocusAfterOutsidePress）。
+      refocusAfterOutsidePress(() => {
+        // 入力欄は、部品と同じ入力の箱の中にある。箱ごと消えていたら（会話を移った）、移った先の画面が行き先を決める。
+        if (input.isConnected) {
+          input.focus({ preventScroll: true })
+        }
+      })
+    }
+    // 書き換えられない間（薄いメッセージがある）は入れない。部品を開いている間に入力欄を離れずに送ることはできない
+    // （送るには入力欄かボタンへ移る＝部品が閉じる）ので、ここに来るのは別の画面の操作で書き換えられなくなったときだけ。
+    // その理由は、入力欄の下に出ている。
+    if (emoji === null || locked) {
+      return
+    }
+    // カーソルの位置に入れる。文を選んでいたら、その文と置き換える。
+    const start = input.selectionStart ?? body.length
+    const end = input.selectionEnd ?? start
+    caretRef.current = start + emoji.length
+    onInsert(body.slice(0, start) + emoji + body.slice(end))
+  }
+
+  useLayoutEffect(() => {
+    const caret = caretRef.current
+    const input = inputRef.current
+    if (caret === null || input === null) {
+      return
+    }
+    caretRef.current = null
+    // カーソルは、入れた絵文字の後ろ。
+    input.setSelectionRange(caret, caret)
+  }, [body, inputRef])
+
   // 文の長さに合わせて、入力欄の高さを広げる（1 行から、上限まで）。
   useLayoutEffect(() => {
     const input = inputRef.current
@@ -2733,10 +3093,41 @@ function Composer({
           readOnly={locked}
           placeholder={placeholder}
         />
+        <button
+          type="button"
+          className="secondary composer-emoji"
+          aria-label="絵文字を入れる"
+          aria-expanded={emojiAnchor !== null}
+          // 薄いメッセージがある間は、書き換えられない（理由は、下の文に出ている）。
+          aria-disabled={locked || undefined}
+          onClick={(e) => {
+            if (locked) {
+              return
+            }
+            if (emojiAnchor !== null) {
+              // もう一度押して閉じた。押したボタンにフォーカスを置く（押してもフォーカスを取らないブラウザでは、
+              // 部品の中にあったフォーカスが行き場をなくすため）。
+              const button = e.currentTarget
+              setEmojiAnchor(null)
+              button.focus()
+              return
+            }
+            setEmojiAnchor(e.currentTarget)
+          }}
+        >
+          <span aria-hidden="true">😀</span>
+        </button>
         <button type="submit" className="primary" disabled={locked || loggingOut || cleanBody(body) === ''}>
           送信
         </button>
       </div>
+      {emojiAnchor !== null && (
+        <EmojiPicker
+          anchor={emojiAnchor}
+          onPick={(emoji) => pickEmoji(emoji, null)}
+          onClose={(reason) => pickEmoji(null, reason)}
+        />
+      )}
       {error !== null && (
         <p id={errorId} className="field-error" role="alert">
           {error}

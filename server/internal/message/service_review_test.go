@@ -5,9 +5,35 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // PR 前のレビューで足したテスト。
+
+// tTxPid は、tx のつなぎの pid。鍵をかけた tx（holder）の pid として、tBlockedBy に渡す。
+func tTxPid(t *testing.T, tx pgx.Tx) int {
+	t.Helper()
+	var pid int
+	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+// tBlockedBy は、holderPid の tx がかけた鍵に、つながって待っていて、いまの文が like に合うものの数。
+// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
+func tBlockedBy(t *testing.T, pool *pgxpool.Pool, holderPid int, like string) int {
+	t.Helper()
+	return tCount(t, pool, `
+		WITH RECURSIVE chain(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain c JOIN pg_stat_activity a ON a.pid = c.pid
+		  WHERE a.query LIKE $2`, holderPid, like)
+}
 
 // 送信が会話の鍵を待っている間に、会話から外された人の送信は、入らない（C-08）。
 //
@@ -46,6 +72,7 @@ func TestSendWaitingForLockIsRejectedAfterRemoval(t *testing.T) {
 	}()
 
 	// 3. 送信が、会話の通し番号を進める文で、鍵を待つまで待つ。
+	holderPid := tTxPid(t, tx)
 	waiting := false
 	for i := 0; i < 200 && !waiting; i++ {
 		select {
@@ -53,9 +80,7 @@ func TestSendWaitingForLockIsRejectedAfterRemoval(t *testing.T) {
 			t.Fatalf("送信が、鍵を待たずに終わった: err = %v", err)
 		default:
 		}
-		n := tCount(t, pool,
-			`SELECT count(*) FROM pg_stat_activity
-			  WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE conversations SET last_seq%'`)
+		n := tBlockedBy(t, pool, holderPid, `UPDATE conversations SET last_seq%`)
 		if n > 0 {
 			waiting = true
 		} else {
@@ -175,6 +200,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 	}()
 
 	// 3. 送信が、メンバーの行の鍵を待つまで待つ。
+	holderPid := tTxPid(t, tx)
 	waiting := false
 	for i := 0; i < 200 && !waiting; i++ {
 		select {
@@ -182,9 +208,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 			t.Fatalf("送信が、キックの確定を待たずに終わった: err = %v", err)
 		default:
 		}
-		n := tCount(t, pool,
-			`SELECT count(*) FROM pg_stat_activity
-			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT user_id FROM workspace_members%'`)
+		n := tBlockedBy(t, pool, holderPid, `SELECT user_id FROM workspace_members%`)
 		if n > 0 {
 			waiting = true
 		} else {
@@ -240,6 +264,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 		done <- result{sent, err}
 	}()
 
+	holderPid := tTxPid(t, tx)
 	waiting := false
 	for i := 0; i < 200 && !waiting; i++ {
 		select {
@@ -247,9 +272,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 			t.Fatalf("送信が、キックの結果を待たずに終わった: err = %v", r.err)
 		default:
 		}
-		n := tCount(t, pool,
-			`SELECT count(*) FROM pg_stat_activity
-			  WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT user_id FROM workspace_members%'`)
+		n := tBlockedBy(t, pool, holderPid, `SELECT user_id FROM workspace_members%`)
 		if n > 0 {
 			waiting = true
 		} else {

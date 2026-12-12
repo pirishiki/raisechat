@@ -78,6 +78,9 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/replies", msg.replies)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/edit", msg.edit)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/delete", msg.remove)
+	// リアクションは、付ける・取り消すを別の呼び出しにする（2 回届いても結果が同じ。Q-142）。
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/reactions/add", msg.addReaction)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/reactions/remove", msg.removeReaction)
 	// チャンネル（F-22・F-23・F-33・A-06）。作る・削除はオーナーだけ。
 	// 削除・参加・抜けるは、何かを変える呼び出しなので POST にする（下の CSRF の守りが効く）。
 	mux.HandleFunc("GET /api/workspaces/{id}/members", mem.list)

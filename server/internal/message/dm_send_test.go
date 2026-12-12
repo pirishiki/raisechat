@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
@@ -114,15 +115,32 @@ func dmsMon(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func dmsWaiters(t *testing.T, mon *pgxpool.Pool) int {
+// dmsPid は、tx のつなぎの pid。鍵をかけた tx（holder）の pid として、dmsWaiters に渡す。
+func dmsPid(t *testing.T, tx pgx.Tx) int {
 	t.Helper()
-	return tCount(t, mon, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)
+	var pid int
+	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid
 }
 
-func dmsWaitFor(t *testing.T, mon *pgxpool.Pool, base, n int, what string) {
+// dmsWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数。
+// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
+func dmsWaiters(t *testing.T, mon *pgxpool.Pool, holderPid int) int {
+	t.Helper()
+	return tCount(t, mon, `
+		WITH RECURSIVE chain(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain`, holderPid)
+}
+
+func dmsWaitFor(t *testing.T, mon *pgxpool.Pool, holderPid, n int, what string) {
 	t.Helper()
 	until := time.Now().Add(5 * time.Second)
-	for dmsWaiters(t, mon) < base+n {
+	for dmsWaiters(t, mon, holderPid) < n {
 		if time.Now().After(until) {
 			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません（重なりが起きていない）", what)
 		}
@@ -540,9 +558,9 @@ func TestDMSendWaitsForPartnerGone(t *testing.T) {
 			if _, err := tx.Exec(ctx, `UPDATE workspace_members SET status = $3 WHERE workspace_id = $1 AND user_id = $2`, w.chat.wsID, w.b, state); err != nil {
 				t.Fatal(err)
 			}
-			base := dmsWaiters(t, mon)
+			holderPid := dmsPid(t, tx)
 			ch := dmsGoSend(w, w.a, "相手のキックと同時の送信")
-			dmsWaitFor(t, mon, base, 1, "送信が、相手のキック・やめるの確定を待つ")
+			dmsWaitFor(t, mon, holderPid, 1, "送信が、相手のキック・やめるの確定を待つ")
 			select {
 			case r := <-ch:
 				t.Fatalf("送信が、確定を待たずに終わった: %+v", r)
@@ -577,9 +595,9 @@ func TestDMSendWaitsForSenderGone(t *testing.T) {
 			if _, err := tx.Exec(ctx, `UPDATE workspace_members SET status = $3 WHERE workspace_id = $1 AND user_id = $2`, w.chat.wsID, w.a, state); err != nil {
 				t.Fatal(err)
 			}
-			base := dmsWaiters(t, mon)
+			holderPid := dmsPid(t, tx)
 			ch := dmsGoSend(w, w.a, "自分のキックと同時の送信")
-			dmsWaitFor(t, mon, base, 1, "送信が、自分のキック・やめるの確定を待つ")
+			dmsWaitFor(t, mon, holderPid, 1, "送信が、自分のキック・やめるの確定を待つ")
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -620,9 +638,9 @@ func TestDMSendFirstThenGone(t *testing.T) {
 			if _, err := tx.Exec(ctx, `SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE`, w.conv); err != nil {
 				t.Fatal(err)
 			}
-			base := dmsWaiters(t, mon)
+			holderPid := dmsPid(t, tx)
 			sendCh := dmsGoSend(w, w.a, "先に始まった送信")
-			dmsWaitFor(t, mon, base, 1, "送信が、会話の行の鍵を待つ")
+			dmsWaitFor(t, mon, holderPid, 1, "送信が、会話の行の鍵を待つ")
 			target := c.target(w)
 			goneCh := make(chan error, 1)
 			go func() {
@@ -634,7 +652,7 @@ func TestDMSendFirstThenGone(t *testing.T) {
 				}
 				goneCh <- err
 			}()
-			dmsWaitFor(t, mon, base, 2, "キック・やめるが、送信の終わりを待つ")
+			dmsWaitFor(t, mon, holderPid, 2, "キック・やめるが、送信の終わりを待つ")
 			select {
 			case err := <-goneCh:
 				t.Fatalf("送信が終わる前に、キック・やめるが確定した: %v", err)

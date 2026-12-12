@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
@@ -233,17 +234,33 @@ func dmwMonPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// dmwWaiters は、鍵を待っているつなぎの数（このテストの DB だけ・自分を除く）。
-func dmwWaiters(t *testing.T, mon *pgxpool.Pool) int {
+// dmwPid は、tx のつなぎの pid。鍵をかけた tx（holder）の pid として、dmwWaiters に渡す。
+func dmwPid(t *testing.T, tx pgx.Tx) int {
 	t.Helper()
-	return count(t, mon, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)
+	var pid int
+	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid
 }
 
-// dmwWaitFor は、鍵を待っているつなぎが base + n 本になるまで待つ。5 秒たっても見えなければ落とす。
-func dmwWaitFor(t *testing.T, mon *pgxpool.Pool, base, n int, what string) {
+// dmwWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数。
+// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
+func dmwWaiters(t *testing.T, mon *pgxpool.Pool, holderPid int) int {
+	t.Helper()
+	return count(t, mon, `
+		WITH RECURSIVE chain(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain`, holderPid)
+}
+
+// dmwWaitFor は、holderPid の鍵を待っているつなぎが n 本になるまで待つ。5 秒たっても見えなければ落とす。
+func dmwWaitFor(t *testing.T, mon *pgxpool.Pool, holderPid, n int, what string) {
 	t.Helper()
 	until := time.Now().Add(5 * time.Second)
-	for dmwWaiters(t, mon) < base+n {
+	for dmwWaiters(t, mon, holderPid) < n {
 		if time.Now().After(until) {
 			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません（重なりが起きていない）", what)
 		}
@@ -691,9 +708,9 @@ func TestDMStartWaitsForOtherStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	base := dmwWaiters(t, mon)
+	holderPid := dmwPid(t, tx)
 	ch := dmwStartAsync(w, a, b)
-	dmwWaitFor(t, mon, base, 1, "始めるが、もう片方の確定を待つ")
+	dmwWaitFor(t, mon, holderPid, 1, "始めるが、もう片方の確定を待つ")
 	select {
 	case r := <-ch:
 		t.Fatalf("確定を待たずに終わった: %+v", r)
@@ -738,9 +755,9 @@ func TestDMStartWaitsForGoneAndIsRejected(t *testing.T) {
 			if _, err := tx.Exec(ctx, `UPDATE workspace_members SET status = $3 WHERE workspace_id = $1 AND user_id = $2`, w.wid, b, state); err != nil {
 				t.Fatal(err)
 			}
-			base := dmwWaiters(t, mon)
+			holderPid := dmwPid(t, tx)
 			ch := dmwStartAsync(w, a, b)
-			dmwWaitFor(t, mon, base, 1, "始めるが、相手のキック・やめるの確定を待つ")
+			dmwWaitFor(t, mon, holderPid, 1, "始めるが、相手のキック・やめるの確定を待つ")
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -783,9 +800,9 @@ func TestDMStartFirstThenGone(t *testing.T) {
 			if _, err := tx.Exec(ctx, `INSERT INTO conversation_members (conversation_id, user_id, last_read_seq, opened_dm) VALUES ($1, $2, 0, true), ($1, $3, 0, false)`, blockerConv, b, a); err != nil {
 				t.Fatal(err)
 			}
-			base := dmwWaiters(t, mon)
+			holderPid := dmwPid(t, tx)
 			startCh := dmwStartAsync(w, a, b)
-			dmwWaitFor(t, mon, base, 1, "始める")
+			dmwWaitFor(t, mon, holderPid, 1, "始める")
 			goneCh := make(chan error, 1)
 			go func() {
 				var err error
@@ -796,7 +813,7 @@ func TestDMStartFirstThenGone(t *testing.T) {
 				}
 				goneCh <- err
 			}()
-			dmwWaitFor(t, mon, base, 2, "相手のキック・やめるが、始めるの終わりを待つ")
+			dmwWaitFor(t, mon, holderPid, 2, "相手のキック・やめるが、始めるの終わりを待つ")
 			select {
 			case err := <-goneCh:
 				t.Fatalf("始めるが終わる前にキック・やめるが確定した: %v", err)

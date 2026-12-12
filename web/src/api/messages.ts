@@ -30,6 +30,18 @@ export type Message = {
   replyCount: number
   // 消されていない返信のうち、一番新しいものの書いた時刻（ISO の形の文字）。返信がなければ null。
   lastReplyAt: string | null
+  // 付いた絵文字（最初に付けられた順。F-17）。届かないとき（かたまり 10 より前の形）は空。
+  reactions: Reaction[]
+}
+
+// メッセージに付いた絵文字 1 種類（F-17）。
+export type Reaction = {
+  emoji: string
+  count: number
+  // 見ている人が付けているか。
+  mine: boolean
+  // 付けた人（付けた順に 10 人まで。Q-144）。
+  users: { id: number; displayName: string }[]
 }
 
 // 読んだメッセージのひとまとまり。messages は、いつも古い順。
@@ -58,7 +70,25 @@ function isCount(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 }
 
+function toReaction(v: unknown): Reaction | null {
+  if (!isRecord(v) || typeof v.emoji !== 'string' || v.emoji === '' || !isId(v.count) || typeof v.mine !== 'boolean') {
+    return null
+  }
+  const users = toList(v.users, (u) =>
+    isRecord(u) && isId(u.id) && typeof u.display_name === 'string' ? { id: u.id, displayName: u.display_name } : null,
+  )
+  if (users === null) {
+    return null
+  }
+  return { emoji: v.emoji, count: v.count, mine: v.mine, users }
+}
+
 function toMessage(v: unknown): Message | null {
+  // リアクションは、ないとき（かたまり 10 より前の形）は「付いていない」と読む。あって形が違うときは断る。
+  const reactions = isRecord(v) && v.reactions !== undefined ? toList(v.reactions, toReaction) : []
+  if (reactions === null) {
+    return null
+  }
   if (
     !isRecord(v) ||
     !isId(v.id) ||
@@ -103,6 +133,7 @@ function toMessage(v: unknown): Message | null {
     parentId: isId(v.parent_id) ? v.parent_id : null,
     replyCount: isCount(v.reply_count) ? v.reply_count : 0,
     lastReplyAt: typeof v.last_reply_at === 'string' ? v.last_reply_at : null,
+    reactions,
     // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
     ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
@@ -294,6 +325,31 @@ export async function editMessage(
 // 編集が「ほかの画面で直されています」（edit_conflict）と断られたときの、今のメッセージ。読めなければ null。
 export function conflictCurrent(raw: Record<string, unknown> | undefined): Message | null {
   return raw === undefined ? null : toMessage(raw.current)
+}
+
+// リアクションの結果。changed は、本当に変えたか（付いているものを付けた・付いていないものを取り消したときは false）。
+export type ReactResult = { message: Message; changed: boolean }
+
+// 絵文字を付ける（add が true）か、自分の分を取り消す（F-17）。押したときの状態から決めて送る（Q-142）。
+export async function reactToMessage(
+  workspaceId: number,
+  conversationId: number,
+  messageId: number,
+  emoji: string,
+  add: boolean,
+): Promise<ApiResult<ReactResult>> {
+  const result = await request<unknown>(
+    'POST',
+    `${messagesPath(workspaceId, conversationId)}/${messageId}/reactions/${add ? 'add' : 'remove'}`,
+    { emoji },
+  )
+  return convertResult(result, (data) => {
+    if (!isRecord(data) || typeof data.changed !== 'boolean') {
+      return null
+    }
+    const message = toMessage(data.message)
+    return message === null ? null : { message, changed: data.changed }
+  })
 }
 
 // メッセージを消す（F-13・A-01）。もう消えていても成功。

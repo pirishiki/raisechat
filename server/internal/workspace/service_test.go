@@ -506,9 +506,24 @@ func TestCreateConcurrentSameKey(t *testing.T) {
 // 待っていた 2 本目が、新しく 1 つだけ作る（先のものの「半分」を返したり、2 つ作ったりしない）。
 // 上のテストは、8 本が速すぎて 1 本ずつ順に動いても通る。ここでは、重なっていることを DB で確かめてから進める。
 func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
-	svc, pool := newTestService(t)
+	_, pool := newTestService(t)
 	uid := newUser(t, pool)
 	key := newKey(t)
+
+	// 名前を付けたつなぎ（application_name）だけを使う Service を作る。
+	// 鍵待ちを数えるとき、同じ DB を同時に使うほかのパッケージのテストの待ちを拾わないため。
+	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := "ws-lock-" + newID(t)
+	cfg.ConnConfig.RuntimeParams["application_name"] = app
+	named, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(named.Close)
+	svc := NewService(named)
 
 	errInjected := errors.New("わざと失敗")
 	reached := make(chan struct{}) // 1 本目が、ワークスペースの行を入れ終わった合図
@@ -551,7 +566,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		waiting := count(t, pool, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO workspaces%'`)
+			WHERE application_name = $1 AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO workspaces%'`, app)
 		if waiting >= 1 {
 			break
 		}
