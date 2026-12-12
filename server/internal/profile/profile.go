@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,7 +52,71 @@ var (
 	ErrStorage = errors.New("置き場とやりとりできません")
 	// ErrAvatarTooLarge は、選んだ画像が 5MB をこえる。
 	ErrAvatarTooLarge = errors.New("画像が大きすぎます")
+	// ErrUploadBusy は、受け付けているアップロードがいっぱい（Q-233）。本文は読んでいない。
+	ErrUploadBusy = errors.New("アップロードが混み合っています")
 )
+
+// errSuperseded は、同じ人の新しいアップロードが来たので、前のアップロードを打ち切った印（Q-233）。
+var errSuperseded = errors.New("同じ人の新しいアップロードが来ました")
+
+// MaxAvatarUploadsInFlight は、サーバー全体で同時に受け付けるアバターのアップロードの数（Q-233）。
+// 受け付けたものは、本文（5MB まで）を全部読んでから作る順番を待つので、待つ数だけメモリーを使う。
+// 作る 1 枚（開いたときの量は約 200MB まで。Q-231）と合わせて、公開先（512MB）に収まる数にする。
+const MaxAvatarUploadsInFlight = 4
+
+// UploadGate は、アバターのアップロードの数を抑える札。受け口で 1 つだけ持ち、Service に渡す。
+//   - slot：作るのは 1 枚ずつ（Q-211）
+//   - inFlight：受け付けて、読んでいる・待っている・作っている・入れているものの全体（Q-233）
+//   - byUser：人ごとの、いま受け付けているアップロード。同じ人の新しいものが来たら、前のものを打ち切る
+//     （前に始めたほうは、終わっても使われない。Q-230）。同じ人が札を埋め続けられないようにするため。
+type UploadGate struct {
+	slot     chan struct{}
+	inFlight chan struct{}
+	mu       sync.Mutex
+	byUser   map[int64]*uploadTicket
+}
+
+type uploadTicket struct {
+	cancel context.CancelCauseFunc
+}
+
+// NewUploadGate は、札を作る。
+func NewUploadGate() *UploadGate {
+	return newUploadGate(MaxAvatarUploadsInFlight)
+}
+
+func newUploadGate(n int) *UploadGate {
+	return &UploadGate{slot: make(chan struct{}, 1), inFlight: make(chan struct{}, n), byUser: map[int64]*uploadTicket{}}
+}
+
+// enter は、アップロードを 1 つ受け付ける。いっぱいなら待たずに ErrUploadBusy。
+// 返す ctx は、同じ人の次のアップロードが来ると errSuperseded で取り消される。終わったら leave を必ず呼ぶ。
+func (g *UploadGate) enter(ctx context.Context, userID int64) (context.Context, func(), error) {
+	select {
+	case g.inFlight <- struct{}{}:
+	default:
+		return nil, nil, ErrUploadBusy
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	me := &uploadTicket{cancel: cancel}
+	g.mu.Lock()
+	if prev := g.byUser[userID]; prev != nil {
+		prev.cancel(errSuperseded)
+	}
+	g.byUser[userID] = me
+	g.mu.Unlock()
+	leave := func() {
+		cancel(nil)
+		g.mu.Lock()
+		// 自分のあとに同じ人の次が入っていたら、その印は消さない。
+		if g.byUser[userID] == me {
+			delete(g.byUser, userID)
+		}
+		g.mu.Unlock()
+		<-g.inFlight
+	}
+	return ctx, leave, nil
+}
 
 // FieldErrors は、入力の名前ごとの断りの文。
 type FieldErrors map[string]string
@@ -74,19 +139,21 @@ type Profile struct {
 type Service struct {
 	pool  *pgxpool.Pool
 	store storage.Store
-	// makeAvatar は、アバターを作る 1 枚分の順番の札（Q-211。絵を全部開くので、同時に 1 つずつ）。
+	// makeAvatar は、アバターを作る 1 枚分の順番の札（Q-211。絵を全部開くので、同時に 1 つずつ）。gate.slot と同じもの。
 	makeAvatar chan struct{}
+	// gate は、アップロードの数を抑える札（Q-233）。
+	gate *UploadGate
 }
 
 // NewService は、Service を作る。store が nil なら、アバターは扱えない（ErrStorage）。
 func NewService(pool *pgxpool.Pool, store storage.Store) *Service {
-	return NewServiceWithSlot(pool, store, make(chan struct{}, 1))
+	return NewServiceWithGate(pool, store, NewUploadGate())
 }
 
-// NewServiceWithSlot は、アバターを作る順番の札（大きさ 1 の chan）を外から渡して作る。
-// 呼び出しのたびに Service を作り直す受け口でも、札を 1 つに保つため（Q-211。1 枚ずつ）。
-func NewServiceWithSlot(pool *pgxpool.Pool, store storage.Store, slot chan struct{}) *Service {
-	return &Service{pool: pool, store: store, makeAvatar: slot}
+// NewServiceWithGate は、アップロードの札を外から渡して作る。
+// 呼び出しのたびに Service を作り直す受け口でも、札を 1 つに保つため（Q-211・Q-233）。
+func NewServiceWithGate(pool *pgxpool.Pool, store storage.Store, gate *UploadGate) *Service {
+	return &Service{pool: pool, store: store, makeAvatar: gate.slot, gate: gate}
 }
 
 // profileColumns は、Profile を読む列（scanProfile と同じ並び）。
@@ -361,10 +428,28 @@ func newObjectKey() (string, error) {
 //	③ 自分の users の行に FOR NO KEY UPDATE を取り、行がまだあれば ready にして、本人のほかの行（前の保存前のアバター・
 //	   古い入れかけ）を消す（トリガーで待ち行列へ）。自分より新しい行（あとから選び直した）があれば、自分を捨てる。
 //	   行が消えていたら（その間に「画像を外す」・片づけ・新しいほうが先に ready になった）、入れたファイルを消す
+//
+// 受け付ける数は、サーバー全体で MaxAvatarUploadsInFlight まで。いっぱいなら本文を読まずに ErrUploadBusy（Q-233）。
+// 同じ人の次のアップロードが来たら、こちらは打ち切って ErrUploadUnavailable（前に始めたほうは使わない。Q-230）。
 func (s *Service) Upload(ctx context.Context, userID int64, body io.Reader) (AvatarUpload, error) {
 	if s.store == nil {
 		return AvatarUpload{}, ErrStorage
 	}
+	ctx, leave, err := s.gate.enter(ctx, userID)
+	if err != nil {
+		return AvatarUpload{}, err
+	}
+	defer leave()
+	up, err := s.upload(ctx, userID, body)
+	// 同じ人の次のアップロードで打ち切られた：途中の片づけ（行・ファイル）は upload の中で済んでいる。
+	if err != nil && errors.Is(context.Cause(ctx), errSuperseded) {
+		return AvatarUpload{}, ErrUploadUnavailable
+	}
+	return up, err
+}
+
+// upload は、受け付けたあとの Upload の中身（①〜③）。
+func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (AvatarUpload, error) {
 	data, err := io.ReadAll(io.LimitReader(body, media.MaxAvatarBytes+1))
 	if err != nil {
 		return AvatarUpload{}, err

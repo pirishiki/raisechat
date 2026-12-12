@@ -513,11 +513,12 @@ export function ProfileSection({ user }: { user: User }) {
     if (id !== null) {
       deleteAvatarUpload(id)
     }
+    // 押したボタンは次の描画で消えるので、消える前に、いつもある「画像を選ぶ」へフォーカスを移す。
+    // 描画のあと（requestAnimationFrame）に移すと、その間フォーカスがどこにもなくなる（フォーカスの迷子）。
+    fileButtonRef.current?.focus()
     setPicked(false)
     setAvatarError(null)
     edit({ avatar: base !== null && base.avatarUrl !== null ? { kind: 'remove' } : { kind: 'keep' } })
-    // ボタンが消えるので、フォーカスを「画像を選ぶ」へ。
-    requestAnimationFrame(() => fileButtonRef.current?.focus())
   }
 
   // ---- 保存 ----

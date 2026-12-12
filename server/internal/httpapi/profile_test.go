@@ -28,6 +28,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/profile"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
@@ -1651,6 +1652,44 @@ func TestProfileRaceUploads(t *testing.T) {
 			t.Errorf("残った行 = %+v、ほしいのは ready の %d", row, b.ID)
 		}
 		e.wantNoOrphans(t, "負けたアップロード")
+	})
+	t.Run("受け付け中が 4 つのときは、5 つ目を 503 avatar_upload_busy で断り、空いたらまた受け付ける（Q-233）", func(t *testing.T) {
+		const n = profile.MaxAvatarUploadsInFlight
+		people := make([]prfP, n+2)
+		for i := range people {
+			people[i] = e.person(t)
+		}
+		entered := make(chan struct{}, n)
+		release := make(chan struct{})
+		e.store.BeforePut = func(string) {
+			entered <- struct{}{}
+			<-release
+		}
+		t.Cleanup(func() { e.store.BeforePut = nil })
+		// 4 人のアップロードを、置き場に入れる手前で止める（受け付けの札を 4 つとも持ったまま）。
+		results := make(chan *httptest.ResponseRecorder, n)
+		for i := 0; i < n; i++ {
+			go func(p prfP) { results <- e.upload(t, p, prfPNG(20, 20)) }(people[i])
+		}
+		for i := 0; i < n; i++ {
+			<-entered
+		}
+		// 5 人目は、待たずに断る。行もファイルも作らない。
+		busy := e.upload(t, people[n], prfPNG(20, 20))
+		prfWantErr(t, "5 つ目", busy, http.StatusServiceUnavailable, "avatar_upload_busy", "混み合っています。少し待ってから、もう一度選んでください。")
+		if row := e.upRow(t, people[n].id); row.Found {
+			t.Errorf("断ったのに行がある: %+v", row)
+		}
+		close(release)
+		for i := 0; i < n; i++ {
+			if r := <-results; r.Code != http.StatusCreated {
+				t.Errorf("止めていたアップロード = %d（%s）", r.Code, r.Body.String())
+			}
+		}
+		e.store.BeforePut = nil
+		// 空いたら、また受け付ける。
+		e.mustUpload(t, people[n+1], prfPNG(20, 20))
+		e.wantNoOrphans(t, "混み合い")
 	})
 	t.Run("次のアップロードが置き場で失敗しても、前の保存前のアバターは残り、保存できる", func(t *testing.T) {
 		p := e.person(t)

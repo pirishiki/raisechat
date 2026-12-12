@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -23,12 +24,14 @@ const (
 	codeAvatarTooLarge          = "avatar_too_large"
 	codeAvatarTooManyPixels     = "avatar_too_many_pixels"
 	codeAvatarUploadUnavailable = "avatar_upload_unavailable"
+	codeAvatarUploadBusy        = "avatar_upload_busy"
 
 	msgAvatarUnsupported       = "この種類の画像は使えません（JPEG・PNG・WebP）。"
 	msgAvatarTooLarge          = "画像が大きすぎます（5MB まで）。"
 	msgAvatarTooManyPixelsSide = "画像の縦か横が大きすぎます（10,000 ピクセルまで）。"
 	msgAvatarTooManyPixels     = "画像が大きすぎます（全体で 5,000 万ピクセルまで）。"
 	msgAvatarUploadUnavailable = "選んだ画像が使えなくなりました。もう一度選んでください。"
+	msgAvatarUploadBusy        = "混み合っています。少し待ってから、もう一度選んでください。"
 )
 
 type profileHandlers struct {
@@ -36,16 +39,17 @@ type profileHandlers struct {
 	messages *message.Service
 	realtime *realtimeHandlers
 	// service は、使うときに作る（置き場は、起動やテストで NewHandler のあとに決まることがあるため）。
-	makeAvatar chan struct{}
+	// uploads は、アバターのアップロードの数を抑える札（Q-211・Q-233）。受け口で 1 つだけ持つ。
+	uploads *profile.UploadGate
 }
 
 func newProfileHandlers(a *authHandlers, messages *message.Service, rt *realtimeHandlers) *profileHandlers {
-	return &profileHandlers{auth: a, messages: messages, realtime: rt, makeAvatar: make(chan struct{}, 1)}
+	return &profileHandlers{auth: a, messages: messages, realtime: rt, uploads: profile.NewUploadGate()}
 }
 
-// service は、message と同じ DB・置き場を使うプロフィールの処理を返す。アバターを作る順番の札は、受け口で 1 つだけ持つ（Q-211）。
+// service は、message と同じ DB・置き場を使うプロフィールの処理を返す。アップロードの札は、受け口で 1 つだけ持つ（Q-211・Q-233）。
 func (h *profileHandlers) service() *profile.Service {
-	return profile.NewServiceWithSlot(h.messages.Pool(), h.messages.Store(), h.makeAvatar)
+	return profile.NewServiceWithGate(h.messages.Pool(), h.messages.Store(), h.uploads)
 }
 
 // profileResponse は、プロフィールの形（呼び出しの形の Profile）。
@@ -222,6 +226,12 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	up, err := h.service().Upload(r.Context(), user.ID, r.Body)
 	switch {
+	case errors.Is(err, profile.ErrUploadBusy):
+		// 本文は読んでいないので、読み捨ててから返す（メモリーには持たない）。読まずに返すと、ブラウザが返事を受け取れず
+		// 「通信の失敗」に見えることがあるため。
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, media.MaxAvatarBytes+1))
+		writeError(w, http.StatusServiceUnavailable, errorResponse{Code: codeAvatarUploadBusy, Message: msgAvatarUploadBusy})
+		return
 	case errors.Is(err, profile.ErrAvatarTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, errorResponse{Code: codeAvatarTooLarge, Message: msgAvatarTooLarge})
 		return

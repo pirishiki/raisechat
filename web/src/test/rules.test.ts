@@ -339,6 +339,40 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
   })
 })
 
+describe('押したボタンが消えるとき、フォーカスを「あとで」移さない', () => {
+  // なぜ：requestAnimationFrame・setTimeout などで次の描画のあとに移すと、ボタンが消えてから移るまでの間、
+  // フォーカスがどこにもなくなる（読み上げの位置が先頭に飛ぶ）。手元では間に合って通り、CI でだけ
+  // フォーカスの見張りに落とされた（かたまり 15 の「画像を外す」）。
+  // 移し先がいつもある部品なら、状態を変える前にその場で移す。消えたあとに出る部品なら、効果（useEffect）で移す。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const all = { ...sources, ...tsSources }
+
+  it('requestAnimationFrame・setTimeout・queueMicrotask の中で focus() を呼ばない', () => {
+    // 呼び出しの始まりから、対になる閉じかっこまでを切り出して、その中に focus( があるかを見る。
+    const found: string[] = []
+    for (const [path, text] of Object.entries(all)) {
+      const re = /\b(requestAnimationFrame|setTimeout|queueMicrotask)\s*\(/g
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+        let depth = 0
+        let end = m.index + m[0].length - 1
+        for (; end < text.length; end++) {
+          if (text[end] === '(') depth++
+          else if (text[end] === ')' && --depth === 0) break
+        }
+        const call = text.slice(m.index, end + 1)
+        if (/\.focus\s*\(/.test(call)) {
+          found.push(`${path}: ${call.split('\n')[0]}`)
+        }
+      }
+    }
+    expect(found, '「あとで」フォーカスを移している').toEqual([])
+  })
+})
+
 describe('XHR でアップロードするときは、送り終えたあと（upload.onload）を分けて扱う', () => {
   // なぜ：「進まない 30 秒」の時計は、本文を送っている間だけのもの。送り終えたあとは、サーバーが受け取って
   // 作っている間も進み具合の知らせが来ないので、同じ時計で切ると、作っている途中で失敗にしてしまう

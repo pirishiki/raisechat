@@ -382,6 +382,18 @@ describe('アバターを外す（F-03「アバターを外す」）', () => {
     expect(s.saves).toEqual([{ avatar: { remove: true } }])
   })
 
+  it('[A12f] 「画像を外す」を押したその場で、フォーカスが「画像を選ぶ」へ移る（ボタンが消えてからの隙間がない）', async () => {
+    const s = await openMe({ me: withAvatar() })
+    s.finishUpload(await pick(s))
+    await within(section()).findByText(T.PICKED)
+    const remove = removeImageButton() as HTMLElement
+    remove.focus()
+    // 描画のあとの処理（requestAnimationFrame）を待たずに見る。CI では、その隙間をフォーカスの見張りが見て落ちた。
+    fireEvent.click(remove)
+    expect(removeImageButton()).toBeNull()
+    expect(pickButton()).toHaveFocus()
+  })
+
   it('[A12b] 消す呼び出しが失敗しても、画面には出さない（見本は丸に戻る）', async () => {
     const user = userEvent.setup()
     const s = await openMe({ me: withAvatar() })
