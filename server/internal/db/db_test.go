@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,28 +32,110 @@ func TestMigrate(t *testing.T) {
 		}
 	}
 
-	// 日本語の部分一致が、2 文字でも 1 文字でも正しく当たる（DB 設計書の V-01）。
-	// likequery は pg_bigm の関数で、入力の % や _ を「ただの文字」として扱う形に直す。
+	// 日本語の部分一致が、2 文字でも 1 文字でも正しく当たる（DB 設計書の V-01・「検索」）。
+	// 探す言葉の中の \ と % と _ は、「何にでも当たる記号」ではなく、ただの文字として扱う。
+	// 逃がす順番が大事：先に \ を \\ にしてから % と _ を逃がす（逆にすると、足した \ をもう一度逃がしてしまう）。
 	tests := []struct {
+		body string
 		word string
 		want bool
 	}{
-		{"集合", true},
-		{"祭", true},
-		{"100%", true},
-		{"解散", false},
-		{"%", true},
-		{"_", false},
+		{searchBody, "集合", true},
+		{searchBody, "祭", true},
+		{searchBody, "100%", true},
+		{searchBody, "解散", false},
+		{searchBody, "%", true},
+		{searchBody, "_", false},
+		// 英字は、大文字と小文字を区別しない（本文も言葉も小文字に直して比べる）。
+		{searchBody, "ok", true},
+		{searchBody, "OK", true},
+		// \ もただの文字。逃がさないと、「\%」が「% という文字」の意味に変わってしまう。
+		{`C:\temp\%`, `\%`, true},
+		{`C:\temp\%`, `\`, true},
+		{searchBody, `\`, false},
+		{`a_b`, `_`, true},
+		{`axb`, `a_b`, false},
 	}
-	const body = "明日の文化祭の準備、集合は何時？ 出席は 100% です"
 	for _, tt := range tests {
 		var got bool
-		if err := pool.QueryRow(ctx, "SELECT $1::text LIKE likequery($2::text)", body, tt.word).Scan(&got); err != nil {
+		if err := pool.QueryRow(ctx, "SELECT "+likeContainsSQL("lower($1::text)", "$2::text"), tt.body, tt.word).Scan(&got); err != nil {
 			t.Fatalf("%q の検索に失敗: %v", tt.word, err)
 		}
 		if got != tt.want {
-			t.Errorf("%q で探した結果 = %v、ほしいのは %v", tt.word, got, tt.want)
+			t.Errorf("%q を %q で探した結果 = %v、ほしいのは %v", tt.body, tt.word, got, tt.want)
 		}
+	}
+}
+
+// 検索のテストに使う本文。
+const searchBody = "明日の文化祭の準備、集合は何時？ 出席は 100% です OK"
+
+// likeContainsSQL は、「本文（target）に、探す言葉（word）がそのまま入っているか」を確かめる SQL の式を作る。
+// 探す言葉は小文字に直し、\ % _ をただの文字にして、前後に % を付ける。DB 設計書の「検索」の決まりをそのまま SQL にしたもの。
+// 逃がしの文字（ESCAPE '\'）をはっきり書き、ほかの条件（AND など）と並べてもくずれないよう全体を括弧で包む。
+//
+// target と word には、SQL の穴（$1 など）か列の名前だけを渡す。入力した言葉そのものを渡さない（SQL として読まれてしまう）。
+// 言葉は、穴に入れて別に送る。
+// これはテストの中の関数で、本物のコードからは使えない。検索を作るかたまり 16 で本物のコードに移し、テストと共有する
+// （同じ決まりを 2 か所に書いて、ずれないようにするため）。
+func likeContainsSQL(target, word string) string {
+	return `(` + target + ` LIKE '%' || replace(replace(replace(lower(` + word + `), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')`
+}
+
+// 検索の拡張は pg_trgm だけで、索引は pg_trgm で作られ、DB の文字の設定が日本語を索引に入れられる（V-01・要件定義書の Q-197）。
+// 前の形（pg_bigm）が残っていないことも確かめる（00016 の入れ替え）。
+func TestSearchIndexUsesTrgm(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := Open(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	var trgm, bigm int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FILTER (WHERE extname = 'pg_trgm'), count(*) FILTER (WHERE extname = 'pg_bigm') FROM pg_extension`).Scan(&trgm, &bigm); err != nil {
+		t.Fatal(err)
+	}
+	if trgm != 1 || bigm != 0 {
+		t.Errorf("拡張：pg_trgm = %d 個、pg_bigm = %d 個。ほしいのは 1 個と 0 個", trgm, bigm)
+	}
+
+	var defs []string
+	rows, err := pool.Query(ctx, `SELECT indexname || ' ' || indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'messages' AND indexdef LIKE '% USING gin %'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		defs = append(defs, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 1 || !strings.HasPrefix(defs[0], "messages_body_trgm_idx ") || !strings.Contains(defs[0], "gin_trgm_ops") {
+		t.Fatalf("messages の検索の索引 = %q、ほしいのは messages_body_trgm_idx（gin_trgm_ops）の 1 つだけ", defs)
+	}
+
+	// 日本語が索引に入る文字の設定か：pg_trgm は、DB の文字の設定（ロケール）が「文字」と見なすものだけで 3 文字の組を作る。
+	// ロケール C では日本語から組が 1 つもできず、検索は毎回全部の本文を読む（結果は正しいが遅い。V-01）。
+	// 計画（EXPLAIN）では見分けられない（C でも「索引で全部を拾ってから確かめ直す」形になる）ので、組ができるかを直接見る。
+	var grams int
+	if err := pool.QueryRow(ctx, `SELECT cardinality(show_trgm(lower('東京タワー')))`).Scan(&grams); err != nil {
+		t.Fatal(err)
+	}
+	if grams == 0 {
+		var ctype string
+		_ = pool.QueryRow(ctx, `SELECT datctype FROM pg_database WHERE datname = current_database()`).Scan(&ctype)
+		t.Errorf("日本語から 3 文字の組ができません（この DB の文字の設定 = %q）。C.UTF-8 か en_US.UTF-8 などで作り直してください", ctype)
 	}
 }
 
@@ -122,10 +205,13 @@ func TestMigrate00010BackfillAndRollback(t *testing.T) {
 	}
 	defer admin.Close()
 
-	// 拡張（pg_bigm）は、先に public に置いておく。
+	// 拡張（pg_trgm）は、先に public に置いておく。
 	// まだない新しい DB でこのテストが最初に動くと、00001 の CREATE EXTENSION が、探す場所の先頭＝専用スキーマに拡張を作る。
 	// すると最後の DROP SCHEMA ... CASCADE が拡張ごと消し、並んで動くほかのテストが public に作った索引まで巻きこむ。
-	if _, err := admin.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pg_bigm SCHEMA public"); err != nil {
+	// 置くのは、ほかのテストと同じ Migrate で（public の表を全部作る）。Migrate は DB の鍵で 1 つずつ動くので、
+	// まっさらな DB で、ほかのパッケージのテストの Migrate と同時に拡張を作って「同じ名前がもうある」でぶつかることがない
+	// （CREATE EXTENSION IF NOT EXISTS は、同時に 2 つ動くと片方が失敗しうる）。
+	if err := Migrate(ctx, admin); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +229,7 @@ func TestMigrate00010BackfillAndRollback(t *testing.T) {
 	}()
 
 	// この接続は、専用スキーマを先頭に探す（表も goose の記録表も、ここにできる）。
-	// 拡張（pg_bigm）の関数は public にあるので、public も後ろに残す。
+	// 拡張（pg_trgm）の部品は public にあるので、public も後ろに残す。
 	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)

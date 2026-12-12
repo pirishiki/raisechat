@@ -1,8 +1,13 @@
 # 手元で RaiseChat を動かすための部品。本番（AWS）では使わない。
 # ここにある ID・パスワードは手元専用で、Git に入れてよい値。本番では絶対に使わない。
+
+# 組の名前を決めておく。書かないとフォルダーの名前が組の名前になり、別のフォルダー（git の worktree など）から動かすと、
+# 別の入れ物・別のボリューム（データの入れ物）を作ろうとして、ポートがぶつかり、データも引きつがれない。
+name: raisechat
+
 services:
   db:
-    # PostgreSQL 18 に pg_bigm（日本語の部分一致を速くする拡張）を足したもの。db/Dockerfile で組み立てる
+    # PostgreSQL 18（日本語の検索の拡張 pg_trgm は最初から入っている）。テスト用の DB を作る SQL を足すため、db/Dockerfile で組み立てる
     build: ./db
     environment:
       POSTGRES_DB: raisechat

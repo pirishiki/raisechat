@@ -43,7 +43,7 @@ jobs:
         working-directory: server
         run: go vet ./...
 
-      - name: DB（pg_bigm 入り）と Redis と置き場を立ち上げる
+      - name: DB と Redis と置き場を立ち上げる
         run: docker compose up -d --build --wait db redis storage
 
       - name: テスト
