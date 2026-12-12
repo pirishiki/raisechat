@@ -321,6 +321,100 @@ button.secondary {
   font-weight: 600;
 }
 
+/* 未読のある会話（F-41）。開いている会話（600）より太くする。 */
+.ws-channels a.ws-unread {
+  font-weight: 800;
+}
+
+/* 未読のあるチャンネルの行：名前と、右端の丸を横に並べる（DM の行の数字と同じ並び）。 */
+.ws-channels a.ws-unread {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-channel-name {
+  flex: 1;
+  min-width: 0;
+}
+
+/* チャンネルの未読の丸。太さの差だけでは、開いている会話（もともと太字）と見分けにくいので足す。 */
+.ws-channel-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* DM の行：名前と、右の未読の数を横に並べる。 */
+.ws-dms a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-dm-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 未読の数（オレンジの丸の中の数字。100 以上は「99+」）。 */
+.unread-count {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* ワークスペースの印の右上の点・数字。印は overflow: hidden なので、外（li）に重ねて置く。 */
+.ws-rail-item {
+  position: relative;
+}
+
+.ws-badge-mark {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  /* 印を押せるように、印・数字は押しても何も起きない。 */
+  pointer-events: none;
+}
+
+.ws-badge-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  /* 暗い地の上で丸の形が分かるように、地の色の縁を付ける。 */
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* 「ここから未読」の線（Q-159）。日付の線と同じ形で、オレンジにする。 */
+.msg-unread-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.msg-unread-line::before,
+.msg-unread-line::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--accent);
+}
+
 .ws-me {
   display: flex;
   flex-direction: column;

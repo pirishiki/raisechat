@@ -54,6 +54,12 @@ export type MessagePage = {
   // 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。返事に入っていないとき（かたまり 7 より前の形）は null。
   // null のあいだ、画面は変わったものを聞かない（どこから聞けばよいかが分からないため）。
   lastChange: number | null
+  // 読んだ瞬間の、会話の一番新しい通し番号（返信も入る。Q-153）。返事に入っていないとき（かたまり 12 より前の形）は null。
+  // null のあいだ、この読み込みを「ここまで出し終えた」には使わない（既読にしない）。
+  lastSeq: number | null
+  // 開いたときの読み込みでだけ届く、自分の「どこまで読んだか」（「ここから未読」の線。Q-159）。
+  // 会話に入っていない（未読を数えない）とき・ほかの読み方では null。
+  readSeq: number | null
   // DM の相手（開いたときの読み込みで、DM のときだけ届く。チャンネル・届かないときは null）。
   // 一覧の列にまだない DM を URL で開いたときに、見出しと入力欄の場所を出すのに使う（Q-127）。
   dmPartner: DmPartner | null
@@ -138,7 +144,9 @@ function toPage(data: unknown): MessagePage | null {
     !isRecord(data) ||
     typeof data.has_older !== 'boolean' ||
     typeof data.has_newer !== 'boolean' ||
-    !(data.last_change === undefined || isCount(data.last_change))
+    !(data.last_change === undefined || isCount(data.last_change)) ||
+    !(data.last_seq === undefined || isCount(data.last_seq)) ||
+    !(data.read_seq === undefined || isCount(data.read_seq))
   ) {
     return null
   }
@@ -153,6 +161,8 @@ function toPage(data: unknown): MessagePage | null {
     hasOlder: data.has_older,
     hasNewer: data.has_newer,
     lastChange: isCount(data.last_change) ? data.last_change : null,
+    lastSeq: isCount(data.last_seq) ? data.last_seq : null,
+    readSeq: isCount(data.read_seq) ? data.read_seq : null,
     dmPartner,
   }
 }
@@ -163,17 +173,29 @@ export type ChangePage = {
   // まだ先があるか。返った一番大きい changeSeq から、もう一度聞く。
   hasMore: boolean
   lastChange: number
+  // 読んだ瞬間の、会話の一番新しい通し番号（Q-153）。返事に入っていないときは null。
+  lastSeq: number | null
 }
 
 function toChangePage(data: unknown): ChangePage | null {
-  if (!isRecord(data) || typeof data.has_more !== 'boolean' || !isCount(data.last_change)) {
+  if (
+    !isRecord(data) ||
+    typeof data.has_more !== 'boolean' ||
+    !isCount(data.last_change) ||
+    !(data.last_seq === undefined || isCount(data.last_seq))
+  ) {
     return null
   }
   const messages = toList(data.messages, toMessage)
   if (messages === null) {
     return null
   }
-  return { messages, hasMore: data.has_more, lastChange: data.last_change }
+  return {
+    messages,
+    hasMore: data.has_more,
+    lastChange: data.last_change,
+    lastSeq: isCount(data.last_seq) ? data.last_seq : null,
+  }
 }
 
 function messagesPath(workspaceId: number, conversationId: number): string {

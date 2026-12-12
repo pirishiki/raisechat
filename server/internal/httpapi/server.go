@@ -69,6 +69,8 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces", ws.list)
 	mux.HandleFunc("POST /api/workspaces", ws.create)
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
+	mux.HandleFunc("GET /api/unread", msg.unread)
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/read", msg.read)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
 	// メッセージの編集・削除（F-13・A-01）。1 つを読むのは、覚えてある編集中の文のメッセージを確かめるため。

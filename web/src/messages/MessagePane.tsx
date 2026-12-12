@@ -56,6 +56,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useUnread } from '../unread/context.ts'
 import { MessageBody } from './MessageBody.tsx'
 import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
 import {
@@ -246,7 +247,10 @@ export function MessagePane({
   openThreadId = null,
   dmPartnerGone = false,
   onStartedDm,
+  concealed = false,
 }: {
+  // この列が隠れているか（スマホの幅で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
+  concealed?: boolean
   user: User
   workspaceId: number
   conversationId: number
@@ -367,6 +371,52 @@ export function MessagePane({
   // （古いところを読んでいる人を、勝手に下へ動かさない）。
   const stickToBottomRef = useRef(true)
 
+  // ---- 既読（F-41。本流の列だけ。スレッドの列からは既読にしない＝Q-152） ----
+  // 「出し終えた」通し番号（Q-153）。本流の新しい分と、変わったもの（返信など）は別々に読むので、
+  // それぞれの読み込みの返事に付く「その瞬間の会話の一番新しい通し番号」を覚え、小さいほうまでを既読にする
+  // （片方だけ読めた瞬間に、もう片方にしか入っていないメッセージを、出す前に既読にしない）。
+  //   seenAfterRef：本流を、新しいほうの端まで読み終えた読み込み（開いたとき・新しい分）の番号
+  //   seenChangesRef：変わったものを、最後まで読み終えた読み込み（開いたとき・変わったもの）の番号
+  const seenAfterRef = useRef(0)
+  const seenChangesRef = useRef(0)
+  // 覚えた番号が進んだら 1 増える（「既読になるとき」を確かめ直す合図）。
+  const [seenVersion, setSeenVersion] = useState(0)
+  const noteSeen = useCallback((which: 'after' | 'changes' | 'both', lastSeq: number | null) => {
+    // 番号を返さない古いサーバーの返事は、使わない（どこまで出したか分からないため）。
+    if (lastSeq === null) {
+      return
+    }
+    if (which !== 'changes') {
+      seenAfterRef.current = Math.max(seenAfterRef.current, lastSeq)
+    }
+    if (which !== 'after') {
+      seenChangesRef.current = Math.max(seenChangesRef.current, lastSeq)
+    }
+    setSeenVersion((n) => n + 1)
+  }, [])
+  // この列で、自分が読んだ一番大きい番号（開いたときの「どこまで読んだか」か、この列が既読にした番号）。
+  // 見ていない間に届いたメッセージに「ここから未読」の線を引く場所に使う。
+  const readUpToRef = useRef(0)
+  // 開いたときの読み込みで、会話に入っていると分かったか（入っていない会話には、線を引かない。Q-159）。
+  const countsUnreadRef = useRef(false)
+  // 「ここから未読」の線を、この通し番号より後の、ほかの人の最初のメッセージの前に引く。null は引かない。
+  // 一度決めたら、この列を開いている間は動かさない（Q-159）。
+  const [unreadLineAfter, setUnreadLineAfter] = useState<number | null>(null)
+  const { markRead, retryTick } = useUnread()
+  // 今この列を「見ている」か（Q-152）：列が隠れていない・タブが見えている・ブラウザの窓にフォーカスがある・一番下まで送られている。
+  const concealedRef = useRef(concealed)
+  useLayoutEffect(() => {
+    concealedRef.current = concealed
+  }, [concealed])
+  const isWatching = useCallback(
+    () =>
+      !concealedRef.current &&
+      document.visibilityState === 'visible' &&
+      document.hasFocus() &&
+      stickToBottomRef.current,
+    [],
+  )
+
   // ---- 開いたときの読み込み（新しい 50 件） ----
   useEffect(() => {
     const controller = new AbortController()
@@ -376,8 +426,22 @@ export function MessagePane({
           return
         }
         if (result.ok) {
-          const { messages, hasOlder, lastChange, parent } = result.data
+          const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
           syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
+          if (parentId === null) {
+            // 開いたときの読み込みは、本流の新しい端と、その瞬間の返信の数を両方読んでいる（どちらも出し終えた）。
+            noteSeen('both', lastSeq)
+            if (readSeq !== null) {
+              countsUnreadRef.current = true
+              readUpToRef.current = Math.max(readUpToRef.current, readSeq)
+              // 開いたときの「どこまで読んだか」より新しい、ほかの人のメッセージがあれば、そこに線を引く。
+              // 読み直し（「もう一度試す」）では、もう引いた線を動かさない。
+              const hasUnread = messages.some((m) => m.seq > readSeq && m.userId !== user.id && !m.deleted)
+              if (hasUnread) {
+                setUnreadLineAfter((prev) => prev ?? readSeq)
+              }
+            }
+          }
           // 読み直し（「もう一度試す」など）のときは、前に進めた番号より戻さない（戻すと、同じ変化を聞き直すだけ）。
           if (lastChange !== null) {
             changeCursorRef.current = Math.max(changeCursorRef.current ?? 0, lastChange)
@@ -411,7 +475,7 @@ export function MessagePane({
         setState({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id])
 
   const retry = useCallback(() => {
     setState({ status: 'loading' })
@@ -597,15 +661,26 @@ export function MessagePane({
             outcome = failedWith(result.error)
             break
           }
-          const { messages, hasNewer, parent } = result.data
+          const { messages, hasNewer, parent, lastSeq } = result.data
           if (parent !== undefined) {
             takeParent(parent)
           }
           if (messages.length > 0) {
             syncedSeqRef.current = messages[messages.length - 1].seq
             setState((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
+            // 見ていない間に、ほかの人のメッセージが届いた。線がまだなければ、自分が読んだところの後に引く（Q-159）。
+            if (parentId === null && countsUnreadRef.current && !isWatching()) {
+              const base = readUpToRef.current
+              if (messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
+                setUnreadLineAfter((prev) => prev ?? base)
+              }
+            }
           }
           if (!hasNewer || messages.length === 0) {
+            // 本流を、新しいほうの端まで読み終えた（Q-153）。
+            if (parentId === null) {
+              noteSeen('after', lastSeq)
+            }
             break
           }
         }
@@ -623,7 +698,7 @@ export function MessagePane({
             outcome = failedWith(result.error)
             break
           }
-          const { messages: changed, hasMore } = result.data
+          const { messages: changed, hasMore, lastSeq: changesLastSeq } = result.data
           if (changed.length > 0) {
             rememberChanges(knownRef.current, changed)
             changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
@@ -642,6 +717,16 @@ export function MessagePane({
             }
           }
           if (!hasMore || changed.length === 0) {
+            // 変わったものを、最後まで読み終えた（Q-153）。
+            if (parentId === null) {
+              noteSeen('changes', changesLastSeq)
+              // 返信だけが入ったとき（知らせは message_changed だけ）は、本流の新しい分を聞かないので、
+              // 本流の「出し終えた」番号が進まず、一番下を見ていても既読にならない（Q-154）。
+              // 変わったものの番号が本流の番号より先なら、本流の新しい分も 1 回聞く（新しい分がなくても、番号が進む）。
+              if (changesLastSeq !== null && changesLastSeq > seenAfterRef.current) {
+                needAfterRef.current = true
+              }
+            }
             break
           }
         }
@@ -664,7 +749,7 @@ export function MessagePane({
         }, REFRESH_RETRY_STEPS_MS[step])
       }
     }
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, isWatching, user.id])
 
   useEffect(() => {
     refreshNewRef.current = refreshNew
@@ -1960,6 +2045,8 @@ export function MessagePane({
       return
     }
     stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < STICK_TO_BOTTOM_PX
+    // 一番下まで来たら、既読にする（Q-152）。
+    checkRead()
     // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
     const current = stateRef.current
     if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
@@ -1983,6 +2070,45 @@ export function MessagePane({
     // 薄いメッセージが出た・変わったときも、一番下を見ている人には、見えるところまで送る。
   }, [messages, shownOutbox])
 
+  // ---- 既読にする（F-41「既読になるとき」。Q-152・Q-153） ----
+  // 本流の列で、見ている（isWatching）ときに、出し終えた番号（2 つの読み込みの小さいほう）までを既読にする。
+  // 同じ番号を何度呼んでもよい（送るかどうかは useUnread の markRead が決める）。
+  // 入っていない会話でも送る（サーバーは何もせず 204 を返す。Q-162。のぞいている間に参加したときも、そのまま既読にできるように）。
+  function checkRead() {
+    if (parentId !== null || stateRef.current.status !== 'ready' || !isWatching()) {
+      return
+    }
+    const seq = Math.min(seenAfterRef.current, seenChangesRef.current)
+    if (seq <= 0) {
+      return
+    }
+    readUpToRef.current = Math.max(readUpToRef.current, seq)
+    markRead(workspaceId, conversationId, seq)
+  }
+  const checkReadRef = useRef(checkRead)
+  useLayoutEffect(() => {
+    checkReadRef.current = checkRead
+  })
+  // 一覧が出た・出し終えた番号が進んだ・送れなかった既読をもう一度送ってよくなったときに、確かめる。
+  // 画面を書き換えて、一番下へ送ったあと（上の useLayoutEffect のあと）に動く。
+  // スレッドの列を閉じて、本流が見えるようになったときも（concealed）。
+  useEffect(() => {
+    checkReadRef.current()
+  }, [state, seenVersion, retryTick, concealed])
+  // タブに戻った・窓にフォーカスが戻ったときにも、確かめる（見ていない間に届いた分を、戻ったときに既読にする）。
+  useEffect(() => {
+    if (parentId !== null) {
+      return
+    }
+    const onChange = () => checkReadRef.current()
+    window.addEventListener('focus', onChange)
+    document.addEventListener('visibilitychange', onChange)
+    return () => {
+      window.removeEventListener('focus', onChange)
+      document.removeEventListener('visibilitychange', onChange)
+    }
+  }, [parentId])
+
   // ---- スレッドの列の親（F-14） ----
   // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない。
   const parentGone =
@@ -2005,7 +2131,27 @@ export function MessagePane({
     }
   }, [parentId, onFocusHeading])
 
-  const rows = useMemo(() => (messages === null ? [] : toRows(messages)), [messages])
+  // 「ここから未読」の線を前に引くメッセージ（Q-159）：線の番号より後の、ほかの人の、消されていない最初のメッセージ。
+  const hasOlderNow = state.status === 'ready' && state.hasOlder
+  const unreadLineBefore = useMemo(() => {
+    if (parentId !== null || unreadLineAfter === null || messages === null) {
+      return null
+    }
+    const index = messages.findIndex((m) => m.seq > unreadLineAfter && m.userId !== user.id && !m.deleted)
+    if (index < 0) {
+      return null
+    }
+    // 読み込んだ一番古いメッセージで、さらに古い分がまだあるときは、本当の最初の未読がもっと上にあるかもしれない。
+    // まちがった場所に引かず、古い分を読んで最初の未読が出てきたら、そこに引く（Q-159。未読が 50 件以上あるとき）。
+    if (index === 0 && hasOlderNow) {
+      return null
+    }
+    return messages[index].id
+  }, [parentId, unreadLineAfter, messages, user.id, hasOlderNow])
+  const rows = useMemo(
+    () => (messages === null ? [] : toRows(messages, unreadLineBefore)),
+    [messages, unreadLineBefore],
+  )
 
   // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
   const outboxItem =
@@ -2157,7 +2303,7 @@ export function MessagePane({
     ) : null
 
   // メッセージ 1 つの行（本流のメッセージ・スレッドの列の返信。まとめ方と日付の線は toRows が決める）。
-  const renderRow = ({ message, showHeader, dateLine }: (typeof rows)[number]) => {
+  const renderRow = ({ message, showHeader, dateLine, unreadLine }: (typeof rows)[number]) => {
     const mine = message.userId === user.id
     const editingThis = edit !== null && edit.messageId === message.id
     // 消されたが、消されていない返信が残っている本流の親（Q-120）。名前・時刻・本文を出さず、操作は「スレッドで返信」だけ。
@@ -2253,6 +2399,12 @@ export function MessagePane({
       {dateLine !== null && (
         <div role="separator" className="msg-date">
           {dateLine}
+        </div>
+      )}
+      {unreadLine === true && (
+        // 「ここから未読」の線（Q-159）。読み上げでも分かるように、区切りの役割と文を付ける。
+        <div role="separator" className="msg-unread-line">
+          ここから未読
         </div>
       )}
       <div className="msg-row">

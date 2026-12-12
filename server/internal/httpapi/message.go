@@ -75,6 +75,7 @@ type threadResponse struct {
 	HasOlder   bool              `json:"has_older"`
 	HasNewer   bool              `json:"has_newer"`
 	LastChange int64             `json:"last_change"`
+	LastSeq    int64             `json:"last_seq"`
 }
 
 type messageListResponse struct {
@@ -83,6 +84,11 @@ type messageListResponse struct {
 	HasNewer bool              `json:"has_newer"`
 	// 読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。
 	LastChange int64 `json:"last_change"`
+	// 読んだ瞬間の、会話の一番新しい通し番号（返信も入る）。画面が既読にする範囲を決めるのに使う（Q-153）。
+	LastSeq int64 `json:"last_seq"`
+	// 開いたときの読み込みでだけ付く、自分の「どこまで読んだか」（「ここから未読」の線。Q-159）。
+	// 会話に入っていない（未読を数えない）ときは付けない。
+	ReadSeq *int64 `json:"read_seq,omitempty"`
 	// DM の相手（開いたときの読み込みで、DM のときだけ付く）。一覧にまだない DM を URL で開いたときに使う（Q-127）。
 	DMPartner *dmPartnerResponse `json:"dm_partner,omitempty"`
 }
@@ -91,6 +97,7 @@ type messageChangesResponse struct {
 	Messages   []messageResponse `json:"messages"`
 	HasMore    bool              `json:"has_more"`
 	LastChange int64             `json:"last_change"`
+	LastSeq    int64             `json:"last_seq"`
 }
 
 type messageSentResponse struct {
@@ -231,6 +238,7 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 			Messages:   toMessageResponses(changes.Messages, user.ID),
 			HasMore:    changes.HasMore,
 			LastChange: changes.LastChange,
+			LastSeq:    changes.LastSeq,
 		})
 		return
 	}
@@ -264,6 +272,8 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 		HasOlder:   page.HasOlder,
 		HasNewer:   page.HasNewer,
 		LastChange: page.LastChange,
+		LastSeq:    page.LastSeq,
+		ReadSeq:    page.ReadSeq,
 	}
 	if p := page.DMPartner; p != nil {
 		res.DMPartner = &dmPartnerResponse{ID: p.ID, LoginID: p.LoginID, DisplayName: p.DisplayName, Active: p.Active}
@@ -621,5 +631,6 @@ func (h *messageHandlers) replies(w http.ResponseWriter, r *http.Request) {
 		HasOlder:   page.HasOlder,
 		HasNewer:   page.HasNewer,
 		LastChange: page.LastChange,
+		LastSeq:    page.LastSeq,
 	})
 }
