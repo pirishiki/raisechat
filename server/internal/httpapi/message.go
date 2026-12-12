@@ -239,17 +239,19 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query()
 	hasBefore, hasAfter, hasChanged := query.Has("before"), query.Has("after"), query.Has("changed_after")
+	hasAround := query.Has("around")
 	badRequest := func() {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 	}
 	// 2 つ以上を付けた・同じ名前を 2 つ付けた呼び出しは、どのつもりか決められないので断る。
 	given := 0
-	for _, has := range []bool{hasBefore, hasAfter, hasChanged} {
+	for _, has := range []bool{hasBefore, hasAfter, hasChanged, hasAround} {
 		if has {
 			given++
 		}
 	}
-	if given > 1 || len(query["before"]) > 1 || len(query["after"]) > 1 || len(query["changed_after"]) > 1 {
+	if given > 1 || len(query["before"]) > 1 || len(query["after"]) > 1 || len(query["changed_after"]) > 1 ||
+		len(query["around"]) > 1 {
 		badRequest()
 		return
 	}
@@ -292,6 +294,14 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		page, err = h.service.After(r.Context(), user.ID, workspaceID, conversationID, seq)
+	case hasAround:
+		// ?around=N：検索の結果から移るときの、通し番号 N のまわり（F-19「そのメッセージへ移る」。Q-214）。
+		seq, valid := parseSeq(query.Get("around"), 1)
+		if !valid {
+			badRequest()
+			return
+		}
+		page, err = h.service.Around(r.Context(), user.ID, workspaceID, conversationID, seq)
 	default:
 		page, err = h.service.Latest(r.Context(), user.ID, workspaceID, conversationID)
 	}
@@ -655,12 +665,18 @@ func (h *messageHandlers) replies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	hasBefore, hasAfter := query.Has("before"), query.Has("after")
+	hasBefore, hasAfter, hasAround := query.Has("before"), query.Has("after"), query.Has("around")
 	badRequest := func() {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 	}
-	// 2 つ付けた・同じ名前を 2 つ付けた呼び出しは、どのつもりか決められないので断る（本流の読み込みと同じ）。
-	if (hasBefore && hasAfter) || len(query["before"]) > 1 || len(query["after"]) > 1 {
+	// 2 つ以上を付けた・同じ名前を 2 つ付けた呼び出しは、どのつもりか決められないので断る（本流の読み込みと同じ）。
+	given := 0
+	for _, has := range []bool{hasBefore, hasAfter, hasAround} {
+		if has {
+			given++
+		}
+	}
+	if given > 1 || len(query["before"]) > 1 || len(query["after"]) > 1 || len(query["around"]) > 1 {
 		badRequest()
 		return
 	}
@@ -682,6 +698,14 @@ func (h *messageHandlers) replies(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		page, err = h.service.ThreadAfter(r.Context(), user.ID, workspaceID, conversationID, parentID, seq)
+	case hasAround:
+		// ?around=N：検索の結果から返信へ移るときの、スレッドの中の通し番号 N のまわり（Q-214）。
+		seq, valid := parseSeq(query.Get("around"), 1)
+		if !valid {
+			badRequest()
+			return
+		}
+		page, err = h.service.ThreadAround(r.Context(), user.ID, workspaceID, conversationID, parentID, seq)
 	default:
 		page, err = h.service.Thread(r.Context(), user.ID, workspaceID, conversationID, parentID)
 	}

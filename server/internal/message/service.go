@@ -709,9 +709,7 @@ func (s *Service) Readers(ctx context.Context, conversationID int64) ([]int64, e
 		`SELECT wm.user_id
 		   FROM conversations c
 		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.status = 'active'
-		  WHERE c.id = $1 AND c.deleted_at IS NULL
-		    AND ((c.kind = 'channel' AND NOT c.is_private)
-		         OR EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = wm.user_id))`,
+		  WHERE c.id = $1 AND `+channel.ReadableSQL("c", "wm.user_id"),
 		conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("会話を読める人を調べられません: %w", err)
@@ -739,12 +737,26 @@ func (s *Service) After(ctx context.Context, userID, workspaceID, conversationID
 	return s.read(ctx, userID, workspaceID, conversationID, readAfter, seq)
 }
 
+// Around は、通し番号 seq のまわりを、古い順に返す（F-19「そのメッセージへ移る」。Q-214）。
+// seq より小さいもの AroundHalf 件と、seq 以上のもの AroundHalf 件。seq のメッセージが消えていても、その場所のまわりを返す。
+// HasOlder・HasNewer は、返した範囲の外に、まだ古い・新しいものがあるか。
+func (s *Service) Around(ctx context.Context, userID, workspaceID, conversationID, seq int64) (Page, error) {
+	return s.read(ctx, userID, workspaceID, conversationID, readAround, seq)
+}
+
+// AroundHalf は、まわりを読むときの、片側の件数（Q-214）。2 つ合わせて、ほかの読み方の 1 回分（PageSize）。
+const AroundHalf = PageSize / 2
+
 type readKind int
 
 const (
 	readLatest readKind = iota
 	readBefore
 	readAfter
+	// readAround は、seq より小さい側と seq 以上の側を、同じまとまりの中で 1 回ずつ読む（Q-214）。
+	readAround
+	// readFrom は、readAround の「seq 以上」の側だけ（readAfter と違い、seq ちょうども入る）。readSQL の中だけで使う。
+	readFrom
 )
 
 // メッセージを読むときの列。どの読み方（本流・スレッド・1 つ・変わったもの・2 回目の送信）も、この並びで読む。
@@ -782,9 +794,11 @@ func collectMessages(rows pgx.Rows) ([]Message, error) {
 //   - 本流（parentID が 0）：本流の行のうち、消されていないもの。消されていても、消されていない返信が残っていれば入れる
 //     （「このメッセージは削除されました」と出して、返信を残す。F-14「親が削除済み」）。返信は入らない。
 //   - スレッド：その親の返信のうち、消されていないもの。
-func readSQL(conversationID, parentID int64, kind readKind, seq int64) (string, []any) {
+//
+// limit は、読む件数（返したい件数より 1 多くして、「まだ先があるか」を知る）。
+func readSQL(conversationID, parentID int64, kind readKind, seq int64, limit int) (string, []any, error) {
 	where := ` WHERE m.conversation_id = $1 AND m.parent_id IS NULL AND (m.deleted_at IS NULL OR rc.n > 0)`
-	args := []any{conversationID, PageSize + 1}
+	args := []any{conversationID, limit}
 	if parentID != 0 {
 		where = ` WHERE m.conversation_id = $1 AND m.parent_id = $3 AND m.deleted_at IS NULL`
 		args = append(args, parentID)
@@ -794,12 +808,78 @@ func readSQL(conversationID, parentID int64, kind readKind, seq int64) (string, 
 	seqArg := fmt.Sprintf("$%d", len(args)+1)
 	switch kind {
 	case readLatest:
-		return base + ` ORDER BY m.seq DESC LIMIT $2`, args
+		return base + ` ORDER BY m.seq DESC LIMIT $2`, args, nil
 	case readBefore:
-		return base + ` AND m.seq < ` + seqArg + ` ORDER BY m.seq DESC LIMIT $2`, append(args, seq)
+		return base + ` AND m.seq < ` + seqArg + ` ORDER BY m.seq DESC LIMIT $2`, append(args, seq), nil
+	case readFrom:
+		return base + ` AND m.seq >= ` + seqArg + ` ORDER BY m.seq ASC LIMIT $2`, append(args, seq), nil
+	case readAfter:
+		return base + ` AND m.seq > ` + seqArg + ` ORDER BY m.seq ASC LIMIT $2`, append(args, seq), nil
 	default:
-		return base + ` AND m.seq > ` + seqArg + ` ORDER BY m.seq ASC LIMIT $2`, append(args, seq)
+		// readAround は 2 回に分けて readBefore・readFrom で読むので、ここには来ない。来たら呼ぶ側の誤り
+		// （サーバーごと止めず、その呼び出しだけを「サーバーの中の失敗」にする）。
+		return "", nil, fmt.Errorf("readSQL: 読み方 %d は、ここでは使えません", kind)
 	}
+}
+
+// queryMessages は、readSQL で作った SQL を流して、メッセージを全部読む。
+func queryMessages(ctx context.Context, tx pgx.Tx, conversationID, parentID int64, kind readKind, seq int64, limit int) ([]Message, error) {
+	query, args, err := readSQL(conversationID, parentID, kind, seq, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	list, err := collectMessages(rows)
+	if err != nil {
+		return nil, fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	return list, nil
+}
+
+// readWindow は、readIn の中で、読み方に合う範囲を読む。返す list は、いつも古い順で、多い 1 件は外してある。
+// hasOlder・hasNewer は、範囲の外に、まだ古い・新しいものがあるか（読み方ごとに、意味のあるほうだけ入る）。
+func readWindow(ctx context.Context, tx pgx.Tx, conversationID, parentID int64, kind readKind, seq int64) (list []Message, hasOlder, hasNewer bool, err error) {
+	if kind == readAround {
+		// seq より小さい側（新しい順に読む）と、seq 以上の側（古い順に読む）を、同じまとまりの中で読む。
+		// 同じ瞬間の DB の中身なので、2 回の間に発言が来ても、前後がずれない（Q-214）。
+		older, err := queryMessages(ctx, tx, conversationID, parentID, readBefore, seq, AroundHalf+1)
+		if err != nil {
+			return nil, false, false, err
+		}
+		newer, err := queryMessages(ctx, tx, conversationID, parentID, readFrom, seq, AroundHalf+1)
+		if err != nil {
+			return nil, false, false, err
+		}
+		// 多い 1 件は、それぞれの並びの最後にある（older は一番古い、newer は一番新しい）。
+		if len(older) > AroundHalf {
+			older, hasOlder = older[:AroundHalf], true
+		}
+		if len(newer) > AroundHalf {
+			newer, hasNewer = newer[:AroundHalf], true
+		}
+		slices.Reverse(older)
+		return append(older, newer...), hasOlder, hasNewer, nil
+	}
+
+	list, err = queryMessages(ctx, tx, conversationID, parentID, kind, seq, PageSize+1)
+	if err != nil {
+		return nil, false, false, err
+	}
+	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
+	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
+	more := len(list) > PageSize
+	if more {
+		list = list[:PageSize]
+	}
+	if kind == readAfter {
+		return list, false, more, nil
+	}
+	// 新しい順に読んだので、古い順に並べ直す。
+	slices.Reverse(list)
+	return list, more, false, nil
 }
 
 // Thread は、スレッドの親と、新しい 50 件の返信を、古い順に返す（F-14：開いたとき）。
@@ -816,6 +896,11 @@ func (s *Service) ThreadBefore(ctx context.Context, userID, workspaceID, convers
 // ThreadAfter は、通し番号 seq より新しい返信のうち、古い 50 件を、古い順に返す（新しい分の取り直し）。
 func (s *Service) ThreadAfter(ctx context.Context, userID, workspaceID, conversationID, parentID, seq int64) (ThreadPage, error) {
 	return s.readThread(ctx, userID, workspaceID, conversationID, parentID, readAfter, seq)
+}
+
+// ThreadAround は、スレッドの中で、通し番号 seq の返信のまわりを、古い順に返す（Q-214。本流の Around と同じ決まり）。
+func (s *Service) ThreadAround(ctx context.Context, userID, workspaceID, conversationID, parentID, seq int64) (ThreadPage, error) {
+	return s.readThread(ctx, userID, workspaceID, conversationID, parentID, readAround, seq)
 }
 
 func (s *Service) readThread(ctx context.Context, userID, workspaceID, conversationID, parentID int64, kind readKind, seq int64) (ThreadPage, error) {
@@ -867,14 +952,9 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 		}
 	}
 
-	query, args := readSQL(conversationID, parentID, kind, seq)
-	rows, err := tx.Query(ctx, query, args...)
+	list, hasOlder, hasNewer, err := readWindow(ctx, tx, conversationID, parentID, kind, seq)
 	if err != nil {
-		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
-	}
-	list, err := collectMessages(rows)
-	if err != nil {
-		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
+		return Page{}, err
 	}
 	// リアクションも、同じ瞬間の DB の中身で読む（F-17）。
 	if err := attachDetails(ctx, tx, userID, list); err != nil {
@@ -888,10 +968,12 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 		Scan(&lastChange, &lastSeq); err != nil {
 		return Page{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 	}
-	// 本流を開いたときの読み込みでは、自分の「どこまで読んだか」も同じ瞬間に読む（「ここから未読」の線。Q-159）。
+	// 本流を開いたときの読み込み（検索から移ったときのまわりの読み込みも、開くのと同じ。Q-214）では、
+	// 自分の「どこまで読んだか」も同じ瞬間に読む（「ここから未読」の線。Q-159）。
 	// 行がない（入っていないパブリックチャンネル）ときは nil（未読を数えない会話なので、線を引かない）。
 	var readSeq *int64
-	if kind == readLatest && parentID == 0 {
+	opening := kind == readLatest || kind == readAround
+	if opening && parentID == 0 {
 		var v int64
 		err := tx.QueryRow(ctx,
 			`SELECT last_read_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
@@ -905,7 +987,7 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 	}
 	// 開いたときの読み込みでは、DM なら相手も読む（同じ瞬間の DB の中身で）。
 	var partner *DMPartner
-	if kind == readLatest {
+	if opening {
 		var p DMPartner
 		err := tx.QueryRow(ctx,
 			`SELECT u.id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false)
@@ -926,20 +1008,8 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 		return Page{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 
-	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
-	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
-	page := Page{Messages: list, LastChange: lastChange, LastSeq: lastSeq, ReadSeq: readSeq, DMPartner: partner}
-	more := len(list) > PageSize
-	if more {
-		page.Messages = list[:PageSize]
-	}
-	if kind == readAfter {
-		page.HasNewer = more
-	} else {
-		page.HasOlder = more
-		// 新しい順に読んだので、古い順に並べ直す。
-		slices.Reverse(page.Messages)
-	}
+	page := Page{Messages: list, HasOlder: hasOlder, HasNewer: hasNewer, LastChange: lastChange, LastSeq: lastSeq,
+		ReadSeq: readSeq, DMPartner: partner}
 	if page.Messages == nil {
 		page.Messages = []Message{}
 	}
