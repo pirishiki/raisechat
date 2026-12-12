@@ -12,10 +12,12 @@ type unreadConversationResponse struct {
 	ConversationID int64 `json:"conversation_id"`
 	// 会話の種類（"channel" か "dm"）。
 	Kind string `json:"kind"`
-	// 未読の数（100 で止まる。Q-158）。未読のない会話は、返事に入れない。
-	Count   int   `json:"count"`
-	ReadSeq int64 `json:"read_seq"`
-	LastSeq int64 `json:"last_seq"`
+	// 未読の数（100 で止まる。Q-158）。未読もメンションもない会話は、返事に入れない。
+	Count int `json:"count"`
+	// 自分宛てのメンションの数（チャンネルだけ。100 で止まる。F-42）。未読が 0 でも 1 以上のことがある（Q-167）。
+	MentionCount int   `json:"mention_count"`
+	ReadSeq      int64 `json:"read_seq"`
+	LastSeq      int64 `json:"last_seq"`
 }
 
 type unreadWorkspaceResponse struct {
@@ -55,6 +57,7 @@ func (h *messageHandlers) unread(w http.ResponseWriter, r *http.Request) {
 				ConversationID: c.ConversationID,
 				Kind:           c.Kind,
 				Count:          c.Count,
+				MentionCount:   c.MentionCount,
 				ReadSeq:        c.ReadSeq,
 				LastSeq:        c.LastSeq,
 			})

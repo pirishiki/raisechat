@@ -228,7 +228,7 @@ describe('編集の欄（F-13「編集のあと」「編集をやめたとき」
     expect(after).toHaveTextContent(T.EDITED)
     expect(within(after).queryByRole('textbox')).not.toBeInTheDocument()
     expect(w.callsTo(EDIT)).toHaveLength(1)
-    expect((w.callsTo(EDIT)[0] as { body: unknown }).body).toEqual({ body: '直した文', base: 0 })
+    expect((w.callsTo(EDIT)[0] as { body: unknown }).body).toEqual({ body: '直した文', base: 0, mentions: [], mention_channel: false })
     // 直していないほかのメッセージには、付かない。
     expect(rowWith('本文1')).not.toHaveTextContent(T.EDITED)
   })

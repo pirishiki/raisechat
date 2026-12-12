@@ -42,19 +42,22 @@ export function countLabel(count: number): string {
   return count >= 100 ? '99+' : String(count)
 }
 
-// ワークスペース 1 つの未読のまとめ：未読があるか・DM の未読の数の合計。
+// ワークスペース 1 つの未読のまとめ：未読があるか・印の数字（DM の未読の数とメンションの数の合計。F-42「印とタイトル」）。
+// メンションだけがある（未読のない）チャンネル・DM も、印の数字に入れる（Q-167・Q-176。DM のメンションの数は、
+// 未読に入らない分だけなので、DM の未読の数と二重にならない）。
 export function workspaceSummary(
   conversations: ReadonlyMap<number, UnreadConversation> | undefined,
-): { unread: boolean; dmCount: number } {
-  let dmCount = 0
+): { unread: boolean; badgeCount: number } {
+  let badgeCount = 0
   let unread = false
   for (const c of conversations?.values() ?? []) {
     if (c.count > 0) {
       unread = true
       if (c.isDm) {
-        dmCount += c.count
+        badgeCount += c.count
       }
     }
+    badgeCount += c.mentionCount
   }
-  return { unread, dmCount }
+  return { unread, badgeCount }
 }

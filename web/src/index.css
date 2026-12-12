@@ -825,6 +825,57 @@ button.secondary {
   background: var(--panel);
 }
 
+/* 自分宛てのメンションを含むメッセージ（F-18「見え方」）。薄いオレンジの背景と、左の細い線
+   （色だけに頼らない・マウスを乗せても見分けがつくように、線は乗せたときも残す）。 */
+.msg-mention-me {
+  background: rgba(242, 163, 58, 0.12);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.msg-mention-me:hover,
+.msg-mention-me:focus-within,
+.msg-mention-me.msg-active {
+  background: rgba(242, 163, 58, 0.2);
+}
+
+/* 日付の線・「ここから未読」の線は、会話の区切りで、そのメッセージのものではない。
+   行の色（自分宛ての薄いオレンジと左の線・マウスを乗せたときの色）がかからないよう、線の所を会話の背景の色でおおう
+   （線の外の余白は、上下の余白（padding）にして、いっしょにおおう）。
+   行の上の余白（名前を出す行は 10px、続きの行は 1px）は、1 本目の線の上の余白に足す（間の広さは前と同じ）。
+   線が 2 本続くときの間は、前と同じ 12px。 */
+.msg-date,
+.msg-unread-line {
+  margin: 0;
+  padding: 8px 0 12px;
+  background: var(--bg);
+}
+
+.msg-date + .msg-unread-line {
+  padding-top: 0;
+}
+
+.msg:has(> .msg-date, > .msg-unread-line) {
+  padding-top: 0;
+}
+
+.msg:has(> .msg-date, > .msg-unread-line) > :first-child {
+  padding-top: 9px;
+}
+
+.msg-head:has(> .msg-date, > .msg-unread-line) > :first-child {
+  padding-top: 18px;
+}
+
+/* 本文の中のメンション（@表示名・@channel）。文字に色と、うすい地を付ける（押しても何も起きない）。 */
+.mention {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(242, 163, 58, 0.14);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
 /* 背景と枠を付ける（透けると、後ろの本文とボタンの文字が重なって、どちらも読めない）。 */
 .msg-actions {
   position: absolute;
@@ -915,7 +966,14 @@ button.secondary {
   margin-top: 4px;
 }
 
-.msg-edit > textarea {
+/* 編集の欄の、候補・確かめ・入力欄のまとまり（上から順に並べる）。 */
+.msg-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-edit-field > textarea {
   padding: 8px 10px;
   background: var(--bg);
   border: 1px solid var(--line-strong);
@@ -1033,6 +1091,74 @@ button.secondary {
 
 .composer button {
   flex: none;
+}
+
+/* @ の候補（S-05「@ の候補」）。入力欄のすぐ上に、流れの中で出す（重ねないので、狭い幅でも切れない）。 */
+.mention-suggest {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+
+.mention-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mention-option:hover,
+.mention-option-active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.mention-option-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mention-option-id {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* 地の色が変わる行では、ID の文字も同じ色にする（薄い色のままだと読みにくい）。 */
+.mention-option:not(:hover):not(.mention-option-active) .mention-option-id {
+  color: var(--text-sub);
+}
+
+/* @channel の確かめ（A-10）。 */
+.mention-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(242, 163, 58, 0.12);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.mention-confirm p {
+  margin: 0;
+}
+
+.mention-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mention-confirm-actions button {
+  white-space: nowrap;
 }
 
 /* ---- ワークスペースの設定（S-07） ---- */

@@ -24,7 +24,7 @@ export function ThreadPane({
   conversation: { id: number; name: string; isPrivate: boolean; joined: boolean }
   parentId: number
   // DM のスレッドのときの相手（F-12）。チャンネルでは null。相手がもういない（active が false）ときは、返信も送れない。
-  dmPartner?: { displayName: string; active: boolean } | null
+  dmPartner?: { id: number; loginId: string; displayName: string; active: boolean } | null
   // ほかの人の返信も消せるか（チャンネルのオーナー。A-01。DM では false）。
   canDeleteOthers: boolean
   // 「閉じる」・Esc。外側が、場所（URL）から ?thread を外し、開くときに押したボタンへフォーカスを戻す。
@@ -84,6 +84,10 @@ export function ThreadPane({
         joined={conversation.joined}
         canDeleteOthers={canDeleteOthers}
         dmPartnerGone={dmPartner !== null && !dmPartner.active}
+        // @ の候補（F-18）。返信の中では @channel は使えないので、チャンネルの人数は 0 にしておく（Q-170）。
+        // 注意：スレッドの列の親は今は編集できない（Q-119）。親を編集できるようにするときは、本当の人数を渡すこと
+        // （0 のままだと、編集で @channel を足しても確かめ（A-10）が出ない）。
+        mentionScope={dmPartner !== null ? { kind: 'dm', partner: dmPartner } : { kind: 'channel', name: conversation.name, memberCount: 0 }}
         // スレッドの列の中の「会話の名前」は、この列の見出しに読みかえる（F-14「押したものが消えるとき」）。
         onFocusHeading={focusHeading}
         onChannelsStale={onChannelsStale}

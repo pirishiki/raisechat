@@ -9,6 +9,10 @@ export type UnreadConversation = {
   // DM か。DM の数だけを、ワークスペースの印の数字・タブのタイトルに足す（Q-160）。
   isDm: boolean
   count: number
+  // 自分宛てのメンションの数（100 で止まる。F-42）。未読が 0 でも 1 以上のことがある（Q-167）。
+  // DM では、未読の数に入らないもの（関わっていないスレッドの返信）だけ（Q-176）。
+  // 届かないとき（かたまり 13 より前の形）は 0。
+  mentionCount: number
   // 自分の「どこまで読んだか」と、読んだ瞬間の会話の一番新しい通し番号。
   readSeq: number
   lastSeq: number
@@ -31,6 +35,7 @@ function toConversation(v: unknown): UnreadConversation | null {
     !isId(v.conversation_id) ||
     (v.kind !== 'channel' && v.kind !== 'dm') ||
     !isCount(v.count) ||
+    !(v.mention_count === undefined || isCount(v.mention_count)) ||
     !isCount(v.read_seq) ||
     !isCount(v.last_seq)
   ) {
@@ -40,6 +45,9 @@ function toConversation(v: unknown): UnreadConversation | null {
     conversationId: v.conversation_id,
     isDm: v.kind === 'dm',
     count: v.count,
+    // DM のメンションは、サーバーが未読の数に入らない分（関わっていないスレッドの返信）だけを数えて返す（Q-176）。
+    // そのまま使えば、未読の数と二重にならない。
+    mentionCount: isCount(v.mention_count) ? v.mention_count : 0,
     readSeq: v.read_seq,
     lastSeq: v.last_seq,
   }

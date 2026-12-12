@@ -1246,7 +1246,7 @@ describe('RE：返信の編集・削除・マークダウン', () => {
     expect(after).toHaveTextContent(T.EDITED)
     expect(w.callsTo(EDIT)).toHaveLength(1)
     expect(w.callsTo(EDIT)[0]?.url).toContain('/messages/1001/edit')
-    expect(w.callsTo(EDIT)[0]?.body).toEqual({ body: '直した返信', base: 0 })
+    expect(w.callsTo(EDIT)[0]?.body).toEqual({ body: '直した返信', base: 0, mentions: [], mention_channel: false })
     expect(within(mainRowWith('本文2')).getByRole('button', { name: /^返信 2 件/ })).toBeInTheDocument()
     await waitFor(() => expect(within(after).getByRole('button', { name: '編集' })).toHaveFocus())
   })

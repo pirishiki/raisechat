@@ -34,6 +34,7 @@ const (
 const (
 	msgLoginIDFormat           = "ユーザー ID は、半角の英小文字・数字・_ で 3〜20 文字にしてください"
 	msgLoginIDTaken            = "この ID はもう使われています。今登録したところなら、ログインしてください"
+	msgLoginIDReserved         = "このユーザー ID は使えません。別のものにしてください"
 	msgPasswordTooShort        = "パスワードは 8 文字以上にしてください"
 	msgPasswordTooLong         = "パスワードは 72 文字までにしてください"
 	msgPasswordWeak            = "よく使われるパスワードなので使えません。別のものにしてください"
@@ -45,6 +46,9 @@ const (
 	msgDisplayNameTooManyMarks = "表示名に、記号を重ねすぎた文字があります"
 	msgDisplayNameControl      = "表示名に、改行などの見えない文字や、空白に見える文字は使えません"
 )
+
+// ReservedLoginIDChannel は、登録で使えないユーザー ID（@channel と区別がつかなくなるため。Q-172）。
+const ReservedLoginIDChannel = "channel"
 
 // FieldErrors は、入力の名前ごとのエラーの文。
 type FieldErrors map[string]string
@@ -94,6 +98,10 @@ func validateSignup(in SignupInput) (SignupInput, FieldErrors) {
 
 	if !ValidLoginID(clean.LoginID) {
 		errs[FieldLoginID] = msgLoginIDFormat
+	} else if clean.LoginID == ReservedLoginIDChannel {
+		// @channel（チャンネルの全員宛て）と区別がつかなくなるので、登録では使わせない（F-01・Q-172）。
+		// ログインは止めない（この決まりより前に登録した人が、入れなくならないように）。
+		errs[FieldLoginID] = msgLoginIDReserved
 	}
 
 	if msg := checkPassword(clean.Password, clean.LoginID); msg != "" {

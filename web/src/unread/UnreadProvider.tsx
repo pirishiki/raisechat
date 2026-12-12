@@ -264,20 +264,20 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
     [load, overlay],
   )
 
-  // タブのタイトル：DM の未読の合計（Q-160。メンションはかたまり 13）。
-  const dmTotal = useMemo(() => {
+  // タブのタイトル：全部のワークスペースの、DM の未読とチャンネルのメンションの合計（Q-160・F-42「印とタイトル」）。
+  const badgeTotal = useMemo(() => {
     if (state.status !== 'ready') {
       return 0
     }
     let total = 0
     for (const conversations of state.byWorkspace.values()) {
-      total += workspaceSummary(conversations).dmCount
+      total += workspaceSummary(conversations).badgeCount
     }
     return total
   }, [state])
   useEffect(() => {
-    document.title = dmTotal > 0 ? `(${countLabel(dmTotal)}) ${BASE_TITLE}` : BASE_TITLE
-  }, [dmTotal])
+    document.title = badgeTotal > 0 ? `(${countLabel(badgeTotal)}) ${BASE_TITLE}` : BASE_TITLE
+  }, [badgeTotal])
   // 片づけたら（ログアウトした・人が変わった）、前の人の数をタイトルに残さない。
   useEffect(() => {
     return () => {

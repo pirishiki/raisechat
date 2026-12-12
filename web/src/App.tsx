@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useSearchParams } from 'react-router'
 import type { User } from './api/auth.ts'
 import { AuthProvider } from './auth/AuthProvider.tsx'
@@ -13,6 +13,8 @@ import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
 import { WorkspacePage } from './pages/WorkspacePage.tsx'
 import { WorkspaceSettingsPage } from './pages/WorkspaceSettingsPage.tsx'
+import { BrowserNotifier } from './notify/BrowserNotifier.tsx'
+import { startTabWatch } from './notify/tabWatch.ts'
 import { ConnectionBanner, RealtimeProvider } from './realtime/RealtimeProvider.tsx'
 import { useWorkspaces } from './workspaces/context.ts'
 import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
@@ -81,6 +83,8 @@ function SignedInLayout() {
             <div className="signed-in">
               {/* 線が切れている間だけ出る帯（C-06）。 */}
               <ConnectionBanner />
+              {/* 本人宛てのメンション・DM のブラウザの通知（F-42）。画面には何も出さない。 */}
+              <BrowserNotifier userId={user.id} />
               <div className="signed-in-body">
                 <Outlet context={user} />
               </div>
@@ -180,6 +184,9 @@ export function AppRoutes() {
 // アプリ全体。行き先を切り替える仕組み（Router）は、この外側で包む
 // （本番はブラウザの URL、テストはメモリーの中の URL を使うため）。
 function App() {
+  // このタブが見られているかを、ほかのタブへ知らせる（F-42。Q-173）。ログインの前の画面でも知らせる
+  // （招待の画面を見ている間に、ほかのタブが通知を出さないように）。
+  useEffect(() => startTabWatch(), [])
   return (
     <AuthProvider>
       <AppRoutes />
