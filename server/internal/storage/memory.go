@@ -20,6 +20,10 @@ type Memory struct {
 	FailPut, FailOpen, FailRemove bool
 	// BeforePut は、入れる前に呼ばれる（テストが、入れている途中に別のことを起こすため）。nil なら何もしない。
 	BeforePut func(key string)
+	// BeforeRemove は、消す前に呼ばれる（テストが、消している途中に別のことを起こすため）。nil なら何もしない。
+	BeforeRemove func(key string)
+	// RemoveFails は、true を返した名前だけ、消すのに失敗させる。nil なら何もしない。
+	RemoveFails func(key string) bool
 	// Removed は、消した名前の記録（同じ名前を 2 回消しても 2 つ並ぶ）。
 	Removed []string
 }
@@ -80,8 +84,14 @@ func (m *Memory) Open(ctx context.Context, key string) (Object, error) {
 // Remove は Store の Remove。
 func (m *Memory) Remove(ctx context.Context, key string) error {
 	m.mu.Lock()
+	before, fails := m.BeforeRemove, m.RemoveFails
+	m.mu.Unlock()
+	if before != nil {
+		before(key)
+	}
+	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.FailRemove {
+	if m.FailRemove || (fails != nil && fails(key)) {
 		return errMemoryFail
 	}
 	delete(m.files, key)

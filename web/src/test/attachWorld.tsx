@@ -279,6 +279,8 @@ export function makeAttachWorld(opts: Parameters<typeof makeWorld>[0] = {}) {
     cancels: [] as { key: string; user: string | null }[],
     // true の間、取り消しは届かない（通信が切れた）。
     failCancels: false,
+    // 取り消しの答えを、テストが決めたいとき（断る・届いた瞬間にほかのことを起こす）。undefined を返すと 204。
+    onCancel: null as null | ((key: string) => Response | undefined),
     // 見る呼び出し（GET /api/attachments/{番号}）の記録。
     gets: [] as { url: string; range: string | null }[],
     // 添付を見る呼び出しへの答え。決めないときは「最初の 1 バイト」を返す。
@@ -405,9 +407,14 @@ export function makeAttachWorld(opts: Parameters<typeof makeWorld>[0] = {}) {
     const cancel = /^\/api\/attachment-uploads\/([^/]+)\/cancel$/.exec(path)
     if (method === 'POST' && cancel !== null) {
       w.calls.push({ method, url, path, body })
-      server.cancels.push({ key: decodeURIComponent(cancel[1] ?? ''), user: headers.get('X-RaiseChat-User') })
+      const cancelKey = decodeURIComponent(cancel[1] ?? '')
+      server.cancels.push({ key: cancelKey, user: headers.get('X-RaiseChat-User') })
       if (server.failCancels) {
         throw new TypeError('Failed to fetch')
+      }
+      const answer = server.onCancel?.(cancelKey)
+      if (answer !== undefined) {
+        return answer
       }
       return new Response(null, { status: 204 })
     }

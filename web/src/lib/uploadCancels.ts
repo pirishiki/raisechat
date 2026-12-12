@@ -17,7 +17,10 @@
 //   - 成功した・サーバーがはっきり断った（行を作っていない）ら、印を消してから札を返す。
 //   - 成功が届かないまま終えたら、取り消すものとして書き直し、その場で送る（覚えられなくても送る）。
 //     届かなければ印を残し、次にアップロードを始める前に送り直す。
-//   - ページを離れるとき（閉じる・読み込み直す）は、送っている途中のものの取り消しを sendBeacon（離れるときでも届く送り方）で送る。
+//   - ページを離れるとき（閉じる・読み込み直す）は何もしない。本当に閉じれば札が外れるので、次の読み込みのあとに取り消せる
+//     （離れるときに取り消しを送ると、離れたように見えてページが続いたとき、生きているアップロードを取り消してしまう）。
+//   - 送り直しは、札を持っている間にその印を読み直してから送る（先に読んだ一覧のまま送ると、その間に成功して
+//     印を消したアップロードまで取り消してしまう）。
 //   - 24 時間たったものは送らない（サーバーの片づけが、もう消している）。
 // 札（Web Locks）を使えないブラウザでは、ほかのタブの「送っている途中」が生きているか分からないので、触らない
 // （生きているアップロードを消すより、24 時間の片づけを待つほうを選ぶ）。
@@ -28,12 +31,19 @@ import { expectedUser, request } from '../api/client.ts'
 const KEEP_MS = 24 * 60 * 60 * 1000
 // 1 回に送る取り消しの数（たまっていても、アップロードを始めるのを長く待たせない）。
 const BATCH = 10
+// 「残して、うしろを続けて送る」断り（keep）だった印を、次に送るまで空ける長さ。その間は飛ばす
+// （空けないと、そういう印が 10 件たまったとき、毎回その 10 件で送る数を使い切り、うしろが 24 時間送られない）。
+const KEEP_RETRY_MS = 10 * 60 * 1000
 
 type Entry = {
   // 書いた時刻（24 時間で忘れる）。
   at: number
   // 送っている途中か（送っているタブが札を持っている。持ち主がいなくなったら取り消す）。
   inflight: boolean
+  // 成功した（印を消せなかったときだけ、消す代わりに書く）。取り消さずに片づける。
+  done?: true
+  // この時刻までは送らない（keep だったとき）。
+  retryAt?: number
 }
 
 // このタブで、いま送っている途中の合言葉（合言葉 → 人の番号と、札を返す口）。
@@ -54,20 +64,41 @@ function locksApi(): LockManager | null {
   return locks !== undefined && typeof locks.request === 'function' ? locks : null
 }
 
-function writeEntry(userId: number, key: string, entry: Entry) {
+function writeEntry(userId: number, key: string, entry: Entry): boolean {
   try {
     window.localStorage.setItem(prefix(userId) + key, JSON.stringify(entry))
+    return true
   } catch {
-    // 覚えられない（容量がいっぱい・使えない）。取り消しはその場で送り、ページを離れるときも送るので、
-    // 届かなかった分だけが片づけ待ちになる。
+    // 覚えられない（容量がいっぱい・使えない）。取り消しはその場で送るので、届かなかった分だけが片づけ待ちになる。
+    return false
   }
 }
 
-function removeEntry(userId: number, key: string) {
+function removeEntry(userId: number, key: string): boolean {
   try {
     window.localStorage.removeItem(prefix(userId) + key)
+    return true
   } catch {
     // 使えない。
+    return false
+  }
+}
+
+// 1 つの印を読み直す（ない・形が違うなら null）。
+function readEntry(userId: number, key: string): Entry | null {
+  try {
+    const data = JSON.parse(window.localStorage.getItem(prefix(userId) + key) ?? 'null') as Record<string, unknown> | null
+    if (data === null || typeof data.at !== 'number' || !Number.isFinite(data.at)) {
+      return null
+    }
+    return {
+      at: data.at,
+      inflight: data.inflight === true,
+      ...(data.done === true ? { done: true as const } : {}),
+      ...(typeof data.retryAt === 'number' && Number.isFinite(data.retryAt) ? { retryAt: data.retryAt } : {}),
+    }
+  } catch {
+    return null
   }
 }
 
@@ -84,14 +115,10 @@ function listEntries(userId: number): { key: string; entry: Entry }[] {
         continue
       }
       const key = name.slice(p.length)
-      try {
-        const data = JSON.parse(storage.getItem(name) ?? 'null') as Record<string, unknown> | null
-        if (/^[A-Za-z0-9_-]{16,64}$/.test(key) && data !== null && typeof data.at === 'number' && Number.isFinite(data.at)) {
-          out.push({ key, entry: { at: data.at, inflight: data.inflight === true } })
-          continue
-        }
-      } catch {
-        // 読めない。下で消す。
+      const entry = /^[A-Za-z0-9_-]{16,64}$/.test(key) ? readEntry(userId, key) : null
+      if (entry !== null) {
+        out.push({ key, entry })
+        continue
       }
       broken.push(name)
     }
@@ -123,8 +150,17 @@ export function beginUpload(userId: number, key: string): Promise<void> {
   }
   return new Promise<void>((resolve) => {
     let started = false
-    locks
-      .request(
+    // 札を取れなかった（ブラウザの都合）。札なしで送る（印は書かないので、ほかのタブは触らない。送り終えたら、ふつうに消す・取り消す）。
+    const withoutLock = () => {
+      if (!started) {
+        started = true
+        inFlight.set(key, { userId, release: () => {} })
+        resolve()
+      }
+    }
+    let requested: Promise<unknown>
+    try {
+      requested = locks.request(
         lockName(key),
         () =>
           new Promise<void>((release) => {
@@ -133,14 +169,11 @@ export function beginUpload(userId: number, key: string): Promise<void> {
             resolve()
           }),
       )
-      .catch(() => {
-        // 札を取れなかった（ブラウザの都合）。札なしで送る（ほかのタブは、札が取れれば持ち主がいないと見るので、
-        // 印は「送っている途中」にしない。送り終えたら、ふつうに消す・取り消す）。
-        if (!started) {
-          inFlight.set(key, { userId, release: () => {} })
-          resolve()
-        }
-      })
+    } catch {
+      withoutLock()
+      return
+    }
+    requested.catch(withoutLock)
   })
 }
 
@@ -149,13 +182,20 @@ export function beginUpload(userId: number, key: string): Promise<void> {
 //   cancel：成功が届かないまま終えた（届かない・30 秒・やめた・サーバーの中の失敗）→ 取り消すものとして書き直して送る
 export async function endUpload(userId: number, key: string, outcome: 'done' | 'cancel'): Promise<void> {
   const own = inFlight.get(key)
-  inFlight.delete(key)
   if (outcome === 'done') {
     // 札を返す前に消す（返したあとに印が残っていると、ほかのタブが成功したアップロードを取り消してしまう）。
-    removeEntry(userId, key)
+    // 消せなければ「成功した」の印に書き換える（送り直しは、取り消さずに片づける）。
+    // 書き換えもできなければ、「送っている途中」の印が残っている。札を返さず、送っている途中のまま持ち続ける
+    // （このタブが開いている間は、ほかのタブもこのタブも取り消さない。閉じたら、ほかのタブが取り消してしまうが、
+    // ブラウザに何も書けない間は、それを止める手立てがない。そのときは書きかけ〈付けた添付の一覧〉もブラウザに残せないので、閉じたあとは、どのメッセージにも付けられない添付になる。取り消されても失うものはない）。
+    if (!removeEntry(userId, key) && !writeEntry(userId, key, { at: Date.now(), inflight: false, done: true })) {
+      return
+    }
+    inFlight.delete(key)
     own?.release()
     return
   }
+  inFlight.delete(key)
   writeEntry(userId, key, { at: Date.now(), inflight: false })
   own?.release()
   if (expectedUser() !== userId) {
@@ -166,56 +206,64 @@ export async function endUpload(userId: number, key: string, outcome: 'done' | '
   }
 }
 
-async function sendCancel(key: string): Promise<'done' | 'retry'> {
+// 取り消しを送った結果。
+//   done：済んだ（消してよい）。通った・形が違うと断られた（400。送り直しても通らない）
+//   stop：残して、うしろも送らない。どれを送っても同じに失敗するとき（届かない・サーバーの中の失敗・ログインが切れた・
+//         人が変わった・多すぎる）
+//   keep：残して、うしろは続けて送る。ほかの断り（途中の仕組みが断った など。サーバーの取り消しは、ふだんは返さない）。
+//         済みにすると取り消しが黙って落ち、止めると 1 件がうしろを 24 時間ふさぐので、残して次の回にもう一度送る
+type CancelResult = 'done' | 'stop' | 'keep'
+
+async function sendCancel(key: string): Promise<CancelResult> {
   try {
     const res = await request<unknown>('POST', cancelPath(key))
-    // 形が違うと断られた（400）ものは、送り直しても通らないので済みにする。
-    if (res.ok || (res.error.kind === 'http' && res.error.status === 400)) {
+    if (res.ok) {
       return 'done'
     }
+    const e = res.error
+    if (e.kind === 'network') {
+      return 'stop'
+    }
+    if (e.status === 400) {
+      return 'done'
+    }
+    if (e.status >= 500 || e.status === 401 || e.status === 409 || e.status === 429) {
+      return 'stop'
+    }
+    return 'keep'
   } catch {
     // 届かない。
+    return 'stop'
   }
-  return 'retry'
 }
 
 function cancelPath(key: string): string {
   return `/api/attachment-uploads/${encodeURIComponent(key)}/cancel`
 }
 
-// ページを離れるとき（閉じる・読み込み直す・ほかへ移る）：送っている途中のものは、もう返事を受け取れない。
-// 取り消すものとして書き直し、sendBeacon で取り消しを送る（覚えられないブラウザでも届くように）。
-// 戻る・進むで保たれるページ（persisted）は、あとで戻ってきて送り続けるかもしれないので、何もしない。
-function onPageHide(event: PageTransitionEvent) {
-  if (event.persisted) {
-    return
-  }
-  for (const [key, { userId }] of inFlight) {
-    writeEntry(userId, key, { at: Date.now(), inflight: false })
-    if (expectedUser() === userId && typeof navigator.sendBeacon === 'function') {
-      try {
-        navigator.sendBeacon(cancelPath(key))
-      } catch {
-        // 送れない。印が残っているので、次の読み込みのあとに送る。
-      }
-    }
-  }
-}
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', onPageHide)
-}
-
-// 「送っている途中」の印の持ち主（送っているタブ）が、もういないか。札が取れたら、いない。
-async function ownerGone(key: string): Promise<boolean> {
+// 「送っている途中」の印の取り消しを、持ち主（送っているタブ）がもういないときだけ送る。
+// 札が取れたら持ち主はいない。札を持ったまま印を読み直し、まだ「送っている途中」のときだけ送る
+// （持ち主は、成功したら印を消してから札を返すので、札が取れたあとに印が残っていれば、成功していない）。
+// 返すのは、送った結果（送らなかったら skip）。
+async function cancelIfOwnerGone(userId: number, key: string): Promise<CancelResult | 'skip'> {
   const locks = locksApi()
   if (locks === null) {
     // 分からない。生きているアップロードを消さないよう、触らない。
-    return false
+    return 'skip'
   }
   try {
-    return await locks.request(lockName(key), { ifAvailable: true }, (lock) => lock !== null)
+    return await locks.request(lockName(key), { ifAvailable: true }, async (lock): Promise<CancelResult | 'skip'> => {
+      if (lock === null) {
+        return 'skip'
+      }
+      const now = readEntry(userId, key)
+      if (now === null || !now.inflight || now.done === true || inFlight.has(key)) {
+        return 'skip'
+      }
+      return sendCancel(key)
+    })
   } catch {
-    return false
+    return 'skip'
   }
 }
 
@@ -224,7 +272,7 @@ const flushing = new Map<number, Promise<void>>()
 
 // 覚えている取り消しを送る（アップロードを始める前に呼ぶ）。
 // 今の画面の人と違えば送らない（ほかのタブで人が変わった。その人の札では取り消せない。覚えたまま待つ）。
-// 1 つでも届かなければ、そこでやめる（通信が戻っていない。アップロードを長く待たせない）。
+// 届かない・サーバーの中の失敗などなら、そこでやめる（通信が戻っていない。アップロードを長く待たせない）。
 export function flushUploadCancels(userId: number): Promise<void> {
   const running = flushing.get(userId)
   if (running !== undefined) {
@@ -241,8 +289,13 @@ async function doFlush(userId: number): Promise<void> {
   }
   const now = Date.now()
   let sent = 0
-  for (const { key, entry } of listEntries(userId)) {
-    if (expired(entry, now)) {
+  for (const { key } of listEntries(userId)) {
+    // 先に読んだ一覧は、待っている間に古くなる（成功して印が消えた・書き換わった）。1 件ずつ読み直す。
+    const entry = readEntry(userId, key)
+    if (entry === null) {
+      continue
+    }
+    if (expired(entry, now) || entry.done === true) {
       removeEntry(userId, key)
       continue
     }
@@ -250,15 +303,33 @@ async function doFlush(userId: number): Promise<void> {
     if (inFlight.has(key)) {
       continue
     }
-    if (entry.inflight && !(await ownerGone(key))) {
+    // keep だったものは、決めた時刻までは飛ばす（送る数にも入れない）。
+    if (entry.retryAt !== undefined && entry.retryAt > now) {
       continue
     }
     if (sent >= BATCH) {
       return
     }
-    sent++
-    if ((await sendCancel(key)) !== 'done') {
+    let result: CancelResult | 'skip'
+    if (entry.inflight) {
+      result = await cancelIfOwnerGone(userId, key)
+    } else {
+      sent++
+      result = await sendCancel(key)
+    }
+    if (result === 'skip') {
+      continue
+    }
+    if (entry.inflight) {
+      sent++
+    }
+    if (result === 'stop') {
       return
+    }
+    if (result === 'keep') {
+      // 持ち主はもういない（送っている途中の印でも、札が取れて送った）ので、取り消すものとして書き直す。
+      writeEntry(userId, key, { at: entry.at, inflight: false, retryAt: Date.now() + KEEP_RETRY_MS })
+      continue
     }
     removeEntry(userId, key)
   }

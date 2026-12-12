@@ -92,7 +92,12 @@ func run() error {
 	messageService := message.NewService(pool)
 	messageService.SetStore(store)
 	// 添付の片づけ（置き場から消す 1 分ごと・送らなかった添付 1 時間ごと）を、後ろで動かす。ctx が終わると止まる。
-	go messageService.RunCleanupLoop(ctx)
+	// 止めるときは、片づけが終わるのを待ってから DB を閉じる（片づけの最後の後始末を、途中で切らないため）。
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		messageService.RunCleanupLoop(ctx)
+	}()
 
 	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。
 	hub := realtime.NewHub()
@@ -139,6 +144,14 @@ func run() error {
 	defer cancelWait()
 	if !hub.Wait(waitCtx) {
 		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
+	}
+
+	// 添付の片づけが終わるのを、最大 25 秒待つ（置き場の呼び出しは止める合図で切れる。そのあとの後始末の文は、
+	// 1 つ 10 秒まで）。待ちきれなくても、取った行は期限（1 時間）のあとに、次の起動の片づけが取り直す。
+	select {
+	case <-cleanupDone:
+	case <-time.After(25 * time.Second):
+		slog.Warn("添付の片づけが終わりません。待たずに止めます")
 	}
 
 	if shutdownErr != nil {

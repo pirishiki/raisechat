@@ -70,9 +70,12 @@ CREATE TABLE upload_cancels (
 CREATE INDEX upload_cancels_created_idx ON upload_cancels (created_at);
 
 -- 置き場から消すファイルの待ち行列。行を消すのと同じまとまりで入れ、1 分ごとの片づけが置き場から消す。
+-- locked_until は、片づけが取った行の「処理中の期限」。期限の間は、ほかの片づけは取らない。
+-- 置き場から消している間（遅いと 1 つ 30 秒）、行の鍵を持ち続けないための印（空なら、誰も処理していない）。
 CREATE TABLE file_deletions (
-    object_key text        PRIMARY KEY,
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    object_key   text        PRIMARY KEY,
+    created_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
+    locked_until timestamptz
 );
 
 -- attachments の行が消えたら、どの道で消えても（メッセージの削除・編集で外す・チャンネルの削除・連れ消し・片づけ・「×」）、

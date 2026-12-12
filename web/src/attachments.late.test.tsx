@@ -240,7 +240,8 @@ const storedKeys = (uid: number): string[] =>
     .filter((n) => n.startsWith(`raisechat:upload-cancels:${uid}:`))
     .map((n) => n.slice(`raisechat:upload-cancels:${uid}:`.length))
     .sort()
-const storedEntry = (uid: number, key: string) => JSON.parse(localStorage.getItem(entryName(uid, key)) ?? 'null') as { inflight: boolean } | null
+const storedEntry = (uid: number, key: string) =>
+  JSON.parse(localStorage.getItem(entryName(uid, key)) ?? 'null') as { inflight: boolean; done?: boolean } | null
 
 // Web Locks（タブどうしの札）の偽物。held にある名前は、ほかのタブ（か、このタブ）が持っている。
 function installFakeLocks() {
@@ -346,7 +347,7 @@ it('[L16] 札を使えないブラウザでは、ほかのタブの「送って�
   expect(storedKeys(me)).toContain(key)
 })
 
-it('[L17] ページを離れるとき（閉じる・読み込み直す）、送っている途中のものの取り消しを sendBeacon で送り、印を取り消すものに書き直す。戻る・進むで保たれるときは何もしない', async () => {
+it('[L17] ページを離れるとき（閉じる・読み込み直す）は何もしない（ページが続いたとき、生きているアップロードを取り消さない）', async () => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0
   const beacons: string[] = []
@@ -361,21 +362,17 @@ it('[L17] ページを離れるとき（閉じる・読み込み直す）、送�
   await waitUploads(1)
   const key = (aw.xhrs()[0] as FakeXHR).params.get('key') ?? ''
 
-  const kept = new Event('pagehide') as Event & { persisted: boolean }
-  Object.defineProperty(kept, 'persisted', { value: true })
-  act(() => {
-    window.dispatchEvent(kept)
-  })
-  expect(beacons).toEqual([])
-  expect(storedEntry(me, key)?.inflight).toBe(true)
+  for (const persisted of [true, false]) {
+    const ev = new Event('pagehide') as Event & { persisted: boolean }
+    Object.defineProperty(ev, 'persisted', { value: persisted })
+    act(() => {
+      window.dispatchEvent(ev)
+    })
+  }
 
-  const gone = new Event('pagehide') as Event & { persisted: boolean }
-  Object.defineProperty(gone, 'persisted', { value: false })
-  act(() => {
-    window.dispatchEvent(gone)
-  })
-  expect(beacons).toEqual([`/api/attachment-uploads/${key}/cancel`])
-  expect(storedEntry(me, key)?.inflight).toBe(false)
+  expect(beacons).toEqual([])
+  expect(aw.cancels).toEqual([])
+  expect(storedEntry(me, key)?.inflight).toBe(true)
   Reflect.deleteProperty(navigator, 'sendBeacon')
 })
 
@@ -433,4 +430,203 @@ it('[L20] 札を待っている間に「×」で外したら、送らずに終�
   expect(aw.xhrs()).toEqual([])
   expect(storedKeys(me)).toEqual([])
   expect(aw.cancels).toEqual([])
+})
+
+// 3 回目のレビューで見つかった道。
+it('[L21] 送り直しの途中でほかのタブのアップロードが成功したら（印が消え、札が返った）、それは取り消さない（先に読んだ一覧のまま送らない）', async () => {
+  const held = installFakeLocks()
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const now = Date.now()
+  const closed = 'closedtab-0123456789abcdef'
+  const live = 'livetab-0123456789abcdefgh'
+  localStorage.setItem(entryName(me, closed), JSON.stringify({ at: now - 600_000, inflight: true }))
+  localStorage.setItem(entryName(me, live), JSON.stringify({ at: now - 600_000, inflight: true }))
+  held.add(`raisechat-upload-${live}`)
+  // 閉じたタブの分の取り消しが届いたとき、ほかのタブのアップロードが成功した（印を消してから札を返す）。
+  aw.onCancel = (key) => {
+    if (key === closed) {
+      localStorage.removeItem(entryName(me, live))
+      held.delete(`raisechat-upload-${live}`)
+    }
+    return undefined
+  }
+
+  selectFiles([file('next.png', 'image/png')])
+  await waitUploads(1)
+
+  expect(aw.cancels.map((c) => c.key)).toEqual([closed])
+})
+
+it('[L22] 成功したのに印を消せなかったら「成功した」の印に書き換え、送り直しは取り消さずに片づける', async () => {
+  const held = installFakeLocks()
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('ok.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+  const key = x.params.get('key') ?? ''
+  const realRemove = Storage.prototype.removeItem
+  const spy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, name: string) {
+    if (name.startsWith('raisechat:upload-cancels:')) {
+      throw new DOMException('使えません', 'SecurityError')
+    }
+    realRemove.call(this, name)
+  })
+
+  aw.finish(x)
+  await waitFor(() => expect(held.size).toBe(0))
+  expect(storedEntry(me, key)).toMatchObject({ inflight: false, done: true })
+  spy.mockRestore()
+
+  selectFiles([file('next.png', 'image/png')])
+  await waitUploads(2)
+
+  expect(aw.cancels).toEqual([])
+  expect(storedKeys(me)).not.toContain(key)
+})
+
+it('[L23] 形が違うと断られた（400）取り消しは済みにする。ほかの断り（見つからない など）は残して、うしろを続けて送る。サーバーの中の失敗なら、そこでやめて残す', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const now = Date.now()
+  const pa = 'pending-a-0123456789abcdef'
+  const pb = 'pending-b-0123456789abcdef'
+  const pc = 'pending-c-0123456789abcdef'
+  localStorage.setItem(entryName(me, pa), JSON.stringify({ at: now - 3_000, inflight: false }))
+  localStorage.setItem(entryName(me, pb), JSON.stringify({ at: now - 2_000, inflight: false }))
+  localStorage.setItem(entryName(me, pc), JSON.stringify({ at: now - 1_000, inflight: false }))
+  aw.onCancel = (key) =>
+    key === pa
+      ? json(400, { code: 'validation', message: '形が違います' })
+      : key === pb
+        ? json(404, { code: 'not_found', message: '見つかりません' })
+        : undefined
+  const pending = () => storedKeys(me).filter((k) => k.startsWith('pending-'))
+
+  selectFiles([file('one.png', 'image/png')])
+  await waitUploads(1)
+
+  expect(aw.cancels.map((c) => c.key)).toEqual([pa, pb, pc])
+  // 400 は済み・404 は残す（黙って落とさない）・通ったものは済み。
+  expect(pending()).toEqual([pb])
+
+  // サーバーの中の失敗は、どれを送っても同じなので、そこでやめて残す。
+  const pd = 'pending-d-0123456789abcdef'
+  localStorage.setItem(entryName(me, pd), JSON.stringify({ at: now - 500, inflight: false }))
+  aw.onCancel = () => json(500, { code: 'internal', message: '失敗しました' })
+  selectFiles([file('two.png', 'image/png')])
+  await waitUploads(2)
+
+  // 残した pb は 10 分空けるので飛ばす。pd が 500 で、そこでやめる。
+  expect(aw.cancels.map((x) => x.key)).toEqual([pa, pb, pc, pd])
+  expect(pending()).toEqual([pb, pd])
+})
+
+it.each([
+  [401, 'unauthenticated'],
+  [409, 'user_changed'],
+  [429, 'too_many'],
+] as const)('[L25] ログインが切れた・人が変わった・多すぎる（%i）は、そこでやめて残す', async (status, code) => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const pa = 'pending-a-0123456789abcdef'
+  const pb = 'pending-b-0123456789abcdef'
+  localStorage.setItem(entryName(me, pa), JSON.stringify({ at: Date.now() - 2_000, inflight: false }))
+  localStorage.setItem(entryName(me, pb), JSON.stringify({ at: Date.now() - 1_000, inflight: false }))
+  aw.onCancel = () => json(status, { code, message: 'だめです' })
+
+  selectFiles([file('s.png', 'image/png')])
+  await waitUploads(1)
+
+  expect(aw.cancels.map((c) => c.key)).toEqual([pa])
+  expect(storedKeys(me).filter((k) => k.startsWith('pending-'))).toEqual([pa, pb])
+})
+
+it('[L26] 成功したのに印を消すのも書き換えるのも失敗したら、札を返さずに持ち続け、このタブの送り直しも取り消さない', async () => {
+  const held = installFakeLocks()
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('stuck.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+  const key = x.params.get('key') ?? ''
+  const realRemove = Storage.prototype.removeItem
+  const realSet = Storage.prototype.setItem
+  const isEntry = (name: string) => name.startsWith('raisechat:upload-cancels:')
+  const rm = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, name: string) {
+    if (isEntry(name)) {
+      throw new DOMException('使えません', 'SecurityError')
+    }
+    realRemove.call(this, name)
+  })
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
+    if (isEntry(name)) {
+      throw new DOMException('使えません', 'SecurityError')
+    }
+    realSet.call(this, name, value)
+  })
+
+  aw.finish(x)
+  await act(async () => {
+    await Promise.resolve()
+  })
+
+  // 「送っている途中」の印が残ったまま。札を持ち続けるので、ほかのタブは取り消さない。
+  expect(storedEntry(me, key)?.inflight).toBe(true)
+  expect(held.has(`raisechat-upload-${key}`)).toBe(true)
+  rm.mockRestore()
+  set.mockRestore()
+
+  // このタブの次のアップロードの前の送り直しも、取り消さない。
+  selectFiles([file('next.png', 'image/png')])
+  await waitUploads(2)
+  expect(aw.cancels).toEqual([])
+})
+
+it('[L24] 札を頼む処理がその場で例外を出しても、アップロードは始まり、成功したら何も残さない', async () => {
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: () => {
+        throw new DOMException('使えません', 'SecurityError')
+      },
+    },
+  })
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('sync.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+
+  aw.finish(x)
+
+  expect(await screen.findByRole('button', { name: 'sync.png を外す' })).toBeInTheDocument()
+  expect(storedKeys(me)).toEqual([])
+  expect(aw.cancels).toEqual([])
+})
+
+it('[L27] 「残す」断りだった印は 10 分空けて飛ばすので、それが 10 件たまっても、うしろの取り消しが送られる', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const now = Date.now()
+  const kept = Array.from({ length: 10 }, (_, i) => `kept-${String(i).padStart(2, '0')}-0123456789abcdef`)
+  kept.forEach((k, i) => localStorage.setItem(entryName(me, k), JSON.stringify({ at: now - 20_000 + i, inflight: false })))
+  const last = 'later-0123456789abcdefghij'
+  localStorage.setItem(entryName(me, last), JSON.stringify({ at: now - 1_000, inflight: false }))
+  aw.onCancel = (key) => (key.startsWith('kept-') ? json(403, { code: 'forbidden', message: '断りました' }) : undefined)
+
+  selectFiles([file('one.png', 'image/png')])
+  await waitUploads(1)
+  // 1 回目：10 件で送る数を使い切る。「残す」になった印には、次に送る時刻が付く。
+  expect(aw.cancels.map((c) => c.key)).toEqual(kept)
+  const first = JSON.parse(localStorage.getItem(entryName(me, kept[0] ?? '')) ?? 'null') as { retryAt?: number } | null
+  expect(first?.retryAt).toBeGreaterThan(now)
+
+  selectFiles([file('two.png', 'image/png')])
+  await waitUploads(2)
+  // 2 回目：残した 10 件は飛ばし、うしろの取り消しを送る。
+  expect(aw.cancels.map((c) => c.key)).toEqual([...kept, last])
+  expect(storedKeys(me)).not.toContain(last)
+  expect(storedKeys(me).filter((k) => k.startsWith('kept-'))).toEqual(kept)
 })

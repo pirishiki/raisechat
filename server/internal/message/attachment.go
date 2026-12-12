@@ -269,14 +269,15 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 		// 置き場に入れている間に、行が消えた（会話が消された、など）。行が消えたときに待ち行列に入った名前は、
 		// 入れ終わる前に片づけが処理したかもしれない（まだファイルがないのに消して、行を外す）。
 		// 待ち行列に頼らず、ここで置き場から消す。消せなかったときだけ、待ち行列に入れ直す。
-		// 入れ直しは DO UPDATE にする：片づけが同じ名前の行に鍵を持ったまま消している途中なら、その確定を待ってから
-		// 入る（DO NOTHING だと「もうある」で何もせず、そのあと片づけの確定で行が消え、ファイルが残り続ける）。
+		// 入れ直しは DO UPDATE で、処理中の期限（locked_until）を空に戻す：片づけが同じ名前を処理している途中でも、
+		// 片づけは「自分が付けた期限のままの行」だけを消すので、この行は残り、次の回に消される
+		// （DO NOTHING だと「もうある」で何もせず、そのあと片づけが行を消し、入れ終わったファイルが残り続ける）。
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil {
 			_, _ = s.pool.Exec(cleanupCtx,
 				`INSERT INTO file_deletions (object_key) VALUES ($1)
-				 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp()`, key)
+				 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
 		}
 		if err := canWrite(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 			return Attachment{}, err
