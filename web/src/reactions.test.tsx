@@ -1069,6 +1069,8 @@ describe('R23 返事を待っています…（F-17「返事を待つ間」）',
 
     const status = within(row).getByRole('status')
     expect(status).toHaveTextContent('返事を待っています…')
+    // 待つ間は、誰が付けたかの札を出さない印（札が「返事を待っています…」を隠さないように。CSS の .reactions-box-waiting）
+    expect(row.querySelector('.reactions-box')).toHaveClass('reactions-box-waiting')
     // 並びの下
     expect(barOf(row).compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // 待っているボタンにだけ結び付く（aria-describedby に、この文の id が入っている）
@@ -1080,6 +1082,7 @@ describe('R23 返事を待っています…（F-17「返事を待つ間」）',
     g.open()
     await within(barOf(row)).findByRole('button', { name: '👍 1 人' })
     await waitFor(() => expect(within(row).getByRole('status')).toHaveTextContent(/^$/))
+    expect(row.querySelector('.reactions-box')).not.toHaveClass('reactions-box-waiting')
     expect(rxButton(row, '👍 1 人').getAttribute('aria-describedby') ?? '').not.toContain(status.id)
   })
 })

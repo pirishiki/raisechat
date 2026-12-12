@@ -1913,10 +1913,16 @@ func memLockPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// memLockWaiters は、鍵を待っているつなぎの数（このテストの DB だけ・自分を除く）。
-func memLockWaiters(t *testing.T, pool *pgxpool.Pool) int {
+// memLockWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数。
+// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
+func memLockWaiters(t *testing.T, pool *pgxpool.Pool, holderPid int) int {
 	t.Helper()
-	return wsCount(t, pool, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)
+	return wsCount(t, pool, `
+		WITH RECURSIVE chain(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain`, holderPid)
 }
 
 // memStep は、順番を決めたい呼び出し 1 つ。waits が true なら、tx の鍵のせいで待つはずの呼び出し（待ちが見えるまで、次を始めない）。
@@ -1939,11 +1945,14 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 	}
 	// 途中で落ちても、待っている呼び出しを解いて、テストが止まらないようにする。
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	var holderPid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPid); err != nil {
+		t.Fatal(err)
+	}
 	if err := lock(ctx, tx); err != nil {
 		t.Fatalf("%s: 鍵をかけられません: %v", label, err)
 	}
 
-	base := memLockWaiters(t, pool)
 	res := make([]*httptest.ResponseRecorder, len(steps))
 	chans := make([]chan *httptest.ResponseRecorder, len(steps))
 	waiting := 0
@@ -1954,7 +1963,7 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		if s.waits {
 			waiting++
 			until := time.Now().Add(5 * time.Second)
-			for memLockWaiters(t, pool) < base+waiting {
+			for memLockWaiters(t, pool, holderPid) < waiting {
 				if time.Now().After(until) {
 					t.Fatalf("%s: 「%s」が鍵を待つのが 5 秒たっても見えません（重なりが起きていない）", label, s.name)
 				}

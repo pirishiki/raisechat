@@ -36,7 +36,9 @@ export function ReactionBar({
   }
   const anyWaiting = reactions.some((r) => pending.includes(r.emoji))
   return (
-    <div className="reactions-box">
+    // 返事を待つ間は、誰が付けたかの札を出さない（札は並びのすぐ下に出るので、押したマウスが乗ったままだと、
+    // 同じ所に出る「返事を待っています…」を隠す。読み上げには、どちらも結び付けたまま。2026-12-12 実物の画面で見つけた）。
+    <div className={anyWaiting ? 'reactions-box reactions-box-waiting' : 'reactions-box'}>
       {/* 「+」から部品を開いている間に、ほかの人の取り消しで並びが空になっても、「+」は部品を閉じるまで残す
           （置き場・閉じたあとのフォーカスの行き先・「開いている」の印が、消えないように）。 */}
       {(reactions.length > 0 || pickerOpen) && (

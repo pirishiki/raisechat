@@ -31,8 +31,22 @@ const groups = messages.groups
   .sort((a, b) => a.order - b.order)
 const groupIndex = new Map(groups.map((g, i) => [g.order, i]))
 
+// 使う絵文字の版の上限（Q-139。F-17「使える絵文字」）。
+// 新しい版の絵文字は、多くの PC・スマホの文字がまだ描けず、「⊠」などの四角に見える（2026-12 に Windows 11 で、
+// 版 17 の「ひび割れた顔」が四角になった）。付けた人にも見た人にも、何を付けたか分からないので、入れない。
+// 15.1 は、Windows 11・iOS 17.4・Android 15 から描ける版。上げるときは、実物の画面で四角にならないかを確かめる。
+const MAX_EMOJI_VERSION = 15.1
+// 版は compact.json にないので、詳しいデータ（data.json）から hexcode ごとに引く。
+const versionOf = new Map(require('emojibase-data/ja/data.json').map((e) => [e.hexcode, e.version]))
+
 const list = compact
   .filter((e) => e.group !== undefined && e.group !== COMPONENT_GROUP)
+  .filter((e) => {
+    const v = versionOf.get(e.hexcode)
+    // 版が分からない絵文字は、データの作りが変わったということなので止める（黙って入れる・捨てるをしない）。
+    if (typeof v !== 'number') throw new Error(`版の分からない絵文字があります: ${e.hexcode}`)
+    return v <= MAX_EMOJI_VERSION
+  })
   .sort((a, b) => a.order - b.order)
 
 const seen = new Set()
@@ -49,6 +63,7 @@ for (const e of list) {
 
 const data = {
   version,
+  maxEmojiVersion: MAX_EMOJI_VERSION,
   groups: groups.map((g) => g.message),
   emojis,
 }
@@ -59,4 +74,6 @@ writeFileSync(
   join(root, 'server', 'internal', 'message', 'emojis.txt'),
   emojis.map((e) => e[0]).join('\n') + '\n',
 )
-console.log(`絵文字 ${emojis.length} 個・種類 ${groups.length} 個（emojibase-data ${version}）を書きました。`)
+console.log(
+  `絵文字 ${emojis.length} 個・種類 ${groups.length} 個（emojibase-data ${version}・版 ${MAX_EMOJI_VERSION} まで）を書きました。`,
+)

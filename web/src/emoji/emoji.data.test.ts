@@ -32,6 +32,18 @@ describe('絵文字のデータ', () => {
     ])
   })
 
+  it('絵文字の版は 15.1 まで（新しい版は、多くの PC・スマホの文字で四角に見える。Q-139・F-17「使える絵文字」）', async () => {
+    // 版は、元のデータ（emojibase-data の data.json）の version で確かめる（作った台本の数え方を信じない）。
+    const full = (await import('emojibase-data/ja/data.json')).default as unknown as { emoji: string; version: number }[]
+    const versionOf = new Map(full.map((e) => [e.emoji, e.version]))
+    const tooNew = data.emojis.filter((e) => !((versionOf.get(e.emoji) ?? Infinity) <= 15.1))
+    expect(tooNew.map((e) => e.emoji)).toEqual([])
+    // 2026-12 に Windows 11 で四角になった「ひび割れた顔」（版 17）は入っていない。
+    expect(data.emojis.some((e) => e.name === 'ひび割れた顔')).toBe(false)
+    // 15.1 までのものは入っている（絞りすぎていない）。例：🐦‍🔥 不死鳥（15.1）・🫨 震える顔（15.0）。
+    expect(data.emojis.map((e) => e.emoji)).toEqual(expect.arrayContaining(['🐦‍🔥', '🫨']))
+  })
+
   it('肌の色を変えた絵文字は入っていない（L-27）', () => {
     const skin = /[\u{1F3FB}-\u{1F3FF}]/u
     expect(data.emojis.filter((e) => skin.test(e.emoji))).toEqual([])

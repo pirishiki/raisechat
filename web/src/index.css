@@ -1650,6 +1650,8 @@ button.danger-text {
   z-index: 20;
   width: max-content;
   max-width: min(240px, 100%);
+  /* 上限の幅に、余白と枠も入れる（入れないと、狭い幅で余白と枠の分だけ画面からはみ出した）。 */
+  box-sizing: border-box;
   padding: 4px 8px;
   background: var(--bg);
   color: var(--text);
@@ -1664,6 +1666,11 @@ button.danger-text {
 .reaction-wrap:hover .reaction-tip,
 .reaction-wrap:focus-within .reaction-tip {
   display: block;
+}
+
+/* 返事を待つ間は札を出さない（「返事を待っています…」と同じ所に出て、隠すため。ReactionBar）。 */
+.reactions-box-waiting .reaction-wrap .reaction-tip {
+  display: none;
 }
 
 /* 入力欄の絵文字のボタン（S-05。Q-147）。 */

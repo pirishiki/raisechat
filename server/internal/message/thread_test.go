@@ -1601,17 +1601,17 @@ const (
 	thrDeleteLockQuery = "UPDATE conversations SET last_change%"
 )
 
-// thrWaitingCount は、DB の中で、いま鍵を待っている問い合わせの数を返す（pattern が空でなければ、その文の始まりのものだけ）。
-func thrWaitingCount(t *testing.T, pool *pgxpool.Pool, pattern string) int {
+// thrWaitingCount は、holderPid の tx がかけた鍵に、つながって待っている問い合わせの数を返す（pattern が空でなければ、その文の始まりのものだけ）。
+// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
+func thrWaitingCount(t *testing.T, pool *pgxpool.Pool, holderPid int, pattern string) int {
 	t.Helper()
-	if pattern == "" {
-		return tCount(t, pool,
-			`SELECT count(*) FROM pg_stat_activity
-			  WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)
-	}
-	return tCount(t, pool,
-		`SELECT count(*) FROM pg_stat_activity
-		  WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() AND query LIKE $1`, pattern)
+	return tCount(t, pool, `
+		WITH RECURSIVE chain(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain c JOIN pg_stat_activity a ON a.pid = c.pid
+		  WHERE $2 = '' OR a.query LIKE $2`, holderPid, pattern)
 }
 
 // thrOrdered は、同時の動きを「どちらが先か」を決めて動かす（運に任せない）：
@@ -1631,6 +1631,10 @@ func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var holderPid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPid); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE`, convID); err != nil {
 		t.Fatal(err)
 	}
@@ -1651,7 +1655,7 @@ func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep
 				t.Fatalf("%s が、鍵を待たずに終わった", s.name)
 			default:
 			}
-			if thrWaitingCount(t, pool, s.lockQuery) > 0 && thrWaitingCount(t, pool, "") >= i+1 {
+			if thrWaitingCount(t, pool, holderPid, s.lockQuery) > 0 && thrWaitingCount(t, pool, holderPid, "") >= i+1 {
 				waiting = true
 			} else {
 				time.Sleep(20 * time.Millisecond)
