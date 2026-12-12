@@ -58,7 +58,7 @@ func TestMigrate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var got bool
-		if err := pool.QueryRow(ctx, "SELECT "+likeContainsSQL("lower($1::text)", "$2::text"), tt.body, tt.word).Scan(&got); err != nil {
+		if err := pool.QueryRow(ctx, "SELECT "+LikeContainsSQL("lower($1::text)", "$2::text"), tt.body, tt.word).Scan(&got); err != nil {
 			t.Fatalf("%q の検索に失敗: %v", tt.word, err)
 		}
 		if got != tt.want {
@@ -69,18 +69,6 @@ func TestMigrate(t *testing.T) {
 
 // 検索のテストに使う本文。
 const searchBody = "明日の文化祭の準備、集合は何時？ 出席は 100% です OK"
-
-// likeContainsSQL は、「本文（target）に、探す言葉（word）がそのまま入っているか」を確かめる SQL の式を作る。
-// 探す言葉は小文字に直し、\ % _ をただの文字にして、前後に % を付ける。DB 設計書の「検索」の決まりをそのまま SQL にしたもの。
-// 逃がしの文字（ESCAPE '\'）をはっきり書き、ほかの条件（AND など）と並べてもくずれないよう全体を括弧で包む。
-//
-// target と word には、SQL の穴（$1 など）か列の名前だけを渡す。入力した言葉そのものを渡さない（SQL として読まれてしまう）。
-// 言葉は、穴に入れて別に送る。
-// これはテストの中の関数で、本物のコードからは使えない。検索を作るかたまり 16 で本物のコードに移し、テストと共有する
-// （同じ決まりを 2 か所に書いて、ずれないようにするため）。
-func likeContainsSQL(target, word string) string {
-	return `(` + target + ` LIKE '%' || replace(replace(replace(lower(` + word + `), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')`
-}
 
 // 検索の拡張は pg_trgm だけで、索引は pg_trgm で作られ、DB の文字の設定が日本語を索引に入れられる（V-01・要件定義書の Q-197）。
 // 前の形（pg_bigm）が残っていないことも確かめる（00016 の入れ替え）。

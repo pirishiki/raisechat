@@ -156,6 +156,27 @@ func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
+// 「読める会話」の決まりの、SQL の部品（Q-218）。会話を開くとき（AccessOf）・知らせを届ける相手（message の Readers）・
+// 検索（message の Search）が、どれもこの部品で決まりを書く（同じ決まりを手で何か所にも書いて、片方だけ直してずれないように）。
+// conv には会話の表の別名（"c" など）、user には人の番号の式（"$1"・"wm.user_id" など）を渡す。入力そのものは渡さない。
+// ワークスペースのメンバー（やめていない・キックされていない）であることは、呼ぶ側が別に確かめる。
+
+// PublicChannelSQL は、「会話 conv が、パブリックチャンネルか」の式（入っていなくても読める。F-22）。
+func PublicChannelSQL(conv string) string {
+	return `(` + conv + `.kind = 'channel' AND NOT ` + conv + `.is_private)`
+}
+
+// JoinedSQL は、「人 user が、会話 conv に入っているか」の式。
+func JoinedSQL(conv, user string) string {
+	return `EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ` + conv + `.id AND cm.user_id = ` + user + `)`
+}
+
+// ReadableSQL は、「人 user が、会話 conv を読めるか」の式：削除されていない会話で、パブリックチャンネルか、入っているもの。
+// AccessOf が AccessMember か AccessReader を返す集まりと同じ（AccessOf も同じ 2 つの部品で決める）。
+func ReadableSQL(conv, user string) string {
+	return `(` + conv + `.deleted_at IS NULL AND (` + PublicChannelSQL(conv) + ` OR ` + JoinedSQL(conv, user) + `))`
+}
+
 // AccessOf は、その人が、そのワークスペースのその会話に何をできるかを返す（DB 設計書の conversation_members）。
 //   - ワークスペースのメンバー（やめていない・キックされていない）でなければ、どの会話も AccessNone。
 //   - 削除されたチャンネルは AccessDeleted。
@@ -169,8 +190,8 @@ func AccessOf(ctx context.Context, q interface {
 	var deleted, public, member bool
 	err := q.QueryRow(ctx,
 		`SELECT c.deleted_at IS NOT NULL,
-		        c.kind = 'channel' AND NOT c.is_private,
-		        EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = $1)
+		        `+PublicChannelSQL("c")+`,
+		        `+JoinedSQL("c", "$1")+`
 		   FROM conversations c
 		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.status = 'active'
 		  WHERE c.id = $3 AND c.workspace_id = $2`,
