@@ -60,6 +60,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	ch := &channelHandlers{auth: a, service: channelService, realtime: rt}
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
 	att := &attachmentHandlers{auth: a, service: messageService}
+	prof := newProfileHandlers(a, messageService, rt)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -67,6 +68,13 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/me", a.me)
+	mux.HandleFunc("GET /api/me/profile", prof.me)
+	mux.HandleFunc("POST /api/me/profile", prof.update)
+	mux.HandleFunc("POST /api/me/avatar-uploads", prof.upload)
+	mux.HandleFunc("GET /api/me/avatar-uploads/{uploadID}", prof.uploadImage)
+	mux.HandleFunc("POST /api/me/avatar-uploads/{uploadID}/delete", prof.removeUpload)
+	mux.HandleFunc("GET /api/users/profiles", prof.list)
+	mux.HandleFunc("GET /api/users/{userID}/avatar", prof.avatar)
 	mux.HandleFunc("GET /api/workspaces", ws.list)
 	mux.HandleFunc("POST /api/workspaces", ws.create)
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)

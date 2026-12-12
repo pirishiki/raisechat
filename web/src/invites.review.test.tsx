@@ -1,9 +1,6 @@
-import { StrictMode } from 'react'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import App from './App.tsx'
 import {
   currentLocation,
   json,
@@ -15,7 +12,6 @@ import {
   type Handler,
   returnToTab,
 } from './test/helpers.tsx'
-import { LocationProbe } from './test/LocationProbe.tsx'
 
 // 「かたまり 5：招待リンク」の、PR 前のレビューで見つかった穴をふさぐテスト（招待リンクを開く側）。
 //   - 「そのまま参加する」の印が、別の人・古い印で効いてしまう
@@ -179,14 +175,7 @@ describe('「そのまま参加する」の印が効くのは、そのリンク�
       [JOIN]: joined,
       ...mainScreen,
     })
-    render(
-      <StrictMode>
-        <MemoryRouter initialEntries={[INVITE_PATH]}>
-          <App />
-          <LocationProbe />
-        </MemoryRouter>
-      </StrictMode>,
-    )
+    renderApp(INVITE_PATH, { strict: true })
     await screen.findByRole('heading', { name: '新規登録' })
 
     await fillSignupAndSubmit(user)

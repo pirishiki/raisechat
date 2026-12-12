@@ -354,6 +354,14 @@ button.secondary {
   gap: 8px;
 }
 
+/* 一覧の人の行：24px のアバターと名前を横に並べる（S-05「アバター」）。 */
+.person-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .ws-dm-name {
   flex: 1;
   min-width: 0;
@@ -428,7 +436,38 @@ button.secondary {
 }
 
 .ws-me-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   font-weight: 600;
+}
+
+.ws-me-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 名前とステータスは、1 行に入らなければ「…」で省く（S-05「一覧の列」）。 */
+.ws-me-display,
+.ws-me-status {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-me-status {
+  font-weight: 400;
+}
+
+/* ステータスの絵文字（メンバーの札など）。 */
+.status-emoji {
+  margin-right: 4px;
+}
+
+.member-card-status {
+  margin: 4px 0 0;
   overflow-wrap: anywhere;
 }
 
@@ -648,21 +687,68 @@ button.secondary {
   }
 }
 
-/* アバター（画像がないので、表示名の最初の 1 文字の丸）。 */
-.msg-avatar,
+/* アバター（F-03。画面設計書「2. 見た目の決まり」の「アバター」）。画像は丸く切る。
+   画像がない人は、表示名の最初の 1 文字の丸。色は番号から 8 色（Q-203）。どれも白い文字との明るさの差が 4.5 以上。 */
+.avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  object-fit: cover;
+  overflow: hidden;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.avatar-24 {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.avatar-36 {
+  width: 36px;
+  height: 36px;
+  font-size: 16px;
+}
+
+.avatar-96 {
+  width: 96px;
+  height: 96px;
+  font-size: 40px;
+}
+
+.avatar-c0 {
+  background: #a23b72;
+}
+.avatar-c1 {
+  background: #9c4221;
+}
+.avatar-c2 {
+  background: #2f6f3e;
+}
+.avatar-c3 {
+  background: #2b6cb0;
+}
+.avatar-c4 {
+  background: #6b46c1;
+}
+.avatar-c5 {
+  background: #c53030;
+}
+.avatar-c6 {
+  background: #2c7a7b;
+}
+.avatar-c7 {
+  background: #4a5568;
+}
+
+/* 同じ人が続けて書いたときの、アバターの場所の空き（アバターと同じ幅）。 */
 .msg-avatar-space {
   flex: none;
   width: 36px;
-}
-
-.msg-avatar {
-  height: 36px;
-  border-radius: 50%;
-  background: var(--line-strong);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
 }
 
 .msg-content {
@@ -1107,7 +1193,7 @@ button.secondary {
 
 .mention-option {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-height: 36px;
   padding: 8px 10px;
@@ -1200,6 +1286,64 @@ button.secondary {
 
 .settings-section .alert-box {
   align-self: stretch;
+}
+
+/* S-08 のプロフィール（F-03）。欄は横いっぱいにし、長い名前は折り返す（省かない）。 */
+.profile-section .field {
+  align-self: stretch;
+}
+
+.profile-section .field input[type='text'] {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 480px;
+}
+
+.field-label {
+  display: block;
+  font-weight: 600;
+}
+
+.profile-avatar-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.profile-avatar-sample {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 96px;
+}
+
+.profile-avatar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profile-login-id {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.profile-section .profile-status-row .profile-status-text {
+  flex: 1;
+  min-width: 12em;
+}
+
+.profile-emoji-button {
+  min-height: 44px;
 }
 
 .invite-list {
@@ -1678,11 +1822,16 @@ button.danger-text {
   }
 
   /* 設定への入り口と、設定の画面の「戻る」と、自分の設定への入り口（左下の自分の名前）も、押せる高さを 44px 以上にする。 */
-  .ws-me-name,
   .ws-settings-link,
   .settings-page > p > a {
     display: inline-block;
     padding: 11px 8px;
+  }
+
+  /* 自分の行は、中を横に並べたまま（flex）、押せる高さだけ 44px 以上にする。 */
+  .ws-me-name {
+    min-height: 44px;
+    padding: 4px 8px;
   }
 
   .invite-main input {
@@ -1765,11 +1914,6 @@ button.danger-text {
   gap: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.member-card-head .msg-avatar {
-  flex: none;
-  width: 36px;
 }
 
 .member-card .field-error {

@@ -165,3 +165,41 @@ func checkDisplayName(name string) string {
 func isAssigned(r rune) bool {
 	return unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf, unicode.Co, unicode.Cs)
 }
+
+// CheckDisplayName は、表示名（names.Clean で直したあと）が決まりに合わないときに、画面に出す理由を返す
+// （合えば空）。プロフィールの保存（F-03）も、登録（F-01）と同じ決まり・同じ文を使う。
+func CheckDisplayName(name string) string {
+	return checkDisplayName(name)
+}
+
+// ステータスの文（F-03）の決まり：0〜50 文字。文字の決まりは表示名と同じで、空でもよい。
+const statusTextMaxChars = 50
+
+// 断るときの文は、表示名の文の「表示名」を「ステータス」に替えたもの（F-03「ステータスの文」）。
+const (
+	msgStatusTextTooLong      = "ステータスは 50 文字までにしてください"
+	msgStatusTextTooBig       = "ステータスのデータが大きすぎます。絵文字や記号を減らしてください"
+	msgStatusTextTooManyMarks = "ステータスに、記号を重ねすぎた文字があります"
+	msgStatusTextControl      = "ステータスに、改行などの見えない文字や、空白に見える文字は使えません"
+)
+
+// CheckStatusText は、ステータスの文（names.Clean で直したあと）が決まりに合わないときに、理由を返す（合えば空）。
+func CheckStatusText(text string) string {
+	if text == "" {
+		// 空は「ステータスの文なし」。
+		return ""
+	}
+	switch names.Check(text, statusTextMaxChars) {
+	case names.OK:
+		return ""
+	case names.TooLong:
+		return msgStatusTextTooLong
+	case names.TooBig:
+		return msgStatusTextTooBig
+	case names.TooManyMarks:
+		return msgStatusTextTooManyMarks
+	default:
+		// names.Invisible（見える文字がない・見えない文字が入っている）と、あとから足された理由。断る側に入れる。
+		return msgStatusTextControl
+	}
+}

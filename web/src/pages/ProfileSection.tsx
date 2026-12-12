@@ -1,0 +1,888 @@
+// S-08 自分の設定の「プロフィール」のまとまり（機能定義書の F-03、画面設計書の S-08。Q-199〜Q-211）。
+//
+// 欄は「サーバーの値（base）」と「この画面で変えている値（下書き）」を別に持つ。
+//   - 変えた欄＝下書きが base と違う欄。「保存する」は、変えた欄だけを送る（Q-200）。
+//   - ほかのタブで変わった（知らせ profile）ら、base を新しくし、この画面でまだ変えていない欄だけ新しい値にする。
+//   - 保存できたら base を返事の値にし、送った欄は返事の値（前後の空白を取ったあと）に直す。
+//     ただし、返事を待つ間にまた書き換えた欄は、書き換えたほうを残す（黙って消さない）。
+// アバターの下書きは「そのまま」「アップロードしたもの（保存前）」「外す」の 3 つ。
+// 保存前のアップロードは 1 人 1 つで、新しいアップロードが終わるとサーバーが前のものを消す（Q-207）。
+// 保存しないで離れるとき・「画像を外す」のときは、使わなくなったアップロードを消すよう頼む。
+
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useBlocker } from 'react-router'
+import type { User } from '../api/auth.ts'
+import { isAbortError } from '../api/client.ts'
+import {
+  deleteAvatarUpload,
+  deleteAvatarUploadOnUnload,
+  getMyProfile,
+  saveProfile,
+  uploadAvatar,
+  type AvatarUploadHandle,
+  type Profile,
+  type ProfileChanges,
+} from '../api/profiles.ts'
+import { Avatar } from '../components/Avatar.tsx'
+import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
+import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
+import { actionErrorMessage } from '../lib/actionError.ts'
+import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import { useRoster } from '../lib/roster.tsx'
+import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useRealtime } from '../realtime/context.ts'
+
+// 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
+const TEXT = {
+  hint: 'JPEG・PNG・WebP、5MB まで。真ん中を正方形に切って使います。',
+  idFixed: 'ユーザー ID は変えられません。',
+  noChange: '変えたところはありません。',
+  waitUpload: 'アップロードが終わると保存できます。',
+  waitSave: '保存が終わると、画像を変えられます。',
+  uploading: 'アップロードしています…',
+  picked: '画像を選びました。保存すると使われます。',
+  saving: '保存しています…',
+  saved: '保存しました。',
+  saveNetwork: '保存できませんでした。通信を確かめて、もう一度押してください。',
+  saveServer: '保存できませんでした。少ししてから、もう一度押してください。',
+  upNetwork: 'アップロードできませんでした。通信を確かめて、もう一度試してください。',
+  upServer: 'アップロードできませんでした。少ししてから、もう一度試してください。',
+  unsupported: 'この種類の画像は使えません（JPEG・PNG・WebP）。',
+  tooLarge: '画像が大きすぎます（5MB まで）。',
+  unavailable: '選んだ画像が使えなくなりました。もう一度選んでください。',
+  leaveConfirm: '保存していない変更があります。移ると消えます。',
+} as const
+
+// 5MB（5,242,880 バイト）まで（F-03「アバター画像」）。
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024
+const AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const AVATAR_EXTENSIONS = /\.(jpe?g|png|webp)$/i
+
+// 画面が先に確かめる（種類の名前と大きさだけ。縦横はサーバーだけが確かめる）。通れば null、だめなら断りの文。
+function checkAvatarFile(file: File): string | null {
+  // 種類の名前がない（OS が付けなかった）ときは、名前の最後で見る。中身はサーバーが確かめる。
+  const typeOk = file.type === '' ? AVATAR_EXTENSIONS.test(file.name) : AVATAR_TYPES.includes(file.type)
+  if (!typeOk) {
+    return TEXT.unsupported
+  }
+  if (file.size > MAX_AVATAR_BYTES) {
+    return TEXT.tooLarge
+  }
+  return null
+}
+
+// もう一度送っても通らない、サーバーの断り（種類・大きさ・縦横）。「もう一度」を出さない。
+const FINAL_UPLOAD_CODES = new Set(['avatar_unsupported', 'avatar_too_large', 'avatar_too_many_pixels'])
+
+type AvatarDraft = { kind: 'keep' } | { kind: 'upload'; id: number; previewUrl: string } | { kind: 'remove' }
+
+type Draft = { name: string; emoji: string; text: string; avatar: AvatarDraft }
+
+type FieldErrors = { display_name?: string; status_emoji?: string; status_text?: string }
+
+// アップロードの様子。failed の retry は「もう一度」で送り直すファイル（null なら「もう一度」を出さない）。
+type UploadState =
+  | { status: 'idle' }
+  | { status: 'uploading'; progress: number }
+  | { status: 'failed'; message: string; retry: File | null }
+
+type LoadState = { status: 'loading' } | { status: 'error'; failure: LoadFailure } | { status: 'ready' }
+
+function draftOf(p: Profile): Draft {
+  return { name: p.displayName, emoji: p.statusEmoji, text: p.statusText, avatar: { kind: 'keep' } }
+}
+
+// 変えた欄があるか。
+function changedFields(base: Profile, d: Draft): ProfileChanges {
+  const c: ProfileChanges = {}
+  if (d.name !== base.displayName) {
+    c.displayName = d.name
+  }
+  if (d.emoji !== base.statusEmoji) {
+    c.statusEmoji = d.emoji
+  }
+  if (d.text !== base.statusText) {
+    c.statusText = d.text
+  }
+  if (d.avatar.kind === 'upload') {
+    c.avatar = { uploadId: d.avatar.id }
+  } else if (d.avatar.kind === 'remove' && base.avatarUrl !== null) {
+    c.avatar = { remove: true }
+  }
+  return c
+}
+
+// rebaseDraft は、サーバーの新しい値（next）を、入力中の下書き（d）に当てる（Q-200・Q-208）。
+// 欄ごとに：
+//   - 送った欄（sentDraft があり、送ったときから書き換えていない）→ next の値に直す
+//   - 変えていない欄（今の base（cur）と同じ）→ next の値に替える（ほかのタブの変更を取りこむ）
+//   - それ以外（入力中に書き換えた）→ 入力を残す
+// 送らなかった欄を古いまま残すと、次の保存で、ほかのタブの変更を黙って消すため。
+function rebaseDraft(d: Draft, cur: Profile, next: Profile, sentDraft: Draft | null, sent: ProfileChanges | null): Draft {
+  const pick = (mine: string, curVal: string, nextVal: string, wasSent: boolean, sentVal: string | undefined) => {
+    if (wasSent) {
+      // 送った欄は、送ったときのままなら返事の値。返事を待つ間に書き換えた（前の値に打ち直した、もふくむ）なら、
+      // 入力を残す（前の値に戻したのを「変えていない」と見て、送った値で上書きしない）。
+      return mine === sentVal ? nextVal : mine
+    }
+    return mine === curVal ? nextVal : mine
+  }
+  return {
+    name: pick(d.name, cur.displayName, next.displayName, sent?.displayName !== undefined, sentDraft?.name),
+    emoji: pick(d.emoji, cur.statusEmoji, next.statusEmoji, sent?.statusEmoji !== undefined, sentDraft?.emoji),
+    text: pick(d.text, cur.statusText, next.statusText, sent?.statusText !== undefined, sentDraft?.text),
+    avatar: sentDraft !== null && sameAvatar(d.avatar, sentDraft.avatar) ? { kind: 'keep' } : d.avatar,
+  }
+}
+
+function sameAvatar(a: AvatarDraft, b: AvatarDraft): boolean {
+  if (a.kind !== b.kind) {
+    return false
+  }
+  return a.kind !== 'upload' || (b.kind === 'upload' && a.id === b.id)
+}
+
+
+export function ProfileSection({ user }: { user: User }) {
+  const roster = useRoster()
+  const { subscribe } = useRealtime()
+  const aliveRef = useAliveRef()
+  const [load, setLoad] = useState<LoadState>({ status: 'loading' })
+  const [base, setBase] = useState<Profile | null>(null)
+  const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' } })
+  const [upload, setUpload] = useState<UploadState>({ status: 'idle' })
+  // アバターの下の文（画面が先に断った・使えなくなった）。アップロードの失敗は upload の failed に持つ。
+  const [avatarError, setAvatarError] = useState<string | null>(null)
+  // 「画像を選びました。保存すると使われます。」を出しているか。
+  const [picked, setPicked] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [saveError, setSaveError] = useState<string | null>(null)
+  // 絵文字を選ぶ部品を開いたボタン（開いていなければ null）。
+  const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
+  const [reloadCount, setReloadCount] = useState(0)
+
+  // 返事が届いたときに今の値を読むための写し（返事を待つ間に書き換えた欄を、黙って消さないため）。
+  const baseRef = useRef<Profile | null>(null)
+  const draftRef = useRef(draft)
+  useLayoutEffect(() => {
+    baseRef.current = base
+    draftRef.current = draft
+  })
+  // 2 回押しを止める（画面の書き換えを待たずに止める）。
+  const savingRef = useRef(false)
+  // 進んでいるアップロード（やめる・画面を離れるときに止める）。
+  const uploadRef = useRef<AvatarUploadHandle | null>(null)
+  // 保存前のアップロードの番号（離れるときに消すよう頼む）。保存した・外した・頼んだら null。
+  const draftUploadIdRef = useRef<number | null>(null)
+  // 移ろうとしたときにフォーカスがあったもの（「残る」で戻す先）。
+  const leaveFromRef = useRef<HTMLElement | null>(null)
+
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  const textRef = useRef<HTMLInputElement | null>(null)
+  const emojiRef = useRef<HTMLButtonElement | null>(null)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const fileButtonRef = useRef<HTMLButtonElement | null>(null)
+  const leaveTextRef = useRef<HTMLParagraphElement | null>(null)
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
+  const ids = useId()
+
+  // ---- 読む ----
+  // 読んでいる途中に、ほかのタブで変わった・つなぎ直した知らせが来たか（来たら、読み終わったあとにもう一度読む）。
+  // 先に読み始めた返事は、知らせの前の古い値かもしれないため（「知らせを受け取り始めたあとで読む」）。
+  const staleRef = useRef(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    function attempt() {
+      staleRef.current = false
+      getMyProfile(controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) {
+            return
+          }
+          if (!res.ok) {
+            setLoad({ status: 'error', failure: loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined) })
+            return
+          }
+          if (staleRef.current) {
+            // 読んでいる間に変わった：この返事は古いかもしれないので、読み直す。
+            attempt()
+            return
+          }
+          roster?.apply(res.data)
+          baseRef.current = res.data
+          setBase(res.data)
+          setDraft(draftOf(res.data))
+          setLoad({ status: 'ready' })
+        })
+        .catch((err: unknown) => {
+          if (!isAbortError(err) && !controller.signal.aborted) {
+            setLoad({ status: 'error', failure: 'network' })
+          }
+        })
+    }
+    attempt()
+    return () => controller.abort()
+  }, [reloadCount, roster])
+
+  // ほかのタブで変わった（自分の profile の知らせ）・つなぎ直した（resync）：読み直して、変えていない欄だけ替える。
+  // 読み直しに失敗したら、少し待って 3 回まで読み直す（そのままにすると、次の知らせまで古い値のままになるため）。
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current)
+      }
+    },
+    [],
+  )
+  const refreshFromServer = useCallback(() => {
+    if (baseRef.current === null) {
+      // まだ読んでいる途中：読み終わったあとに読み直す。
+      staleRef.current = true
+      return
+    }
+    if (refreshTimerRef.current !== null) {
+      // 待っている読み直しは、今から読むので要らない。
+      clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = null
+    }
+    const run = (tries: number) => {
+      const retry = () => {
+        if (aliveRef.current && tries < 3) {
+          refreshTimerRef.current = setTimeout(() => {
+            refreshTimerRef.current = null
+            run(tries + 1)
+          }, 2000 * (tries + 1))
+        }
+      }
+      void getMyProfile()
+        .then((res) => {
+          if (!aliveRef.current) {
+            return
+          }
+          if (!res.ok) {
+            retry()
+            return
+          }
+          const p = res.data
+          roster?.apply(p)
+          const cur = baseRef.current
+          // 行き違いで届いた古い返事では書き換えない（Q-208）。
+          if (cur === null || p.version <= cur.version) {
+            return
+          }
+          setDraft((d) => rebaseDraft(d, cur, p, null, null))
+          // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
+          baseRef.current = p
+          setBase(p)
+        })
+        .catch(() => retry())
+    }
+    run(0)
+  }, [aliveRef, roster])
+  useEffect(
+    () =>
+      subscribe((event) => {
+        if ((event.type === 'profile' && event.userId === user.id) || event.type === 'resync') {
+          refreshFromServer()
+        }
+      }),
+    [subscribe, user.id, refreshFromServer],
+  )
+
+  const changes = base === null ? {} : changedFields(base, draft)
+  const uploading = upload.status === 'uploading'
+  // 変えた欄がある（アップロードの途中も、選んだ画像を捨てることになるので、変えたものとして扱う）。
+  const dirty = Object.keys(changes).length > 0 || uploading
+  const dirtyRef = useRef(dirty)
+  useLayoutEffect(() => {
+    dirtyRef.current = dirty
+  })
+
+  // ---- 離れる ----
+  // 保存前のアップロードを捨てる（アップロードの途中ならやめ、できていたら消すよう頼む）。
+  const discardUpload = useCallback(() => {
+    uploadRef.current?.abort()
+    uploadRef.current = null
+    const id = draftUploadIdRef.current
+    draftUploadIdRef.current = null
+    if (id !== null) {
+      deleteAvatarUpload(id)
+    }
+  }, [])
+
+  // 画面が消える（ほかの画面へ移った・ログアウトした）：途中のアップロードをやめ、保存前のものを消すよう頼む。
+  useEffect(() => () => discardUpload(), [discardUpload])
+
+  // タブを閉じる・読み込み直す：変えた欄があればブラウザの確かめ。閉じたら保存前のものを消すよう頼む。
+  useEffect(() => {
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      if (dirtyRef.current) {
+        e.preventDefault()
+        // 古いブラウザは returnValue で確かめを出す。
+        e.returnValue = ''
+      }
+    }
+    function onPageHide() {
+      const id = draftUploadIdRef.current
+      if (id !== null) {
+        deleteAvatarUploadOnUnload(id)
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [])
+
+  // アプリの中の移動（「戻る」「設定へ」などのリンク・ブラウザの「戻る」・プログラムからの移動）は、
+  // 変えた欄があれば、移る前に止めて確かめる（F-03「アプリの中の移動」・Q-226）。
+  // 移ろうとしたときにフォーカスがあったもの（押したリンク）を覚え、「残る」でそこへ戻す。
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    const moving =
+      currentLocation.pathname !== nextLocation.pathname ||
+      currentLocation.search !== nextLocation.search ||
+      currentLocation.hash !== nextLocation.hash
+    if (!moving || !dirtyRef.current) {
+      return false
+    }
+    leaveFromRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    return true
+  })
+  // 保存の返事を待っている間は、確かめを出さずに保存が終わるのを待つ（下の効果で、終わったら決める）。
+  // 保存中に「移る」で保存前の画像を消すと、保存と消すのが先着の争いになり、「移ると消えます」なのに保存されることがあるため。
+  const leaving = blocker.state === 'blocked' && !saving
+  useEffect(() => {
+    // 保存が終わって、もう変えた欄がなければ（全部保存できた）、確かめずにそのまま移る。
+    if (blocker.state === 'blocked' && !saving && !dirty) {
+      leaveFromRef.current = null
+      blocker.proceed()
+    }
+  }, [blocker, saving, dirty])
+
+  // 確かめを開いたら、フォーカスを確かめの文へ。
+  useEffect(() => {
+    if (leaving) {
+      leaveTextRef.current?.focus()
+    }
+  }, [leaving])
+
+  function closeLeave() {
+    if (blocker.state !== 'blocked') {
+      return
+    }
+    blocker.reset()
+    const target = leaveFromRef.current
+    leaveFromRef.current = null
+    // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。
+    if (target !== null && target.isConnected && target !== document.body) {
+      target.focus()
+    } else {
+      headingRef.current?.focus()
+    }
+  }
+
+  function confirmLeave() {
+    if (blocker.state !== 'blocked') {
+      return
+    }
+    leaveFromRef.current = null
+    // 変えた欄を捨てる。保存前のアップロードは消すよう頼み、途中のものはやめる。
+    discardUpload()
+    blocker.proceed()
+  }
+
+  function onLeaveKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      e.stopPropagation()
+      closeLeave()
+    }
+  }
+
+  // ---- 欄を変える ----
+  // どこかの欄を変えたら、「保存しました。」は消す（S-08）。
+  function edit(next: Partial<Draft>) {
+    setSaved(false)
+    setDraft((d) => ({ ...d, ...next }))
+  }
+
+  function closePicker(emoji: string | null, reason: PickerCloseReason) {
+    setPickerAnchor(null)
+    if (emoji !== null) {
+      edit({ emoji })
+      setFieldErrors((f) => ({ ...f, status_emoji: undefined }))
+    }
+    if (emoji !== null || reason === 'esc') {
+      emojiRef.current?.focus()
+    } else if (reason === 'outside') {
+      refocusAfterOutsidePress(() => emojiRef.current?.focus({ preventScroll: true }))
+    }
+  }
+
+  // ---- アバター ----
+  function startUpload(file: File) {
+    setAvatarError(null)
+    setPicked(false)
+    setSaved(false)
+    uploadRef.current?.abort()
+    const handle = uploadAvatar(file, (ratio) => {
+      if (uploadRef.current === handle) {
+        setUpload({ status: 'uploading', progress: ratio })
+      }
+    })
+    uploadRef.current = handle
+    setUpload({ status: 'uploading', progress: 0 })
+    void handle.result.then((res) => {
+      // やめた・次のアップロードに替わったものの返事は使わない。
+      if (uploadRef.current !== handle || !aliveRef.current) {
+        return
+      }
+      uploadRef.current = null
+      if ('aborted' in res) {
+        setUpload({ status: 'idle' })
+        return
+      }
+      if (res.ok) {
+        // 前の保存前のアップロードは、サーバーが消したので頼まない（F-03「画像を選び直したとき」）。
+        draftUploadIdRef.current = res.data.id
+        setUpload({ status: 'idle' })
+        setDraft((d) => ({ ...d, avatar: { kind: 'upload', id: res.data.id, previewUrl: res.data.previewUrl } }))
+        setPicked(true)
+        return
+      }
+      const err = res.error
+      if (err.kind === 'network') {
+        setUpload({ status: 'failed', message: TEXT.upNetwork, retry: file })
+      } else if (err.status >= 500) {
+        setUpload({ status: 'failed', message: TEXT.upServer, retry: file })
+      } else if (FINAL_UPLOAD_CODES.has(err.code)) {
+        setUpload({ status: 'failed', message: err.message !== '' ? err.message : TEXT.unsupported, retry: null })
+      } else {
+        setUpload({ status: 'failed', message: actionErrorMessage(err, TEXT.upServer), retry: null })
+      }
+    })
+  }
+
+  function onFileChange() {
+    const input = fileRef.current
+    const file = input?.files?.[0]
+    if (input !== null) {
+      // 同じファイルをもう一度選んでも、変わったと分かるよう空にする。
+      input.value = ''
+    }
+    if (file === undefined) {
+      return
+    }
+    const problem = checkAvatarFile(file)
+    if (problem !== null) {
+      setUpload({ status: 'idle' })
+      setPicked(false)
+      setAvatarError(problem)
+      return
+    }
+    startUpload(file)
+  }
+
+  function onPickButton() {
+    if (savingRef.current) {
+      // 保存の返事を待つ間は変えない（返事で見本が決まるため。理由はボタンの下に出す）。
+      return
+    }
+    if (uploading) {
+      // 「アップロードをやめる」：送るのをやめ、見本を前の画像のまま（下書きは替えていない）にする。
+      uploadRef.current?.abort()
+      uploadRef.current = null
+      setUpload({ status: 'idle' })
+      return
+    }
+    fileRef.current?.click()
+  }
+
+  function removeImage() {
+    if (savingRef.current) {
+      return
+    }
+    // 選んだばかりの保存前のアップロードは、もう使わないので消すよう頼む。
+    const id = draftUploadIdRef.current
+    draftUploadIdRef.current = null
+    if (id !== null) {
+      deleteAvatarUpload(id)
+    }
+    setPicked(false)
+    setAvatarError(null)
+    edit({ avatar: base !== null && base.avatarUrl !== null ? { kind: 'remove' } : { kind: 'keep' } })
+    // ボタンが消えるので、フォーカスを「画像を選ぶ」へ。
+    requestAnimationFrame(() => fileButtonRef.current?.focus())
+  }
+
+  // ---- 保存 ----
+  async function save() {
+    if (savingRef.current || base === null || uploading || !dirty) {
+      return
+    }
+    const sent = changedFields(base, draft)
+    const sentDraft = draft
+    savingRef.current = true
+    setSaving(true)
+    setSaveError(null)
+    setSaved(false)
+    let res
+    try {
+      res = await saveProfile(sent)
+    } catch {
+      res = { ok: false as const, error: { kind: 'network' as const } }
+    }
+    savingRef.current = false
+    if (!aliveRef.current) {
+      return
+    }
+    setSaving(false)
+    if (res.ok) {
+      const p = res.data
+      roster?.apply(p)
+      // 返事を待つ間に、ほかのタブの保存のあとの値（版が大きい）を読み直していたら、そちらを正にする（Q-208）。
+      // 古い返事で base を戻すと、フォームがサーバーとちがう値のまま「変えていない」扱いになるため。
+      const cur = baseRef.current ?? p
+      const next = p.version >= cur.version ? p : cur
+      // 送った欄は返事（か、もっと新しい値）に直す。送らなかった欄も、変えていなければ新しい値に替える。
+      // 返事を待つ間に書き換えた欄は、書き換えたほうを残す（rebaseDraft）。
+      setDraft((d) => rebaseDraft(d, cur, next, sentDraft, sent))
+      baseRef.current = next
+      setBase(next)
+      if (sentDraft.avatar.kind === 'upload' && draftUploadIdRef.current === sentDraft.avatar.id) {
+        // そのアップロードはアバターになった（消すよう頼まない）。
+        draftUploadIdRef.current = null
+      }
+      setFieldErrors({})
+      setPicked(false)
+      setAvatarError(null)
+      setSaved(true)
+      return
+    }
+    const err = res.error
+    if (err.kind === 'http' && err.code === 'validation' && err.fields !== undefined) {
+      const f: FieldErrors = {
+        display_name: err.fields.display_name,
+        status_emoji: err.fields.status_emoji,
+        status_text: err.fields.status_text,
+      }
+      setFieldErrors(f)
+      // 最初の断りの欄へフォーカス（上から：表示名 → 絵文字 → 文）。
+      if (f.display_name !== undefined) {
+        nameRef.current?.focus()
+      } else if (f.status_emoji !== undefined) {
+        emojiRef.current?.focus()
+      } else if (f.status_text !== undefined) {
+        textRef.current?.focus()
+      }
+      if (Object.values(f).some((v) => v !== undefined)) {
+        return
+      }
+    }
+    if (err.kind === 'http' && err.code === 'avatar_upload_unavailable') {
+      // 見本を保存前のアバターに戻し、見本の下に文。ほかの欄の入力は残す（保存全体が断られた）。
+      draftUploadIdRef.current = null
+      setPicked(false)
+      setDraft((d) => (sameAvatar(d.avatar, sentDraft.avatar) ? { ...d, avatar: { kind: 'keep' } } : d))
+      setAvatarError(TEXT.unavailable)
+      // 断られた欄（アバター）へフォーカス（S-08「断られた最初の欄」。アバターは一番上の欄）。
+      fileButtonRef.current?.focus()
+      return
+    }
+    setFieldErrors({})
+    if (err.kind === 'network') {
+      setSaveError(TEXT.saveNetwork)
+    } else if (err.status >= 500) {
+      setSaveError(TEXT.saveServer)
+    } else {
+      setSaveError(actionErrorMessage(err, TEXT.saveServer))
+    }
+  }
+
+  // ---- 見た目 ----
+  const headingId = `${ids}-heading`
+  if (load.status !== 'ready' || base === null) {
+    return (
+      <section className="settings-section" aria-labelledby={headingId}>
+        {/* tabIndex -1：「もう一度試す」が消えたときのフォーカスの行き先（Tab では止まらない）。 */}
+        <h2 id={headingId} ref={headingRef} tabIndex={-1}>
+          プロフィール
+        </h2>
+        {load.status === 'error' ? (
+          <>
+            <p role="alert" className="alert-box">
+              {loadFailureMessage(load.failure)}
+            </p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                // 押したボタンは消えるので、フォーカスを見出しへ移す。
+                headingRef.current?.focus()
+                setLoad({ status: 'loading' })
+                setReloadCount((n) => n + 1)
+              }}
+            >
+              もう一度試す
+            </button>
+          </>
+        ) : (
+          <p className="sub">読み込んでいます…</p>
+        )}
+      </section>
+    )
+  }
+
+  const shownUrl = draft.avatar.kind === 'upload' ? draft.avatar.previewUrl : draft.avatar.kind === 'remove' ? null : base.avatarUrl
+  const hasImage = shownUrl !== null
+  const saveBlocked = saving || uploading || !dirty
+  const saveReasonId = `${ids}-save-reason`
+  const avatarWaitId = `${ids}-avatar-wait`
+  const saveReason = uploading ? TEXT.waitUpload : !dirty && !saving ? TEXT.noChange : null
+  const nameErrorId = `${ids}-name-error`
+  const textErrorId = `${ids}-text-error`
+  const emojiErrorId = `${ids}-emoji-error`
+  const avatarErrorText = upload.status === 'failed' ? upload.message : avatarError
+  const statusLine = uploading ? TEXT.uploading : picked ? TEXT.picked : ''
+  const percent = upload.status === 'uploading' ? Math.round(upload.progress * 100) : 0
+
+  return (
+    <section className="settings-section profile-section" aria-labelledby={headingId}>
+      <h2 id={headingId} ref={headingRef} tabIndex={-1}>
+        プロフィール
+      </h2>
+
+      {/* 1. アバター */}
+      <div className="profile-avatar-row">
+        <div className="profile-avatar-sample">
+          {uploading && (
+            <div
+              className="attach-progress"
+              role="progressbar"
+              aria-label="アップロードの進み具合"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent}
+            >
+              <span style={{ width: `${percent}%` }} />
+            </div>
+          )}
+          <Avatar
+            userId={base.id}
+            displayName={base.displayName}
+            avatarUrl={base.avatarUrl}
+            src={shownUrl}
+            size={96}
+            label={`アバター（${base.displayName}）`}
+          />
+        </div>
+        <div className="profile-avatar-actions">
+          <div className="invite-actions">
+            <button
+              type="button"
+              className="secondary"
+              ref={fileButtonRef}
+              onClick={onPickButton}
+              aria-disabled={saving || undefined}
+              aria-describedby={saving ? avatarWaitId : undefined}
+            >
+              {uploading ? 'アップロードをやめる' : '画像を選ぶ'}
+            </button>
+            {hasImage && !uploading && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={removeImage}
+                aria-disabled={saving || undefined}
+                aria-describedby={saving ? avatarWaitId : undefined}
+              >
+                画像を外す
+              </button>
+            )}
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            hidden
+            tabIndex={-1}
+            onChange={onFileChange}
+          />
+          {saving && (
+            <p id={avatarWaitId} className="sub">
+              {TEXT.waitSave}
+            </p>
+          )}
+          <p className="sub">{TEXT.hint}</p>
+        </div>
+      </div>
+      <p role="status" className="sub status-line">
+        {statusLine}
+      </p>
+      {avatarErrorText !== null && (
+        <div>
+          <p className="field-error" role="alert">
+            {avatarErrorText}
+          </p>
+          {upload.status === 'failed' && upload.retry !== null && (
+            <button
+              type="button"
+              className="secondary"
+              aria-disabled={saving || undefined}
+              aria-describedby={saving ? avatarWaitId : undefined}
+              onClick={() => {
+                if (upload.status === 'failed' && upload.retry !== null && !savingRef.current) {
+                  // 「もう一度」は消えるので、フォーカスを「アップロードをやめる」（同じボタン）へ。
+                  fileButtonRef.current?.focus()
+                  startUpload(upload.retry)
+                }
+              }}
+            >
+              もう一度
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 2. ユーザー ID（変えられない） */}
+      <div className="field">
+        <span className="field-label">ユーザー ID</span>
+        <p className="profile-login-id">
+          <span>@{base.loginId}</span> <span className="sub">{TEXT.idFixed}</span>
+        </p>
+      </div>
+
+      {/* 3. 表示名 */}
+      <div className="field">
+        <label htmlFor={`${ids}-name`}>表示名</label>
+        <input
+          id={`${ids}-name`}
+          ref={nameRef}
+          type="text"
+          value={draft.name}
+          autoComplete="nickname"
+          onChange={(e) => {
+            edit({ name: e.target.value })
+          }}
+          aria-invalid={fieldErrors.display_name !== undefined}
+          aria-describedby={fieldErrors.display_name !== undefined ? nameErrorId : undefined}
+        />
+        {fieldErrors.display_name !== undefined && (
+          <p id={nameErrorId} className="field-error" role="alert">
+            {fieldErrors.display_name}
+          </p>
+        )}
+      </div>
+
+      {/* 4. ステータス（絵文字と文） */}
+      <div className="field">
+        <span className="field-label" id={`${ids}-status-label`}>
+          ステータス
+        </span>
+        <div className="profile-status-row">
+          <button
+            type="button"
+            className="secondary profile-emoji-button"
+            ref={emojiRef}
+            aria-label={draft.emoji !== '' ? `ステータスの絵文字：${draft.emoji}` : undefined}
+            aria-expanded={pickerAnchor !== null}
+            aria-describedby={fieldErrors.status_emoji !== undefined ? emojiErrorId : undefined}
+            onClick={(e) => setPickerAnchor(pickerAnchor === null ? e.currentTarget : null)}
+          >
+            {draft.emoji !== '' ? draft.emoji : '絵文字を選ぶ'}
+          </button>
+          {draft.emoji !== '' && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                edit({ emoji: '' })
+                // ボタンが消えるので、絵文字のボタンへ。
+                emojiRef.current?.focus()
+              }}
+            >
+              絵文字を外す
+            </button>
+          )}
+          <input
+            ref={textRef}
+            type="text"
+            className="profile-status-text"
+            value={draft.text}
+            placeholder="例：会議中"
+            aria-label="ステータスの文"
+            onChange={(e) => edit({ text: e.target.value })}
+            aria-invalid={fieldErrors.status_text !== undefined}
+            aria-describedby={fieldErrors.status_text !== undefined ? textErrorId : undefined}
+          />
+        </div>
+        {fieldErrors.status_emoji !== undefined && (
+          <p id={emojiErrorId} className="field-error" role="alert">
+            {fieldErrors.status_emoji}
+          </p>
+        )}
+        {fieldErrors.status_text !== undefined && (
+          <p id={textErrorId} className="field-error" role="alert">
+            {fieldErrors.status_text}
+          </p>
+        )}
+      </div>
+      {pickerAnchor !== null && (
+        <EmojiPicker
+          anchor={pickerAnchor}
+          onPick={(emoji) => closePicker(emoji, 'esc')}
+          onClose={(reason) => closePicker(null, reason)}
+        />
+      )}
+
+      {/* 保存しないで離れるときの確かめ（「保存する」の上。S-08） */}
+      {leaving && (
+        <div className="invite-confirm" onKeyDown={onLeaveKeyDown}>
+          <p ref={leaveTextRef} tabIndex={-1}>
+            {TEXT.leaveConfirm}
+          </p>
+          <div className="invite-actions">
+            <button type="button" className="danger" onClick={confirmLeave}>
+              移る
+            </button>
+            <button type="button" className="secondary" onClick={closeLeave}>
+              残る
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 5. 保存する */}
+      {saveError !== null && (
+        <p role="alert" className="alert-box">
+          {saveError}
+        </p>
+      )}
+      <p role="status" className="sub status-line">
+        {saved ? TEXT.saved : ''}
+      </p>
+      <div>
+        <button
+          type="button"
+          className="primary"
+          aria-disabled={saveBlocked}
+          aria-describedby={saveReason !== null ? saveReasonId : undefined}
+          onClick={() => void save()}
+        >
+          {saving ? TEXT.saving : '保存する'}
+        </button>
+        {saveReason !== null && (
+          // 「変えたところはありません。」は読み上げだけ（見た目は押せない形で分かる）。アップロード中の文は見せる（F-03）。
+          <p id={saveReasonId} className={uploading ? 'sub' : 'visually-hidden'}>
+            {saveReason}
+          </p>
+        )}
+      </div>
+    </section>
+  )
+}

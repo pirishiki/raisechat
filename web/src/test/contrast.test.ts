@@ -52,6 +52,27 @@ describe('G. 明るさの差（4.5 以上）', () => {
   }
 })
 
+// 頭文字の丸の 8 色（画面設計書「2. 見た目の決まり」の「アバター」・Q-203）。どれも白い文字が読める濃さ。
+describe('G2. 頭文字の丸の色（白い文字と 4.5 以上）', () => {
+  function hex(h: string): [number, number, number] {
+    const n = parseInt(h, 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  }
+  it('G2 丸の文字は白（#ffffff）', () => {
+    const m = css.match(/\.avatar\s*\{([^}]*)\}/)
+    expect(m?.[1]).toMatch(/color:\s*#ffffff\s*;/)
+  })
+  for (let i = 0; i < 8; i++) {
+    it(`G2 .avatar-c${i} の地と白い文字は 4.5 以上`, () => {
+      const m = css.match(new RegExp(`\\.avatar-c${i}\\s*\\{\\s*background:\\s*#([0-9a-fA-F]{6})\\s*;`))
+      expect(m, `.avatar-c${i} の background が 6 桁の #色 で見つからない`).not.toBeNull()
+      const bg = luminance(hex((m as RegExpMatchArray)[1]))
+      const white = luminance([255, 255, 255])
+      expect((white + 0.05) / (bg + 0.05)).toBeGreaterThanOrEqual(4.5)
+    })
+  }
+})
+
 describe('H. コピー', () => {
   it('H .visually-hidden に user-select: none がある', () => {
     const m = css.match(/\.visually-hidden\s*\{([^}]*)\}/)

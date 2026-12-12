@@ -338,3 +338,24 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
     expect(gone, '使わなくなった文は、上の一覧からも消す').toEqual([])
   })
 })
+
+describe('XHR でアップロードするときは、送り終えたあと（upload.onload）を分けて扱う', () => {
+  // なぜ：「進まない 30 秒」の時計は、本文を送っている間だけのもの。送り終えたあとは、サーバーが受け取って
+  // 作っている間も進み具合の知らせが来ないので、同じ時計で切ると、作っている途中で失敗にしてしまう
+  // （添付のかたまり 14・アバターのかたまり 15 で、同じ指摘が 2 回続いた）。
+  // 送り終えたら、返事を待つ時計に替える・返事を捨てない、などを upload.onload で決めること。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const all = { ...sources, ...tsSources }
+
+  it('進み具合（upload.onprogress）を見ているファイルは、送り終えた（upload.onload）も見ている', () => {
+    const uploaders = Object.entries(all).filter(([, text]) => /\.upload\.onprogress\s*=/.test(text))
+    // アップロードする所が見つからないなら、この検査は何も確かめていない（名前を変えたら直す）。
+    expect(uploaders.map(([p]) => p).sort()).toEqual(['../api/attachments.ts', '../api/profiles.ts'])
+    const missing = uploaders.filter(([, text]) => !/\.upload\.onload\s*=/.test(text)).map(([p]) => p)
+    expect(missing, '送り終えたあとの扱い（xhr.upload.onload）がない').toEqual([])
+  })
+})

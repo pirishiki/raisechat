@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
-import { firstChar } from '../lib/firstChar.ts'
+import { Avatar } from '../components/Avatar.tsx'
+import { usePerson } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
@@ -44,6 +45,8 @@ export function MemberCard({
   const cardRef = useRef<HTMLDivElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
   const aliveRef = useAliveRef()
+  // 名前・アバター・ステータスは名簿から（札を開いている間に変わっても、新しいものになる。F-03「反映」）。
+  const shown = usePerson(person.id, { displayName: person.displayName, loginId: person.loginId })
 
   // 開いたら、「メッセージを送る」へ（自分の札では、札そのものへ）フォーカスを移す。
   useEffect(() => {
@@ -110,7 +113,7 @@ export function MemberCard({
       className="member-card"
       ref={cardRef}
       role="group"
-      aria-label={`${person.displayName}さんの札`}
+      aria-label={`${shown.displayName}さんの札`}
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -120,14 +123,19 @@ export function MemberCard({
       }}
     >
       <div className="member-card-head">
-        <span className="msg-avatar" aria-hidden="true">
-          {firstChar(person.displayName)}
-        </span>
+        <Avatar userId={shown.id} displayName={shown.displayName} avatarUrl={shown.avatarUrl} size={36} />
         <span>
-          <strong>{person.displayName}</strong>
-          {person.loginId !== '' && <span className="sub"> @{person.loginId}</span>}
+          <strong>{shown.displayName}</strong>
+          {shown.loginId !== '' && <span className="sub"> @{shown.loginId}</span>}
         </span>
       </div>
+      {(shown.statusEmoji !== '' || shown.statusText !== '') && (
+        // ステータス（あれば）。絵文字がなく文だけのときは、文だけ（代わりの絵文字を出さない。Q-205）。
+        <p className="member-card-status">
+          {shown.statusEmoji !== '' && <span className="status-emoji">{shown.statusEmoji}</span>}
+          {shown.statusText !== '' && <span>{shown.statusText}</span>}
+        </p>
+      )}
       {error !== null && (
         <p role="alert" className="field-error">
           {error}
