@@ -6,6 +6,7 @@ import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-07 ワークスペースの設定の「メンバー」のまとまり（機能定義書の F-32 キック・A-02 オーナーを譲る、画面設計書の S-07）。
 //
@@ -53,13 +54,7 @@ export function MemberSection({
   const [busyId, setBusyId] = useState<number | null>(null)
   const busyRef = useRef<number | null>(null)
 
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   // フォーカスの行き先に使う部品と印。
   const sectionRef = useRef<HTMLElement | null>(null)

@@ -3,6 +3,7 @@ import { fetchWorkspaces, type WorkspaceListItem } from '../api/workspaces.ts'
 import { loadFailureOf } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { WorkspacesContext, type WorkspacesContextValue, type WorkspacesState } from './context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // ログインしている人が入っているワークスペースの一覧を持ち、中の画面に配る。
 //
@@ -54,14 +55,12 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // この部品が、まだ画面にあるか。人が変わって片づけられたあとに届いた返事で、動かないようにする。
-  const aliveRef = useRef(false)
+  const aliveRef = useAliveRef()
 
   // 最初に 1 回読む。
   useEffect(() => {
-    aliveRef.current = true
     load()
     return () => {
-      aliveRef.current = false
       currentRef.current?.abort()
       currentRef.current = null
     }
@@ -124,7 +123,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
       }
       return true
     },
-    [load],
+    [load, aliveRef],
   )
 
   const value = useMemo<WorkspacesContextValue>(

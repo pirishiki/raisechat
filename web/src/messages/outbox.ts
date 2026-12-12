@@ -13,9 +13,14 @@ import {
   readMessageDraft,
   returnPendingToDraft,
   type DraftPlace,
+  type PendingSend,
 } from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
+import { MSG_TOO_MANY, composeSlot, restoreAttachments } from '../lib/attachmentUploads.ts'
 import { generation, isClosed } from '../lib/tabGuard.ts'
+
+// 使えなくなった添付で送ったときの文（F-16）。
+export const ATTACHMENT_UNAVAILABLE_MESSAGE = '送れなかった添付があります。印の付いた添付を外して、もう一度選んでください。'
 
 // 入っていないパブリックチャンネルに送って、断られたときの文（F-22）。
 // 会話の列が、「参加し直したら、この理由を消す」ために、同じ文かどうかを見る。
@@ -91,7 +96,7 @@ export async function deliver(
   userId: number,
   workspaceId: number,
   place: DraftPlace,
-  pending: { body: string; clientKey: string },
+  pending: PendingSend,
   rawBody: string = pending.body,
 ): Promise<void> {
   const conversationId = typeof place === 'number' ? place : place.conversationId
@@ -105,8 +110,17 @@ export async function deliver(
   const sentGeneration = generation(userId)
 
   let result: OutboxResult
+  // 使えなかった添付の番号（attachment_unavailable のとき）。
+  let unavailableIds: number[] = []
   try {
-    const response = await sendMessage(workspaceId, conversationId, rawBody, pending.clientKey, parentId ?? undefined)
+    const response = await sendMessage(
+      workspaceId,
+      conversationId,
+      rawBody,
+      pending.clientKey,
+      parentId ?? undefined,
+      (pending.attachments ?? []).map((a) => a.id),
+    )
     if (response.ok) {
       result = { kind: 'sent', message: response.data }
     } else {
@@ -136,6 +150,16 @@ export async function deliver(
         // DM の相手が、もうワークスペースにいなかった（F-12・Q-131）。文は書きかけに戻す。
         // 画面は一覧を読み直して、入力欄の場所を「この人はワークスペースにいません」に変える（Q-128）。
         result = { kind: 'returned', error: DM_PARTNER_GONE_MESSAGE, reason: 'dm_partner_gone' }
+      } else if (err.code === 'attachment_unavailable') {
+        // 付けた添付のどれかが、もう使えなかった（片づけで消えた・ほかで使われた。F-16「使えなくなった添付で送った」）。
+        // 文と添付を入力欄に戻し、使えなかった添付に印を付ける（下の restoreAttachments）。
+        const ids = Array.isArray(err.raw?.attachment_ids)
+          ? err.raw.attachment_ids.filter((v): v is number => typeof v === 'number')
+          : []
+        unavailableIds = ids
+        result = { kind: 'returned', error: ATTACHMENT_UNAVAILABLE_MESSAGE }
+      } else if (err.code === 'too_many_attachments') {
+        result = { kind: 'returned', error: MSG_TOO_MANY }
       } else if (err.code === 'channel_deleted') {
         // チャンネルが削除されていた（F-33）。文は書きかけに戻す。画面が、削除の知らせの中に出す（Q-65）。
         result = { kind: 'returned', error: 'このチャンネルは削除されました。送れませんでした。', reason: 'channel_deleted' }
@@ -214,10 +238,18 @@ export async function deliver(
     // 返信先がもうない。入力欄に戻しても送れないので、送った文と書きかけを「行き場のなくなった文」に移す（F-14）。
     // 覚えてある送信が、この送信のときだけ（ほかの送信の文を、知らないうちに動かさない）。
     if (readMessageDraft(userId, place).pending?.clientKey === pending.clientKey) {
+      // 添付は、そのスレッドの入れ物に戻す。知らせの枠が名前を出し、「閉じる」でサーバーから消す（F-16「もう送れない書きかけの添付」）。
+      if ((pending.attachments ?? []).length > 0) {
+        restoreAttachments(userId, composeSlot(place), pending.attachments ?? [])
+      }
       moveThreadDraftToLost(userId, place, parentId)
     }
   } else if (result.kind === 'returned') {
     // 理由も一緒に覚える。会話を開いていない間に断られても、戻ったときに「なぜ文が戻ったか」を出せる。
+    // 添付も、文と一緒に入力欄へ戻す（黙って消さない。F-16）。覚えてある送信がこの送信のときだけ。
+    if (readMessageDraft(userId, place).pending?.clientKey === pending.clientKey && (pending.attachments ?? []).length > 0) {
+      restoreAttachments(userId, composeSlot(place), pending.attachments ?? [], unavailableIds)
+    }
     returnPendingToDraft(userId, place, pending.clientKey, result.error)
   }
   // failed のときは、送った文と合言葉を覚えたままにする（「もう一度送る」で、同じ合言葉を使う）。

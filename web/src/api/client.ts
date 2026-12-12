@@ -39,8 +39,14 @@ export function setExpectedUser(userId: number | null): void {
   expectedUserId = userId
 }
 
+// 今の「この人のつもり」の番号（ログインしていなければ null）。fetch を使わない呼び出し
+// （アップロードの XHR・画像の URL の ?user=）が、同じ番号を付けるために読む。
+export function expectedUser(): number | null {
+  return expectedUserId
+}
+
 // 上の番号を入れるヘッダーの名前（サーバーと同じ）。
-const EXPECTED_USER_HEADER = 'X-RaiseChat-User'
+export const EXPECTED_USER_HEADER = 'X-RaiseChat-User'
 
 // 「自分で呼び出しをやめた」ときのエラーかどうか。
 // エラーの種類（instanceof）ではなく名前で見分ける。動かす環境によって、同じ名前でも別の種類として作られることがあるため。
@@ -153,32 +159,33 @@ async function send<T>(
   if (res.ok) {
     return { ok: true, data: data as T }
   }
+  return { ok: false, error: errorFromResponse(res.status, data, path) }
+}
 
+// 失敗の返事（状態の番号と、読んだ中身）を、呼び出しの失敗の形に直す。fetch を使わない呼び出し（XHR）も、これを使う。
+export function errorFromResponse(status: number, data: unknown, path: string): ApiError {
   // サーバーのプログラムが書いたエラーには、必ず code がある。
   // ないものは、あいだの仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
   if (!isRecord(data) || typeof data.code !== 'string') {
-    return { ok: false, error: { kind: 'network' } }
+    return { kind: 'network' }
   }
 
   // 「ログインしていない」と言われたことを、画面全体に知らせる。
   // /api/me は、その知らせを受けて確かめ直すための呼び出しなので、ここからは知らせない（知らせ合って回り続けないように）。
   // 「ログインしている人が変わっている」（user_changed）と言われたときも、同じように知らせて、確かめ直してもらう。
-  const loggedOut = res.status === 401 && data.code === 'unauthenticated'
-  const userChanged = res.status === 409 && data.code === 'user_changed'
+  const loggedOut = status === 401 && data.code === 'unauthenticated'
+  const userChanged = status === 409 && data.code === 'user_changed'
   if ((loggedOut || userChanged) && path !== '/api/me') {
     window.dispatchEvent(new Event(UNAUTHENTICATED_EVENT))
   }
 
   return {
-    ok: false,
-    error: {
-      kind: 'http',
-      status: res.status,
-      code: data.code,
-      message: typeof data.message === 'string' ? data.message : '',
-      fields: readFields(data.fields),
-      retryAfterSeconds: typeof data.retry_after_seconds === 'number' ? data.retry_after_seconds : undefined,
-      raw: data,
-    },
+    kind: 'http',
+    status,
+    code: data.code,
+    message: typeof data.message === 'string' ? data.message : '',
+    fields: readFields(data.fields),
+    retryAfterSeconds: typeof data.retry_after_seconds === 'number' ? data.retry_after_seconds : undefined,
+    raw: data,
   }
 }

@@ -4,6 +4,7 @@ import { fetchPeople, startDm, type Person } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
 // 今のメンバーのうち自分でない人を、1 人 1 つのボタンで並べる。押すと DM を開く。
@@ -38,7 +39,7 @@ export function StartDmDialog({
   const [startingId, setStartingId] = useState<number | null>(null)
   const startingRef = useRef(false)
 
-  const aliveRef = useRef(false)
+  const aliveRef = useAliveRef()
   const currentRef = useRef<AbortController | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -78,10 +79,8 @@ export function StartDmDialog({
   }, [workspaceId, selfId, onClose, onWorkspaceStale])
 
   useEffect(() => {
-    aliveRef.current = true
     load()
     return () => {
-      aliveRef.current = false
       currentRef.current?.abort()
       currentRef.current = null
     }

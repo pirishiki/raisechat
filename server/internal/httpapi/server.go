@@ -59,6 +59,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	inv := &inviteHandlers{auth: a, service: inviteService, realtime: rt}
 	ch := &channelHandlers{auth: a, service: channelService, realtime: rt}
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
+	att := &attachmentHandlers{auth: a, service: messageService}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -73,6 +74,11 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/read", msg.read)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
+	// 添付（F-16）。アップロードは会話に結びつける（Q-181）。見る・外すは、添付の番号だけで呼ぶ（確かめはサーバーの中）。
+	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/attachments", att.upload)
+	mux.HandleFunc("GET /api/attachments/{attachmentID}", att.file)
+	mux.HandleFunc("POST /api/attachments/{attachmentID}/delete", att.remove)
+	mux.HandleFunc("POST /api/attachment-uploads/{uploadKey}/cancel", att.cancelUpload)
 	// メッセージの編集・削除（F-13・A-01）。1 つを読むのは、覚えてある編集中の文のメッセージを確かめるため。
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}", msg.get)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/replies", msg.replies)

@@ -141,19 +141,46 @@ func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversatio
 //
 // 確かめる順は、本文 → 鍵を取って会話を読めるか → メッセージがあるか → 消されていないか → 書いた本人か → 本文が同じか → 版。
 func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64) (Edited, error) {
-	return s.EditWith(ctx, userID, workspaceID, conversationID, messageID, rawBody, base, MentionInput{})
+	return s.edit(ctx, userID, workspaceID, conversationID, messageID, rawBody, base, nil, MentionInput{})
 }
 
 // EditWith は、Edit に、画面が見つけたメンションの宛先（Q-168）を付けて直す。
 // 宛先は、今の本文の分に入れ替える（消えた人は外し、数からも消える。Q-166）。新しく足された人にだけ通知する。
 func (s *Service) EditWith(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64,
 	mentions MentionInput) (Edited, error) {
+	return s.edit(ctx, userID, workspaceID, conversationID, messageID, rawBody, base, nil, mentions)
+}
+
+// EditWithAttachments は、本文と添付を直す（F-13「添付の編集の送り方」。Q-187）。メンションの宛先も EditWith と同じに扱う。
+// attachmentIDs は「保存したあとの添付の組」（残すものと足すもの。並びは表示の順）。nil や空なら、添付を全部外す
+// （添付を変えないときは Edit・EditWith を呼ぶ）。
+// 今の組と比べて、外すものの行を消し（ファイルは消す待ち行列へ）、足すものを付ける。
+// 添付が変わったときも、本文の版（body_change_seq）を進める（ほかの画面の古い組で、黙って上書きしないため）。
+func (s *Service) EditWithAttachments(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64,
+	attachmentIDs []int64, mentions MentionInput) (Edited, error) {
+	if attachmentIDs == nil {
+		attachmentIDs = []int64{}
+	}
+	return s.edit(ctx, userID, workspaceID, conversationID, messageID, rawBody, base, attachmentIDs, mentions)
+}
+
+// edit は、Edit・EditWith・EditWithAttachments の中身。attachmentIDs が nil なら、添付は変えない。
+func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64,
+	attachmentIDs []int64, mentions MentionInput) (Edited, error) {
+	var want []int64
+	if attachmentIDs != nil {
+		var err error
+		if want, err = normalizeAttachmentIDs(attachmentIDs); err != nil {
+			return Edited{}, err
+		}
+	}
 	// 本文の決まりは、送るときと同じ（F-13「編集の本文の決まり」）。
 	if !utf8.ValidString(rawBody) {
 		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyInvalid}}
 	}
 	body := CleanBody(rawBody)
-	if msg := checkBody(body); msg != "" {
+	// 本文が空でよいか（添付が残るか）は、今の添付を読んでから決める。ここでは、空のほかの決まりだけを見る。
+	if msg := checkBody(body); msg != "" && msg != msgBodyEmpty {
 		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msg}}
 	}
 
@@ -178,8 +205,34 @@ func (s *Service) EditWith(ctx context.Context, userID, workspaceID, conversatio
 	if t.authorID != userID {
 		return Edited{}, ErrNotAllowed
 	}
-	if t.body == body {
-		// 本文が今と同じ。何も変えない（「（編集済み）」を付けない。版が違っても、同じ文なので成功）。
+
+	// 今付いている添付と、足す添付の行に、番号の小さい順で鍵をかけて読む（DB 設計書「編集で添付を足す・外す」）。
+	current, err := lockMessageAttachments(ctx, tx, messageID, want)
+	if err != nil {
+		return Edited{}, err
+	}
+	if want == nil {
+		// 添付を変えない編集。
+		want = current
+	}
+	var removed, added []int64
+	for _, id := range current {
+		if !slices.Contains(want, id) {
+			removed = append(removed, id)
+		}
+	}
+	for _, id := range want {
+		if !slices.Contains(current, id) {
+			added = append(added, id)
+		}
+	}
+	// 本文も添付もない形にはできない（F-13「編集できるもの」）。
+	if body == "" && len(want) == 0 {
+		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyEmpty}}
+	}
+
+	if t.body == body && len(removed) == 0 && len(added) == 0 {
+		// 本文も添付の組も今と同じ。何も変えない（「（編集済み）」を付けない。版が違っても、同じ形なので成功）。
 		// まとまりは確定せずに閉じる（進めた変わった回数を残さない）。
 		current, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 		if err != nil {
@@ -199,6 +252,24 @@ func (s *Service) EditWith(ctx context.Context, userID, workspaceID, conversatio
 		return Edited{}, &EditConflictError{Current: current}
 	}
 
+	// 足す添付を確かめて付ける（使えないものが 1 つでもあれば、まとまりごと取り消す）。
+	if err := claimAttachments(ctx, tx, userID, conversationID, messageID, added, attachmentIDs); err != nil {
+		return Edited{}, err
+	}
+	// 外す添付の行を消す。置き場のファイルは、DB の決まり（トリガー）で消す待ち行列に入る（F-13「外した添付」）。
+	if len(removed) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM attachments WHERE id = ANY($1) AND message_id = $2`, removed, messageID); err != nil {
+			return Edited{}, fmt.Errorf("外した添付を消せません: %w", err)
+		}
+	}
+	// 添付の組を送ってきたときは、残したものも含めて、送られた順に何番目かを振り直す（残した元の添付のあとに足した分、など）。
+	if attachmentIDs != nil && len(attachmentIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE attachments SET position = array_position($2::bigint[], id) WHERE message_id = $1 AND id = ANY($2)`,
+			messageID, attachmentIDs); err != nil {
+			return Edited{}, fmt.Errorf("添付の順を直せません: %w", err)
+		}
+	}
 	// 宛先を、今の本文の分に決め直す（送るときと同じ確かめ。Q-168）。
 	newUsers, newChannel, err := resolveMentions(ctx, tx, workspaceID, conversationID, t.kind, t.parentID, body, mentions)
 	if err != nil {
@@ -210,6 +281,7 @@ func (s *Service) EditWith(ctx context.Context, userID, workspaceID, conversatio
 	}
 
 	// edited_at は DB の時計の「今」（clock_timestamp。まとまりの始まりの時刻ではなく、書いた瞬間）。
+	// 添付だけが変わったときも、本文の版を進める（Q-187）。
 	if _, err := tx.Exec(ctx,
 		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3, body_change_seq = $3, mentions_channel = $4
 		  WHERE id = $1`,
@@ -276,7 +348,7 @@ func replaceMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conv
 // もう消えていれば、何も変えずに成功を返す（2 回押し。C-04）。
 //
 // 消すときは、行を残して本文を空にし、消した日時を入れ、リアクションとメンションを全部消す（D-02・F-17「メッセージの削除」・L-16）。
-// 添付は、かたまり 14 で、この処理に足す。
+// 添付の行も消す（ファイルは消す待ち行列へ。F-16）。
 func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Deleted, error) {
 	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 		return Deleted{}, err
@@ -318,6 +390,11 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	// リアクションも消す（消したメッセージには付けられないので、あとから増えることはない。F-17）。
 	if _, err := tx.Exec(ctx, `DELETE FROM reactions WHERE message_id = $1`, messageID); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージのリアクションを消せません: %w", err)
+	}
+	// 添付の行も消す。置き場のファイルは、DB の決まり（トリガー）で消す待ち行列に入る（F-13「削除のあと」・F-16「片づけ」）。
+	// メッセージの行の鍵のあとに、添付の行の鍵を取る（鍵の順）。
+	if _, err := tx.Exec(ctx, `DELETE FROM attachments WHERE message_id = $1`, messageID); err != nil {
+		return Deleted{}, fmt.Errorf("メッセージの添付を消せません: %w", err)
 	}
 	// メンションも消す（消したメッセージは、数にも入れない。F-18「消したとき」）。
 	if _, err := tx.Exec(ctx, `DELETE FROM mentions WHERE message_id = $1`, messageID); err != nil {
@@ -439,4 +516,38 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 		page.Messages = []Message{}
 	}
 	return page, nil
+}
+
+// lockMessageAttachments は、メッセージに今付いている添付と、足すつもりの添付（want のうち付いていないもの）の行に、
+// 番号の小さい順で FOR UPDATE の鍵をかけ、今付いている添付の番号（小さい順）を返す。
+// 足すつもりの行の確かめは、このあとの claimAttachments が行う（ここでは、鍵の順をそろえるためにだけ取る）。
+func lockMessageAttachments(ctx context.Context, tx pgx.Tx, messageID int64, want []int64) ([]int64, error) {
+	if want == nil {
+		want = []int64{}
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT id, message_id IS NOT DISTINCT FROM $1 FROM attachments
+		  WHERE message_id = $1 OR id = ANY($2)
+		  ORDER BY id
+		    FOR UPDATE`,
+		messageID, want)
+	if err != nil {
+		return nil, fmt.Errorf("添付を読めません: %w", err)
+	}
+	current := []int64{}
+	for rows.Next() {
+		var id int64
+		var mine bool
+		if err := rows.Scan(&id, &mine); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("添付を読めません: %w", err)
+		}
+		if mine {
+			current = append(current, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("添付を読めません: %w", err)
+	}
+	return current, nil
 }

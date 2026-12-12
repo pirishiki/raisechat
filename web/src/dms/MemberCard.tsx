@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { firstChar } from '../lib/firstChar.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
 // アバター・表示名・「@〇〇」と、自分でなければ「メッセージを送る」。ステータスは、かたまり 15 で足す。
@@ -42,13 +43,7 @@ export function MemberCard({
   const [error, setError] = useState<string | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   // 開いたら、「メッセージを送る」へ（自分の札では、札そのものへ）フォーカスを移す。
   useEffect(() => {

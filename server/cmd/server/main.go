@@ -20,6 +20,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
+	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -73,12 +74,37 @@ func run() error {
 	// 期限の切れた札の片づけ（DB 設計書の sessions）を、後ろで動かす。ctx が終わると止まる。
 	go authService.RunCleanupLoop(ctx)
 
+	// 画像・動画の置き場（F-16。Q-180）。設定がなければ起動しない（間違った置き場に黙ってつながらない）。
+	storageCfg, err := storage.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	store, err := storage.Open(storageCfg)
+	if err != nil {
+		return err
+	}
+	// 入れ物（バケット）がなければ作る。置き場が止まっていても起動は続ける（アップロードと見るだけが失敗する。Redis と同じ考え方）。
+	bucketCtx, cancelBucket := context.WithTimeout(ctx, 10*time.Second)
+	if err := store.EnsureBucket(bucketCtx); err != nil {
+		slog.Warn("置き場に届きません。届くようになるまで、アップロードと添付の表示はできません", "error", err)
+	}
+	cancelBucket()
+	messageService := message.NewService(pool)
+	messageService.SetStore(store)
+	// 添付の片づけ（置き場から消す 1 分ごと・送らなかった添付 1 時間ごと）を、後ろで動かす。ctx が終わると止まる。
+	// 止めるときは、片づけが終わるのを待ってから DB を閉じる（片づけの最後の後始末を、途中で切らないため）。
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		messageService.RunCleanupLoop(ctx)
+	}()
+
 	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。
 	hub := realtime.NewHub()
 
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
+		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), messageService, invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -118,6 +144,14 @@ func run() error {
 	defer cancelWait()
 	if !hub.Wait(waitCtx) {
 		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
+	}
+
+	// 添付の片づけが終わるのを、最大 25 秒待つ（置き場の呼び出しは止める合図で切れる。そのあとの後始末の文は、
+	// 1 つ 10 秒まで）。待ちきれなくても、取った行は期限（1 時間）のあとに、次の起動の片づけが取り直す。
+	select {
+	case <-cleanupDone:
+	case <-time.After(25 * time.Second):
+		slog.Warn("添付の片づけが終わりません。待たずに止めます")
 	}
 
 	if shutdownErr != nil {

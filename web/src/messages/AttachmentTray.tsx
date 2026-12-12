@@ -1,0 +1,252 @@
+// 入力欄の添付（画面設計書の「添付のボタン」「添付の見本」。機能定義書の F-16「付け方」「送る前」「アップロードの失敗」「書きかけの添付」）。
+//
+// 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
+// 会話を移っても店のほうは残るので、戻ったときに同じ見本が出る（F-16「アップロード中にほかの会話へ移る」）。
+
+import { useRef, type RefObject } from 'react'
+
+import { attachmentUrl, type Attachment } from '../api/attachments.ts'
+import {
+  addFiles,
+  dismissInterrupted,
+  removeUpload,
+  retryUpload,
+  type SlotState,
+  type UploadItem,
+  type UploadTarget,
+} from '../lib/attachmentUploads.ts'
+import { filesOf } from './attachHooks.ts'
+
+// ファイルを選ぶ窓で選べる種類（F-16「種類」）。
+const ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm'
+
+// クリップの印のボタンと、隠したファイルを選ぶ窓。
+// reserved は、見本の外にもう付いている添付の数（編集の欄の元の添付。10 個の上限に数える）。
+export function AttachButton({
+  target,
+  slot,
+  blocked,
+  reserved = 0,
+}: {
+  target: UploadTarget | null
+  slot: string
+  blocked: boolean
+  reserved?: number
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  if (target === null) {
+    return null
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary composer-attach"
+        aria-label="ファイルを添付"
+        // 書き換えられない間（薄いメッセージがある）は押せない。理由は入力欄の下に出ている（絵文字のボタンと同じ）。
+        aria-disabled={blocked || undefined}
+        onClick={() => {
+          if (!blocked) {
+            inputRef.current?.click()
+          }
+        }}
+      >
+        <span aria-hidden="true">📎</span>
+      </button>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPT}
+        multiple
+        hidden
+        tabIndex={-1}
+        onChange={(e) => {
+          const files = filesOf(e.target.files)
+          // 同じファイルをもう一度選べるように、選んだものを空にしておく。
+          e.target.value = ''
+          if (files.length > 0) {
+            addFiles(target, slot, files, reserved)
+          }
+        }}
+      />
+    </>
+  )
+}
+
+// アップロードの途中だったファイルの知らせ（入力欄のすぐ上。F-16「書きかけの添付」）。
+export function InterruptedNotice({ userId, slot, state }: { userId: number; slot: string; state: SlotState }) {
+  if (state.interrupted.length === 0) {
+    return null
+  }
+  return (
+    <div role="status" className="info-box attach-interrupted">
+      <p>アップロードの途中だったファイルがあります：{state.interrupted.join('、')}。もう一度選んでください。</p>
+      <button type="button" className="secondary" onClick={() => dismissInterrupted(userId, slot)}>
+        閉じる
+      </button>
+    </div>
+  )
+}
+
+// 見本の「×」を押したあとのフォーカスの行き先（F-16「押したものが消えるとき」）。
+// 次の見本の「×」→ ないときは前の見本の「×」→ それもないときは文を書く欄。
+// 見本は番号（key）で並べているので、残る見本のボタンは、外したあとも同じものが画面に残る。
+// そのため、外す前に行き先を決めて、先にフォーカスを移しておけばよい（押したボタンが消えても迷子にならない）。
+function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLTextAreaElement | null>): void {
+  const list = button.closest('ul')
+  const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('.attach-remove') ?? [])
+  const i = buttons.indexOf(button as HTMLButtonElement)
+  const next = i >= 0 ? (buttons[i + 1] ?? buttons[i - 1]) : undefined
+  if (next !== undefined) {
+    next.focus()
+    return
+  }
+  fieldRef.current?.focus()
+}
+
+// 見本 1 つ。
+function Preview({
+  userId,
+  slot,
+  item,
+  fieldRef,
+}: {
+  userId: number
+  slot: string
+  item: UploadItem
+  fieldRef: RefObject<HTMLTextAreaElement | null>
+}) {
+  const percent = Math.round(item.progress * 100)
+  const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
+  return (
+    <li className={`attach-preview${item.status === 'unavailable' ? ' attach-preview-unavailable' : ''}`}>
+      <div className="attach-thumb">
+        {item.kind === 'image' && src !== null ? (
+          <img src={src} alt={`画像：${item.fileName}`} />
+        ) : (
+          <span className="attach-thumb-video">
+            <span aria-hidden="true">{item.kind === 'video' ? '🎬' : '🖼'}</span>
+            <span className="attach-thumb-name">{item.fileName}</span>
+          </span>
+        )}
+        <button
+          type="button"
+          className="attach-remove"
+          aria-label={`${item.fileName} を外す`}
+          onClick={(e) => {
+            focusAfterRemove(e.currentTarget, fieldRef)
+            removeUpload(userId, slot, item.localId)
+          }}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      {item.status === 'uploading' && (
+        <div
+          className="attach-progress"
+          role="progressbar"
+          aria-label={`${item.fileName} をアップロードしています ${percent}%`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <span style={{ width: `${percent}%` }} />
+        </div>
+      )}
+      {item.status === 'waiting' && <p className="attach-note">待っています</p>}
+      {item.status === 'failed' && (
+        <>
+          <p className="attach-error">{item.error}</p>
+          <button
+            type="button"
+            className="secondary attach-retry"
+            aria-label={`${item.fileName} をもう一度アップロード`}
+            onClick={(e) => {
+              // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
+              e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove')?.focus()
+              retryUpload(userId, slot, item.localId)
+            }}
+          >
+            もう一度
+          </button>
+        </>
+      )}
+      {item.status === 'unavailable' && <p className="attach-error">{item.error}</p>}
+    </li>
+  )
+}
+
+// 編集の欄の、残す元の添付の見本 1 つ（「×」で外す。保存するまでサーバーには何もしない。F-13「外した添付」）。
+function KeptPreview({
+  attachment,
+  onRemove,
+  fieldRef,
+}: {
+  attachment: Attachment
+  onRemove: () => void
+  fieldRef: RefObject<HTMLTextAreaElement | null>
+}) {
+  return (
+    <li className="attach-preview">
+      <div className="attach-thumb">
+        {attachment.kind === 'image' ? (
+          <img src={attachmentUrl(attachment.id)} alt={`画像：${attachment.fileName}`} />
+        ) : (
+          <span className="attach-thumb-video">
+            <span aria-hidden="true">🎬</span>
+            <span className="attach-thumb-name">{attachment.fileName}</span>
+          </span>
+        )}
+        <button type="button" className="attach-remove" aria-label={`${attachment.fileName} を外す`}
+          onClick={(e) => {
+            focusAfterRemove(e.currentTarget, fieldRef)
+            onRemove()
+          }}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+    </li>
+  )
+}
+
+// 見本の並びと、その下の断りの文。kept は、編集の欄の残す元の添付（前に並べる）。
+// fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
+export function AttachmentPreviews({
+  userId,
+  slot,
+  state,
+  kept = [],
+  onRemoveKept,
+  fieldRef,
+}: {
+  userId: number
+  slot: string
+  state: SlotState
+  kept?: Attachment[]
+  onRemoveKept?: (id: number) => void
+  fieldRef: RefObject<HTMLTextAreaElement | null>
+}) {
+  if (state.items.length === 0 && state.notices.length === 0 && kept.length === 0) {
+    return null
+  }
+  return (
+    <div className="attach-tray">
+      {state.items.length + kept.length > 0 && (
+        <ul className="attach-previews" aria-label="添付">
+          {kept.map((a) => (
+            <KeptPreview key={`kept-${a.id}`} attachment={a} onRemove={() => onRemoveKept?.(a.id)} fieldRef={fieldRef} />
+          ))}
+          {state.items.map((item) => (
+            <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} />
+          ))}
+        </ul>
+      )}
+      {state.notices.map((n, i) => (
+        <p key={i} className="field-error" role="alert">
+          {n}
+        </p>
+      ))}
+    </div>
+  )
+}

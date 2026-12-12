@@ -24,6 +24,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
 // 「招待リンク」「メンバー」「チャンネル」「チャンネルを作る」の 4 つのまとまり。
@@ -396,7 +397,7 @@ function InviteSection({
   // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる
   // （遅い古い答えが、あとから届いて、新しい答えを上書きしないように）。
   const currentRef = useRef<AbortController | null>(null)
-  const aliveRef = useRef(false)
+  const aliveRef = useAliveRef()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
@@ -446,10 +447,8 @@ function InviteSection({
 
   // 最初に 1 回読む。
   useEffect(() => {
-    aliveRef.current = true
     load()
     return () => {
-      aliveRef.current = false
       currentRef.current?.abort()
       currentRef.current = null
     }

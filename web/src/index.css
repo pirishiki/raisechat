@@ -1974,3 +1974,281 @@ button.danger-text {
   background: var(--line);
   border-color: var(--line-strong);
 }
+
+/* ---- 添付（画面設計書の「添付のボタン」「添付の見本」「メッセージの添付」「画像を大きく見る」。F-16） ---- */
+
+.composer-attach {
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 18px;
+}
+
+.composer-attach[aria-disabled='true'] {
+  opacity: 0.6;
+}
+
+/* ファイルを運んで入力欄の上にいる間は、枠を青い点線にする。 */
+.composer-dragging {
+  outline: 2px dashed var(--link);
+  outline-offset: -4px;
+}
+
+.composer .composer-drop-note {
+  color: var(--link);
+}
+
+.attach-interrupted {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.attach-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attach-preview {
+  width: 72px;
+}
+
+.attach-thumb {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--line);
+}
+
+.attach-preview-unavailable .attach-thumb {
+  border: 2px solid var(--danger);
+}
+
+.attach-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attach-thumb-video {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  padding: 4px;
+  font-size: 18px;
+}
+
+.attach-thumb-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 「×」：見た目は小さい丸だが、押せる範囲は 24px 以上にする。 */
+.attach-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.attach-progress {
+  height: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.attach-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.composer .attach-note,
+.attach-note {
+  margin: 2px 0 0;
+  color: var(--text-sub);
+  font-size: 12px;
+}
+
+.composer .attach-error,
+.attach-error {
+  margin: 2px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.attach-retry {
+  min-height: 28px;
+  margin-top: 2px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+/* メッセージの添付。大きさは部品が決める（幅 360px・高さは画面の 6 割まで）。 */
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  /* 行の高さにそろえて伸ばさない（伸ばすと、横長の画像が、同じ行の正方形・縦長の高さの枠になる）。
+     それぞれの枠の高さは、縦横の形（aspect-ratio）で決める。 */
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.msg-attachment {
+  position: relative;
+  width: min(360px, 100%, calc(60vh * var(--ratio, 1.7778)));
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--line);
+}
+
+.msg-attachment img,
+.msg-attachment video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.msg-attachment-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
+
+.msg-attachment-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-sub);
+}
+
+.msg-attachment-failed p {
+  margin: 0;
+}
+
+/* スマホの幅では、横いっぱいまで（F-16「表示」）。部品の 360px の上限を外す。 */
+@media (max-width: 767px) {
+  .msg-attachment {
+    width: min(100%, calc(60vh * var(--ratio, 1.7778)));
+  }
+}
+
+/* 画像を大きく見る：画面いっぱいの暗い幕。 */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background: rgb(0 0 0 / 88%);
+  color: #fff;
+}
+
+.lightbox-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+}
+
+.lightbox-name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lightbox-button,
+.lightbox-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgb(255 255 255 / 40%);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 50%);
+  color: #fff;
+  font-size: 15px;
+  text-decoration: none;
+}
+
+.lightbox-nav {
+  position: absolute;
+  top: 50%;
+  font-size: 28px;
+  transform: translateY(-50%);
+}
+
+.lightbox-nav[aria-disabled='true'] {
+  opacity: 0.35;
+}
+
+.lightbox-prev {
+  left: 8px;
+}
+
+.lightbox-next {
+  right: 8px;
+}
+
+.lightbox-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 8px;
+}
+
+.lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* 大きく見る画面で、画像が読めなかったとき（暗い幕の上なので、白い文字）。 */
+.lightbox-failed {
+  margin: 0;
+  color: #fff;
+}

@@ -13,8 +13,13 @@
 // スレッドの分は、本流の分とは別に覚える。会話ごとに残りを集める・消す処理（チャンネルの削除・抜ける・退出の枠）は、
 // その会話のスレッドの分もまとめて扱う（下の threadPlacesOf・clearMessageDraft）。
 
+import { fromStoredAttachments, removeAttachment, type Attachment } from '../api/attachments.ts'
+import { composeSlot, discardConversationSlots, editSlot, takeSlotFiles } from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
+
+// 送って、まだ「送れた」と分かっていない送信。
+export type PendingSend = { body: string; clientKey: string; attachments?: Attachment[] }
 
 // 書きかけを覚える場所。数は会話の本流、{ conversationId, parentId } はスレッド。
 export type DraftPlace = number | { conversationId: number; parentId: number }
@@ -33,7 +38,8 @@ export type MessageDraft = {
   // 送って、まだ「送れた」と分かっていない送信（画面には、薄いメッセージとして出す。C-07）。
   // body は、送った文を直したもの（cleanBody）。送り直すときは、この合言葉をもう一度使う。
   // 入力欄の文（上の body）とは別に持つ。送ったとき、文は入力欄からこちらへ移る。
-  pending: { body: string; clientKey: string } | null
+  // attachments は、一緒に送った添付（F-16。なければ省く）。送り直すときも同じ添付を送る（Q-188）。
+  pending: PendingSend | null
   // 送った文が「直さないと送れない」と断られて、入力欄に戻ってきたときの理由。
   // 文と一緒に覚える。返事が届いたときにその会話を開いていなくても、戻ったときに理由を出せるように
   // （文だけが黙って入力欄に戻ると、送れたのか、なぜ戻ったのかが分からない）。
@@ -51,10 +57,40 @@ export type MessageDraft = {
 // 編集中の文。base は、編集を始めたときのメッセージの版（changeSeq。Q-94）。
 // conflict は、保存を断られた（ほかの画面で直されていた）ときの今の本文。あれば、編集の欄の上に出す。
 // 画面を離れている間に断られても、戻ったとき・読み込み直したときに、すぐ知らせるため（X1＝B）。
-export type EditDraft = { messageId: number; body: string; base: number; conflict?: string }
+// kept は、残す元の添付（F-13「外した添付」）。「×」で外すと、ここから除く。保存するまでサーバーには何もしない。
+// 省いたとき（かたまり 14 より前に覚えた文）は、添付に触れない（保存のときに添付の組を送らない）。
+// removed は、この編集で「×」で外した元の添付の番号。ほかの画面で添付が変えられて保存を断られたとき、残す添付を
+// サーバーの今の組に合わせ直しても、自分で外した分は外したままにするために覚える（Q-193）。
+// attachmentsChanged は、合わせ直して残す添付が変わったか（編集の欄の上に「添付も変えられています」を出す）。
+export type EditDraft = {
+  messageId: number
+  body: string
+  base: number
+  conflict?: string
+  kept?: Attachment[]
+  removed?: number[]
+  attachmentsChanged?: true
+}
+
+// ほかの画面で直されていて保存を断られたとき（Q-94）、残す添付をサーバーの今の組に合わせ直す（Q-193）。
+// 今の組から、自分で外した分だけを除く（ほかの画面で足された添付は残る・外された添付は消える）。
+// 残す添付が変わったら、attachmentsChanged を付ける（いちど付いたら、保存するまで外さない）。
+// kept がない（添付に触れない、前の形の）編集は、そのまま返す。
+export function rebaseKept(edit: EditDraft, latest: Attachment[]): EditDraft {
+  if (edit.kept === undefined) {
+    return edit
+  }
+  const removed = new Set(edit.removed ?? [])
+  const kept = latest.filter((a) => !removed.has(a.id))
+  const same = kept.length === edit.kept.length && kept.every((a, i) => a.id === edit.kept?.[i]?.id)
+  return { ...edit, kept, ...(same && edit.attachmentsChanged !== true ? {} : { attachmentsChanged: true as const }) }
+}
 
 // 行き場のなくなった編集の文。
-export type LostEdit = { messageId: number; body: string }
+// fileNames は、一緒に付けていた添付の名前（知らせに出す。F-16「もう送れない書きかけの添付」）。
+// attachmentIds は、そのうちサーバーに置けた添付の番号（「閉じる」でサーバーから消す。Q-189）。
+// 添付だけで文がないときは、body は空。
+export type LostEdit = { messageId: number; body: string; fileNames?: string[]; attachmentIds?: number[] }
 
 // 何も覚えていないときに、読む側へ返す形。
 const NONE: MessageDraft = { body: '', pending: null }
@@ -108,10 +144,16 @@ function toEdit(v: unknown): EditDraft | null {
   ) {
     return null
   }
-  // conflict は、文字のときだけ付ける（形の違うものは、ないものとして扱う）。
-  return typeof v.conflict === 'string'
-    ? { messageId: v.messageId, body: v.body, base: v.base, conflict: v.conflict }
-    : { messageId: v.messageId, body: v.body, base: v.base }
+  // conflict は、文字のときだけ付ける（形の違うものは、ないものとして扱う）。kept は、並びのときだけ付ける。
+  return {
+    messageId: v.messageId,
+    body: v.body,
+    base: v.base,
+    ...(typeof v.conflict === 'string' ? { conflict: v.conflict } : {}),
+    ...(Array.isArray(v.kept) ? { kept: fromStoredAttachments(v.kept) } : {}),
+    ...(Array.isArray(v.removed) ? { removed: v.removed.filter(isPositiveInt) } : {}),
+    ...(v.attachmentsChanged === true ? { attachmentsChanged: true as const } : {}),
+  }
 }
 
 // 覚えてある、行き場のなくなった文の並びを、使える形に直す。形の違うものは外す。
@@ -119,11 +161,27 @@ function toLostEdits(v: unknown): LostEdit[] {
   if (!Array.isArray(v)) {
     return []
   }
-  return v.flatMap((item) =>
-    isRecord(item) && isPositiveInt(item.messageId) && typeof item.body === 'string' && item.body !== ''
-      ? [{ messageId: item.messageId, body: item.body }]
-      : [],
-  )
+  return v.flatMap((item) => {
+    if (!isRecord(item) || !isPositiveInt(item.messageId) || typeof item.body !== 'string') {
+      return []
+    }
+    const fileNames = Array.isArray(item.fileNames)
+      ? item.fileNames.filter((n): n is string => typeof n === 'string' && n !== '')
+      : []
+    const attachmentIds = Array.isArray(item.attachmentIds) ? item.attachmentIds.filter(isPositiveInt) : []
+    // 文も添付もないものは、出すものがないので外す。
+    if (item.body === '' && fileNames.length === 0) {
+      return []
+    }
+    return [
+      {
+        messageId: item.messageId,
+        body: item.body,
+        ...(fileNames.length > 0 ? { fileNames } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      },
+    ]
+  })
 }
 
 function storageKey(userId: number): string {
@@ -159,7 +217,12 @@ function toDraft(v: unknown): MessageDraft {
     typeof v.pending.clientKey === 'string' &&
     CLIENT_KEY_PATTERN.test(v.pending.clientKey)
   ) {
-    pending = { body: v.pending.body, clientKey: v.pending.clientKey }
+    const attachments = fromStoredAttachments(v.pending.attachments)
+    pending = {
+      body: v.pending.body,
+      clientKey: v.pending.clientKey,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    }
   }
   // 理由は、戻ってきた文（body）があるときだけ意味がある。
   // 編集の分は、あるときだけ付ける（読む側は、ないときを null・空として扱う）。
@@ -343,11 +406,39 @@ export function forgetSentMessage(userId: number, place: DraftPlace, clientKey: 
 }
 
 // その会話の書きかけを、全部消す（その会話のスレッドの分も。F-14「会話が使えなくなったとき」）。
+// 添付の書きかけ（入力欄・編集の欄の見本・送っていた添付・行き場のなくなった文の添付）も捨て、サーバーからも消す
+// （もう送れない書きかけの知らせの「閉じる」から呼ぶ。F-16「もう送れない書きかけの添付」・Q-189）。
 export function clearMessageDraft(userId: number, conversationId: number): void {
-  for (const place of threadPlacesOf(userId, conversationId)) {
+  const places: DraftPlace[] = [...threadPlacesOf(userId, conversationId), conversationId]
+  for (const place of places) {
+    removeDraftAttachments(userId, readMessageDraft(userId, place))
     writeMessageDraft(userId, place, EMPTY)
   }
-  writeMessageDraft(userId, conversationId, EMPTY)
+  discardConversationSlots(userId, conversationId)
+}
+
+// 書きかけが持っている添付（送っていた添付・行き場のなくなった文の添付）を、サーバーから消す。
+// 送れていたメッセージに付いた添付は、サーバーが消さない（送っていない添付だけを消す）。
+function removeDraftAttachments(userId: number, draft: MessageDraft): void {
+  const ids = [
+    ...(draft.pending?.attachments ?? []).map((a) => a.id),
+    ...(draft.lostEdits ?? []).flatMap((l) => l.attachmentIds ?? []),
+  ]
+  for (const id of ids) {
+    void removeAttachment(id, userId)
+  }
+}
+
+// 添付の名前と番号を、行き場のなくなった文に足す。
+function withFiles(item: LostEdit, files: { names: string[]; ids: number[] }): LostEdit {
+  if (files.names.length === 0) {
+    return item
+  }
+  return {
+    ...item,
+    fileNames: [...(item.fileNames ?? []), ...files.names],
+    attachmentIds: [...(item.attachmentIds ?? []), ...files.ids],
+  }
 }
 
 // スレッドの親が消えた・見つからなくなったとき（F-14「親が消えたあとの返信」）、そのスレッドに残っている文
@@ -368,16 +459,35 @@ export function moveThreadDraftToLost(
   const keep = draft.pending !== null && draft.pending.clientKey === keepPendingKey ? draft.pending : null
   // 送った文・入力欄の文・編集中の文の順に、空でないものを移す（同じ文が 2 度来たら、1 つにまとめる）。
   const texts = [keep === null ? (draft.pending?.body ?? '') : '', draftBodyApartFromPending(draft), draft.edit?.body ?? '']
+  // 添付も一緒に移す：送っていた添付（残す送信のものは除く）・入力欄の見本・編集の欄の見本（F-16「もう送れない書きかけの添付」）。
+  const fromPending = keep === null ? (draft.pending?.attachments ?? []) : []
+  // 送っていた添付が、断られて入力欄にも戻っていることがある（同じ添付）。入力欄からは除いて、名前を 2 度出さない。
+  const pendingIds = new Set(fromPending.map((a) => a.id))
+  const fromSlot = takeSlotFiles(userId, composeSlot(place), pendingIds)
+  const conversationId = typeof place === 'number' ? place : place.conversationId
+  const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [] }
+  const files = {
+    names: [...fromPending.map((a) => a.fileName), ...fromSlot.names, ...fromEdit.names],
+    ids: [...fromPending.map((a) => a.id), ...fromSlot.ids, ...fromEdit.ids],
+  }
   let moved = false
+  let filesPlaced = false
   for (const body of texts) {
     if (body.trim() === '') {
       continue
     }
     const item = { messageId, body }
     if (!lost.some((l) => sameLost(l, item))) {
-      lost.push(item)
+      // 添付は、最初に移した文に付ける。
+      lost.push(filesPlaced ? item : withFiles(item, files))
+      filesPlaced = true
       moved = true
     }
+  }
+  if (!filesPlaced && files.names.length > 0) {
+    // 文がない（添付だけの書きかけ）・文はもう知らせにある：添付だけの知らせにする（黙って消さない）。
+    lost.push(withFiles({ messageId, body: '' }, files))
+    moved = true
   }
   writeMessageDraft(userId, place, { body: '', pending: keep, edit: null, lostEdits: lost })
   return moved
@@ -439,22 +549,34 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
     return false
   }
   const lost = draft.lostEdits ?? []
-  const keep = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
+  // 編集の欄で足しかけていた添付も、知らせへ移す（F-16「もう送れない書きかけの添付」）。
+  const conversationId = typeof place === 'number' ? place : place.conversationId
+  const files = takeSlotFiles(userId, editSlot(conversationId, messageId))
+  const keepText = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
+  const keep = keepText || files.names.length > 0
   writeMessageDraft(userId, place, {
     ...draft,
     edit: null,
-    lostEdits: keep ? [...lost, { messageId, body: edit.body }] : lost,
+    lostEdits: keep ? [...lost, withFiles({ messageId, body: keepText ? edit.body : '' }, files)] : lost,
   })
   return keep
 }
 
 // 行き場のなくなった文の知らせを、メッセージと本文の両方で見分ける（同じメッセージの知らせが 2 つあることがある）。
 export function sameLost(a: LostEdit, b: LostEdit): boolean {
-  return a.messageId === b.messageId && a.body === b.body
+  return (
+    a.messageId === b.messageId &&
+    a.body === b.body &&
+    (a.fileNames ?? []).join('\n') === (b.fileNames ?? []).join('\n')
+  )
 }
 
 // 行き場のなくなった文の知らせを「閉じる」（その文だけを捨てる。同じメッセージのほかの文は残す）。
 export function dismissLostEdit(userId: number, place: DraftPlace, target: LostEdit): void {
+  // 一緒に付けていた添付も、待たずにサーバーから消す（Q-189）。
+  for (const id of target.attachmentIds ?? []) {
+    void removeAttachment(id, userId)
+  }
   const draft = readMessageDraft(userId, place)
   writeMessageDraft(userId, place, {
     ...draft,

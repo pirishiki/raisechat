@@ -43,8 +43,8 @@ jobs:
         working-directory: server
         run: go vet ./...
 
-      - name: DB（pg_bigm 入り）と Redis を立ち上げる
-        run: docker compose up -d --build --wait db redis
+      - name: DB（pg_bigm 入り）と Redis と置き場を立ち上げる
+        run: docker compose up -d --build --wait db redis storage
 
       - name: テスト
         working-directory: server
@@ -53,6 +53,11 @@ jobs:
           RAISECHAT_TEST_DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat_test
           # テスト用は、Redis の中の 1 番の場所（末尾の /1）。ふだん使う 0 番とは分けてある
           RAISECHAT_TEST_REDIS_URL: redis://127.0.0.1:6380/1
+          # 画像・動画の置き場（SeaweedFS）。入れ物の名前は -test で終わるもの（テストが作る）
+          RAISECHAT_TEST_STORAGE_ENDPOINT: http://127.0.0.1:8334
+          RAISECHAT_TEST_STORAGE_ACCESS_KEY: raisechat-local
+          RAISECHAT_TEST_STORAGE_SECRET_KEY: raisechat-local-secret
+          RAISECHAT_TEST_STORAGE_BUCKET: raisechat-files-test
         # -race は、同時に動く処理どうしのぶつかりを見つける
         run: go test -race ./...
 

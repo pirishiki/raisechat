@@ -2,9 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Link } from 'react-router'
 import { fetchWorkspace } from '../api/workspaces.ts'
 import type { KnownChannel } from '../lib/channelNotices.ts'
+import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { collectLeftovers, discardLeftovers, type Leftover } from '../lib/leftDrafts.ts'
 import { OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { useWorkspaces } from './context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // キックされた・やめたワークスペースの画面（機能定義書の F-32「退出の画面」、画面設計書の S-05「自分がキックされた・やめた」）、
 // と、もう入っていないワークスペースの書きかけの知らせの枠（Q-88）。
@@ -23,14 +25,17 @@ function LeftoverList({ leftovers, hintId, hint }: { leftovers: Leftover[]; hint
         <div key={l.conversationId} className="leftover-item">
           <p className="leftover-name">{leftoverLabel(l)}</p>
           {/* 押すと全部を選ぶ（コピーしやすいように）。 */}
-          <textarea
-            readOnly
-            aria-label={`${leftoverLabel(l)} の書きかけの文`}
-            aria-describedby={hintId}
-            rows={Math.min(Math.max(l.text.split('\n').length, 2), 6)}
-            value={l.text}
-            onFocus={(e) => e.currentTarget.select()}
-          />
+          {l.text !== '' && (
+            <textarea
+              readOnly
+              aria-label={`${leftoverLabel(l)} の書きかけの文`}
+              aria-describedby={hintId}
+              rows={Math.min(Math.max(l.text.split('\n').length, 2), 6)}
+              value={l.text}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+          )}
+          <LeftoverFiles names={l.fileNames} />
         </div>
       ))}
     </div>
@@ -53,13 +58,7 @@ function useLeftovers(userId: number, workspaceId: number, extra?: ReadonlyMap<n
   const closingRef = useRef(false)
   const [closeError, setCloseError] = useState<string | null>(null)
   const extraRef = useRef(extra)
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
@@ -109,7 +108,7 @@ function useLeftovers(userId: number, workspaceId: number, extra?: ReadonlyMap<n
       setCloseError(CLOSE_FAILED)
     }
     return outcome
-  }, [userId, workspaceId])
+  }, [userId, workspaceId, aliveRef])
   return { leftovers, close, closing, closeError }
 }
 

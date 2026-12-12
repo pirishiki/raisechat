@@ -1,9 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
+import type { Attachment } from '../api/attachments.ts'
+import type { UploadTarget } from '../lib/attachmentUploads.ts'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
+import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
+import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 
+// 編集の欄の添付（F-13・F-16）。slot は足す添付の入れ物、kept は残す元の添付。
+export type EditAttach = {
+  userId: number
+  slot: string
+  target: UploadTarget | null
+  kept: Attachment[]
+  onRemoveKept: (id: number) => void
+}
 // 編集の欄の、@ の候補と @channel の確かめ（F-18・A-10・Q-171）。
 export type EditMention = {
   people: readonly MentionPerson[]
@@ -35,10 +47,12 @@ export function EditBox({
   saving,
   error,
   conflictBody,
+  attachmentsChanged,
   busyNote,
   onChange,
   onSave,
   onCancel,
+  attach,
   mention,
 }: {
   mention: EditMention
@@ -51,12 +65,23 @@ export function EditBox({
   error: string | null
   // ほかの画面で直されていたときの、今の本文（Q-94）。ないときは null。
   conflictBody: string | null
+  // ほかの画面で添付も変えられていて、残す添付を今の組に合わせ直した（Q-193）。
+  attachmentsChanged: boolean
   // 編集中に、ほかのメッセージの「編集」を押したか（「編集中の文があります…」を出す）。
   busyNote: boolean
   onChange: (body: string) => void
   onSave: () => void
   onCancel: () => void
+  attach: EditAttach
 }) {
+  const uploads = useUploadSlot(attach.userId, attach.slot)
+  const summary = slotSummary(uploads)
+  const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
+  const [dragging, setDragging] = useState(false)
+  const drop = useAttachDrop(attach.target, attach.slot, saving, setDragging, attach.kept.length)
+  // 保存できないとき：返事を待っている・アップロードが終わっていない・本文も添付も空（F-13・F-16「本文」）。
+  const cannotSave = saving || summary.unfinished || (cleanBody(body) === '' && summary.done + attach.kept.length === 0)
+
   // 文の長さに合わせて、欄の高さを広げる（上限まで）。
   useLayoutEffect(() => {
     const input = inputRef.current
@@ -93,8 +118,9 @@ export function EditBox({
 
   function trySave() {
     const channel = mention.channel
+    // 保存できないとき（返事を待っている・アップロードの途中・本文も添付も空）は、確かめを開かない（保存しないので）。
     if (
-      !saving &&
+      !cannotSave &&
       channel !== null &&
       !mention.hadChannel &&
       channel.memberCount >= channelConfirmMin &&
@@ -141,15 +167,27 @@ export function EditBox({
   const errorId = `edit-error-${messageId}`
   const conflictId = `edit-conflict-${messageId}`
   const busyId = `edit-busy-${messageId}`
-  const describedBy = [error !== null ? errorId : null, conflictBody !== null ? conflictId : null, busyNote ? busyId : null]
+  const uploadingId = `edit-uploading-${messageId}`
+  const describedBy = [
+    error !== null ? errorId : null,
+    conflictBody !== null ? conflictId : null,
+    busyNote ? busyId : null,
+    uploading ? uploadingId : null,
+  ]
     .filter((id) => id !== null)
     .join(' ')
 
   return (
-    <div className="msg-edit">
+    <div
+      className={`msg-edit${dragging ? ' composer-dragging' : ''}`}
+      onDragOver={drop.onDragOver}
+      onDragLeave={drop.onDragLeave}
+      onDrop={drop.onDrop}
+    >
       {conflictBody !== null && (
         <div className="info-box channel-notice" id={conflictId}>
           <p role="alert">ほかの画面で、この文に直されています。このまま保存すると、置き換わります。</p>
+          {attachmentsChanged && <p>添付も変えられていたため、残す添付を今の添付に合わせました（外した添付は外したままです）。</p>}
           {/* 今の本文は、選んでコピーできる（書き換えられない入力）。 */}
           <div className="leftover">
             <textarea
@@ -161,6 +199,8 @@ export function EditBox({
           </div>
         </div>
       )}
+      {/* 読み込み直す前に、この編集の欄でアップロードの途中だったファイル（F-16「書きかけの添付」）。 */}
+      <InterruptedNotice userId={attach.userId} slot={attach.slot} state={uploads} />
       <div className="msg-edit-field">
         {suggest.list}
         {confirmChannel && mention.channel !== null && (
@@ -218,14 +258,29 @@ export function EditBox({
           }}
           onClick={suggest.onCaretMove}
           onBlur={suggest.close}
+          onPaste={drop.onPaste}
         />
       </div>
+      <AttachmentPreviews
+        userId={attach.userId}
+        slot={attach.slot}
+        state={uploads}
+        kept={attach.kept}
+        onRemoveKept={attach.onRemoveKept}
+        fieldRef={inputRef}
+      />
+      {uploading && (
+        <p id={uploadingId} role="status" className="attach-note">
+          アップロードが終わると保存できます。
+        </p>
+      )}
       <div className="msg-edit-buttons">
+        <AttachButton target={attach.target} slot={attach.slot} blocked={saving} reserved={attach.kept.length} />
         {/* 返事を待つ間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button
           type="button"
           className="primary"
-          aria-disabled={saving || cleanBody(body) === '' ? true : undefined}
+          aria-disabled={cannotSave ? true : undefined}
           onClick={trySave}
         >
           {saving ? '保存しています…' : '保存'}

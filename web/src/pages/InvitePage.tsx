@@ -9,6 +9,7 @@ import { Loading, Unreachable } from '../components/StatusPages.tsx'
 import { clearAutoJoin, hasAutoJoin, INVITE_UNUSABLE_MESSAGE, inviteNoticeHint, invitePath } from '../lib/invite.ts'
 import { LOGGED_OUT_MESSAGE, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-03 招待リンクを開いた画面（F-24・F-31）。場所は /invite/（リンクの文字）。
 // ログインしていない人も開けるので、ログインが要る画面の外側（SignedInLayout）には入れない。
@@ -188,13 +189,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const joiningRef = useRef(false)
   // この部品が、まだ画面にあるか。人が変わって片づけられたあとに届いた返事で、動かないようにする。
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   // 参加を送る。「送っています」の表示の切り替え（setJoining）は、ボタンの側（下の handleClick）で行う。
   // そのまま参加するとき（下の useEffect）は、画面が「参加しています…」だけなので、切り替えが要らない。
@@ -246,7 +241,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
           setJoining(false)
         }
       })
-  }, [token, navigate, setUnusable])
+  }, [token, navigate, setUnusable, aliveRef])
 
   function handleClick() {
     if (joiningRef.current) {

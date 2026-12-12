@@ -4,6 +4,7 @@ import { isAbortError } from '../api/client.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // 「プライベートチャンネルへの招待」の窓（F-23・Q-60。画面設計書の S-05）。
 // 入っている人の一覧と、招待できる人（まだ入っていない、ワークスペースのメンバー）の一覧を出す。
@@ -37,7 +38,7 @@ export function MembersDialog({
   const [invitingIds, setInvitingIds] = useState<number[]>([])
   const invitingRef = useRef(new Set<number>())
 
-  const aliveRef = useRef(false)
+  const aliveRef = useAliveRef()
   // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
   const currentRef = useRef<AbortController | null>(null)
   const loadedRef = useRef(false)
@@ -79,10 +80,8 @@ export function MembersDialog({
   }, [workspaceId, conversationId, onChanged, onClose])
 
   useEffect(() => {
-    aliveRef.current = true
     load()
     return () => {
-      aliveRef.current = false
       currentRef.current?.abort()
       currentRef.current = null
     }
