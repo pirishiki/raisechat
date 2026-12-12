@@ -14,6 +14,7 @@
 //   時刻で比べないのは、PC の時計が戻ると、比べる向きが逆になるため。
 
 import { clearBodyCache } from './bodyCache.ts'
+import { forgetAttachmentDrafts } from './attachmentUploads.ts'
 import { forgetMessageDrafts } from './messageDrafts.ts'
 import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
 
@@ -21,6 +22,8 @@ import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from
 // message-drafts は、会話ごとに回数を持ち、送れていない分を残すことがあるので、別に扱う（forgetMessageDrafts）。
 export const USER_KEY_KINDS = [
   'message-drafts',
+  // 入力欄の添付の書きかけ（かたまり 14。lib/attachmentUploads.ts）。message-drafts と同じく、入れ物ごとに回数を持ち、自分で消す。
+  'attachment-drafts',
   'new-workspace-draft',
   'new-channel-draft',
   'channel-notices',
@@ -52,7 +55,8 @@ function userKeyNames(userId: number): string[] {
       continue
     }
     for (const kind of USER_KEY_KINDS) {
-      if (kind === 'message-drafts') {
+      // この 2 つは、場所ごとに回数を持っていて、それぞれのファイルが消す（下の forgetMessageDrafts・forgetAttachmentDrafts）。
+      if (kind === 'message-drafts' || kind === 'attachment-drafts') {
         continue
       }
       // 「raisechat:種類:12」と「raisechat:種類:12:3」は、人 12 のもの。「raisechat:種類:123」は別の人。
@@ -97,6 +101,7 @@ export function forgetUserInTab(userId: number): void {
   // 本文を読んだ結果の覚え（メモリーの中）も消す。人ごとに分けていないので、全部消す（読み直すだけで困らない）。
   clearBodyCache()
   forgetMessageDrafts(userId)
+  forgetAttachmentDrafts(userId)
   try {
     for (const name of userKeyNames(userId)) {
       window.sessionStorage.removeItem(name)
@@ -132,6 +137,7 @@ export function consumeLogoutMark(userId: number): boolean {
     bodyCacheClearedAt.set(userId, count)
   }
   let removed = forgetMessageDrafts(userId, count)
+  removed = forgetAttachmentDrafts(userId, count) || removed
   try {
     const written = readWritten(userId)
     for (const name of userKeyNames(userId)) {

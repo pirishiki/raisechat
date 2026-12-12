@@ -51,6 +51,8 @@ type messageResponse struct {
 	LastReplyAt *string `json:"last_reply_at"`
 	// 付いた絵文字（最初に付けられた順。F-17・Q-145）。ないときは空の一覧。
 	Reactions []reactionResponse `json:"reactions"`
+	// 付いた画像・動画（付けた順。F-16）。ないときは空の一覧。
+	Attachments []attachmentResponse `json:"attachments"`
 }
 
 // reactionResponse は、メッセージに付いた絵文字 1 種類（F-17）。
@@ -130,6 +132,7 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		ReplyCount:  m.ReplyCount,
 		LastReplyAt: formatTime(m.LastReplyAt),
 		Reactions:   toReactionResponses(m.Reactions),
+		Attachments: toAttachmentResponses(m.Attachments),
 	}
 }
 
@@ -341,6 +344,8 @@ type editMessageRequest struct {
 	Body string `json:"body"`
 	// 編集を始めたときのメッセージの版（change_seq）。0 以上。
 	Base *int64 `json:"base"`
+	// 保存したあとの添付の組（残すものと足すもの。Q-187）。付けなければ、添付は変えない。
+	AttachmentIDs *[]int64 `json:"attachment_ids"`
 }
 
 type editMessageResponse struct {
@@ -363,6 +368,7 @@ func writeChangeError(w http.ResponseWriter, r *http.Request, err error, viewerI
 	switch {
 	case err == nil:
 		return true
+	case writeAttachmentRefError(w, err):
 	case errors.As(err, &verr):
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{
 			Code:    codeValidation,
@@ -409,7 +415,13 @@ func (h *messageHandlers) edit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 		return
 	}
-	edited, err := h.service.Edit(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base)
+	var edited message.Edited
+	var err error
+	if req.AttachmentIDs != nil {
+		edited, err = h.service.EditWithAttachments(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base, *req.AttachmentIDs)
+	} else {
+		edited, err = h.service.Edit(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base)
+	}
 	if !writeChangeError(w, r, err, user.ID, "このメッセージは直せません。", "メッセージを直せませんでした") {
 		return
 	}
@@ -446,6 +458,8 @@ type sendMessageRequest struct {
 	// 返信先（スレッドの親）の番号。ない・null なら本流に送る（F-14）。
 	// 数でないもの（文字・true・小数）は、読み込みで失敗して 400 になる。
 	ParentID *int64 `json:"parent_id"`
+	// 付ける添付の番号（アップロードの返事の id。10 個まで。F-16）。添付があれば、本文は空でもよい。
+	AttachmentIDs []int64 `json:"attachment_ids"`
 }
 
 // スレッドで足した、エラーの種類（F-14）。
@@ -480,15 +494,15 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var sent message.Sent
-	var err error
+	var parentID int64
 	if req.ParentID != nil {
-		sent, err = h.service.Reply(r.Context(), user.ID, workspaceID, conversationID, *req.ParentID, req.Body, req.ClientKey)
-	} else {
-		sent, err = h.service.Send(r.Context(), user.ID, workspaceID, conversationID, req.Body, req.ClientKey)
+		parentID = *req.ParentID
 	}
+	sent, err := h.service.SendWithAttachments(r.Context(), user.ID, workspaceID, conversationID, parentID, req.Body, req.ClientKey, req.AttachmentIDs)
 	var verr *message.ValidationError
 	switch {
+	case err != nil && writeAttachmentRefError(w, err):
+		return
 	case errors.As(err, &verr):
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{
 			Code:    codeValidation,

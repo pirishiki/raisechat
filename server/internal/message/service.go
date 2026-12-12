@@ -18,6 +18,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/names"
+	"github.com/pirishiki/raisechat/server/internal/storage"
 )
 
 // PageSize は、1 回に読むメッセージの数（F-11：新しい 50 件、さらに古い 50 件ずつ）。
@@ -126,6 +127,8 @@ type Message struct {
 	// Reactions は、付いた絵文字（最初に付けられた順。F-17・Q-145）。読んだ人ごとに Mine が変わる。
 	// 読み方の処理（attachReactions）を通したものは、ないときも空の並び（nil ではない）。
 	Reactions []Reaction
+	// Attachments は、付いた画像・動画（付けた順。F-16）。読み方の処理（attachAttachments）を通したものは、ないときも空の並び。
+	Attachments []Attachment
 }
 
 // ThreadPage は、スレッドを読んだひとまとまり（F-14）。
@@ -183,6 +186,8 @@ type Sent struct {
 // Service は、メッセージの処理。
 type Service struct {
 	pool *pgxpool.Pool
+	// store は、添付のファイルの置き場（F-16）。SetStore で決める。
+	store storage.Store
 }
 
 // NewService は Service を作る。
@@ -230,7 +235,17 @@ func checkBody(body string) string {
 //
 // 確かめる順は、合言葉の形 → 本文 → 会話に入っているか。
 func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID int64, rawBody, clientKey string) (Sent, error) {
-	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey)
+	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey, nil)
+}
+
+// SendWithAttachments は、添付つきで送る（F-16）。parentID が 0 なら本流（Send と同じ）、1 以上なら返信（Reply と同じ）。
+// attachmentIDs は、アップロードした添付の番号（10 個まで）。添付があれば、本文は空でもよい。
+// 使えない添付が 1 つでもあれば、*AttachmentsUnavailableError で断る（メッセージは入らない）。
+func (s *Service) SendWithAttachments(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string, attachmentIDs []int64) (Sent, error) {
+	if parentID < 0 {
+		return Sent{}, ErrParentNotFound
+	}
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, attachmentIDs)
 }
 
 // Reply は、スレッドに返信を送る（F-14）。決まりは Send と同じで、そのあと、会話の行の鍵の中で返信先を確かめる：
@@ -246,20 +261,33 @@ func (s *Service) Reply(ctx context.Context, userID, workspaceID, conversationID
 		// 画面からは来ない番号。ない番号と同じ扱いにする。
 		return Sent{}, ErrParentNotFound
 	}
-	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey)
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, nil)
+}
+
+// checkBodyWith は、本文の決まり（checkBody）に、添付の決まりを足したもの：添付があれば、本文は空でもよい（F-11「本文」・F-16）。
+func checkBodyWith(body string, attachments int) string {
+	msg := checkBody(body)
+	if msg == msgBodyEmpty && attachments > 0 {
+		return ""
+	}
+	return msg
 }
 
 // send は、Send と Reply の中身。parentID が 0 なら本流、1 以上なら返信。
-func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string) (Sent, error) {
+func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string, attachmentIDs []int64) (Sent, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Sent{}, ErrBadClientKey
+	}
+	attIDs, err := normalizeAttachmentIDs(attachmentIDs)
+	if err != nil {
+		return Sent{}, err
 	}
 	// 壊れた文字が入っていると、空白を取る処理が別の文字に置き換えることがある。直す前にも確かめる。
 	if !utf8.ValidString(rawBody) {
 		return Sent{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyInvalid}}
 	}
 	body := CleanBody(rawBody)
-	if msg := checkBody(body); msg != "" {
+	if msg := checkBodyWith(body, len(attIDs)); msg != "" {
 		return Sent{}, &ValidationError{Fields: map[string]string{FieldBody: msg}}
 	}
 
@@ -328,7 +356,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		if err := tx.Rollback(ctx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
-		return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
+		return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
 	}
 
 	// 会話の通し番号を 1 進める。この UPDATE は、会話の行に鍵をかける。
@@ -380,7 +408,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 			if rerr := tx.Rollback(ctx); rerr != nil {
 				return Sent{}, fmt.Errorf("送信を取り消せません: %w", rerr)
 			}
-			return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
+			return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
 		}
 	}
 
@@ -389,17 +417,17 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
 	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 ON CONFLICT (user_id, client_key) DO NOTHING
 		 RETURNING id, created_at`,
-		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID)).Scan(&msg.ID, &msg.CreatedAt)
+		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID), attIDs).Scan(&msg.ID, &msg.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
 		if err := tx.Rollback(ctx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
-		return s.replay(ctx, userID, conversationID, parentID, body, clientKey)
+		return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
 	}
 	if err != nil {
 		return Sent{}, fmt.Errorf("メッセージを入れられません: %w", err)
@@ -419,9 +447,20 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		}
 	}
 
+	// 添付を付ける（行に鍵をかけて確かめる。使えないものがあれば、まとまりごと取り消す。F-16・Q-186）。
+	if err := claimAttachments(ctx, tx, userID, conversationID, msg.ID, attIDs, attachmentIDs); err != nil {
+		return Sent{}, err
+	}
+
 	if err := tx.QueryRow(ctx, `SELECT display_name, login_id FROM users WHERE id = $1`, userID).Scan(&msg.UserDisplayName, &msg.UserLoginID); err != nil {
 		return Sent{}, fmt.Errorf("書いた人の名前を読めません: %w", err)
 	}
+	// 返事にも、付けた添付を入れる（画面は、返事のメッセージで薄いメッセージを置き換える）。
+	one := []Message{msg}
+	if err := attachAttachments(ctx, tx, one); err != nil {
+		return Sent{}, err
+	}
+	msg = one[0]
 	if err := tx.Commit(ctx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
@@ -494,7 +533,7 @@ func dmPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversation
 //
 // 返信のときは、知らせ（message_changed）に付ける、今の会話の「変わった回数」の番号も読む（Q-114。2 回目でも知らせる）。
 // メッセージと番号は、同じ瞬間の DB の中身で読む（間に消されたのに、消す前の番号を知らせることがないように）。
-func (s *Service) replay(ctx context.Context, userID, conversationID, parentID int64, body, clientKey string) (Sent, error) {
+func (s *Service) replay(ctx context.Context, userID, conversationID, parentID int64, body, clientKey string, attachmentIDs []int64) (Sent, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Sent{}, fmt.Errorf("トランザクションを始められません: %w", err)
@@ -504,11 +543,12 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	sent := Sent{Replayed: true}
 	var prevConversationID int64
 	var sentDigest []byte
+	var sentAttachments []int64
 	err = tx.QueryRow(ctx,
-		`SELECT `+messageColumns+`, m.conversation_id, m.sent_body_sha256
+		`SELECT `+messageColumns+`, m.conversation_id, m.sent_body_sha256, m.sent_attachment_ids
 		   `+messageFrom+`
 		  WHERE m.user_id = $1 AND m.client_key = $2`,
-		userID, clientKey).Scan(append(messageDest(&sent.Message), &prevConversationID, &sentDigest)...)
+		userID, clientKey).Scan(append(messageDest(&sent.Message), &prevConversationID, &sentDigest, &sentAttachments)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
 		return Sent{}, ErrClientKeyMismatch
@@ -520,7 +560,10 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	// 今の本文と比べると、返事が届かないうちにほかのタブで編集されたとき、同じ送信なのに「違う」と断ってしまい、
 	// 画面が文を入力欄に戻して、同じ文がもう 1 つ送られる。
 	// 返信先だけが違う送信も、別の送信として断る（前の返信を返すと、今送った文が黙って捨てられる。Q-122）。
-	if prevConversationID != conversationID || sent.Message.ParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) {
+	// 添付の組も、今の組ではなく、最初に送ったときの組と比べる（編集で足し外ししたあとでも同じ送信と分かる。Q-188）。
+	// どちらも小さい順に並べてある。
+	if prevConversationID != conversationID || sent.Message.ParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) ||
+		!slices.Equal(sentAttachments, attachmentIDs) {
 		return Sent{}, ErrClientKeyMismatch
 	}
 	// 同じ送信だが、もう消されている。消したものを、送れたことにしない（入れ直しもしない）。
@@ -529,7 +572,7 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	}
 	// 2 回目の送信の返事でも、今のリアクションを返す（返事の形で行を置き換える画面が、付いたものを消さないように。F-17）。
 	one := []Message{sent.Message}
-	if err := attachReactions(ctx, tx, userID, one); err != nil {
+	if err := attachDetails(ctx, tx, userID, one); err != nil {
 		return Sent{}, err
 	}
 	sent.Message = one[0]
@@ -758,7 +801,7 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 		return Page{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
 	// リアクションも、同じ瞬間の DB の中身で読む（F-17）。
-	if err := attachReactions(ctx, tx, userID, list); err != nil {
+	if err := attachDetails(ctx, tx, userID, list); err != nil {
 		return Page{}, err
 	}
 	// 同じ瞬間の DB の中身で、会話の「変わった回数」の番号を読む（Q-93）。

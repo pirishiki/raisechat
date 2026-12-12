@@ -10,6 +10,7 @@
 import {
   forgetChannelMemory,
   KNOWN_CHANNELS_PREFIX,
+  leftoverFileNames,
   leftoverText,
   readKnownChannels,
   type KnownChannel,
@@ -25,6 +26,8 @@ export type Leftover = {
   dm: boolean
   // 残っている文（送れたと分かっていない文と、入力欄の書きかけ）。
   text: string
+  // 付けていた添付の名前（F-16「もう送れない書きかけの添付」）。
+  fileNames: string[]
 }
 
 // ---- 見たことのあるワークスペースの名前 ----
@@ -118,8 +121,10 @@ export function collectLeftovers(
   const list: Leftover[] = []
   for (const [conversationId, channel] of known) {
     const text = leftoverText(userId, conversationId)
-    if (text !== '') {
-      list.push({ conversationId, name: channel.name, dm: channel.dm === true, text })
+    const fileNames = leftoverFileNames(userId, conversationId)
+    // 添付だけの書きかけも出す（F-16）。
+    if (text !== '' || fileNames.length > 0) {
+      list.push({ conversationId, name: channel.name, dm: channel.dm === true, text, fileNames })
     }
   }
   // チャンネルを先に、DM をあとに並べる。それぞれの中は、名前の順。

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import type { RefObject } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
@@ -15,6 +16,8 @@ import { NotFound } from '../components/StatusPages.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   hasChannelNotice,
+  hasLeftover,
+  leftoverFileNames,
   leftoverText,
   readChannelNotices,
   readKnownChannels,
@@ -40,6 +43,7 @@ import { useRealtime } from '../realtime/context.ts'
 import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（サーバーと同じ決まり）。
 // 「03」「+3」「3.5」「abc」は、番号として扱わない。
@@ -737,7 +741,7 @@ function WorkspaceView({
     for (const [id, channel] of knownRef.current) {
       // DM は、チャンネルの削除・抜けるの知らせの対象ではない（DM は一覧から消えない。消えるのは、自分がいなくなったときだけで、
       // そのときは退出の画面が書きかけを出す）。
-      if (here.has(id) || channel.dm === true || leftoverText(user.id, id) === '') {
+      if (here.has(id) || channel.dm === true || !hasLeftover(user.id, id)) {
         continue
       }
       if (noticesRef.current.some((n) => n.conversationId === id)) {
@@ -1335,19 +1339,22 @@ function WorkspaceView({
 // 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
 function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
   const [text, setText] = useState(() => leftoverText(userId, conversationId))
+  // 付けていた添付の名前（F-16）。送っていた添付は、断られると入力欄の見本に戻るので、文と一緒に読み直す。
+  const [fileNames, setFileNames] = useState(() => leftoverFileNames(userId, conversationId))
   // 送っている途中だった文は、あとから「送れなかった」と分かって、書きかけに戻ってくる。そのときに読み直す。
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
       if (detail.userId === userId && detail.conversationId === conversationId) {
         setText(leftoverText(userId, conversationId))
+        setFileNames(leftoverFileNames(userId, conversationId))
       }
     }
     window.addEventListener(OUTBOX_EVENT, onOutbox)
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
   }, [userId, conversationId])
 
-  if (text === '') {
+  if (text === '' && fileNames.length === 0) {
     return null
   }
   const hintId = `leftover-hint-${conversationId}`
@@ -1355,14 +1362,17 @@ function Leftover({ userId, conversationId }: { userId: number; conversationId: 
     <div className="leftover">
       <p id={hintId}>書きかけの文がありました。要るときは、コピーしてください。</p>
       {/* 書き換えられない入力に出す（選んでコピーできるように）。押すと、全部を選ぶ。 */}
-      <textarea
-        readOnly
-        aria-label="書きかけの文"
-        aria-describedby={hintId}
-        rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-        value={text}
-        onFocus={(e) => e.currentTarget.select()}
-      />
+      {text !== '' && (
+        <textarea
+          readOnly
+          aria-label="書きかけの文"
+          aria-describedby={hintId}
+          rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
+          value={text}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+      )}
+      <LeftoverFiles names={fileNames} />
     </div>
   )
 }
@@ -1424,13 +1434,7 @@ function ConversationHeader({
   const [notice, setNotice] = useState('')
   const [membersOpen, setMembersOpen] = useState(false)
 
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   const questionRef = useRef<HTMLParagraphElement>(null)
   const leaveButtonRef = useRef<HTMLButtonElement>(null)

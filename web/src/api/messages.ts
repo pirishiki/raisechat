@@ -1,3 +1,4 @@
+import { toAttachments, type Attachment } from './attachments.ts'
 import { request, type ApiResult } from './client.ts'
 import { convertResult, isId, isRecord, toDmPartner, toList, type DmPartner } from './workspaces.ts'
 
@@ -32,6 +33,8 @@ export type Message = {
   lastReplyAt: string | null
   // 付いた絵文字（最初に付けられた順。F-17）。届かないとき（かたまり 10 より前の形）は空。
   reactions: Reaction[]
+  // 付いた画像・動画（付けた順。F-16）。届かないとき（かたまり 14 より前の形）は空。
+  attachments: Attachment[]
 }
 
 // メッセージに付いた絵文字 1 種類（F-17）。
@@ -134,6 +137,7 @@ function toMessage(v: unknown): Message | null {
     replyCount: isCount(v.reply_count) ? v.reply_count : 0,
     lastReplyAt: typeof v.last_reply_at === 'string' ? v.last_reply_at : null,
     reactions,
+    attachments: isRecord(v) ? toAttachments(v.attachments) : [],
     // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
     ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
@@ -228,11 +232,14 @@ export async function sendMessage(
   body: string,
   clientKey: string,
   parentId?: number,
+  attachmentIds: number[] = [],
 ): Promise<ApiResult<Message>> {
   const result = await request<unknown>('POST', messagesPath(workspaceId, conversationId), {
     body,
     client_key: clientKey,
     ...(parentId !== undefined ? { parent_id: parentId } : {}),
+    // 添付は、あるときだけ付ける（同じ合言葉の送り直しでも、同じ並びを送る。Q-188）。
+    ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
   })
   return convertResult(result, (data) => (isRecord(data) ? toMessage(data.message) : null))
 }
@@ -308,10 +315,13 @@ export async function editMessage(
   messageId: number,
   body: string,
   base: number,
+  // 保存したあとの添付の組（Q-187）。省くと、添付に触れない。
+  attachmentIds?: number[],
 ): Promise<ApiResult<EditResult>> {
   const result = await request<unknown>('POST', `${messagesPath(workspaceId, conversationId)}/${messageId}/edit`, {
     body,
     base,
+    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
   })
   return convertResult(result, (data) => {
     if (!isRecord(data) || typeof data.changed !== 'boolean') {

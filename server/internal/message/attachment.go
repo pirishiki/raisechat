@@ -1,0 +1,531 @@
+package message
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/media"
+	"github.com/pirishiki/raisechat/server/internal/storage"
+)
+
+// 画像・動画の添付（機能定義書の F-16、DB 設計書の attachments・file_deletions。Q-178〜Q-190）。
+
+// MaxAttachmentsPerMessage は、1 メッセージに付けられる添付の数（F-16）。
+const MaxAttachmentsPerMessage = 10
+
+// MaxUnsentAttachments は、1 人が持てる、まだ送っていない添付の数（Q-182）。
+const MaxUnsentAttachments = 30
+
+// UnsentLifetime は、送らなかった添付を残しておく長さ（F-16「片づけ」）。
+const UnsentLifetime = 24 * time.Hour
+
+// Attachment は、メッセージに付いた（か、まだ送っていない）添付 1 つ。
+type Attachment struct {
+	ID          int64
+	Kind        string
+	ContentType string
+	SizeBytes   int64
+	FileName    string
+	// Width・Height は、画面に出す形の縦横。動画で測れなかったときは nil（Q-183）。
+	Width, Height *int
+}
+
+// ErrAttachmentUnsupported は、使えない種類のファイル（「この種類のファイルは添付できません。」）。
+var ErrAttachmentUnsupported = errors.New("この種類のファイルは添付できません")
+
+// ErrAttachmentTooManyPixels は、画像の縦か横が 10,000 ピクセルをこえるとき（Q-190）。
+var ErrAttachmentTooManyPixels = errors.New("縦か横が大きすぎます")
+
+// ErrTooManyUnsent は、まだ送っていない添付が 30 個あるとき（Q-182）。
+var ErrTooManyUnsent = errors.New("送っていない添付が多すぎます")
+
+// ErrTooManyAttachments は、1 メッセージに 11 個以上を付けようとしたとき。
+var ErrTooManyAttachments = errors.New("添付は 1 つのメッセージに 10 個までです")
+
+// ErrBadAttachmentInput は、画面のプログラムの間違い（縦横が範囲の外・番号の重なりなど）。入力した人には直せない。
+var ErrBadAttachmentInput = errors.New("添付の送り方が違います")
+
+// ErrAttachmentNotFound は、見られない・ない添付（あることを教えない。C-02）。
+var ErrAttachmentNotFound = errors.New("添付が見つかりません")
+
+// ErrStorage は、置き場とのやりとりに失敗したとき（置き場が止まっている、など）。
+var ErrStorage = errors.New("置き場とやりとりできません")
+
+// AttachmentTooLargeError は、大きさの上限をこえたとき。Kind は、中身で決めた種類。
+type AttachmentTooLargeError struct {
+	Kind string
+}
+
+func (e *AttachmentTooLargeError) Error() string {
+	return fmt.Sprintf("%s の大きさの上限をこえています", e.Kind)
+}
+
+// AttachmentsUnavailableError は、送信・編集で付けようとした添付のうち、使えないものがあったとき（F-16「使えなくなった添付で送った」）。
+// IDs は、使えなかった添付の番号（小さい順）。画面は、その見本に「使えなくなりました」と出す。
+type AttachmentsUnavailableError struct {
+	IDs []int64
+}
+
+func (e *AttachmentsUnavailableError) Error() string {
+	return fmt.Sprintf("使えない添付があります：%v", e.IDs)
+}
+
+// SetStore は、置き場を決める（起動のときに 1 回だけ呼ぶ）。決めていなければ、アップロード・見るは ErrStorage で断る。
+func (s *Service) SetStore(st storage.Store) {
+	s.store = st
+}
+
+// CleanFileName は、元のファイル名を、表示用に直す。道（フォルダー）を外し、使えない文字を外し、255 文字までにする。
+// 何も残らなければ "file" にする。
+func CleanFileName(raw string) string {
+	if !utf8.ValidString(raw) {
+		raw = strings.ToValidUTF8(raw, "")
+	}
+	// Windows の区切り（\）も、道の区切りとして扱う。
+	name := path.Base(strings.ReplaceAll(raw, `\`, "/"))
+	name = strings.Map(func(r rune) rune {
+		// 制御の文字（改行・NUL など）は、表示と保存を乱すので外す。
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" {
+		return "file"
+	}
+	if utf8.RuneCountInString(name) > 255 {
+		runes := []rune(name)
+		name = string(runes[:255])
+	}
+	return name
+}
+
+// newObjectKey は、置き場での名前（推測できない乱数）を作る。
+func newObjectKey() (string, error) {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("置き場の名前を作れません: %w", err)
+	}
+	return "a/" + hex.EncodeToString(b[:]), nil
+}
+
+// UploadInput は、アップロード 1 つの入力。
+type UploadInput struct {
+	FileName string
+	// Body は、ファイルの中身。
+	Body io.Reader
+	// Width・Height は、画面が測った動画の縦横（Q-183）。測れなければ nil。画像では使わない（サーバーが測る）。
+	Width, Height *int
+}
+
+// Upload は、ファイルを確かめて置き場に入れ、まだ送っていない添付として持つ（F-16。Q-178・Q-181・Q-182・Q-186）。
+//
+// 確かめる順は、入り口の軽い確かめ（その会話に送信できるか）→ 中身の種類 → 大きさ → 画像の縦横・写真の情報 →
+// 鍵を取って正しい確かめと数 → 行を入れて確定 → 置き場に入れる → ready にする。
+func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationID int64, in UploadInput) (Attachment, error) {
+	if s.store == nil {
+		return Attachment{}, ErrStorage
+	}
+	if (in.Width == nil) != (in.Height == nil) ||
+		(in.Width != nil && (*in.Width < 1 || *in.Width > media.MaxSide || *in.Height < 1 || *in.Height > media.MaxSide)) {
+		return Attachment{}, ErrBadAttachmentInput
+	}
+	// 入り口の軽い確かめ（鍵なし）。書けない人のファイルを、読み切る前に断る。正しい確かめは、鍵を取ったあと。
+	if err := canWrite(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+		return Attachment{}, err
+	}
+	// 送っていない数も、ここで先に見る（30 個ある人の 100MB の動画を、全部受け取って一時ファイルに書いてから断らない）。
+	// 鍵なしの軽い確かめなので、ここで通っても、鍵の中（insertUnsent）でもう一度数える。
+	var unsent int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM attachments WHERE uploader_id = $1 AND message_id IS NULL`, userID).Scan(&unsent); err != nil {
+		return Attachment{}, fmt.Errorf("送っていない添付を数えられません: %w", err)
+	}
+	if unsent >= MaxUnsentAttachments {
+		return Attachment{}, ErrTooManyUnsent
+	}
+
+	// 頭を読んで、種類を中身で決める（拡張子は見ない）。
+	br := bufio.NewReaderSize(in.Body, media.SniffLen)
+	head, err := br.Peek(media.SniffLen)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+		return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
+	}
+	kind, contentType, err := media.Sniff(head)
+	if err != nil {
+		return Attachment{}, ErrAttachmentUnsupported
+	}
+
+	a := Attachment{Kind: kind, ContentType: contentType, FileName: CleanFileName(in.FileName)}
+	var putBody io.Reader
+	limit := media.MaxBytes(kind)
+	if kind == media.KindImage {
+		// 画像は 10MB までなので、メモリーに読んで、縦横と写真の情報を確かめる。
+		data, err := io.ReadAll(io.LimitReader(br, limit+1))
+		if err != nil {
+			return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
+		}
+		if int64(len(data)) > limit {
+			return Attachment{}, &AttachmentTooLargeError{Kind: kind}
+		}
+		img, err := media.PrepareImage(data, contentType)
+		switch {
+		case errors.Is(err, media.ErrTooManyPixels):
+			return Attachment{}, ErrAttachmentTooManyPixels
+		case err != nil:
+			return Attachment{}, ErrAttachmentUnsupported
+		}
+		w, h := img.Width, img.Height
+		a.Width, a.Height = &w, &h
+		a.SizeBytes = int64(len(img.Data))
+		putBody = bytes.NewReader(img.Data)
+	} else {
+		// 動画は 100MB まであるので、メモリーに持たず、一時ファイルに書いてから置き場へ送る。
+		tmp, err := os.CreateTemp("", "raisechat-upload-*")
+		if err != nil {
+			return Attachment{}, fmt.Errorf("一時ファイルを作れません: %w", err)
+		}
+		defer func() {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}()
+		n, err := io.Copy(tmp, io.LimitReader(br, limit+1))
+		if err != nil {
+			return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
+		}
+		if n > limit {
+			return Attachment{}, &AttachmentTooLargeError{Kind: kind}
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return Attachment{}, fmt.Errorf("一時ファイルを読めません: %w", err)
+		}
+		a.SizeBytes = n
+		a.Width, a.Height = in.Width, in.Height
+		putBody = tmp
+	}
+	if a.SizeBytes < 1 {
+		return Attachment{}, ErrAttachmentUnsupported
+	}
+
+	key, err := newObjectKey()
+	if err != nil {
+		return Attachment{}, err
+	}
+	if err := s.insertUnsent(ctx, userID, workspaceID, conversationID, key, &a); err != nil {
+		return Attachment{}, err
+	}
+
+	// ここから先で失敗したら、行を消す（DB の決まりで、置き場の名前は消す待ち行列に入る。Q-186）。
+	// 呼び出しが切られていても消せるよう、切られない ctx で消す。
+	fail := func(cause error) (Attachment, error) {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = s.pool.Exec(cleanupCtx, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
+		return Attachment{}, cause
+	}
+	if err := s.store.Put(ctx, key, putBody, a.SizeBytes, contentType); err != nil {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		return fail(fmt.Errorf("%w: %v", ErrStorage, err))
+	}
+
+	// 入れ終わった。行がまだあれば ready にする。
+	tag, err := s.pool.Exec(ctx, `UPDATE attachments SET ready = true WHERE id = $1 AND NOT ready`, a.ID)
+	if err != nil {
+		return fail(fmt.Errorf("添付を確定できません: %w", err))
+	}
+	if tag.RowsAffected() == 0 {
+		// 置き場に入れている間に、行が消えた（会話が消された、など）。行が消えたときに待ち行列に入った名前は、
+		// 入れ終わる前に片づけが処理したかもしれない（まだファイルがないのに消して、行を外す）。
+		// 待ち行列に頼らず、ここで置き場から消す。消せなかったときだけ、待ち行列に入れ直す。
+		// 入れ直しは DO UPDATE にする：片づけが同じ名前の行に鍵を持ったまま消している途中なら、その確定を待ってから
+		// 入る（DO NOTHING だと「もうある」で何もせず、そのあと片づけの確定で行が消え、ファイルが残り続ける）。
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil {
+			_, _ = s.pool.Exec(cleanupCtx,
+				`INSERT INTO file_deletions (object_key) VALUES ($1)
+				 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp()`, key)
+		}
+		if err := canWrite(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+			return Attachment{}, err
+		}
+		return Attachment{}, ErrNotFound
+	}
+	return a, nil
+}
+
+// insertUnsent は、鍵を決まった順に取って確かめ、ready が false の行を入れて確定する（DB 設計書「添付のアップロード」）。
+//
+//	① 自分の users の行に FOR NO KEY UPDATE（同じ人のアップロードどうしを 1 つずつ並べる。30 個を同時にこえない）
+//	② 自分の workspace_members の行（DM は相手も。番号の小さい順）に FOR SHARE（キック・やめると順に並ぶ）
+//	③ 会話の行に FOR SHARE（チャンネルの削除・抜けると順に並ぶ）。そのあとで、送信と同じ確かめ
+//	④ 送っていない自分の行を数える
+func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, conversationID int64, key string, a *Attachment) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
+		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
+	}
+	partnerID, err := dmPartner(ctx, tx, userID, workspaceID, conversationID)
+	if err != nil {
+		return err
+	}
+	ids := []int64{userID}
+	if partnerID != 0 {
+		ids = append(ids, partnerID)
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT user_id FROM workspace_members
+		  WHERE workspace_id = $1 AND user_id = ANY($2) AND status = 'active'
+		  ORDER BY user_id
+		    FOR SHARE`,
+		workspaceID, ids)
+	if err != nil {
+		return fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+	}
+	activeIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+	}
+	if !slices.Contains(activeIDs, userID) {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx,
+		`SELECT 1 FROM conversations WHERE id = $1 AND workspace_id = $2 FOR SHARE`, conversationID, workspaceID); err != nil {
+		return fmt.Errorf("会話の行に鍵をかけられません: %w", err)
+	}
+	if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return err
+	}
+	// DM の相手がもういないときは、送れないので、アップロードもさせない（F-16「キック・やめたあと」）。
+	if partnerID != 0 && !slices.Contains(activeIDs, partnerID) {
+		return ErrPartnerGone
+	}
+	var unsent int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*) FROM attachments WHERE uploader_id = $1 AND message_id IS NULL`, userID).Scan(&unsent); err != nil {
+		return fmt.Errorf("送っていない添付を数えられません: %w", err)
+	}
+	if unsent >= MaxUnsentAttachments {
+		return ErrTooManyUnsent
+	}
+	if err := tx.QueryRow(ctx,
+		`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		 RETURNING id`,
+		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height).Scan(&a.ID); err != nil {
+		return fmt.Errorf("添付の行を入れられません: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("添付の行を確定できません: %w", err)
+	}
+	return nil
+}
+
+// RemoveUnsent は、自分の、まだ送っていない添付を消す（送る前の「×」・編集の「キャンセル」など。Q-189）。
+// もう送った（付いた）添付・ない添付・ほかの人の添付には、何もしない（2 回押し・送信と同時でも、失敗にしない）。
+func (s *Service) RemoveUnsent(ctx context.Context, userID, attachmentID int64) error {
+	if _, err := s.pool.Exec(ctx,
+		`DELETE FROM attachments WHERE id = $1 AND uploader_id = $2 AND message_id IS NULL`,
+		attachmentID, userID); err != nil {
+		return fmt.Errorf("添付を消せません: %w", err)
+	}
+	return nil
+}
+
+// AttachmentFile は、見るために開いた添付。Object は、使い終わったら閉じる。
+type AttachmentFile struct {
+	Attachment
+	Object storage.Object
+}
+
+// OpenAttachment は、見る人が見てよい添付を、置き場から開く（F-16「見られる人」。Q-179）。
+//   - メッセージに付いた添付：そのメッセージを読める人（消されたメッセージの添付は、もうない）
+//   - まだ送っていない添付：アップロードした本人で、その会話を今も読める人（書きかけの見本のため）
+//
+// 見られないとき・ないとき・置き場に入れ終わっていないときは ErrAttachmentNotFound（あることを教えない）。
+func (s *Service) OpenAttachment(ctx context.Context, userID, attachmentID int64) (AttachmentFile, error) {
+	if s.store == nil {
+		return AttachmentFile{}, ErrStorage
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return AttachmentFile{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var f AttachmentFile
+	var key string
+	var workspaceID, conversationID, uploaderID int64
+	var messageID *int64
+	var ready, messageDeleted bool
+	err = tx.QueryRow(ctx,
+		`SELECT a.kind, a.content_type, a.size_bytes, a.file_name, a.width, a.height, a.object_key,
+		        c.workspace_id, a.conversation_id, a.uploader_id, a.message_id, a.ready,
+		        COALESCE(m.deleted_at IS NOT NULL, false)
+		   FROM attachments a
+		   JOIN conversations c ON c.id = a.conversation_id
+		   LEFT JOIN messages m ON m.id = a.message_id
+		  WHERE a.id = $1`,
+		attachmentID).Scan(&f.Kind, &f.ContentType, &f.SizeBytes, &f.FileName, &f.Width, &f.Height, &key,
+		&workspaceID, &conversationID, &uploaderID, &messageID, &ready, &messageDeleted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AttachmentFile{}, ErrAttachmentNotFound
+	}
+	if err != nil {
+		return AttachmentFile{}, fmt.Errorf("添付を読めません: %w", err)
+	}
+	f.ID = attachmentID
+	if !ready || messageDeleted || (messageID == nil && uploaderID != userID) {
+		return AttachmentFile{}, ErrAttachmentNotFound
+	}
+	// 読めるかは、メッセージを読むときと同じ決まり（キックされた・やめた・入っていないプライベート・消されたチャンネルは見られない）。
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return AttachmentFile{}, ErrAttachmentNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return AttachmentFile{}, fmt.Errorf("読み込みを終えられません: %w", err)
+	}
+
+	obj, err := s.store.Open(ctx, key)
+	if err != nil {
+		return AttachmentFile{}, fmt.Errorf("%w: %v", ErrStorage, err)
+	}
+	f.Object = obj
+	return f, nil
+}
+
+// attachmentColumns は、添付を読むときの列。
+const attachmentColumns = `a.id, a.kind, a.content_type, a.size_bytes, a.file_name, a.width, a.height`
+
+func attachmentDest(a *Attachment) []any {
+	return []any{&a.ID, &a.Kind, &a.ContentType, &a.SizeBytes, &a.FileName, &a.Width, &a.Height}
+}
+
+// attachAttachments は、メッセージの並びに、付いた添付（付けた順＝position の順）を入れる。ないときは空の並び。
+func attachAttachments(ctx context.Context, tx pgx.Tx, list []Message) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(list))
+	for _, m := range list {
+		ids = append(ids, m.ID)
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT a.message_id, `+attachmentColumns+`
+		   FROM attachments a
+		  WHERE a.message_id = ANY($1)
+		  ORDER BY a.message_id, a.position, a.id`, ids)
+	if err != nil {
+		return fmt.Errorf("添付を読めません: %w", err)
+	}
+	byMessage := map[int64][]Attachment{}
+	for rows.Next() {
+		var mid int64
+		var a Attachment
+		if err := rows.Scan(append([]any{&mid}, attachmentDest(&a)...)...); err != nil {
+			rows.Close()
+			return fmt.Errorf("添付を読めません: %w", err)
+		}
+		byMessage[mid] = append(byMessage[mid], a)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("添付を読めません: %w", err)
+	}
+	for i := range list {
+		if got := byMessage[list[i].ID]; got != nil {
+			list[i].Attachments = got
+		} else {
+			list[i].Attachments = []Attachment{}
+		}
+	}
+	return nil
+}
+
+// attachDetails は、メッセージの並びに、リアクションと添付を入れる（読み方の処理は、どれもこれを通す）。
+func attachDetails(ctx context.Context, tx pgx.Tx, viewerID int64, list []Message) error {
+	if err := attachReactions(ctx, tx, viewerID, list); err != nil {
+		return err
+	}
+	return attachAttachments(ctx, tx, list)
+}
+
+// normalizeAttachmentIDs は、送られた添付の番号を確かめて、小さい順に並べ直す。
+// 11 個以上は ErrTooManyAttachments、0 以下・重なりは ErrBadAttachmentInput。
+func normalizeAttachmentIDs(ids []int64) ([]int64, error) {
+	if len(ids) > MaxAttachmentsPerMessage {
+		return nil, ErrTooManyAttachments
+	}
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	for i, id := range out {
+		if id <= 0 || (i > 0 && out[i-1] == id) {
+			return nil, ErrBadAttachmentInput
+		}
+	}
+	if out == nil {
+		out = []int64{}
+	}
+	return out, nil
+}
+
+// claimAttachments は、送信・編集で新しく付ける添付の行に鍵をかけて確かめ、messageID を入れる（DB 設計書「送信で添付を付ける」）。
+// 鍵は、番号の小さい順に取る。使えないものが 1 つでもあれば、*AttachmentsUnavailableError を返す（呼ぶ側がまとまりごと取り消す）。
+// 使えるのは「自分がこの会話にアップロードした・置き場に入れ終わった・まだ付いていない」添付だけ。
+// order は、送られたままの順（画面で付けた順）。付けると同時に、その中で何番目か（position）を書く。
+func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, messageID int64, ids, order []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT id FROM attachments
+		  WHERE id = ANY($1) AND uploader_id = $2 AND conversation_id = $3 AND ready AND message_id IS NULL
+		  ORDER BY id
+		    FOR UPDATE`,
+		ids, userID, conversationID)
+	if err != nil {
+		return fmt.Errorf("添付を確かめられません: %w", err)
+	}
+	ok, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("添付を確かめられません: %w", err)
+	}
+	if len(ok) != len(ids) {
+		var bad []int64
+		for _, id := range ids {
+			if !slices.Contains(ok, id) {
+				bad = append(bad, id)
+			}
+		}
+		return &AttachmentsUnavailableError{IDs: bad}
+	}
+	// message_id と position は同じ文で入れる（「付いているときだけ position がある」の決まりを、途中でも破らない）。
+	if _, err := tx.Exec(ctx,
+		`UPDATE attachments SET message_id = $1, position = array_position($3::bigint[], id) WHERE id = ANY($2)`,
+		messageID, ids, order); err != nil {
+		return fmt.Errorf("添付を付けられません: %w", err)
+	}
+	return nil
+}

@@ -11,6 +11,7 @@ import {
   type UnreadContextValue,
   type UnreadState,
 } from './context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 type Byworkspace = Map<number, Map<number, UnreadConversation>>
 
@@ -32,7 +33,7 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
   const controllerRef = useRef<AbortController | null>(null)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failuresRef = useRef(0)
-  const aliveRef = useRef(true)
+  const aliveRef = useAliveRef()
 
   // ---- 自分が送った既読を、読み直しの答えに重ねる仕組み（Q-156） ----
   // 会話ごとに、送った・送っている一番大きい番号。同じ番号を何度も送らない。送れなかったら消す（次の機会にもう一度送る）。
@@ -125,17 +126,15 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
           }, UNREAD_RETRY_STEPS_MS[step])
         }
       })
-  }, [overlay])
+  }, [overlay, aliveRef])
   useEffect(() => {
     loadRef.current = load
   }, [load])
 
   // 最初に 1 回読む。片づけるときは、出している呼び出しと待っているタイマーをやめる。
   useEffect(() => {
-    aliveRef.current = true
     load()
     return () => {
-      aliveRef.current = false
       controllerRef.current?.abort()
       controllerRef.current = null
       inFlightRef.current = false
@@ -261,7 +260,7 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
           load()
         })
     },
-    [load, overlay],
+    [load, overlay, aliveRef],
   )
 
   // タブのタイトル：DM の未読の合計（Q-160。メンションはかたまり 13）。

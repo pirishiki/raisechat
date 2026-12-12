@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { joinChannel } from '../api/channels.ts'
@@ -42,6 +43,7 @@ import {
   moveEditToLost,
   moveThreadDraftToLost,
   readMessageDraft,
+  rebaseKept,
   sameLost,
   threadLostEditsOf,
   threadParentsWithText,
@@ -61,6 +63,7 @@ import { MessageBody } from './MessageBody.tsx'
 import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
 import {
   deliver,
+  ATTACHMENT_UNAVAILABLE_MESSAGE,
   DM_PARTNER_GONE_MESSAGE,
   isChannelReason,
   isInFlight,
@@ -71,6 +74,21 @@ import {
 } from './outbox.ts'
 import { clearComposerFocus, showComposerFor, wantsComposerFocus } from '../lib/composerFocus.ts'
 import { MemberCard } from '../dms/MemberCard.tsx'
+import { removeAttachment, type Attachment } from '../api/attachments.ts'
+import {
+  composeSlot,
+  discardSlot,
+  doneAttachments,
+  editSlot,
+  hasUnfinished,
+  restoreAttachments,
+  takeAll,
+  type UploadTarget,
+} from '../lib/attachmentUploads.ts'
+import { MessageAttachments } from './MessageAttachments.tsx'
+import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
+import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -117,7 +135,7 @@ type ListState =
 // 送って、まだ「送れた」と分かっていないメッセージ（画面には、薄く出す。C-07）。会話に 1 つまで（Q-38）。
 //   sending：返事を待っている（「送っています…」）
 //   failed：送れなかった（「送れませんでした」「もう一度送る」「取り消す」）
-type Outbox = { body: string; clientKey: string; status: 'sending' | 'failed' }
+type Outbox = { body: string; clientKey: string; attachments?: Attachment[]; status: 'sending' | 'failed' }
 
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
 // notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
@@ -1129,6 +1147,13 @@ export function MessagePane({
   }, [delivered, outboxKey, user.id, place, setOutbox])
   const shownOutbox = delivered ? null : outbox
 
+  // 入力欄の添付の入れ物（書きかけと同じ場所ごと。F-16「書きかけの添付」）と、アップロード先の会話（Q-181）。
+  const attachSlot = composeSlot(place)
+  const attachTarget = useMemo<UploadTarget>(
+    () => ({ userId: user.id, workspaceId, conversationId }),
+    [user.id, workspaceId, conversationId],
+  )
+
   function handleChange(event: ChangeEvent<HTMLTextAreaElement>) {
     if (outboxRef.current !== null) {
       // 薄いメッセージがある間は、書き換えられない（Q-38）。
@@ -1161,8 +1186,14 @@ export function MessagePane({
       return
     }
     const cleaned = cleanBody(body)
-    if (cleaned === '') {
-      // 空（空白だけ）のときは、何もしない。
+    // 添付のアップロードが終わっていない（途中・待ち・失敗・使えなくなった）間は送らない（F-16「送る前」）。
+    // 理由は、送信ボタンの下・見本に出ている。
+    if (hasUnfinished(user.id, attachSlot)) {
+      return
+    }
+    const attachments = doneAttachments(user.id, attachSlot)
+    if (cleaned === '' && attachments.length === 0) {
+      // 空（空白だけ）で、添付もないときは、何もしない（添付があれば、本文は空でも送れる。F-16「本文」）。
       return
     }
     // 壊れた文字（絵文字の半分など）が入っていたら、送らずに理由を出す。
@@ -1175,8 +1206,10 @@ export function MessagePane({
     // この送信の合言葉。同じ送信が 2 回届いても、サーバーは 1 つしか入れない（C-04）。
     // 送る前に、文と合言葉を覚える（送ったあとで読み込み直しても、同じ合言葉で送り直せるように）。
     // 文は、入力欄から「送っているメッセージ」に移す。入力欄は空になる。
-    const pending = { body: cleaned, clientKey: newClientKey() }
+    // 添付も、送っているメッセージに移す（入力欄の見本は空になる。送り直しでも同じ添付を送る。Q-188）。
+    const pending = { body: cleaned, clientKey: newClientKey(), ...(attachments.length > 0 ? { attachments } : {}) }
     setCanRemember(writeMessageDraft(user.id, place, { body: '', pending }))
+    takeAll(user.id, attachSlot)
     setBody('')
     setError(null)
     setOutbox({ ...pending, status: 'sending' })
@@ -1196,7 +1229,11 @@ export function MessagePane({
     }
     setOutbox({ ...current, status: 'sending' })
     stickToBottomRef.current = true
-    void deliver(user.id, workspaceId, place, { body: current.body, clientKey: current.clientKey })
+    void deliver(user.id, workspaceId, place, {
+      body: current.body,
+      clientKey: current.clientKey,
+      ...(current.attachments !== undefined ? { attachments: current.attachments } : {}),
+    })
   }
 
   // 「取り消す」。薄いメッセージと合言葉を捨てる。文は、入力欄に戻さない（Q-39）。
@@ -1206,6 +1243,11 @@ export function MessagePane({
       return
     }
     discardPending(user.id, place, current.clientKey)
+    // 一緒に送った添付も捨てる（「×」と同じく、待たずにサーバーから消す。Q-189）。
+    // じつは届いていてメッセージに付いていたら、サーバーは消さない（送っていない添付だけを消す）。
+    for (const a of current.attachments ?? []) {
+      void removeAttachment(a.id, user.id)
+    }
     setOutbox(null)
     // じつは届いていたかもしれない。すぐ取り直して、届いていた分を一覧に出す
     // （出るのが遅いと、届いていないと思って同じ文を書き直し、2 つになる）。
@@ -1443,7 +1485,8 @@ export function MessagePane({
       return
     }
     setEditUi(EDIT_UI_IDLE)
-    setEdit({ messageId: message.id, body: message.body, base: message.changeSeq })
+    // 元の添付は、残すものとして並べる（「×」で外せる。F-13「外した添付」）。
+    setEdit({ messageId: message.id, body: message.body, base: message.changeSeq, kept: message.attachments })
     setActiveId(null)
     pendingFocusRef.current = { kind: 'editInput' }
   }
@@ -1458,6 +1501,17 @@ export function MessagePane({
     setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
   }
 
+  // 編集の欄で、元の添付を「×」で外す（保存したときに消す。F-13「外した添付」）。
+  function removeKept(message: Message, id: number) {
+    const current = editRef.current
+    if (current === null || current.messageId !== message.id || editSavingRef.current) {
+      return
+    }
+    // 外した番号も覚える（ほかの画面で添付が変えられて合わせ直すときに、外したままにする。Q-193）。
+    setEdit({ ...current, kept: (current.kept ?? message.attachments).filter((a) => a.id !== id), removed: [...(current.removed ?? []), id] })
+    setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
+  }
+
   function cancelEdit() {
     const current = editRef.current
     if (current === null || editSavingRef.current) {
@@ -1465,6 +1519,8 @@ export function MessagePane({
     }
     setEdit(null)
     setEditUi(EDIT_UI_IDLE)
+    // 足しかけたファイルは使わない（待たずにサーバーから消す。Q-189）。外しかけた元の添付は、そのまま残る（F-13「編集をやめたとき」）。
+    discardSlot(user.id, editSlot(conversationId, current.messageId), true)
     // 欄は消える。そのメッセージの「編集」へ戻す。
     pendingFocusRef.current = { kind: 'editButton', id: current.messageId }
   }
@@ -1474,7 +1530,22 @@ export function MessagePane({
     if (current === null || editSavingRef.current) {
       return
     }
-    if (cleanBody(current.body) === '') {
+    // 足す添付のアップロードが終わっていない間は保存しない（理由は欄の下に出ている。F-16「送る前」）。
+    const slot = editSlot(conversationId, current.messageId)
+    if (hasUnfinished(user.id, slot)) {
+      return
+    }
+    const added = doneAttachments(user.id, slot)
+    // 保存したあとの添付の組（Q-187）。今の組と同じ（外したものも足したものもない）ときは送らない（添付に触れない保存）。
+    // 今の組は、一覧に出ているメッセージのもの。ほかの画面で変えられていたら、版（base）がずれてサーバーが断る（Q-94）。
+    const shownAttachments = messages?.find((m) => m.id === current.messageId)?.attachments ?? []
+    const keptIds = (current.kept ?? shownAttachments).map((a) => a.id)
+    const unchanged =
+      added.length === 0 && keptIds.length === shownAttachments.length && keptIds.every((id, i) => id === shownAttachments[i].id)
+    const attachmentIds = unchanged ? undefined : [...keptIds, ...added.map((a) => a.id)]
+    // 本文も添付も空のときは保存しない（本文は、添付があれば空でもよい。F-16「本文」）。
+    const attachmentCount = attachmentIds?.length ?? shownAttachments.length
+    if (cleanBody(current.body) === '' && attachmentCount === 0) {
       return
     }
     // 壊れた文字（絵文字の半分など）は、送る前に見つけて理由を出す（送信と同じ）。
@@ -1486,8 +1557,10 @@ export function MessagePane({
     setEditUi((ui) => ({ ...ui, saving: true, error: null, busyNote: false }))
     const gone = () => abortRef.current?.signal.aborted === true
     try {
-      const result = await editMessage(workspaceId, conversationId, current.messageId, current.body, current.base)
+      const result = await editMessage(workspaceId, conversationId, current.messageId, current.body, current.base, attachmentIds)
       if (result.ok) {
+        // 足した添付は、メッセージに付いた。入れ物を空にする（サーバーからは消さない）。
+        takeAll(user.id, slot)
         rememberChanges(knownRef.current, [result.data.message])
         // 覚えてある編集中の文が、保存した文のままなら、消す（画面が消えていても。戻ったときに、もう一度開かないように）。
         const stored = readMessageDraft(user.id, place).edit ?? null
@@ -1519,14 +1592,15 @@ export function MessagePane({
           rememberChanges(knownRef.current, [latest])
           const stored = readMessageDraft(user.id, place).edit ?? null
           if (stored !== null && stored.messageId === current.messageId) {
-            writeEditDraft(user.id, place, { ...stored, base: latest.changeSeq, conflict: latest.body })
+            // 残す添付も、今の組に合わせ直す（自分で外した分は外したまま。Q-193）。
+            writeEditDraft(user.id, place, rebaseKept({ ...stored, base: latest.changeSeq, conflict: latest.body }, latest.attachments))
           }
           if (gone()) {
             return
           }
           tellOtherPane([latest])
           if (editRef.current?.messageId === current.messageId) {
-            editRef.current = { ...editRef.current, base: latest.changeSeq, conflict: latest.body }
+            editRef.current = rebaseKept({ ...editRef.current, base: latest.changeSeq, conflict: latest.body }, latest.attachments)
             setEditState(editRef.current)
           }
           setEditUi({ saving: false, error: null, conflict: latest.body, busyNote: false })
@@ -1549,6 +1623,17 @@ export function MessagePane({
         loseEdit(current.messageId, true)
         applyKnownToList()
         void refreshNew()
+        return
+      }
+      if (err.kind === 'http' && err.code === 'attachment_unavailable') {
+        // 足した添付のどれかが、もう使えなかった。見本に印を付け、理由を出す（F-16「使えなくなった添付で送った」）。
+        const ids = Array.isArray(err.raw?.attachment_ids)
+          ? err.raw.attachment_ids.filter((v): v is number => typeof v === 'number')
+          : []
+        restoreAttachments(user.id, slot, [], ids)
+        if (!gone()) {
+          setEditUi((ui) => ({ ...ui, error: ATTACHMENT_UNAVAILABLE_MESSAGE }))
+        }
         return
       }
       if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
@@ -2169,6 +2254,10 @@ export function MessagePane({
               <strong className="msg-name">{user.displayName}</strong>
             </p>
             <MessageBody body={shownOutbox.body} className="msg-body-pending" />
+            {/* 添付の見本も、薄いメッセージと一緒に出す（F-16「送っている間・送れなかったとき」）。 */}
+            <div className="msg-body-pending">
+              <MessageAttachments attachments={shownOutbox.attachments ?? []} />
+            </div>
             {shownOutbox.status === 'sending' ? (
               <p role="status" className="msg-pending-note">
                 送っています…
@@ -2254,6 +2343,7 @@ export function MessagePane({
               {threadParent.editedAt !== null && <span className="msg-edited">（編集済み）</span>}
             </p>
             <MessageBody body={threadParent.body} />
+            <MessageAttachments attachments={threadParent.attachments} />
             {reactionBar(threadParent, false)}
           </div>
         </div>
@@ -2469,15 +2559,24 @@ export function MessagePane({
               saving={editUi.saving}
               error={editUi.error}
               conflictBody={editUi.conflict}
+              attachmentsChanged={edit.attachmentsChanged === true}
               busyNote={editUi.busyNote}
               onChange={changeEdit}
               onSave={() => void saveEdit()}
               onCancel={cancelEdit}
+              attach={{
+                userId: user.id,
+                slot: editSlot(conversationId, message.id),
+                target: attachTarget,
+                kept: edit.kept ?? message.attachments,
+                onRemoveKept: (id) => removeKept(message, id),
+              }}
             />
           ) : (
             <>
               {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
               <MessageBody body={message.body} />
+              <MessageAttachments attachments={message.attachments} />
               {/* まとめられた続きでは、名前の行がないので、本文の下に出す。 */}
               {!showHeader && edited}
             </>
@@ -2624,12 +2723,15 @@ export function MessagePane({
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
             </p>
             <div className="leftover">
-              <textarea
-                readOnly
-                aria-label="書いていた文"
-                value={lost.body}
-                rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-              />
+              {lost.body !== '' && (
+                <textarea
+                  readOnly
+                  aria-label="書いていた文"
+                  value={lost.body}
+                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
+                />
+              )}
+              <LeftoverFiles names={lost.fileNames ?? []} />
             </div>
             <button type="button" className="secondary" onClick={() => closeLost(lost)}>
               閉じる
@@ -2643,12 +2745,15 @@ export function MessagePane({
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
             </p>
             <div className="leftover">
-              <textarea
-                readOnly
-                aria-label="書いていた文"
-                value={lost.body}
-                rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-              />
+              {lost.body !== '' && (
+                <textarea
+                  readOnly
+                  aria-label="書いていた文"
+                  value={lost.body}
+                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
+                />
+              )}
+              <LeftoverFiles names={lost.fileNames ?? []} />
             </div>
             <button
               type="button"
@@ -2773,6 +2878,9 @@ export function MessagePane({
           onChange={handleChange}
           onInsert={insertText}
           onSend={send}
+          userId={user.id}
+          attachSlot={attachSlot}
+          attachTarget={attachTarget}
         />
       )}
       {picker !== null && !pickerTargetGone && (
@@ -2859,13 +2967,7 @@ function JoinBox({
   const [error, setError] = useState<string | null>(null)
   // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、同じ id にしない。
   const hintId = useId()
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   async function handleJoin() {
     if (joiningRef.current) {
@@ -2959,6 +3061,9 @@ function Composer({
   onChange,
   onInsert,
   onSend,
+  userId,
+  attachSlot,
+  attachTarget,
 }: {
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   formRef: (node: HTMLElement | null) => void
@@ -2979,7 +3084,18 @@ function Composer({
   // 絵文字のボタンで選んだ絵文字を入れたあとの、入力欄の文全部。
   onInsert: (value: string) => void
   onSend: () => void
+  // 添付の入れ物（F-16）。
+  userId: number
+  attachSlot: string
+  attachTarget: UploadTarget | null
 }) {
+  const uploads = useUploadSlot(userId, attachSlot)
+  const summary = slotSummary(uploads)
+  // アップロードの途中・待っている見本があるか（「アップロードが終わると送信できます。」を出す）。
+  const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
+  // ファイルを運んで、入力欄の上にいる間（枠を青い点線にする）。
+  const [dragging, setDragging] = useState(false)
+  const drop = useAttachDrop(attachTarget, attachSlot, locked, setDragging)
   // 入力欄の絵文字のボタン（S-05。Q-147）。開いている部品の置き場（押したボタン）。
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null)
   // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
@@ -3067,17 +3183,33 @@ function Composer({
   const errorId = `${idBase}-error`
   const blockedId = `${idBase}-blocked`
   const loggingOutId = `${idBase}-logging-out`
+  const uploadingId = `${idBase}-uploading`
   // 入力欄が指す説明の文。出ている文だけを指す（ない文を指さない）。
   const describedBy = [
     error !== null ? errorId : null,
     hasFailed ? blockedId : null,
     loggingOut ? loggingOutId : null,
+    uploading ? uploadingId : null,
   ]
     .filter((id) => id !== null)
     .join(' ')
 
   return (
-    <form className="composer" ref={formRef} onSubmit={handleSubmit} noValidate>
+    <form
+      className={`composer${dragging ? ' composer-dragging' : ''}`}
+      ref={formRef}
+      onSubmit={handleSubmit}
+      noValidate
+      onDragOver={drop.onDragOver}
+      onDragLeave={drop.onDragLeave}
+      onDrop={drop.onDrop}
+    >
+      <InterruptedNotice userId={userId} slot={attachSlot} state={uploads} />
+      {dragging && (
+        <p className="composer-drop-note" aria-hidden="true">
+          ここに落として添付
+        </p>
+      )}
       <div className="composer-row">
         <textarea
           ref={inputRef}
@@ -3088,6 +3220,7 @@ function Composer({
           value={body}
           onChange={onChange}
           onKeyDown={handleKeyDown}
+          onPaste={drop.onPaste}
           // 薄いメッセージがある間は、書き換えられないようにする。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
           readOnly={locked}
@@ -3117,10 +3250,21 @@ function Composer({
         >
           <span aria-hidden="true">😀</span>
         </button>
-        <button type="submit" className="primary" disabled={locked || loggingOut || cleanBody(body) === ''}>
+        <AttachButton target={attachTarget} slot={attachSlot} blocked={locked} />
+        <button
+          type="submit"
+          className="primary"
+          disabled={locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)}
+        >
           送信
         </button>
       </div>
+      <AttachmentPreviews userId={userId} slot={attachSlot} state={uploads} fieldRef={inputRef} />
+      {uploading && (
+        <p id={uploadingId} role="status" className="attach-note">
+          アップロードが終わると送信できます。
+        </p>
+      )}
       {emojiAnchor !== null && (
         <EmojiPicker
           anchor={emojiAnchor}

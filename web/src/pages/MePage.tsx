@@ -9,6 +9,7 @@ import { forgetWorkspace } from '../lib/lastPlace.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage } from '../lib/messages.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
 // プロフィール（かたまり 15）とブラウザの通知（かたまり 13）のまとまりは、それぞれのかたまりで足す。
@@ -81,13 +82,7 @@ function LeaveList({ userId }: { userId: number }) {
   // 確かめを開いたときに作る合言葉（Q-90）。届かなかったときの押し直しでは、同じものを送る。
   const leaveKeyRef = useRef<string>('')
 
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   const workspaces: WorkspaceListItem[] =
     state.status === 'ready' ? state.workspaces.filter((w) => !leftIds.includes(w.id)) : []

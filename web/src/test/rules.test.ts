@@ -47,6 +47,18 @@ describe('押せない間のボタンは、disabled ではなく aria-disabled �
   })
 })
 
+describe('「まだ画面にあるか」の印は、useAliveRef だけで付け外しする', () => {
+  // なぜ：useEffect の後片づけで印を外すと、画面を書き換えたあと少し遅れて外れる。そのすき間に前の人の返事が届くと、
+  // 新しい人の画面が前の人の場所へ移る（12-13 に workspaces.test.tsx の C-11「作る」がまれに落ちて見つかった）。
+  // useAliveRef（lib/useAliveRef.ts）は、画面の書き換えと同じ瞬間（useLayoutEffect）に外す。
+  it('画面のコードの中で、aliveRef.current に自分で書きこんでいない', () => {
+    const found = Object.entries(sources)
+      .filter(([, text]) => /aliveRef\.current\s*=(?!=)/.test(text))
+      .map(([path]) => path)
+    expect(found).toEqual([])
+  })
+})
+
 // lib の中の、ブラウザに覚える部品（.ts）を、文字のまま全部読む。
 const libSources = import.meta.glob<string>(['../lib/*.ts', '!../lib/*.test.ts'], {
   query: '?raw',
@@ -78,6 +90,7 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
       'invite.ts:canRememberCreateKey': '書けるかを試すだけ（その場で消す）',
       'tabGuard.ts:writeWritten': '書いたときの回数の表。書く部品が、止める確かめを通って書けたあとにだけ呼ぶ（noteWritten）',
       'messageDrafts.ts:storeEntries': 'writeMessageDraft（isClosed で止めている）と forgetMessageDrafts（消すだけ）の中から呼ぶ',
+      'attachmentUploads.ts:forgetAttachmentDrafts': '消すだけ（古い入れ物を除いた残りを書き直す。新しく足すことはない）',
     }
     const missing: string[] = []
     const used = new Set<string>()

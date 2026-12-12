@@ -11,6 +11,7 @@ import {
   type ChannelDraft,
 } from '../lib/newChannelDraft.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // ワークスペースの設定（S-07）の、「チャンネル」と「チャンネルを作る」のまとまり（F-22・F-23・F-33）。
 // チャンネルの一覧と数は、外側（設定の画面）が読んで渡す。ここは、出すことと、作る・削除する呼び出しだけを持つ。
@@ -55,13 +56,7 @@ export function ChannelSection({
   const [deletingIds, setDeletingIds] = useState<number[]>([])
   const deletingRef = useRef(new Set<number>())
 
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
@@ -340,13 +335,7 @@ export function NewChannelSection({
   // 作りかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
   const [canRemember, setCanRemember] = useState(() => writeChannelDraft(userId, workspaceId, initialDraft))
 
-  const aliveRef = useRef(false)
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const aliveRef = useAliveRef()
 
   const sectionRef = useRef<HTMLElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)

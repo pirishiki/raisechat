@@ -1,0 +1,331 @@
+// メッセージの添付（画面設計書の「メッセージの添付」「画像を大きく見る」。機能定義書の F-16「表示」「読み上げ」「読み込めなかったとき」「保存」）。
+
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react'
+import { createPortal } from 'react-dom'
+
+import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
+
+// 縦横が分からない動画の形（Q-183）。
+const FALLBACK_RATIO = 16 / 9
+
+// 出す大きさ：幅 360px まで・列の幅まで・高さは画面の 6 割まで（F-16「表示」）。縦横の形の場所を、読み込む前から空けておく。
+function boxStyle(a: Attachment): CSSProperties {
+  const ratio = a.width !== null && a.height !== null ? a.width / a.height : FALLBACK_RATIO
+  // 幅は CSS（.msg-attachment）が、この形（--ratio）から決める。高さの上限（60vh）から決まる幅も上限に入れる
+  // （縦長の画像が画面からはみ出さないように）。スマホの幅では 360px の上限を外す。
+  return {
+    aspectRatio: String(ratio),
+    ['--ratio' as string]: ratio.toFixed(6),
+  } as CSSProperties
+}
+
+// 添付 1 つ。読み込めなかったら「読み込めませんでした」と「もう一度」。
+function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen: (button: HTMLButtonElement) => void }) {
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+  // 「もう一度」を押した回数。URL に付けて、ブラウザに読み直させる。
+  const [retry, setRetry] = useState(0)
+  const src = attachmentUrl(attachment.id) + (retry > 0 ? `&r=${retry}` : '')
+  const label = `${attachment.kind === 'image' ? '画像' : '動画'}：${attachment.fileName}`
+
+  if (state === 'error') {
+    return (
+      <li className="msg-attachment msg-attachment-failed" style={boxStyle(attachment)}>
+        <p>読み込めませんでした</p>
+        <p className="visually-hidden">{label}</p>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => {
+            setState('loading')
+            setRetry((n) => n + 1)
+          }}
+        >
+          もう一度
+        </button>
+      </li>
+    )
+  }
+  return (
+    <li className={`msg-attachment${state === 'loading' ? ' msg-attachment-loading' : ''}`} style={boxStyle(attachment)}>
+      {attachment.kind === 'image' ? (
+        <button
+          type="button"
+          className="msg-attachment-open"
+          aria-label={`${attachment.fileName} を大きく見る`}
+          onClick={(e) => onOpen(e.currentTarget)}
+        >
+          {/* 画面に入ってきた画像だけを読む（L-33）。 */}
+          <img
+            key={retry}
+            src={src}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setState('ready')}
+            onError={() => {
+              setState('error')
+              // 理由を聞き直す（ログインが切れた・人が変わったなら、画面全体が確かめ直す）。
+              void probeAttachment(attachment.id)
+            }}
+          />
+        </button>
+      ) : (
+        // 動画はその場で再生する（自動では再生しない。F-16「表示」）。最初は長さなどだけを読む。
+        <video
+          key={retry}
+          src={src}
+          aria-label={label}
+          controls
+          preload="metadata"
+          playsInline
+          onLoadedMetadata={() => setState('ready')}
+          onError={() => {
+            setState('error')
+            void probeAttachment(attachment.id)
+          }}
+        />
+      )}
+    </li>
+  )
+}
+
+// メッセージの添付の並び。添付がなければ何も出さない。
+export function MessageAttachments({ attachments }: { attachments: Attachment[] }) {
+  // 大きく見ている画像（添付の番号）と、開いたボタン（閉じたときにフォーカスを戻す）。
+  const [openId, setOpenId] = useState<number | null>(null)
+  const openerRef = useRef<HTMLButtonElement | null>(null)
+  const listRef = useRef<HTMLUListElement | null>(null)
+
+  if (attachments.length === 0) {
+    return null
+  }
+  const images = attachments.filter((a) => a.kind === 'image')
+  return (
+    <>
+      <ul className="msg-attachments" ref={listRef}>
+        {attachments.map((a) => (
+          <AttachmentItem
+            key={a.id}
+            attachment={a}
+            onOpen={(button) => {
+              openerRef.current = button
+              setOpenId(a.id)
+            }}
+          />
+        ))}
+      </ul>
+      {openId !== null && (
+        <Lightbox
+          images={images}
+          openId={openId}
+          onMove={setOpenId}
+          onClose={(vanished) => {
+            setOpenId(null)
+            const opener = openerRef.current
+            if (!vanished && opener !== null && opener.isConnected) {
+              opener.focus()
+              return
+            }
+            // 画像が外された（編集）：メッセージの枠へ（画面設計書「画像を大きく見る」）。
+            listRef.current?.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')?.focus()
+          }}
+          listRef={listRef}
+        />
+      )}
+    </>
+  )
+}
+
+// 画像を大きく見る（画面設計書の「画像を大きく見る」）。
+function Lightbox({
+  images,
+  openId,
+  onMove,
+  onClose,
+  listRef,
+}: {
+  images: Attachment[]
+  openId: number
+  onMove: (id: number) => void
+  // vanished：開いていた画像がなくなって閉じた。
+  onClose: (vanished: boolean) => void
+  listRef: RefObject<HTMLUListElement | null>
+}) {
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const closeRef = useRef<HTMLButtonElement | null>(null)
+  // 読めなかった画像の番号。前・次で移ったら消す（移った先も、あとで戻ってきた画像も、読み直す）。
+  const [failedId, setFailedId] = useState<number | null>(null)
+  const index = images.findIndex((a) => a.id === openId)
+  const current = index >= 0 ? images[index] : null
+
+  function move(id: number) {
+    setFailedId(null)
+    onMove(id)
+  }
+
+  // 開いたら「閉じる」にフォーカス。
+  useLayoutEffect(() => {
+    closeRef.current?.focus()
+  }, [])
+
+  // 開いている間に画像が外された（編集）ときは閉じる。
+  useEffect(() => {
+    if (current === null) {
+      onClose(true)
+    }
+  }, [current, onClose])
+
+  // 開いている間にメッセージごと消えた（削除・チャンネルの削除）ときは、この部品も消える。
+  // そのときフォーカスが幕の中に残っていたら、行き場がなくなるので、メッセージの一覧の枠へ置く。
+  // 置き場は、開いたときに、添付の並びの外側にある「フォーカスを受けられる枠」を内側から順に覚えておき、
+  // 閉じたときにまだ画面にある一番内側のものにする（メッセージの枠が消えていれば、一覧の枠など）。
+  useEffect(() => {
+    const frames: HTMLElement[] = []
+    for (let el = listRef.current?.parentElement ?? null; el !== null; el = el.parentElement) {
+      if (el.hasAttribute('tabindex')) {
+        frames.push(el)
+      }
+    }
+    return () => {
+      const active = document.activeElement
+      if (active === null || active === document.body || !active.isConnected) {
+        frames.find((el) => el.isConnected)?.focus()
+      }
+    }
+  }, [listRef])
+
+  if (current === null) {
+    return null
+  }
+
+  const hasPrev = index > 0
+  const hasNext = index < images.length - 1
+
+  function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose(false)
+      return
+    }
+    // ← →：前・次の画像（端では止まる。回らない）。
+    if (e.key === 'ArrowLeft' && hasPrev) {
+      e.preventDefault()
+      move(images[index - 1].id)
+      return
+    }
+    if (e.key === 'ArrowRight' && hasNext) {
+      e.preventDefault()
+      move(images[index + 1].id)
+      return
+    }
+    // Tab は、この中だけを回る。
+    if (e.key === 'Tab') {
+      const focusables = Array.from(
+        dialogRef.current?.querySelectorAll<HTMLElement>('button, a[href]') ?? [],
+      )
+      if (focusables.length === 0) {
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+  }
+
+  const label = `${current.fileName}（${index + 1}／${images.length}）`
+  return createPortal(
+    <div
+      className="lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      // 画像など、押してもフォーカスを受けない所を押したとき、フォーカスが幕の外（ページの本体）へ抜けないように、
+      // 幕自体もフォーカスを受けられるようにする（Tab の順には入れない）。
+      tabIndex={-1}
+      ref={dialogRef}
+      onKeyDown={onKeyDown}
+      // 幕（画像の外）を押したら閉じる。
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose(false)
+        }
+      }}
+    >
+      <div className="lightbox-bar">
+        <p className="lightbox-name">{current.fileName}</p>
+        <a
+          className="lightbox-button"
+          href={attachmentUrl(current.id, true)}
+          download={downloadName(current.fileName, current.contentType)}
+          // ダウンロードの成否は画面に届かないので、ログインが切れていないかを一緒に聞く（F-16「保存」）。
+          onClick={() => void probeAttachment(current.id)}
+        >
+          保存
+        </a>
+        <button type="button" className="lightbox-button" ref={closeRef} onClick={() => onClose(false)}>
+          閉じる
+        </button>
+      </div>
+      <div
+        className="lightbox-stage"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose(false)
+          }
+        }}
+      >
+        {images.length > 1 && (
+          <button
+            type="button"
+            className="lightbox-nav lightbox-prev"
+            aria-label="前の画像"
+            aria-disabled={!hasPrev || undefined}
+            onClick={() => hasPrev && move(images[index - 1].id)}
+          >
+            <span aria-hidden="true">‹</span>
+          </button>
+        )}
+        {failedId === current.id ? (
+          <p className="lightbox-failed">読み込めませんでした</p>
+        ) : (
+          <img
+            key={current.id}
+            src={attachmentUrl(current.id)}
+            alt={`画像：${current.fileName}`}
+            onError={() => {
+              setFailedId(current.id)
+              void probeAttachment(current.id)
+            }}
+          />
+        )}
+        {images.length > 1 && (
+          <button
+            type="button"
+            className="lightbox-nav lightbox-next"
+            aria-label="次の画像"
+            aria-disabled={!hasNext || undefined}
+            onClick={() => hasNext && move(images[index + 1].id)}
+          >
+            <span aria-hidden="true">›</span>
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  )
+}

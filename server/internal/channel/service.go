@@ -489,6 +489,12 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if _, err := tx.Exec(ctx, `DELETE FROM messages WHERE conversation_id = $1`, conversationID); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}
+	// 添付（L-15・F-33）：メッセージに付いた添付は、上のメッセージの削除で一緒に消える（外部キーの連れ消し）。
+	// まだ送っていない添付（メッセージを指していない）は、ここで消す。どちらも、置き場のファイルは、
+	// DB の決まり（トリガー）で消す待ち行列に入る。鍵の順（会話 → メッセージ → 添付）を守るため、メッセージのあとに消す。
+	if _, err := tx.Exec(ctx, `DELETE FROM attachments WHERE conversation_id = $1`, conversationID); err != nil {
+		return Deleted{}, fmt.Errorf("チャンネルの添付を消せません: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
 	}
