@@ -78,6 +78,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/attachments", att.upload)
 	mux.HandleFunc("GET /api/attachments/{attachmentID}", att.file)
 	mux.HandleFunc("POST /api/attachments/{attachmentID}/delete", att.remove)
+	mux.HandleFunc("POST /api/attachment-uploads/{uploadKey}/cancel", att.cancelUpload)
 	// メッセージの編集・削除（F-13・A-01）。1 つを読むのは、覚えてある編集中の文のメッセージを確かめるため。
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}", msg.get)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages/{messageID}/replies", msg.replies)

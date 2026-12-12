@@ -79,16 +79,17 @@ func minimalTIFF(orientation int) []byte {
 //
 // JPEG は「印（0xFF と番号）＋長さ＋中身」の箱が並び、SOS（0xFFDA）のあとに絵のデータが続く。
 // 段々に細かくなる JPEG（プログレッシブ）は、SOS と絵のデータの組が何回も続き、その間にも箱が入る。
-// 最後は EOI（0xFFD9。絵の終わりの印）。どこにあっても、次の箱を外す：
-//   - APP1（0xFFE1）：EXIF と XMP（撮った場所・機械・日時・編集ソフトの記録など）
-//   - APP13（0xFFED）：IPTC（撮った人・場所の文字など）
-//   - COM（0xFFFE）：自由な文字
-//   - APP2（0xFFE2）のうち MPF：後ろに付けた別の絵（おまけの小さい絵など）の場所の表。下で後ろを捨てるので、表も外す
+// 最後は EOI（0xFFD9。絵の終わりの印）。
+//
+// 付け足しの箱（APP0〜APP15）と COM（自由な文字）は、許可の一覧にあるものだけを残し、ほかはどこにあっても外す（Q-192）：
+//   - 残す：APP0 の JFIF（小さい絵は外す）・APP2 の色の情報 ICC・APP14 の Adobe の色の決まり（絵の色を正しく出すのに要る）
+//   - 外す：APP1 の EXIF と XMP（撮った場所・機械・日時など）・APP13 の IPTC・APP2 の MPF（後ろに付けた絵の表）・
+//     APP0 の JFXX（小さい JPEG を丸ごと持てる）・そのほかの APP（作った道具ごとの記録。中身を読まずに落とす）・COM
 //
 // EOI より後ろは、全部捨てる（Q-192）。カメラ・スマホは、ここに別の JPEG（おまけの小さい絵・深さの絵など）を
 // 付けることがあり、その中にも EXIF（撮った場所など）が入っているため。絵そのものは EOI までで全部。
 //
-// そのほか（APP0 の JFIF・APP2 の色の情報 ICC・APP14 の色の決まりなど、絵を読むのに要る箱）は残す。
+// 付け足しでない箱（DQT・DHT・SOF・DRI など、絵を読むのに要る箱）は、そのまま残す。
 func stripJPEG(d []byte) ([]byte, int, error) {
 	if len(d) < 4 || d[0] != 0xFF || d[1] != 0xD8 {
 		return nil, 1, errBroken
@@ -176,13 +177,23 @@ func stripJPEG(d []byte) ([]byte, int, error) {
 				foundExif = true
 				orientation = tiffOrientation(payload[len(exifHeader):])
 			}
-		case marker == 0xED || marker == 0xFE:
-			// 外す。
-		case marker == 0xE2 && bytes.HasPrefix(payload, mpfHeader):
-			// 外す（後ろに付けた絵の表。後ろは捨てる）。
-		case marker == 0xE0 && !inScans:
-			app0 = append(app0, seg)
+		case marker == 0xFE:
+			// 外す（自由な文字）。
+		case marker == 0xE0:
+			// APP0 は、最初の SOS より前の JFIF だけを残す。JFIF の中の小さい絵（サムネイル）は外す。
+			// JFXX（小さい JPEG を丸ごと持てる。中に EXIF が入りうる）・そのほかの APP0 は外す。
+			if !inScans && bytes.HasPrefix(payload, jfifHeader) && len(payload) >= jfifFixedLen {
+				app0 = append(app0, jfifWithoutThumbnail(payload))
+			}
+		case marker >= 0xE1 && marker <= 0xEF:
+			// APP1〜APP15 は、許可の一覧にあるものだけを残す（知らない箱に撮った場所などが入っていても落とす）。
+			// 残すのは、色の情報 ICC（APP2）と、Adobe の色の決まり（APP14）だけ。どちらも絵の色を正しく出すのに要る。
+			// EXIF・XMP（APP1）・IPTC（APP13）・後ろに付けた絵の表 MPF（APP2）も、ここで外れる。
+			if (marker == 0xE2 && bytes.HasPrefix(payload, iccHeader)) || (marker == 0xEE && bytes.HasPrefix(payload, adobeHeader)) {
+				keep(seg)
+			}
 		default:
+			// APP でない箱（量子化の表 DQT・ハフマンの表 DHT・区切り直しの間隔 DRI・SOF など）は、絵を読むのに要るので残す。
 			keep(seg)
 		}
 		i = next
@@ -208,8 +219,29 @@ func stripJPEG(d []byte) ([]byte, int, error) {
 	return out.Bytes(), orientation, nil
 }
 
-// mpfHeader は、APP2 の箱のうち、後ろに付けた別の絵の表（MPF）の頭に付く印。
-var mpfHeader = []byte("MPF\x00")
+// 残す APP の箱の頭に付く印。
+var (
+	// jfifHeader は、APP0 の JFIF（絵の基本の情報：版・点の細かさ）の印。
+	jfifHeader = []byte("JFIF\x00")
+	// iccHeader は、APP2 の色の情報（ICC）の印。
+	iccHeader = []byte("ICC_PROFILE\x00")
+	// adobeHeader は、APP14 の Adobe の色の決まり（色の変換のしかた）の印。
+	adobeHeader = []byte("Adobe")
+)
+
+// jfifFixedLen は、JFIF の中身のうち、小さい絵より前の決まった部分の長さ。
+// 印 5・版 2・点の細かさの単位 1・横と縦の細かさ 4・小さい絵の横と縦 2 で、14 バイト。
+const jfifFixedLen = 14
+
+// jfifWithoutThumbnail は、JFIF の箱を、小さい絵（サムネイル）なしの形に作り直す。
+// 小さい絵は、切り取る前の元の絵が残っていることがあるため（切り取った写真から、隠した所が見えてしまう）。
+func jfifWithoutThumbnail(payload []byte) []byte {
+	body := append([]byte{}, payload[:jfifFixedLen]...)
+	// 小さい絵の横と縦を 0 にする（小さい絵はない、の印）。
+	body[12], body[13] = 0, 0
+	l := len(body) + 2
+	return append([]byte{0xFF, 0xE0, byte(l >> 8), byte(l)}, body...)
+}
 
 // pngSignature は、PNG の頭の 8 バイト。
 var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}

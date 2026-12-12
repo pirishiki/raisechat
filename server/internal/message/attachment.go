@@ -63,6 +63,9 @@ var ErrBadAttachmentInput = errors.New("添付の送り方が違います")
 // ErrAttachmentNotFound は、見られない・ない添付（あることを教えない。C-02）。
 var ErrAttachmentNotFound = errors.New("添付が見つかりません")
 
+// ErrUploadCancelled は、画面がもう取り消したアップロード（合言葉が取り消し済み）。画面はもう待っていない。
+var ErrUploadCancelled = errors.New("取り消したアップロードです")
+
 // ErrStorage は、置き場とのやりとりに失敗したとき（置き場が止まっている、など）。
 var ErrStorage = errors.New("置き場とやりとりできません")
 
@@ -132,6 +135,14 @@ type UploadInput struct {
 	Body io.Reader
 	// Width・Height は、画面が測った動画の縦横（Q-183）。測れなければ nil。画像では使わない（サーバーが測る）。
 	Width, Height *int
+	// UploadKey は、画面がアップロードごとに作る合言葉（空なら付けない）。返事が届かなかったとき、
+	// 画面はこの合言葉で取り消しを頼む（CancelUpload。F-16「アップロードの失敗」）。
+	UploadKey string
+}
+
+// ValidUploadKey は、アップロードの合言葉の形か（英数字と _ - で 16〜64 文字。送信の合言葉と同じ形）。
+func ValidUploadKey(key string) bool {
+	return clientKeyPattern.MatchString(key)
 }
 
 // Upload は、ファイルを確かめて置き場に入れ、まだ送っていない添付として持つ（F-16。Q-178・Q-181・Q-182・Q-186）。
@@ -141,6 +152,9 @@ type UploadInput struct {
 func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationID int64, in UploadInput) (Attachment, error) {
 	if s.store == nil {
 		return Attachment{}, ErrStorage
+	}
+	if in.UploadKey != "" && !ValidUploadKey(in.UploadKey) {
+		return Attachment{}, ErrBadAttachmentInput
 	}
 	if (in.Width == nil) != (in.Height == nil) ||
 		(in.Width != nil && (*in.Width < 1 || *in.Width > media.MaxSide || *in.Height < 1 || *in.Height > media.MaxSide)) {
@@ -227,7 +241,7 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	if err != nil {
 		return Attachment{}, err
 	}
-	if err := s.insertUnsent(ctx, userID, workspaceID, conversationID, key, &a); err != nil {
+	if err := s.insertUnsent(ctx, userID, workspaceID, conversationID, key, in.UploadKey, &a); err != nil {
 		return Attachment{}, err
 	}
 
@@ -278,7 +292,10 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 //	② 自分の workspace_members の行（DM は相手も。番号の小さい順）に FOR SHARE（キック・やめると順に並ぶ）
 //	③ 会話の行に FOR SHARE（チャンネルの削除・抜けると順に並ぶ）。そのあとで、送信と同じ確かめ
 //	④ 送っていない自分の行を数える
-func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, conversationID int64, key string, a *Attachment) error {
+//
+// 合言葉（uploadKey）が取り消し済みなら、行を入れずに ErrUploadCancelled（画面はもうあきらめている）。
+// 取り消し（CancelUpload）も ① の鍵を先に取るので、「取り消しを確かめた」と「行を入れた」の間に取り消しが割りこまない。
+func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, conversationID int64, key, uploadKey string, a *Attachment) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("トランザクションを始められません: %w", err)
@@ -287,6 +304,17 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
+	}
+	if uploadKey != "" {
+		var cancelled bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM upload_cancels WHERE uploader_id = $1 AND upload_key = $2)`,
+			userID, uploadKey).Scan(&cancelled); err != nil {
+			return fmt.Errorf("取り消しを確かめられません: %w", err)
+		}
+		if cancelled {
+			return ErrUploadCancelled
+		}
 	}
 	partnerID, err := dmPartner(ctx, tx, userID, workspaceID, conversationID)
 	if err != nil {
@@ -331,11 +359,16 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 	if unsent >= MaxUnsentAttachments {
 		return ErrTooManyUnsent
 	}
+	// 合言葉がないときは NULL（空の文字にしない。形の決まりと、同じ人の中で 1 つの決まりを、空で破らない）。
+	var uploadKeyArg *string
+	if uploadKey != "" {
+		uploadKeyArg = &uploadKey
+	}
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height, upload_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id`,
-		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height).Scan(&a.ID); err != nil {
+		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height, uploadKeyArg).Scan(&a.ID); err != nil {
 		return fmt.Errorf("添付の行を入れられません: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -351,6 +384,45 @@ func (s *Service) RemoveUnsent(ctx context.Context, userID, attachmentID int64) 
 		`DELETE FROM attachments WHERE id = $1 AND uploader_id = $2 AND message_id IS NULL`,
 		attachmentID, userID); err != nil {
 		return fmt.Errorf("添付を消せません: %w", err)
+	}
+	return nil
+}
+
+// CancelUpload は、返事が届かずに画面があきらめたアップロードを、合言葉で取り消す（F-16「アップロードの失敗」。Q-195）。
+//
+// サーバーは受け取って行を入れたのに、返事だけが届かなかった（通信が切れた・画面が待つのをやめた）とき、
+// 画面はその添付の番号を知らないので、番号では消せない。そのままだと、見えない添付が「送っていない 30 個」の
+// 1 つを 24 時間ふさぐ。そこで合言葉で消す。
+//   - 自分の、まだ送っていない、その合言葉の行を消す（DB の決まりで、置き場の名前は消す待ち行列に入る）
+//   - 合言葉を「取り消し済み」として覚える（元のアップロードが、まだ途中で、これからサーバーに着く・行を入れるときに断る）
+//
+// 鍵は、アップロードと同じく自分の users の行から取る（アップロードの行を入れる処理と 1 つずつ並ぶ）。
+// ない合言葉・もう送った添付・ほかの人の添付には何もしない（2 回頼まれても、失敗にしない）。
+func (s *Service) CancelUpload(ctx context.Context, userID int64, uploadKey string) error {
+	if !ValidUploadKey(uploadKey) {
+		return ErrBadAttachmentInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
+		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO upload_cancels (uploader_id, upload_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		userID, uploadKey); err != nil {
+		return fmt.Errorf("取り消しを覚えられません: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM attachments WHERE uploader_id = $1 AND upload_key = $2 AND message_id IS NULL`,
+		userID, uploadKey); err != nil {
+		return fmt.Errorf("添付を消せません: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("取り消しを確定できません: %w", err)
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/media"
 )
 
 // メンション（機能定義書の F-18・F-42、要件定義書の Q-165〜Q-170）。
@@ -372,7 +374,11 @@ func channelMemberIDs(ctx context.Context, tx pgx.Tx, workspaceID, conversationI
 // NotifyText は、ブラウザの通知に出す本文の始め（F-42。Q-165）。
 // メンションの「@ユーザー ID」は「@表示名」に直し（今いる宛先だけ）、NotifyTextMaxChars 文字までにする。
 // マークダウンの記号はそのまま出す。
+// 本文がなく添付だけのとき（F-16 の添付だけのメッセージ）は、空の通知にならないよう「（画像 1 件・動画 1 件）」を返す。
 func NotifyText(m Message) string {
+	if strings.TrimSpace(m.Body) == "" && len(m.Attachments) > 0 {
+		return attachmentNotifyText(m.Attachments)
+	}
 	body := m.Body
 	if len(m.Mentions) > 0 {
 		names := make(map[string]string, len(m.Mentions))
@@ -410,6 +416,27 @@ func NotifyText(m Message) string {
 	}
 	runes := []rune(body)
 	return string(runes[:NotifyTextMaxChars]) + "…"
+}
+
+// attachmentNotifyText は、添付だけのメッセージの通知の本文（「（画像 2 件）」「（画像 1 件・動画 1 件）」）。
+// 種類ごとの数を、画像・動画の順に並べる。0 件の種類は書かない。
+func attachmentNotifyText(as []Attachment) string {
+	images, videos := 0, 0
+	for _, a := range as {
+		if a.Kind == media.KindVideo {
+			videos++
+		} else {
+			images++
+		}
+	}
+	var parts []string
+	if images > 0 {
+		parts = append(parts, fmt.Sprintf("画像 %d 件", images))
+	}
+	if videos > 0 {
+		parts = append(parts, fmt.Sprintf("動画 %d 件", videos))
+	}
+	return "（" + strings.Join(parts, "・") + "）"
 }
 
 // attachMentions は、メッセージの並びに、宛先（Mentions）と、返信に自分宛てのメンションがあるか（ReplyMentionsMe）を付ける。

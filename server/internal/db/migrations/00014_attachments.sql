@@ -33,7 +33,10 @@ CREATE TABLE attachments (
     -- メッセージの中で何番目か（1〜10。付けた順＝画面で選んだ順。表示・大きく見る画面の順に使う）。
     -- 番号（id）はアップロードが終わった順に振られるので、選んだ順とは限らない。そのため別に持つ。
     position        smallint    CHECK (position BETWEEN 1 AND 10),
-    created_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    -- アップロードの合言葉（画面がアップロードごとに作る）。返事が届かずに画面があきらめたとき、
+    -- この合言葉で「取り消し」を頼み、サーバーに残った行を消す（F-16「アップロードの失敗」。Q-195）。
+    upload_key      text        CHECK (upload_key ~ '^[A-Za-z0-9_-]{16,64}$'),
+    created_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
     -- 縦横は、両方あるか両方ないか。画像はいつもある（サーバーが測る）。
     CHECK ((width IS NULL) = (height IS NULL)),
     CHECK (kind = 'video' OR width IS NOT NULL),
@@ -51,6 +54,20 @@ CREATE INDEX attachments_unsent_created_idx ON attachments (created_at) WHERE me
 CREATE INDEX attachments_unsent_uploader_idx ON attachments (uploader_id) WHERE message_id IS NULL;
 -- チャンネルの削除で、その会話の添付（送っていないものも）を消す。
 CREATE INDEX attachments_conversation_idx ON attachments (conversation_id);
+-- 合言葉で取り消す（同じ人の同じ合言葉は 1 つだけ）。
+CREATE UNIQUE INDEX attachments_upload_key_idx ON attachments (uploader_id, upload_key) WHERE upload_key IS NOT NULL;
+
+-- 取り消したアップロードの合言葉（F-16「アップロードの失敗」。Q-195）。
+-- 取り消しが、元のアップロードより先にサーバーに着くことがある（元のアップロードがまだ置き場に入れている途中など）。
+-- そのため行を消すだけでなく、合言葉を覚えておき、あとから着いた元のアップロードを断る。
+-- 24 時間の片づけで消す（そのころには、元のアップロードはとうに終わっている）。
+CREATE TABLE upload_cancels (
+    uploader_id bigint      NOT NULL REFERENCES users (id),
+    upload_key  text        NOT NULL CHECK (upload_key ~ '^[A-Za-z0-9_-]{16,64}$'),
+    created_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (uploader_id, upload_key)
+);
+CREATE INDEX upload_cancels_created_idx ON upload_cancels (created_at);
 
 -- 置き場から消すファイルの待ち行列。行を消すのと同じまとまりで入れ、1 分ごとの片づけが置き場から消す。
 CREATE TABLE file_deletions (
@@ -82,5 +99,6 @@ ALTER TABLE messages ADD COLUMN sent_attachment_ids bigint[] NOT NULL DEFAULT '{
 ALTER TABLE messages DROP COLUMN sent_attachment_ids;
 DROP TRIGGER attachments_queue_file_deletion ON attachments;
 DROP FUNCTION attachments_queue_file_deletion();
+DROP TABLE upload_cancels;
 DROP TABLE file_deletions;
 DROP TABLE attachments;

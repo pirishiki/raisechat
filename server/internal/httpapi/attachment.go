@@ -122,7 +122,8 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	width, okW := parseDimension(q.Get("width"), q.Has("width"))
 	height, okH := parseDimension(q.Get("height"), q.Has("height"))
-	if !okW || !okH || len(q["name"]) > 1 {
+	uploadKey := q.Get("key")
+	if !okW || !okH || len(q["name"]) > 1 || len(q["key"]) > 1 || (q.Has("key") && !message.ValidUploadKey(uploadKey)) {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 		return
 	}
@@ -130,7 +131,7 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, media.MaxVideoBytes+1)
 
 	a, err := h.service.Upload(r.Context(), user.ID, workspaceID, conversationID, message.UploadInput{
-		FileName: q.Get("name"), Body: r.Body, Width: width, Height: height,
+		FileName: q.Get("name"), Body: r.Body, Width: width, Height: height, UploadKey: uploadKey,
 	})
 	var tooLarge *message.AttachmentTooLargeError
 	var maxBytes *http.MaxBytesError
@@ -157,7 +158,8 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, errorResponse{Code: codeTooManyUnsentAttachments, Message: msgTooManyUnsent})
 	case errors.Is(err, message.ErrBadAttachmentInput):
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
-	case errors.Is(err, message.ErrNotFound):
+	case errors.Is(err, message.ErrNotFound), errors.Is(err, message.ErrUploadCancelled):
+		// 取り消したアップロードは、画面がもう待っていない。ない添付と同じに返す。
 		writeNotFound(w)
 	case errors.Is(err, message.ErrDeleted):
 		writeChannelDeleted(w)
@@ -185,6 +187,24 @@ func (h *attachmentHandlers) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.service.RemoveUnsent(r.Context(), user.ID, id); err != nil {
 		writeInternalError(w, r, "添付を外せませんでした", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// cancelUpload は、返事が届かずに画面があきらめたアップロードを、合言葉で取り消す（F-16「アップロードの失敗」）。いつも 204。
+func (h *attachmentHandlers) cancelUpload(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	key := r.PathValue("uploadKey")
+	if !message.ValidUploadKey(key) {
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
+	}
+	if err := h.service.CancelUpload(r.Context(), user.ID, key); err != nil {
+		writeInternalError(w, r, "アップロードを取り消せませんでした", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

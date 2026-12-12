@@ -15,6 +15,7 @@ import { fromStoredAttachments, probeUpload, removeAttachment, uploadAttachment,
 import { expectedUser } from '../api/client.ts'
 import type { DraftPlace } from './messageDrafts.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
+import { flushUploadCancels } from './uploadCancels.ts'
 
 // 1 つのタブで同時にアップロードする数（画像・動画を合わせて。Q-185）。
 export const MAX_PARALLEL_UPLOADS = 3
@@ -400,6 +401,16 @@ async function start(localId: string): Promise<void> {
   }
   // 待っている間に、ほかのタブで人が変わった（ログアウトして別の人で入った）。選んだ人のファイルを、
   // 今の人のものとして送らない（C-11）。送らずに「もう一度」を出す（元の人で入り直せば送れる）。
+  if (expectedUser() !== target.userId) {
+    updateItem(slotKey, localId, { status: 'failed', progress: 0, error: MSG_SERVER })
+    return
+  }
+  // 前に送れなかったアップロードの取り消しを、先に送る（残った見えない添付で、30 個の枠をふさいだまま始めない）。
+  await flushUploadCancels(target.userId)
+  // 送っている間に外された・人が変わった。
+  if (!files.has(localId)) {
+    return
+  }
   if (expectedUser() !== target.userId) {
     updateItem(slotKey, localId, { status: 'failed', progress: 0, error: MSG_SERVER })
     return

@@ -88,6 +88,18 @@ func (s *Service) CleanupUnsent(ctx context.Context, olderThan time.Duration) (i
 	return int(tag.RowsAffected()), nil
 }
 
+// CleanupUploadCancels は、olderThan より古い「取り消したアップロードの合言葉」を消す。消した数を返す。
+// そのころには、元のアップロードはとうに終わっている（終わっていなくても、その行は 24 時間の片づけで消える）。
+func (s *Service) CleanupUploadCancels(ctx context.Context, olderThan time.Duration) (int, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM upload_cancels WHERE created_at < clock_timestamp() - $1::interval`,
+		fmt.Sprintf("%d milliseconds", olderThan.Milliseconds()))
+	if err != nil {
+		return 0, fmt.Errorf("取り消しの記録を消せません: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // RunCleanupLoop は、片づけを後ろで動かし続ける。ctx が終わると止まる。
 // 置き場から消すのは 1 分ごと、送らなかった添付を消すのは 1 時間ごと（F-16「片づけ」）。
 // 1 回で消しきれなかったときは、間を空けずに続ける（ためこまない）。
@@ -121,6 +133,9 @@ func (s *Service) RunCleanupLoop(ctx context.Context) {
 				if n < unsentCleanupBatch {
 					break
 				}
+			}
+			if _, err := s.CleanupUploadCancels(ctx, UnsentLifetime); err != nil {
+				slog.Warn("取り消したアップロードの記録の片づけに失敗しました", "error", err)
 			}
 		}
 	}

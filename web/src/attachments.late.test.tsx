@@ -14,6 +14,7 @@ import { currentLocation, json, renderApp } from './test/helpers.tsx'
 beforeEach(() => {
   resetAttachmentUploadsForTest()
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -21,6 +22,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   sessionStorage.clear()
+  localStorage.clear()
   FakeXHR.instances = []
 })
 
@@ -155,4 +157,78 @@ it('[L7] 届かなかったあと、聞き直しも中身の断り（空なの�
   expect(await screen.findByRole('button', { name: 'net.png をもう一度アップロード' })).toBeInTheDocument()
   expect(within(previewOf('net.png')).getByText(/通信を確かめて/)).toBeInTheDocument()
   expect(aw.probes.length).toBe(1)
+})
+
+// F-16「アップロードの失敗」（Q-195 の続き）：サーバーは受け取ったのに、返事だけが届かなかったとき。
+// 画面はその添付の番号を知らないので、アップロードごとの合言葉（?key=）で取り消しを頼む。
+// 見えない添付が「送っていない 30 個」の 1 つを 24 時間ふさがないこと。
+
+it('[L8] 届かなかったら、そのアップロードの合言葉で取り消しを頼む（選んだ人の番号を付けて）', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('lost.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+  const key = x.params.get('key') ?? ''
+  expect(key).toMatch(/^[A-Za-z0-9_-]{16,64}$/)
+
+  x.networkError()
+
+  await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([key]))
+  expect(aw.cancels[0]?.user).toBe(String(me))
+  expect(await screen.findByRole('button', { name: 'lost.png をもう一度アップロード' })).toBeInTheDocument()
+})
+
+it('[L9] 送り終えたあとの「×」でも取り消しを頼む（成功が届かないままでも、サーバーに残さない）', async () => {
+  const user = userEvent.setup()
+  const aw = await open()
+  selectFiles([file('gone.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+  sentAll(x)
+
+  await user.click(removeButton('gone.png'))
+
+  await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([x.params.get('key')]))
+})
+
+it('[L10] 成功したとき・サーバーが断ったときは、取り消しを頼まない', async () => {
+  const aw = await open()
+  selectFiles([file('ok.png', 'image/png'), file('bad.png', 'image/png')])
+  await waitUploads(2)
+  const [ok, bad] = aw.xhrs() as [FakeXHR, FakeXHR]
+  aw.finish(ok)
+  bad.respond(422, { code: 'attachment_unsupported', message: 'この種類のファイルは添付できません' })
+
+  expect(await screen.findByText(/この種類のファイルは添付できません/)).toBeInTheDocument()
+  expect(aw.cancels).toEqual([])
+})
+
+it('[L11] 取り消しも届かなかったら覚えておき、次のアップロードを始める前に送り直す', async () => {
+  const user = userEvent.setup()
+  const aw = await open()
+  aw.failCancels = true
+  selectFiles([file('first.png', 'image/png')])
+  await waitUploads(1)
+  const first = aw.xhrs()[0] as FakeXHR
+  const key = first.params.get('key') ?? ''
+  first.networkError()
+  await waitFor(() => expect(aw.cancels.length).toBe(1))
+  expect(await screen.findByRole('button', { name: 'first.png をもう一度アップロード' })).toBeInTheDocument()
+
+  // 通信が戻った。「もう一度」で、次のアップロードを始める。
+  aw.failCancels = false
+  await user.click(screen.getByRole('button', { name: 'first.png をもう一度アップロード' }))
+
+  await waitUploads(2)
+  // 新しいアップロードより先に、覚えていた取り消しを送った。
+  expect(aw.cancels.map((c) => c.key)).toEqual([key, key])
+  const second = aw.xhrs()[1] as FakeXHR
+  // 「もう一度」は別のアップロードなので、合言葉も新しい。
+  expect(second.params.get('key')).not.toBe(key)
+  // 届いたので、もう覚えていない（3 回目は送らない）。
+  aw.finish(second)
+  selectFiles([file('third.png', 'image/png')])
+  await waitUploads(3)
+  expect(aw.cancels.length).toBe(2)
 })

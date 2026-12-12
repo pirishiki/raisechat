@@ -39,6 +39,8 @@ export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'invite-auto-join': '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す',
   written: 'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す',
   'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',
+  'upload-cancels':
+    'localStorage に置く、送れなかったアップロードの取り消しの合言葉（lib/uploadCancels.ts）。書いた中身ではなく、同じ人が入り直したときに送り直すので、ログアウトでは消さない',
   'invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
 }

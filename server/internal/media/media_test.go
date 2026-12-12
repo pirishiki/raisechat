@@ -360,20 +360,21 @@ func TestStripJPEGTrailingData(t *testing.T) {
 }
 
 // 絵のデータのあと・EOI の前（段々に細かくなる JPEG のスキャンの間と同じ場所）に入った EXIF・XMP・コメントも外す。
-// 絵を読むのに要る箱（ここでは DHT の代わりに、知らない APP15）は残す。
+// 許可の一覧にある箱（ここでは Adobe の APP14）は残し、知らない APP15 は外す。
 func TestStripJPEGBetweenScans(t *testing.T) {
 	base := jpegWithExif(t, 1)
 	eoi := len(base) - 2
 	if base[eoi] != 0xFF || base[eoi+1] != 0xD9 {
 		t.Fatal("見本が EOI で終わっていない")
 	}
-	keep := jpegSeg(0xEF, []byte("keep-me"))
+	keep := jpegSeg(0xEE, []byte("Adobe\x00\x64\x00\x00\x00\x00\x01"))
 	var in bytes.Buffer
 	in.Write(base[:eoi])
 	in.Write(jpegSeg(0xE1, append([]byte("Exif\x00\x00"), exifTIFF(3)...)))
 	in.Write(jpegSeg(0xE1, []byte("http://ns.adobe.com/xap/1.0/\x00"+gpsMark)))
 	in.Write(jpegSeg(0xFE, []byte(gpsMark)))
 	in.Write(jpegSeg(0xED, []byte("Photoshop 3.0\x00"+gpsMark)))
+	in.Write(jpegSeg(0xEF, []byte("unknown "+gpsMark)))
 	in.Write(keep)
 	in.Write(base[eoi:])
 
@@ -390,6 +391,57 @@ func TestStripJPEGBetweenScans(t *testing.T) {
 	}
 	if !bytes.Contains(out, keep) {
 		t.Fatal("残すはずの箱が消えた")
+	}
+	samePixels(t, base, out)
+}
+
+// 付け足しの箱は許可の一覧だけを残す（Q-192）：
+//   - APP0 の JFIF は残すが、中の小さい絵（切り取る前の絵が残っていることがある）は外す
+//   - APP0 の JFXX（小さい JPEG を丸ごと持てる）・APP3〜APP12・APP15・ICC でない APP2（FlashPix など）は外す
+//   - APP2 の ICC・APP14 の Adobe は残す
+func TestStripJPEGAppAllowList(t *testing.T) {
+	base := jpegWithExif(t, 1)
+	// JFIF：版 1.1・単位 1・細かさ 72×72・小さい絵 2×1（RGB で 6 バイト。中身に撮った場所の印を入れておく）。
+	thumb := []byte(gpsMark[:6])
+	jfif := append([]byte("JFIF\x00\x01\x01\x01\x00\x48\x00\x48\x02\x01"), thumb...)
+	jfxx := append([]byte("JFXX\x00\x10"), jpegWithExif(t, 1)...)
+	icc := jpegSeg(0xE2, []byte("ICC_PROFILE\x00\x01\x01color"))
+	adobe := jpegSeg(0xEE, []byte("Adobe\x00\x64\x00\x00\x00\x00\x01"))
+	var in bytes.Buffer
+	in.Write(base[:2])
+	in.Write(jpegSeg(0xE0, jfif))
+	in.Write(jpegSeg(0xE0, jfxx))
+	in.Write(icc)
+	in.Write(jpegSeg(0xE2, []byte("FPXR\x00"+gpsMark)))
+	for m := byte(0xE3); m <= 0xEC; m++ {
+		in.Write(jpegSeg(m, []byte("Meta "+gpsMark)))
+	}
+	in.Write(adobe)
+	in.Write(jpegSeg(0xEF, []byte("other "+gpsMark)))
+	in.Write(base[2:])
+
+	out, _, err := stripJPEG(in.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte(gpsMark)) || bytes.Contains(out, thumb) {
+		t.Fatal("撮った場所の印（小さい絵・知らない箱の中）が残っている")
+	}
+	if bytes.Contains(out, []byte("JFXX")) {
+		t.Fatal("JFXX が残っている")
+	}
+	// JFIF は先頭に、小さい絵の横と縦を 0 にした 14 バイトの中身で残る。
+	wantJFIF := jpegSeg(0xE0, []byte("JFIF\x00\x01\x01\x01\x00\x48\x00\x48\x00\x00"))
+	if !bytes.HasPrefix(out[2:], wantJFIF) {
+		t.Fatalf("JFIF が小さい絵なしの形で先頭に残っていない：% x", out[2:min(len(out), 2+len(wantJFIF))])
+	}
+	if !bytes.Contains(out, icc) || !bytes.Contains(out, adobe) {
+		t.Fatal("色の情報（ICC・Adobe）が消えた")
+	}
+	for _, s := range []string{"Meta ", "other ", "FPXR"} {
+		if bytes.Contains(out, []byte(s)) {
+			t.Fatalf("外すはずの箱（%q）が残っている", s)
+		}
 	}
 	samePixels(t, base, out)
 }
