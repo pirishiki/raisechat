@@ -1,0 +1,176 @@
+package message
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// UnreadCountLimit は、会話ごとに未読を数える上限（Q-158）。これに届いたら数えるのをやめる（画面は「99+」と出す）。
+// 未読がたまった人ほど数え切るのが重くなるのを止めるため。
+const UnreadCountLimit = 100
+
+// UnreadConversation は、会話 1 つの未読（F-41）。
+type UnreadConversation struct {
+	ConversationID int64
+	// Kind は、会話の種類（"channel" か "dm"）。画面は、DM の数だけを印の数字・タブのタイトルに足す（Q-160）。
+	Kind string
+	// Count は、未読の数（UnreadCountLimit で止まる）。0 なら未読なし。
+	Count int
+	// ReadSeq は、自分の「どこまで読んだか」。
+	ReadSeq int64
+	// LastSeq は、読んだ瞬間の、会話の一番新しい通し番号。
+	LastSeq int64
+}
+
+// UnreadWorkspace は、ワークスペース 1 つの未読。Conversations は、未読のある会話だけ。
+type UnreadWorkspace struct {
+	WorkspaceID   int64
+	Conversations []UnreadConversation
+}
+
+// Unread は、入っているワークスペース全部の、入っている会話の未読を返す（F-41「数え方」。Q-155）。
+// 1 つの読み込み（同じ瞬間の DB の中身）で読むので、ワークスペースの印・一覧・タブのタイトルが食いちがわない。
+// 未読のない会話・ワークスペースも、入っていればワークスペースは返す（Conversations が空）。
+func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 入っているワークスペース（やめた・キックされたものは入れない。Q-161）。
+	rows, err := tx.Query(ctx,
+		`SELECT workspace_id FROM workspace_members WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id`,
+		userID)
+	if err != nil {
+		return nil, fmt.Errorf("ワークスペースを読めません: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("ワークスペースを読めません: %w", err)
+	}
+	result := make([]UnreadWorkspace, 0, len(ids))
+	index := make(map[int64]int, len(ids))
+	for i, id := range ids {
+		result = append(result, UnreadWorkspace{WorkspaceID: id, Conversations: []UnreadConversation{}})
+		index[id] = i
+	}
+
+	// 入っている会話ごとに、未読を数える（DB 設計書の「未読の出し方」）。
+	//   - 自分の行がある会話（入っていないパブリックは行がないので数えない）・削除されていない会話・入っているワークスペースだけ
+	//   - last_read_seq より後・自分が書いたものでない・消されていない
+	//   - 返信は、親を自分が書いた（親が消されていても）か、そのスレッドに自分が返信したことがある（消した返信も）ときだけ
+	//   - 数は UnreadCountLimit で止める（LIMIT の中で数える。(conversation_id, seq) の索引で、last_read_seq より後だけを読む）
+	// 未読が 0 の会話は返さない（返す量を、未読のある会話の分だけにする）。
+	// 「自分が返信したことのあるスレッドの親」は、自分の返信から 1 回だけ集める（replied）。
+	// 返信 1 件ごとに「そのスレッドに自分の返信があるか」を調べると、関わっていない大きなスレッドで、
+	// 返信の数の 2 乗の重さになる（PR 前のレビューで見つかった）。replied は会話によらない 1 つの表なので、
+	// DB は 1 回作って、全部の会話で使い回す。
+	rows, err = tx.Query(ctx,
+		`WITH replied AS (
+		   SELECT DISTINCT parent_id FROM messages WHERE user_id = $1 AND parent_id IS NOT NULL
+		 )
+		 SELECT c.workspace_id, cm.conversation_id, c.kind, cm.last_read_seq, c.last_seq, u.n
+		   FROM conversation_members cm
+		   JOIN conversations c ON c.id = cm.conversation_id AND c.deleted_at IS NULL
+		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = cm.user_id AND wm.status = 'active'
+		   CROSS JOIN LATERAL (
+		     SELECT count(*)::int AS n FROM (
+		       SELECT 1 FROM messages m
+		        WHERE m.conversation_id = cm.conversation_id
+		          AND m.seq > cm.last_read_seq
+		          AND m.user_id <> $1
+		          AND m.deleted_at IS NULL
+		          AND (m.parent_id IS NULL
+		               OR EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = $1)
+		               OR m.parent_id IN (SELECT parent_id FROM replied))
+		        LIMIT $2
+		     ) x
+		   ) u
+		  WHERE cm.user_id = $1 AND c.last_seq > cm.last_read_seq AND u.n > 0
+		  ORDER BY c.workspace_id, cm.conversation_id`,
+		userID, UnreadCountLimit)
+	if err != nil {
+		return nil, fmt.Errorf("未読を数えられません: %w", err)
+	}
+	type row struct {
+		workspaceID int64
+		conv        UnreadConversation
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var v row
+		err := r.Scan(&v.workspaceID, &v.conv.ConversationID, &v.conv.Kind, &v.conv.ReadSeq, &v.conv.LastSeq, &v.conv.Count)
+		return v, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("未読を数えられません: %w", err)
+	}
+	for _, v := range list {
+		// 入っているワークスペースの会話だけを数えているので、必ず見つかる（同じ瞬間の中身で読んでいるため）。
+		if i, ok := index[v.workspaceID]; ok {
+			result[i].Conversations = append(result[i].Conversations, v.conv)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("読み込みを終えられません: %w", err)
+	}
+	return result, nil
+}
+
+// ReadResult は、既読にした結果。
+type ReadResult struct {
+	// Joined は、会話に入っているか（入っていなければ、何もしていない。Q-162）。
+	Joined bool
+	// ReadSeq は、書き換えたあとの「どこまで読んだか」。
+	ReadSeq int64
+	// Changed は、「どこまで読んだか」が進んだか。
+	Changed bool
+}
+
+// Read は、会話を通し番号 seq まで既読にする（F-41「既読にする範囲」。Q-153）。
+// 「どこまで読んだか」は戻さず、会話の一番新しい通し番号より先へも進めない。
+// 読めない会話・ない会話・自分がいないワークスペースは、メッセージの読み込みと同じエラーを返す。
+// 読めるが入っていない会話（入っていないパブリックチャンネル）は、何もせず Joined が false の結果を返す（Q-162）。
+func (s *Service) Read(ctx context.Context, userID, workspaceID, conversationID, seq int64) (ReadResult, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return ReadResult{}, fmt.Errorf("トランザクションを始められません: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+		return ReadResult{}, err
+	}
+	// ① 自分の行に鍵をかけて、今の「どこまで読んだか」を読む。同じ人の既読が同時に 2 つ届いても、ここで 1 つずつ並ぶ
+	//   （あとのほうは、先のほうが確定したあとの値を読む）。前の値は、変わったかを見分けるのに使う
+	//   （変わらないときは、ほかのタブへの知らせを送らない）。
+	var before int64
+	err = tx.QueryRow(ctx,
+		`SELECT last_read_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE`,
+		conversationID, userID).Scan(&before)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 行がない（入っていないパブリックチャンネル）。未読を数えない会話なので、変えるものがない。
+		return ReadResult{}, nil
+	}
+	if err != nil {
+		return ReadResult{}, fmt.Errorf("既読にできません: %w", err)
+	}
+	// ② 戻さない（GREATEST）・会話の一番新しい通し番号より先へ進めない（LEAST）。
+	var after int64
+	err = tx.QueryRow(ctx,
+		`UPDATE conversation_members cm
+		    SET last_read_seq = GREATEST(cm.last_read_seq, LEAST($3::bigint, c.last_seq))
+		   FROM conversations c
+		  WHERE cm.conversation_id = $1 AND cm.user_id = $2 AND c.id = cm.conversation_id
+		  RETURNING cm.last_read_seq`,
+		conversationID, userID, seq).Scan(&after)
+	if err != nil {
+		return ReadResult{}, fmt.Errorf("既読にできません: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ReadResult{}, fmt.Errorf("既読にできません: %w", err)
+	}
+	return ReadResult{Joined: true, ReadSeq: after, Changed: after != before}, nil
+}

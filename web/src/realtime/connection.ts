@@ -18,6 +18,8 @@ export type RealtimeEvent =
   | { type: 'message_changed'; workspaceId: number; conversationId: number; change: number }
   | { type: 'channels'; workspaceId: number }
   | { type: 'members'; workspaceId: number }
+  // 本人が、ほかのタブ・端末で会話を既読にした（F-41。Q-157）。seq は、読んだ通し番号。
+  | { type: 'read'; workspaceId: number; conversationId: number; seq: number }
 
 // 線の状態。
 //   connecting：最初につないでいる途中（帯は出さない）
@@ -94,6 +96,11 @@ function parseServerEvent(raw: unknown): ServerEvent | null {
         return null
       }
       return { type: 'members', workspaceId: data.workspace_id }
+    case 'read':
+      if (!isId(data.workspace_id) || !isId(data.conversation_id) || !isId(data.seq)) {
+        return null
+      }
+      return { type: 'read', workspaceId: data.workspace_id, conversationId: data.conversation_id, seq: data.seq }
     default:
       return null
   }

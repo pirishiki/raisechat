@@ -19,6 +19,8 @@ export type Row<T> = {
   showHeader: boolean
   // このメッセージの前に入れる日付の線の文字。入れないときは null。
   dateLine: string | null
+  // このメッセージの前に「ここから未読」の線を入れるか（入れるときだけ true が付く。Q-159）。
+  unreadLine?: boolean
 }
 
 // まとめる長さ。前のメッセージから、これをこえて空いたら、名前を出し直す（ちょうど 5 分はまとめる）。
@@ -64,24 +66,34 @@ export function formatLastReply(iso: string, now: Date = new Date()): string {
 // 古い順に並んだメッセージに、「名前を出すか」「前に日付の線を入れるか」を付ける。
 // 消された親（deleted が true。返信が残っているので「削除されました」と出すもの）は、名前も日付の線も出さず、
 // 前後のまとめは、それがないものとして決める（誰のメッセージだったかを残さない。Q-120）。
-export function toRows<T extends MessageLike>(messages: T[]): Row<T>[] {
+//
+// unreadLineBefore を渡すと、その番号のメッセージの前に「ここから未読」の線を入れる（unreadLine が true。Q-159）。
+// 線のすぐ下のメッセージは、同じ人の続きでも、名前を出す（画面設計書 S-05。日付の線と同じ）。
+export function toRows<T extends MessageLike>(messages: T[], unreadLineBefore: number | null = null): Row<T>[] {
   const rows: Row<T>[] = []
   let prev: T | null = null
   for (const message of messages) {
+    const unreadLine = unreadLineBefore !== null && message.id === unreadLineBefore
     if (message.deleted === true) {
-      rows.push({ message, showHeader: false, dateLine: null })
+      rows.push({ message, showHeader: false, dateLine: null, ...(unreadLine ? { unreadLine } : {}) })
       continue
     }
     const at = new Date(message.createdAt)
     if (prev === null) {
-      rows.push({ message, showHeader: true, dateLine: formatDateLine(message.createdAt) })
+      rows.push({ message, showHeader: true, dateLine: formatDateLine(message.createdAt), ...(unreadLine ? { unreadLine } : {}) })
     } else {
       const prevAt = new Date(prev.createdAt)
       const newDay = !sameDay(prevAt, at)
       const gap = at.getTime() - prevAt.getTime()
-      // 人が違う・日付が変わった・5 分をこえて空いた（時計が戻って前より古い時刻になっているときも）なら、名前を出し直す。
-      const showHeader = newDay || prev.userId !== message.userId || gap > GROUP_WINDOW_MS || gap < 0
-      rows.push({ message, showHeader, dateLine: newDay ? formatDateLine(message.createdAt) : null })
+      // 人が違う・日付が変わった・5 分をこえて空いた（時計が戻って前より古い時刻になっているときも）・
+      // 「ここから未読」の線のすぐ下なら、名前を出し直す。
+      const showHeader = newDay || unreadLine || prev.userId !== message.userId || gap > GROUP_WINDOW_MS || gap < 0
+      rows.push({
+        message,
+        showHeader,
+        dateLine: newDay ? formatDateLine(message.createdAt) : null,
+        ...(unreadLine ? { unreadLine } : {}),
+      })
     }
     prev = message
   }

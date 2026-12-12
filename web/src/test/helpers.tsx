@@ -45,6 +45,14 @@ export function stubServer(handlers: Handlers) {
     if (handler === undefined && /^GET \/api\/workspaces\/\d+\/members$/.test(key)) {
       return json(200, { members: [] })
     }
+    // 未読（かたまり 12）の読み込みと既読も、決めていないときは「未読なし」「済んだ」と答える
+    // （ログインしたあとの画面が必ず読むので、未読に関わらないテストが、毎回決めなくてよいように）。
+    if (handler === undefined && key === 'GET /api/unread') {
+      return json(200, { workspaces: [] })
+    }
+    if (handler === undefined && /^POST \/api\/workspaces\/\d+\/conversations\/\d+\/read$/.test(key)) {
+      return new Response(null, { status: 204 })
+    }
     if (handler === undefined) {
       throw new Error(`決めていない呼び出し: ${key}`)
     }

@@ -50,6 +50,8 @@ type ChangePage struct {
 	HasMore bool
 	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号。
 	LastChange int64
+	// LastSeq は、読んだ瞬間の、会話の一番新しい通し番号（Q-153）。
+	LastSeq int64
 }
 
 // lockedTarget は、編集・削除で、鍵を取ったあとに読んだもの。
@@ -328,15 +330,17 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
 	}
-	var lastChange int64
-	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
+	// 一番新しい通し番号も同じ瞬間に読む（画面が既読にする範囲を決めるのに使う。Q-153）。
+	var lastChange, lastSeq int64
+	if err := tx.QueryRow(ctx, `SELECT last_change, last_seq FROM conversations WHERE id = $1`, conversationID).
+		Scan(&lastChange, &lastSeq); err != nil {
 		return ChangePage{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return ChangePage{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 
-	page := ChangePage{Messages: list, LastChange: lastChange}
+	page := ChangePage{Messages: list, LastChange: lastChange, LastSeq: lastSeq}
 	if len(list) > ChangePageSize {
 		// 返信を消すと、返信と親の 2 行が同じ番号になる（Q-114）。区切りがその 2 行の間に来ると、画面は
 		// 「返った一番大きい番号より後」を聞き直すので、もう片方を取りこぼす。区切りの次の行（多く読んだ 1 件）と

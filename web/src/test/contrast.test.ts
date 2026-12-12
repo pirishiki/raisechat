@@ -41,6 +41,9 @@ describe('G. 明るさの差（4.5 以上）', () => {
     ['リンク／地（--bg）', '--link', '--bg'],
     ['リンク／地（--panel）', '--link', '--panel'],
     ['リンク／地（--line）', '--link', '--line'],
+    // チャンネルの未読の丸（Q-163）。ふつうの行の地と、開いている行の地の両方で見えること。
+    ['未読の丸／地（--panel）', '--accent', '--panel'],
+    ['未読の丸／開いている行の地（--line）', '--accent', '--line'],
   ]
   for (const [name, fg, bg] of pairs) {
     it(`G ${name} は 4.5 以上`, () => {
