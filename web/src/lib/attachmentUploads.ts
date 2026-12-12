@@ -15,7 +15,7 @@ import { fromStoredAttachments, probeUpload, removeAttachment, uploadAttachment,
 import { expectedUser } from '../api/client.ts'
 import type { DraftPlace } from './messageDrafts.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
-import { flushUploadCancels } from './uploadCancels.ts'
+import { flushUploadCancels, resetUploadCancelsForTest } from './uploadCancels.ts'
 
 // 1 つのタブで同時にアップロードする数（画像・動画を合わせて。Q-185）。
 export const MAX_PARALLEL_UPLOADS = 3
@@ -679,6 +679,7 @@ export function resetAttachmentUploadsForTest(): void {
   for (const h of handles.values()) {
     h.abort()
   }
+  resetUploadCancelsForTest()
   slots.clear()
   files.clear()
   handles.clear()

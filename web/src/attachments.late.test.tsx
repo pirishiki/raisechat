@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setExpectedUser } from './api/client.ts'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { UPLOAD_ABANDON_MS, uploadTabIdForTest } from './lib/uploadCancels.ts'
 import { FakeXHR, file, makeAttachWorld, previewOf, queryPreview, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
 import { findBox } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
@@ -231,4 +232,107 @@ it('[L11] 取り消しも届かなかったら覚えておき、次のアップ�
   selectFiles([file('third.png', 'image/png')])
   await waitUploads(3)
   expect(aw.cancels.length).toBe(2)
+})
+
+// 再レビューで見つかった、取り消しが出ない・失われる道。
+const cancelsKey = (uid: number) => `raisechat:upload-cancels:${uid}`
+const storedCancels = (uid: number): { key: string; tab?: string }[] =>
+  JSON.parse(localStorage.getItem(cancelsKey(uid)) ?? '[]') as { key: string; tab?: string }[]
+
+it('[L12] ブラウザに覚えられなくても（容量いっぱい・使えない）、取り消しはその場で送る', async () => {
+  const aw = await open()
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('いっぱい', 'QuotaExceededError')
+  })
+  selectFiles([file('full.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+
+  x.networkError()
+
+  await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([x.params.get('key')]))
+})
+
+it('[L13] サーバーの中の失敗（500）でも取り消しを頼む（作りかけの行を消すのにも失敗したかもしれない）。断り（4xx）では頼まない', async () => {
+  const aw = await open()
+  selectFiles([file('five.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+
+  x.respond(500, { code: 'internal', message: 'アップロードできませんでした。少ししてから、もう一度試してください。' })
+
+  await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([x.params.get('key')]))
+})
+
+it('[L14] 送り始める前に合言葉を覚え、成功したら忘れる', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('mem.png', 'image/png')])
+  await waitUploads(1)
+  const x = aw.xhrs()[0] as FakeXHR
+  // 送っている途中：このタブの印つきで覚えている（タブを閉じても、次の読み込みで取り消せる）。
+  expect(storedCancels(me)).toEqual([expect.objectContaining({ key: x.params.get('key'), tab: uploadTabIdForTest() })])
+
+  aw.finish(x)
+
+  await waitFor(() => expect(storedCancels(me)).toEqual([]))
+  expect(aw.cancels).toEqual([])
+})
+
+it('[L15] 前の読み込み（閉じたタブ）で送っている途中だったものは、心拍が止まっていれば、次のアップロードの前に取り消す。ほかのタブが送っている途中のものは取り消さない', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const now = Date.now()
+  localStorage.setItem(
+    cancelsKey(me),
+    JSON.stringify([
+      { key: 'closedtab-0123456789abcdef', at: now - 120_000, tab: 'old-page', beat: now - UPLOAD_ABANDON_MS - 5_000 },
+      { key: 'livetab-0123456789abcdefgh', at: now - 5_000, tab: 'other-page', beat: now - 2_000 },
+    ]),
+  )
+
+  selectFiles([file('next.png', 'image/png')])
+  await waitUploads(1)
+
+  expect(aw.cancels.map((c) => c.key)).toEqual(['closedtab-0123456789abcdef'])
+  expect(storedCancels(me).map((c) => c.key)).toContain('livetab-0123456789abcdefgh')
+  expect(storedCancels(me).map((c) => c.key)).not.toContain('closedtab-0123456789abcdef')
+})
+
+it('[L16] ページを離れるとき（閉じる・読み込み直す）、送っている途中のものを取り消すものとして書き直す', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  selectFiles([file('leave.png', 'image/png')])
+  await waitUploads(1)
+  const key = (aw.xhrs()[0] as FakeXHR).params.get('key')
+
+  act(() => {
+    window.dispatchEvent(new Event('pagehide'))
+  })
+
+  expect(storedCancels(me)).toEqual([{ key, at: expect.any(Number) as number }])
+})
+
+it('[L17] 同時に始めた 3 つのアップロードは、覚えていた取り消しを 1 回だけ送る。届かなければそこでやめる', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const now = Date.now()
+  localStorage.setItem(
+    cancelsKey(me),
+    JSON.stringify([
+      { key: 'pending-a-0123456789abcdef', at: now - 1_000 },
+      { key: 'pending-b-0123456789abcdef', at: now - 1_000 },
+    ]),
+  )
+  aw.failCancels = true
+
+  selectFiles([file('a.png', 'image/png'), file('b.png', 'image/png'), file('c.png', 'image/png')])
+  await waitUploads(3)
+
+  // 1 つ目が届かなかったので、2 つ目は送らずにアップロードを始めた（3 つで共有して 1 回だけ）。
+  expect(aw.cancels.map((c) => c.key)).toEqual(['pending-a-0123456789abcdef'])
+  expect(storedCancels(me).filter((c) => c.tab === undefined).map((c) => c.key)).toEqual([
+    'pending-a-0123456789abcdef',
+    'pending-b-0123456789abcdef',
+  ])
 })

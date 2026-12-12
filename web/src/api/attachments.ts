@@ -13,7 +13,7 @@ import {
   type ApiResult,
 } from './client.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
-import { cancelUpload } from '../lib/uploadCancels.ts'
+import { beginUpload, endUpload } from '../lib/uploadCancels.ts'
 
 // 添付 1 つ（サーバーの返事の形を、画面で使う形に直したもの）。
 export type Attachment = {
@@ -235,8 +235,9 @@ export type UploadHandle = {
 // そのあとの「やめる」（abort）・30 秒の待ちでは、返事を捨てずに待ち、成功が届いたらすぐ消すことを頼む
 // （外したのにサーバーに残って、送っていない 30 個の枠を 24 時間ふさがない。Q-182・Q-189）。
 //
-// 成功が届かないまま終わったとき（届かない・30 秒・「×」）は、アップロードごとに作った合言葉（?key=）で
+// 成功が届かないまま終わったとき（届かない・30 秒・「×」・サーバーの中の失敗）は、アップロードごとに作った合言葉（?key=）で
 // 取り消しも頼む（lib/uploadCancels.ts）。サーバーは受け取ったのに返事だけが届かなかった場合も、残った添付を消せる。
+// 合言葉は送り始める前に覚えるので、送っている途中でタブを閉じても、次の読み込みのあとに取り消せる。
 export function uploadAttachment(
   userId: number,
   workspaceId: number,
@@ -254,6 +255,7 @@ export function uploadAttachment(
     params.set('height', String(size.height))
   }
   const path = `/api/workspaces/${workspaceId}/conversations/${conversationId}/attachments`
+  beginUpload(userId, uploadKey)
   const xhr = new XMLHttpRequest()
   let aborted = false
   let stallTimer: ReturnType<typeof setTimeout> | null = null
@@ -274,11 +276,11 @@ export function uploadAttachment(
       stallTimer = null
     }
     settled = true
-    // 成功が届かないまま終えた（届かない・30 秒・やめた）。サーバーで確定していたかもしれないので、取り消しを頼む。
-    // サーバーの断り（http の失敗）は、サーバーが行を作っていない（作りかけても消している）ので頼まない。
-    if ('aborted' in value || (!value.ok && value.error.kind === 'network')) {
-      void cancelUpload(userId, uploadKey)
-    }
+    // 成功が届かないまま終えた（届かない・30 秒・やめた）・サーバーの中の失敗（作りかけの行を消すのにも失敗したかもしれない）は、
+    // サーバーで確定していたかもしれないので、取り消しを頼む。
+    // サーバーのはっきりした断り（4xx）は、行を作る前に断っているので頼まない（覚えた合言葉も忘れる）。
+    const unsure = 'aborted' in value || (!value.ok && (value.error.kind === 'network' || value.error.status >= 500))
+    void endUpload(userId, uploadKey, unsure ? 'cancel' : 'done')
     resolveResult(value)
   }
 
