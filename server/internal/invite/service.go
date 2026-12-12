@@ -544,8 +544,11 @@ func (s *Service) Join(ctx context.Context, userID int64, token string) (Joined,
 	}
 
 	// 全員のチャンネルに入る。もう入っている行があれば、そのままにする。
+	// 「どこまで読んだか」は、そのときの会話の一番新しい通し番号にする（入る前のメッセージを未読にしない。Q-64）。
+	// キックされた・やめた人が入り直すときも、チャンネルの行は消えているので、ここで入り直す（Q-161）。
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)
+		`INSERT INTO conversation_members (conversation_id, user_id, last_read_seq)
+		 SELECT c.id, $2, c.last_seq FROM conversations c WHERE c.id = $1
 		 ON CONFLICT (conversation_id, user_id) DO NOTHING`,
 		joined.GeneralConversationID, userID); err != nil {
 		return Joined{}, fmt.Errorf("全員のチャンネルに入れません: %w", err)

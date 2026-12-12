@@ -37,6 +37,7 @@ import { MessagePane } from '../messages/MessagePane.tsx'
 import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { useRealtime } from '../realtime/context.ts'
+import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 
@@ -167,6 +168,9 @@ function WorkspaceView({
 }) {
   const navigate = useNavigate()
   const { state: list, refresh, reload: reloadList } = useWorkspaces()
+  // このワークスペースの未読（F-41）。まだ読めていないときは undefined（何も出さない）。
+  const { state: unreadState } = useUnread()
+  const unreadHere = unreadState.status === 'ready' ? unreadState.byWorkspace.get(workspaceId) : undefined
   const [state, setState] = useState<DetailState>({ status: 'loading' })
   // 読めた回数。読めるたびに 1 増える（一覧にない会話を、読み直しのあとに確かめ直すために使う）。
   const [stamp, setStamp] = useState(0)
@@ -1023,14 +1027,32 @@ function WorkspaceView({
 
     const joinedChannels = visible.filter((c) => c.joined)
     const otherChannels = visible.filter((c) => !c.joined)
-    const channelLink = (c: Conversation) => (
-      <li key={c.id}>
-        <Link to={`/w/${workspaceId}/c/${c.id}`} aria-current={c.id === conversationId ? 'page' : undefined}>
-          {c.isPrivate ? <Lock /> : '# '}
-          {c.name}
-        </Link>
-      </li>
-    )
+    // 未読のある会話は、名前を太字にし、右端に丸を出し、読み上げに「（未読あり）」を足す（F-41。画面設計書 S-05「一覧の列の細かいところ」）。
+    // 丸は、太さの差だけでは開いている会話（もともと太字）と見分けにくいため。
+    // 入っていないパブリックチャンネルは、サーバーが数えないので、ここにも出ない。
+    const channelLink = (c: Conversation) => {
+      const unread = (unreadHere?.get(c.id)?.count ?? 0) > 0
+      return (
+        <li key={c.id}>
+          <Link
+            to={`/w/${workspaceId}/c/${c.id}`}
+            aria-current={c.id === conversationId ? 'page' : undefined}
+            className={unread ? 'ws-unread' : undefined}
+          >
+            <span className="ws-channel-name">
+              {c.isPrivate ? <Lock /> : '# '}
+              {c.name}
+            </span>
+            {unread && (
+              <>
+                <span className="ws-channel-dot" aria-hidden="true" />
+                <span className="visually-hidden">（未読あり）</span>
+              </>
+            )}
+          </Link>
+        </li>
+      )
+    }
 
     // スレッドの列を開いているか（チャンネルか DM を開いているときだけ。DM でも返信できる。F-14「会話の本流」）。
     let thread = null
@@ -1101,6 +1123,8 @@ function WorkspaceView({
             // 開いているスレッドの分の「行き場のなくなった文」は、その列が出す（本流には、閉じたスレッドの分を出す。Q-125）。
             openThreadId={threadId}
             onStartedDm={openStartedDm}
+            // スマホの幅でスレッドの列を出している間は、本流は隠れている（見ていない。既読にしない。Q-152）。
+            concealed={thread !== null && narrow}
           />
         </section>
       )
@@ -1125,6 +1149,7 @@ function WorkspaceView({
             onOpenThread={(messageId, from) => openThread(dm.id, messageId, from)}
             openThreadId={threadId}
             onStartedDm={openStartedDm}
+            concealed={thread !== null && narrow}
           />
         </section>
       )
@@ -1237,19 +1262,43 @@ function WorkspaceView({
             </div>
             {dms.length > 0 && (
               <ul>
-                {dms.map((d) => (
-                  <li key={d.id}>
-                    <Link
-                      to={`/w/${workspaceId}/c/${d.id}`}
-                      aria-current={d.id === conversationId ? 'page' : undefined}
-                      // 相手がいない DM は、薄い色にし、読み上げで分かるようにする（Q-129）。
-                      className={d.partner.active ? undefined : 'ws-dm-gone'}
-                      aria-label={d.partner.active ? undefined : `${d.partner.displayName}（ワークスペースにいません）`}
-                    >
-                      {d.partner.displayName}
-                    </Link>
-                  </li>
-                ))}
+                {dms.map((d) => {
+                  // 未読の数（F-41）。100 以上は「99+」（Q-158）。
+                  const count = unreadHere?.get(d.id)?.count ?? 0
+                  const many = count >= 100
+                  const classes = [d.partner.active ? '' : 'ws-dm-gone', count > 0 ? 'ws-unread' : ''].filter((s) => s !== '')
+                  return (
+                    <li key={d.id}>
+                      <Link
+                        to={`/w/${workspaceId}/c/${d.id}`}
+                        aria-current={d.id === conversationId ? 'page' : undefined}
+                        // 相手がいない DM は、薄い色にし、読み上げで分かるようにする（Q-129）。
+                        className={classes.length > 0 ? classes.join(' ') : undefined}
+                        aria-label={
+                          d.partner.active
+                            ? undefined
+                            : count === 0
+                              ? `${d.partner.displayName}（ワークスペースにいません）`
+                              : many
+                                ? `${d.partner.displayName}（ワークスペースにいません・未読 99 件以上）`
+                                : `${d.partner.displayName}（ワークスペースにいません・未読 ${count} 件）`
+                        }
+                      >
+                        <span className="ws-dm-name">{d.partner.displayName}</span>
+                        {count > 0 && (
+                          <>
+                            <span className="unread-count" aria-hidden="true">
+                              {countLabel(count)}
+                            </span>
+                            {d.partner.active && (
+                              <span className="visually-hidden">{many ? '（未読 99 件以上）' : `（未読 ${count} 件）`}</span>
+                            )}
+                          </>
+                        )}
+                      </Link>
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </nav>
@@ -1580,6 +1629,7 @@ function ConversationHeader({
 // ワークスペースの列（左端）。入っているワークスペースの印を、入った順に並べる（F-21）。
 function WorkspaceRail({ currentId }: { currentId: number }) {
   const { state, refresh } = useWorkspaces()
+  const { state: unreadState } = useUnread()
   const navRef = useRef<HTMLElement>(null)
   // 「読み込み直す」を押したか。読めるとボタンが消えるので、フォーカスを、開いているワークスペースの印へ移す
   // （読めなかったときは、同じボタンが残るので、フォーカスもそのまま）。
@@ -1598,20 +1648,43 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
     <nav aria-label="ワークスペース" className="ws-rail" ref={navRef}>
       {state.status === 'ready' && (
         <ul>
-          {state.workspaces.map((w) => (
-            <li key={w.id}>
-              {/* 見える文字は最初の 1 文字だけなので、読み上げ・マウスを乗せたとき用に、名前を別に付ける。 */}
-              <Link
-                to={`/w/${w.id}`}
-                className="ws-badge"
-                aria-label={w.name}
-                title={w.name}
-                aria-current={w.id === currentId ? 'page' : undefined}
-              >
-                <span aria-hidden="true">{firstChar(w.name)}</span>
-              </Link>
-            </li>
-          ))}
+          {state.workspaces.map((w) => {
+            // 開いていないワークスペースの未読（F-41「ワークスペースの印」）。開いているものには出さない（一覧の列で分かる）。
+            const summary =
+              w.id === currentId || unreadState.status !== 'ready'
+                ? { unread: false, dmCount: 0 }
+                : workspaceSummary(unreadState.byWorkspace.get(w.id))
+            let label = w.name
+            if (summary.dmCount >= 100) {
+              label = `${w.name}（DM の未読 99 件以上）`
+            } else if (summary.dmCount > 0) {
+              label = `${w.name}（DM の未読 ${summary.dmCount} 件）`
+            } else if (summary.unread) {
+              label = `${w.name}（未読あり）`
+            }
+            return (
+              <li key={w.id} className="ws-rail-item">
+                {/* 見える文字は最初の 1 文字だけなので、読み上げ・マウスを乗せたとき用に、名前を別に付ける。 */}
+                <Link
+                  to={`/w/${w.id}`}
+                  className="ws-badge"
+                  aria-label={label}
+                  title={w.name}
+                  aria-current={w.id === currentId ? 'page' : undefined}
+                >
+                  <span aria-hidden="true">{firstChar(w.name)}</span>
+                </Link>
+                {/* 印の右上の点・数字。印（overflow: hidden）の外に置いて、角で切れないようにする。 */}
+                {summary.dmCount > 0 ? (
+                  <span className="ws-badge-mark unread-count" aria-hidden="true">
+                    {countLabel(summary.dmCount)}
+                  </span>
+                ) : (
+                  summary.unread && <span className="ws-badge-mark ws-badge-dot" aria-hidden="true" />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
       {state.status === 'error' && (

@@ -220,14 +220,16 @@ describe('相手の発言がすぐ出る（F-11「届き方」「読み方」・
     await expectSeqs([1, 2])
     await connect()
     await waitFor(() => expect(server.count(afterKey(2))).toBe(1))
-    const callsBefore = server.calls.length
+    // 未読の読み直し（F-41「数え方」。どの会話の知らせでも読み直す）と既読は、数えない。
+    const notUnread = () => server.calls.filter((c) => c.key !== 'GET /api/unread' && !c.key.endsWith('/read'))
+    const callsBefore = notUnread().length
 
     push(notice(50, 8, 3)) // ほかの会話
     push(notice(50, 7, 4)) // ほかのワークスペース（同じ会話の番号でも）
     push(notice(50, 8, 4))
     await settle()
 
-    expect(server.calls).toHaveLength(callsBefore)
+    expect(notUnread()).toHaveLength(callsBefore)
     expect(seqsShown()).toEqual([1, 2])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })

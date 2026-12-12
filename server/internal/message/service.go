@@ -145,6 +145,12 @@ type Page struct {
 	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。メッセージと同じ瞬間の DB の中身で読む。
 	// 画面は、開いたときの読み込みのこの数から先の変化を聞く。
 	LastChange int64
+	// LastSeq は、読んだ瞬間の、会話の一番新しい通し番号（返信も入る）。メッセージと同じ瞬間の DB の中身で読む。
+	// 画面は、これを「この読み込みで出し終えた」番号として、既読にする範囲を決めるのに使う（Q-153）。
+	LastSeq int64
+	// ReadSeq は、本流を開いたときの読み込み（Latest）でだけ入る、読んだ瞬間の自分の「どこまで読んだか」（Q-159）。
+	// 会話に入っていない（行がない）ときと、ほかの読み方では nil。
+	ReadSeq *int64
 	// DMPartner は、DM の相手（開いたときの読み込み＝Latest で、DM のときだけ入る。チャンネルでは nil）。
 	// 一覧の列にまだ出ていない DM（相手が始めた空の DM。Q-127）を URL で開いたときに、画面が見出しと入力欄の場所を出すのに使う。
 	DMPartner *DMPartner
@@ -744,9 +750,26 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 	}
 	// 同じ瞬間の DB の中身で、会話の「変わった回数」の番号を読む（Q-93）。
 	// 画面は、この数より後の変化を聞けば、ここで読んだメッセージを最新に保てる。
-	var lastChange int64
-	if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&lastChange); err != nil {
+	// 一番新しい通し番号（last_seq）も同じ瞬間に読む。画面は、これを「ここまでは出し終えた」番号として既読に使う（Q-153）。
+	var lastChange, lastSeq int64
+	if err := tx.QueryRow(ctx, `SELECT last_change, last_seq FROM conversations WHERE id = $1`, conversationID).
+		Scan(&lastChange, &lastSeq); err != nil {
 		return Page{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
+	}
+	// 本流を開いたときの読み込みでは、自分の「どこまで読んだか」も同じ瞬間に読む（「ここから未読」の線。Q-159）。
+	// 行がない（入っていないパブリックチャンネル）ときは nil（未読を数えない会話なので、線を引かない）。
+	var readSeq *int64
+	if kind == readLatest && parentID == 0 {
+		var v int64
+		err := tx.QueryRow(ctx,
+			`SELECT last_read_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
+			conversationID, userID).Scan(&v)
+		switch {
+		case err == nil:
+			readSeq = &v
+		case !errors.Is(err, pgx.ErrNoRows):
+			return Page{}, fmt.Errorf("どこまで読んだかを読めません: %w", err)
+		}
 	}
 	// 開いたときの読み込みでは、DM なら相手も読む（同じ瞬間の DB の中身で）。
 	var partner *DMPartner
@@ -773,7 +796,7 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 
 	// 1 件多く読めたら、まだ先がある。多い 1 件は、返さない
 	// （どの読み方でも、多い 1 件は並びの最後にある：新しい順なら「一番古い」、古い順なら「一番新しい」）。
-	page := Page{Messages: list, LastChange: lastChange, DMPartner: partner}
+	page := Page{Messages: list, LastChange: lastChange, LastSeq: lastSeq, ReadSeq: readSeq, DMPartner: partner}
 	more := len(list) > PageSize
 	if more {
 		page.Messages = list[:PageSize]
