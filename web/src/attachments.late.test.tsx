@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setExpectedUser } from './api/client.ts'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
-import { UPLOAD_ABANDON_MS, uploadTabIdForTest } from './lib/uploadCancels.ts'
 import { FakeXHR, file, makeAttachWorld, previewOf, queryPreview, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
 import { findBox } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
@@ -234,10 +233,42 @@ it('[L11] 取り消しも届かなかったら覚えておき、次のアップ�
   expect(aw.cancels.length).toBe(2)
 })
 
-// 再レビューで見つかった、取り消しが出ない・失われる道。
-const cancelsKey = (uid: number) => `raisechat:upload-cancels:${uid}`
-const storedCancels = (uid: number): { key: string; tab?: string }[] =>
-  JSON.parse(localStorage.getItem(cancelsKey(uid)) ?? '[]') as { key: string; tab?: string }[]
+// 再レビューで見つかった、取り消しが出ない・失われる道と、生きているアップロードを取り消してしまう道。
+const entryName = (uid: number, key: string) => `raisechat:upload-cancels:${uid}:${key}`
+const storedKeys = (uid: number): string[] =>
+  Object.keys(localStorage)
+    .filter((n) => n.startsWith(`raisechat:upload-cancels:${uid}:`))
+    .map((n) => n.slice(`raisechat:upload-cancels:${uid}:`.length))
+    .sort()
+const storedEntry = (uid: number, key: string) => JSON.parse(localStorage.getItem(entryName(uid, key)) ?? 'null') as { inflight: boolean } | null
+
+// Web Locks（タブどうしの札）の偽物。held にある名前は、ほかのタブ（か、このタブ）が持っている。
+function installFakeLocks() {
+  const held = new Set<string>()
+  const locks = {
+    request: async (name: string, a: unknown, b?: unknown) => {
+      const opts = (typeof a === 'function' ? {} : a) as { ifAvailable?: boolean }
+      const cb = (typeof a === 'function' ? a : b) as (lock: unknown) => unknown
+      if (held.has(name)) {
+        if (opts.ifAvailable === true) {
+          return cb(null)
+        }
+        throw new Error('テストの偽物は、待つ札を扱わない')
+      }
+      held.add(name)
+      try {
+        return await cb({ name })
+      } finally {
+        held.delete(name)
+      }
+    },
+  }
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+  return held
+}
+afterEach(() => {
+  Reflect.deleteProperty(navigator, 'locks')
+})
 
 it('[L12] ブラウザに覚えられなくても（容量いっぱい・使えない）、取り消しはその場で送る', async () => {
   const aw = await open()
@@ -253,7 +284,7 @@ it('[L12] ブラウザに覚えられなくても（容量いっぱい・使え�
   await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([x.params.get('key')]))
 })
 
-it('[L13] サーバーの中の失敗（500）でも取り消しを頼む（作りかけの行を消すのにも失敗したかもしれない）。断り（4xx）では頼まない', async () => {
+it('[L13] サーバーの中の失敗（500）でも取り消しを頼む（作りかけの行を消すのにも失敗したかもしれない）', async () => {
   const aw = await open()
   selectFiles([file('five.png', 'image/png')])
   await waitUploads(1)
@@ -264,75 +295,142 @@ it('[L13] サーバーの中の失敗（500）でも取り消しを頼む（作�
   await waitFor(() => expect(aw.cancels.map((c) => c.key)).toEqual([x.params.get('key')]))
 })
 
-it('[L14] 送り始める前に合言葉を覚え、成功したら忘れる', async () => {
+it('[L14] 札を取ってから「送っている途中」として覚えて送り、成功したら印を消してから札を返す', async () => {
+  const held = installFakeLocks()
   const aw = await open()
   const me = aw.w.me?.id ?? 0
   selectFiles([file('mem.png', 'image/png')])
   await waitUploads(1)
   const x = aw.xhrs()[0] as FakeXHR
-  // 送っている途中：このタブの印つきで覚えている（タブを閉じても、次の読み込みで取り消せる）。
-  expect(storedCancels(me)).toEqual([expect.objectContaining({ key: x.params.get('key'), tab: uploadTabIdForTest() })])
+  const key = x.params.get('key') ?? ''
+  expect(held.has(`raisechat-upload-${key}`)).toBe(true)
+  expect(storedEntry(me, key)?.inflight).toBe(true)
 
   aw.finish(x)
 
-  await waitFor(() => expect(storedCancels(me)).toEqual([]))
+  await waitFor(() => expect(held.size).toBe(0))
+  expect(storedKeys(me)).toEqual([])
   expect(aw.cancels).toEqual([])
 })
 
-it('[L15] 前の読み込み（閉じたタブ）で送っている途中だったものは、心拍が止まっていれば、次のアップロードの前に取り消す。ほかのタブが送っている途中のものは取り消さない', async () => {
+it('[L15] 「送っている途中」の印は、札が取れれば（持ち主のタブが閉じた）取り消し、取れなければ（ほかのタブが送っている）触らない', async () => {
+  const held = installFakeLocks()
   const aw = await open()
   const me = aw.w.me?.id ?? 0
   const now = Date.now()
-  localStorage.setItem(
-    cancelsKey(me),
-    JSON.stringify([
-      { key: 'closedtab-0123456789abcdef', at: now - 120_000, tab: 'old-page', beat: now - UPLOAD_ABANDON_MS - 5_000 },
-      { key: 'livetab-0123456789abcdefgh', at: now - 5_000, tab: 'other-page', beat: now - 2_000 },
-    ]),
-  )
+  const closed = 'closedtab-0123456789abcdef'
+  const live = 'livetab-0123456789abcdefgh'
+  localStorage.setItem(entryName(me, closed), JSON.stringify({ at: now - 600_000, inflight: true }))
+  // ほかのタブが、裏に回って長く時計が止まっていても、札を持っている間は生きている。
+  localStorage.setItem(entryName(me, live), JSON.stringify({ at: now - 600_000, inflight: true }))
+  held.add(`raisechat-upload-${live}`)
 
   selectFiles([file('next.png', 'image/png')])
   await waitUploads(1)
 
-  expect(aw.cancels.map((c) => c.key)).toEqual(['closedtab-0123456789abcdef'])
-  expect(storedCancels(me).map((c) => c.key)).toContain('livetab-0123456789abcdefgh')
-  expect(storedCancels(me).map((c) => c.key)).not.toContain('closedtab-0123456789abcdef')
+  expect(aw.cancels.map((c) => c.key)).toEqual([closed])
+  expect(storedKeys(me)).toContain(live)
+  expect(storedKeys(me)).not.toContain(closed)
 })
 
-it('[L16] ページを離れるとき（閉じる・読み込み直す）、送っている途中のものを取り消すものとして書き直す', async () => {
+it('[L16] 札を使えないブラウザでは、ほかのタブの「送っている途中」は触らない（生きているアップロードを消さない）', async () => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0
-  selectFiles([file('leave.png', 'image/png')])
+  const key = 'nolocks-0123456789abcdefgh'
+  localStorage.setItem(entryName(me, key), JSON.stringify({ at: Date.now() - 600_000, inflight: true }))
+
+  selectFiles([file('n.png', 'image/png')])
   await waitUploads(1)
-  const key = (aw.xhrs()[0] as FakeXHR).params.get('key')
 
-  act(() => {
-    window.dispatchEvent(new Event('pagehide'))
-  })
-
-  expect(storedCancels(me)).toEqual([{ key, at: expect.any(Number) as number }])
+  expect(aw.cancels).toEqual([])
+  expect(storedKeys(me)).toContain(key)
 })
 
-it('[L17] 同時に始めた 3 つのアップロードは、覚えていた取り消しを 1 回だけ送る。届かなければそこでやめる', async () => {
+it('[L17] ページを離れるとき（閉じる・読み込み直す）、送っている途中のものの取り消しを sendBeacon で送り、印を取り消すものに書き直す。戻る・進むで保たれるときは何もしない', async () => {
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  const beacons: string[] = []
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string) => {
+      beacons.push(url)
+      return true
+    },
+  })
+  selectFiles([file('leave.png', 'image/png')])
+  await waitUploads(1)
+  const key = (aw.xhrs()[0] as FakeXHR).params.get('key') ?? ''
+
+  const kept = new Event('pagehide') as Event & { persisted: boolean }
+  Object.defineProperty(kept, 'persisted', { value: true })
+  act(() => {
+    window.dispatchEvent(kept)
+  })
+  expect(beacons).toEqual([])
+  expect(storedEntry(me, key)?.inflight).toBe(true)
+
+  const gone = new Event('pagehide') as Event & { persisted: boolean }
+  Object.defineProperty(gone, 'persisted', { value: false })
+  act(() => {
+    window.dispatchEvent(gone)
+  })
+  expect(beacons).toEqual([`/api/attachment-uploads/${key}/cancel`])
+  expect(storedEntry(me, key)?.inflight).toBe(false)
+  Reflect.deleteProperty(navigator, 'sendBeacon')
+})
+
+it('[L18] 同時に始めた 3 つのアップロードは、覚えていた取り消しを 1 回だけ送る。届かなければそこでやめる', async () => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0
   const now = Date.now()
-  localStorage.setItem(
-    cancelsKey(me),
-    JSON.stringify([
-      { key: 'pending-a-0123456789abcdef', at: now - 1_000 },
-      { key: 'pending-b-0123456789abcdef', at: now - 1_000 },
-    ]),
-  )
+  localStorage.setItem(entryName(me, 'pending-a-0123456789abcdef'), JSON.stringify({ at: now - 1_000, inflight: false }))
+  localStorage.setItem(entryName(me, 'pending-b-0123456789abcdef'), JSON.stringify({ at: now - 1_000, inflight: false }))
   aw.failCancels = true
 
   selectFiles([file('a.png', 'image/png'), file('b.png', 'image/png'), file('c.png', 'image/png')])
   await waitUploads(3)
 
   // 1 つ目が届かなかったので、2 つ目は送らずにアップロードを始めた（3 つで共有して 1 回だけ）。
-  expect(aw.cancels.map((c) => c.key)).toEqual(['pending-a-0123456789abcdef'])
-  expect(storedCancels(me).filter((c) => c.tab === undefined).map((c) => c.key)).toEqual([
-    'pending-a-0123456789abcdef',
-    'pending-b-0123456789abcdef',
-  ])
+  expect(aw.cancels.map((c) => c.key)).toHaveLength(1)
+  expect(storedKeys(me).filter((k) => k.startsWith('pending-'))).toEqual(['pending-a-0123456789abcdef', 'pending-b-0123456789abcdef'])
+})
+
+it('[L19] 送り始めでブラウザが断った（例外）ら、届かなかったものとして終え、取り消しも頼む', async () => {
+  const aw = await open()
+  vi.spyOn(FakeXHR.prototype, 'send').mockImplementation(() => {
+    throw new DOMException('送れません', 'InvalidStateError')
+  })
+  selectFiles([file('throw.png', 'image/png')])
+
+  expect(await screen.findByRole('button', { name: 'throw.png をもう一度アップロード' })).toBeInTheDocument()
+  await waitFor(() => expect(aw.cancels).toHaveLength(1))
+})
+
+it('[L20] 札を待っている間に「×」で外したら、送らずに終え、札と印も残さない', async () => {
+  const user = userEvent.setup()
+  const held = installFakeLocks()
+  const aw = await open()
+  const me = aw.w.me?.id ?? 0
+  // 札がなかなか取れない（ほかのタブの順番待ちなど）。
+  let grant: () => void = () => {}
+  const gate = new Promise<void>((r) => {
+    grant = r
+  })
+  const real = (navigator.locks as unknown as { request: (...a: unknown[]) => Promise<unknown> }).request
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: { request: async (...a: unknown[]) => (await gate, real(...a)) },
+  })
+  selectFiles([file('wait.png', 'image/png')])
+  await screen.findByRole('button', { name: 'wait.png を外す' })
+
+  await user.click(removeButton('wait.png'))
+  act(() => {
+    grant()
+  })
+
+  await waitFor(() => expect(held.size).toBe(0))
+  expect(aw.xhrs()).toEqual([])
+  expect(storedKeys(me)).toEqual([])
+  expect(aw.cancels).toEqual([])
 })

@@ -255,8 +255,11 @@ export function uploadAttachment(
     params.set('height', String(size.height))
   }
   const path = `/api/workspaces/${workspaceId}/conversations/${conversationId}/attachments`
-  beginUpload(userId, uploadKey)
+  // 合言葉の札を取り、送っている途中として覚えてから送る（lib/uploadCancels.ts）。
+  const ready = beginUpload(userId, uploadKey)
   const xhr = new XMLHttpRequest()
+  // 送り始めたか（札を待っている間に「×」で外されたら、送らずに終える）。
+  let started = false
   let aborted = false
   let stallTimer: ReturnType<typeof setTimeout> | null = null
   let stalled = false
@@ -279,7 +282,9 @@ export function uploadAttachment(
     // 成功が届かないまま終えた（届かない・30 秒・やめた）・サーバーの中の失敗（作りかけの行を消すのにも失敗したかもしれない）は、
     // サーバーで確定していたかもしれないので、取り消しを頼む。
     // サーバーのはっきりした断り（4xx）は、行を作る前に断っているので頼まない（覚えた合言葉も忘れる）。
-    const unsure = 'aborted' in value || (!value.ok && (value.error.kind === 'network' || value.error.status >= 500))
+    // 送り始める前に終えたものは、サーバーに何も届いていないので頼まない。
+    const unsure =
+      started && ('aborted' in value || (!value.ok && (value.error.kind === 'network' || value.error.status >= 500)))
     void endUpload(userId, uploadKey, unsure ? 'cancel' : 'done')
     resolveResult(value)
   }
@@ -302,9 +307,6 @@ export function uploadAttachment(
       }, UPLOAD_STALL_MS)
     }
 
-    xhr.open('POST', `${path}?${params.toString()}`)
-    xhr.withCredentials = true
-    xhr.setRequestHeader(EXPECTED_USER_HEADER, String(userId))
     xhr.upload.onprogress = (event) => {
       rearm()
       if (event.lengthComputable && event.total > 0) {
@@ -359,14 +361,35 @@ export function uploadAttachment(
       // 自分でやめた（「×」）ときだけ「やめた」。進まなくなって止めたときは、届かなかったものとして扱う。
       finish(aborted && !stalled ? { aborted: true } : { ok: false, error: { kind: 'network' } })
     }
-    rearm()
-    xhr.send(file)
+    void ready.then(() => {
+      // 札を待っている間に「×」で外された。取れた札と、書いた「送っている途中」の印を片づける（送っていないので取り消しは要らない）。
+      if (settled) {
+        void endUpload(userId, uploadKey, 'done')
+        return
+      }
+      started = true
+      try {
+        xhr.open('POST', `${path}?${params.toString()}`)
+        xhr.withCredentials = true
+        xhr.setRequestHeader(EXPECTED_USER_HEADER, String(userId))
+        rearm()
+        xhr.send(file)
+      } catch {
+        // 送り始めでブラウザが断った。届かなかったものとして終える（送れていたかもしれないので、取り消しも頼む）。
+        finish({ ok: false, error: { kind: 'network' } })
+      }
+    })
   })
 
   return {
     result,
     abort: () => {
       aborted = true
+      if (!started) {
+        // まだ送り始めていない（札を待っている）。送らずに終える。
+        finish({ aborted: true })
+        return
+      }
       if (sentAll) {
         // 送り終えたあと：返事を待ち、成功なら消す（上の onload）。呼んだ側には、もうやめたと返す。
         finish({ aborted: true })

@@ -7,155 +7,168 @@
 // そこで、アップロードごとに作った合言葉で「取り消し」を頼む。サーバーは、その合言葉の行を消し、
 // 合言葉を覚えて、あとから着いた元のアップロードも断る。
 //
-// 覚え方（ブラウザ全体の localStorage に、人ごとに 1 つの一覧）：
-//   - 送り始める前に「送っている途中」として書く（どのタブのものかと、心拍の時刻つき）。
-//     送っているタブは、10 秒ごとに心拍を書き直す。タブを閉じた・ブラウザが落ちたら心拍が止まるので、
-//     60 秒止まったものは、あきらめたものとして取り消す（ほかのタブが送っている途中のものは、心拍が動いているので取り消さない）。
-//   - 成功した・サーバーがはっきり断った（行を作っていない）ら、一覧から外す。
-//   - 成功が届かないまま終えたら、すぐ取り消しを送る（覚えられなくても送る）。届かなければ一覧に残し、次に送り直す。
-//   - 次にアップロードを始める前に、残っている取り消しを送る（30 個の枠が問題になるのは、次にアップロードするときなので）。
+// 覚え方：ブラウザ全体（localStorage）に、合言葉ごとに 1 つの名前で書く（「raisechat:upload-cancels:人:合言葉」）。
+// 1 つの一覧にまとめないのは、ほかのタブと同時に書き換えたときに、相手の書いた分を古い一覧で上書きしないため。
+//   - 送り始める前に「送っている途中」として書く。送っているタブは、その合言葉の札（Web Locks：タブどうしの順番の札）を
+//     送り終えるまで持つ。タブを閉じた・ブラウザが落ちたら、ブラウザが札を外す。
+//   - ほかのタブ（と、読み込み直したあとの同じタブ）は、「送っている途中」の印を見つけたら、札を取ってみる。
+//     取れたら持ち主はもういないので取り消す。取れなければ、まだ送っている途中なので触らない。
+//     時計は使わない（裏のタブの時計の遅れ・PC の時計の飛びで、生きているアップロードを取り消さないため）。
+//   - 成功した・サーバーがはっきり断った（行を作っていない）ら、印を消してから札を返す。
+//   - 成功が届かないまま終えたら、取り消すものとして書き直し、その場で送る（覚えられなくても送る）。
+//     届かなければ印を残し、次にアップロードを始める前に送り直す。
+//   - ページを離れるとき（閉じる・読み込み直す）は、送っている途中のものの取り消しを sendBeacon（離れるときでも届く送り方）で送る。
 //   - 24 時間たったものは送らない（サーバーの片づけが、もう消している）。
+// 札（Web Locks）を使えないブラウザでは、ほかのタブの「送っている途中」が生きているか分からないので、触らない
+// （生きているアップロードを消すより、24 時間の片づけを待つほうを選ぶ）。
 
 import { expectedUser, request } from '../api/client.ts'
 
 // 覚えておく長さ（サーバーの片づけ＝送っていない添付の 24 時間と同じ）。
 const KEEP_MS = 24 * 60 * 60 * 1000
-// 送っているタブが心拍を書き直す間。
-export const UPLOAD_BEAT_MS = 10_000
-// 心拍がこれだけ止まったら、そのタブはもうない（閉じた・落ちた）とみなす。
-export const UPLOAD_ABANDON_MS = 60_000
 // 1 回に送る取り消しの数（たまっていても、アップロードを始めるのを長く待たせない）。
 const BATCH = 10
 
-// このページ（タブの 1 回の読み込み）の印。読み込み直すと変わる（前の読み込みの「送っている途中」は、心拍が止まって取り消される）。
-const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-
-type Pending = {
-  key: string
+type Entry = {
   // 書いた時刻（24 時間で忘れる）。
   at: number
-  // 送っている途中のときだけある：送っているタブの印と、心拍の時刻。
-  tab?: string
-  beat?: number
+  // 送っている途中か（送っているタブが札を持っている。持ち主がいなくなったら取り消す）。
+  inflight: boolean
 }
 
-// このタブで、いま送っている途中の合言葉（合言葉 → 人の番号）。
-const inFlight = new Map<string, number>()
-let beatTimer: ReturnType<typeof setInterval> | null = null
+// このタブで、いま送っている途中の合言葉（合言葉 → 人の番号と、札を返す口）。
+const inFlight = new Map<string, { userId: number; release: () => void }>()
 
 // 人ごとに分ける（ほかの人の札では取り消せないため）。合言葉だけで、書いた中身ではないので、
 // ログアウトでは消さない（同じ人が入り直したときに送り直す。lib/tabMemory.ts の NOT_USER_KEY_KINDS）。
-function storageKey(userId: number): string {
-  return `raisechat:upload-cancels:${userId}`
+function prefix(userId: number): string {
+  return `raisechat:upload-cancels:${userId}:`
 }
 
-function readPending(userId: number): Pending[] {
+function lockName(key: string): string {
+  return `raisechat-upload-${key}`
+}
+
+function locksApi(): LockManager | null {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  return locks !== undefined && typeof locks.request === 'function' ? locks : null
+}
+
+function writeEntry(userId: number, key: string, entry: Entry) {
   try {
-    const raw = window.localStorage.getItem(storageKey(userId))
-    if (raw === null) {
-      return []
-    }
-    const data: unknown = JSON.parse(raw)
-    if (!Array.isArray(data)) {
-      return []
-    }
-    return data.flatMap((v: unknown): Pending[] => {
-      if (typeof v !== 'object' || v === null) {
-        return []
-      }
-      const { key, at, tab, beat } = v as Record<string, unknown>
-      if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(key) || typeof at !== 'number' || !Number.isFinite(at)) {
-        return []
-      }
-      if (typeof tab === 'string' && typeof beat === 'number' && Number.isFinite(beat)) {
-        return [{ key, at, tab, beat }]
-      }
-      return [{ key, at }]
-    })
+    window.localStorage.setItem(prefix(userId) + key, JSON.stringify(entry))
   } catch {
-    return []
+    // 覚えられない（容量がいっぱい・使えない）。取り消しはその場で送り、ページを離れるときも送るので、
+    // 届かなかった分だけが片づけ待ちになる。
   }
 }
 
-function writePending(userId: number, list: Pending[]) {
+function removeEntry(userId: number, key: string) {
   try {
-    if (list.length === 0) {
-      window.localStorage.removeItem(storageKey(userId))
-    } else {
-      window.localStorage.setItem(storageKey(userId), JSON.stringify(list))
-    }
+    window.localStorage.removeItem(prefix(userId) + key)
   } catch {
-    // 覚えられない（容量がいっぱい・使えない）。取り消しはその場で送るので、送れなかった分だけが片づけ待ちになる。
+    // 使えない。
   }
 }
 
-// 一覧を読んで、変えて、書き戻す（ほかのタブが書いた分を消さないよう、変えるたびに読み直す）。
-function update(userId: number, change: (list: Pending[]) => Pending[]) {
-  writePending(userId, change(readPending(userId)))
+// その人の印を全部読む。形が違うものは消す。
+function listEntries(userId: number): { key: string; entry: Entry }[] {
+  const out: { key: string; entry: Entry }[] = []
+  const broken: string[] = []
+  try {
+    const storage = window.localStorage
+    const p = prefix(userId)
+    for (let i = 0; i < storage.length; i++) {
+      const name = storage.key(i)
+      if (name === null || !name.startsWith(p)) {
+        continue
+      }
+      const key = name.slice(p.length)
+      try {
+        const data = JSON.parse(storage.getItem(name) ?? 'null') as Record<string, unknown> | null
+        if (/^[A-Za-z0-9_-]{16,64}$/.test(key) && data !== null && typeof data.at === 'number' && Number.isFinite(data.at)) {
+          out.push({ key, entry: { at: data.at, inflight: data.inflight === true } })
+          continue
+        }
+      } catch {
+        // 読めない。下で消す。
+      }
+      broken.push(name)
+    }
+    for (const name of broken) {
+      storage.removeItem(name)
+    }
+  } catch {
+    // 使えない。
+  }
+  return out
 }
 
 // 24 時間たったか（時計が大きく戻って、24 時間より先の時刻になったものも忘れる）。
-function expired(p: Pending, now: number): boolean {
-  return now - p.at >= KEEP_MS || p.at - now > KEEP_MS
+function expired(entry: Entry, now: number): boolean {
+  return now - entry.at >= KEEP_MS || entry.at - now > KEEP_MS
 }
 
-// 心拍：このタブで送っている途中のものの心拍を書き直す。送っているものがなくなったら止める。
-function beat() {
-  const now = Date.now()
-  const users = new Set(inFlight.values())
-  for (const userId of users) {
-    update(userId, (list) => list.map((p) => (p.tab === TAB_ID && inFlight.has(p.key) ? { ...p, beat: now } : p)))
+// 送り始める前に呼ぶ：合言葉の札を取り、送っている途中として覚える。札を取れてから送る
+// （取る前に印だけが見えると、ほかのタブが「持ち主がいない」と見て取り消してしまう）。
+export function beginUpload(userId: number, key: string): Promise<void> {
+  const locks = locksApi()
+  const start = (release: () => void) => {
+    inFlight.set(key, { userId, release })
+    writeEntry(userId, key, { at: Date.now(), inflight: true })
   }
-  if (inFlight.size === 0 && beatTimer !== null) {
-    clearInterval(beatTimer)
-    beatTimer = null
+  if (locks === null) {
+    start(() => {})
+    return Promise.resolve()
   }
-}
-
-// ページを離れる（閉じる・読み込み直す・ほかへ移る）とき：送っている途中のものは、もう返事を受け取れない。
-// 心拍が止まるのを待たずに、取り消すものとして書き直す（次の読み込みのすぐあとから送れる）。
-function onPageHide() {
-  const users = new Set(inFlight.values())
-  for (const userId of users) {
-    update(userId, (list) => list.map((p) => (p.tab === TAB_ID && inFlight.has(p.key) ? { key: p.key, at: p.at } : p)))
-  }
-}
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', onPageHide)
-}
-
-// 送り始める前に呼ぶ：送っている途中として覚える。
-export function beginUpload(userId: number, key: string) {
-  const now = Date.now()
-  inFlight.set(key, userId)
-  update(userId, (list) => [...list.filter((p) => p.key !== key), { key, at: now, tab: TAB_ID, beat: now }])
-  if (beatTimer === null) {
-    beatTimer = setInterval(beat, UPLOAD_BEAT_MS)
-  }
+  return new Promise<void>((resolve) => {
+    let started = false
+    locks
+      .request(
+        lockName(key),
+        () =>
+          new Promise<void>((release) => {
+            started = true
+            start(release)
+            resolve()
+          }),
+      )
+      .catch(() => {
+        // 札を取れなかった（ブラウザの都合）。札なしで送る（ほかのタブは、札が取れれば持ち主がいないと見るので、
+        // 印は「送っている途中」にしない。送り終えたら、ふつうに消す・取り消す）。
+        if (!started) {
+          inFlight.set(key, { userId, release: () => {} })
+          resolve()
+        }
+      })
+  })
 }
 
 // 送り終えたときに呼ぶ。
-//   done：成功した・サーバーがはっきり断った（行を作っていない）→ 忘れる
-//   cancel：成功が届かないまま終えた（届かない・30 秒・やめた・サーバーの中の失敗）→ 取り消しを送る
+//   done：成功した・サーバーがはっきり断った（行を作っていない）→ 印を消してから札を返す
+//   cancel：成功が届かないまま終えた（届かない・30 秒・やめた・サーバーの中の失敗）→ 取り消すものとして書き直して送る
 export async function endUpload(userId: number, key: string, outcome: 'done' | 'cancel'): Promise<void> {
+  const own = inFlight.get(key)
   inFlight.delete(key)
   if (outcome === 'done') {
-    update(userId, (list) => list.filter((p) => p.key !== key))
+    // 札を返す前に消す（返したあとに印が残っていると、ほかのタブが成功したアップロードを取り消してしまう）。
+    removeEntry(userId, key)
+    own?.release()
     return
   }
-  // 取り消すものとして書き直す（送っている途中の印を外す）。覚えられなくても、下でその場で送る。
-  update(userId, (list) => [...list.filter((p) => p.key !== key), { key, at: Date.now() }])
+  writeEntry(userId, key, { at: Date.now(), inflight: false })
+  own?.release()
   if (expectedUser() !== userId) {
     return
   }
   if ((await sendCancel(key)) === 'done') {
-    update(userId, (list) => list.filter((p) => p.key !== key))
+    removeEntry(userId, key)
   }
 }
 
 async function sendCancel(key: string): Promise<'done' | 'retry'> {
   try {
-    const res = await request<unknown>('POST', `/api/attachment-uploads/${encodeURIComponent(key)}/cancel`)
+    const res = await request<unknown>('POST', cancelPath(key))
     // 形が違うと断られた（400）ものは、送り直しても通らないので済みにする。
     if (res.ok || (res.error.kind === 'http' && res.error.status === 400)) {
       return 'done'
@@ -164,6 +177,46 @@ async function sendCancel(key: string): Promise<'done' | 'retry'> {
     // 届かない。
   }
   return 'retry'
+}
+
+function cancelPath(key: string): string {
+  return `/api/attachment-uploads/${encodeURIComponent(key)}/cancel`
+}
+
+// ページを離れるとき（閉じる・読み込み直す・ほかへ移る）：送っている途中のものは、もう返事を受け取れない。
+// 取り消すものとして書き直し、sendBeacon で取り消しを送る（覚えられないブラウザでも届くように）。
+// 戻る・進むで保たれるページ（persisted）は、あとで戻ってきて送り続けるかもしれないので、何もしない。
+function onPageHide(event: PageTransitionEvent) {
+  if (event.persisted) {
+    return
+  }
+  for (const [key, { userId }] of inFlight) {
+    writeEntry(userId, key, { at: Date.now(), inflight: false })
+    if (expectedUser() === userId && typeof navigator.sendBeacon === 'function') {
+      try {
+        navigator.sendBeacon(cancelPath(key))
+      } catch {
+        // 送れない。印が残っているので、次の読み込みのあとに送る。
+      }
+    }
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', onPageHide)
+}
+
+// 「送っている途中」の印の持ち主（送っているタブ）が、もういないか。札が取れたら、いない。
+async function ownerGone(key: string): Promise<boolean> {
+  const locks = locksApi()
+  if (locks === null) {
+    // 分からない。生きているアップロードを消さないよう、触らない。
+    return false
+  }
+  try {
+    return await locks.request(lockName(key), { ifAvailable: true }, (lock) => lock !== null)
+  } catch {
+    return false
+  }
 }
 
 // 送り直しは、人ごとに 1 つだけ動かす（同時に始めた 3 つのアップロードが、同じ取り消しを 3 回送らない）。
@@ -187,38 +240,35 @@ async function doFlush(userId: number): Promise<void> {
     return
   }
   const now = Date.now()
-  update(userId, (list) => list.filter((p) => !expired(p, now)))
-  const due = readPending(userId).filter((p) => {
-    if (p.tab === undefined) {
-      return true
+  let sent = 0
+  for (const { key, entry } of listEntries(userId)) {
+    if (expired(entry, now)) {
+      removeEntry(userId, key)
+      continue
     }
-    if (p.tab === TAB_ID) {
-      // このタブのもの：送っている途中なら待つ。途中でないのに印が残っていたら（書き直しに失敗した）、取り消す。
-      return !inFlight.has(p.key)
+    // このタブで送っている途中のものは、印の形によらず触らない。
+    if (inFlight.has(key)) {
+      continue
     }
-    // ほかのタブ（か、前の読み込み）のもの：心拍が止まっていたら、あきらめたものとして取り消す。
-    // 時計が戻って心拍が「先」になったものも、同じくらい離れていれば止まったとみなす（送っているタブは 10 秒ごとに書き直す）。
-    return Math.abs(now - (p.beat ?? 0)) > UPLOAD_ABANDON_MS
-  })
-  for (const p of due.slice(0, BATCH)) {
-    if ((await sendCancel(p.key)) !== 'done') {
+    if (entry.inflight && !(await ownerGone(key))) {
+      continue
+    }
+    if (sent >= BATCH) {
       return
     }
-    update(userId, (list) => list.filter((q) => q.key !== p.key))
+    sent++
+    if ((await sendCancel(key)) !== 'done') {
+      return
+    }
+    removeEntry(userId, key)
   }
 }
 
 // テストの間で、このタブの状態を消す。
 export function resetUploadCancelsForTest() {
+  for (const { release } of inFlight.values()) {
+    release()
+  }
   inFlight.clear()
   flushing.clear()
-  if (beatTimer !== null) {
-    clearInterval(beatTimer)
-    beatTimer = null
-  }
-}
-
-// テストが「ほかのタブ」と見分けるために使う。
-export function uploadTabIdForTest(): string {
-  return TAB_ID
 }
