@@ -53,6 +53,21 @@ type messageResponse struct {
 	Reactions []reactionResponse `json:"reactions"`
 	// 付いた画像・動画（付けた順。F-16）。ないときは空の一覧。
 	Attachments []attachmentResponse `json:"attachments"`
+	// 名前で呼ばれた宛先（F-18）。画面は、本文の「@ユーザー ID」のうち、ここにあって active な人だけを「@表示名」で色をつけて出す。
+	Mentions []mentionUserResponse `json:"mentions"`
+	// @channel を使ったか（チャンネルの本流のメッセージだけ。A-04）。
+	MentionsChannel bool `json:"mentions_channel"`
+	// 消されていない返信に、見ている人宛てのメンションがあるか（本流のメッセージだけ。親を薄いオレンジにする。Q-167）。
+	ReplyMentionsMe bool `json:"reply_mentions_me"`
+}
+
+// mentionUserResponse は、メッセージの宛先 1 人（F-18）。
+type mentionUserResponse struct {
+	ID          int64  `json:"id"`
+	LoginID     string `json:"login_id"`
+	DisplayName string `json:"display_name"`
+	// 今そのワークスペースのメンバーか（いなくなった人への @ は、ただの文字に戻す）。
+	Active bool `json:"active"`
 }
 
 // reactionResponse は、メッセージに付いた絵文字 1 種類（F-17）。
@@ -133,7 +148,20 @@ func toMessageResponse(m message.Message, viewerID int64) messageResponse {
 		LastReplyAt: formatTime(m.LastReplyAt),
 		Reactions:   toReactionResponses(m.Reactions),
 		Attachments: toAttachmentResponses(m.Attachments),
+		Mentions:    toMentionResponses(m.Mentions),
+		// 消されたメッセージの宛先は、出さない（本文がないので、色をつける所もない）。
+		MentionsChannel: m.MentionsChannel && !m.Deleted,
+		ReplyMentionsMe: m.ReplyMentionsMe,
 	}
+}
+
+// toMentionResponses は、宛先を返事の形に直す。nil も、空の一覧にする。
+func toMentionResponses(list []message.MentionUser) []mentionUserResponse {
+	res := make([]mentionUserResponse, 0, len(list))
+	for _, u := range list {
+		res = append(res, mentionUserResponse{ID: u.ID, LoginID: u.LoginID, DisplayName: u.DisplayName, Active: u.Active})
+	}
+	return res
 }
 
 // toReactionResponses は、リアクションを返事の形に直す。送ったばかりのメッセージ（nil）も、空の一覧にする。
@@ -346,6 +374,20 @@ type editMessageRequest struct {
 	Base *int64 `json:"base"`
 	// 保存したあとの添付の組（残すものと足すもの。Q-187）。付けなければ、添付は変えない。
 	AttachmentIDs *[]int64 `json:"attachment_ids"`
+	mentionRequest
+}
+
+// mentionRequest は、画面が本文から見つけたメンションの宛先（Q-168）。送る・編集の入力に入る。
+// ない・空なら、宛先なし（サーバーは、本文にあるか・入っている人かを確かめてから使う）。
+type mentionRequest struct {
+	// メンションのユーザー ID（@ のあとの言葉）。
+	Mentions []string `json:"mentions"`
+	// @channel を書いたか。
+	MentionChannel bool `json:"mention_channel"`
+}
+
+func (m mentionRequest) input() message.MentionInput {
+	return message.MentionInput{IDs: m.Mentions, Channel: m.MentionChannel}
 }
 
 type editMessageResponse struct {
@@ -418,9 +460,10 @@ func (h *messageHandlers) edit(w http.ResponseWriter, r *http.Request) {
 	var edited message.Edited
 	var err error
 	if req.AttachmentIDs != nil {
-		edited, err = h.service.EditWithAttachments(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base, *req.AttachmentIDs)
+		edited, err = h.service.EditWithAttachments(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base,
+			*req.AttachmentIDs, req.input())
 	} else {
-		edited, err = h.service.Edit(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base)
+		edited, err = h.service.EditWith(r.Context(), user.ID, workspaceID, conversationID, messageID, req.Body, *req.Base, req.input())
 	}
 	if !writeChangeError(w, r, err, user.ID, "このメッセージは直せません。", "メッセージを直せませんでした") {
 		return
@@ -428,6 +471,8 @@ func (h *messageHandlers) edit(w http.ResponseWriter, r *http.Request) {
 	if edited.Changed {
 		// 読める人に、「メッセージが変わった」と知らせる（Q-93）。何も変えなかったときは、知らせない（Q-99）。
 		h.realtime.messageChanged(r.Context(), workspaceID, conversationID, edited.Change)
+		// 編集で新しく宛先になった人に、ブラウザの通知の中身を送る（F-18「編集で足したとき」）。
+		h.realtime.notify(r.Context(), workspaceID, conversationID, edited.Message, edited.Notify)
 	}
 	writeJSON(w, http.StatusOK, editMessageResponse{Message: toMessageResponse(edited.Message, user.ID), Changed: edited.Changed})
 }
@@ -460,6 +505,7 @@ type sendMessageRequest struct {
 	ParentID *int64 `json:"parent_id"`
 	// 付ける添付の番号（アップロードの返事の id。10 個まで。F-16）。添付があれば、本文は空でもよい。
 	AttachmentIDs []int64 `json:"attachment_ids"`
+	mentionRequest
 }
 
 // スレッドで足した、エラーの種類（F-14）。
@@ -498,7 +544,7 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 	if req.ParentID != nil {
 		parentID = *req.ParentID
 	}
-	sent, err := h.service.SendWithAttachments(r.Context(), user.ID, workspaceID, conversationID, parentID, req.Body, req.ClientKey, req.AttachmentIDs)
+	sent, err := h.service.SendWithAttachments(r.Context(), user.ID, workspaceID, conversationID, parentID, req.Body, req.ClientKey, req.AttachmentIDs, req.input())
 	var verr *message.ValidationError
 	switch {
 	case err != nil && writeAttachmentRefError(w, err):
@@ -581,6 +627,9 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.realtime.messageCreated(r.Context(), workspaceID, conversationID, sent.Message.Seq)
 	}
+	// メンションされた人・DM の相手に、ブラウザの通知の中身を送る（F-42。Q-165）。
+	// 2 回目の送信（Replayed）では、宛先は空（1 回目で送ってある）。
+	h.realtime.notify(r.Context(), workspaceID, conversationID, sent.Message, sent.Notify)
 
 	status := http.StatusCreated
 	if sent.Replayed {

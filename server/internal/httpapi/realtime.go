@@ -283,6 +283,53 @@ func (h *realtimeHandlers) messageCreated(ctx context.Context, workspaceID, conv
 	})
 }
 
+// notify は、ブラウザの通知の中身（知らせ notify）を、相手の本人の線にだけ送る（F-42。Q-165）。
+// メッセージが DB に確定したあとで呼ぶ。相手は、送る直前にもう一度「今その会話を読めるか」で絞る
+// （確定から送るまでの間にキックされた人に、中身を届けない。C-02）。
+// 通知は「届いたことの合図」なので、相手を調べられなかったときは送らない（数の印で分かる。F-42「届かないとき」）。
+func (h *realtimeHandlers) notify(ctx context.Context, workspaceID, conversationID int64, m message.Message, n message.Notify) {
+	if len(n.Targets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsQueryTimeout)
+	defer cancel()
+	readers, err := h.messages.Readers(ctx, conversationID)
+	if err != nil {
+		slog.ErrorContext(ctx, "通知の相手を調べられませんでした。通知を送りません", "error", err)
+		return
+	}
+	canRead := make(map[int64]bool, len(readers))
+	for _, id := range readers {
+		canRead[id] = true
+	}
+	// 会話の名前は、受け取る人から見た名前（DM は相手＝書いた人の表示名）。
+	name := n.ChannelName
+	if n.Kind == "dm" {
+		name = m.UserDisplayName
+	}
+	text := message.NotifyText(m)
+	for _, t := range n.Targets {
+		if !canRead[t.UserID] {
+			continue
+		}
+		h.hub.Publish([]int64{t.UserID}, realtime.Event{
+			Type:           realtime.TypeNotify,
+			WorkspaceID:    workspaceID,
+			ConversationID: conversationID,
+			Seq:            m.Seq,
+			Notify: &realtime.NotifyPayload{
+				MessageID:        m.ID,
+				ParentID:         m.ParentID,
+				ConversationKind: n.Kind,
+				ConversationName: name,
+				SenderName:       m.UserDisplayName,
+				Text:             text,
+				Reason:           t.Reason,
+			},
+		})
+	}
+}
+
 // publishToReaders は、知らせを、その会話を読める人に送る。
 func (h *realtimeHandlers) publishToReaders(ctx context.Context, conversationID int64, ev realtime.Event) {
 	// 送った人が、返事を待たずに画面を閉じても（呼び出しがやめられても）、ほかの人への知らせは出す。

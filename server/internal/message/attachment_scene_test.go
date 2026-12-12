@@ -299,7 +299,7 @@ func atcIDs(as []Attachment) []int64 {
 func atcMsgIDs(m Message) []int64 { return atcIDs(m.Attachments) }
 
 func (e atcEnv) sendKey(user int64, body, key string, ids []int64) (Sent, error) {
-	return e.svc.SendWithAttachments(context.Background(), user, e.w.wsID, e.w.convID, 0, body, key, ids)
+	return e.svc.SendWithAttachments(context.Background(), user, e.w.wsID, e.w.convID, 0, body, key, ids, MentionInput{})
 }
 
 func (e atcEnv) send(t *testing.T, user int64, body string, ids ...int64) Message {
@@ -312,7 +312,7 @@ func (e atcEnv) send(t *testing.T, user int64, body string, ids ...int64) Messag
 }
 
 func (e atcEnv) edit(user, msgID int64, body string, base int64, ids ...int64) (Edited, error) {
-	return e.svc.EditWithAttachments(context.Background(), user, e.w.wsID, e.w.convID, msgID, body, base, ids)
+	return e.svc.EditWithAttachments(context.Background(), user, e.w.wsID, e.w.convID, msgID, body, base, ids, MentionInput{})
 }
 
 func (e atcEnv) mustEdit(t *testing.T, user, msgID int64, body string, base int64, ids ...int64) Edited {
@@ -1027,7 +1027,7 @@ func TestAttachSendPlacesChannelAndThread(t *testing.T) {
 			// スレッドの返信：親は添付なし、返信に添付。
 			parent := e.send(t, e.w.a, "親")
 			ra := e.png(t, e.w.b)
-			rs, err := e.svc.SendWithAttachments(ctx, e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{ra.ID})
+			rs, err := e.svc.SendWithAttachments(ctx, e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{ra.ID}, MentionInput{})
 			if err != nil {
 				t.Fatalf("スレッドの返信に添付を付けて送れません: %v", err)
 			}
@@ -1064,7 +1064,7 @@ func TestAttachSendPlacesDM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DM にアップロードできません: %v", err)
 	}
-	s, err := w.svc.SendWithAttachments(ctx, w.a, w.chat.wsID, w.conv, 0, "", tKey(), []int64{a.ID})
+	s, err := w.svc.SendWithAttachments(ctx, w.a, w.chat.wsID, w.conv, 0, "", tKey(), []int64{a.ID}, MentionInput{})
 	if err != nil {
 		t.Fatalf("DM に添付つきで送れません: %v", err)
 	}
@@ -1435,7 +1435,7 @@ func (e atcEnv) goSend(user int64, ids []int64) chan atcSendOut {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		s, err := e.svc.SendWithAttachments(ctx, user, e.w.wsID, e.w.convID, 0, "送る", tKey(), ids)
+		s, err := e.svc.SendWithAttachments(ctx, user, e.w.wsID, e.w.convID, 0, "送る", tKey(), ids, MentionInput{})
 		ch <- atcSendOut{s, err}
 	}()
 	return ch
@@ -1698,7 +1698,7 @@ func TestAttachOpenAfterDeletes(t *testing.T) {
 	// 消したメッセージ（返信が残っている親）の添付も見られない。
 	p := e.png(t, e.w.a)
 	parent := e.send(t, e.w.a, "親", p.ID)
-	if _, err := e.svc.SendWithAttachments(context.Background(), e.w.b, e.w.wsID, e.w.convID, parent.ID, "返信", tKey(), nil); err != nil {
+	if _, err := e.svc.SendWithAttachments(context.Background(), e.w.b, e.w.wsID, e.w.convID, parent.ID, "返信", tKey(), nil, MentionInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Delete(context.Background(), e.w.a, e.w.wsID, e.w.convID, parent.ID); err != nil {
@@ -2108,7 +2108,7 @@ func TestAttachDeleteReply(t *testing.T) {
 	pa := e.png(t, e.w.a)
 	parent := e.send(t, e.w.a, "親", pa.ID)
 	ra := e.png(t, e.w.b)
-	rs, err := e.svc.SendWithAttachments(context.Background(), e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{ra.ID})
+	rs, err := e.svc.SendWithAttachments(context.Background(), e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{ra.ID}, MentionInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2132,7 +2132,7 @@ func TestAttachDeleteChannel(t *testing.T) {
 	// 返信の添付も。
 	parent := e.send(t, e.w.a, "親")
 	replyAtt := e.png(t, e.w.b)
-	if _, err := e.svc.SendWithAttachments(ctx, e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{replyAtt.ID}); err != nil {
+	if _, err := e.svc.SendWithAttachments(ctx, e.w.b, e.w.wsID, e.w.convID, parent.ID, "", tKey(), []int64{replyAtt.ID}, MentionInput{}); err != nil {
 		t.Fatal(err)
 	}
 	// ほかの会話。
@@ -2455,7 +2455,7 @@ func TestAttachDMPartnerGone(t *testing.T) {
 				u  int64
 				id int64
 			}{{w.a, aAtt.ID}, {w.b, bAtt.ID}} {
-				if _, err := w.svc.SendWithAttachments(ctx, p.u, w.chat.wsID, w.conv, 0, "", tKey(), []int64{p.id}); err != nil {
+				if _, err := w.svc.SendWithAttachments(ctx, p.u, w.chat.wsID, w.conv, 0, "", tKey(), []int64{p.id}, MentionInput{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2477,7 +2477,7 @@ func TestAttachDMPartnerGone(t *testing.T) {
 				t.Errorf("残った人のアップロード: err = %v、ほしいのは ErrPartnerGone", err)
 			}
 			before := tMsgCount(t, w.pool, w.conv)
-			if _, err := w.svc.SendWithAttachments(ctx, w.a, w.chat.wsID, w.conv, 0, "", tKey(), []int64{pending.ID}); !errors.Is(err, ErrPartnerGone) {
+			if _, err := w.svc.SendWithAttachments(ctx, w.a, w.chat.wsID, w.conv, 0, "", tKey(), []int64{pending.ID}, MentionInput{}); !errors.Is(err, ErrPartnerGone) {
 				t.Errorf("残った人の添付つきの送信: err = %v、ほしいのは ErrPartnerGone", err)
 			}
 			if tMsgCount(t, w.pool, w.conv) != before {

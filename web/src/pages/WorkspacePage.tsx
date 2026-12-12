@@ -1036,6 +1036,16 @@ function WorkspaceView({
     // 入っていないパブリックチャンネルは、サーバーが数えないので、ここにも出ない。
     const channelLink = (c: Conversation) => {
       const unread = (unreadHere?.get(c.id)?.count ?? 0) > 0
+      // 自分宛てのメンションの数（F-42）。あれば、未読の丸の代わりに「@数」を出す（未読がなくても出す。Q-167）。
+      const mentions = unreadHere?.get(c.id)?.mentionCount ?? 0
+      // 読み上げに足す文（S-05。設計書の文と一字一句そろえるため、4 つの形をそのまま書く）。
+      const mentionText = unread
+        ? mentions >= 100
+          ? '（未読あり・メンション 99 件以上）'
+          : `（未読あり・メンション ${mentions} 件）`
+        : mentions >= 100
+          ? '（メンション 99 件以上）'
+          : `（メンション ${mentions} 件）`
       return (
         <li key={c.id}>
           <Link
@@ -1047,11 +1057,21 @@ function WorkspaceView({
               {c.isPrivate ? <Lock /> : '# '}
               {c.name}
             </span>
-            {unread && (
+            {mentions > 0 ? (
               <>
-                <span className="ws-channel-dot" aria-hidden="true" />
-                <span className="visually-hidden">（未読あり）</span>
+                {/* 色だけに頼らないよう、数字の前に「@」を付ける（S-05）。 */}
+                <span className="unread-count mention-count" aria-hidden="true">
+                  @{countLabel(mentions)}
+                </span>
+                <span className="visually-hidden">{mentionText}</span>
               </>
+            ) : (
+              unread && (
+                <>
+                  <span className="ws-channel-dot" aria-hidden="true" />
+                  <span className="visually-hidden">（未読あり）</span>
+                </>
+              )
             )}
           </Link>
         </li>
@@ -1119,6 +1139,8 @@ function WorkspaceView({
             workspaceId={workspaceId}
             conversationId={conversation.id}
             joined={conversation.joined}
+            // @ の候補と @channel の確かめ（F-18・A-10）に使う、チャンネルの名前と人数。
+            mentionScope={{ kind: 'channel', name: conversation.name, memberCount: conversation.memberCount }}
             // オーナーは、チャンネルのほかの人のメッセージも消せる（A-01）。DM では false を渡す（下）。
             canDeleteOthers={current.isOwner}
             onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
@@ -1148,6 +1170,7 @@ function WorkspaceView({
             // DM のメッセージは、オーナーも消せない（F-12・F-13）。
             canDeleteOthers={false}
             dmPartnerGone={!dm.partner.active}
+            mentionScope={{ kind: 'dm', partner: dm.partner }}
             onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
             onChannelsStale={load}
             onOpenThread={(messageId, from) => openThread(dm.id, messageId, from)}
@@ -1267,8 +1290,10 @@ function WorkspaceView({
             {dms.length > 0 && (
               <ul>
                 {dms.map((d) => {
-                  // 未読の数（F-41）。100 以上は「99+」（Q-158）。
-                  const count = unreadHere?.get(d.id)?.count ?? 0
+                  // 未読の数（F-41）に、未読に入らない自分宛てのメンション（関わっていないスレッドの返信。Q-176）を足す。
+                  // サーバーは、未読に入る分をメンションの数から除いているので、二重にならない。100 以上は「99+」（Q-158）。
+                  const u = unreadHere?.get(d.id)
+                  const count = (u?.count ?? 0) + (u?.mentionCount ?? 0)
                   const many = count >= 100
                   const classes = [d.partner.active ? '' : 'ws-dm-gone', count > 0 ? 'ws-unread' : ''].filter((s) => s !== '')
                   return (
@@ -1656,13 +1681,14 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
             // 開いていないワークスペースの未読（F-41「ワークスペースの印」）。開いているものには出さない（一覧の列で分かる）。
             const summary =
               w.id === currentId || unreadState.status !== 'ready'
-                ? { unread: false, dmCount: 0 }
+                ? { unread: false, badgeCount: 0 }
                 : workspaceSummary(unreadState.byWorkspace.get(w.id))
+            // 数字は、DM の未読とチャンネルのメンションの合計（F-42「印とタイトル」）。
             let label = w.name
-            if (summary.dmCount >= 100) {
-              label = `${w.name}（DM の未読 99 件以上）`
-            } else if (summary.dmCount > 0) {
-              label = `${w.name}（DM の未読 ${summary.dmCount} 件）`
+            if (summary.badgeCount >= 100) {
+              label = `${w.name}（DM の未読とメンション 99 件以上）`
+            } else if (summary.badgeCount > 0) {
+              label = `${w.name}（DM の未読とメンション ${summary.badgeCount} 件）`
             } else if (summary.unread) {
               label = `${w.name}（未読あり）`
             }
@@ -1679,9 +1705,9 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
                   <span aria-hidden="true">{firstChar(w.name)}</span>
                 </Link>
                 {/* 印の右上の点・数字。印（overflow: hidden）の外に置いて、角で切れないようにする。 */}
-                {summary.dmCount > 0 ? (
+                {summary.badgeCount > 0 ? (
                   <span className="ws-badge-mark unread-count" aria-hidden="true">
-                    {countLabel(summary.dmCount)}
+                    {countLabel(summary.badgeCount)}
                   </span>
                 ) : (
                   summary.unread && <span className="ws-badge-mark ws-badge-dot" aria-hidden="true" />

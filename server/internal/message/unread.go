@@ -19,6 +19,9 @@ type UnreadConversation struct {
 	Kind string
 	// Count は、未読の数（UnreadCountLimit で止まる）。0 なら未読なし。
 	Count int
+	// MentionCount は、自分宛てのメンションの数（チャンネルだけ。DM は 0。UnreadCountLimit で止まる。F-42「数え方」）。
+	// 関わっていないスレッドの返信のメンションも入るので、Count が 0 でも 1 以上のことがある（Q-167）。
+	MentionCount int
 	// ReadSeq は、自分の「どこまで読んだか」。
 	ReadSeq int64
 	// LastSeq は、読んだ瞬間の、会話の一番新しい通し番号。
@@ -64,7 +67,15 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 	//   - last_read_seq より後・自分が書いたものでない・消されていない
 	//   - 返信は、親を自分が書いた（親が消されていても）か、そのスレッドに自分が返信したことがある（消した返信も）ときだけ
 	//   - 数は UnreadCountLimit で止める（LIMIT の中で数える。(conversation_id, seq) の索引で、last_read_seq より後だけを読む）
-	// 未読が 0 の会話は返さない（返す量を、未読のある会話の分だけにする）。
+	// メンションの数（mc）（F-42「数え方」）：
+	//   - last_read_seq より後・自分が書いたものでない・消されていない・自分の mentions の行がある
+	//     （@channel で届いた分も行がある。Q-175）
+	//   - チャンネルの返信は、関わっているかによらず数える（Q-167）
+	//   - DM は、未読（u）に入らないもの＝自分が関わっていないスレッドの返信だけを数える（二重に足さない。Q-176）。
+	//     未読に入るもの（本流・関わっているスレッドの返信）は、未読の数でもう分かるため
+	// mentions の (user_id, conversation_id, seq) の索引で、自分宛ての・読んだ所より後の行だけを読み、
+	// メッセージは主キーで引く（メンションの少ない会話で、未読のメッセージを全部読まないため。PR 前のレビューで見つかった）。
+	// 未読もメンションも 0 の会話は返さない（返す量を、未読のある会話の分だけにする）。
 	// 「自分が返信したことのあるスレッドの親」は、自分の返信から 1 回だけ集める（replied）。
 	// 返信 1 件ごとに「そのスレッドに自分の返信があるか」を調べると、関わっていない大きなスレッドで、
 	// 返信の数の 2 乗の重さになる（PR 前のレビューで見つかった）。replied は会話によらない 1 つの表なので、
@@ -73,7 +84,7 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 		`WITH replied AS (
 		   SELECT DISTINCT parent_id FROM messages WHERE user_id = $1 AND parent_id IS NOT NULL
 		 )
-		 SELECT c.workspace_id, cm.conversation_id, c.kind, cm.last_read_seq, c.last_seq, u.n
+		 SELECT c.workspace_id, cm.conversation_id, c.kind, cm.last_read_seq, c.last_seq, u.n, mc.n
 		   FROM conversation_members cm
 		   JOIN conversations c ON c.id = cm.conversation_id AND c.deleted_at IS NULL
 		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = cm.user_id AND wm.status = 'active'
@@ -90,7 +101,23 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 		        LIMIT $2
 		     ) x
 		   ) u
-		  WHERE cm.user_id = $1 AND c.last_seq > cm.last_read_seq AND u.n > 0
+		   CROSS JOIN LATERAL (
+		     SELECT count(*)::int AS n FROM (
+		       SELECT 1 FROM mentions mn
+		         JOIN messages m ON m.id = mn.message_id
+		        WHERE mn.user_id = $1
+		          AND (c.kind = 'channel'
+		               OR (m.parent_id IS NOT NULL
+		                   AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = $1)
+		                   AND m.parent_id NOT IN (SELECT parent_id FROM replied)))
+		          AND mn.conversation_id = cm.conversation_id
+		          AND mn.seq > cm.last_read_seq
+		          AND m.user_id <> $1
+		          AND m.deleted_at IS NULL
+		        LIMIT $2
+		     ) x
+		   ) mc
+		  WHERE cm.user_id = $1 AND c.last_seq > cm.last_read_seq AND (u.n > 0 OR mc.n > 0)
 		  ORDER BY c.workspace_id, cm.conversation_id`,
 		userID, UnreadCountLimit)
 	if err != nil {
@@ -102,7 +129,7 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var v row
-		err := r.Scan(&v.workspaceID, &v.conv.ConversationID, &v.conv.Kind, &v.conv.ReadSeq, &v.conv.LastSeq, &v.conv.Count)
+		err := r.Scan(&v.workspaceID, &v.conv.ConversationID, &v.conv.Kind, &v.conv.ReadSeq, &v.conv.LastSeq, &v.conv.Count, &v.conv.MentionCount)
 		return v, err
 	})
 	if err != nil {

@@ -425,7 +425,7 @@ func attachmentDest(a *Attachment) []any {
 }
 
 // attachAttachments は、メッセージの並びに、付いた添付（付けた順＝position の順）を入れる。ないときは空の並び。
-func attachAttachments(ctx context.Context, tx pgx.Tx, list []Message) error {
+func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) error {
 	if len(list) == 0 {
 		return nil
 	}
@@ -462,14 +462,6 @@ func attachAttachments(ctx context.Context, tx pgx.Tx, list []Message) error {
 		}
 	}
 	return nil
-}
-
-// attachDetails は、メッセージの並びに、リアクションと添付を入れる（読み方の処理は、どれもこれを通す）。
-func attachDetails(ctx context.Context, tx pgx.Tx, viewerID int64, list []Message) error {
-	if err := attachReactions(ctx, tx, viewerID, list); err != nil {
-		return err
-	}
-	return attachAttachments(ctx, tx, list)
 }
 
 // normalizeAttachmentIDs は、送られた添付の番号を確かめて、小さい順に並べ直す。

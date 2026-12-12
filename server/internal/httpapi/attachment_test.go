@@ -1118,3 +1118,73 @@ func TestAttachHTTPUploadRefusalDrainsBody(t *testing.T) {
 		t.Errorf("行 = %d 個（0 のはず）", n)
 	}
 }
+
+// 添付とメンションを一緒に使う（かたまり 13 と 14 をつないだ所）：
+// 添付つきでメンションを送る・編集で添付を替えてもメンションは本文どおり・削除で添付とメンションの両方を消す。
+func TestAttachWithMentions(t *testing.T) {
+	e := newAtxEnv(t)
+	loginID := newID(t)
+	signup(t, e.h, loginID)
+	mid := wsUserID(t, e.pool, loginID)
+	e.exec(t, `INSERT INTO workspace_members (workspace_id, user_id, status) VALUES ($1, $2, 'active')`, e.wid, mid)
+	e.exec(t, `INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)`, e.cid, mid)
+
+	a1 := e.mustUpload(t, e.owner, e.cid, "one.png", atxPNG(3, 3))
+	rec := call(t, e.h, http.MethodPost, msgPath(e.wid, e.cid, ""), map[string]any{
+		"body": "@" + loginID + " 見てください", "client_key": wsKey(t), "attachment_ids": []int64{a1.ID}, "mentions": []string{loginID},
+	}, e.owner, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("送る = %d（%s）", rec.Code, rec.Body.String())
+	}
+	var sent struct {
+		Message struct {
+			ID          int64            `json:"id"`
+			ChangeSeq   int64            `json:"change_seq"`
+			Attachments []atxAtt         `json:"attachments"`
+			Mentions    []map[string]any `json:"mentions"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil {
+		t.Fatal(err)
+	}
+	m := sent.Message
+	if len(m.Attachments) != 1 || m.Attachments[0].ID != a1.ID {
+		t.Fatalf("返事の添付 = %+v", m.Attachments)
+	}
+	if len(m.Mentions) != 1 || int64(m.Mentions[0]["id"].(float64)) != mid {
+		t.Fatalf("返事の宛先 = %+v", m.Mentions)
+	}
+	if n := e.count(t, `SELECT count(*) FROM mentions WHERE message_id = $1 AND user_id = $2`, m.ID, mid); n != 1 {
+		t.Fatalf("宛先の行 = %d", n)
+	}
+
+	// 編集：添付を替え、本文のメンションはそのまま。
+	a2 := e.mustUpload(t, e.owner, e.cid, "two.png", atxPNG(4, 4))
+	rec = e.edit(t, e.owner, e.cid, m.ID, map[string]any{
+		"body": "@" + loginID + " 直しました", "base": m.ChangeSeq, "attachment_ids": []int64{a2.ID}, "mentions": []string{loginID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("編集 = %d（%s）", rec.Code, rec.Body.String())
+	}
+	if n := e.count(t, `SELECT count(*) FROM attachments WHERE message_id = $1`, m.ID); n != 1 {
+		t.Fatalf("編集のあとの添付 = %d 個（1 のはず）", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM attachments WHERE message_id = $1 AND id = $2`, m.ID, a2.ID); n != 1 {
+		t.Fatal("足した添付が付いていない")
+	}
+	if n := e.count(t, `SELECT count(*) FROM mentions WHERE message_id = $1 AND user_id = $2`, m.ID, mid); n != 1 {
+		t.Fatalf("編集のあとの宛先の行 = %d", n)
+	}
+
+	// 削除：添付とメンションの両方を消す。
+	rec = call(t, e.h, http.MethodPost, msgPath(e.wid, e.cid, "")+"/"+itoa(m.ID)+"/delete", nil, e.owner, nil)
+	if rec.Code >= 300 {
+		t.Fatalf("削除 = %d（%s）", rec.Code, rec.Body.String())
+	}
+	if n := e.count(t, `SELECT count(*) FROM attachments WHERE message_id = $1`, m.ID); n != 0 {
+		t.Errorf("削除のあとの添付 = %d 個", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM mentions WHERE message_id = $1`, m.ID); n != 0 {
+		t.Errorf("削除のあとの宛先の行 = %d", n)
+	}
+}

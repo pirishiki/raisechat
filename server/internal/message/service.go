@@ -129,6 +129,12 @@ type Message struct {
 	Reactions []Reaction
 	// Attachments は、付いた画像・動画（付けた順。F-16）。読み方の処理（attachAttachments）を通したものは、ないときも空の並び。
 	Attachments []Attachment
+	// Mentions は、宛先の人（F-18。番号の順）。attachDetails を通したものは、ないときも空の並び。
+	Mentions []MentionUser
+	// MentionsChannel は、@channel を使ったか（A-04。チャンネルの本流のメッセージだけ）。
+	MentionsChannel bool
+	// ReplyMentionsMe は、消されていない返信に、見ている人宛てのメンションがあるか（本流のメッセージだけ。Q-167）。
+	ReplyMentionsMe bool
 }
 
 // ThreadPage は、スレッドを読んだひとまとまり（F-14）。
@@ -181,6 +187,8 @@ type Sent struct {
 	// DMUsers は、DM に新しく入れたときの 2 人の番号（チャンネル・2 回目の送信では空）。
 	// DM の最初のメッセージで、相手の一覧に DM を出す知らせ（Q-132）を送るのに使う。
 	DMUsers []int64
+	// Notify は、ブラウザの通知の相手（F-42。Q-165）。2 回目の送信（Replayed）では空（もう知らせてある）。
+	Notify Notify
 }
 
 // Service は、メッセージの処理。
@@ -235,17 +243,31 @@ func checkBody(body string) string {
 //
 // 確かめる順は、合言葉の形 → 本文 → 会話に入っているか。
 func (s *Service) Send(ctx context.Context, userID, workspaceID, conversationID int64, rawBody, clientKey string) (Sent, error) {
-	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey, nil)
+	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey, MentionInput{}, nil)
 }
 
-// SendWithAttachments は、添付つきで送る（F-16）。parentID が 0 なら本流（Send と同じ）、1 以上なら返信（Reply と同じ）。
-// attachmentIDs は、アップロードした添付の番号（10 個まで）。添付があれば、本文は空でもよい。
+// SendWith は、Send に、画面が見つけたメンションの宛先（Q-168）を付けて送る。
+func (s *Service) SendWith(ctx context.Context, userID, workspaceID, conversationID int64, rawBody, clientKey string, mentions MentionInput) (Sent, error) {
+	return s.send(ctx, userID, workspaceID, conversationID, 0, rawBody, clientKey, mentions, nil)
+}
+
+// ReplyWith は、Reply に、画面が見つけたメンションの宛先（Q-168）を付けて送る。
+func (s *Service) ReplyWith(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string, mentions MentionInput) (Sent, error) {
+	if parentID <= 0 {
+		return Sent{}, ErrParentNotFound
+	}
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, mentions, nil)
+}
+
+// SendWithAttachments は、添付つきで送る（F-16）。parentID が 0 なら本流（SendWith と同じ）、1 以上なら返信（ReplyWith と同じ）。
+// attachmentIDs は、アップロードした添付の番号（10 個まで）。添付があれば、本文は空でもよい。メンションの宛先も一緒に受ける。
 // 使えない添付が 1 つでもあれば、*AttachmentsUnavailableError で断る（メッセージは入らない）。
-func (s *Service) SendWithAttachments(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string, attachmentIDs []int64) (Sent, error) {
+func (s *Service) SendWithAttachments(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string,
+	attachmentIDs []int64, mentions MentionInput) (Sent, error) {
 	if parentID < 0 {
 		return Sent{}, ErrParentNotFound
 	}
-	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, attachmentIDs)
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, mentions, attachmentIDs)
 }
 
 // Reply は、スレッドに返信を送る（F-14）。決まりは Send と同じで、そのあと、会話の行の鍵の中で返信先を確かめる：
@@ -261,7 +283,7 @@ func (s *Service) Reply(ctx context.Context, userID, workspaceID, conversationID
 		// 画面からは来ない番号。ない番号と同じ扱いにする。
 		return Sent{}, ErrParentNotFound
 	}
-	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, nil)
+	return s.send(ctx, userID, workspaceID, conversationID, parentID, rawBody, clientKey, MentionInput{}, nil)
 }
 
 // checkBodyWith は、本文の決まり（checkBody）に、添付の決まりを足したもの：添付があれば、本文は空でもよい（F-11「本文」・F-16）。
@@ -273,8 +295,10 @@ func checkBodyWith(body string, attachments int) string {
 	return msg
 }
 
-// send は、Send と Reply の中身。parentID が 0 なら本流、1 以上なら返信。
-func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string, attachmentIDs []int64) (Sent, error) {
+// send は、送る関数すべての中身。parentID が 0 なら本流、1 以上なら返信。
+// mentions は画面が見つけた宛先（Q-168）、attachmentIDs は付ける添付（F-16。nil なら添付なし）。
+func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID, parentID int64, rawBody, clientKey string,
+	mentions MentionInput, attachmentIDs []int64) (Sent, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Sent{}, ErrBadClientKey
 	}
@@ -367,11 +391,13 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	// 削除されたチャンネルの番号は、進めない（deleted_at IS NULL）。削除の処理も同じ行に鍵をかけるので、
 	// 削除が先に確定していれば、ここで 1 行も当たらない（待ったあとで、条件をもう一度確かめる）。
 	var seq int64
+	var kind string
+	var channelName *string
 	err = tx.QueryRow(ctx,
 		`UPDATE conversations SET last_seq = last_seq + 1
 		  WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
-		  RETURNING last_seq`,
-		conversationID, workspaceID).Scan(&seq)
+		  RETURNING last_seq, kind, name`,
+		conversationID, workspaceID).Scan(&seq, &kind, &channelName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// ない番号か、削除されたチャンネル。どちらかは、下の確かめが決める
 		// （削除されたチャンネルなら「削除されました」、そのほかは「見つかりません」）。
@@ -415,13 +441,20 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
 	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
 	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
-	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID}
+	// 宛先を決める（Q-168）。会話の行の鍵の中なので、抜ける・招待と順に並ぶ（確かめたあとに抜けた人を宛先にしない）。
+	mentionUsers, mentionsChannel, err := resolveMentions(ctx, tx, workspaceID, conversationID, kind, parentID, body, mentions)
+	if err != nil {
+		return Sent{}, err
+	}
+
+	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID,
+		Reactions: []Reaction{}, Mentions: mentionUsers, MentionsChannel: mentionsChannel}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids, mentions_channel)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT (user_id, client_key) DO NOTHING
 		 RETURNING id, created_at`,
-		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID), attIDs).Scan(&msg.ID, &msg.CreatedAt)
+		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID), attIDs, mentionsChannel).Scan(&msg.ID, &msg.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
 		if err := tx.Rollback(ctx); err != nil {
@@ -431,6 +464,25 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	}
 	if err != nil {
 		return Sent{}, fmt.Errorf("メッセージを入れられません: %w", err)
+	}
+	// 宛先の行を入れ、ブラウザの通知の相手を決める（F-18「通知する人」・F-42）。
+	targets, _, err := applyMentions(ctx, tx, userID, workspaceID, conversationID, msg.ID, mentionUsers, false, mentionsChannel)
+	if err != nil {
+		return Sent{}, err
+	}
+	notify := Notify{Kind: kind, Targets: targets}
+	if channelName != nil {
+		notify.ChannelName = *channelName
+	}
+	if partnerID != 0 && !slices.ContainsFunc(notify.Targets, func(t NotifyTarget) bool { return t.UserID == partnerID }) {
+		// DM は、相手の未読に数えるものだけ知らせる（F-42「ブラウザの通知」。数え方は F-41 と同じ）。
+		counted, err := dmCountedForPartner(ctx, tx, parentID, partnerID, msg.Seq)
+		if err != nil {
+			return Sent{}, err
+		}
+		if counted {
+			notify.Targets = append(notify.Targets, NotifyTarget{UserID: partnerID, Reason: NotifyReasonDM})
+		}
 	}
 
 	var change int64
@@ -464,7 +516,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	if err := tx.Commit(ctx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
-	sent := Sent{Message: msg, Change: change}
+	sent := Sent{Message: msg, Change: change, Notify: notify}
 	if partnerID != 0 {
 		sent.DMUsers = []int64{userID, partnerID}
 	}
@@ -502,6 +554,29 @@ func checkParent(ctx context.Context, q querier, conversationID, parentID int64)
 		return ErrParentDeleted
 	}
 	return nil
+}
+
+// dmCountedForPartner は、DM のメッセージが、相手の未読に数えるものか（F-41「数え方」）を返す：
+// 本流、相手が書いた親への返信、相手が返信したことのあるスレッドの返信（消した返信も入る）。
+// 送るときは、これが「はい」なら相手に「dm」の理由で通知する。編集では、これが「はい」なら、
+// 相手にはもう送ったときに通知してあるので、名前を足しても 2 回目は出さない（PR 前のレビューで見つかった）。
+//
+// 判断は「そのメッセージを送った時点」で行う：相手の返信は、そのメッセージ（通し番号 seq）より前のものだけを見る。
+// 編集のときに「今」の状態で見ると、送ったあとに相手が返信したスレッドでは「送ったときに通知した」と
+// まちがえて、一度も届いていない通知を黙って落とすため（差分の再レビューで見つかった）。
+// 送るときは、会話の行の鍵を持っているので、相手の返信はどれも新しいメッセージより前になる（seq で絞っても同じ）。
+func dmCountedForPartner(ctx context.Context, tx pgx.Tx, parentID, partnerID, seq int64) (bool, error) {
+	if parentID == 0 {
+		return true, nil
+	}
+	var counted bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND user_id = $2)
+		     OR EXISTS (SELECT 1 FROM messages WHERE parent_id = $1 AND user_id = $2 AND seq < $3)`,
+		parentID, partnerID, seq).Scan(&counted); err != nil {
+		return false, fmt.Errorf("DM の相手が関わっているスレッドかを確かめられません: %w", err)
+	}
+	return counted, nil
 }
 
 // dmPartner は、その会話が DM で、userID がその 2 人のうちの 1 人なら、もう 1 人の番号を返す。
@@ -677,7 +752,8 @@ const (
 // 返信の行では、数は 0・時刻は空になる（返信に返信は付かない）。数えるのは、索引 messages_thread_idx の範囲だけ。
 const (
 	messageColumns = `m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
-	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at`
+	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at,
+	                  m.mentions_channel`
 	messageFrom = `FROM messages m
 	               JOIN users u ON u.id = m.user_id
 	               CROSS JOIN LATERAL (
@@ -690,7 +766,7 @@ const (
 // messageDest は、messageColumns の並びで読み込む先を返す。
 func messageDest(m *Message) []any {
 	return []any{&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
-		&m.EditedAt, &m.ChangeSeq, &m.Deleted, &m.ParentID, &m.ReplyCount, &m.LastReplyAt}
+		&m.EditedAt, &m.ChangeSeq, &m.Deleted, &m.ParentID, &m.ReplyCount, &m.LastReplyAt, &m.MentionsChannel}
 }
 
 // collectMessages は、messageColumns の並びの行を、全部読む。

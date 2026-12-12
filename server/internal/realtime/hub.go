@@ -29,6 +29,9 @@ const (
 	// TypeRead は、本人が会話を既読にした知らせ（F-41。Q-157）。本人の線にだけ送る。
 	// ワークスペースの番号・会話の番号・読んだ通し番号（Seq）が付く。画面は、未読を読み直す。
 	TypeRead = "read"
+	// TypeNotify は、本人宛てのメンション・DM が届いた知らせ（F-42。Q-165）。本人の線にだけ送る。
+	// ブラウザの通知に出す中身（Notify）が付く。「中身は送らない」（Q-36）の、ただ 1 つの例外。
+	TypeNotify = "notify"
 	// TypeResync は、「何か変わったかもしれない」という知らせ。画面は、開いている会話を取り直す。
 	TypeResync = "resync"
 	// TypePing は、線が生きているかの確かめ。画面は、何もしない（届いたこと自体が「生きている」印）。
@@ -45,6 +48,26 @@ type Event struct {
 	// Change は、編集・削除で進んだ、会話の「変わった回数」の番号（TypeMessageChanged のときだけ。Q-93）。
 	// 画面は、もう読めている番号なら、聞き直さない。
 	Change int64 `json:"change,omitempty"`
+	// Notify は、ブラウザの通知に出す中身（TypeNotify のときだけ）。
+	Notify *NotifyPayload `json:"notify,omitempty"`
+}
+
+// NotifyPayload は、ブラウザの通知に出す中身（F-42「ブラウザの通知」。Q-165）。
+type NotifyPayload struct {
+	// MessageID は、メッセージの番号。画面は、同じメッセージの通知を 1 つにまとめるのに使う（Q-173）。
+	MessageID int64 `json:"message_id"`
+	// ParentID は、返信のときの親の番号（押したらスレッドも開く）。本流は 0（出さない）。
+	ParentID int64 `json:"parent_id,omitempty"`
+	// ConversationKind は、会話の種類（channel か dm）。
+	ConversationKind string `json:"conversation_kind"`
+	// ConversationName は、受け取る人から見た会話の名前（チャンネルは名前、DM は相手＝書いた人の表示名）。
+	ConversationName string `json:"conversation_name"`
+	// SenderName は、書いた人の表示名。
+	SenderName string `json:"sender_name"`
+	// Text は、本文の始め（100 文字まで。@ユーザー ID は @表示名 に直してある）。
+	Text string `json:"text"`
+	// Reason は、通知の理由（mention・channel・dm）。
+	Reason string `json:"reason"`
 }
 
 // CloseReason は、線を閉じた理由。

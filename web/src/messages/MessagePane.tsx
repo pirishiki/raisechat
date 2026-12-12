@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
-import { joinChannel } from '../api/channels.ts'
+import { fetchChannelMembers, joinChannel } from '../api/channels.ts'
 import { isAbortError, type ApiResult } from '../api/client.ts'
 import {
   conflictCurrent,
@@ -24,6 +24,8 @@ import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { firstChar } from '../lib/firstChar.ts'
+import { findMentions, mentionsMe } from '../lib/mentions.ts'
+import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
   DELETED_BY_ME,
@@ -266,7 +268,10 @@ export function MessagePane({
   dmPartnerGone = false,
   onStartedDm,
   concealed = false,
+  mentionScope,
 }: {
+  // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補に自分だけを出す。
+  mentionScope?: MentionScope
   // この列が隠れているか（スマホの幅で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
   concealed?: boolean
   user: User
@@ -320,6 +325,47 @@ export function MessagePane({
   useEffect(() => {
     staleRef.current = onChannelsStale
   }, [onChannelsStale])
+
+  // ---- @ の候補にする人（F-18） ----
+  // DM は自分と相手（相手がいなければ自分だけ）。チャンネルは、候補を開くたびに、入っている人を読み直す
+  // （開いている間にメンバーが変わっても、次に開いたときは今の顔ぶれで出す）。読めなかったときは、前に読めた人のまま。
+  const self = useMemo<MentionPerson>(() => ({ id: user.id, loginId: user.loginId, displayName: user.displayName }), [user])
+  const dmPeople = useMemo<MentionPerson[] | null>(() => {
+    if (mentionScope?.kind !== 'dm') {
+      return null
+    }
+    const p = mentionScope.partner
+    return p.active ? [self, { id: p.id, loginId: p.loginId, displayName: p.displayName }] : [self]
+  }, [mentionScope, self])
+  const [channelPeople, setChannelPeople] = useState<MentionPerson[]>([])
+  const peopleAbortRef = useRef<AbortController | null>(null)
+  const loadMentionPeople = useCallback(() => {
+    if (mentionScope?.kind !== 'channel') {
+      return
+    }
+    peopleAbortRef.current?.abort()
+    const controller = new AbortController()
+    peopleAbortRef.current = controller
+    void fetchChannelMembers(workspaceId, conversationId, controller.signal).then((result) => {
+      if (controller.signal.aborted || !result.ok) {
+        return
+      }
+      setChannelPeople(result.data.members)
+    })
+  }, [mentionScope?.kind, workspaceId, conversationId])
+  useEffect(() => () => peopleAbortRef.current?.abort(), [])
+  const composerMention = useMemo<ComposerMention>(
+    () => ({
+      people: dmPeople ?? (channelPeople.length > 0 ? channelPeople : [self]),
+      // @channel は、チャンネルの本流の入力欄だけ（Q-170）。
+      channel:
+        !threadMode && mentionScope?.kind === 'channel'
+          ? { name: mentionScope.name, memberCount: mentionScope.memberCount }
+          : null,
+      onOpen: loadMentionPeople,
+    }),
+    [dmPeople, channelPeople, self, threadMode, mentionScope, loadMentionPeople],
+  )
 
   const [state, setState] = useState<ListState>({ status: 'loading' })
   // 「もう一度試す」を押すたび・一覧が出ていないうちに送れたときに 1 増える数。変わると、開いたときの読み込みがもう一度動く。
@@ -2342,7 +2388,11 @@ export function MessagePane({
               <time dateTime={threadParent.createdAt}>{formatTime(threadParent.createdAt)}</time>
               {threadParent.editedAt !== null && <span className="msg-edited">（編集済み）</span>}
             </p>
-            <MessageBody body={threadParent.body} />
+            <MessageBody
+              body={threadParent.body}
+              mentions={threadParent.mentions}
+              mentionsChannel={threadParent.mentionsChannel}
+            />
             <MessageAttachments attachments={threadParent.attachments} />
             {reactionBar(threadParent, false)}
           </div>
@@ -2352,7 +2402,14 @@ export function MessagePane({
     parentBlock = (
       <>
         {/* tabIndex -1：リアクションの並びが消えたときの、フォーカスの行き先（F-17「押したものが消えるとき」）。 */}
-        <div className="msg-thread-parent" ref={parentBlockRef} data-parent-msg-id={threadParent.id} tabIndex={-1}>
+        <div
+          className={
+            !parentGone && mentionsMe(threadParent, user.id, joined) ? 'msg-thread-parent msg-mention-me' : 'msg-thread-parent'
+          }
+          ref={parentBlockRef}
+          data-parent-msg-id={threadParent.id}
+          tabIndex={-1}
+        >
           {inner}
         </div>
         {/* 返信が 1 つ以上あるときは、親の下に区切りの線と「返信 〇〇 件」。 */}
@@ -2408,7 +2465,14 @@ export function MessagePane({
     const edited = message.editedAt !== null && (
       <span className="msg-edited">（編集済み）</span>
     )
-    const className = ['msg', showHeader ? 'msg-head' : null, tombstone ? 'msg-tombstone' : null, activeId === message.id ? 'msg-active' : null]
+    const className = [
+      'msg',
+      showHeader ? 'msg-head' : null,
+      tombstone ? 'msg-tombstone' : null,
+      activeId === message.id ? 'msg-active' : null,
+      // 自分宛てのメンションを含むメッセージ・返信に自分宛てのメンションがある親は、薄いオレンジ（F-18「見え方」）。
+      mentionsMe(message, user.id, joined) ? 'msg-mention-me' : null,
+    ]
       .filter((c) => c !== null)
       .join(' ')
     const actions =
@@ -2571,11 +2635,21 @@ export function MessagePane({
                 kept: edit.kept ?? message.attachments,
                 onRemoveKept: (id) => removeKept(message, id),
               }}
+              mention={{
+                people: composerMention.people,
+                // @channel を使えるのは、チャンネルの本流のメッセージだけ（返信の中ではただの文字＝カ）。
+                channel:
+                  message.parentId === null && mentionScope?.kind === 'channel'
+                    ? { name: mentionScope.name, memberCount: mentionScope.memberCount }
+                    : null,
+                onOpen: composerMention.onOpen,
+                hadChannel: message.mentionsChannel,
+              }}
             />
           ) : (
             <>
               {/* 本文はマークダウンとして出す（F-15）。HTML のタグは動かさず、文字のまま出す（C-10）。 */}
-              <MessageBody body={message.body} />
+              <MessageBody body={message.body} mentions={message.mentions} mentionsChannel={message.mentionsChannel} />
               <MessageAttachments attachments={message.attachments} />
               {/* まとめられた続きでは、名前の行がないので、本文の下に出す。 */}
               {!showHeader && edited}
@@ -2881,6 +2955,7 @@ export function MessagePane({
           userId={user.id}
           attachSlot={attachSlot}
           attachTarget={attachTarget}
+          mention={composerMention}
         />
       )}
       {picker !== null && !pickerTargetGone && (
@@ -3045,6 +3120,21 @@ function isNarrowScreen(): boolean {
 // 入力欄の高さの上限。これより長い文は、入力欄の中でスクロールする。
 const COMPOSER_MAX_HEIGHT_PX = 200
 
+// @channel の確かめを出す、チャンネルの人数の下限（A-10・Q-171）。
+const channelConfirmMin = 6
+
+// 会話の様子（@ の候補と @channel の確かめに使う）。
+export type MentionScope =
+  | { kind: 'channel'; name: string; memberCount: number }
+  | { kind: 'dm'; partner: { id: number; loginId: string; displayName: string; active: boolean } }
+
+// 入力欄に渡す、@ の候補と @channel の確かめの中身。channel は、@channel を使える入力欄（チャンネルの本流）のときだけ。
+type ComposerMention = {
+  people: readonly MentionPerson[]
+  channel: { name: string; memberCount: number } | null
+  onOpen: () => void
+}
+
 // 入力欄と「送信」（F-11）。本文の決まり（文字の数など）は、サーバーだけが確かめる。
 // 送る処理と状態は、外側（MessagePane）が持つ。ここは、出すだけ。
 function Composer({
@@ -3064,7 +3154,10 @@ function Composer({
   userId,
   attachSlot,
   attachTarget,
+  mention,
 }: {
+  // @ の候補と @channel の確かめ（F-18）。
+  mention: ComposerMention
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   formRef: (node: HTMLElement | null) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -3156,12 +3249,61 @@ function Composer({
     input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
   }, [body, inputRef])
 
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  // 送れないとき：送っている・ログアウトの途中・アップロードが終わっていない・本文も添付も空（F-11・F-16「送る前」）。
+  const cannotSend = locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)
+
+  // @ の候補（F-18）。
+  const suggest = useMentionSuggest({
+    inputRef,
+    body,
+    onInsert,
+    people: mention.people,
+    allowChannel: mention.channel !== null,
+    onOpen: mention.onOpen,
+    disabled: locked,
+  })
+
+  // @channel の確かめ（A-10・Q-171）を出しているか。
+  const [confirmChannel, setConfirmChannel] = useState(false)
+  const confirmCancelRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (confirmChannel) {
+      // 開いたら「やめる」にフォーカス（Enter のうっかりで全員を呼ばない）。
+      confirmCancelRef.current?.focus()
+    }
+  }, [confirmChannel])
+  // 文が変わって @channel がなくなったら、確かめは閉じる（確かめた中身と送る中身を食いちがわせない）。
+  // 書き直しの途中で閉じる（効果の中で閉じると、1 回だけ古い確かめを描いてしまう）。
+  if (confirmChannel && !findMentions(body).channel) {
+    setConfirmChannel(false)
+  }
+
+  // 送る前に、6 人以上のチャンネルで @channel があれば確かめる。
+  function trySend() {
+    const channel = mention.channel
+    // 送れないとき（アップロードの途中・本文も添付も空など）は、確かめを開かない（送らないので。理由は欄の下に出ている）。
+    if (!cannotSend && channel !== null && channel.memberCount >= channelConfirmMin && findMentions(body).channel) {
+      setConfirmChannel(true)
+      return
+    }
     onSend()
   }
 
+  function closeConfirm() {
+    setConfirmChannel(false)
+    inputRef.current?.focus()
+  }
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    trySend()
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // 候補が開いていれば、上下・Enter・Tab・Esc は候補の操作に使う。
+    if (suggest.onKeyDown(event)) {
+      return
+    }
     if (event.key !== 'Enter' || event.shiftKey) {
       return
     }
@@ -3175,7 +3317,7 @@ function Composer({
       return
     }
     event.preventDefault()
-    onSend()
+    trySend()
   }
 
   // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、列ごとに分ける。
@@ -3210,17 +3352,66 @@ function Composer({
           ここに落として添付
         </p>
       )}
+      {suggest.list}
+      {confirmChannel && mention.channel !== null && (
+        // @channel の確かめ（A-10）。入力欄のすぐ上に出す。
+        <div className="mention-confirm" role="group" aria-label="全員への通知の確かめ">
+          <p>
+            #{mention.channel.name} の {mention.channel.memberCount} 人全員に通知します。送りますか？
+          </p>
+          <div className="mention-confirm-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                // 1 回だけ送る（2 回押しても、閉じたあとは押せない）。
+                setConfirmChannel(false)
+                onSend()
+                inputRef.current?.focus()
+              }}
+            >
+              送る
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              ref={confirmCancelRef}
+              onClick={closeConfirm}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  closeConfirm()
+                }
+              }}
+            >
+              やめる
+            </button>
+          </div>
+        </div>
+      )}
       <div className="composer-row">
         <textarea
           ref={inputRef}
           aria-label={label}
           aria-describedby={describedBy !== '' ? describedBy : undefined}
           aria-invalid={error !== null}
+          {...suggest.inputProps}
           rows={1}
           value={body}
           onChange={onChange}
           onKeyDown={handleKeyDown}
           onPaste={drop.onPaste}
+          onKeyUp={(e) => {
+            // 左右のキー・Home・End でカーソルが動いたら、候補を読み直す。
+            if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
+              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
+                suggest.onCaretMove()
+              }
+            }
+          }}
+          onClick={suggest.onCaretMove}
+          // 入力欄を離れたら、候補は閉じる（候補を押して決めるときは、押してもフォーカスが動かない作り）。
+          onBlur={suggest.close}
           // 薄いメッセージがある間は、書き換えられないようにする。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
           readOnly={locked}
@@ -3254,7 +3445,7 @@ function Composer({
         <button
           type="submit"
           className="primary"
-          disabled={locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)}
+          disabled={cannotSend}
         >
           送信
         </button>
