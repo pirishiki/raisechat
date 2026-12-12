@@ -220,16 +220,23 @@ func resolveMentions(ctx context.Context, tx pgx.Tx, workspaceID, conversationID
 	return users, channel, nil
 }
 
+// mentionMarks は、mentions の 1 行の 2 つの印（名前で呼ばれたか・@channel で届いたか）。
+type mentionMarks struct {
+	byName    bool
+	byChannel bool
+}
+
 // applyMentions は、メッセージの mentions の行を、新しい宛先に合わせて書き換え、新しく届いた人（通知の相手）を返す。
 // 送るとき（oldChannel は false、行はまだない）と、編集のとき（Q-166・Q-175）の両方で、会話の行の鍵の中で呼ぶ。
 //
 // 行の決め方（1 行＝「このメッセージがこの人に届いた」。DB 設計書の mentions）：
 //   - 名前で呼ばれた人（named）は、by_name を「はい」
-//   - @channel があるとき：
-//   - 前から @channel があった（編集で残した）→ 前に @channel で届いた人の行を、そのまま残す
-//     （あとからチャンネルに入った人には、新しく届けない。@channel は足されていないため）
-//   - 今回 @channel を足した（送るとき・編集で足した）→ 今入っている人（書いた本人を除く）全員に届ける
-//   - どちらでもない行は消す（宛先から外れた。数からも消える。出た通知は取り消さない）
+//   - @channel があるとき、by_channel を「はい」にする人：
+//   - 前から @channel があった（編集で残した）→ 前に @channel で届いた人（by_channel が「はい」の行）だけ
+//     （あとからチャンネルに入った人には、新しく届けない。@channel は足されていないため。名前だけで届いていた人も入れない）
+//   - 今回 @channel を足した（送るとき・編集で足した）→ 今入っている人（書いた本人を除く）全員
+//   - 2 つの印のどちらも「いいえ」になった行は消す（宛先から外れた。数からも消える。出た通知は取り消さない）。
+//     名前だけで届いていた人は、@channel を残しても、名前を消せば外れる（Q-166。PR のレビューで見つかった）
 //
 // 通知の相手は、前に行がなかった人だけ（F-18「編集で足したとき」）。理由は、名前で呼ばれたら mention、そのほかは channel。
 // 書いた本人は、名前で呼んでも通知しない（行は、色をつけるために入れる）。
@@ -237,33 +244,36 @@ func resolveMentions(ctx context.Context, tx pgx.Tx, workspaceID, conversationID
 func applyMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conversationID, messageID int64,
 	named []MentionUser, oldChannel, newChannel bool) (targets []NotifyTarget, namedChanged bool, err error) {
 	// 今ある行（送るときは、まだない）。
-	rows, err := tx.Query(ctx, `SELECT user_id, by_name FROM mentions WHERE message_id = $1`, messageID)
+	rows, err := tx.Query(ctx, `SELECT user_id, by_name, by_channel FROM mentions WHERE message_id = $1`, messageID)
 	if err != nil {
 		return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
 	}
 	type oldRow struct {
 		userID int64
-		byName bool
+		marks  mentionMarks
 	}
 	oldList, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (oldRow, error) {
 		var v oldRow
-		err := r.Scan(&v.userID, &v.byName)
+		err := r.Scan(&v.userID, &v.marks.byName, &v.marks.byChannel)
 		return v, err
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
 	}
-	old := make(map[int64]bool, len(oldList))
+	old := make(map[int64]mentionMarks, len(oldList))
 	for _, v := range oldList {
-		old[v.userID] = v.byName
+		old[v.userID] = v.marks
 	}
 
-	// 新しい行（人 → 名前で呼ばれたか）。
-	want := make(map[int64]bool, len(named))
+	// 新しい行（人 → 2 つの印）。
+	want := make(map[int64]mentionMarks, len(named))
 	switch {
 	case newChannel && oldChannel:
-		for id := range old {
-			want[id] = false
+		// @channel を残した：前に @channel で届いた人だけ（名前だけで届いていた人は入れない）。
+		for id, m := range old {
+			if m.byChannel {
+				want[id] = mentionMarks{byChannel: true}
+			}
 		}
 	case newChannel:
 		members, err := channelMemberIDs(ctx, tx, workspaceID, conversationID)
@@ -272,41 +282,45 @@ func applyMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conver
 		}
 		for _, id := range members {
 			if id != authorID {
-				want[id] = false
+				want[id] = mentionMarks{byChannel: true}
 			}
 		}
 	}
 	for _, u := range named {
-		want[u.ID] = true
+		m := want[u.ID]
+		m.byName = true
+		want[u.ID] = m
 	}
 
 	// 名前で呼ばれた人の顔ぶれが変わったか。
-	for id, byName := range old {
-		if byName && !want[id] {
+	for id, m := range old {
+		if m.byName && !want[id].byName {
 			namedChanged = true
 		}
 	}
-	for id, byName := range want {
-		if byName && !old[id] {
+	for id, m := range want {
+		if m.byName && !old[id].byName {
 			namedChanged = true
 		}
 	}
 
-	// 消える行と、入れる・書き換える行。
+	// 消える行と、入れる・書き換える行（want に入っているのは、どちらかの印が「はい」の人だけ）。
 	keep := make([]int64, 0, len(want))
 	upsertIDs := make([]int64, 0, len(want))
 	upsertByName := make([]bool, 0, len(want))
+	upsertByChannel := make([]bool, 0, len(want))
 	targets = []NotifyTarget{}
-	for id, byName := range want {
+	for id, m := range want {
 		keep = append(keep, id)
 		prev, had := old[id]
-		if !had || prev != byName {
+		if !had || prev != m {
 			upsertIDs = append(upsertIDs, id)
-			upsertByName = append(upsertByName, byName)
+			upsertByName = append(upsertByName, m.byName)
+			upsertByChannel = append(upsertByChannel, m.byChannel)
 		}
 		if !had && id != authorID {
 			reason := NotifyReasonChannel
-			if byName {
+			if m.byName {
 				reason = NotifyReasonMention
 			}
 			targets = append(targets, NotifyTarget{UserID: id, Reason: reason})
@@ -324,12 +338,12 @@ func applyMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conver
 	if len(upsertIDs) > 0 {
 		if _, err := tx.Exec(ctx,
 			// 会話の番号と通し番号は、メッセージの行から写す（メンションの数を索引で数えるため。DB 設計書の mentions）。
-			`INSERT INTO mentions (message_id, user_id, by_name, conversation_id, seq)
-			 SELECT $1, x.u, x.b, m.conversation_id, m.seq
-			   FROM unnest($2::bigint[], $3::boolean[]) AS x(u, b)
+			`INSERT INTO mentions (message_id, user_id, by_name, by_channel, conversation_id, seq)
+			 SELECT $1, x.u, x.b, x.c, m.conversation_id, m.seq
+			   FROM unnest($2::bigint[], $3::boolean[], $4::boolean[]) AS x(u, b, c)
 			   JOIN messages m ON m.id = $1
-			 ON CONFLICT (message_id, user_id) DO UPDATE SET by_name = EXCLUDED.by_name`,
-			messageID, upsertIDs, upsertByName); err != nil {
+			 ON CONFLICT (message_id, user_id) DO UPDATE SET by_name = EXCLUDED.by_name, by_channel = EXCLUDED.by_channel`,
+			messageID, upsertIDs, upsertByName, upsertByChannel); err != nil {
 			return nil, false, fmt.Errorf("メンションを入れられません: %w", err)
 		}
 	}

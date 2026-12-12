@@ -13,6 +13,7 @@ import (
 // | DM の、関わっていないスレッドの返信のメンションを数える（Q-176） | TestMentionDMUninvolvedReplyCounted |
 // | DM の編集で、もう DM で通知した相手に 2 回目を出さない     | TestMentionDMEditNoSecondNotify |
 // | ID の一覧は先頭の mentionExamineLimit 件だけ見る・本文は 1 回だけ読む | TestMentionCleanIDsExamineLimit・TestMentionWordsInBodySameAsHasMentionText |
+// | @channel を残して名前を消したら、名前だけで届いた人を外す（by_channel。PR のレビュー） | TestMentionChannelKeptNameRemoved |
 
 // dmCounts は、b から見た DM の未読の数とメンションの数。
 func dmCounts(t *testing.T, d dmsWorld, uid int64) (int, int) {
@@ -121,6 +122,35 @@ func TestMentionDMEditNoSecondNotify(t *testing.T) {
 	wantTargets(t, "b が返信したあとの返信を送った", late.Notify, map[int64]string{d.b: NotifyReasonDM})
 	e = edit(late.Message.ID, "@"+bLogin+" b のあと", MentionInput{IDs: []string{bLogin}})
 	wantTargets(t, "b が返信したあとの返信の編集で @b を足した", e.Notify, map[int64]string{})
+}
+
+// PR のレビュー（Claude）で見つかった：@channel を残したまま名前を消したとき、名前だけで届いていた人
+// （@channel のあとにチャンネルに入った人・書いた本人）は宛先から外す（Q-166）。@channel でも届いていた人は残す。
+func TestMentionChannelKeptNameRemoved(t *testing.T) {
+	w := mnNew(t)
+	ch := w.newChannel(t, true, w.a, w.b)
+	sent := w.sendIn(t, ch, w.a, "@channel 告知", MentionInput{Channel: true})
+	w.wantRows(t, "@channel で送った", sent.Message.ID, map[int64]bool{w.b: false})
+
+	// c は @channel のあとに入った。編集で c・b・本人 a を名前で呼ぶ。
+	tJoinConversation(t, w.pool, ch, w.c)
+	e := w.edit(t, ch, w.a, sent.Message.ID, "@channel 告知 "+w.at(t, w.c, w.b, w.a), MentionInput{Channel: true, IDs: w.ids(t, w.c, w.b, w.a)})
+	wantTargets(t, "名前を足した", e.Notify, map[int64]string{w.c: NotifyReasonMention})
+	w.wantRows(t, "名前を足した", sent.Message.ID, map[int64]bool{w.a: true, w.b: true, w.c: true})
+
+	// @channel は残し、名前を全部消す：@channel で届いていた b だけが残る（by_name いいえに戻る）。
+	e = w.edit(t, ch, w.a, sent.Message.ID, "@channel 告知", MentionInput{Channel: true})
+	wantTargets(t, "名前を消した", e.Notify, map[int64]string{})
+	w.wantRows(t, "名前を消した", sent.Message.ID, map[int64]bool{w.b: false})
+
+	// c をもう一度名前で呼べば、新しく足したものとして通知する（消したあとに足し直した。F-18）。
+	e = w.edit(t, ch, w.a, sent.Message.ID, "@channel 告知 "+w.at(t, w.c), MentionInput{Channel: true, IDs: w.ids(t, w.c)})
+	wantTargets(t, "c を足し直した", e.Notify, map[int64]string{w.c: NotifyReasonMention})
+
+	// @channel を消すと、名前で呼ばれた c だけが残る。
+	e = w.edit(t, ch, w.a, sent.Message.ID, "告知 "+w.at(t, w.c), MentionInput{IDs: w.ids(t, w.c)})
+	wantTargets(t, "@channel を消した", e.Notify, map[int64]string{})
+	w.wantRows(t, "@channel を消した", sent.Message.ID, map[int64]bool{w.c: true})
 }
 
 // ID の一覧は先頭の mentionExamineLimit 件だけを見る（大きな一覧で、鍵を持ったまま時間を使わない）。
