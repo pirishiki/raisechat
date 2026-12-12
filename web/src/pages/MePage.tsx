@@ -8,10 +8,11 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { forgetWorkspace } from '../lib/lastPlace.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage } from '../lib/messages.ts'
+import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
-// プロフィール（かたまり 15）とブラウザの通知（かたまり 13）のまとまりは、それぞれのかたまりで足す。
+// ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は、そのかたまりで足す。
 export function MePage({ user }: { user: User }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -32,6 +33,7 @@ export function MePage({ user }: { user: User }) {
           戻る
         </Link>
       </p>
+      <NotifySettings userId={user.id} />
       <section className="settings-section" aria-labelledby="me-other-heading">
         <h2 id="me-other-heading">そのほか</h2>
         <p>

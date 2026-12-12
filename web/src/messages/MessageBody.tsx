@@ -1,18 +1,9 @@
-import { Component, memo, type ReactNode } from 'react'
+import { Component, memo, useMemo, type ReactNode } from 'react'
 import Markdown, { type Components, type Options } from 'react-markdown'
-import remarkBreaks from 'remark-breaks'
-import remarkCjkFriendly from 'remark-cjk-friendly'
-import remarkCjkFriendlyStrikethrough from 'remark-cjk-friendly-gfm-strikethrough/parseOnly'
+import type { MentionUser } from '../api/messages.ts'
 import { readBodyCache, writeBodyCache } from '../lib/bodyCache.ts'
-import {
-  inlineCodeKeepingNewlines,
-  prepareSource,
-  rehypeDropBlockNewlines,
-  remarkDisableConstructs,
-  remarkKeepEscapes,
-  remarkRaiseChat,
-  remarkStrikethroughTree,
-} from '../lib/markdown.ts'
+import { bodyRemarkPlugins, inlineCodeKeepingNewlines, prepareSource, rehypeDropBlockNewlines } from '../lib/markdown.ts'
+import { rawMentionParts, remarkMentions, type MentionMarks } from '../lib/mentions.ts'
 
 const rehypePlugins = [rehypeDropBlockNewlines]
 
@@ -83,8 +74,10 @@ const components: Components = {
 // hooks を使う版では、覚えがあるときだけ hooks を呼ばない形になり、React の決まりにそむいて壊れる
 // （壊れても RawOnFailure が受け止め、書いたとおりの文字で出す）。
 // そのため package.json では版を 10.1.0 に固定している。版を上げるときは、中で hooks を使っていないかを確かめること。
-function renderBody(body: string): ReactNode {
-  const hit = readBodyCache(body)
+function renderBody(body: string, marks: MentionMarks | undefined): ReactNode {
+  // 色をつけるメンションが違えば、同じ本文でも見た目が違うので、覚える名札に入れる。
+  const key = marks === undefined ? body : `${marksKey(marks)}\u0000${body}`
+  const hit = readBodyCache(key)
   if (hit !== undefined) {
     return hit
   }
@@ -93,53 +86,93 @@ function renderBody(body: string): ReactNode {
     ? null
     : Markdown({
         children: prepared.text,
-        // 読み取りの順番：使わない記法を止める → 日本語の太字・打ち消し → \ を残す
-        // → このアプリの直し（置きかえた仮の文字を戻す・空白・番号など）→ 改行をそのまま改行に。
-        remarkPlugins: [
-          remarkDisableConstructs,
-          remarkCjkFriendly,
-          // 「~」1 つは「10~20」のように文の中で使うので、打ち消しは「~~」だけにする。
-          [remarkCjkFriendlyStrikethrough, { singleTilde: false }],
-          remarkStrikethroughTree,
-          remarkKeepEscapes,
-          [remarkRaiseChat, { source: body }],
-          remarkBreaks,
-        ] as Options['remarkPlugins'],
+        // 部品の並びは、メンションを見つける処理（lib/mentions.ts の findMentions）と同じ（lib/markdown.ts）。
+        // 色をつけるメンション（F-18）があれば、その部品も通す。
+        remarkPlugins: bodyRemarkPlugins(
+          body,
+          marks === undefined ? undefined : [remarkMentions, { marks }],
+        ) as Options['remarkPlugins'],
         rehypePlugins,
         remarkRehypeOptions,
         components,
         skipHtml: true,
       })
-  writeBodyCache(body, result)
+  writeBodyCache(key, result)
   return result
 }
 
-type Props = { body: string; className?: string }
+// 色をつけるメンションを、覚える名札の文字にする（並びによらず同じ文字になるよう、ID の順に並べる）。
+function marksKey(marks: MentionMarks): string {
+  const names = [...marks.names.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify([marks.channel, names])
+}
+
+// 宛先から、色をつけるメンションを作る（F-18「見え方」）。今ワークスペースにいる人だけ。どれもなければ undefined。
+function toMarks(mentions: readonly MentionUser[] | undefined, channel: boolean | undefined): MentionMarks | undefined {
+  const names = new Map<string, string>()
+  for (const user of mentions ?? []) {
+    if (user.active) {
+      names.set(user.loginId.toLowerCase(), user.displayName)
+    }
+  }
+  if (names.size === 0 && channel !== true) {
+    return undefined
+  }
+  return { names, channel: channel === true }
+}
+
+type Props = {
+  body: string
+  className?: string
+  // 名前で呼ばれた宛先と、@channel を使ったか（サーバーが使ったものだけに色をつける。F-18）。
+  mentions?: readonly MentionUser[]
+  mentionsChannel?: boolean
+}
 
 // メッセージの本文を、マークダウン（F-15）として出す。
 // 本文と見た目の印が同じなら、出し直さない（入力欄に 1 文字打つたびに、会話の全部のメッセージを
 // 読み直すと、長いメッセージが並んだ会話で、打つのが遅くなるため）。
-export const MessageBody = memo(function MessageBody({ body, className }: Props) {
+export const MessageBody = memo(function MessageBody({ body, className, mentions, mentionsChannel }: Props) {
   const name = className ? `msg-body ${className}` : 'msg-body'
+  const marks = useMemo(() => toMarks(mentions, mentionsChannel), [mentions, mentionsChannel])
   return (
     // 本文が変わったら、失敗の受け止め役も作り直す（直った本文は、また見せ方を試す）。
-    <RawOnFailure key={body} body={body} className={name}>
-      <BodyContent body={body} className={name} />
+    <RawOnFailure key={body} body={body} className={name} marks={marks}>
+      <BodyContent body={body} className={name} marks={marks} />
     </RawOnFailure>
   )
 })
 
 // 読み取りは、この部品の中で行う（失敗したとき、外側の受け止め役が受け止められるように）。
-function BodyContent({ body, className }: { body: string; className: string }) {
-  const content = renderBody(body)
+function BodyContent({ body, className, marks }: { body: string; className: string; marks: MentionMarks | undefined }) {
+  const content = renderBody(body, marks)
   if (content === null) {
     // マークダウンとして読まない本文（強調の記号が多すぎる、など。Q-106）は、書いたとおりの文字で出す。
-    return <div className={`${className} msg-body-raw`}>{body}</div>
+    return <RawBody body={body} className={className} marks={marks} />
   }
   return <div className={className}>{content}</div>
 }
 
-type FailureProps = { body: string; className: string; children: ReactNode }
+// 書いたとおりの文字で出す本文。宛先のメンションだけは「@表示名」にして色をつける（Q-177）。
+function RawBody({ body, className, marks }: { body: string; className: string; marks: MentionMarks | undefined }) {
+  return (
+    <div className={`${className} msg-body-raw`}>
+      {marks === undefined
+        ? body
+        : rawMentionParts(body, marks).map((part, i) =>
+            typeof part === 'string' ? (
+              part
+            ) : (
+              <span key={i} className="mention">
+                {part.label}
+              </span>
+            ),
+          )}
+    </div>
+  )
+}
+
+type FailureProps = { body: string; className: string; marks: MentionMarks | undefined; children: ReactNode }
 
 // 見せ方の途中で失敗したら、そのメッセージだけ、書いたとおりの文字で出す（Q-106）。
 // ほかのメッセージ・画面全体は、今までどおり出る。
@@ -157,7 +190,7 @@ class RawOnFailure extends Component<FailureProps, { failed: boolean }> {
 
   render() {
     if (this.state.failed) {
-      return <div className={`${this.props.className} msg-body-raw`}>{this.props.body}</div>
+      return <RawBody body={this.props.body} className={this.props.className} marks={this.props.marks} />
     }
     return this.props.children
   }

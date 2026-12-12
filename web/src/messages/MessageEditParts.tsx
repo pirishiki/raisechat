@@ -1,6 +1,21 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
+import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
+import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
+
+// 編集の欄の、@ の候補と @channel の確かめ（F-18・A-10・Q-171）。
+export type EditMention = {
+  people: readonly MentionPerson[]
+  // @channel を使える欄（チャンネルの本流のメッセージ）のときだけ、チャンネルの名前と人数。
+  channel: { name: string; memberCount: number } | null
+  onOpen: () => void
+  // 直す前のメッセージに、もう @channel があったか（あったなら、全員にはもう届いているので確かめない）。
+  hadChannel: boolean
+}
+
+// @channel の確かめを出す、チャンネルの人数の下限（入力欄と同じ。A-10）。
+const channelConfirmMin = 6
 
 // メッセージの編集の欄と、削除の確かめの窓（機能定義書の F-13、画面設計書の S-05「編集」「削除の確かめの窓」）。
 // 状態と、サーバーへの呼び出しは、外側（MessagePane）が持つ。ここは出すだけ。
@@ -24,7 +39,9 @@ export function EditBox({
   onChange,
   onSave,
   onCancel,
+  mention,
 }: {
+  mention: EditMention
   messageId: number
   inputRef: RefObject<HTMLTextAreaElement | null>
   body: string
@@ -50,7 +67,56 @@ export function EditBox({
     input.style.height = `${Math.min(input.scrollHeight, EDIT_MAX_HEIGHT_PX)}px`
   }, [body, inputRef])
 
+  // @ の候補（F-18）。
+  const suggest = useMentionSuggest({
+    inputRef,
+    body,
+    onInsert: onChange,
+    people: mention.people,
+    allowChannel: mention.channel !== null,
+    onOpen: mention.onOpen,
+    disabled: saving,
+  })
+
+  // @channel を足して保存するときの確かめ（Q-171）。
+  const [confirmChannel, setConfirmChannel] = useState(false)
+  const confirmCancelRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (confirmChannel) {
+      confirmCancelRef.current?.focus()
+    }
+  }, [confirmChannel])
+  // 文が変わって @channel がなくなったら、確かめは閉じる（書き直しの途中で閉じる）。
+  if (confirmChannel && !findMentions(body).channel) {
+    setConfirmChannel(false)
+  }
+
+  function trySave() {
+    const channel = mention.channel
+    if (
+      !saving &&
+      channel !== null &&
+      !mention.hadChannel &&
+      channel.memberCount >= channelConfirmMin &&
+      cleanBody(body) !== '' &&
+      findMentions(body).channel
+    ) {
+      setConfirmChannel(true)
+      return
+    }
+    onSave()
+  }
+
+  function closeConfirm() {
+    setConfirmChannel(false)
+    inputRef.current?.focus()
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // 候補が開いていれば、上下・Enter・Tab・Esc は候補の操作に使う（Esc で編集をやめない）。
+    if (suggest.onKeyDown(event)) {
+      return
+    }
     if (event.key === 'Escape') {
       // 外側の窓など、ほかの Esc の受け手に渡さない。
       event.preventDefault()
@@ -69,7 +135,7 @@ export function EditBox({
       return
     }
     event.preventDefault()
-    onSave()
+    trySave()
   }
 
   const errorId = `edit-error-${messageId}`
@@ -95,24 +161,72 @@ export function EditBox({
           </div>
         </div>
       )}
-      <textarea
-        ref={inputRef}
-        aria-label="メッセージを編集"
-        aria-describedby={describedBy !== '' ? describedBy : undefined}
-        aria-invalid={error !== null}
-        rows={1}
-        value={body}
-        readOnly={saving}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-      />
+      <div className="msg-edit-field">
+        {suggest.list}
+        {confirmChannel && mention.channel !== null && (
+          // @channel の確かめ（A-10）。欄のすぐ上に出す。
+          <div className="mention-confirm" role="group" aria-label="全員への通知の確かめ">
+            <p>
+              #{mention.channel.name} の {mention.channel.memberCount} 人全員に通知します。送りますか？
+            </p>
+            <div className="mention-confirm-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setConfirmChannel(false)
+                  onSave()
+                }}
+              >
+                送る
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                ref={confirmCancelRef}
+                onClick={closeConfirm}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    // 確かめだけを閉じる（編集はやめない）。
+                    e.preventDefault()
+                    e.stopPropagation()
+                    closeConfirm()
+                  }
+                }}
+              >
+                やめる
+              </button>
+            </div>
+          </div>
+        )}
+        <textarea
+          ref={inputRef}
+          aria-label="メッセージを編集"
+          aria-describedby={describedBy !== '' ? describedBy : undefined}
+          aria-invalid={error !== null}
+          {...suggest.inputProps}
+          rows={1}
+          value={body}
+          readOnly={saving}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onKeyUp={(e) => {
+            // 左右のキー・Home・End でカーソルが動いたら、候補を読み直す。
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+              suggest.onCaretMove()
+            }
+          }}
+          onClick={suggest.onCaretMove}
+          onBlur={suggest.close}
+        />
+      </div>
       <div className="msg-edit-buttons">
         {/* 返事を待つ間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button
           type="button"
           className="primary"
           aria-disabled={saving || cleanBody(body) === '' ? true : undefined}
-          onClick={onSave}
+          onClick={trySave}
         >
           {saving ? '保存しています…' : '保存'}
         </button>

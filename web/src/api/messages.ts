@@ -1,3 +1,4 @@
+import { findMentions } from '../lib/mentions.ts'
 import { request, type ApiResult } from './client.ts'
 import { convertResult, isId, isRecord, toDmPartner, toList, type DmPartner } from './workspaces.ts'
 
@@ -32,6 +33,21 @@ export type Message = {
   lastReplyAt: string | null
   // 付いた絵文字（最初に付けられた順。F-17）。届かないとき（かたまり 10 より前の形）は空。
   reactions: Reaction[]
+  // 名前で呼ばれた宛先（F-18）。本文の「@ユーザー ID」のうち、ここにあって active な人だけを「@表示名」で色をつけて出す。
+  // 届かないとき（かたまり 13 より前の形）は空。
+  mentions: MentionUser[]
+  // @channel を使ったか（チャンネルの本流のメッセージだけ。A-04）。
+  mentionsChannel: boolean
+  // 消されていない返信に、見ている人宛てのメンションがあるか（本流のメッセージだけ。Q-167）。
+  replyMentionsMe: boolean
+}
+
+// メッセージの宛先 1 人（F-18）。active は、今そのワークスペースのメンバーか。
+export type MentionUser = {
+  id: number
+  loginId: string
+  displayName: string
+  active: boolean
 }
 
 // メッセージに付いた絵文字 1 種類（F-17）。
@@ -83,10 +99,35 @@ function toReaction(v: unknown): Reaction | null {
   return { emoji: v.emoji, count: v.count, mine: v.mine, users }
 }
 
+function toMentionUser(v: unknown): MentionUser | null {
+  if (
+    !isRecord(v) ||
+    !isId(v.id) ||
+    typeof v.login_id !== 'string' ||
+    typeof v.display_name !== 'string' ||
+    typeof v.active !== 'boolean'
+  ) {
+    return null
+  }
+  return { id: v.id, loginId: v.login_id, displayName: v.display_name, active: v.active }
+}
+
 function toMessage(v: unknown): Message | null {
   // リアクションは、ないとき（かたまり 10 より前の形）は「付いていない」と読む。あって形が違うときは断る。
   const reactions = isRecord(v) && v.reactions !== undefined ? toList(v.reactions, toReaction) : []
   if (reactions === null) {
+    return null
+  }
+  // メンションも、ないとき（かたまり 13 より前の形）は「宛先なし」と読む。あって形が違うときは断る。
+  const mentions = isRecord(v) && v.mentions !== undefined ? toList(v.mentions, toMentionUser) : []
+  if (mentions === null) {
+    return null
+  }
+  if (
+    isRecord(v) &&
+    (!(v.mentions_channel === undefined || typeof v.mentions_channel === 'boolean') ||
+      !(v.reply_mentions_me === undefined || typeof v.reply_mentions_me === 'boolean'))
+  ) {
     return null
   }
   if (
@@ -134,6 +175,9 @@ function toMessage(v: unknown): Message | null {
     replyCount: isCount(v.reply_count) ? v.reply_count : 0,
     lastReplyAt: typeof v.last_reply_at === 'string' ? v.last_reply_at : null,
     reactions,
+    mentions,
+    mentionsChannel: v.mentions_channel === true,
+    replyMentionsMe: v.reply_mentions_me === true,
     // 合言葉は、あれば使う。形が違うもの（文字でない）は、付いていないものとして扱う。
     ...(typeof v.client_key === 'string' && v.client_key !== '' ? { clientKey: v.client_key } : {}),
   }
@@ -220,6 +264,12 @@ export async function fetchMessages(
   return convertResult(result, toPage)
 }
 
+// 本文から見つけたメンションの宛先を、送る形にする（F-18・Q-168）。サーバーは、本文にあるか・入っている人かを確かめてから使う。
+function mentionFields(body: string): { mentions: string[]; mention_channel: boolean } {
+  const found = findMentions(body)
+  return { mentions: found.ids, mention_channel: found.channel }
+}
+
 // メッセージを送る（F-11）。clientKey は、同じ送信が 2 回届いても 1 つしか入れないための合言葉。
 // parentId を付けると、そのメッセージのスレッドへの返信になる（F-14）。
 export async function sendMessage(
@@ -233,6 +283,8 @@ export async function sendMessage(
     body,
     client_key: clientKey,
     ...(parentId !== undefined ? { parent_id: parentId } : {}),
+    // 宛先は、送るたびに、そのときの本文から見つける（送れなかったメッセージをやり直すときも同じ。Q-168）。
+    ...mentionFields(body),
   })
   return convertResult(result, (data) => (isRecord(data) ? toMessage(data.message) : null))
 }
@@ -312,6 +364,7 @@ export async function editMessage(
   const result = await request<unknown>('POST', `${messagesPath(workspaceId, conversationId)}/${messageId}/edit`, {
     body,
     base,
+    ...mentionFields(body),
   })
   return convertResult(result, (data) => {
     if (!isRecord(data) || typeof data.changed !== 'boolean') {

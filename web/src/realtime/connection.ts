@@ -20,6 +20,49 @@ export type RealtimeEvent =
   | { type: 'members'; workspaceId: number }
   // 本人が、ほかのタブ・端末で会話を既読にした（F-41。Q-157）。seq は、読んだ通し番号。
   | { type: 'read'; workspaceId: number; conversationId: number; seq: number }
+  // 本人宛てのメンション・DM が届いた（F-42「ブラウザの通知」。Q-165）。中身つきの、ただ 1 つの知らせ。
+  | { type: 'notify'; workspaceId: number; conversationId: number; notify: NotifyContent }
+
+// ブラウザの通知に出す中身（サーバーの realtime.NotifyPayload と同じ）。
+export type NotifyContent = {
+  messageId: number
+  // 返信なら親の番号（押したらスレッドも開く）。本流なら null。
+  parentId: number | null
+  conversationKind: 'channel' | 'dm'
+  // チャンネルの名前。DM なら相手（書いた人）の表示名。
+  conversationName: string
+  senderName: string
+  text: string
+  reason: 'mention' | 'channel' | 'dm'
+}
+
+function parseNotifyContent(v: unknown): NotifyContent | null {
+  if (!isRecord(v)) {
+    return null
+  }
+  const kind = v.conversation_kind
+  const reason = v.reason
+  if (
+    !isId(v.message_id) ||
+    (v.parent_id !== undefined && !isId(v.parent_id)) ||
+    (kind !== 'channel' && kind !== 'dm') ||
+    typeof v.conversation_name !== 'string' ||
+    typeof v.sender_name !== 'string' ||
+    typeof v.text !== 'string' ||
+    (reason !== 'mention' && reason !== 'channel' && reason !== 'dm')
+  ) {
+    return null
+  }
+  return {
+    messageId: v.message_id,
+    parentId: isId(v.parent_id) ? v.parent_id : null,
+    conversationKind: kind,
+    conversationName: v.conversation_name,
+    senderName: v.sender_name,
+    text: v.text,
+    reason,
+  }
+}
 
 // 線の状態。
 //   connecting：最初につないでいる途中（帯は出さない）
@@ -101,6 +144,13 @@ function parseServerEvent(raw: unknown): ServerEvent | null {
         return null
       }
       return { type: 'read', workspaceId: data.workspace_id, conversationId: data.conversation_id, seq: data.seq }
+    case 'notify': {
+      const notify = parseNotifyContent(data.notify)
+      if (!isId(data.workspace_id) || !isId(data.conversation_id) || notify === null) {
+        return null
+      }
+      return { type: 'notify', workspaceId: data.workspace_id, conversationId: data.conversation_id, notify }
+    }
     default:
       return null
   }

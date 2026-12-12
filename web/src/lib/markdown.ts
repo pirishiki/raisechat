@@ -5,6 +5,27 @@
 import type { Element, ElementContent, Root as HastRoot, RootContent as HastRootContent } from 'hast'
 import type { InlineCode, Link, Nodes, Paragraph, Parent, PhrasingContent, Root, RootContent, Text } from 'mdast'
 import { gfmStrikethroughFromMarkdown } from 'mdast-util-gfm-strikethrough'
+import remarkBreaks from 'remark-breaks'
+import remarkCjkFriendly from 'remark-cjk-friendly'
+import remarkCjkFriendlyStrikethrough from 'remark-cjk-friendly-gfm-strikethrough/parseOnly'
+
+// 本文を読み取る部品の並び（表示の MessageBody と、メンションを見つける findMentions で同じものを使う）。
+// 読み取りの順番：使わない記法を止める → 日本語の太字・打ち消し → \ を残す
+// → このアプリの直し（置きかえた仮の文字を戻す・空白・番号・URL のリンクなど）→ extra（メンション）→ 改行をそのまま改行に。
+// source は、置きかえる前の本文。
+export function bodyRemarkPlugins(source: string, extra?: unknown): unknown[] {
+  return [
+    remarkDisableConstructs,
+    remarkCjkFriendly,
+    // 「~」1 つは「10~20」のように文の中で使うので、打ち消しは「~~」だけにする。
+    [remarkCjkFriendlyStrikethrough, { singleTilde: false }],
+    remarkStrikethroughTree,
+    remarkKeepEscapes,
+    [remarkRaiseChat, { source }],
+    ...(extra === undefined ? [] : [extra]),
+    remarkBreaks,
+  ]
+}
 
 // remark の部品は「this.data()」に、読み取りの決まりを足していく形で書く。
 type Processor = { data(): Record<string, unknown> }

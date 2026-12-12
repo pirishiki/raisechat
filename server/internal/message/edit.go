@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -32,6 +33,8 @@ type Edited struct {
 	Changed bool
 	// Change は、書き換えたときの、会話の「変わった回数」の番号（知らせに付ける）。
 	Change int64
+	// Notify は、編集で新しく宛先になった人への、ブラウザの通知の相手（F-18「編集で足したとき」）。
+	Notify Notify
 }
 
 // Deleted は、削除の結果。
@@ -138,6 +141,13 @@ func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversatio
 //
 // 確かめる順は、本文 → 鍵を取って会話を読めるか → メッセージがあるか → 消されていないか → 書いた本人か → 本文が同じか → 版。
 func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64) (Edited, error) {
+	return s.EditWith(ctx, userID, workspaceID, conversationID, messageID, rawBody, base, MentionInput{})
+}
+
+// EditWith は、Edit に、画面が見つけたメンションの宛先（Q-168）を付けて直す。
+// 宛先は、今の本文の分に入れ替える（消えた人は外し、数からも消える。Q-166）。新しく足された人にだけ通知する。
+func (s *Service) EditWith(ctx context.Context, userID, workspaceID, conversationID, messageID int64, rawBody string, base int64,
+	mentions MentionInput) (Edited, error) {
 	// 本文の決まりは、送るときと同じ（F-13「編集の本文の決まり」）。
 	if !utf8.ValidString(rawBody) {
 		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msgBodyInvalid}}
@@ -189,11 +199,29 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 		return Edited{}, &EditConflictError{Current: current}
 	}
 
+	// 宛先を、今の本文の分に決め直す（送るときと同じ確かめ。Q-168）。
+	newUsers, newChannel, err := resolveMentions(ctx, tx, workspaceID, conversationID, t.kind, t.parentID, body, mentions)
+	if err != nil {
+		return Edited{}, err
+	}
+	notify, mentionsChanged, err := replaceMentions(ctx, tx, userID, workspaceID, conversationID, messageID, t.parentID, t.kind, newUsers, newChannel)
+	if err != nil {
+		return Edited{}, err
+	}
+
 	// edited_at は DB の時計の「今」（clock_timestamp。まとまりの始まりの時刻ではなく、書いた瞬間）。
 	if _, err := tx.Exec(ctx,
-		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3, body_change_seq = $3 WHERE id = $1`,
-		messageID, body, t.change); err != nil {
+		`UPDATE messages SET body = $2, edited_at = clock_timestamp(), change_seq = $3, body_change_seq = $3, mentions_channel = $4
+		  WHERE id = $1`,
+		messageID, body, t.change, newChannel); err != nil {
 		return Edited{}, fmt.Errorf("メッセージを直せません: %w", err)
+	}
+	if t.parentID != 0 && mentionsChanged {
+		// 返信の宛先が変わると、親の「返信に自分宛てのメンションがあるか」（Q-167）が変わる人がいる。
+		// 親の版も同じ番号にして、変わったものの読み込みで、親も読み直させる（削除・返信の追加と同じ。Q-114）。
+		if _, err := tx.Exec(ctx, `UPDATE messages SET change_seq = $2 WHERE id = $1`, t.parentID, t.change); err != nil {
+			return Edited{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
+		}
 	}
 	edited, err := s.readOne(ctx, tx, userID, conversationID, messageID)
 	if err != nil {
@@ -202,15 +230,53 @@ func (s *Service) Edit(ctx context.Context, userID, workspaceID, conversationID,
 	if err := tx.Commit(ctx); err != nil {
 		return Edited{}, fmt.Errorf("編集を確定できません: %w", err)
 	}
-	return Edited{Message: edited, Changed: true, Change: t.change}, nil
+	return Edited{Message: edited, Changed: true, Change: t.change, Notify: notify}, nil
+}
+
+// replaceMentions は、編集で、メッセージの宛先を新しい本文の分に入れ替え、新しく届いた人への通知の相手を返す（Q-166・Q-175）。
+// 行の決め方は applyMentions。2 つ目の戻り値は、名前で呼ばれた人の顔ぶれが変わったか（返信の親の読み直しに使う）。
+func replaceMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conversationID, messageID, parentID int64, kind string,
+	newUsers []MentionUser, newChannel bool) (Notify, bool, error) {
+	var oldChannel bool
+	var channelName *string
+	var seq int64
+	if err := tx.QueryRow(ctx,
+		`SELECT m.mentions_channel, c.name, m.seq FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = $1`,
+		messageID).Scan(&oldChannel, &channelName, &seq); err != nil {
+		return Notify{}, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
+	}
+	targets, changed, err := applyMentions(ctx, tx, authorID, workspaceID, conversationID, messageID, newUsers, oldChannel, newChannel)
+	if err != nil {
+		return Notify{}, false, err
+	}
+	if kind == "dm" && len(targets) > 0 {
+		// DM の相手が、送ったときにもう「dm」で通知を受けていれば、名前を足しても 2 回目は出さない。
+		partnerID, err := dmPartner(ctx, tx, authorID, workspaceID, conversationID)
+		if err != nil {
+			return Notify{}, false, err
+		}
+		// 送った時点（このメッセージの通し番号より前）の相手の返信で決める。
+		counted, err := dmCountedForPartner(ctx, tx, parentID, partnerID, seq)
+		if err != nil {
+			return Notify{}, false, err
+		}
+		if counted {
+			targets = slices.DeleteFunc(targets, func(t NotifyTarget) bool { return t.UserID == partnerID })
+		}
+	}
+	notify := Notify{Kind: kind, Targets: targets}
+	if channelName != nil {
+		notify.ChannelName = *channelName
+	}
+	return notify, changed, nil
 }
 
 // Delete は、メッセージを消す（F-13・A-01）。
 // 消せるのは、書いた本人と、チャンネルのメッセージならオーナー（DM は本人だけ）。どちらも、その会話を読める間（Q-96）。
 // もう消えていれば、何も変えずに成功を返す（2 回押し。C-04）。
 //
-// 消すときは、行を残して本文を空にし、消した日時を入れ、リアクションを全部消す（D-02・F-17「メッセージの削除」）。
-// 添付・メンションは、それぞれのかたまりで、この処理に足す（表がまだない）。
+// 消すときは、行を残して本文を空にし、消した日時を入れ、リアクションとメンションを全部消す（D-02・F-17「メッセージの削除」・L-16）。
+// 添付は、かたまり 14 で、この処理に足す。
 func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Deleted, error) {
 	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 		return Deleted{}, err
@@ -245,13 +311,17 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 		return Deleted{}, ErrNotAllowed
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE messages SET body = '', deleted_at = clock_timestamp(), change_seq = $2 WHERE id = $1`,
+		`UPDATE messages SET body = '', deleted_at = clock_timestamp(), change_seq = $2, mentions_channel = false WHERE id = $1`,
 		messageID, t.change); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}
 	// リアクションも消す（消したメッセージには付けられないので、あとから増えることはない。F-17）。
 	if _, err := tx.Exec(ctx, `DELETE FROM reactions WHERE message_id = $1`, messageID); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージのリアクションを消せません: %w", err)
+	}
+	// メンションも消す（消したメッセージは、数にも入れない。F-18「消したとき」）。
+	if _, err := tx.Exec(ctx, `DELETE FROM mentions WHERE message_id = $1`, messageID); err != nil {
+		return Deleted{}, fmt.Errorf("メッセージのメンションを消せません: %w", err)
 	}
 	if t.parentID != 0 {
 		// 返信を消したら、親の「返信 n 件」が変わる。親の版も同じ番号にして、変わったものの読み込みで届ける（Q-114）。
@@ -285,7 +355,7 @@ func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversation
 		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
 	one := []Message{m}
-	if err := attachReactions(ctx, tx, viewerID, one); err != nil {
+	if err := attachDetails(ctx, tx, viewerID, one); err != nil {
 		return Message{}, err
 	}
 	return one[0], nil
@@ -339,7 +409,7 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
 	}
 	// 区切りで外す 1 件にも付くが、数は 51 件までなので、そのままにする。
-	if err := attachReactions(ctx, tx, userID, list); err != nil {
+	if err := attachDetails(ctx, tx, userID, list); err != nil {
 		return ChangePage{}, err
 	}
 	// 一番新しい通し番号も同じ瞬間に読む（画面が既読にする範囲を決めるのに使う。Q-153）。

@@ -165,22 +165,22 @@ describe('ワークスペースの列の印（S-05・F-41「ワークスペー�
     expect(item.querySelector('.unread-count')).toBeNull()
   })
 
-  it('R2 DM の未読：点の代わりに数字。読み上げの名前は「〇〇（DM の未読 〇〇 件）」', async () => {
+  it('R2 DM の未読：点の代わりに数字。読み上げの名前は「〇〇（DM の未読とメンション 〇〇 件）」', async () => {
     watch.focus = false
     makeWorld({ unread: [uws(4, uc('dm', 31, 7))] })
     await openApp()
 
-    const item = await waitFor(() => railItem('デザイン（DM の未読 7 件）'))
+    const item = await waitFor(() => railItem('デザイン（DM の未読とメンション 7 件）'))
     expect(item.querySelector('.ws-badge-mark')?.textContent).toBe('7')
     expect(item.querySelector('.ws-badge-dot')).toBeNull()
   })
 
-  it('R3 DM の未読が 100 以上：数字は「99+」、読み上げの名前は「〇〇（DM の未読 99 件以上）」', async () => {
+  it('R3 DM の未読が 100 以上：数字は「99+」、読み上げの名前は「〇〇（DM の未読とメンション 99 件以上）」', async () => {
     watch.focus = false
     makeWorld({ unread: [uws(4, uc('dm', 31, 100))] })
     await openApp()
 
-    const item = await waitFor(() => railItem('デザイン（DM の未読 99 件以上）'))
+    const item = await waitFor(() => railItem('デザイン（DM の未読とメンション 99 件以上）'))
     expect(item.querySelector('.ws-badge-mark')?.textContent).toBe('99+')
   })
 
@@ -189,7 +189,7 @@ describe('ワークスペースの列の印（S-05・F-41「ワークスペー�
     makeWorld({ unread: [uws(4, uc('dm', 31, 3), uc('dm', 32, 4))] })
     await openApp()
 
-    const item = await waitFor(() => railItem('デザイン（DM の未読 7 件）'))
+    const item = await waitFor(() => railItem('デザイン（DM の未読とメンション 7 件）'))
     expect(item.querySelector('.ws-badge-mark')?.textContent).toBe('7')
   })
 
@@ -198,7 +198,7 @@ describe('ワークスペースの列の印（S-05・F-41「ワークスペー�
     makeWorld({ unread: [uws(4, uc('channel', 30, 5), uc('dm', 31, 2))] })
     await openApp()
 
-    const item = await waitFor(() => railItem('デザイン（DM の未読 2 件）'))
+    const item = await waitFor(() => railItem('デザイン（DM の未読とメンション 2 件）'))
     expect(item.querySelector('.ws-badge-mark')?.textContent).toBe('2')
     expect(item.querySelector('.ws-badge-dot')).toBeNull()
   })
@@ -220,7 +220,7 @@ describe('ワークスペースの列の印（S-05・F-41「ワークスペー�
     await openApp()
 
     // ワークスペース 4 の印には出る（読み込みが済んだ目印）。
-    await waitFor(() => railItem('デザイン（DM の未読 1 件）'))
+    await waitFor(() => railItem('デザイン（DM の未読とメンション 1 件）'))
     // 開いているワークスペース 3 には、未読があっても、点も数字も付かない。
     const item = railItem('開発チーム')
     expect(item.querySelector('.ws-badge-mark')).toBeNull()
@@ -455,7 +455,7 @@ describe('キックされた・やめたワークスペース（F-41「キック
     watch.focus = false
     const w = makeWorld({ unread: [uws(4, uc('dm', 31, 5))] })
     await openApp()
-    await waitFor(() => railItem('デザイン（DM の未読 5 件）'))
+    await waitFor(() => railItem('デザイン（DM の未読とメンション 5 件）'))
     await waitFor(() => expect(document.title).toBe('(5) RaiseChat'))
     await connect()
     await settle(60)
