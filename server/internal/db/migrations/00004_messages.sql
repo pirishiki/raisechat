@@ -33,10 +33,11 @@ CREATE TABLE messages (
     FOREIGN KEY (conversation_id, parent_id) REFERENCES messages (conversation_id, id) ON DELETE CASCADE
 );
 
--- 日本語の部分一致の検索（F-19）を速くする索引。
--- 本文を小文字に直したものに付ける（英字の大文字と小文字を区別しない探し方には、
--- pg_bigm の索引が使われないことを、DB 設計書の V-01 で確かめたため）。
-CREATE INDEX messages_body_bigm_idx ON messages USING gin (lower(body) gin_bigm_ops);
+-- 日本語の部分一致の検索（F-19）を速くする索引（pg_trgm。DB 設計書の V-01）。
+-- 本文を小文字に直したものに付け、探す言葉も小文字に直して LIKE で比べる（DB 設計書の「検索」）。
+-- はじめは pg_bigm の索引だったが、公開先の DB にないので pg_trgm に替えた（要件定義書の Q-197）。
+-- 前の形の索引がもう当たっている DB は、00016 で入れ替える。
+CREATE INDEX messages_body_trgm_idx ON messages USING gin (lower(body) gin_trgm_ops);
 
 -- +goose Down
 DROP TABLE messages;
