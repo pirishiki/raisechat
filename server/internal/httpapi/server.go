@@ -31,6 +31,11 @@ type Options struct {
 	PingInterval time.Duration
 	// SessionCheckInterval は、つないだままの線の札が、まだ使えるかを確かめる間隔。0 なら 1 分。
 	SessionCheckInterval time.Duration
+	// SearchTimeout は、検索を打ち切るまでの長さ（F-19「時間がかかりすぎたとき」）。0 なら 5 秒。
+	SearchTimeout time.Duration
+	// searchSleepForTest は、テストだけで使う。0 より大きいと、検索の SQL の前と、添付などを読む前の 2 回、
+	// 同じまとまりの中でその長さだけ DB を待たせる（打ち切りの場面を、本文を大量に入れずに作るため）。
+	searchSleepForTest time.Duration
 }
 
 // DB の確かめを待つ長さ。これより長くかかるなら、動いていないものとして答える。
@@ -60,6 +65,10 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	ch := &channelHandlers{auth: a, service: channelService, realtime: rt}
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
 	att := &attachmentHandlers{auth: a, service: messageService}
+	if opts.SearchTimeout <= 0 {
+		opts.SearchTimeout = defaultSearchTimeout
+	}
+	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, sleepForTest: opts.searchSleepForTest}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -71,6 +80,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("POST /api/workspaces", ws.create)
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 	mux.HandleFunc("GET /api/unread", msg.unread)
+	mux.HandleFunc("GET /api/workspaces/{id}/search", srch.search)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/read", msg.read)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)
