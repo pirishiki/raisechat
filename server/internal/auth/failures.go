@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"strconv"
 	"time"
 
@@ -35,6 +36,22 @@ const (
 	// 札を返すときに待つ長さ。返せなくても、札は期限で消えるので、長くは待たない。
 	turnReleaseTimeout = 2 * time.Second
 )
+
+// 札を返せなかったとき、返し直すまでの間（返し直しは、この数だけ）。
+// 返せないままだと、同じ ID のログインが札の期限まで待たされ、待つ長さをこえると「今はログインできません」になる。
+// 札を返す台本は何回届いても同じ結果なので、返し直しても困らない。
+// 間は、前の返す頼みの失敗が戻ってから数える（最初の失敗が戻ってから、0.1 秒・0.6 秒・2.6 秒あたり。
+// 頼みが 2 秒の待ちで失敗したときは、その分あとにずれる）。
+// 多くのログインが同時に返し直しても、同じ瞬間に Redis へ集まらないよう、間に少しばらつきを足す（turnReleaseJitter）。
+var turnReleaseRetryDelays = []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second}
+
+// 返し直しの間に足すばらつきの上限（間の、この割合まで）。
+const turnReleaseJitter = 0.5
+
+// 同時に動かす返し直しの数の上限（1 つの札の置き場ごと）。
+// Redis が遅いときに返し直しが増えすぎて、Redis をもっと遅くしないため。
+// 枠がいっぱいのときは返し直さずに記録だけ残す（札は期限で消える）。
+const turnReleaseRetrySlots = 32
 
 // ErrLoginUnavailable は、間違いの数を確かめられない・書けないので、今はログインさせられないとき
 // （機能定義書の F-02「Redis に届かないとき」）。
@@ -145,17 +162,20 @@ type FailureStore struct {
 	turnTTL  time.Duration
 	turnHold time.Duration
 	turnWait time.Duration
+	// 返し直しの枠。入れられたら返し直し、終わったら抜く（turnReleaseRetrySlots）。
+	retrySlots chan struct{}
 }
 
 // NewFailureStore は、間違いの記録の置き場を作る。
 // prefix は、記録の名前の頭（普通は DefaultRedisPrefix。テストでは、テストごとに別の頭を渡す）。
 func NewFailureStore(rdb redis.UniversalClient, prefix string) *FailureStore {
 	return &FailureStore{
-		rdb:      rdb,
-		prefix:   prefix,
-		turnTTL:  defaultTurnTTL,
-		turnHold: defaultTurnHold,
-		turnWait: defaultTurnWait,
+		rdb:        rdb,
+		prefix:     prefix,
+		turnTTL:    defaultTurnTTL,
+		turnHold:   defaultTurnHold,
+		turnWait:   defaultTurnWait,
+		retrySlots: make(chan struct{}, turnReleaseRetrySlots),
 	}
 }
 
@@ -327,22 +347,66 @@ func (t *loginTurn) clear(ctx context.Context) error {
 }
 
 // release は、札を返す。もう返していれば、何もしない。
-// 返せなくても、エラーにしない（札は期限で消える。その間、同じ ID のログインが待つだけ）。
+// 返せなくても、エラーにしない。呼んだ処理（ログインの返事）は待たせずに、裏で少し待って返し直す
+// （turnReleaseRetryDelays）。それでも返せなければ、札は期限で消える。その間、同じ ID のログインが待つ。
 func (t *loginTurn) release() {
 	if t.done {
 		return
 	}
 	t.done = true
+	// 裏の処理が、あとで書き換わるかもしれない欄（テストが期限を変える、など）を読まないよう、
+	// 返すのに要る値は、ここで全部取り出しておく。
 	f := t.store
+	req := releaseRequest{
+		rdb:     f.rdb,
+		keys:    []string{f.turnKey(t.loginID), f.doneKey(t.loginID, t.token)},
+		token:   t.token,
+		doneTTL: f.doneTTL().Milliseconds(),
+	}
+	err := req.try()
+	if err == nil || errors.Is(err, redis.ErrClosed) {
+		// 接続を閉じたあと（サーバーを止めた・テストの後片づけ）は、返し直しても届かないので、何もしない。
+		return
+	}
+	// 「その ID のログインが、しばらく待たされた」原因を、あとで追えるように残す。ID そのものは書かない。
+	slots := f.retrySlots
+	select {
+	case slots <- struct{}{}:
+	default:
+		slog.Warn("順番の札を返せませんでした。返し直しの枠がいっぱいなので、札は期限で消えます", "error", err)
+		return
+	}
+	slog.Warn("順番の札を返せませんでした。少し待って返し直します", "error", err)
+	go func() {
+		defer func() { <-slots }()
+		last := err
+		for i, delay := range turnReleaseRetryDelays {
+			// 間に 0〜turnReleaseJitter 割のばらつきを足す。
+			time.Sleep(delay + time.Duration(mathrand.Float64()*turnReleaseJitter*float64(delay)))
+			last = req.try()
+			if last == nil || errors.Is(last, redis.ErrClosed) {
+				return
+			}
+			slog.Debug("順番の札の返し直しに失敗しました", "attempt", i+1, "error", last)
+		}
+		slog.Warn("順番の札を返し直せませんでした。札は期限で消えます", "error", last)
+	}()
+}
+
+// releaseRequest は、札を返す頼みに要る値（裏で返し直すときも、同じものを使う）。
+type releaseRequest struct {
+	rdb     redis.UniversalClient
+	keys    []string
+	token   string
+	doneTTL int64
+}
+
+// try は、札を 1 回返してみる（自分の合言葉の札だけを消し、済みの印を置く。何回届いても同じ結果）。
+func (r releaseRequest) try() error {
 	// 元の ctx が終わっていても（相手がいなくなった、など）、札は返す。
 	ctx, cancel := context.WithTimeout(context.Background(), turnReleaseTimeout)
 	defer cancel()
-	if err := releaseTurnScript.Run(ctx, f.rdb,
-		[]string{f.turnKey(t.loginID), f.doneKey(t.loginID, t.token)},
-		t.token, f.doneTTL().Milliseconds()).Err(); err != nil {
-		// 「その ID のログインが、しばらく待たされた」原因を、あとで追えるように残す。ID そのものは書かない。
-		slog.Debug("順番の札を返せませんでした。札は期限で消えます", "error", err)
-	}
+	return releaseTurnScript.Run(ctx, r.rdb, r.keys, r.token, r.doneTTL).Err()
 }
 
 // runScript は、台本を動かして、返ってきた数を返す。

@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
+	"github.com/pirishiki/raisechat/server/internal/testredis"
 )
 
 // このファイルは、ログインを間違えた回数の置き場を Redis にしたあとの「Redis 特有の場面」のテスト。
@@ -293,7 +294,7 @@ func TestScene18DownAfterReadWrongPassword(t *testing.T) {
 
 // 順番の札 A：ほかの処理が同じ ID の札を持っている間、Login は待つ。札が返ると進む。
 func TestTurnAWaitsWhileHeld(t *testing.T) {
-	svc, _, _ := newTestService(t)
+	svc, _, pool := newTestService(t)
 	svc.failures.turnWait = 5 * time.Second
 	id := newID(t)
 	mustSignup(t, svc, id)
@@ -325,7 +326,128 @@ func TestTurnAWaitsWhileHeld(t *testing.T) {
 			t.Fatalf("札が返ったあとの Login が通りません: %v", err)
 		}
 	case <-time.After(4 * time.Second):
-		t.Fatal("札が返ったのに、Login が進みません")
+		// 次に揺れたときに原因を分けられるよう、札の持ち主・パスワードの計算の回数・ログインの札（sessions）の数を出す
+		// （2026-12-13 に CI で 1 回落ちた）。
+		//   札がテストのまま：札を返す処理が失敗した（返し直しも届かなかった）。
+		//   札が Login：Login が札を取ったあと（パスワードの計算・DB）で遅い。
+		//   札がなし・計算 0 回：札を取り直す前で遅い。
+		//   札がなし・計算 1 回・sessions 0：Login が記録を消して札を返したあと、sessions を入れる DB で遅い。
+		t.Fatalf("札が返ったのに、Login が進みません（札の持ち主：%s、パスワードの計算：%d 回、sessions：%d 行）",
+			turnOwner(t, svc, id, turn.token), svc.verifyCount.Load(), sessionCount(t, pool, id))
+	}
+}
+
+// turnOwner は、その ID の順番の札を今だれが持っているかを、テストの失敗の知らせ用の言葉で返す。
+func turnOwner(t *testing.T, svc *Service, loginID, testToken string) string {
+	t.Helper()
+	got, err := svc.failures.rdb.Get(context.Background(), svc.failures.turnKey(loginID)).Result()
+	switch {
+	case errors.Is(err, redis.Nil):
+		return "なし"
+	case err != nil:
+		return "読めない（" + err.Error() + "）"
+	case got == testToken:
+		return "テストのまま"
+	default:
+		return "Login"
+	}
+}
+
+// 順番の札 A2：札を返す処理が 1 回届かなかった（混雑・つなぎ直しの瞬間）。少し待って返し直すので、
+// 同じ ID のログインは、札の期限（30 秒）まで待たされずに進む（DB 設計書「3.1 Redis に置くもの」の「札を返せなかったとき」）。
+func TestTurnA2ReleaseRetriesAfterFailure(t *testing.T) {
+	svc, hook, _ := newHookedService(t)
+	svc.failures.turnWait = 3 * time.Second
+	id := newID(t)
+	mustSignup(t, svc, id)
+	ctx := context.Background()
+
+	turn, _, err := svc.failures.begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 札を返す台本だけが届かない瞬間に返す。
+	hook.failEval.Store(true)
+	turn.release()
+	if !turnExists(t, svc, id) {
+		t.Fatal("台本が届かないのに、札が消えています（失敗を作れていない）")
+	}
+	// すぐに届くようになる（最初の返し直しより前）。
+	time.Sleep(30 * time.Millisecond)
+	hook.failEval.Store(false)
+
+	start := time.Now()
+	if _, _, err := svc.Login(ctx, id, goodPassword, ""); err != nil {
+		t.Fatalf("札を返し直さず、Login が札を取れませんでした（%v 待った）: %v", time.Since(start), err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("Login が %v 待たされました（返し直しは 0.1 秒後のはず）", waited)
+	}
+}
+
+// 順番の札 A3：返し直しの枠がいっぱい（Redis が遅くて、返し直しがたまっている）。
+// 新しい返し直しは始めず（Redis にもっと頼みを集めない）、札は期限で消えるのにまかせる。
+func TestTurnA3ReleaseRetrySlotsFull(t *testing.T) {
+	svc, hook, _ := newHookedService(t)
+	id := newID(t)
+	mustSignup(t, svc, id)
+	ctx := context.Background()
+
+	turn, _, err := svc.failures.begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 枠を全部ふさぐ（ほかの返し直しが動いている形）。
+	for range cap(svc.failures.retrySlots) {
+		svc.failures.retrySlots <- struct{}{}
+	}
+	// 後片づけでは、残っている枠だけを抜く（返し直しが動いて先に抜いていても、止まって待たない）。
+	t.Cleanup(func() {
+		for {
+			select {
+			case <-svc.failures.retrySlots:
+			default:
+				return
+			}
+		}
+	})
+
+	hook.failEval.Store(true)
+	turn.release()
+	hook.failEval.Store(false)
+	// 返し直していれば、0.1〜0.15 秒後に札が消える。その 2 倍以上待っても、残ったままのはず。
+	time.Sleep(400 * time.Millisecond)
+	if !turnExists(t, svc, id) {
+		t.Error("枠がいっぱいなのに、返し直しています")
+	}
+	if n := len(svc.failures.retrySlots); n != cap(svc.failures.retrySlots) {
+		t.Errorf("枠の数が変わりました: %d", n)
+	}
+}
+
+// 順番の札 A4：接続を閉じたあと（サーバーを止めた・テストの後片づけ）に札を返す。
+// 返し直しても届かないので、返し直しを始めない（枠を使わない）。
+func TestTurnA4ReleaseAfterClosedNoRetry(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	id := newID(t)
+	mustSignup(t, svc, id)
+
+	turn, _, err := svc.failures.begin(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := redisconn.Open(testredis.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	live := svc.failures.rdb
+	svc.failures.rdb = closed
+	turn.release()
+	svc.failures.rdb = live
+
+	if n := len(svc.failures.retrySlots); n != 0 {
+		t.Errorf("閉じた接続で、返し直しを始めました（枠：%d）", n)
 	}
 }
 
