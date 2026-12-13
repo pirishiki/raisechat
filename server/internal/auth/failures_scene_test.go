@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -448,6 +451,216 @@ func TestTurnA4ReleaseAfterClosedNoRetry(t *testing.T) {
 
 	if n := len(svc.failures.retrySlots); n != 0 {
 		t.Errorf("閉じた接続で、返し直しを始めました（枠：%d）", n)
+	}
+}
+
+// setRetryDelays は、返し直しの間を、このテストの間だけ変える（auth のテストは並列に動かさない）。
+func setRetryDelays(t *testing.T, delays ...time.Duration) {
+	t.Helper()
+	saved := turnReleaseRetryDelays
+	turnReleaseRetryDelays = delays
+	t.Cleanup(func() { turnReleaseRetryDelays = saved })
+}
+
+// 順番の札 A5：サーバーを止めるとき（Shutdown）、眠っている返し直しをすぐ起こして最後に 1 回返し、終わるのを待つ。
+// 待たずに Redis を閉じると、札が期限（30 秒）まで残り、入れかえで動いているほかのサーバーで、
+// その ID のログインが「今はログインできません」になる（Claude のレビュー、PR #32）。
+func TestTurnA5ShutdownFlushesRetries(t *testing.T) {
+	svc, hook, _ := newHookedService(t)
+	// 返し直しは 10 秒眠る。Shutdown が起こさなければ、下の 3 秒では返せない。
+	setRetryDelays(t, 10*time.Second)
+	id := newID(t)
+	mustSignup(t, svc, id)
+
+	turn, _, err := svc.failures.begin(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook.failEval.Store(true)
+	turn.release()
+	hook.failEval.Store(false)
+	if !turnExists(t, svc, id) {
+		t.Fatal("台本が届かないのに、札が消えています（失敗を作れていない）")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	if !svc.failures.Shutdown(ctx) {
+		t.Errorf("Shutdown が、返し直しの終わりを待ちきれませんでした（%v）", time.Since(start))
+	}
+	if turnExists(t, svc, id) {
+		t.Error("止めたあとも、札が残っています（眠っている返し直しを起こしていない）")
+	}
+}
+
+// 順番の札 A6：止めたあとに札を返せなかったときは、返し直しを始めない（もう待つ人がいない。Redis もすぐ閉じる）。
+func TestTurnA6ReleaseAfterShutdownNoRetry(t *testing.T) {
+	svc, hook, _ := newHookedService(t)
+	id := newID(t)
+	mustSignup(t, svc, id)
+
+	turn, _, err := svc.failures.begin(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.failures.Shutdown(context.Background()) {
+		t.Fatal("返し直しがないのに、Shutdown が待ちきれませんでした")
+	}
+	hook.failEval.Store(true)
+	turn.release()
+	hook.failEval.Store(false)
+	if n := len(svc.failures.retrySlots); n != 0 {
+		t.Errorf("止めたあとに、返し直しを始めました（枠：%d）", n)
+	}
+}
+
+// 順番の札 A8：サーバーを止め始めたら（StopWaiting）、同じ ID の順番を待っているログインは、待たずに
+// 「今はログインできません」を返す。待ったままだと、止めるときの待ち（10 秒）に間に合わず、Redis が先に閉じて、
+// あとで取った札を返せず期限まで残る（Opus のレビュー、2026-12-14。ユーザーが C に決めた）。パスワードの計算はしない。
+func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	svc.failures.turnWait = 5 * time.Second
+	id := newID(t)
+	mustSignup(t, svc, id)
+
+	turn, _, err := svc.failures.begin(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.release()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Login(context.Background(), id, goodPassword, "")
+		done <- err
+	}()
+	// 待ち始めるまで少し置く。
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	svc.failures.StopWaiting()
+	select {
+	case err := <-done:
+		wantUnavailable(t, err)
+		if waited := time.Since(start); waited > time.Second {
+			t.Errorf("止め始めてから %v 待ちました（すぐ返すはず）", waited)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("止め始めたのに、ログインが順番を待ち続けています")
+	}
+	if n := svc.verifyCount.Load(); n != 0 {
+		t.Errorf("パスワードの計算をしました: %d 回", n)
+	}
+	// 2 回呼んでもよい。止めたあとに来たログインも、待たずに返す。
+	svc.failures.StopWaiting()
+	start = time.Now()
+	_, _, err = svc.Login(context.Background(), id, goodPassword, "")
+	wantUnavailable(t, err)
+	if waited := time.Since(start); waited > time.Second {
+		t.Errorf("止めたあとのログインが %v 待ちました", waited)
+	}
+}
+
+// lockedBuffer は、いくつもの流れから同時に書かれてもよい、記録の受け皿。
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) lines(substr string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for _, l := range strings.Split(b.buf.String(), "\n") {
+		if strings.Contains(l, substr) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// captureLogs は、このテストの間だけ、サーバーの記録（slog）を受け皿に書く。
+func captureLogs(t *testing.T) *lockedBuffer {
+	t.Helper()
+	b := &lockedBuffer{}
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(b, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+	return b
+}
+
+// 順番の札 A7：返し直しの枠がいっぱいの間、札を返せなかった知らせは、1 分に 1 回まで（Redis が遅い間に、
+// 失敗のたびに 1 行ずつ出て、記録が読めなくならない。Claude のレビュー、PR #32）。
+// 省いた数は、次に出す知らせに書く（どれだけ起きたかは分かる）。
+func TestTurnA7FullWarnLimited(t *testing.T) {
+	svc, hook, _ := newHookedService(t)
+	logs := captureLogs(t)
+	for range cap(svc.failures.retrySlots) {
+		svc.failures.retrySlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for {
+			select {
+			case <-svc.failures.retrySlots:
+			default:
+				return
+			}
+		}
+	})
+	const full = "返し直しの枠がいっぱい"
+	failOnce := func() {
+		t.Helper()
+		id := newID(t)
+		turn, _, err := svc.failures.begin(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hook.failEval.Store(true)
+		turn.release()
+		hook.failEval.Store(false)
+	}
+
+	for range 3 {
+		failOnce()
+	}
+	if got := logs.lines(full); len(got) != 1 {
+		t.Fatalf("枠がいっぱいの知らせ = %d 行、1 分の間は 1 行のはず: %v", len(got), got)
+	}
+	// 間を過ぎたら、また出す。そのとき、省いた 2 回を書く。
+	svc.failures.warnFull.every = 50 * time.Millisecond
+	time.Sleep(60 * time.Millisecond)
+	failOnce()
+	got := logs.lines(full)
+	if len(got) != 2 {
+		t.Fatalf("間を過ぎたあとの知らせ = %d 行、2 行のはず: %v", len(got), got)
+	}
+	if !strings.Contains(got[1], "skipped=2") {
+		t.Errorf("省いた数が書かれていません: %s", got[1])
+	}
+
+	// 次の知らせが来ないまま止めるときは、省いた数を書き出してから終わる（記録から黙って消えない）。
+	svc.failures.warnFull.every = time.Hour
+	failOnce()
+	failOnce()
+	if !svc.failures.Shutdown(context.Background()) {
+		t.Fatal("返し直しがないのに、Shutdown が待ちきれませんでした")
+	}
+	got = logs.lines(full)
+	if len(got) != 3 || !strings.Contains(got[2], "止める前の 1 分に省いた数") || !strings.Contains(got[2], "skipped=2") {
+		t.Errorf("止めるときに、省いた数を書き出していません: %v", got)
+	}
+	// 書き出したあとに来た知らせは、絞らずに毎回出す（次がないので、絞ると黙って消える）。
+	// 止めたあとの release は、枠の道の前に「止めている途中」の道へ進むので、見張りを直接呼んで確かめる
+	// （止めるときの 5 秒で待ちきれずに残った返し直しが、あとで出す知らせの形）。
+	svc.failures.warnFull.warn("error", "止めたあと 1")
+	svc.failures.warnFull.warn("error", "止めたあと 2")
+	if got = logs.lines(full); len(got) != 5 {
+		t.Errorf("止めたあとの知らせ = %d 行、5 行のはず（毎回出す）: %v", len(got), got)
 	}
 }
 

@@ -67,7 +67,8 @@ func run() error {
 	}
 	cancelPing()
 
-	authService, err := auth.NewService(pool, auth.NewFailureStore(rdb, auth.DefaultRedisPrefix), auth.DefaultHashParams, time.Now)
+	failures := auth.NewFailureStore(rdb, auth.DefaultRedisPrefix)
+	authService, err := auth.NewService(pool, failures, auth.DefaultHashParams, time.Now)
 	if err != nil {
 		return err
 	}
@@ -127,6 +128,11 @@ func run() error {
 		slog.Info("止める合図を受けました。処理中の呼び出しが終わるのを待ちます")
 	}
 
+	// 同じ ID の順番を待っているログインに、待つのをやめさせる（待たずに「今はログインできません」）。
+	// 待ったまま下の Shutdown の 10 秒に間に合わないと、Redis が先に閉じて、あとで取った札が期限まで残る
+	// （DB 設計書「3.1 Redis に置くもの」）。
+	failures.StopWaiting()
+
 	// つなぎっぱなしの線を、先に全部閉じる。下の Shutdown は、普通の呼び出しが終わるのは待つが、
 	// つなぎっぱなしの線は待たないし、閉じもしない。閉じられた画面は、自分でつなぎ直す（機能定義書の 2.1）。
 	hub.Shutdown()
@@ -135,6 +141,21 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	shutdownErr := srv.Shutdown(shutdownCtx)
+
+	// ログインの順番の札の返し直し（裏で動いているもの）を、すぐ起こして最後に 1 回返させ、最大 5 秒待つ。
+	// 待たずに Redis を閉じると、返せなかった札が期限（30 秒）まで残り、入れかえで動いているほかのサーバーで、
+	// その ID のログインが「今はログインできません」になる（DB 設計書「3.1 Redis に置くもの」）。
+	// 1 回返すのは 2 秒までなので、5 秒あれば足りる。上の Shutdown のあとに呼ぶのは、新しいログインがもう来ないため。
+	// 下の「線が閉じ終わるのを待つ」（これも最大 5 秒）と同時に待つ（止めるのにかかる時間を、のばさないため）。
+	releaseDone := make(chan struct{})
+	go func() {
+		defer close(releaseDone)
+		releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelRelease()
+		if !failures.Shutdown(releaseCtx) {
+			slog.Warn("ログインの順番の札の返し直しが終わりません。待たずに止めます")
+		}
+	}()
 
 	// つなぎっぱなしの線が、閉じる番号（1001）を書き終えるのを、最大 5 秒待つ。
 	// 待たずにプログラムを終えると、画面には番号が届かず、「急に切れた」としか見えない。
@@ -145,6 +166,8 @@ func run() error {
 	if !hub.Wait(waitCtx) {
 		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
 	}
+	// 札の返し直しの待ち（最大 5 秒。上と同時に始めた）が終わってから、先へ進む（このあと、Redis を閉じるため）。
+	<-releaseDone
 
 	// 添付の片づけが終わるのを、最大 25 秒待つ（置き場の呼び出しは止める合図で切れる。そのあとの後始末の文は、
 	// 1 つ 10 秒まで）。待ちきれなくても、取った行は期限（1 時間）のあとに、次の起動の片づけが取り直す。

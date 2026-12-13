@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	mathrand "math/rand/v2"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -164,18 +165,167 @@ type FailureStore struct {
 	turnWait time.Duration
 	// 返し直しの枠。入れられたら返し直し、終わったら抜く（turnReleaseRetrySlots）。
 	retrySlots chan struct{}
+	// 裏で動いている返し直しの見張り（サーバーを止めるときに、起こして終わるのを待つ。Shutdown）。
+	retries *releaseRetries
+	// 札を返せなかった知らせ（種類ごと）。Redis が遅い間に、失敗のたびに 1 行ずつ出て記録が読めなくならないよう、
+	// 1 分に 1 回までにする（releaseWarnEvery）。止めている途中の「返し直しません」は、止めるときだけで数が少ないので絞らない。
+	warnRetry, warnFull, warnGiveUp, warnLastTry *logLimiter
+	// 閉じたら、順番を待っているログインは待つのをやめる（StopWaiting）。
+	stopWait     chan struct{}
+	stopWaitOnce sync.Once
+}
+
+// releaseWarnLimiters は、札を返せなかった知らせの見張りを全部返す（止めるときに、省いた数を書き出すため）。
+func (f *FailureStore) releaseWarnLimiters() []*logLimiter {
+	return []*logLimiter{f.warnRetry, f.warnFull, f.warnGiveUp, f.warnLastTry}
+}
+
+// 札を返せなかった知らせを出す間（同じ種類は、この間に 1 回まで）。
+const releaseWarnEvery = time.Minute
+
+// logLimiter は、同じ知らせ（msg）を出しすぎないための見張り。every の間に 1 回だけ出し、その間に省いた数は、
+// 次に出す知らせに skipped として書く（どれだけ起きたかは分かる）。次が来ないまま止めるときは、flush で書き出す。
+// いくつもの流れから同時に呼んでよい。
+type logLimiter struct {
+	msg     string
+	mu      sync.Mutex
+	every   time.Duration
+	last    time.Time
+	skipped int
+	// flush のあとは true。止めたあとに来た知らせは、次がないので絞らずに毎回出す（黙って消さない）。
+	flushed bool
+}
+
+func newLogLimiter(every time.Duration, msg string) *logLimiter {
+	return &logLimiter{msg: msg, every: every}
+}
+
+// flush は、省いたままの数があれば、知らせを 1 行出して書き出す（サーバーを止めるとき。次の知らせが来ないため）。
+func (l *logLimiter) flush() {
+	l.mu.Lock()
+	skipped := l.skipped
+	l.skipped = 0
+	l.flushed = true
+	l.mu.Unlock()
+	if skipped > 0 {
+		slog.Warn(l.msg+"（止める前の 1 分に省いた数）", "skipped", skipped)
+	}
+}
+
+// warn は、間を過ぎていれば知らせを出し、過ぎていなければ数だけ数える。
+func (l *logLimiter) warn(args ...any) {
+	msg := l.msg
+	l.mu.Lock()
+	now := time.Now()
+	if !l.flushed && !l.last.IsZero() && now.Sub(l.last) < l.every {
+		l.skipped++
+		l.mu.Unlock()
+		return
+	}
+	skipped := l.skipped
+	l.skipped = 0
+	l.last = now
+	l.mu.Unlock()
+	if skipped > 0 {
+		args = append(args, "skipped", skipped)
+	}
+	slog.Warn(msg, args...)
+}
+
+// releaseRetries は、裏で動いている返し直しの見張り。
+//
+// 止める（stop）と、眠っている返し直しはすぐ起きて最後に 1 回だけ返し、終わる。止めたあとは、新しい返し直しを始めない。
+// 数える（wg）のを足すのは、止めていないのを鍵（mu）の中で確かめてからだけ。だから、止めて待ち始めたあとに
+// 数が増えることはない（sync.WaitGroup の決まり：待っている間に 0 から足してはいけない）。
+type releaseRetries struct {
+	mu      sync.Mutex
+	stopped bool
+	stop    chan struct{}
+	wg      sync.WaitGroup
+}
+
+// begin は、返し直しを 1 つ始めてよいかを答える（止めていなければ数に足す）。true なら、終わったら end を呼ぶ。
+func (r *releaseRetries) begin() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
+	r.wg.Add(1)
+	return true
+}
+
+func (r *releaseRetries) end() { r.wg.Done() }
+
+// sleep は、d だけ眠る。止められたら、すぐ起きて true を返す。
+func (r *releaseRetries) sleep(d time.Duration) (stopping bool) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return false
+	case <-r.stop:
+		return true
+	}
+}
+
+// Shutdown は、裏で動いている札の返し直しを止める。眠っているものはすぐ起こして最後に 1 回だけ返させ、
+// 全部が終わるのを ctx が終わるまで待つ。終わりきったら true。止めたあとに札を返せなかったときは、返し直さない。
+// サーバーを止めるとき、Redis との接続を閉じる前に呼ぶ（閉じてからでは、返し直しが届かず、札が期限まで残る）。
+// 2 回呼んでもよい。
+func (f *FailureStore) Shutdown(ctx context.Context) bool {
+	r := f.retries
+	r.mu.Lock()
+	if !r.stopped {
+		r.stopped = true
+		close(r.stop)
+	}
+	r.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	finished := true
+	select {
+	case <-done:
+	case <-ctx.Done():
+		finished = false
+	}
+	// 省いたままの知らせの数を書き出す（このあとは次の知らせが来ないので、書かないと記録から黙って消える）。
+	for _, l := range f.releaseWarnLimiters() {
+		l.flush()
+	}
+	return finished
+}
+
+// StopWaiting は、同じ ID の順番を待っているログインに、待つのをやめさせる（待たずに「今はログインできません」を返す）。
+// このあとに来たログインも、札が空いていなければ待たない（空いていれば取って進む）。2 回呼んでもよい。
+//
+// サーバーを止めるとき、呼び出しを止める（http.Server.Shutdown）より前に呼ぶ。待ったままだと、止めるときの待ち
+// （10 秒）に間に合わず、Redis が先に閉じる。そのあとで札を取って返そうとしても届かず、札が期限（30 秒）まで残って、
+// 入れかえで動いているほかのサーバーで、その ID のログインが「今はログインできません」になる。
+// 待っていたログインは札を持っていないので、返さなくてよい。利用者がもう一度押せば、新しいサーバーで入れる。
+func (f *FailureStore) StopWaiting() {
+	f.stopWaitOnce.Do(func() { close(f.stopWait) })
 }
 
 // NewFailureStore は、間違いの記録の置き場を作る。
 // prefix は、記録の名前の頭（普通は DefaultRedisPrefix。テストでは、テストごとに別の頭を渡す）。
 func NewFailureStore(rdb redis.UniversalClient, prefix string) *FailureStore {
 	return &FailureStore{
-		rdb:        rdb,
-		prefix:     prefix,
-		turnTTL:    defaultTurnTTL,
-		turnHold:   defaultTurnHold,
-		turnWait:   defaultTurnWait,
-		retrySlots: make(chan struct{}, turnReleaseRetrySlots),
+		rdb:         rdb,
+		prefix:      prefix,
+		turnTTL:     defaultTurnTTL,
+		turnHold:    defaultTurnHold,
+		turnWait:    defaultTurnWait,
+		retrySlots:  make(chan struct{}, turnReleaseRetrySlots),
+		retries:     &releaseRetries{stop: make(chan struct{})},
+		stopWait:    make(chan struct{}),
+		warnRetry:   newLogLimiter(releaseWarnEvery, "順番の札を返せませんでした。少し待って返し直します"),
+		warnFull:    newLogLimiter(releaseWarnEvery, "順番の札を返せませんでした。返し直しの枠がいっぱいなので、札は期限で消えます"),
+		warnGiveUp:  newLogLimiter(releaseWarnEvery, "順番の札を返し直せませんでした。札は期限で消えます"),
+		warnLastTry: newLogLimiter(releaseWarnEvery, "止める前の最後の返し直しも失敗しました。札は期限で消えます"),
 	}
 }
 
@@ -250,6 +400,10 @@ func (f *FailureStore) begin(ctx context.Context, loginID string) (*loginTurn, f
 			// 待っている間に、相手がいなくなった。
 			timer.Stop()
 			return nil, failureRecord{}, ctx.Err()
+		case <-f.stopWait:
+			// サーバーを止め始めた。札を持っていないので、返さずに終わる（StopWaiting）。
+			timer.Stop()
+			return nil, failureRecord{}, unavailable("順番の札を取れません", errors.New("サーバーを止めています"))
 		case <-timer.C:
 		}
 	}
@@ -369,27 +523,43 @@ func (t *loginTurn) release() {
 		return
 	}
 	// 「その ID のログインが、しばらく待たされた」原因を、あとで追えるように残す。ID そのものは書かない。
+	retries := f.retries
+	if !retries.begin() {
+		slog.Warn("順番の札を返せませんでした。サーバーを止めている途中なので返し直しません。札は期限で消えます", "error", err)
+		return
+	}
 	slots := f.retrySlots
 	select {
 	case slots <- struct{}{}:
 	default:
-		slog.Warn("順番の札を返せませんでした。返し直しの枠がいっぱいなので、札は期限で消えます", "error", err)
+		// 知らせを先に出してから、数を減らす（減らしたあとだと、止めるときの書き出し（Shutdown）が先に済み、
+		// この知らせが数えられたまま書かれないことがある）。
+		f.warnFull.warn("error", err)
+		retries.end()
 		return
 	}
-	slog.Warn("順番の札を返せませんでした。少し待って返し直します", "error", err)
+	f.warnRetry.warn("error", err)
+	// 間の一覧と知らせの見張りも、ここで取り出しておく（裏の処理が、テストの書き換えと重ならないように）。
+	delays := turnReleaseRetryDelays
+	giveUp, lastTry := f.warnGiveUp, f.warnLastTry
 	go func() {
+		defer retries.end()
 		defer func() { <-slots }()
 		last := err
-		for i, delay := range turnReleaseRetryDelays {
-			// 間に 0〜turnReleaseJitter 割のばらつきを足す。
-			time.Sleep(delay + time.Duration(mathrand.Float64()*turnReleaseJitter*float64(delay)))
+		for i, delay := range delays {
+			// 間に 0〜turnReleaseJitter 割のばらつきを足す。止められたら、すぐ起きて最後に 1 回だけ返す。
+			stopping := retries.sleep(delay + time.Duration(mathrand.Float64()*turnReleaseJitter*float64(delay)))
 			last = req.try()
 			if last == nil || errors.Is(last, redis.ErrClosed) {
 				return
 			}
+			if stopping {
+				lastTry.warn("error", last)
+				return
+			}
 			slog.Debug("順番の札の返し直しに失敗しました", "attempt", i+1, "error", last)
 		}
-		slog.Warn("順番の札を返し直せませんでした。札は期限で消えます", "error", last)
+		giveUp.warn("error", last)
 	}()
 }
 
