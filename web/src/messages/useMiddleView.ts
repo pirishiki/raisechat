@@ -166,7 +166,8 @@ function createMiddleFlags(
     // phase が null は、見た目を変えない（画面が消えて読み込みをやめた・一覧をもう置き換えた）。
     // change.hasNewer を渡すのは、途中を出している（middle）ときだけ（呼ぶ側が確かめる）。一覧が ready でないと
     // 一覧は変わらないのに印だけ変わり、食いちがうため。開発中・テストでは、守られていなければ止める。
-    endPage(side: PageSide, pageGeneration: number, phase: 'idle' | 'error' | null, change: PageChange = {}) {
+    // 本番では止めずに、hasNewer を印にも一覧にも使わない（どちらも変えなければ、食いちがわない）。
+    endPage(side: PageSide, pageGeneration: number, phase: 'idle' | 'error' | null, given: PageChange = {}) {
       if (pageGeneration !== generation) {
         return
       }
@@ -174,11 +175,16 @@ function createMiddleFlags(
       if (phase === null) {
         return
       }
+      let change = given
       if (change.hasNewer !== undefined) {
-        if (import.meta.env.DEV && !middle) {
-          throw new FlagsMisuseError('途中でないのに endPage で hasNewer を渡した。呼ぶ前に flags.middle を確かめる')
+        if (middle) {
+          middle = change.hasNewer
+        } else {
+          if (import.meta.env.DEV) {
+            throw new FlagsMisuseError('途中でないのに endPage で hasNewer を渡した。呼ぶ前に flags.middle を確かめる')
+          }
+          change = { ...change, hasNewer: undefined }
         }
-        middle = change.hasNewer
       }
       setList((prev) => {
         if (prev.status !== 'ready') {
