@@ -17,7 +17,13 @@ export function ThreadPane({
   onClose,
   onChannelsStale,
   onStartedDm,
+  jumpTo = null,
+  onJumpSettled,
 }: {
+  // 検索の結果から返信へ移ったときの、その返信の通し番号（場所の thread_at。F-19・Q-243）。
+  jumpTo?: number | null
+  // 途中を出すのをやめたとき。外側が、場所から thread_at を外す。
+  onJumpSettled?: () => void
   user: User
   workspaceId: number
   // チャンネルのとき：名前・プライベートか・入っているか。DM のときは、名前の代わりに dmPartner の表示名を出す。
@@ -92,6 +98,8 @@ export function ThreadPane({
         onFocusHeading={focusHeading}
         onChannelsStale={onChannelsStale}
         onStartedDm={onStartedDm}
+        jumpTo={jumpTo}
+        onJumpSettled={onJumpSettled}
       />
     </aside>
   )

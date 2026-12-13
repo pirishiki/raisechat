@@ -54,6 +54,62 @@ function parseId(raw: string | undefined): number | null {
   return Number(raw)
 }
 
+// ---- 検索の結果から移る場所（F-19「途中を出している会話の列」・Q-239） ----
+// 本流は ?at=通し番号、スレッドの返信は ?thread=親&thread_at=返信の通し番号。
+// 受け付けるのは、0 で始まらない数字だけで 16 けたまで（17 けた以上・前後の空白・全角の数字・同じ名前が 2 つは、形が違う）。
+const JUMP_PATTERN = /^[1-9][0-9]{0,15}$/
+function parseJumpParam(params: URLSearchParams, name: string): number | null | 'invalid' {
+  const all = params.getAll(name)
+  if (all.length === 0) {
+    return null
+  }
+  if (all.length !== 1 || !JUMP_PATTERN.test(all[0])) {
+    return 'invalid'
+  }
+  // 画面は番号を数として扱うので、正しく扱える大きさ（9007199254740991）を超えると丸まり、黙って別の番号になる。
+  // その大きさまでだけを受け付ける（16 けたでも、それより大きいものは形が違うものと同じ扱い。Q-245）。
+  const value = Number(all[0])
+  return Number.isSafeInteger(value) ? value : 'invalid'
+}
+
+// 場所に付ける印（location.state）。
+//   jumpSettled：会話の列が自分で at（thread_at）を外した（最新まで届いた）。部品を作り直さない。
+//     値は、外した列ごとの、外したときの列の印（JumpTrack の token）。その場限りにするため、今の列の印と同じときだけ効かせる
+//     （本流とスレッドが続けて外したときも、両方の印が残るように、列ごとに持つ）。
+//     （あとで「戻る・進む」でこの履歴に着いたときは、ふつうの「at のない場所」として最新を読み直す。F-19）。
+//   jumpNonce：同じ場所をもう一度開いた（検索の結果をもう一度押した）。作り直して、もう一度目立たせる（Q-242）。
+type JumpLocationState = { jumpSettled?: { at?: string; thread_at?: string }; jumpNonce?: string } | null
+
+// 会話の列（スレッドの列）を作り直すかを決める印（key に使う）。
+// 作り直すのは：移る先が変わった・同じ所をもう一度開いた・途中を見ている会話で、at のない場所へ人が移った（最新を読み直す。Q-239）。
+// 自分で at を外したとき（jumpSettled）は作り直さない（作り直すと読み直しになり、見ていた所が消える）。
+// scope は、会話（スレッドなら会話と親）。scope が変わったら、いつも作り直す。
+type JumpTrack = { scope: string; at: number | null; token: string; nonce: string | undefined }
+function trackJump(
+  track: JumpTrack,
+  scope: string,
+  at: number | null,
+  state: JumpLocationState,
+  locationKey: string,
+  name: 'at' | 'thread_at',
+): JumpTrack {
+  const nonce = state?.jumpNonce
+  if (track.scope !== scope) {
+    return { scope, at, token: at === null ? 'latest' : `at-${locationKey}`, nonce }
+  }
+  if (at !== null) {
+    if (at !== track.at || (nonce !== undefined && nonce !== track.nonce)) {
+      return { scope, at, token: `at-${locationKey}`, nonce }
+    }
+    return track
+  }
+  if (track.at === null) {
+    return track
+  }
+  return state?.jumpSettled?.[name] === track.token ? { ...track, at: null } : { scope, at: null, token: `latest-${locationKey}`, nonce: undefined }
+}
+const NO_JUMP: JumpTrack = { scope: '', at: null, token: 'latest', nonce: undefined }
+
 // スマホの幅（768px より小さい）か。幅が変わったら、出し直す（スレッドの列を、会話の列の代わりに出すか。Q-118）。
 const NARROW_QUERY = '(max-width: 767px)'
 function useNarrowScreen(): boolean {
@@ -622,6 +678,77 @@ function WorkspaceView({
   // 足した直後はまだ分からない（null）ので、その場所を描いたときに下の useLayoutEffect で入れる。
   const location = useLocation()
   const pushedThreadRef = useRef<{ conversationId: number; threadId: number; key: string | null } | null>(null)
+
+  // ---- 検索の結果から移る場所（F-19・Q-239） ----
+  const atParam = parseJumpParam(searchParams, 'at')
+  const threadAtParam = parseJumpParam(searchParams, 'thread_at')
+  const jumpAt = typeof atParam === 'number' ? atParam : null
+  const threadJumpAt = threadId !== null && typeof threadAtParam === 'number' ? threadAtParam : null
+  const jumpState = (location.state ?? null) as JumpLocationState
+  // 形の違う at・thread_at と、thread のない thread_at は、ないものとしてふつうに開き、場所から外す（戻るの履歴は増やさない）。
+  const dropAt = atParam === 'invalid'
+  const dropThreadAt = threadAtParam !== null && (threadAtParam === 'invalid' || threadId === null)
+  useEffect(() => {
+    if (!dropAt && !dropThreadAt) {
+      return
+    }
+    const next = new URLSearchParams(searchParams)
+    if (dropAt) {
+      next.delete('at')
+    }
+    if (dropThreadAt) {
+      next.delete('thread_at')
+    }
+    const query = next.toString()
+    navigate({ pathname: location.pathname, search: query === '' ? '' : `?${query}` }, { replace: true, state: location.state })
+  }, [dropAt, dropThreadAt, searchParams, navigate, location.pathname, location.state])
+  // 会話の列・スレッドの列を作り直すかの印（上の trackJump）。場所が変わったら、描く途中で合わせ直す
+  // （React の「前の描画の値と比べて、描く途中で状態を合わせる」形。同じ入力なら trackJump は同じものを返すので、繰り返さない）。
+  const [mainJump, setMainJump] = useState<JumpTrack>(NO_JUMP)
+  const nextMainJump = trackJump(mainJump, `c${conversationId ?? 0}`, jumpAt, jumpState, location.key, 'at')
+  if (nextMainJump !== mainJump) {
+    setMainJump(nextMainJump)
+  }
+  const mainJumpToken = nextMainJump.token
+  const [threadJump, setThreadJump] = useState<JumpTrack>(NO_JUMP)
+  const nextThreadJump = trackJump(threadJump, `c${conversationId ?? 0}-t${threadId ?? 0}`, threadJumpAt, jumpState, location.key, 'thread_at')
+  if (nextThreadJump !== threadJump) {
+    setThreadJump(nextThreadJump)
+  }
+  const threadJumpToken = nextThreadJump.token
+  // 今の列の印の写し（at を外すときに、印に入れる）。
+  const jumpTokensRef = useRef({ at: mainJumpToken, thread_at: threadJumpToken })
+  useLayoutEffect(() => {
+    jumpTokensRef.current = { at: mainJumpToken, thread_at: threadJumpToken }
+  }, [mainJumpToken, threadJumpToken])
+  // 今の場所の写し（会話の列が、あとから at を外すときに使う）。
+  const searchRef = useRef({ pathname: location.pathname, search: location.search, state: jumpState })
+  useLayoutEffect(() => {
+    searchRef.current = { pathname: location.pathname, search: location.search, state: jumpState }
+  }, [location.pathname, location.search, jumpState])
+  // 会話の列が、途中を出すのをやめた（最新まで届いた・最新を読み直した）。場所から at（thread_at）を外す。
+  // 印（jumpSettled）を付けて、列を作り直さない。戻るの履歴は増やさない。
+  const settleJumpParam = useCallback(
+    (name: 'at' | 'thread_at') => {
+      const { pathname, search, state: prev } = searchRef.current
+      const next = new URLSearchParams(search)
+      if (!next.has(name)) {
+        return
+      }
+      next.delete(name)
+      const query = next.toString()
+      // 本流とスレッドが、描き直しを挟まずに続けて外したとき：2 つ目は 1 つ目の結果（場所と印）から続ける。
+      // 写しが古いままだと、1 つ目が外した at が場所に戻り、1 つ目の印も消えて列が作り直される（読み直しで見ていた所が消える）。
+      const state: JumpLocationState = { jumpSettled: { ...prev?.jumpSettled, [name]: jumpTokensRef.current[name] } }
+      const nextSearch = query === '' ? '' : `?${query}`
+      searchRef.current = { pathname, search: nextSearch, state }
+      navigate({ pathname, search: nextSearch }, { replace: true, state })
+    },
+    [navigate],
+  )
+  const settleMainJump = useCallback(() => settleJumpParam('at'), [settleJumpParam])
+  const settleThreadJump = useCallback(() => settleJumpParam('thread_at'), [settleJumpParam])
+
   useLayoutEffect(() => {
     const pushed = pushedThreadRef.current
     if (pushed !== null && pushed.key === null && pushed.conversationId === conversationId && pushed.threadId === threadId) {
@@ -642,7 +769,9 @@ function WorkspaceView({
       // （閉じたあとの「戻る」で、前のスレッドが開き直さないように）。
       const opening = threadId === null
       const pushed = pushedThreadRef.current
-      navigate(`/w/${workspaceId}/c/${convId}?thread=${messageId}`, { replace: !opening })
+      // 本流の途中を見ているときは、at を残す（スレッドを閉じたら、同じ途中に戻る。Q-239）。
+      const keepAt = convId === conversationId && jumpAt !== null ? `at=${jumpAt}&` : ''
+      navigate(`/w/${workspaceId}/c/${convId}?${keepAt}thread=${messageId}`, { replace: !opening })
       if (opening) {
         pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
       } else if (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) {
@@ -650,7 +779,7 @@ function WorkspaceView({
         pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
       }
     },
-    [navigate, workspaceId, conversationId, threadId, location.key],
+    [navigate, workspaceId, conversationId, threadId, location.key, jumpAt],
   )
   const closeThread = useCallback(
     (convId: number) => {
@@ -669,10 +798,13 @@ function WorkspaceView({
         navigate(-1)
       } else {
         // リンク・読み込み直し・履歴のメニューで飛んで開いた（1 つ前が、この会話とは限らない）。置き換えて閉じる。
-        navigate(`/w/${workspaceId}/c/${convId}`, { replace: true })
+        // thread と thread_at だけを外し、本流の at は残す（本流は途中のまま。Q-239）。
+        // 自分で外すので、本流の列は作り直さない（jumpSettled ではないが、at は変わらないので作り直しにならない）。
+        const keepAt = convId === conversationId && jumpAt !== null ? `?at=${jumpAt}` : ''
+        navigate(`/w/${workspaceId}/c/${convId}${keepAt}`, { replace: true })
       }
     },
-    [navigate, workspaceId, threadId, location.key],
+    [navigate, workspaceId, threadId, location.key, conversationId, jumpAt],
   )
   // 閉じたあとのフォーカス（F-14「押したものが消えるとき」）：押したボタン → 本流のメッセージの枠 → 入力欄 → 会話の名前。
   // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、次の行き先へ。
@@ -714,6 +846,40 @@ function WorkspaceView({
     const next = button ?? region ?? input ?? mainHeadingRef.current ?? root
     next?.focus()
   })
+
+  // ---- 場所が替わって、フォーカスのあったものが消えたとき（F-11「押したものが消えるとき」） ----
+  // 戻る・進む（検索の結果から移った行にフォーカスがあるまま「戻る」など）で、会話の列・スレッドの列が作り直されると、
+  // フォーカスのあった行・入力欄が消えて、フォーカスがどこにもなくなる。そのときだけ、会話の名前（見出し）へ移す。
+  // 一覧の列のリンクを押して移ったときは、押したリンクにフォーカスが残るので、何もしない。
+  // スレッドを閉じたときの行き先（すぐ上）を先に決めたいので、その layout effect より後に置く（同じ部品の中では、宣言の順に動く）。
+  const lastFocusRef = useRef<Element | null>(null)
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element) {
+        lastFocusRef.current = event.target
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
+  useLayoutEffect(() => {
+    const last = lastFocusRef.current
+    // 最後にフォーカスのあったものがまだ画面にある・ほかの所にフォーカスがある（列の中の部品が自分で移した）ときは、触らない。
+    if (last === null || last.isConnected) {
+      return
+    }
+    const active = document.activeElement
+    if (active !== null && active !== document.body) {
+      return
+    }
+    const mainSection = mainRef.current
+    if (mainSection !== null && !mainSection.hidden) {
+      ;(mainHeadingRef.current ?? mainSection).focus()
+    } else {
+      // スマホの幅で、会話の列が隠れて、スレッドの列だけが出ているときは、スレッドの見出しへ。
+      document.querySelector<HTMLElement>('.ws-thread h2')?.focus()
+    }
+  }, [location.key])
 
   // 全員のチャンネルへ移す（開いていたチャンネルが消えた・抜けた）。notice は、そのときに出した知らせ。
   const goGeneral = useCallback(
@@ -1084,7 +1250,9 @@ function WorkspaceView({
       thread = (
         <ThreadPane
           // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
-          key={`thread-${conversation.id}-${threadId}`}
+          key={`thread-${conversation.id}-${threadId}-${threadJumpToken}`}
+          jumpTo={threadJumpAt}
+          onJumpSettled={settleThreadJump}
           user={user}
           workspaceId={workspaceId}
           conversation={conversation}
@@ -1098,7 +1266,9 @@ function WorkspaceView({
     } else if (threadId !== null && dm !== null) {
       thread = (
         <ThreadPane
-          key={`thread-${dm.id}-${threadId}`}
+          key={`thread-${dm.id}-${threadId}-${threadJumpToken}`}
+          jumpTo={threadJumpAt}
+          onJumpSettled={settleThreadJump}
           user={user}
           workspaceId={workspaceId}
           // DM は、いつも入っている。名前は使わず、dmPartner の表示名を出す。
@@ -1134,7 +1304,9 @@ function WorkspaceView({
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
-            key={`messages-${conversation.id}`}
+            key={`messages-${conversation.id}-${mainJumpToken}`}
+            jumpTo={jumpAt}
+            onJumpSettled={settleMainJump}
             user={user}
             workspaceId={workspaceId}
             conversationId={conversation.id}
@@ -1162,7 +1334,9 @@ function WorkspaceView({
           <DmHeader key={`dm-header-${dm.id}`} dm={dm} headingRef={mainHeadingRef} />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
-            key={`messages-${dm.id}`}
+            key={`messages-${dm.id}-${mainJumpToken}`}
+            jumpTo={jumpAt}
+            onJumpSettled={settleMainJump}
             user={user}
             workspaceId={workspaceId}
             conversationId={dm.id}

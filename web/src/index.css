@@ -10,6 +10,8 @@
   --accent-text: #14100a;
   --link: #6cb6ff;
   --danger: #ffb3b3;
+  /* 検索の結果から移った先を目立たせる地（F-19。上の文字の色は、どれも 4.5 以上。テストで測る）。 */
+  --jump-bg: #1d3247;
 
   color-scheme: dark;
   font-family: 'Noto Sans JP', system-ui, sans-serif;
@@ -500,6 +502,49 @@ button.secondary {
   align-self: center;
 }
 
+/* 途中を出している間の、一番下の「さらに新しいメッセージを読み込む」（F-19）。古い分のボタンと同じ形。 */
+.msg-newer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 0;
+}
+
+/* 途中を出している間の「最新のメッセージへ」。入力欄（「参加する」）のすぐ上に置く（F-19）。 */
+/* 移った先が見つからなかったときの文と「閉じる」（F-19・Q-241）。スクロールする枠の外（すぐ上）に置くので、
+   枠の中と同じ左右の余白を付け、文と「閉じる」を横に並べる（細い列では「閉じる」が次の行へ回る）。 */
+.msg-notice.jump-missing {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 16px 0;
+}
+
+.msg-notice.jump-missing p {
+  margin: 0;
+}
+
+.msg-latest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding: 8px 16px 0;
+}
+
+/* 検索の結果から移った先（3 秒。F-19「出し方」）。背景の色と、枠の線（画面の色を高いコントラストにしている人にも見える）。
+   3 秒たったら、そのまま外す。色が薄れていく動きは付けない（アプリのほかの所にも動きがないため。Q-246）。 */
+/* 移った先の行にはフォーカスがあるので、フォーカス中・マウスを乗せたとき・自分宛ての行の色より強く付ける。 */
+.msg.msg-jump,
+.msg.msg-jump:hover,
+.msg.msg-jump:focus-within {
+  background: var(--jump-bg);
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
 .msg-list {
   list-style: none;
   margin: 0;
@@ -906,6 +951,19 @@ button.secondary {
   .msg-active .msg-actions {
     pointer-events: auto;
   }
+}
+
+/* 広い幅のスレッドの列は細く、右上に重ねると短い返信の本文が全部隠れる。箱を行のすぐ上（箱の下の端が行の上の端）に出して、
+   その行の本文を隠さない（続けて送った行は低いので、1 つ上の行の右側に重なる。箱には背景があるので、重なっても読める。Q-244）。
+   スマホの幅は下の決まり（本文の下）。 */
+.ws-thread .msg-actions {
+  top: auto;
+  bottom: 100%;
+}
+
+/* 箱が行の上に出るので、フォーカス・移った先で行を見せるときは、行の上に箱の分の余白を残す（列の一番上の行で、箱が枠の外に切れない）。 */
+.ws-thread .msg {
+  scroll-margin-top: 32px;
 }
 
 .msg-actions button {

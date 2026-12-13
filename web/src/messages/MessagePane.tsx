@@ -132,6 +132,11 @@ type ListState =
       hasOlder: boolean
       // 古い分の読み込みの状態。
       older: 'idle' | 'loading' | 'error'
+      // これより新しいメッセージが、まだあるか。true の間が「途中を出している」（検索の結果から移った。F-19・Q-235）。
+      // ふつうに開いたとき（新しい 50 件）は、いつも false。
+      hasNewer: boolean
+      // 新しい分の読み足し（「さらに新しいメッセージを読み込む」）の状態。
+      newer: 'idle' | 'loading' | 'error'
     }
 
 // 送って、まだ「送れた」と分かっていないメッセージ（画面には、薄く出す。C-07）。会話に 1 つまで（Q-38）。
@@ -251,6 +256,8 @@ function changeErrorMessage(err: ApiError, fallback: string): string {
 const STICK_TO_BOTTOM_PX = 40
 // 一番上の近くまで来たとみなす、上からの長さ。ここまで来たら、古い分を読みにいく。
 const LOAD_OLDER_PX = 80
+// 検索の結果から移った先を、目立たせておく長さ（F-19「出し方」）。
+const JUMP_HIGHLIGHT_MS = 3000
 // 新しい分の取り直しに失敗したとき、もう一度聞くまでに待つ長さ。失敗が続くたびに、次の段へ進む（最後の段が上限）。
 const REFRESH_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
 
@@ -269,7 +276,16 @@ export function MessagePane({
   onStartedDm,
   concealed = false,
   mentionScope,
+  jumpTo = null,
+  onJumpSettled,
 }: {
+  // 検索の結果から移ったときの、そのメッセージの通し番号（本流は場所の at、スレッドの列は thread_at）。
+  // 渡すと、新しい 50 件ではなく、そのメッセージのまわりを出す（F-19「途中を出している会話の列」・Q-235）。
+  // 呼ぶ側は、移る先が変わったら key を変えて作り直す（前の移る先のための返事を使わないため。Q-242）。
+  jumpTo?: number | null
+  // 途中を出すのをやめて、ふつうの動きに戻ったとき（最新まで届いた・最新を読み直した）に呼ぶ。
+  // 外側が、場所から at（thread_at）を外す（読み込み直すたびに昔の位置へ戻さないため。Q-239）。作り直しはしない。
+  onJumpSettled?: () => void
   // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補に自分だけを出す。
   mentionScope?: MentionScope
   // この列が隠れているか（スマホの幅で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
@@ -379,6 +395,59 @@ export function MessagePane({
     stateRef.current = state
   }, [state])
 
+  // ---- 途中を出す（検索の結果から移った。F-19「途中を出している会話の列」・Q-235） ----
+  // 今、まわりを読みにいく通し番号。ふつうの動きに戻ったら null（そのあとの「もう一度試す」は、新しい 50 件を読む）。
+  // 移る先は、作ったときの値を使う。外側は、移る先が変わったら作り直す。途中を出すのをやめて at を外したあとに
+  // 渡される null で、開いたときの読み込みが動き直さないようにする（動き直すと、見ていた所を新しい 50 件で置き換えてしまう）。
+  const [initialJump] = useState(jumpTo)
+  const jumpRef = useRef<number | null>(initialJump)
+  // 途中を出しているか（新しい側にまだある）。一覧の状態（hasNewer）と同じだが、あとから動く処理（取り直し・知らせ）が
+  // 画面の書き換えを待たずに読めるよう、変えるときに一緒に書く。
+  const middleRef = useRef(false)
+  // 移った先：目立たせて見せる行（見つからなければ null）・見つからないの文を出すか。nonce は出し直しの合図。
+  const [jumpView, setJumpView] = useState<{ targetId: number | null; missing: boolean; nonce: number } | null>(null)
+  // 人がスクロールしたか（ホイール・指・キー・スクロールバー）。それまでは、画像が読めて高さが変わっても、
+  // 移った先を見える所に保つ。新しい分の読み足しも、人がスクロールしたときだけ（画面が自分で動かしたときは読まない）。
+  const userScrolledRef = useRef(false)
+  // 「最新のメッセージへ」の読み直しの状態。
+  const [latestLoad, setLatestLoad] = useState<'idle' | 'loading' | 'error'>('idle')
+  const latestLoadingRef = useRef(false)
+  // 送れたあとの最新の読み直しを、間を空けてもう一度読む待ちと、続けて失敗した回数（下の scheduleLatestRetry）。
+  const latestRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const latestFailuresRef = useRef(0)
+  // 人が押した「最新のメッセージへ」の読み込みの最中に、自分の送信が送れた・取り消した。その読み込みが失敗したら、
+  // 送れたあとの読み直しと同じく、自動でもう一度読む（送った文がまだ出ていないため。Q-247）。
+  const ownSendPendingRef = useRef(false)
+  // 読み込みを頼んだときに、フォーカスがあった所（押したボタン・検索の結果のリンク・どこにもない。下の mayTakeFocus）。
+  const focusAtLoadRef = useRef<Element | null>(null)
+  // 一覧を読み直す（最新へ）たびに 1 つ進める番号。読み足し・古い分は、頼んだときの番号を覚えておき、
+  // 返事が来たときに番号が進んでいたら、その返事を使わない（最新の一覧に古い時点の分が混ざって、間が空く・消えるため。F-19）。
+  const pageGenRef = useRef(0)
+  // 古い分・新しい分を読んでいる最中か（2 回押しで二重に読まない）。
+  const olderLoadingRef = useRef(false)
+  const newerLoadingRef = useRef(false)
+  // 開いたときの読み込みが終わる前に、自分の送信が送れた（Q-240）。読めたら、途中のままにせず最新を読み直す。
+  const latestAfterLoadRef = useRef(false)
+  // 「最新のメッセージへ」と同じ読み直し（下で入れる）。focusList は、読めたらメッセージの枠へフォーカスを移すか
+  // （ボタンを押したときは移す。送れたときは、入力欄に残す）。
+  const goLatestRef = useRef<(focusList: boolean) => Promise<void>>(async () => {})
+  // まわりを読んだときの「どこまで読んだか」。読み足して最初の未読が出てきたら、そこに線を引く（Q-159）。
+  const jumpReadSeqRef = useRef<number | null>(null)
+  const onJumpSettledRef = useRef(onJumpSettled)
+  useEffect(() => {
+    onJumpSettledRef.current = onJumpSettled
+  }, [onJumpSettled])
+  // ふつうの動きに戻す（最新まで届いた・最新を読み直した・送れた）。外側が、場所から at を外す。1 回だけ知らせる。
+  const settledRef = useRef(false)
+  const settleJump = useCallback(() => {
+    jumpRef.current = null
+    middleRef.current = false
+    if (!settledRef.current && initialJump !== null) {
+      settledRef.current = true
+      onJumpSettledRef.current?.()
+    }
+  }, [initialJump])
+
   // この画面が消えたら、出している呼び出しを全部やめる合図。
   const abortRef = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -477,27 +546,51 @@ export function MessagePane({
       !concealedRef.current &&
       document.visibilityState === 'visible' &&
       document.hasFocus() &&
-      stickToBottomRef.current,
+      stickToBottomRef.current &&
+      // 途中を出している間は、一番下に見えているのが最新ではないので、見ていることにしない（F-19）。
+      !middleRef.current,
     [],
   )
 
-  // ---- 開いたときの読み込み（新しい 50 件） ----
+  // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
+  // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
+  const resyncDuringLoadRef = useRef(false)
+  // ---- 開いたときの読み込み（新しい 50 件。移る先があれば、そのまわり） ----
   useEffect(() => {
     const controller = new AbortController()
-    loadPage({ kind: 'latest' }, controller.signal)
+    resyncDuringLoadRef.current = false
+    // 一覧を読み直す。これより前に頼んだ古い分・読み足しの返事は使わない（新しい一覧に、古い一覧の続きが混ざるため）。
+    // 待っている印も下ろす（捨てる返事を待って、ボタンが押しても何もしない、にしない）。
+    pageGenRef.current += 1
+    olderLoadingRef.current = false
+    newerLoadingRef.current = false
+    focusAtLoadRef.current = document.activeElement
+    // 移る先は、読み直し（「もう一度試す」・つながった）でも同じまわりを読む。ふつうの動きに戻ったあとは、新しい 50 件。
+    const jumpSeq = jumpRef.current
+    const range: MessageRange = jumpSeq === null ? { kind: 'latest' } : { kind: 'around', seq: jumpSeq }
+    loadPage(range, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
         }
         if (result.ok) {
-          const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
+          const { messages, hasOlder, hasNewer, lastChange, parent, lastSeq, readSeq } = result.data
+          // まわりを読んで、まだ新しい側にある＝途中を出す。新しい側までもう出ていれば、ふつうの動きと同じ。
+          const middle = jumpSeq !== null && hasNewer
+          middleRef.current = middle
           syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
           if (parentId === null) {
             // 開いたときの読み込みは、本流の新しい端と、その瞬間の返信の数を両方読んでいる（どちらも出し終えた）。
-            noteSeen('both', lastSeq)
+            // 途中を出しているときは、新しい端をまだ出していないので、出し終えたことにしない（既読にしない。Q-153）。
+            if (!middle) {
+              noteSeen('both', lastSeq)
+            }
             if (readSeq !== null) {
               countsUnreadRef.current = true
               readUpToRef.current = Math.max(readUpToRef.current, readSeq)
+              if (middle) {
+                jumpReadSeqRef.current = readSeq
+              }
               // 開いたときの「どこまで読んだか」より新しい、ほかの人のメッセージがあれば、そこに線を引く。
               // 読み直し（「もう一度試す」）では、もう引いた線を動かさない。
               const hasUnread = messages.some((m) => m.seq > readSeq && m.userId !== user.id && !m.deleted)
@@ -513,9 +606,39 @@ export function MessagePane({
           if (parent !== undefined) {
             takeParent(parent)
           }
-          // 読めたら、一番下（新しいところ）を見せる。
-          stickToBottomRef.current = true
-          setState({ status: 'ready', messages: applyKnownChanges(messages, knownRef.current), hasOlder, older: 'idle' })
+          if (jumpSeq === null) {
+            // 読めたら、一番下（新しいところ）を見せる。
+            stickToBottomRef.current = true
+          } else {
+            // 移った先を見せる（下の「移った先を見せる」）。一番下へは飛ばさない（新しい側までもう出ていても。F-19）。
+            stickToBottomRef.current = false
+            const target = messages.find((m) => m.seq === jumpSeq)
+            if (parent !== undefined && parent.deleted && messages.length === 0) {
+              // スレッドの親が消され、返信もない。F-14 の「このメッセージは削除されました。」だけを出す
+              // （thread_at のないときと同じ出し方。見つからないの文を重ねない。F-19「スレッド」）。
+              setJumpView(null)
+            } else {
+              setJumpView((prev) => ({ targetId: target?.id ?? null, missing: target === undefined, nonce: (prev?.nonce ?? 0) + 1 }))
+            }
+          }
+          setState({
+            status: 'ready',
+            messages: applyKnownChanges(messages, knownRef.current),
+            hasOlder,
+            older: 'idle',
+            hasNewer: middle,
+            newer: 'idle',
+          })
+          if (jumpSeq !== null && !middle) {
+            // まわりを読んだら、もう一番新しいところまで出ていた。ふつうの動きに戻す（場所から at を外す）。
+            // 読み込みの間に送れていた分は、読み込みのあとの取り直し（refreshAfterLoadRef）が出す。
+            latestAfterLoadRef.current = false
+            settleJump()
+          } else if (middle && latestAfterLoadRef.current) {
+            // 読み込みの間に、自分の送信が送れていた。途中のままにせず、最新を読み直して見せる（Q-240）。
+            latestAfterLoadRef.current = false
+            void goLatestRef.current(false)
+          }
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
           setState({ status: 'notFound' })
           // 一覧にはあるのに、開けなかった（ほかのタブで抜けた、など）。一覧を読み直してもらう。
@@ -526,20 +649,38 @@ export function MessagePane({
           setState({ status: 'deleted' })
           staleRef.current()
         } else {
-          setState({
-            status: 'error',
-            failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined),
-          })
+          const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+          if (latestAfterLoadRef.current) {
+            // 読み込みの間に、自分の送信が送れていた。次の読み込みは最新にする（上の afterOwnSend と同じ）。
+            latestAfterLoadRef.current = false
+            settleJump()
+          }
+          if (failure === 'network' && resyncDuringLoadRef.current) {
+            // 待つ間につながり直していた。通信は戻ったので、同じところをもう 1 回読む。
+            resyncDuringLoadRef.current = false
+            setReloadCount((n) => n + 1)
+            return
+          }
+          setState({ status: 'error', failure })
         }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
+        if (latestAfterLoadRef.current) {
+          latestAfterLoadRef.current = false
+          settleJump()
+        }
+        if (resyncDuringLoadRef.current) {
+          resyncDuringLoadRef.current = false
+          setReloadCount((n) => n + 1)
+          return
+        }
         setState({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump])
 
   const retry = useCallback(() => {
     setState({ status: 'loading' })
@@ -556,6 +697,9 @@ export function MessagePane({
   const errorNoticeRef = useVanishWatch(rescueFocusRef, 'input')
   // 古い分を読むボタン。全部読み終えて消えたら、メッセージの枠へ。
   const olderBoxRef = useVanishWatch(rescueFocusRef, 'list')
+  // 新しい分を読むボタンと「最新のメッセージへ」（途中を出している間）。最新まで届いて消えたら、メッセージの枠へ（F-19）。
+  const newerBoxRef = useVanishWatch(rescueFocusRef, 'list')
+  const latestBoxRef = useVanishWatch(rescueFocusRef, 'list')
   // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
   const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
   // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
@@ -569,6 +713,62 @@ export function MessagePane({
   const goneBoxRef = useVanishWatch(rescueFocusRef, 'input')
   // 「この人はワークスペースにいません」の文。入力欄が消えて、この枠に変わったときの行き先。
   const goneTextRef = useRef<HTMLParagraphElement>(null)
+  // 返事でフォーカスを移してよいか（F-19「返事でフォーカスを移すとき」）。
+  // フォーカスが、頼んだときのまま・どこにもない（ページの頭）・メッセージの枠の中（文字を打つ所でない）にあるときだけ移す。
+  // 待つ間に人が入力欄や別の所へ移っていたら、動かさない（打っている文字の続きが、どこにも入らなくなるため）。
+  const mayTakeFocus = useCallback((): boolean => {
+    const active = document.activeElement
+    if (active === null || active === document.body) {
+      return true
+    }
+    const typing =
+      active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement || (active instanceof HTMLElement && active.isContentEditable)
+    // どちらの列の中か（スレッドの列は .ws-thread の中）。
+    const inThread = active.closest('.ws-thread') !== null
+    // どちらかの列の、メッセージを書く所（入力欄・編集の欄）で打っているなら、頼んだときからそこにあっても動かさない
+    // （読み込めなかった画面で打っている間に、つながり直して読み直した・本流で打っている間にスレッドの返信へ移った、など。
+    // 打っている文字が先）。検索の言葉の欄など、ほかの文字の欄は、頼んだときのままなら移す（そこから移る操作をしたため）。
+    if (typing && active.closest('.composer, .ws-messages') !== null) {
+      return false
+    }
+    if (active === focusAtLoadRef.current) {
+      return true
+    }
+    // ほかの文字を打つ所（もう 1 つの列の入力欄など）にあるなら、動かさない。
+    if (typing) {
+      return false
+    }
+    // 本流は、スレッドの列にあるフォーカス（移った行・見出し）を取り上げない。両方 at で開いたときは、
+    // 返事の来た順によらず、スレッドの移った先にフォーカスを置く（スレッドの列を開いた人が見たいのは、そちら）。
+    if (!threadMode && inThread) {
+      return false
+    }
+    // メッセージの枠の中（この列・もう 1 つの列。本流とスレッドを両方 at で開いたとき、先に出た本流の行にあるフォーカスは、
+    // スレッドの移った先へ移す）なら移す。一覧の列・見出しなど、ほかの所は動かさない。
+    // 見出し（会話の名前・スレッドの見出し）も移す。列が作り直されて行き場をなくしたフォーカスを、画面が先に見出しへ
+    // 移していることがあるため（打っている文字はないので、移った先へ移してよい）。
+    return active.closest('.ws-messages') !== null || /^H[1-6]$/.test(active.tagName)
+  }, [threadMode])
+  // メッセージの枠へ移す決まりのときの行き先。枠が Tab の止まり場所でない（0 件・画面が替わった）なら、
+  // 入力欄 → （本流で入力欄がないとき）見つからない・参加する・相手がいないの知らせ → 会話の名前（スレッドなら見出し）の順。
+  // 0 件の枠には tabindex がなく、focus() が効かずに body に落ちるため（F-19「メッセージの枠へ移す決まりのとき」）。
+  const focusListOrNext = useCallback(() => {
+    const list = listRef.current
+    if (list !== null && list.hasAttribute('tabindex')) {
+      list.focus()
+      return
+    }
+    if (inputRef.current !== null) {
+      inputRef.current.focus()
+      return
+    }
+    const notice = threadMode ? null : (notFoundRef.current ?? joinButtonRef.current ?? goneTextRef.current)
+    if (notice !== null) {
+      notice.focus()
+    } else {
+      onFocusHeading()
+    }
+  }, [threadMode, onFocusHeading])
   // 表示名を押して出した札。札を開いたメッセージが消された・名前の出ない行に変わったなどで、札ごと消えたら、メッセージの枠へ。
   const cardBoxRef = useVanishWatch(rescueFocusRef, 'list')
   useLayoutEffect(() => {
@@ -587,7 +787,7 @@ export function MessagePane({
     if (target === 'input' && inputRef.current !== null) {
       inputRef.current.focus()
     } else if (target === 'list') {
-      listRef.current?.focus()
+      focusListOrNext()
     } else if (threadMode) {
       // スレッドの列で、返信の入力欄がなくなった（親が消えた・見つからない）。スレッドの列の見出しへ（F-14「押したものが消えるとき」）。
       onFocusHeading()
@@ -711,7 +911,10 @@ export function MessagePane({
         outcome = 'ok'
         // 1 回に 50 件まで。まだ先があれば、続きを聞く。
         // 聞けなかったときは、印を戻す（間を空けてもう一度聞くとき、新しい分も聞き直す）。
-        const wantAfter = needAfterRef.current
+        // 途中を出している間は、新しい分を最新まで読み続けない（間が抜けるので、足さない。F-19・Q-235）。
+        // 変わったもの（編集・削除・返信の数・リアクション）だけを聞く。呼ぶ所（知らせ・つなぎ直し・タブに戻った・
+        // 自分の編集など）が多いので、1 か所のここで止める。
+        const wantAfter = needAfterRef.current && !middleRef.current
         needAfterRef.current = false
         while (wantAfter) {
           const signal = abortRef.current?.signal
@@ -771,8 +974,10 @@ export function MessagePane({
             applyKnownToList()
             // スレッドの列：親が変わった（返信が入った・消えた・直された）か、まだ出ていない返信が入っていたら、
             // 返信の新しい分を取り直す。ほかの親への返信だけなら、聞かない（F-14「ほかの画面へ届ける」）。
+            // 途中を出している間は、返信を足さない（F-14「ほかの画面へ届ける」の例外。F-19）。
             if (
               parentId !== null &&
+              !middleRef.current &&
               changed.some(
                 (m) => m.id === parentId || (m.parentId === parentId && !m.deleted && m.seq > syncedSeqRef.current),
               )
@@ -787,7 +992,7 @@ export function MessagePane({
               // 返信だけが入ったとき（知らせは message_changed だけ）は、本流の新しい分を聞かないので、
               // 本流の「出し終えた」番号が進まず、一番下を見ていても既読にならない（Q-154）。
               // 変わったものの番号が本流の番号より先なら、本流の新しい分も 1 回聞く（新しい分がなくても、番号が進む）。
-              if (changesLastSeq !== null && changesLastSeq > seenAfterRef.current) {
+              if (changesLastSeq !== null && changesLastSeq > seenAfterRef.current && !middleRef.current) {
                 needAfterRef.current = true
               }
             }
@@ -851,6 +1056,9 @@ export function MessagePane({
           // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、読み直す。
           retry()
           return
+        }
+        if (stateRef.current.status === 'loading') {
+          resyncDuringLoadRef.current = true
         }
         void refreshNew()
         return
@@ -925,21 +1133,32 @@ export function MessagePane({
   }, [refreshNew])
 
   // ---- 古い分の読み込み ----
-  const olderLoadingRef = useRef(false)
   // 古い分を上に足す直前の、スクロールの場所。足したあと、見ていた場所が動かないように直すのに使う。
   const anchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
 
   const loadOlder = useCallback(async () => {
     const current = stateRef.current
-    if (current.status !== 'ready' || !current.hasOlder || current.messages.length === 0 || olderLoadingRef.current) {
+    // 最新を読み直している間は、始めない（返事が最新の一覧に混ざって、間が空くため。F-19）。
+    if (
+      current.status !== 'ready' ||
+      !current.hasOlder ||
+      current.messages.length === 0 ||
+      olderLoadingRef.current ||
+      latestLoadingRef.current
+    ) {
       return
     }
     olderLoadingRef.current = true
     setState((prev) => (prev.status === 'ready' ? { ...prev, older: 'loading' } : prev))
     const signal = abortRef.current?.signal
+    const gen = pageGenRef.current
     try {
       const result = await loadPage({ kind: 'before', seq: current.messages[0].seq }, signal)
       if (signal?.aborted === true) {
+        return
+      }
+      if (pageGenRef.current !== gen) {
+        // 待つ間に最新を読み直した。この返事は使わない（ボタンの見た目は、最新の読み直しが戻す）。
         return
       }
       if (result.ok) {
@@ -963,9 +1182,283 @@ export function MessagePane({
         setState((prev) => (prev.status === 'ready' ? { ...prev, older: 'error' } : prev))
       }
     } finally {
-      olderLoadingRef.current = false
+      // 捨てた返事（番号が進んだ）は、新しく頼んだ読み込みの印を下ろさない。
+      if (pageGenRef.current === gen) {
+        olderLoadingRef.current = false
+      }
     }
   }, [loadPage, takeParent, mergeKnown])
+
+  // 読み足し・最新の読み直しが、通信ではなく、会話が読めなくなった理由で断られた。
+  // 開いている会話のほかの読み込みと同じ出し方にする（F-11「読み込めなかったとき」。F-19）。
+  // 戻り値は、その出し方に変えたか（変えなかったら、呼んだ側が「もう一度試す」を出す）。
+  const showGoneIfSo = useCallback((err: ApiError): boolean => {
+    if (err.kind === 'http' && (err.code === 'channel_deleted' || err.code === 'not_found')) {
+      middleRef.current = false
+      setState({ status: err.code === 'channel_deleted' ? 'deleted' : 'notFound' })
+      staleRef.current()
+      return true
+    }
+    // ログインが切れた・人が変わった（C-11）：開いたときの読み込みが同じ理由で失敗したときと同じく、理由の文と「もう一度試す」。
+    // 「通信を確かめて」とは出さない（通信のせいではないため）。ログインの確かめ直しは、呼び出しの共通の部分が始めている。
+    // 「もう一度試す」は、移る先のまわりを読み直す（まだ at を外していないため）。
+    if (err.kind === 'http' && (err.code === 'unauthenticated' || err.code === 'user_changed')) {
+      middleRef.current = false
+      setState({ status: 'error', failure: loadFailureOf(err.code) })
+      return true
+    }
+    return false
+  }, [])
+
+  // ---- 新しい分の読み足し（途中を出している間。F-19「さらに新しいメッセージを読み込む」） ----
+  const loadNewer = useCallback(async () => {
+    const current = stateRef.current
+    if (current.status !== 'ready' || !current.hasNewer || newerLoadingRef.current || latestLoadingRef.current) {
+      return
+    }
+    newerLoadingRef.current = true
+    focusAtLoadRef.current = document.activeElement
+    setState((prev) => (prev.status === 'ready' ? { ...prev, newer: 'loading' } : prev))
+    const signal = abortRef.current?.signal
+    const gen = pageGenRef.current
+    try {
+      const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
+      // 待っている間に、最新を読み直した（読み直しの最中もふくむ。もう途中ではない）。この返事は使わない。
+      if (signal?.aborted === true || !middleRef.current || pageGenRef.current !== gen) {
+        return
+      }
+      if (!result.ok) {
+        if (!showGoneIfSo(result.error)) {
+          setState((prev) => (prev.status === 'ready' ? { ...prev, newer: 'error' } : prev))
+        }
+        return
+      }
+      const { messages, hasNewer, parent, lastSeq } = result.data
+      if (parent !== undefined) {
+        takeParent(parent)
+      }
+      if (messages.length > 0) {
+        syncedSeqRef.current = messages[messages.length - 1].seq
+      }
+      // 最初の未読が、読み足した分に出てきた。まわりを読んだときの「どこまで読んだか」で線を引く（Q-159）。
+      const readSeq = jumpReadSeqRef.current
+      if (
+        parentId === null &&
+        readSeq !== null &&
+        messages.some((m) => m.seq > readSeq && m.userId !== user.id && !m.deleted)
+      ) {
+        setUnreadLineAfter((prev) => prev ?? readSeq)
+      }
+      const reached = !hasNewer || messages.length === 0
+      if (reached) {
+        // 一番新しいところまで出た。ここからは、ふつうの動き（届いた発言を足す・一番下にいれば既読）。
+        middleRef.current = false
+      }
+      setState((prev) =>
+        prev.status === 'ready'
+          ? { ...prev, messages: mergeKnown(prev.messages, messages), hasNewer: !reached, newer: 'idle' }
+          : prev,
+      )
+      if (reached) {
+        if (parentId === null) {
+          // 本流を、新しいほうの端まで読み終えた（Q-153）。
+          noteSeen('after', lastSeq)
+        }
+        settleJump()
+        // 途中の間に足さなかった知らせを読み落とさないよう、1 回取り直す（F-19）。
+        void refreshNewRef.current()
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setState((prev) => (prev.status === 'ready' ? { ...prev, newer: 'error' } : prev))
+      }
+    } finally {
+      // 捨てた返事（番号が進んだ）は、新しく頼んだ読み込みの印を下ろさない。
+      if (pageGenRef.current === gen) {
+        newerLoadingRef.current = false
+      }
+    }
+  }, [loadPage, takeParent, mergeKnown, noteSeen, settleJump, showGoneIfSo, parentId, user.id])
+
+  // ---- 最新のメッセージへ（途中を出している間。F-19「最新のメッセージへ」・Q-240） ----
+  // ふつうに開いたときと同じく、新しい 50 件を読み直して一番下を出す。
+  const [focusListSoon, setFocusListSoon] = useState(0)
+  const scheduleLatestRetry = useCallback(() => {
+    if (abortRef.current?.signal.aborted === true) {
+      return
+    }
+    const step = Math.min(latestFailuresRef.current, REFRESH_RETRY_STEPS_MS.length - 1)
+    latestFailuresRef.current += 1
+    latestRetryTimerRef.current = setTimeout(() => {
+      latestRetryTimerRef.current = null
+      // まだ途中を出しているときだけ（その間に人が押して読めた・ほかの道で最新になったなら、もう要らない）。
+      if (middleRef.current) {
+        void goLatestRef.current(false)
+      }
+    }, REFRESH_RETRY_STEPS_MS[step])
+  }, [])
+  // この画面が消えたら、待っている「もう一度読む」をやめる。
+  useEffect(() => {
+    return () => {
+      if (latestRetryTimerRef.current !== null) {
+        clearTimeout(latestRetryTimerRef.current)
+        latestRetryTimerRef.current = null
+      }
+    }
+  }, [])
+  // 最新の読み直しが失敗した。待つ間に返事を捨てた読み足し・古い分の「読み込み中」を、押せる見た目に戻す。
+  const releaseOtherLoads = useCallback(() => {
+    setState((prev) =>
+      prev.status === 'ready'
+        ? { ...prev, older: prev.older === 'loading' ? 'idle' : prev.older, newer: prev.newer === 'loading' ? 'idle' : prev.newer }
+        : prev,
+    )
+  }, [])
+  // 送れたあと（focusList が false）の最新の読み直しが、通信の失敗で終わったときの、もう一度読む待ち（Q-247）。
+  // 送った文は、薄いメッセージが消えて一覧にもまだ出ていない。押さずに待っても出るよう、取り直しと同じ間隔（2・4・8・16・30 秒）で読み直す
+  // （送れなかったと思って打ち直し、同じ文が 2 つになるのを防ぐ）。
+  const goLatest = useCallback(
+    async (focusList: boolean) => {
+      if (latestLoadingRef.current) {
+        return
+      }
+      // 待っている「もう一度読む」は、今読むのでやめる（ボタンを押したときも）。
+      if (latestRetryTimerRef.current !== null) {
+        clearTimeout(latestRetryTimerRef.current)
+        latestRetryTimerRef.current = null
+      }
+      // 人が押したときは、間隔を最初（2 秒）から数え直す。
+      if (focusList) {
+        latestFailuresRef.current = 0
+      }
+      latestLoadingRef.current = true
+      // これより前に頼んだ読み足し・古い分の返事は、もう使わない（上の pageGenRef）。
+      pageGenRef.current += 1
+      focusAtLoadRef.current = document.activeElement
+      setLatestLoad('loading')
+      const signal = abortRef.current?.signal
+      try {
+        const result = await loadPage({ kind: 'latest' }, signal)
+        if (signal?.aborted === true) {
+          return
+        }
+        if (!result.ok) {
+          // 画面が替わった（ログイン切れ・見つからない・削除）ときも、ボタンを押せる見た目に戻す（また途中を出したときに残さない）。
+          const gone = showGoneIfSo(result.error)
+          setLatestLoad(gone ? 'idle' : 'error')
+          // 送れたあとの読み直しで、届かない・サーバーの中の失敗なら、間を空けてもう一度読む（聞き直しても変わらない断りは繰り返さない）。
+          if (gone) {
+            ownSendPendingRef.current = false
+          } else if ((!focusList || ownSendPendingRef.current) && (result.error.kind === 'network' || result.error.status >= 500)) {
+            scheduleLatestRetry()
+          }
+          // 待つ間に捨てた読み足し・古い分のボタンを、押せる見た目に戻す。
+          releaseOtherLoads()
+          return
+        }
+        const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
+        latestFailuresRef.current = 0
+        ownSendPendingRef.current = false
+        middleRef.current = false
+        syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
+        if (parentId === null) {
+          noteSeen('both', lastSeq)
+          if (readSeq !== null) {
+            countsUnreadRef.current = true
+            readUpToRef.current = Math.max(readUpToRef.current, readSeq)
+            // 開いたときと同じく、この返事の「どこまで読んだか」で線を引き直す（F-19「ここから未読」の線）。
+            const hasUnread = messages.some((m) => m.seq > readSeq && m.userId !== user.id && !m.deleted)
+            setUnreadLineAfter(hasUnread ? readSeq : null)
+          }
+        }
+        if (lastChange !== null) {
+          changeCursorRef.current = Math.max(changeCursorRef.current ?? 0, lastChange)
+        }
+        if (parent !== undefined) {
+          takeParent(parent)
+        }
+        stickToBottomRef.current = true
+        setJumpView(null)
+        setLatestLoad('idle')
+        setState({
+          status: 'ready',
+          messages: applyKnownChanges(messages, knownRef.current),
+          hasOlder,
+          older: 'idle',
+          hasNewer: false,
+          newer: 'idle',
+        })
+        settleJump()
+        if (focusList) {
+          setFocusListSoon((n) => n + 1)
+        }
+        // 待つ間に届いた知らせ（新しい発言・編集・削除・つなぎ直し）・送れた発言は、この返事に入っていないことがある
+        // （途中の間は、知らせを受けても新しい分を聞かない）。読めたら、いつも 1 回取り直す（F-19「読み込みの返事を待つ間」）。
+        void refreshNewRef.current()
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setLatestLoad('error')
+          releaseOtherLoads()
+          if (!focusList || ownSendPendingRef.current) {
+            scheduleLatestRetry()
+          }
+        }
+      } finally {
+        latestLoadingRef.current = false
+        // 待つ間に頼まれていた古い分・読み足しの返事は、もう使わない（番号で捨てる）。待っている印を下ろし、
+        // ボタンを押したらすぐ読みにいけるようにする（捨てる返事が遅いと、押しても何もしない、が長く続くため）。
+        olderLoadingRef.current = false
+        newerLoadingRef.current = false
+      }
+    },
+    [loadPage, takeParent, noteSeen, settleJump, showGoneIfSo, releaseOtherLoads, scheduleLatestRetry, parentId, user.id],
+  )
+  useEffect(() => {
+    goLatestRef.current = goLatest
+  }, [goLatest])
+  // 読み直して画面を書き換えたあとに、メッセージの枠へフォーカスを移す（押したボタンは消えるため）。
+  // 待つ間に人が入力欄などへ移っていたら、動かさない（mayTakeFocus）。
+  // 頼みは 1 回だけ使う（外側が描き直して focusListOrNext が作り直されても、もう一度移さない）。
+  const focusListUsedRef = useRef(0)
+  useLayoutEffect(() => {
+    if (focusListSoon === focusListUsedRef.current) {
+      return
+    }
+    focusListUsedRef.current = focusListSoon
+    if (mayTakeFocus()) {
+      focusListOrNext()
+    }
+  }, [focusListSoon, mayTakeFocus, focusListOrNext])
+
+  // 途中を出している間に、自分の送信が送れた・「取り消す」を押した。最新を読み直す。
+  // もう読み直しの最中なら、二重に読まない（読めたあとに、いつも新しい分を取り直すので、送ったものも出る）。
+  const latestAfterOwn = useCallback(() => {
+    if (latestLoadingRef.current) {
+      // 最中の読み直しが失敗したら、自動でもう一度読んでもらう（上の ownSendPendingRef）。
+      ownSendPendingRef.current = true
+      return
+    }
+    void goLatest(false)
+  }, [goLatest])
+
+  // 自分の送信が送れた・「取り消す」を押したあと（Q-240）。途中を出している間は、最新を読み直して見せる。
+  // 開いたときの読み込みの最中なら、読めたあとに読み直す。ふつうのときは、今までどおり新しい分を取り直す。
+  const afterOwnSend = useCallback(() => {
+    if (middleRef.current) {
+      latestAfterOwn()
+      return
+    }
+    if (stateRef.current.status === 'error' && jumpRef.current !== null) {
+      // まわりの読み込みが失敗している間に、送れた・取り消した。次の読み込み（「もう一度試す」・つながり直し）は最新にする
+      // （届いていたかを確かめるため。途中のまわりを読み直すと、送った発言が見えず、打ち直して二重になる。F-19）。
+      settleJump()
+      return
+    }
+    if (stateRef.current.status === 'loading' && jumpRef.current !== null) {
+      latestAfterLoadRef.current = true
+    }
+    void refreshNew()
+  }, [latestAfterOwn, refreshNew, settleJump])
 
   // ---- 入力欄と、送っているメッセージ ----
 
@@ -1091,8 +1584,15 @@ export function MessagePane({
       }
       if (stateRef.current.status !== 'ready') {
         // 一覧がまだ出ていない（読み込み中・読めなかった）。送れたメッセージを出すために、読み込み直す。
+        // 移る先のまわりを読もうとしていたときも、途中のままにせず、新しい 50 件を読む（Q-240）。
+        settleJump()
         setState({ status: 'loading' })
         setReloadCount((n) => n + 1)
+        return
+      }
+      if (middleRef.current) {
+        // 途中を出している間に送れた。送った発言は、出ている範囲の続きではないので足さず、最新を読み直して見せる（Q-240）。
+        latestAfterOwn()
         return
       }
       // 自分が送ったら、一番下を見せる。
@@ -1101,7 +1601,7 @@ export function MessagePane({
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
-    [parentId, tellOtherPane, refreshNew, mergeKnown],
+    [parentId, tellOtherPane, refreshNew, mergeKnown, settleJump, latestAfterOwn],
   )
 
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
@@ -1168,13 +1668,14 @@ export function MessagePane({
         setBody(draftBodyApartFromPending(draft))
         setError(draft.returnedError ?? null)
         setLostEdits(draft.lostEdits ?? [])
-        void refreshNew()
+        // 途中を出しているなら（読み込み中なら、読めたあとに）最新を読み直す（Q-240）。
+        afterOwnSend()
       } else if (current.status === 'sending' && !isInFlight(user.id, current.clientKey)) {
         setOutbox({ ...current, status: 'failed' })
       }
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane])
+  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend])
 
   const messages = state.status === 'ready' ? state.messages : null
 
@@ -1259,8 +1760,10 @@ export function MessagePane({
     setBody('')
     setError(null)
     setOutbox({ ...pending, status: 'sending' })
-    // 送った文が見えるように、一番下を見せる。
-    stickToBottomRef.current = true
+    // 送った文が見えるように、一番下を見せる。途中を出している間は、一番下に貼り付けない（送れたら最新を読み直す。Q-240）。
+    if (!middleRef.current) {
+      stickToBottomRef.current = true
+    }
     // 「送信」ボタンは、入力欄が空になると押せなくなる。ボタンを押して送った人のフォーカスが
     // 行き場を失わないように、入力欄へ移す（Enter で送った人は、もう入力欄にいる）。
     inputRef.current?.focus()
@@ -1274,7 +1777,9 @@ export function MessagePane({
       return
     }
     setOutbox({ ...current, status: 'sending' })
-    stickToBottomRef.current = true
+    if (!middleRef.current) {
+      stickToBottomRef.current = true
+    }
     void deliver(user.id, workspaceId, place, {
       body: current.body,
       clientKey: current.clientKey,
@@ -1297,7 +1802,8 @@ export function MessagePane({
     setOutbox(null)
     // じつは届いていたかもしれない。すぐ取り直して、届いていた分を一覧に出す
     // （出るのが遅いと、届いていないと思って同じ文を書き直し、2 つになる）。
-    void refreshNew()
+    // 途中を出している間は、取り直しが新しい分を読まないので、最新を読み直す（Q-240）。
+    afterOwnSend()
     // 押したボタンは消える。キーボードの人が場所を見失わないように、入力欄へ移す。
     inputRef.current?.focus()
   }
@@ -2175,7 +2681,9 @@ export function MessagePane({
     if (list === null) {
       return
     }
-    stickToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < STICK_TO_BOTTOM_PX
+    const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
+    // 途中を出している間は、一番下に貼り付けない（新しい分を足しても、見ていた所を動かさない。F-19）。
+    stickToBottomRef.current = !middleRef.current && fromBottom < STICK_TO_BOTTOM_PX
     // 一番下まで来たら、既読にする（Q-152）。
     checkRead()
     // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
@@ -2183,6 +2691,116 @@ export function MessagePane({
     if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
       void loadOlder()
     }
+    // 途中を出している間に、人が一番下の近くまで来たら、新しい分を読み足す。画面が自分で移った先へ動かしたスクロールでは読まない。
+    // 失敗したあとは、ボタンで試してもらう。
+    if (
+      userScrolledRef.current &&
+      // 「一番下から 80px 以内」（80 ちょうども入る。F-19「読み足し」）。
+      fromBottom <= LOAD_OLDER_PX &&
+      current.status === 'ready' &&
+      current.hasNewer &&
+      current.newer === 'idle'
+    ) {
+      void loadNewer()
+    }
+  }
+
+  // 人がスクロールした印（ホイール・指・キー・スクロールバーを押した）。プログラムが動かしたスクロールと見分けるため。
+  function markUserScroll() {
+    userScrolledRef.current = true
+  }
+
+  // ---- 移った先を見せる（F-19「出し方」「返事に入っていない」） ----
+  // 3 秒たった出し直しの合図。これと今の合図が同じなら、もう目立たせない。
+  const [highlightDoneNonce, setHighlightDoneNonce] = useState(0)
+  const missingRef = useRef<HTMLParagraphElement>(null)
+  const jumpNonce = jumpView?.nonce ?? 0
+  // 移った先の行（見つからないときは、その場所の次の行）を真ん中あたりに出し、フォーカスを移す。
+  // 一番下へ送る上の useLayoutEffect のあとに動く（宣言の順）。
+  const showJumpTarget = useCallback(() => {
+    const list = listRef.current
+    const view = jumpView
+    if (list === null || view === null) {
+      return
+    }
+    const current = stateRef.current
+    const seq = jumpRef.current ?? initialJump
+    let id = view.targetId
+    if (id === null && current.status === 'ready' && seq !== null) {
+      id = current.messages.find((m) => m.seq > seq)?.id ?? null
+    }
+    const row = id === null ? null : list.querySelector<HTMLElement>(`[data-msg-id="${id}"]`)
+    if (row !== null) {
+      row.scrollIntoView({ block: 'center' })
+    } else {
+      // 次の行もない（一番新しいところより先・0 件）。一番下を見せる。
+      list.scrollTop = list.scrollHeight
+    }
+    return row
+  }, [jumpView, initialJump])
+  const listReady = state.status === 'ready'
+  useLayoutEffect(() => {
+    if (jumpNonce === 0 || !listReady) {
+      return
+    }
+    userScrolledRef.current = false
+    const row = showJumpTarget()
+    if (!mayTakeFocus()) {
+      // 待つ間に、人が入力欄・別の所へ移った。見せるだけで、フォーカスは動かさない。
+      return
+    }
+    if (jumpView?.missing === true) {
+      missingRef.current?.focus({ preventScroll: true })
+    } else {
+      row?.focus({ preventScroll: true })
+    }
+    // 状態が ready に変わったとき・出し直しの合図が変わったときだけ動かす（行の中身が変わるたびには動かさない）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpNonce, listReady])
+  // 目立たせている行（3 秒）。移った先が見つからない・最新を読み直した（jumpView が null）・3 秒たったら、なし。
+  const highlightId = jumpView !== null && jumpNonce !== highlightDoneNonce ? jumpView.targetId : null
+  // 3 秒たったら外す。別の所へ移った・画面を離れたら、タイマーごと止める（あとで別の行が光らないように）。
+  useEffect(() => {
+    if (jumpNonce === 0) {
+      return
+    }
+    const timer = setTimeout(() => setHighlightDoneNonce(jumpNonce), JUMP_HIGHLIGHT_MS)
+    return () => clearTimeout(timer)
+  }, [jumpNonce])
+  // スマホの幅で、隠れていた本流が出た（スレッドの列を閉じた）。隠れている間は大きさがなく、移った先を真ん中に出せていない。
+  // 人がまだスクロールしていなければ、出し直す（F-19「スマホの幅でスレッドの列を出している間」）。
+  useLayoutEffect(() => {
+    if (concealed || jumpNonce === 0 || jumpView === null || userScrolledRef.current) {
+      return
+    }
+    showJumpTarget()
+    // 隠れていたのが出たときだけ動かす。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [concealed])
+  // 画像などがあとから読めて高さが変わっても、人がスクロールするまでは、移った先を見える所に保つ。
+  useEffect(() => {
+    const list = listRef.current
+    if (list === null || jumpNonce === 0) {
+      return
+    }
+    const onLoad = () => {
+      if (!userScrolledRef.current) {
+        showJumpTarget()
+      }
+    }
+    // 画像・動画の load は外へ伝わらないので、捕まえる側（capture）で受ける。
+    list.addEventListener('load', onLoad, true)
+    list.addEventListener('loadedmetadata', onLoad, true)
+    return () => {
+      list.removeEventListener('load', onLoad, true)
+      list.removeEventListener('loadedmetadata', onLoad, true)
+    }
+  }, [jumpNonce, showJumpTarget])
+  // 見つからないの文を「閉じる」。フォーカスはメッセージの枠へ（F-19・Q-241）。
+  function closeMissing() {
+    setJumpView((prev) => (prev === null ? prev : { ...prev, missing: false }))
+    // 0 件の会話では、枠が Tab の止まり場所でない。入力欄（なければ会話の名前）へ。
+    focusListOrNext()
   }
 
   useLayoutEffect(() => {
@@ -2224,6 +2842,18 @@ export function MessagePane({
   // 画面を書き換えて、一番下へ送ったあと（上の useLayoutEffect のあと）に動く。
   // スレッドの列を閉じて、本流が見えるようになったときも（concealed）。
   useEffect(() => {
+    // 途中でなくなった（開いたらもう最新まで出ていた・読み足しで届いた）のに、人がまだスクロールしていないと、
+    // 「一番下を見ている」の印が立たない。中身が枠より短くスクロールできないときは、いつまでも立たず既読にならない。
+    // 今の位置で一番下が見えているかを計り直す（F-19「既読」。移った先を真ん中に出していて一番下が見えていなければ、立てない）。
+    const list = listRef.current
+    // 隠れている（スマホの幅でスレッドの列を代わりに出している）間は、大きさがなく、いつも「一番下」と計れてしまうので計らない
+    // （出たときに、移った先を真ん中に出し直してから、人のスクロールで決まる）。
+    if (list !== null && !concealed && list.clientHeight > 0 && !middleRef.current && !stickToBottomRef.current) {
+      const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
+      if (fromBottom < STICK_TO_BOTTOM_PX) {
+        stickToBottomRef.current = true
+      }
+    }
     checkReadRef.current()
   }, [state, seenVersion, retryTick, concealed])
   // タブに戻った・窓にフォーカスが戻ったときにも、確かめる（見ていない間に届いた分を、戻ったときに既読にする）。
@@ -2255,12 +2885,37 @@ export function MessagePane({
       return
     }
     openedRef.current = true
+    if (initialJump !== null) {
+      // 検索の結果から返信へ移った（thread_at）。フォーカスは、読めたあとに、その返信の行へ移す（Q-243）。
+      return
+    }
     if (inputRef.current !== null) {
       inputRef.current.focus()
     } else {
       onFocusHeading()
     }
-  }, [parentId, onFocusHeading])
+  }, [parentId, onFocusHeading, initialJump])
+  // thread_at で開いたのに、移った先を見せない形で読み込みが終わった（読めなかった・見つからない・親が消され返信もない）。
+  // 後回しにしたフォーカスを、ふつうに開いたときと同じ所（入力欄。なければスレッドの見出し）へ移す（どこにもない、にしない）。
+  const threadFocusPendingRef = useRef(parentId !== null && initialJump !== null)
+  useEffect(() => {
+    if (!threadFocusPendingRef.current || state.status === 'loading') {
+      return
+    }
+    threadFocusPendingRef.current = false
+    if (state.status === 'ready' && jumpView !== null) {
+      // 移った先（その返信の行・見つからないの文）へは、上の「移った先を見せる」が移す。
+      return
+    }
+    if (!mayTakeFocus()) {
+      return
+    }
+    if (inputRef.current !== null) {
+      inputRef.current.focus()
+    } else {
+      onFocusHeading()
+    }
+  }, [state.status, jumpView, onFocusHeading, mayTakeFocus])
 
   // 「ここから未読」の線を前に引くメッセージ（Q-159）：線の番号より後の、ほかの人の、消されていない最初のメッセージ。
   const hasOlderNow = state.status === 'ready' && state.hasOlder
@@ -2272,9 +2927,11 @@ export function MessagePane({
     if (index < 0) {
       return null
     }
-    // 読み込んだ一番古いメッセージで、さらに古い分がまだあるときは、本当の最初の未読がもっと上にあるかもしれない。
-    // まちがった場所に引かず、古い分を読んで最初の未読が出てきたら、そこに引く（Q-159。未読が 50 件以上あるとき）。
-    if (index === 0 && hasOlderNow) {
+    // 読み込んだ一番古いメッセージが、もう「どこまで読んだか」より新しく、さらに古い分がまだあるときは、
+    // 本当の最初の未読がもっと上にあるかもしれない。まちがった場所に引かず、古い分を読んで最初の未読が出てきたら、
+    // そこに引く（Q-159。未読が 50 件以上あるとき・途中を出しているとき）。一番古い行が自分の発言・消されたものでも同じ
+    // （その行は線の候補にならないので、候補の位置だけで見ると、本当の最初の未読より下に引いてしまう。F-19）。
+    if (hasOlderNow && messages[0].seq > unreadLineAfter) {
       return null
     }
     return messages[index].id
@@ -2449,6 +3106,65 @@ export function MessagePane({
       </div>
     ) : null
 
+  // 新しい分を読むボタン（途中を出している間。F-19）。古い分のボタンと同じく、読み込み中・失敗のあとも
+  // 同じ 1 つのボタンのまま名前だけ変える。薄いメッセージより上（一覧の中、薄いメッセージのすぐ前）に出す。
+  const newerBox =
+    state.status === 'ready' && state.hasNewer ? (
+      <li className="msg-newer" ref={newerBoxRef}>
+        {state.newer === 'error' && (
+          <p role="alert" className="field-error">
+            新しいメッセージを読み込めませんでした。
+          </p>
+        )}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void loadNewer()}
+          aria-disabled={state.newer === 'loading' ? true : undefined}
+        >
+          {state.newer === 'loading'
+            ? '読み込んでいます…'
+            : state.newer === 'error'
+              ? 'もう一度試す'
+              : 'さらに新しいメッセージを読み込む'}
+        </button>
+      </li>
+    ) : null
+
+  // 「最新のメッセージへ」（途中を出している間。入力欄・「参加する」のすぐ上。F-19）。
+  const latestBox =
+    state.status === 'ready' && state.hasNewer ? (
+      <div className="msg-latest" ref={latestBoxRef}>
+        {latestLoad === 'error' && (
+          <p role="alert" className="field-error">
+            最新のメッセージを読み込めませんでした。
+          </p>
+        )}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void goLatest(true)}
+          aria-disabled={latestLoad === 'loading' ? true : undefined}
+        >
+          最新のメッセージへ
+        </button>
+      </div>
+    ) : null
+
+  // 移った先が返事に入っていなかった（消された・番号を書き換えた）ときの文と「閉じる」（F-19・Q-241）。
+  // 読み上げは、フォーカスを移して 1 回だけ読ませる（role="alert" にすると、フォーカスと合わせて 2 回読む）。
+  const missingNotice =
+    state.status === 'ready' && jumpView?.missing === true ? (
+      <div className="msg-notice jump-missing">
+        <p className="alert-box" ref={missingRef} tabIndex={-1}>
+          探したメッセージは見つかりません。削除された可能性があります。
+        </p>
+        <button type="button" className="secondary" onClick={closeMissing}>
+          閉じる
+        </button>
+      </div>
+    ) : null
+
   // メッセージ 1 つの行（本流のメッセージ・スレッドの列の返信。まとめ方と日付の線は toRows が決める）。
   const renderRow = ({ message, showHeader, dateLine, unreadLine }: (typeof rows)[number]) => {
     const mine = message.userId === user.id
@@ -2472,6 +3188,8 @@ export function MessagePane({
       activeId === message.id ? 'msg-active' : null,
       // 自分宛てのメンションを含むメッセージ・返信に自分宛てのメンションがある親は、薄いオレンジ（F-18「見え方」）。
       mentionsMe(message, user.id, joined) ? 'msg-mention-me' : null,
+      // 検索の結果から移った先（3 秒。F-19「出し方」）。
+      highlightId === message.id ? 'msg-jump' : null,
     ]
       .filter((c) => c !== null)
       .join(' ')
@@ -2529,7 +3247,14 @@ export function MessagePane({
     }
     if (tombstone) {
       return (
-        <li key={message.id} className={className} data-msg-id={message.id} tabIndex={-1} onClick={onRowClick}>
+        <li
+          key={message.id}
+          className={className}
+          data-msg-id={message.id}
+          data-highlight={highlightId === message.id ? 'true' : undefined}
+          tabIndex={-1}
+          onClick={onRowClick}
+        >
           <div className="msg-row">
             <span className="msg-avatar-space" aria-hidden="true" />
             <div className="msg-content">
@@ -2546,7 +3271,8 @@ export function MessagePane({
       key={message.id}
       className={className}
       data-msg-id={message.id}
-      // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先）。
+      data-highlight={highlightId === message.id ? 'true' : undefined}
+      // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先・検索の結果から移った先）。
       tabIndex={-1}
       onClick={onRowClick}
     >
@@ -2709,19 +3435,22 @@ export function MessagePane({
       <>
         {parentBlock}
         {olderBox}
-        {(rows.length > 0 || outboxItem !== null) && (
+        {(rows.length > 0 || outboxItem !== null || newerBox !== null) && (
           <ol aria-label={listLabel} className="msg-list">
             {rows.map((row) => renderRow(row))}
+            {newerBox}
             {outboxItem}
           </ol>
         )}
       </>
     )
-  } else if (state.messages.length === 0 && outboxItem === null) {
+  } else if (state.messages.length === 0 && outboxItem === null && newerBox === null) {
     content = (
-      <p className="sub">
-        {joined ? 'まだメッセージがありません。最初のメッセージを送りましょう' : 'まだメッセージがありません。'}
-      </p>
+      <>
+        <p className="sub">
+          {joined ? 'まだメッセージがありません。最初のメッセージを送りましょう' : 'まだメッセージがありません。'}
+        </p>
+      </>
     )
   } else {
     content = (
@@ -2729,6 +3458,7 @@ export function MessagePane({
         {olderBox}
         <ol aria-label={listLabel} className="msg-list">
           {rows.map((row) => renderRow(row))}
+          {newerBox}
           {outboxItem}
         </ol>
       </>
@@ -2889,6 +3619,9 @@ export function MessagePane({
       {deleteTarget !== null && (
         <DeleteDialog deleting={deleteUi.deleting} error={deleteUi.error} onConfirm={() => void confirmDelete()} onClose={closeDelete} />
       )}
+      {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
+          （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
+      {missingNotice}
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
@@ -2899,6 +3632,11 @@ export function MessagePane({
         className="ws-messages"
         ref={listRef}
         onScroll={handleScroll}
+        // 人がスクロールした印（プログラムが動かしたスクロールと見分ける。F-19）。
+        onWheel={markUserScroll}
+        onTouchStart={markUserScroll}
+        onKeyDown={markUserScroll}
+        onPointerDown={markUserScroll}
         // 一覧の中のどこにフォーカスがあるかを覚える（その行が、ほかの人の操作で消えたときの行き先を決めるため。下の見張り）。
         onFocus={(e) => {
           focusedInListRef.current = e.target
@@ -2915,6 +3653,7 @@ export function MessagePane({
       >
         {content}
       </div>
+      {latestBox}
       {canWrite && !joined && (
         <JoinBox
           boxRef={joinBoxRef}
