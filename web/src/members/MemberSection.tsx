@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { PersonName } from '../components/PersonName.tsx'
+import { useNameOf } from '../lib/roster.tsx'
 import { isAbortError } from '../api/client.ts'
 import { fetchMembers, kickMember, transferOwner, type WorkspaceMember } from '../api/members.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -45,6 +48,8 @@ export function MemberSection({
   // この画面で譲れたときに呼ぶ（外側が、「譲りました」の画面に変える）。name は、譲った相手の表示名。
   onTransferred: (name: string) => void
 }) {
+  // 確かめ・知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
+  const nameOf = useNameOf()
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [error, setError] = useState<string | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
@@ -230,7 +235,7 @@ export function MemberSection({
       }
       if (kind === 'transfer') {
         // 外側が、画面ごと「譲りました」に変える（フォーカスも、外側が移す）。
-        onTransferred(member.displayName)
+        onTransferred(nameOf(member.id, member.displayName))
         return
       }
       if (!aliveRef.current) {
@@ -246,7 +251,7 @@ export function MemberSection({
       setList((prev) =>
         prev.status === 'ready' ? { status: 'ready', members: prev.members.filter((m) => m.id !== member.id) } : prev,
       )
-      setNotice(`${member.displayName}さんを退出させました。`)
+      setNotice(`${nameOf(member.id, member.displayName)}さんを退出させました。`)
       load()
     } catch {
       if (aliveRef.current) {
@@ -313,8 +318,9 @@ export function MemberSection({
               return (
                 <li key={m.id} className="invite-row" data-member-id={m.id}>
                   <div className="channel-main">
-                    <span id={nameId} className="channel-name">
-                      {m.displayName}
+                    <span id={nameId} className="channel-name person-chip">
+                      <PersonAvatar userId={m.id} displayName={m.displayName} loginId={m.loginId} size={24} />
+                      <PersonName userId={m.id} displayName={m.displayName} loginId={m.loginId} />
                     </span>
                     <span className="sub">
                       @{m.loginId}
@@ -325,8 +331,8 @@ export function MemberSection({
                     <div className="invite-confirm">
                       <p ref={questionRef} tabIndex={-1}>
                         {confirming === 'kick'
-                          ? `${m.displayName}さんを退出させますか？`
-                          : `${m.displayName}さんにオーナーを譲りますか？ あなたはオーナーではなくなります`}
+                          ? `${nameOf(m.id, m.displayName)}さんを退出させますか？`
+                          : `${nameOf(m.id, m.displayName)}さんにオーナーを譲りますか？ あなたはオーナーではなくなります`}
                       </p>
                       <div className="invite-actions">
                         {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}

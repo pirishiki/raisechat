@@ -36,6 +36,9 @@ const (
 	TypeResync = "resync"
 	// TypePing は、線が生きているかの確かめ。画面は、何もしない（届いたこと自体が「生きている」印）。
 	TypePing = "ping"
+	// TypeProfile は、ある人のプロフィールが変わった知らせ（F-03。Q-199）。付くのはユーザーの番号（UserID）だけ。
+	// 画面は、その人を名簿に持っていれば、その人のプロフィールだけを読み直す。
+	TypeProfile = "profile"
 )
 
 // Event は、画面に送る知らせ 1 つ。
@@ -50,6 +53,8 @@ type Event struct {
 	Change int64 `json:"change,omitempty"`
 	// Notify は、ブラウザの通知に出す中身（TypeNotify のときだけ）。
 	Notify *NotifyPayload `json:"notify,omitempty"`
+	// UserID は、プロフィールが変わった人の番号（TypeProfile のときだけ）。
+	UserID int64 `json:"user_id,omitempty"`
 }
 
 // NotifyPayload は、ブラウザの通知に出す中身（F-42「ブラウザの通知」。Q-165）。

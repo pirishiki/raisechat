@@ -221,4 +221,35 @@ func (s *Service) runUnsentCleanup(ctx context.Context) {
 	if _, err := s.CleanupUploadCancels(ctx, UnsentLifetime); err != nil {
 		slog.Warn("取り消したアップロードの記録の片づけに失敗しました", "error", err)
 	}
+	for ctx.Err() == nil {
+		n, err := s.CleanupAvatarUploads(ctx, UnsentLifetime)
+		if err != nil {
+			slog.Warn("保存しなかったアバターの片づけに失敗しました", "error", err)
+			break
+		}
+		if n < unsentCleanupBatch {
+			break
+		}
+	}
+}
+
+// CleanupAvatarUploads は、保存しないまま olderThan より長くたった保存前のアバター（F-03。Q-207）を、500 個まで消す。
+// 消した数を返す。ファイルは、DB の決まり（トリガー）で消す待ち行列に入る。
+// 保存が鍵を持っている行は飛ばす（保存が先なら、確定後は行がないので、次の回にも対象にならない）。
+// プロフィールの仕事だが、置き場の片づけの回り方・止め方を 2 つに分けると止め忘れ・動かし忘れが起きるので、
+// 添付と同じ 1 時間ごとの片づけで動かす。
+func (s *Service) CleanupAvatarUploads(ctx context.Context, olderThan time.Duration) (int, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM avatar_uploads
+		  WHERE id IN (
+		        SELECT id FROM avatar_uploads
+		         WHERE created_at < clock_timestamp() - $1::interval
+		         ORDER BY created_at
+		         LIMIT $2
+		           FOR UPDATE SKIP LOCKED)`,
+		fmt.Sprintf("%d milliseconds", olderThan.Milliseconds()), unsentCleanupBatch)
+	if err != nil {
+		return 0, fmt.Errorf("保存しなかったアバターを消せません: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }

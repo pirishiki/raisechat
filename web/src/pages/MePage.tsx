@@ -4,6 +4,8 @@ import type { User } from '../api/auth.ts'
 import { leaveWorkspace } from '../api/members.ts'
 import type { WorkspaceListItem } from '../api/workspaces.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
+import { PersonName } from '../components/PersonName.tsx'
+import { ProfileSection } from './ProfileSection.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { forgetWorkspace } from '../lib/lastPlace.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
@@ -13,7 +15,7 @@ import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
-// ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は、そのかたまりで足す。
+// ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は一番上に足した。
 export function MePage({ user }: { user: User }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -34,11 +36,12 @@ export function MePage({ user }: { user: User }) {
           戻る
         </Link>
       </p>
+      <ProfileSection user={user} />
       <NotifySettings userId={user.id} />
       <section className="settings-section" aria-labelledby="me-other-heading">
         <h2 id="me-other-heading">そのほか</h2>
         <p>
-          {user.displayName}（@{user.loginId}）としてログインしています。
+          <PersonName userId={user.id} displayName={user.displayName} loginId={user.loginId} />（@{user.loginId}）としてログインしています。
         </p>
         <div>
           <LogoutButton />

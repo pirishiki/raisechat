@@ -1,8 +1,9 @@
 import { act, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { createMemoryRouter, RouterProvider } from 'react-router'
 import { vi } from 'vitest'
 import App from '../App.tsx'
+import { appRoutes } from '../appRoutes.tsx'
 import { LocationProbe } from './LocationProbe.tsx'
 
 // 画面のテストで、いくつものテストファイルが使う手伝いの部品。
@@ -80,14 +81,35 @@ export function pending(): { handler: Handler; resolve: (res: Response) => void 
 // strict：開発中の画面（main.tsx）と同じく StrictMode で包む。StrictMode は、部品をいったん外したことにして付け直す
 // （ref を null で呼ぶ・効果を 2 回動かす）。その間にフォーカスを取り上げないかを確かめるときに使う。
 // ふだんは包まない（サーバーを 2 回呼ぶので、呼んだ回数を数えるテストが合わなくなる）。
+// 本物（main.tsx）と同じく、データのルーター（移る前に止められる useBlocker が使える。Q-226）で包む。
 export function renderApp(path: string, opts: { strict?: boolean } = {}) {
-  const app = (
-    <MemoryRouter initialEntries={[path]}>
-      <App />
-      <LocationProbe />
-    </MemoryRouter>
+  // 行き先と ErrorBoundary の包み方は、本物と同じ appRoutes.tsx を使う。
+  const router = createMemoryRouter(
+    appRoutes(
+      <>
+        <App />
+        <LocationProbe />
+      </>,
+    ),
+    { initialEntries: [path] },
   )
+  lastRouter = router
+  const app = <RouterProvider router={router} />
+
   return render(opts.strict === true ? <StrictMode>{app}</StrictMode> : app)
+}
+
+let lastRouter: ReturnType<typeof createMemoryRouter> | null = null
+
+// ブラウザの「戻る」を押したのと同じ移動（履歴を 1 つ戻る）を起こす。
+export async function browserBack(): Promise<void> {
+  const router = lastRouter
+  if (router === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  await act(async () => {
+    await router.navigate(-1)
+  })
 }
 
 export function currentLocation(): string {

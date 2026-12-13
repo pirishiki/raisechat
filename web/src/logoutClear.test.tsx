@@ -197,12 +197,12 @@ describe('送れなかったメッセージがあるときのログアウト（Q
     expect(text).toBeInTheDocument()
     expect(text).toHaveFocus()
     expect(screen.getByRole('button', { name: 'ログアウトする' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'やめる' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'キャンセル' })).toBeInTheDocument()
     // 確かめている間は、まだログアウトを送らない。
     expect(server.count('POST /api/logout')).toBe(0)
   })
 
-  it('場面 2：「やめる」で枠が消え、ログアウトは送らず、フォーカスは「ログアウト」に戻る。薄いメッセージも残る', async () => {
+  it('場面 2：「キャンセル」で枠が消え、ログアウトは送らず、フォーカスは「ログアウト」に戻る。薄いメッセージも残る', async () => {
     const user = userEvent.setup()
     const { server } = makeServer()
     renderApp('/w/3/c/7')
@@ -210,7 +210,7 @@ describe('送れなかったメッセージがあるときのログアウト（Q
     await clickLogout(user)
     await screen.findByText(CONFIRM_TEXT)
 
-    await user.click(screen.getByRole('button', { name: 'やめる' }))
+    await user.click(screen.getByRole('button', { name: 'キャンセル' }))
 
     expect(screen.queryByText(CONFIRM_TEXT)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'ログアウトする' })).not.toBeInTheDocument()
@@ -220,7 +220,7 @@ describe('送れなかったメッセージがあるときのログアウト（Q
     expect(screen.queryByRole('heading', { name: 'ログイン' })).not.toBeInTheDocument()
   })
 
-  it('場面 2：Esc でも、「やめる」と同じ（枠が消え、ログアウトは送らず、フォーカスは「ログアウト」）', async () => {
+  it('場面 2：Esc でも、「キャンセル」と同じ（枠が消え、ログアウトは送らず、フォーカスは「ログアウト」）', async () => {
     const user = userEvent.setup()
     const { server } = makeServer()
     renderApp('/w/3/c/7')
@@ -281,7 +281,7 @@ describe('送っている最中のログアウト（Q-67・Q-68「ログアウ�
 
     expect(await screen.findByText(CONFIRM_TEXT)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'ログアウトする' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'やめる' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'キャンセル' })).toBeInTheDocument()
   })
 
   it.each([

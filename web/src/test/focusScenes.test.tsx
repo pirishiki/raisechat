@@ -88,7 +88,7 @@ export const scenes: Scene[] = [
 
   // ---- ログアウト（F-02・Q-68）----
   { scene: 'ログアウトの確かめを開いた', to: '確かめの文', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：確かめが出て、フォーカスが確かめの文にある' },
-  { scene: 'ログアウトの確かめを「やめる」で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：「やめる」で枠が消え' },
+  { scene: 'ログアウトの確かめを「キャンセル」で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：「キャンセル」で枠が消え' },
   { scene: 'ログアウトの確かめを Esc で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：Esc でも' },
 ]
 
