@@ -254,7 +254,12 @@ function messagesPath(workspaceId: number, conversationId: number): string {
 //   latest：新しい 50 件（開いたとき）
 //   before：通し番号 seq より古い 50 件（上にスクロールしたとき）
 //   after：通し番号 seq より新しい分を、古いほうから 50 件まで（新しい分の取り直し。0 は「最初から」）
-export type MessageRange = { kind: 'latest' } | { kind: 'before'; seq: number } | { kind: 'after'; seq: number }
+//   around：通し番号 seq より小さいもの 25 件と、seq 以上のもの 25 件（検索の結果から移ったとき。Q-214）
+export type MessageRange =
+  | { kind: 'latest' }
+  | { kind: 'before'; seq: number }
+  | { kind: 'after'; seq: number }
+  | { kind: 'around'; seq: number }
 
 // 会話のメッセージを聞く（F-11）。
 export async function fetchMessages(
