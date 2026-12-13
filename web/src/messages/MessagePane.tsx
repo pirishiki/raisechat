@@ -1229,6 +1229,11 @@ export function MessagePane({
       const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
       // 待っている間に、最新を読み直した（読み直しの最中もふくむ。もう途中ではない）。この返事は使わない。
       if (signal?.aborted === true || !middleRef.current || pageGenRef.current !== gen) {
+        // 今は、途中でなくなる道ではいつも一覧ごと置き換わり、見た目も戻る。それでも、置き換えない道が
+        // あとから増えたときに「読み込み中」のまま押せない、にならないよう、自分の分だけ戻しておく。
+        if (signal?.aborted !== true && pageGenRef.current === gen) {
+          setState((prev) => (prev.status === 'ready' && prev.newer === 'loading' ? { ...prev, newer: 'idle' } : prev))
+        }
         return
       }
       if (!result.ok) {
