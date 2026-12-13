@@ -254,6 +254,9 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
   const allowed: Record<string, string> = {
     'useAuth は AuthProvider の中で使ってください': '作る人向けの間違いの知らせ（部品の置き方を間違えたときに、プログラムが止まる）。画面には出ない',
     'useWorkspaces は WorkspacesProvider の中で使ってください': '作る人向けの間違いの知らせ（useAuth と同じ）。画面には出ない',
+    'updateList で途中かどうかを変えた。replaceList か endPage を使う':
+      '作る人向けの間違いの知らせ（messages/useMiddleView.ts。開発中・テストのときだけ止める）。画面には出ない',
+    '途中でないのに endPage で hasNewer を渡した。呼ぶ前に flags.middle を確かめる': '同じく、作る人向けの間違いの知らせ。画面には出ない',
     'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）':
       'lib/tabMemory.ts の「ログアウトで消さない種類」の一覧に書いた理由（コードの中の説明）。画面には出ない',
     '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す': '同じく、コードの中の説明',
