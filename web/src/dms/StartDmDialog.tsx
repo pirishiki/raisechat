@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { PersonName } from '../components/PersonName.tsx'
 import { isAbortError } from '../api/client.ts'
 import { fetchPeople, startDm, type Person } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -256,7 +257,7 @@ export function StartDmDialog({
                           '開いています…'
                         ) : (
                           <>
-                            {p.displayName} <span className="sub">@{p.loginId}</span>
+                            <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
                           </>
                         )}
                       </button>

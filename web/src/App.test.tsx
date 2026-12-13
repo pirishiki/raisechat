@@ -2,6 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { request, REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { createMemoryRouter, RouterProvider } from 'react-router'
+import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import {
   currentLocation,
@@ -898,6 +900,19 @@ describe('思わぬ失敗の受け止め', () => {
         <Broken />
       </ErrorBoundary>,
     )
+    expect(screen.getByRole('alert')).toHaveTextContent('画面の表示に失敗しました')
+    expect(screen.getByRole('link', { name: '最初の画面を開く' })).toHaveAttribute('href', '/')
+  })
+
+  it('データのルーターの中で失敗しても、ルーターの失敗の画面ではなく、同じ ErrorBoundary の画面を出す（Q-226）', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    function Broken(): never {
+      throw new Error('わざと失敗')
+    }
+    // 本物（main.tsx）と同じ行き先の組み立て（appRoutes）を使う。
+    const router = createMemoryRouter(appRoutes(<Broken />), { initialEntries: ['/w/1'] })
+    render(<RouterProvider router={router} />)
     expect(screen.getByRole('alert')).toHaveTextContent('画面の表示に失敗しました')
     expect(screen.getByRole('link', { name: '最初の画面を開く' })).toHaveAttribute('href', '/')
   })

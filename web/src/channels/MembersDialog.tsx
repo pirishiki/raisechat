@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { PersonName } from '../components/PersonName.tsx'
+import { useNameOf } from '../lib/roster.tsx'
 import { fetchChannelMembers, inviteToChannel, type ChannelMembers, type Person } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -30,6 +33,8 @@ export function MembersDialog({
   // 人が増えた・チャンネルの様子が違っていたときに呼ぶ（呼ぶ側が、チャンネルの一覧を読み直す）。
   onChanged: () => void
 }) {
+  // 知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
+  const nameOf = useNameOf()
   const [state, setState] = useState<ListState>({ status: 'loading' })
   const [error, setError] = useState<string | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
@@ -148,7 +153,7 @@ export function MembersDialog({
               }
             : prev,
         )
-        setNotice(`${person.displayName} を招待しました。`)
+        setNotice(`${nameOf(person.id, person.displayName)} を招待しました。`)
         // 押したボタンは消える。フォーカスを、見出しへ移す。
         headingRef.current?.focus()
         onChanged()
@@ -268,8 +273,11 @@ export function MembersDialog({
             <ul className="person-list" aria-labelledby="members-in-heading">
               {state.list.members.map((p) => (
                 <li key={p.id} className="person-row">
-                  <span className="person-name">
-                    {p.displayName} <span className="sub">@{p.loginId}</span>
+                  <span className="person-name person-chip">
+                    <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
+                    <span>
+                      <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
+                    </span>
                   </span>
                 </li>
               ))}
@@ -284,8 +292,11 @@ export function MembersDialog({
                   const nameId = `candidate-name-${p.id}`
                   return (
                     <li key={p.id} className="person-row">
-                      <span id={nameId} className="person-name">
-                        {p.displayName} <span className="sub">@{p.loginId}</span>
+                      <span id={nameId} className="person-name person-chip">
+                        <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
+                        <span>
+                          <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
+                        </span>
                       </span>
                       {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
                       <button

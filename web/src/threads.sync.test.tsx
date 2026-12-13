@@ -652,7 +652,7 @@ describe('SYN-7：ログアウトで、返信の書きかけ・編集中の文�
     expect(readonlyBoxWith('枠に出る返信')).toBeUndefined()
   })
 
-  it('送れなかった返信（薄いメッセージ）があるときは、ログアウトの前に確かめる。「やめる」なら何もしない。「ログアウトする」で、返信は消える', async () => {
+  it('送れなかった返信（薄いメッセージ）があるときは、ログアウトの前に確かめる。「キャンセル」なら何もしない。「ログアウトする」で、返信は消える', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     w.on(POST_KEY, networkDown)
@@ -662,7 +662,7 @@ describe('SYN-7：ログアウトで、返信の書きかけ・編集中の文�
 
     await user.click(await screen.findByRole('button', { name: 'ログアウト' }))
     expect(await screen.findByText(LOGOUT_CONFIRM)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'やめる' }))
+    await user.click(screen.getByRole('button', { name: 'キャンセル' }))
     expect(screen.queryByText(LOGOUT_CONFIRM)).not.toBeInTheDocument()
     expect(w.count(/^POST \/api\/logout/)).toBe(0)
     expect(thinInThread()).toBeInTheDocument()

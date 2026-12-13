@@ -167,7 +167,7 @@ export function LogoutButton() {
               {submitting ? 'ログアウトしています…' : 'ログアウトする'}
             </button>
             <button type="button" className="secondary" onClick={closeConfirm} aria-disabled={submitting}>
-              やめる
+              キャンセル
             </button>
           </div>
         </div>

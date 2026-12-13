@@ -4,7 +4,9 @@
 // 決めると「@ユーザー ID 」を入れる。Esc で一覧だけ閉じる（文は残す）。押しても決められる（スマホの幅）。
 // フォーカスは入力欄に置いたまま、選んでいる候補を読み上げる（aria-activedescendant）。
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { channelWord } from '../lib/mentions.ts'
+import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 
 // 候補にする人。
 export type MentionPerson = { id: number; loginId: string; displayName: string }
@@ -179,7 +181,17 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     input.setSelectionRange(caret, caret)
   }, [body, inputRef])
 
-  const options = query === null ? [] : filterMentionOptions(people, query.query, allowChannel)
+  // 表示名は名簿の今の名前で探し・出す（F-03「反映」。メンバーを読み直す前に名前が変わっても、新しい名前で見つかる）。
+  useSeedPeople(people)
+  const nameOf = useNameOf()
+  const options =
+    query === null
+      ? []
+      : filterMentionOptions(
+          people.map((p) => ({ ...p, displayName: nameOf(p.id, p.displayName) })),
+          query.query,
+          allowChannel,
+        )
   const open = query !== null && options.length > 0
   const activeIndex = open ? Math.min(active, options.length - 1) : 0
 
@@ -257,6 +269,12 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
             </>
           ) : (
             <>
+              <PersonAvatar
+                userId={option.person.id}
+                displayName={option.person.displayName}
+                loginId={option.person.loginId}
+                size={24}
+              />
               <span className="mention-option-name">{option.person.displayName}</span>
               <span className="mention-option-id">@{option.person.loginId}</span>
             </>

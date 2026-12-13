@@ -1,11 +1,14 @@
-import { Component, memo, useMemo, type ReactNode } from 'react'
+import { Component, memo, type ReactNode } from 'react'
 import Markdown, { type Components, type Options } from 'react-markdown'
 import type { MentionUser } from '../api/messages.ts'
 import { readBodyCache, writeBodyCache } from '../lib/bodyCache.ts'
 import { bodyRemarkPlugins, inlineCodeKeepingNewlines, prepareSource, rehypeDropBlockNewlines } from '../lib/markdown.ts'
 import { rawMentionParts, remarkMentions, type MentionMarks } from '../lib/mentions.ts'
+import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 
 const rehypePlugins = [rehypeDropBlockNewlines]
+
+const noMentions: readonly MentionUser[] = []
 
 // 1 行のコードの中の改行を残す（Q-111）。
 const remarkRehypeOptions = { handlers: { inlineCode: inlineCodeKeepingNewlines } } as Options['remarkRehypeOptions']
@@ -108,11 +111,16 @@ function marksKey(marks: MentionMarks): string {
 }
 
 // 宛先から、色をつけるメンションを作る（F-18「見え方」）。今ワークスペースにいる人だけ。どれもなければ undefined。
-function toMarks(mentions: readonly MentionUser[] | undefined, channel: boolean | undefined): MentionMarks | undefined {
+// 名前は名簿の今の表示名を使う（F-03「反映」。nameOf）。
+function toMarks(
+  mentions: readonly MentionUser[] | undefined,
+  channel: boolean | undefined,
+  nameOf: (id: number, fallback: string) => string,
+): MentionMarks | undefined {
   const names = new Map<string, string>()
   for (const user of mentions ?? []) {
     if (user.active) {
-      names.set(user.loginId.toLowerCase(), user.displayName)
+      names.set(user.loginId.toLowerCase(), nameOf(user.id, user.displayName))
     }
   }
   if (names.size === 0 && channel !== true) {
@@ -134,7 +142,10 @@ type Props = {
 // 読み直すと、長いメッセージが並んだ会話で、打つのが遅くなるため）。
 export const MessageBody = memo(function MessageBody({ body, className, mentions, mentionsChannel }: Props) {
   const name = className ? `msg-body ${className}` : 'msg-body'
-  const marks = useMemo(() => toMarks(mentions, mentionsChannel), [mentions, mentionsChannel])
+  useSeedPeople(mentions ?? noMentions)
+  const nameOf = useNameOf()
+  // 名簿が変わるたびに作り直す（nameOf は描くたびに新しくなる）。出し直しの重さは、下の覚えた結果（marksKey）で避ける。
+  const marks = toMarks(mentions, mentionsChannel, nameOf)
   return (
     // 本文が変わったら、失敗の受け止め役も作り直す（直った本文は、また見せ方を試す）。
     <RawOnFailure key={body} body={body} className={name} marks={marks}>

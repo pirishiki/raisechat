@@ -2,6 +2,7 @@ import { useCallback, useId, useRef } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { User } from '../api/auth.ts'
 import { MessagePane } from './MessagePane.tsx'
+import { PersonName } from '../components/PersonName.tsx'
 
 // スレッドの列（機能定義書の F-14、画面設計書の S-05「スレッドの列の細かいところ」）。
 // 上の行（見出し「スレッド」・会話の名前・「閉じる」）と、親・返信・返信の入力欄（中身は MessagePane のスレッドの形）。
@@ -64,7 +65,7 @@ export function ThreadPane({
           <p className="sub ws-thread-channel">
             {dmPartner !== null ? (
               // DM は、会話の列の見出しと同じく、相手の表示名（「#」も鍵の印も付けない）。
-              dmPartner.displayName
+              <PersonName userId={dmPartner.id} displayName={dmPartner.displayName} loginId={dmPartner.loginId} />
             ) : conversation.isPrivate ? (
               <>
                 <span className="lock" role="img" aria-label="プライベート">

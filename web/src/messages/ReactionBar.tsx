@@ -1,6 +1,7 @@
-import { useId, type MouseEvent } from 'react'
+import { useId, useMemo, type MouseEvent } from 'react'
 import type { Reaction } from '../api/messages.ts'
 import { reactorsText } from '../lib/reactions.ts'
+import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 
 // メッセージの下のリアクションの並び（機能定義書の F-17、画面設計書の S-05「メッセージ 1 つの形」）。
 // 送る処理と、返事を待つ間・できなかったときの状態は、外側（MessagePane）が持つ。ここは、出すだけ。
@@ -28,6 +29,13 @@ export function ReactionBar({
   // 「+」を押した。button は、部品の置き場と、閉じたあとのフォーカスの行き先。
   onOpenPicker: (button: HTMLElement) => void
 }) {
+  // 付けた人の名前は名簿から（F-03「反映」）。名簿にまだいない人は、返事の名前で入れる。
+  const nameOf = useNameOf()
+  const reactors = useMemo(
+    () => reactions.flatMap((r) => r.users.map((u) => ({ id: u.id, displayName: u.displayName, loginId: '' }))),
+    [reactions],
+  )
+  useSeedPeople(reactors)
   const idBase = useId()
   const waitingId = `${idBase}-waiting`
   if (reactions.length === 0 && error === null && !pickerOpen) {
@@ -70,7 +78,7 @@ export function ReactionBar({
                   </span>
                 </button>
                 <span id={tipId} role="tooltip" className="reaction-tip">
-                  {reactorsText(r)}
+                  {reactorsText(r, nameOf)}
                 </span>
               </span>
             )

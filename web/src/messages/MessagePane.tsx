@@ -23,7 +23,6 @@ import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
-import { firstChar } from '../lib/firstChar.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
@@ -91,6 +90,8 @@ import { MessageAttachments } from './MessageAttachments.tsx'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
 import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useNameOf } from '../lib/roster.tsx'
+import { PersonAvatar } from '../components/PersonAvatar.tsx'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -341,6 +342,9 @@ export function MessagePane({
   useEffect(() => {
     staleRef.current = onChannelsStale
   }, [onChannelsStale])
+
+  // 名前は名簿から出す（プロフィールが変わったら、出ているメッセージの名前も新しくなる。F-03「反映」）。
+  const nameOf = useNameOf()
 
   // ---- @ の候補にする人（F-18） ----
   // DM は自分と相手（相手がいなければ自分だけ）。チャンネルは、候補を開くたびに、入っている人を読み直す
@@ -2949,12 +2953,10 @@ export function MessagePane({
         aria-label={shownOutbox.status === 'sending' ? '送信中のメッセージ' : '送れなかったメッセージ'}
       >
         <div className="msg-row">
-          <span className="msg-avatar" aria-hidden="true">
-            {firstChar(user.displayName)}
-          </span>
+          <PersonAvatar userId={user.id} displayName={user.displayName} loginId={user.loginId} size={36} />
           <div className="msg-content">
             <p className="msg-meta">
-              <strong className="msg-name">{user.displayName}</strong>
+              <strong className="msg-name">{nameOf(user.id, user.displayName)}</strong>
             </p>
             <MessageBody body={shownOutbox.body} className="msg-body-pending" />
             {/* 添付の見本も、薄いメッセージと一緒に出す（F-16「送っている間・送れなかったとき」）。 */}
@@ -3036,12 +3038,15 @@ export function MessagePane({
     } else {
       inner = (
         <div className="msg-row">
-          <span className="msg-avatar" aria-hidden="true">
-            {firstChar(threadParent.userDisplayName)}
-          </span>
+          <PersonAvatar
+            userId={threadParent.userId}
+            displayName={threadParent.userDisplayName}
+            loginId={threadParent.userLoginId}
+            size={36}
+          />
           <div className="msg-content">
             <p className="msg-meta">
-              <strong className="msg-name">{threadParent.userDisplayName}</strong>
+              <strong className="msg-name">{nameOf(threadParent.userId, threadParent.userDisplayName)}</strong>
               <time dateTime={threadParent.createdAt}>{formatTime(threadParent.createdAt)}</time>
               {threadParent.editedAt !== null && <span className="msg-edited">（編集済み）</span>}
             </p>
@@ -3289,9 +3294,12 @@ export function MessagePane({
       )}
       <div className="msg-row">
         {showHeader ? (
-          <span className="msg-avatar" aria-hidden="true">
-            {firstChar(message.userDisplayName)}
-          </span>
+          <PersonAvatar
+            userId={message.userId}
+            displayName={message.userDisplayName}
+            loginId={message.userLoginId}
+            size={36}
+          />
         ) : (
           <span className="msg-avatar-space" aria-hidden="true" />
         )}
@@ -3299,20 +3307,20 @@ export function MessagePane({
           {showHeader ? (
             <p className="msg-meta">
               {onStartedDm === undefined ? (
-                <strong className="msg-name">{message.userDisplayName}</strong>
+                <strong className="msg-name">{nameOf(message.userId, message.userDisplayName)}</strong>
               ) : (
                 // 押すと、小さい札を出す（F-12・Q-126）。
                 <button
                   type="button"
                   className="msg-name msg-name-button"
-                  aria-label={`${message.userDisplayName}さんの札を開く`}
+                  aria-label={`${nameOf(message.userId, message.userDisplayName)}さんの札を開く`}
                   aria-expanded={cardFor === message.id}
                   onClick={(e) => {
                     cardReturnRef.current = e.currentTarget
                     setCardFor((prev) => (prev === message.id ? null : message.id))
                   }}
                 >
-                  {message.userDisplayName}
+                  {nameOf(message.userId, message.userDisplayName)}
                 </button>
               )}
               <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>

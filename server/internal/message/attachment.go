@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/storage"
@@ -92,6 +93,12 @@ func (e *AttachmentsUnavailableError) Error() string {
 func (s *Service) SetStore(st storage.Store) {
 	s.store = st
 }
+
+// Pool・Store は、同じ DB と置き場を使うプロフィールの処理（F-03）に渡すためのもの。
+func (s *Service) Pool() *pgxpool.Pool { return s.pool }
+
+// Store は、決めた置き場（決めていなければ nil）。
+func (s *Service) Store() storage.Store { return s.store }
 
 // CleanFileName は、元のファイル名を、表示用に直す。道（フォルダー）を外し、使えない文字を外し、255 文字までにする。
 // 何も残らなければ "file" にする。

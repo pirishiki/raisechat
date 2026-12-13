@@ -310,7 +310,7 @@ describe('一覧の列（S-05・F-12）', () => {
 
     const names = within(dmNav())
       .getAllByRole('link')
-      .map((a) => a.textContent)
+      .map((a) => a.querySelector('.ws-dm-name')?.textContent)
     expect(names).toEqual(['佐藤 三郎', '鈴木 次郎', '高橋 花子'])
   })
 
@@ -1233,7 +1233,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     await open(w)
     await connect()
     await settle()
-    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.textContent)
+    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.querySelector('.ws-dm-name')?.textContent)
     const before = w.count(DETAIL)
 
     push({ type: 'message', workspace_id: 3, conversation_id: 22, seq: 2 })
@@ -1254,7 +1254,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     await open(w)
     await connect()
     await settle()
-    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.textContent)
+    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.querySelector('.ws-dm-name')?.textContent)
     // 前の様子の答え（古い順）。
     const oldDetail = {
       workspace: { id: 3, name: '開発チーム' },
@@ -1286,7 +1286,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     await open(w)
     await connect()
     await settle()
-    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.textContent)
+    const names = () => within(dmNav()).getAllByRole('link').map((a) => a.querySelector('.ws-dm-name')?.textContent)
     const hold = pending()
     w.on('GET /api/workspaces/3', hold.handler)
     const before = w.count(DETAIL)
@@ -1382,7 +1382,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
       dms: [{ id: 20, partner: { ...saburoP, active: true } }],
     }))
     await settle()
-    expect(within(dmNav()).getAllByRole('link').map((a) => a.textContent)).toEqual(['佐藤 三郎'])
+    expect(within(dmNav()).getAllByRole('link').map((a) => a.querySelector('.ws-dm-name')?.textContent)).toEqual(['佐藤 三郎'])
     expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus()
   })
 })

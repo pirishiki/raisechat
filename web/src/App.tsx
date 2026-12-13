@@ -19,6 +19,7 @@ import { ConnectionBanner, RealtimeProvider } from './realtime/RealtimeProvider.
 import { useWorkspaces } from './workspaces/context.ts'
 import { WorkspacesProvider } from './workspaces/WorkspacesProvider.tsx'
 import { UnreadProvider } from './unread/UnreadProvider.tsx'
+import { RosterProvider } from './lib/roster.tsx'
 
 // ログインしていない人だけが開ける画面（登録・ログイン）を包む。
 // ログインしている人は、戻り先（なければ、普通の行き先）へ移す。
@@ -77,6 +78,8 @@ function SignedInLayout() {
         // RealtimeProvider は、つなぎっぱなしの線（WebSocket）を 1 本張る。これも key が人の番号なので、
         // 人が変わったら、前の人の線を閉じて、新しい人の線を張り直す（機能定義書の 2.1）。
         <RealtimeProvider key={user.id} userId={user.id}>
+          {/* 名簿（F-03。Q-199）。名前・アバター・ステータスを出す場所は、どこもここから出す。人が変わったら作り直す。 */}
+          <RosterProvider>
           <WorkspacesProvider>
             {/* 未読（F-41）。ワークスペースの印・一覧・タブのタイトル・会話の列が、同じ中身を使う。 */}
             <UnreadProvider>
@@ -91,6 +94,7 @@ function SignedInLayout() {
             </div>
             </UnreadProvider>
           </WorkspacesProvider>
+          </RosterProvider>
         </RealtimeProvider>
       )}
     </RequireAuth>

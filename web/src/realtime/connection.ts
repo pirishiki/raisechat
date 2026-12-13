@@ -22,6 +22,8 @@ export type RealtimeEvent =
   | { type: 'read'; workspaceId: number; conversationId: number; seq: number }
   // 本人宛てのメンション・DM が届いた（F-42「ブラウザの通知」。Q-165）。中身つきの、ただ 1 つの知らせ。
   | { type: 'notify'; workspaceId: number; conversationId: number; notify: NotifyContent }
+  // ある人のプロフィールが変わった（F-03。Q-199）。画面は、その人を名簿に持っていれば、その人だけ読み直す。
+  | { type: 'profile'; userId: number }
 
 // ブラウザの通知に出す中身（サーバーの realtime.NotifyPayload と同じ）。
 export type NotifyContent = {
@@ -151,6 +153,11 @@ function parseServerEvent(raw: unknown): ServerEvent | null {
       }
       return { type: 'notify', workspaceId: data.workspace_id, conversationId: data.conversation_id, notify }
     }
+    case 'profile':
+      if (!isId(data.user_id)) {
+        return null
+      }
+      return { type: 'profile', userId: data.user_id }
     default:
       return null
   }

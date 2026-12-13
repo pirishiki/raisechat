@@ -12,6 +12,10 @@ import { StartDmDialog } from '../dms/StartDmDialog.tsx'
 import { requestComposerFocus } from '../lib/composerFocus.ts'
 import { MembersDialog } from '../channels/MembersDialog.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
+import { Avatar } from '../components/Avatar.tsx'
+import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { PersonName } from '../components/PersonName.tsx'
+import { useNameOf, usePerson, useSeedPeople } from '../lib/roster.tsx'
 import { NotFound } from '../components/StatusPages.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
@@ -468,6 +472,10 @@ function WorkspaceView({
   const conversation = conversationId !== null ? (visible.find((c) => c.id === conversationId) ?? null) : null
   // 一覧の列に出す DM（F-12）。チャンネルとは別に届く。
   const dms = useMemo(() => detail?.dms ?? [], [detail])
+  // DM の相手の名前は、名簿の今の表示名で出す（F-03「反映」）。
+  const dmPartners = useMemo(() => dms.map((d) => d.partner), [dms])
+  useSeedPeople(dmPartners)
+  const nameOf = useNameOf()
   // 今開いている DM（URL の会話が、一覧の DM の中にあるとき）。一覧にない DM は、下の確かめ（probe）で分かる。
   const listedDm = conversationId !== null ? (dms.find((d) => d.id === conversationId) ?? null) : null
   // 全員のチャンネル（必ず入っている）。
@@ -484,14 +492,16 @@ function WorkspaceView({
   // 最後に、会話の列に出していた会話の番号（「開いていたチャンネルが消えた」のか、「あとから開いた」のかを分ける）。
   const shownRef = useRef<number | null>(null)
   const generalIdRef = useRef<number | null>(null)
+  // DM の相手の今の名前（名簿から。F-03「反映」）。名前が変わったら覚え直すよう、文字にして見比べる。
+  const dmNamesKey = JSON.stringify(dms.map((d) => [d.id, nameOf(d.partner.id, d.partner.displayName)]))
   useEffect(() => {
     if (detail !== null) {
       for (const c of visible) {
         knownRef.current.set(c.id, { name: c.name, isPrivate: c.isPrivate, joined: c.joined })
       }
       // DM も覚える（キックされたあとの退出の画面で、DM の書きかけを「〇〇さんとの DM」として出すため。F-12）。
-      for (const d of dms) {
-        knownRef.current.set(d.id, { name: d.partner.displayName, isPrivate: true, joined: true, dm: true })
+      for (const [id, name] of JSON.parse(dmNamesKey) as [number, string][]) {
+        knownRef.current.set(id, { name, isPrivate: true, joined: true, dm: true })
       }
       writeKnownChannels(user.id, workspaceId, knownRef.current)
     }
@@ -499,7 +509,7 @@ function WorkspaceView({
     if (conversation !== null) {
       shownRef.current = conversation.id
     }
-  }, [detail, visible, dms, general, conversation, user.id, workspaceId])
+  }, [detail, visible, dmNamesKey, general, conversation, user.id, workspaceId])
 
   // ワークスペースの名前を覚える。キックされたあと（サーバーは名前を返さない）に、退出の画面・知らせの枠で名前を出すため。
   const detailName = detail?.workspace.name ?? null
@@ -1076,7 +1086,7 @@ function WorkspaceView({
   // 一覧にない DM を開いたときも、見たことのある会話として覚える（キックされたあとの退出の画面で、
   // その DM の書きかけを「〇〇さんとの DM」として出すため。一覧の DM は、上の覚える処理が入れている）。
   const probeDmId = listedDm === null && dm !== null ? dm.id : null
-  const probeDmName = listedDm === null && dm !== null ? dm.partner.displayName : null
+  const probeDmName = listedDm === null && dm !== null ? nameOf(dm.partner.id, dm.partner.displayName) : null
   useEffect(() => {
     if (probeDmId !== null && probeDmName !== null) {
       knownRef.current.set(probeDmId, { name: probeDmName, isPrivate: true, joined: true, dm: true })
@@ -1470,6 +1480,7 @@ function WorkspaceView({
                   const count = (u?.count ?? 0) + (u?.mentionCount ?? 0)
                   const many = count >= 100
                   const classes = [d.partner.active ? '' : 'ws-dm-gone', count > 0 ? 'ws-unread' : ''].filter((s) => s !== '')
+                  const partnerName = nameOf(d.partner.id, d.partner.displayName)
                   return (
                     <li key={d.id}>
                       <Link
@@ -1481,13 +1492,14 @@ function WorkspaceView({
                           d.partner.active
                             ? undefined
                             : count === 0
-                              ? `${d.partner.displayName}（ワークスペースにいません）`
+                              ? `${partnerName}（ワークスペースにいません）`
                               : many
-                                ? `${d.partner.displayName}（ワークスペースにいません・未読 99 件以上）`
-                                : `${d.partner.displayName}（ワークスペースにいません・未読 ${count} 件）`
+                                ? `${partnerName}（ワークスペースにいません・未読 99 件以上）`
+                                : `${partnerName}（ワークスペースにいません・未読 ${count} 件）`
                         }
                       >
-                        <span className="ws-dm-name">{d.partner.displayName}</span>
+                        <PersonAvatar userId={d.partner.id} displayName={d.partner.displayName} size={24} />
+                        <span className="ws-dm-name">{partnerName}</span>
                         {count > 0 && (
                           <>
                             <span className="unread-count" aria-hidden="true">
@@ -1517,12 +1529,10 @@ function WorkspaceView({
               onWorkspaceStale={load}
             />
           )}
-          {/* 自分の名前は、自分の設定の画面（S-08）への入り口。
-              ログアウトは、自分の名前とステータスの行を作るかたまり 15 まで、ここにも仮に置く（S-08 にもある）。 */}
+          {/* 自分のアバター・名前とステータスは、自分の設定の画面（S-08）への入り口（S-05「一覧の列」）。
+              ログアウトは、ここにも残す（S-08 にもある）。 */}
           <div className="ws-me">
-            <Link to="/me" className="ws-me-name" aria-label={`自分の設定（${user.displayName}）`}>
-              {user.displayName}
-            </Link>
+            <SelfLink user={user} />
             <LogoutButton />
           </div>
         </aside>
@@ -1594,6 +1604,29 @@ function NoticeBox({ userId, notice, onClose }: { userId: number; notice: Channe
   )
 }
 
+// 一覧の列の一番下の自分：アバター・名前とステータス（S-05「一覧の列」）。押すと自分の設定（S-08）。
+// 読み上げは「自分の設定（〇〇）」だけ（アバターは横に名前があるので読まない。ステータスは S-08 で読める）。
+function SelfLink({ user }: { user: User }) {
+  const me = usePerson(user.id, { displayName: user.displayName, loginId: user.loginId })
+  const status = [me.statusEmoji, me.statusText].filter((s) => s !== '').join(' ')
+  return (
+    <Link to="/me" className="ws-me-name" aria-label={`自分の設定（${me.displayName}）`}>
+      <Avatar userId={me.id} displayName={me.displayName} avatarUrl={me.avatarUrl} size={24} />
+      <span className="ws-me-text">
+        {/* 1 行に入らないと「…」で省くので、マウスを乗せると全部見えるようにする（F-03「長い名前」）。 */}
+        <span className="ws-me-display" title={me.displayName}>
+          {me.displayName}
+        </span>
+        {status !== '' && (
+          <span className="ws-me-status sub" title={status}>
+            {status}
+          </span>
+        )}
+      </span>
+    </Link>
+  )
+}
+
 // 会話の列の上：名前・説明・メンバーの数・「チャンネルから抜ける」（画面設計書の S-05）。
 // DM の見出し（画面設計書の S-05「DM を開いているとき」）。相手の表示名と「@〇〇」。人数・抜けるは出さない。
 function DmHeader({ dm, headingRef }: { dm: DmItem; headingRef: RefObject<HTMLHeadingElement | null> }) {
@@ -1602,7 +1635,8 @@ function DmHeader({ dm, headingRef }: { dm: DmItem; headingRef: RefObject<HTMLHe
       <div className="ws-main-title">
         {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（押したボタンが消えたあとの行き先）。 */}
         <h2 ref={headingRef} tabIndex={-1}>
-          {dm.partner.displayName} <span className="sub">@{dm.partner.loginId}</span>
+          <PersonName userId={dm.partner.id} displayName={dm.partner.displayName} loginId={dm.partner.loginId} />{' '}
+          <span className="sub">@{dm.partner.loginId}</span>
         </h2>
       </div>
     </header>
