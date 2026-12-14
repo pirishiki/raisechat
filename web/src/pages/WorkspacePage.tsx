@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import type { RefObject } from 'react'
-import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, Navigate, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
@@ -48,6 +48,9 @@ import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { parseSearchConditions } from '../search/searchConditions.ts'
+import { SearchEntry } from '../search/SearchEntry.tsx'
+import { SearchPane } from '../search/SearchPane.tsx'
 
 // URL の中の番号を読む。1 以上の数字を、普通の書き方で書いたものだけを受け付ける（サーバーと同じ決まり）。
 // 「03」「+3」「3.5」「abc」は、番号として扱わない。
@@ -114,6 +117,10 @@ function trackJump(
 }
 const NO_JUMP: JumpTrack = { scope: '', at: null, token: 'latest', nonce: undefined }
 
+// 一覧をまだ読んでいない・読めなかったときに、検索の画面へ渡す空の一覧（描くたびに新しい空の配列を作らない）。
+const NO_CHANNELS: Conversation[] = []
+const NO_DMS: DmItem[] = []
+
 // スマホの幅（768px より小さい）か。幅が変わったら、出し直す（スレッドの列を、会話の列の代わりに出すか。Q-118）。
 const NARROW_QUERY = '(max-width: 767px)'
 function useNarrowScreen(): boolean {
@@ -137,6 +144,8 @@ export function WorkspacePage({ user }: { user: User }) {
   const workspaceId = parseId(params.workspaceId)
   const hasConversation = params.conversationId !== undefined
   const conversationId = parseId(params.conversationId)
+  // 検索の結果（S-06。/w/3/search）を開いているか。
+  const searching = useMatch('/w/:workspaceId/search') !== null
   // 中（WorkspaceView）が今「見つかりません」を出しているか（中が知らせる）。
   const [viewNotFound, setViewNotFound] = useState(false)
   // ワークスペースを切り替えたら、前の「見つかりません」を忘れる（中は作り直されて、もう一度サーバーに聞く）。
@@ -166,6 +175,7 @@ export function WorkspacePage({ user }: { user: User }) {
         user={user}
         workspaceId={workspaceId}
         conversationId={conversationId}
+        searching={searching}
         onNotFoundChange={setViewNotFound}
       />
     </div>
@@ -222,11 +232,14 @@ function WorkspaceView({
   user,
   workspaceId,
   conversationId,
+  searching,
   onNotFoundChange,
 }: {
   user: User
   workspaceId: number
   conversationId: number | null
+  // 検索の結果（S-06）を、会話の列の場所に出すか。
+  searching: boolean
   // 「見つかりません」を出し始めた・やめたときに呼ぶ。外側が、左はしの列を出し入れする。
   onNotFoundChange: (notFound: boolean) => void
 }) {
@@ -1096,7 +1109,7 @@ function WorkspaceView({
   const notFound =
     state.status === 'notFound' ||
     (state.status === 'ready' &&
-      ((conversationId === null && general === null && visible.length === 0) ||
+      ((conversationId === null && !searching && general === null && visible.length === 0) ||
         (conversationId !== null &&
           conversation === null &&
           dm === null &&
@@ -1143,6 +1156,12 @@ function WorkspaceView({
       </div>
     )
 
+  // 検索の場所の条件（S-06）。形が合わないときは、外して置き換える（S-06「場所と入り口」。戻るの履歴は増やさない）。
+  const search = searching ? parseSearchConditions(searchParams) : null
+  if (search !== null && search.cleaned !== null && state.status !== 'gone') {
+    return <Navigate to={`/w/${workspaceId}/search${search.cleaned === '' ? '' : `?${search.cleaned}`}`} replace state={location.state} />
+  }
+
   let content
   if (state.status === 'gone') {
     // キックされた・やめた（Q-85）。一覧の列と会話の列の代わりに、退出の画面を出す。
@@ -1155,6 +1174,55 @@ function WorkspaceView({
         knownChannels={state.known}
         onStillMember={load}
       />
+    )
+  } else if (search !== null && (state.status === 'loading' || state.status === 'error')) {
+    // 検索の場所で、一覧（ワークスペースの中身）をまだ読んでいる・読めなかった（S-06「上のまとまり：条件」）。
+    // 探すのは一覧を待たずに始めるので、検索の画面は出したままにし、一覧の列の場所に「読み込んでいます…」か
+    // 「もう一度試す」を出す（S-05 の一覧の列と同じ出し方・同じ読み直し）。選ぶ箱は「読み込んでいます…」のまま。
+    // 読めたあとと同じ並び（一覧の列・会話の列・スレッドの列の場所）に置き、読めたときに検索の画面を作り直さない（探し直さない）。
+    content = (
+      <>
+        {/* 一覧の列は、読めたあとと同じ並び（1 つ目＝名前の行の場所、2 つ目＝検索の入力）にする。
+            並びが違うと、読めたときに検索の入力が作り直され、打ちかけの文字が黙って消える。 */}
+        <aside className="ws-list">
+          {state.status === 'error' ? (
+            <div className="ws-name-row ws-notice">
+              <p role="alert" className="alert-box">
+                {loadFailureMessage(state.failure)}
+              </p>
+              <button type="button" className="secondary" onClick={retry}>
+                もう一度試す
+              </button>
+            </div>
+          ) : (
+            <div className="ws-name-row ws-notice">
+              <p role="status" className="sub">
+                読み込んでいます…
+              </p>
+              {retrying && (
+                <button type="button" className="secondary" onClick={retry} aria-disabled="true">
+                  読み込んでいます…
+                </button>
+              )}
+            </div>
+          )}
+          <SearchEntry workspaceId={workspaceId} />
+        </aside>
+        <section className="ws-main ws-search-main" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <SearchPane
+            userId={user.id}
+            workspaceId={workspaceId}
+            conditions={search.conditions}
+            joinedChannels={NO_CHANNELS}
+            otherChannels={NO_CHANNELS}
+            dms={NO_DMS}
+            listsLoading
+            onWorkspaceStale={load}
+          />
+        </section>
+        {null}
+      </>
     )
   } else if (state.status === 'loading') {
     content = retrying ? (
@@ -1188,7 +1256,7 @@ function WorkspaceView({
     )
   } else {
     const current = state.detail
-    if (conversationId === null) {
+    if (conversationId === null && search === null) {
       // 会話のない場所（/w/3）。このワークスペースで最後に開いていた会話へ移す。
       // 覚えていない・その会話がもう一覧にない（消された・抜けた）ときは、全員のチャンネルへ。
       const remembered = readLastPlace(user.id).conversations[String(workspaceId)]
@@ -1295,7 +1363,24 @@ function WorkspaceView({
     }
 
     let main
-    if (conversation !== null) {
+    if (search !== null) {
+      // 検索の結果（S-06）。会話の列の場所に出す（Q-222）。スレッドの列は出さない。
+      thread = null
+      main = (
+        <section className="ws-main ws-search-main" ref={mainRef} tabIndex={-1}>
+          {noticeBoxes}
+          <SearchPane
+            userId={user.id}
+            workspaceId={workspaceId}
+            conditions={search.conditions}
+            joinedChannels={joinedChannels}
+            otherChannels={otherChannels}
+            dms={dms}
+            onWorkspaceStale={load}
+          />
+        </section>
+      )
+    } else if (conversation !== null) {
       // スマホの幅では、スレッドの列を、会話の列の代わりに出す（Q-118。1 画面ずつ進む形の全体は、かたまり 18）。
       // 会話の列は外さずに隠す：外すと、閉じたときに作り直しになり、一覧の読み込みが終わる前は
       // 押した「スレッドで返信」がまだなく、フォーカスを戻せない（12-11 に実物の画面で見つけた）。
@@ -1364,7 +1449,7 @@ function WorkspaceView({
           />
         </section>
       )
-    } else if (currentProbe?.status === 'deleted') {
+    } else if (conversationId !== null && currentProbe?.status === 'deleted') {
       // 削除されたチャンネルの場所を、あとから開いた（Q-33）。一覧の列は出したまま、会話の列に知らせる。
       main = (
         <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
@@ -1431,6 +1516,7 @@ function WorkspaceView({
               </Link>
             )}
           </div>
+          <SearchEntry workspaceId={workspaceId} />
           <nav aria-label="チャンネル" className="ws-channels">
             <div className="ws-channels-head">
               <h2>チャンネル</h2>

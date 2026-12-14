@@ -2454,3 +2454,165 @@ button.danger-text {
   margin: 0;
   color: #fff;
 }
+
+/* ---- 検索（画面設計書 S-06・F-19） ---- */
+
+/* 一覧の列の検索の入力（ワークスペースの名前のすぐ下）。 */
+.ws-search {
+  padding: 0 16px 10px;
+}
+
+.ws-search input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+}
+
+/* 検索の画面は、会話の列の場所に出す（Q-222）。結果の枠だけをスクロールする。 */
+.search-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 条件のまとまり：広い幅は横に並べ、スマホの幅は縦に 1 列（S-06「スマホの幅」）。 */
+.search-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.search-form .field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.search-form .field p {
+  margin: 0;
+}
+
+.field select {
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.search-results-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.search-results-area h2 {
+  margin: 0;
+  padding: 12px 16px 0;
+  font-size: 16px;
+}
+
+.search-status {
+  margin: 4px 16px 8px;
+}
+
+.search-results-area > button {
+  align-self: flex-start;
+  margin: 0 16px 8px;
+}
+
+.search-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 16px 16px;
+}
+
+.search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 結果の札（会話の列の 1 行と同じ見た目に、会話の名前の行と枠を足す）。 */
+.search-card {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+  /* 長い本文・コード・URL は、札の中で折り返す・横にスクロールする（はみ出さない）。 */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.search-card .msg-content {
+  min-width: 0;
+}
+
+.search-card-where {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.search-card-reply {
+  margin-left: 8px;
+  color: var(--text-sub);
+}
+
+/* 当たった言葉（S-06）。地の色と下の線（色だけに頼らない）。地は不透明にして、どの札の背景の上でも、文字との差を同じにする。 */
+mark.search-hit {
+  background: var(--jump-bg);
+  color: inherit;
+  box-shadow: inset 0 -2px 0 var(--link);
+  border-radius: 2px;
+}
+
+.search-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.search-reaction {
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.search-replies {
+  margin: 6px 0 0;
+  color: var(--text-sub);
+}
+
+.search-more {
+  margin-top: 12px;
+}
+
+.search-more .alert-box {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 767px) {
+  .search-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .search-form .field {
+    flex: none;
+  }
+}

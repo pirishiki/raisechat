@@ -89,6 +89,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/workspaces/{id}", ws.get)
 	mux.HandleFunc("GET /api/unread", msg.unread)
 	mux.HandleFunc("GET /api/workspaces/{id}/search", srch.search)
+	mux.HandleFunc("GET /api/workspaces/{id}/messages", srch.refresh)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/read", msg.read)
 	mux.HandleFunc("GET /api/workspaces/{id}/conversations/{conversationID}/messages", msg.list)
 	mux.HandleFunc("POST /api/workspaces/{id}/conversations/{conversationID}/messages", msg.send)

@@ -48,12 +48,54 @@ describe('G. 明るさの差（4.5 以上）', () => {
     ['本文の文字／移った先の地（--jump-bg）', '--text', '--jump-bg'],
     ['薄い文字／移った先の地（--jump-bg）', '--text-sub', '--jump-bg'],
     ['リンク／移った先の地（--jump-bg）', '--link', '--jump-bg'],
+    // 検索の結果の言葉の強調（S-06）。強調の地は --jump-bg。メンションの色（--accent）も、その上で読めること（N4）。
+    ['メンションの色／強調の地（--jump-bg）', '--accent', '--jump-bg'],
   ]
   for (const [name, fg, bg] of pairs) {
     it(`G ${name} は 4.5 以上`, () => {
       expect(ratio(fg, bg)).toBeGreaterThanOrEqual(4.5)
     })
   }
+})
+
+// 自分あてのメンションの札（.msg-mention-me）の地の上で、検索の結果の強調（--jump-bg の地）と文字が読めること（N4）。
+// 札の地は半透明の rgba（--accent の 0.12。マウスを乗せる・フォーカスで 0.2）。下の地（--bg・--panel）に重ねた色で測る。
+describe('G3. 自分あてのメンションの札の地（検索の結果。N4）', () => {
+  function blend(
+    over: [number, number, number],
+    alpha: number,
+    under: [number, number, number],
+  ): [number, number, number] {
+    return [0, 1, 2].map((i) => Math.round(over[i] * alpha + under[i] * (1 - alpha))) as [number, number, number]
+  }
+  function lum2(a: [number, number, number], b: [number, number, number]): number {
+    const la = luminance(a)
+    const lb = luminance(b)
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+  }
+  const alphas = [...css.matchAll(/\.msg-mention-me[^{]*\{[^}]*background:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/g)].map(
+    (m) => ({ rgb: [Number(m[1]), Number(m[2]), Number(m[3])] as [number, number, number], a: Number(m[4]) }),
+  )
+
+  it('G3 .msg-mention-me の背景（rgba）を読めている', () => {
+    expect(alphas.length).toBeGreaterThan(0)
+  })
+
+  for (const under of ['--bg', '--panel']) {
+    for (const fg of ['--text', '--text-sub', '--link', '--accent']) {
+      it(`G3 ${fg}／メンションの札の地（${under} に重ねる）は 4.5 以上`, () => {
+        for (const { rgb, a } of alphas) {
+          const bg = blend(rgb, a, rootColor(under))
+          expect(lum2(rootColor(fg), bg)).toBeGreaterThanOrEqual(4.5)
+        }
+      })
+    }
+  }
+
+  it('G3 強調の地（--jump-bg）の上の本文・リンクも 4.5 以上（札の地が何であっても強調は不透明）', () => {
+    expect(ratio('--text', '--jump-bg')).toBeGreaterThanOrEqual(4.5)
+    expect(ratio('--link', '--jump-bg')).toBeGreaterThanOrEqual(4.5)
+  })
 })
 
 // 頭文字の丸の 8 色（画面設計書「2. 見た目の決まり」の「アバター」・Q-203）。どれも白い文字が読める濃さ。
