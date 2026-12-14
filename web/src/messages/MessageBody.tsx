@@ -6,7 +6,7 @@ import { bodyRemarkPlugins, inlineCodeKeepingNewlines, prepareSource, rehypeDrop
 import { rawMentionParts, remarkMentions, type MentionMarks } from '../lib/mentions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 import { rehypeSearchMarks } from '../search/searchMarks.ts'
-import { findHits } from '../search/searchWords.ts'
+import { findHits, type HitRange } from '../search/searchWords.ts'
 
 const rehypePlugins = [rehypeDropBlockNewlines]
 
@@ -176,32 +176,47 @@ function BodyContent({ body, className, marks, words }: BodyProps) {
 
 // 書いたとおりの文字で出す本文。宛先のメンションだけは「@表示名」にして色をつける（Q-177）。
 function RawBody({ body, className, marks, words }: BodyProps) {
+  const parts = marks === undefined ? [body] : rawMentionParts(body, marks)
+  // 当たりは、メンションの前後の文字をつないだ、見えている文字全体で探す（マークダウンの本文と同じ。
+  // 「@鈴木 次郎」に続く「さん」を「次郎さん」で探しても、囲みがつく）。囲むのは、切れ端ごと。
+  const shown = parts.map((part) => (typeof part === 'string' ? part : part.label))
+  const hits = findHits(shown.join(''), words)
+  // 切れ端ごとの、全体の中の始まりの位置。
+  const starts: number[] = []
+  shown.reduce((pos, text) => {
+    starts.push(pos)
+    return pos + text.length
+  }, 0)
   return (
     <div className={`${className} msg-body-raw`}>
-      {marks === undefined
-        ? withHits(body, words)
-        : rawMentionParts(body, marks).map((part, i) =>
-            typeof part === 'string' ? (
-              <Fragment key={i}>{withHits(part, words)}</Fragment>
-            ) : (
-              <span key={i} className="mention">
-                {withHits(part.label, words)}
-              </span>
-            ),
-          )}
+      {parts.map((part, i) => {
+        const inner = withHits(shown[i], hits, starts[i])
+        return typeof part === 'string' ? (
+          <Fragment key={i}>{inner}</Fragment>
+        ) : (
+          <span key={i} className="mention">
+            {inner}
+          </span>
+        )
+      })}
     </div>
   )
 }
 
-// 書いたとおりの文字で出す本文の、当たった言葉を <mark> で囲む（S-06。マークダウンの本文は rehypeSearchMarks が囲む）。
-function withHits(text: string, words: readonly string[]): ReactNode {
-  const hits = findHits(text, words)
-  if (hits.length === 0) {
+// 書いたとおりの文字で出す本文の切れ端 1 つ（全体の中で from から始まる）の、当たった所を <mark> で囲む
+// （S-06。マークダウンの本文は rehypeSearchMarks が囲む）。hits は全体の中の位置。
+function withHits(text: string, hits: readonly HitRange[], from: number): ReactNode {
+  const to = from + text.length
+  // この切れ端にかかる範囲だけを、切れ端の中の位置にする。
+  const local = hits
+    .filter((h) => h.start < to && h.end > from)
+    .map((h) => ({ start: Math.max(h.start, from) - from, end: Math.min(h.end, to) - from }))
+  if (local.length === 0) {
     return text
   }
   const out: ReactNode[] = []
   let at = 0
-  for (const h of hits) {
+  for (const h of local) {
     if (h.start > at) out.push(text.slice(at, h.start))
     out.push(
       <mark key={h.start} className="search-hit">

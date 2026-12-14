@@ -363,6 +363,18 @@ describe('I1〜I3 色の囲みのまとめ方', () => {
     expect(b.marks).toEqual(['😀', '😀'])
   })
 
+  it.each([
+    ['ZWJ の家族の絵文字の中の 1 人', '前👨\u200d👩\u200d👧後', '👩', ['👨\u200d👩\u200d👧']],
+    ['e と合わせるアクセント（2 つの符号で 1 文字）の e まで', 'cafe\u0301です', 'cafe', ['cafe\u0301']],
+    ['旗（2 つの符号で 1 文字）の片方', '日本🇯🇵です', '🇯', ['🇯🇵']],
+    ['2 つの旗にまたがる', '🇯🇵🇺🇸', '🇵🇺', ['🇯🇵🇺🇸']],
+    ['肌の色を変えた絵文字の、元の絵文字', 'いいね👍🏽', '👍', ['👍🏽']],
+  ])('S06-I3 見た目の 1 文字の途中に当たる（%s）：その 1 文字全部を囲む（Q-254。文字を割った囲みにしない）', async (_name, body, q, want) => {
+    const a = await marked(body, q)
+    expect(a.marks).toEqual(want)
+    expect(a.card.textContent).toContain(body)
+  })
+
   it('S06-I3 メンションは表示名で出るので、@ユーザー ID で探しても色はつかない', async () => {
     const w = makeSearchWorld()
     w.add(RANDOM, { body: 'こんにちは @jiro さん', mentions: [{ id: 2, login_id: 'jiro', display_name: '鈴木 次郎', active: true }] })

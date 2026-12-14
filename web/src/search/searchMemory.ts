@@ -91,8 +91,9 @@ export function writeSearchMemory(userId: number, entry: SearchMemoryEntry): boo
     write()
     return true
   } catch {
-    // 入れ物がいっぱい：古いものから半分消して（今のものは残す）、1 回だけ書き直す。
-    entries = entries.slice(Math.floor((entries.length - 1) / 2) + 1)
+    // 入れ物がいっぱい：古いものから半分消して（今のもの＝最後の 1 つは必ず残す）、1 回だけ書き直す。
+    // 1 つだけのときは消すものがない（今のものまで消して空を書き、「書けた」と返さない）。同じものをもう一度試し、だめなら false。
+    entries = entries.slice(Math.min(entries.length - 1, Math.floor(entries.length / 2)))
     try {
       write()
       return true

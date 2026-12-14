@@ -179,6 +179,29 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     expect((await screen.findAllByText(S.CONV_GONE)).length).toBeGreaterThan(0)
   })
 
+  it('S06-A6・A7 「（一覧にない会話）」「（ワークスペースにいない人）」は、ほかを選んだだけでは消えない（選び直せる）。ほかを選んで探したら消す', async () => {
+    // レビューで見つけた：選んでいる値から出すかを決めていたので、ほかを選んだ瞬間に消えて、選び直せなかった。
+    const user = userEvent.setup()
+    makeSearchWorld()
+    await openSearch(searchPath({ q: '会議', conversation: 99, user: goneP.id }))
+    await waitFor(() => expect(selectedLabel(convSelect())).toBe(S.NO_LIST_CONV))
+    await waitFor(() => expect(selectedLabel(userSelect())).toBe(S.NO_LIST_PERSON))
+    await user.selectOptions(convSelect(), '')
+    await user.selectOptions(userSelect(), '')
+    expect(optionLabels(convSelect())).toContain(S.NO_LIST_CONV)
+    expect(optionLabels(userSelect())).toContain(S.NO_LIST_PERSON)
+    // 選び直せる。
+    await user.selectOptions(convSelect(), '99')
+    expect(selectedLabel(convSelect())).toBe(S.NO_LIST_CONV)
+    // 会話の箱だけ「すべて」にして探す：会話の箱からは消え、人の箱（変えていない）には残る。
+    await user.selectOptions(convSelect(), '')
+    await user.selectOptions(userSelect(), String(goneP.id))
+    await user.click(searchButton())
+    await waitFor(() => expect(locParams().get('conversation')).toBeNull())
+    expect(optionLabels(convSelect())).not.toContain(S.NO_LIST_CONV)
+    expect(optionLabels(userSelect())).toContain(S.NO_LIST_PERSON)
+  })
+
   it('S06-A7 URL の人が、やめた人：「（ワークスペースにいない人）」を選んだ状態で探す（昔の発言が出る）', async () => {
     const w = makeSearchWorld()
     w.add(RANDOM, { body: 'お世話になりました', user: goneP })
@@ -351,6 +374,36 @@ describe('G3 一覧が届く前に URL を開く', () => {
     await settle(200)
     expect(selectedLabel(userSelect())).toBe(S.LOADING)
     expect(w.searches()[0]).toMatchObject({ user: '2' })
+  })
+})
+
+describe('G3 一覧の「もう一度試す」とフォーカス（レビューで足した）', () => {
+  it('S06-G3 一覧の「もう一度試す」を押したあと、読めるまでの間に検索の入力へ移った：読めてもフォーカスを見出しへ動かさない', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    w.when(DETAIL_URL, down, 1)
+    renderApp(searchPath({ q: '会議' }))
+    const retryButton = await screen.findByRole('button', { name: 'もう一度試す' })
+    const gate = w.hold(DETAIL_URL, 1)
+    await user.click(retryButton)
+    await user.click(wordsBox())
+    expect(document.activeElement).toBe(wordsBox())
+    gate.open()
+    await waitFor(() => expect(optionLabels(convSelect())).toContain('#random'))
+    await settle(100)
+    expect(document.activeElement).toBe(wordsBox())
+  })
+
+  it('S06-G3 一覧の「もう一度試す」を押して、そのまま読めた：ボタンが消えるので、フォーカスはワークスペースの名前へ', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    w.when(DETAIL_URL, down, 1)
+    renderApp(searchPath({ q: '会議' }))
+    await user.click(await screen.findByRole('button', { name: 'もう一度試す' }))
+    await waitFor(() => expect(optionLabels(convSelect())).toContain('#random'))
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H1'))
   })
 })
 

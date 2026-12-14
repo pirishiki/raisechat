@@ -110,7 +110,43 @@ export function findHits(text: string, words: readonly string[]): HitRange[] {
       }
     }
   }
-  return mergeRanges(ranges)
+  return mergeRanges(widenToGraphemes(text, ranges))
+}
+
+// 当たった範囲を、見た目の 1 文字（書記素。ZWJ でつないだ絵文字・合わせるアクセント・旗など）の切れ目まで広げる（Q-254）。
+// 1 文字の途中で囲みを切ると、絵文字が割れて見えたり、アクセントだけが囲みの外に出たりするため。
+function widenToGraphemes(text: string, ranges: HitRange[]): HitRange[] {
+  if (ranges.length === 0 || typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
+    return ranges
+  }
+  // 見た目の 1 文字ごとの始まりの位置（UTF-16）と、終わり（text.length）。小さい順に並ぶ。
+  const bounds: number[] = []
+  for (const seg of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+    bounds.push(seg.index)
+  }
+  bounds.push(text.length)
+  // pos 以下で最大の切れ目（start 用）と、pos 以上で最小の切れ目（end 用）を、二分探索で探す。
+  const floor = (pos: number): number => {
+    let lo = 0
+    let hi = bounds.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (bounds[mid] <= pos) lo = mid
+      else hi = mid - 1
+    }
+    return bounds[lo]
+  }
+  const ceil = (pos: number): number => {
+    let lo = 0
+    let hi = bounds.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (bounds[mid] >= pos) hi = mid
+      else lo = mid + 1
+    }
+    return bounds[lo]
+  }
+  return ranges.map((r) => ({ start: floor(r.start), end: ceil(r.end) }))
 }
 
 // 重なる・続く範囲をつなぐ（「会」と「会議」が同じ所に当たっても、1 つの囲みにする）。

@@ -46,7 +46,32 @@ type ResultState =
 type MoreState = { status: 'idle' } | { status: 'loading' } | { status: 'error'; message: string }
 
 // 場所の番号の、選ぶ箱での見え方。
-type Pick = { value: string; extra: 'none' | 'loading' | 'missing' }
+// value：今選んでいる値。extras：一覧にない（まだ読んでいる）番号を、選択肢として足すもの。
+// 足すのは、場所の条件の番号（ほかを選んだだけでは消さず、選び直せる。消すのは、ほかを選んで探したとき）と、
+// 今選んでいる番号（探す前に一覧から消えたとき。見た目を「すべて」にして、消えた番号を黙って送ることがないように）。
+type Pick = { value: string; extras: { value: string; kind: 'loading' | 'missing' }[] }
+
+// 一覧にない番号を、選ぶ箱に足す選択肢にする（場所の条件の番号・今選んでいる番号の順。同じ番号は 1 つ）。
+function extrasOf(values: string[], loading: boolean, inList: (id: number) => boolean): Pick['extras'] {
+  const extras: Pick['extras'] = []
+  for (const value of values) {
+    if (value === '' || extras.some((e) => e.value === value)) {
+      continue
+    }
+    if (loading) {
+      extras.push({ value, kind: 'loading' })
+    } else if (!inList(Number(value))) {
+      extras.push({ value, kind: 'missing' })
+    }
+  }
+  return extras
+}
+
+// 間を空けて聞き直してよい失敗か（機能定義書 2.1「取り直しに失敗したとき」：繰り返すのは、届かない・サーバーの中の失敗だけ）。
+// 検索の打ち切り（search_timeout）は 503 なので、ここに入る。400・403・429 などは、聞き直しても変わらないので繰り返さない。
+function isRetryableFailure(error: ApiError): boolean {
+  return error.kind === 'network' || error.status >= 500
+}
 
 function timeoutMessage(error: ApiError): string | null {
   return error.kind === 'http' && error.code === 'search_timeout' ? error.message : null
@@ -92,7 +117,8 @@ export function SearchPane({
   // チャンネルと DM の一覧を、まだ読んでいる（読めなかった）。選ぶ箱の会話を「読み込んでいます…」にする（届く前に「一覧にない」と決めない）。
   listsLoading?: boolean
   // ワークスペースが「見つかりません」と言われた（やめた・キックされた）。外側が読み直して、S-05 と同じ出し方にする。
-  onWorkspaceStale: () => void
+  // ワークスペースを読み直す。読み直しが終わったら解ける（まだメンバーなら、検索の画面が探し直す・読み直す）。
+  onWorkspaceStale: () => void | Promise<void>
 }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -144,8 +170,15 @@ export function SearchPane({
   const refreshAbortRef = useRef<AbortController | null>(null)
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshFailuresRef = useRef(0)
+  // 読み直しが「見つかりません」で、ワークスペースを読み直して、もう一度読んだ回数（続けて 1 回まで。読めたら 0 に戻す）。
+  const refreshStaleRef = useRef(0)
+  // 下の「フォーカスのある要素が外れたら」で使う。結果の枠の中で、最後にフォーカスがあった要素と、その札の番号。フォーカスのある要素が画面から外れると、ブラウザは
+  // フォーカスを body に移すので（外れた要素は document.activeElement に残らない）、外れたかどうかは、この覚えで見分ける。
+  const focusedInListRef = useRef<{ el: HTMLElement; cardId: string | null } | null>(null)
   // 探している間・続きを読んでいる間に、直す知らせが来た（返事を出したあとで全部読み直す。組み合わせ表）。
   const dirtyWhileWaitingRef = useRef(false)
+  // 続きを足したあとのフォーカスの行き先（足した最初の札・足すものがなければ見出し）。次に描いたときに使う（S-06「続き」）。
+  const moreFocusRef = useRef<{ firstId: number } | 'heading' | null>(null)
 
   const stopRefresh = useCallback(() => {
     refreshAbortRef.current?.abort()
@@ -153,6 +186,9 @@ export function SearchPane({
     refreshBusyRef.current = false
     refreshPendingRef.current = { all: false, conversations: new Set() }
     refreshFailuresRef.current = 0
+    // 「見つかりません」のやり直しの回数も、新しい回で数え直す（前の回のやり直しが捨てられたまま 1 が残ると、
+    // 次の回の 404 でやり直さず、札が古いまま残るため）。
+    refreshStaleRef.current = 0
     if (refreshTimerRef.current !== null) {
       clearTimeout(refreshTimerRef.current)
       refreshTimerRef.current = null
@@ -211,12 +247,24 @@ export function SearchPane({
       if (!res.ok) {
         const err = res.error
         if (err.kind === 'http' && err.code === 'not_found') {
-          // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。もう聞き直さない。
-          onWorkspaceStale()
+          // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
+          // やめていれば、外側が画面ごと替える。まだメンバーだった（一時の食い違い）なら、待っていた読み直しを 1 回だけやり直す
+          // （黙って捨てると、札が古いまま残る）。続けて 2 回目の「見つかりません」なら、もう聞き直さない。
+          const retry = refreshStaleRef.current === 0
+          refreshStaleRef.current += 1
+          void Promise.resolve(onWorkspaceStale()).then(() => {
+            if (!retry || run !== runRef.current) {
+              return
+            }
+            refreshPendingRef.current.all = refreshPendingRef.current.all || pending.all
+            for (const c of pending.conversations) refreshPendingRef.current.conversations.add(c)
+            runRefreshRef.current()
+          })
           return
         }
-        if (err.kind === 'http' && (err.code === 'unauthenticated' || err.code === 'user_changed')) {
-          // ログインが切れた・人が変わった：ほかの画面と同じく、画面全体が切り替わる。聞き直さない。
+        if (!isRetryableFailure(err)) {
+          // ログインが切れた・人が変わった（画面全体が切り替わる）・形が違う・断られたなど：聞き直しても変わらないので、
+          // 出ている分はそのままにして、聞き直さない。
           return
         }
         // 届かない・サーバーの中の失敗・打ち切り：出ている分はそのままにして、間を空けて聞き直す（E9）。
@@ -231,6 +279,7 @@ export function SearchPane({
         return
       }
       refreshFailuresRef.current = 0
+      refreshStaleRef.current = 0
       // 今出ている札だけを、メッセージの番号で直す・外す（外した札は戻さない。M2）。
       setResult((prev) => {
         if (prev.status !== 'ready') {
@@ -298,53 +347,73 @@ export function SearchPane({
     moreAbortRef.current?.abort()
     stopRefresh()
     dirtyWhileWaitingRef.current = false
+    // 前の回の「続きのあとのフォーカス」の頼みも捨てる（残すと、次に結果が出たときにフォーカスを取ってしまう）。
+    moreFocusRef.current = null
+    // 札のフォーカスの覚えも捨てる（何もない所を押して外れたときは覚えが残る。残すと、新しい結果が出たときに、
+    // 外れた札を「消えた」と見て、body にいる人のフォーカスを見出しへ取ってしまう）。
+    focusedInListRef.current = null
     return runRef.current
   }, [stopRefresh])
 
   // 探す（通信だけ。状態を「探している」にするのは、呼ぶ側）。
+  // go の afterStale：ワークスペースを読み直したあとの、探し直し（もう一度「見つかりません」なら、そこで止める）。
   const fetchResults = useCallback(
     (cond: SearchConditions) => {
-      const run = nextRun()
-      const controller = new AbortController()
-      searchAbortRef.current = controller
-      void searchMessages(workspaceId, cond, undefined, controller.signal).then((res) => {
-        if (controller.signal.aborted || run !== runRef.current) {
-          return
-        }
-        searchAbortRef.current = null
-        if (res.ok) {
-          setResult({
-            status: 'ready',
-            hits: res.data.results,
-            hasMore: res.data.hasMore,
-            cursor: res.data.cursor,
-            // 色をつける言葉は、この結果を探したときの言葉（入力を打ち直しても変えない。H4）。
-            words: splitSearchWords(cond.q.trim()),
-          })
-          if (dirtyWhileWaitingRef.current) {
-            dirtyWhileWaitingRef.current = false
-            refreshPendingRef.current.all = true
-            // 結果を画面に出したあとで読む（下の effect）。
+      // 名前つきにして、ワークスペースを読み直したあとに自分を呼べるようにする。
+      const go = (afterStale: boolean) => {
+        const run = nextRun()
+        const controller = new AbortController()
+        searchAbortRef.current = controller
+        void searchMessages(workspaceId, cond, undefined, controller.signal).then((res) => {
+          if (controller.signal.aborted || run !== runRef.current) {
+            return
           }
-          return
-        }
-        const err = res.error
-        if (err.kind === 'http' && (err.code === 'validation' || err.code === 'bad_request')) {
-          setResult({ status: 'field', message: err.fields?.q ?? err.message })
-        } else if (err.kind === 'http' && err.code === 'not_found') {
-          if (cond.conversation !== null) {
-            setResult({ status: 'convNotFound' })
+          searchAbortRef.current = null
+          if (res.ok) {
+            setResult({
+              status: 'ready',
+              hits: res.data.results,
+              hasMore: res.data.hasMore,
+              cursor: res.data.cursor,
+              // 色をつける言葉は、この結果を探したときの言葉（入力を打ち直しても変えない。H4）。
+              // 前後の空白は、分けるときに落ちる（trim() は BOM も落として、サーバーとずれるので使わない）。
+              words: splitSearchWords(cond.q),
+            })
+            if (dirtyWhileWaitingRef.current) {
+              dirtyWhileWaitingRef.current = false
+              refreshPendingRef.current.all = true
+              // 結果を画面に出したあとで読む（下の effect）。
+            }
+            return
+          }
+          const err = res.error
+          if (err.kind === 'http' && (err.code === 'validation' || err.code === 'bad_request')) {
+            setResult({ status: 'field', message: err.fields?.q ?? err.message })
+          } else if (err.kind === 'http' && err.code === 'not_found') {
+            if (cond.conversation !== null) {
+              setResult({ status: 'convNotFound' })
+            } else if (afterStale) {
+              // 読み直してもメンバーのままなのに、また「見つかりません」：探し直しを続けず、失敗として「もう一度試す」を出す。
+              setResult({ status: 'failed', failure: 'network' })
+            } else {
+              // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
+              // 読み直す間は「探しています」のまま（「探せませんでした」を一瞬でも出さない）。やめていれば、外側が画面ごと替える。
+              // まだメンバーだった（一時の食い違い）なら、同じ条件で 1 回だけ探し直す。
+              setResult({ status: 'loading' })
+              void Promise.resolve(onWorkspaceStale()).then(() => {
+                if (run === runRef.current) {
+                  go(true)
+                }
+              })
+            }
+          } else if (timeoutMessage(err) !== null) {
+            setResult({ status: 'timeout', message: timeoutMessage(err)! })
           } else {
-            // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
-            setResult({ status: 'failed', failure: 'network' })
-            onWorkspaceStale()
+            setResult({ status: 'failed', failure: loadFailureOf(err.kind === 'http' ? err.code : undefined) })
           }
-        } else if (timeoutMessage(err) !== null) {
-          setResult({ status: 'timeout', message: timeoutMessage(err)! })
-        } else {
-          setResult({ status: 'failed', failure: loadFailureOf(err.kind === 'http' ? err.code : undefined) })
-        }
-      })
+        })
+      }
+      go(false)
     },
     [workspaceId, nextRun, onWorkspaceStale],
   )
@@ -503,6 +572,12 @@ export function SearchPane({
     }
     return subscribe((event) => {
       if (event.type === 'resync') {
+        // 聞き直しを待っている間なら、待ちを打ち切ってすぐ読む（通信が戻ったので。間の数え方は最初からにする）。
+        if (refreshTimerRef.current !== null) {
+          clearTimeout(refreshTimerRef.current)
+          refreshTimerRef.current = null
+          refreshFailuresRef.current = 0
+        }
         requestRefresh('all')
         markWhileMore()
         loadPeopleRef.current()
@@ -562,9 +637,8 @@ export function SearchPane({
         return
       }
       // 読めなかったら「読み込んでいます…」のまま、間を空けて読み直す（S-05 の一覧の列と同じ）。
-      // 見つからない・ログインが切れた・人が変わったは、聞き直しても変わらないので、繰り返さない。
-      const code = res.error.kind === 'http' ? res.error.code : undefined
-      if (code === 'not_found' || code === 'unauthenticated' || code === 'user_changed') {
+      // 繰り返すのは、届かない・サーバーの中の失敗だけ（見つからない・ログインが切れた・形が違うなどは、聞き直しても変わらない）。
+      if (!isRetryableFailure(res.error)) {
         return
       }
       const step = Math.min(peopleFailuresRef.current, RETRY_STEPS_MS.length - 1)
@@ -588,18 +662,18 @@ export function SearchPane({
 
   // ---- 選ぶ箱 ----
   const conversationIds = new Set<number>([...joinedChannels, ...otherChannels, ...dms].map((c) => c.id))
-  const convPick: Pick =
-    convInput === ''
-      ? { value: '', extra: 'none' }
-      : listsLoading
-        ? { value: convInput, extra: 'loading' }
-        : { value: convInput, extra: conversationIds.has(Number(convInput)) ? 'none' : 'missing' }
-  const userPick: Pick =
-    userInput === ''
-      ? { value: '', extra: 'none' }
-      : people === null
-        ? { value: userInput, extra: 'loading' }
-        : { value: userInput, extra: people.some((p) => String(p.id) === userInput) ? 'none' : 'missing' }
+  const convPick: Pick = {
+    value: convInput,
+    extras: extrasOf([conditions.conversation === null ? '' : String(conditions.conversation), convInput], listsLoading, (id) =>
+      conversationIds.has(id),
+    ),
+  }
+  const userPick: Pick = {
+    value: userInput,
+    extras: extrasOf([conditions.user === null ? '' : String(conditions.user), userInput], people === null, (id) =>
+      (people ?? []).some((p) => p.id === id),
+    ),
+  }
   const self = people?.find((p) => p.id === userId)
   const others = (people ?? []).filter((p) => p.id !== userId)
 
@@ -683,7 +757,10 @@ export function SearchPane({
           ? { ...prev, hits: [...prev.hits, ...added], hasMore: res.data.hasMore, cursor: res.data.cursor }
           : prev,
       )
-      moreFocusRef.current = added.length > 0 ? { firstId: added[0].message.id } : 'heading'
+      // 頼みを置くのは、結果がまだ出ていて足せたときだけ（待つ間に結果が消えた＝この会話では探せない、などのときは置かない）。
+      if (resultRef.current.status === 'ready') {
+        moreFocusRef.current = added.length > 0 ? { firstId: added[0].message.id } : 'heading'
+      }
       // 続きを待つ間に、結果を直す知らせが来ていたら、足した分も読み直す（足したあとで全部）。
       if (dirtyWhileWaitingRef.current) {
         dirtyWhileWaitingRef.current = false
@@ -691,7 +768,6 @@ export function SearchPane({
       }
     })
   }
-  const moreFocusRef = useRef<{ firstId: number } | 'heading' | null>(null)
   useLayoutEffect(() => {
     const target = moreFocusRef.current
     if (target === null || result.status !== 'ready') {
@@ -788,22 +864,29 @@ export function SearchPane({
     }
   }, [showRetry])
 
-  // フォーカスのある札が外れたら、見出しへ（S-06「フォーカス」）。
-  const shownIdsKey = result.status === 'ready' ? result.hits.map((h) => h.message.id).join(',') : ''
-  // 結果の枠の中で、最後にフォーカスがあった要素。フォーカスのある要素が画面から外れると、ブラウザはフォーカスを body に
-  // 移すので（外れた要素は document.activeElement に残らない）、外れたかどうかは、この覚えで見分ける。
-  const focusedInListRef = useRef<HTMLElement | null>(null)
+  // フォーカスのある要素が外れたら（S-06「フォーカス」・Q-253）：
+  // ・札は残っていて、中身だけ作り直された（編集で本文のリンクが消えたなど）→ その札の会話名のリンクへ
+  // ・札ごと外れた → 結果の見出しへ
   useLayoutEffect(() => {
     const last = focusedInListRef.current
     const active = document.activeElement
     // 枠の中のフォーカスのあった要素が外れ、フォーカスの行き先がなくなった（body）。
-    if (last !== null && !last.isConnected && (active === null || active === document.body)) {
+    if (last !== null && !last.el.isConnected && (active === null || active === document.body)) {
       focusedInListRef.current = null
-      headingRef.current?.focus()
+      const link =
+        last.cardId === null
+          ? null
+          : listRef.current?.querySelector<HTMLAnchorElement>(`[data-msg-id="${last.cardId}"] .search-card-link`)
+      if (link !== null && link !== undefined) {
+        link.focus()
+      } else {
+        headingRef.current?.focus()
+      }
     }
-  }, [shownIdsKey])
+    // 結果が変わるたびに見る（札の数が同じでも、中身が作り直されることがある）。
+  }, [result])
   const onListFocus = (event: FocusEvent<HTMLDivElement>) => {
-    focusedInListRef.current = event.target
+    focusedInListRef.current = { el: event.target, cardId: event.target.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId ?? null }
   }
   const onListBlur = (event: FocusEvent<HTMLDivElement>) => {
     // 枠の外のほかの要素へ移った：覚えを消す（行き先が body のときは、外れたのか分からないので、覚えたままにする）。
@@ -910,8 +993,11 @@ export function SearchPane({
             aria-describedby={convError ? ids.convError : undefined}
           >
             <option value="">すべての会話</option>
-            {convPick.extra === 'loading' && <option value={convPick.value}>読み込んでいます…</option>}
-            {convPick.extra === 'missing' && <option value={convPick.value}>（一覧にない会話）</option>}
+            {convPick.extras.map((e) => (
+              <option key={e.value} value={e.value}>
+                {e.kind === 'loading' ? '読み込んでいます…' : '（一覧にない会話）'}
+              </option>
+            ))}
             {joinedChannels.length > 0 && (
               <optgroup label="チャンネル">
                 {joinedChannels.map((c) => (
@@ -953,8 +1039,11 @@ export function SearchPane({
           <label htmlFor={ids.user}>発言した人</label>
           <select id={ids.user} value={userPick.value} onChange={(e) => setUserInput(e.target.value)}>
             <option value="">すべての人</option>
-            {userPick.extra === 'loading' && <option value={userPick.value}>読み込んでいます…</option>}
-            {userPick.extra === 'missing' && <option value={userPick.value}>（ワークスペースにいない人）</option>}
+            {userPick.extras.map((e) => (
+              <option key={e.value} value={e.value}>
+                {e.kind === 'loading' ? '読み込んでいます…' : '（ワークスペースにいない人）'}
+              </option>
+            ))}
             {self !== undefined && <option value={String(self.id)}>{`自分（${nameOf(self.id, self.displayName)}）`}</option>}
             {others.map((p) => (
               <option key={p.id} value={String(p.id)}>

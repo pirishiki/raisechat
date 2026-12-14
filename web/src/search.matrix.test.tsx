@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { currentLocation, returnToTab } from './test/helpers.tsx'
+import { currentLocation, json, returnToTab } from './test/helpers.tsx'
 import { back, goTo } from './test/jumpWorld.tsx'
 import {
   GENERAL,
@@ -320,6 +320,41 @@ describe('F2 続きの 20 件を待つ間', () => {
     await settle(100)
     expect(cards()).toHaveLength(0)
     expect(queryResultsList()).toBeNull()
+  })
+
+  it('S06-F2c 知らせで全部外れた（絞り込みの会話が読めなくなった）：続きの返事のあと、別の条件で「検索」を押しても、見出しへフォーカスを取らない', async () => {
+    // レビューで見つけた：続きの返事が届いたとき、結果がもう出ていない（この会話では探せません）と、
+    // 「足したあとのフォーカスの頼み」が使われずに残り、次に結果が出たときに見出しへ移していた。
+    const user = userEvent.setup()
+    const w = world()
+    addMeetings(w, 25, RANDOM, '続き')
+    w.add(GENERAL, { body: '続きの general' })
+    await openSearch(searchPath({ q: '続き', conversation: RANDOM }))
+    await waitCards(20)
+    await connect()
+    await settle(80)
+    // 続きの返事を、合図まで止める（足すものがない返事にする）。
+    let open: () => void = () => {}
+    const wait = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    w.when(MORE_URL, async () => {
+      await wait
+      return json(200, { results: [], has_more: false, cursor: '' })
+    }, 1)
+    await user.click(screen.getByRole('button', { name: S.MORE }))
+    w.deleteChannel(RANDOM)
+    push({ type: 'channels', workspace_id: 3 })
+    await waitFor(() => expect(screen.getAllByText(S.CONV_GONE).length).toBeGreaterThan(0))
+    open()
+    await settle(100)
+    // 絞り込みを外して探す。フォーカスは「検索」のボタンのまま（S-06「フォーカス」）。
+    await user.selectOptions(convSelect(), '')
+    const button = screen.getByRole('button', { name: S.SEARCH })
+    await user.click(button)
+    await waitCards(1)
+    await settle(50)
+    expect(button).toHaveFocus()
   })
 
   it('S06-F2f ログアウト：続きの返事は使わない・覚えを消す', async () => {

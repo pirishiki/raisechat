@@ -2,7 +2,7 @@
 // このファイルは、部品を 1 つも出さない手伝いだけ（テストの道具）。部品の入れ替えの警告は、ここでは関係ない。
 import { act, screen, waitFor, within } from '@testing-library/react'
 import type userEvent from '@testing-library/user-event'
-import { expect, vi } from 'vitest'
+import { afterEach, expect, vi } from 'vitest'
 import { at, ch, type Handler } from './editWorld.tsx'
 import { currentLocation, json, renderApp, taro } from './helpers.tsx'
 import { jumpTeam, makeJumpWorld, setupJumpSuite } from './jumpWorld.tsx'
@@ -107,6 +107,34 @@ export const DETAIL_URL = /^GET \/api\/workspaces\/3$/
 export const PEOPLE_URL = /^GET \/api\/workspaces\/3\/people$/
 
 export type SearchWorld = ReturnType<typeof makeSearchWorld>
+
+// 画面が、読み直し（?ids=）を決まりに合わない形で頼んだ記録（本物のサーバーは 400 で断る。server/internal/httpapi/search.go の
+// parseRefreshIDs と同じ決まり：ids は 1 つだけ・1〜100 個・どれも 1 以上の整数・重なりなし）。
+// 偽のサーバーも 400 を返したうえで、ここに残し、テストの終わりに「1 つもない」を確かめる（setupSearchSuite）。
+// 400 は画面が黙って止まる扱いなので、記録しないと、頼み方のまちがいがテストで見えなくなる。
+const refreshViolations: string[] = []
+
+export function refreshIdsProblem(url: string): string | null {
+  const values = new URLSearchParams(url.split('?')[1] ?? '').getAll('ids')
+  if (values.length !== 1 || values[0] === '') {
+    return 'ids が 1 つでない・空'
+  }
+  const parts = values[0].split(',')
+  if (parts.length > 100) {
+    return `ids が 100 個をこえる（${parts.length} 個）`
+  }
+  const seen = new Set<string>()
+  for (const part of parts) {
+    if (!/^[1-9][0-9]*$/.test(part)) {
+      return `番号の形でない（${part}）`
+    }
+    if (seen.has(part)) {
+      return `同じ番号が 2 回（${part}）`
+    }
+    seen.add(part)
+  }
+  return null
+}
 
 export function makeSearchWorld(opts: { convs?: SConv[]; people?: Person[]; me?: typeof taro | null; second?: boolean } = {}) {
   const convs = opts.convs ?? defaultConvs()
@@ -399,7 +427,7 @@ export function makeSearchWorld(opts: { convs?: SConv[]; people?: Person[]; me?:
         }
         cur = ''
         inQuote = !inQuote
-      } else if (!inQuote && /\s/u.test(ch)) {
+      } else if (!inQuote && /^\p{White_Space}$/u.test(ch)) {
         if (cur !== '') {
           words.push(cur)
         }
@@ -408,7 +436,8 @@ export function makeSearchWorld(opts: { convs?: SConv[]; people?: Person[]; me?:
         cur += ch
       }
     }
-    if (cur.trim() !== '') {
+    // 空白は Unicode の White_Space（Go の unicode.IsSpace と同じ組）。\s や trim() は BOM も空白と見るので使わない。
+    if (!/^\p{White_Space}*$/u.test(cur)) {
       words.push(cur)
     }
     return words
@@ -458,6 +487,11 @@ export function makeSearchWorld(opts: { convs?: SConv[]; people?: Person[]; me?:
   }
 
   function handleRefresh(url: string): Response {
+    const problem = refreshIdsProblem(url)
+    if (problem !== null) {
+      refreshViolations.push(`${problem}：${url}`)
+      return json(400, { code: 'bad_request', message: '送られた内容を読めません' })
+    }
     const ids = (new URLSearchParams(url.split('?')[1] ?? '').get('ids') ?? '')
       .split(',')
       .filter((s) => s !== '')
@@ -581,6 +615,10 @@ export const notFound404: Handler = () => json(404, { code: 'not_found', message
 export const unauthenticated401: Handler = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
 export const userChanged409: Handler = () => json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。' })
 export const empty200: Handler = () => json(200, { results: [], has_more: false, cursor: '' })
+// 聞き直しても変わらない失敗（機能定義書 2.1「取り直しに失敗したとき」：繰り返すのは、届かない・サーバーの中の失敗だけ）。
+export const badRequest400: Handler = () => json(400, { code: 'bad_request', message: '送られた内容を読めません' })
+export const forbidden403: Handler = () => json(403, { code: 'cross_origin', message: 'この呼び出しは受け付けられません' })
+export const tooMany429: Handler = () => json(429, { code: 'too_many', message: 'しばらく待ってから、もう一度試してください' })
 
 // ---- 設計書のままの文 ----
 
@@ -826,6 +864,11 @@ export function scrollAncestors(card: HTMLElement, value: number): void {
 
 export function setupSearchSuite() {
   const ctx = setupJumpSuite()
+  afterEach(() => {
+    // 読み直しを、決まりに合わない形で頼んでいない（上の refreshViolations）。
+    const found = refreshViolations.splice(0)
+    expect(found).toEqual([])
+  })
   return ctx
 }
 

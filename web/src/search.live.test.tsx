@@ -1,9 +1,13 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  DETAIL_URL,
   GENERAL,
   IDS_URL,
+  SEARCH_URL,
+  searchButton,
+  searchHere,
   RANDOM,
   S,
   SECRET,
@@ -32,7 +36,11 @@ import {
   topLink,
   userSelect,
   waitCards,
+  badRequest400,
+  forbidden403,
   notFound404,
+  PEOPLE_URL,
+  tooMany429,
   unauthenticated401,
   userChanged409,
   type SearchWorld,
@@ -321,9 +329,11 @@ describe('E9 読み直しの失敗', () => {
   })
 
   it.each([
-    ['見つからない（404）', notFound404],
     ['ログインが切れた（401）', unauthenticated401],
     ['人が変わった（409）', userChanged409],
+    ['形が違う（400）', badRequest400],
+    ['断られた（403）', forbidden403],
+    ['多すぎる（429）', tooMany429],
   ])('S06-E9 %s：聞き直しても変わらないので、繰り返さない', async (_name, handler) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const w = makeSearchWorld()
@@ -334,6 +344,170 @@ describe('E9 読み直しの失敗', () => {
     await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
     await advance(120_000)
     expect(w.refreshCount()).toBe(base + 1)
+  })
+})
+
+describe('E9 聞き直しの決まり（レビューで足した）', () => {
+  it.each([
+    ['形が違う（400）', badRequest400],
+    ['断られた（403）', forbidden403],
+    ['多すぎる（429）', tooMany429],
+  ])('S06-E9 人の一覧が %s：聞き直さない（繰り返すのは、届かない・サーバーの中の失敗だけ）', async (_name, handler) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の話' })
+    // ずっと同じ失敗を返す（1 回だけだと、聞き直しが数える前に済んで、確かめにならない）。
+    w.when(PEOPLE_URL, handler, 1000)
+    await live(w, undefined, 1)
+    const before = w.count(PEOPLE_URL)
+    await advance(120_000)
+    expect(w.count(PEOPLE_URL)).toBe(before)
+  })
+
+  it('S06-E9 聞き直しを待つ間につなぎ直した（resync）：待ちを打ち切って、すぐ読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の話' })
+    const base = await live(w, undefined, 1)
+    w.when(IDS_URL, down, 1)
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    // 次に聞くのは 2 秒後。その前につなぎ直した。
+    await advance(500)
+    push({ type: 'resync' })
+    await waitFor(() => expect(w.refreshCount()).toBe(base + 2))
+    // 打ち切ったので、2 秒後に、もう 1 回聞くことはない。
+    await advance(5_000)
+    expect(w.refreshCount()).toBe(base + 2)
+  })
+})
+
+describe('E9 読み直しが「見つかりません」でも、まだメンバーだった（レビューで足した）', () => {
+  it('S06-E9 ワークスペースを読み直してまだメンバーなら、待っていた読み直しをもう一度して、札を今の中身にする', async () => {
+    const w = makeSearchWorld()
+    const m = w.add(GENERAL, { body: '会議の話' })
+    const base = await live(w, undefined, 1)
+    w.when(IDS_URL, notFound404, 1)
+    w.edit(m.id, '会議の話を直した')
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(w.refreshCount()).toBeGreaterThanOrEqual(base + 2))
+    await waitFor(() => expect(cards()[0]?.textContent).toContain('会議の話を直した'))
+  })
+
+  it('S06-E9 読み直しが続けて「見つかりません」：やり直しは 1 回だけ（それより繰り返さない）', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の話' })
+    const base = await live(w, undefined, 1)
+    w.when(IDS_URL, notFound404, 2)
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(w.refreshCount()).toBe(base + 2))
+    await advance(120_000)
+    expect(w.refreshCount()).toBe(base + 2)
+  })
+})
+
+describe('札の中のフォーカス（Q-253・レビューで足した）', () => {
+  it('S06-E3 札の本文のリンクにフォーカスがあるまま、編集で本文が作り直された：フォーカスはその札の会話名のリンクへ（見出しへ飛ばさない）', async () => {
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の前の話' })
+    const m = w.add(GENERAL, { body: '会議 https://example.com/a' })
+    await live(w, undefined, 2)
+    const card = cards().find((c) => c.textContent?.includes('example.com'))!
+    const inner = within(card).getByRole('link', { name: /example\.com/ })
+    inner.focus()
+    expect(document.activeElement).toBe(inner)
+    w.edit(m.id, '会議を直した')
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(card.textContent).toContain('会議を直した'))
+    await waitFor(() => expect(document.activeElement).toBe(card.querySelector('.search-card-link')))
+  })
+})
+
+describe('ワークスペースの読み直しを待つ間（差分の再レビューで足した）', () => {
+  it('S06-E9 読み直しが 404 → ワークスペースを読み直す間に新しく探した：新しい回では数え直し、次の 404 でもやり直す（札を古いまま残さない）', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    const m = w.add(GENERAL, { body: '会議の話' })
+    await live(w, undefined, 1)
+    const gate = w.hold(DETAIL_URL, 1)
+    w.when(IDS_URL, notFound404, 1)
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(gate).toBeDefined())
+    await settle(80)
+    // 読み直しを待つ間に、新しく探す（前の回のやり直しは捨てられる）。
+    const searches = w.searchCount()
+    await searchHere(user, '会議')
+    await waitFor(() => expect(w.searchCount()).toBe(searches + 1))
+    await waitCards(1)
+    gate.open()
+    await settle(80)
+    // 新しい回で、また 1 回だけ 404。やり直して、今の中身にする。
+    const base = w.refreshCount()
+    w.when(IDS_URL, notFound404, 1)
+    w.edit(m.id, '会議の話を直した')
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(w.refreshCount()).toBeGreaterThanOrEqual(base + 2))
+    await waitFor(() => expect(cards()[0]?.textContent).toContain('会議の話を直した'))
+  })
+
+  it('S06-A13 探し直しを待つ間に、ワークスペースの読み直しがもう一度始まった：新しい読み直しが終わるまで探し直さない', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    addMeetings(w, 3, undefined, '資料')
+    await live(w, undefined, 2)
+    const gate = w.hold(DETAIL_URL, 2)
+    w.when(SEARCH_URL, notFound404, 1)
+    const searches = w.searchCount()
+    await searchHere(user, '資料')
+    await waitFor(() => expect(w.searchCount()).toBe(searches + 1))
+    // 1 つ目の読み直しの途中で、メンバーが変わった知らせ（もう 1 回読み直す。1 つ目はやめられる）。
+    push({ type: 'members', workspace_id: 3 })
+    await settle(150)
+    expect(w.searchCount()).toBe(searches + 1)
+    gate.open()
+    await waitFor(() => expect(w.searchCount()).toBe(searches + 2))
+    await waitCards(3)
+    await settle(150)
+    // 探し直しは 1 回だけ（2 つの読み直しのそれぞれで探し直さない）。
+    expect(w.searchCount()).toBe(searches + 2)
+  })
+})
+
+describe('札から外れたフォーカス（差分の再レビューで足した）', () => {
+  it('S06-B 札のリンクから何もない所へ外れた（行き先なし）あとで探した：結果が出ても、検索の画面は結果の見出しへフォーカスを取らない', async () => {
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    await live(w, undefined, 2)
+    const link = topLink(cards()[0] as HTMLElement)
+    link.focus()
+    // 何もない所を押した形（行き先なしで外れる。relatedTarget は null）。
+    link.blur()
+    expect(document.activeElement).toBe(document.body)
+    const searches = w.searchCount()
+    // フォーカスを動かさずに「検索」を押す（Safari のボタンはフォーカスを取らない）。
+    fireEvent.click(searchButton())
+    await waitFor(() => expect(w.searchCount()).toBe(searches + 1))
+    await waitCards(2)
+    await settle(100)
+    // 場所が替わったときの決まり（F-11「押したものが消えるとき」）で、ページが会話の列の枠へ移すことはある。
+    // 検索の画面が、古い覚えで「札が消えた」と見て、結果の見出しへ移し直さない。
+    expect(document.activeElement).not.toBe(resultsHeading())
+  })
+})
+
+describe('E6 選んでいる会話が一覧から消えた（レビューで足した）', () => {
+  it('S06-E6 探す前に選んだチャンネルが削除された：「（一覧にない会話）」に替わる（見た目を「すべての会話」にして、消えた番号を黙って送らない）', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    w.add(RANDOM, { body: '会議の random' })
+    await live(w, undefined, 1)
+    await user.selectOptions(convSelect(), String(RANDOM))
+    expect(selectedLabel(convSelect())).toBe('#random')
+    w.deleteChannel(RANDOM)
+    push({ type: 'channels', workspace_id: 3 })
+    await waitFor(() => expect(selectedLabel(convSelect())).toBe(S.NO_LIST_CONV))
   })
 })
 

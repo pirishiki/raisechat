@@ -267,6 +267,9 @@ function WorkspaceView({
   //   - 会話の列が、「チャンネルの様子が違う」と気づいた（削除されていた・入っていなかった）
   // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
   const currentRef = useRef<AbortController | null>(null)
+  // いちばん新しい読み直しが終わったら解ける約束。途中で新しい読み直しに替わったら、そちらの終わりまで待つ
+  // （検索の画面が「まだメンバーか」を、読み直しの結果を見てから決めるため）。
+  const latestLoadRef = useRef<Promise<void>>(Promise.resolve())
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failuresRef = useRef(0)
   const loadRef = useRef<() => void>(() => {})
@@ -275,7 +278,7 @@ function WorkspaceView({
   // 今の読み直しを出したあとに、新しいメッセージの知らせが届いた DM（届いた順）。答えが届いたら、この順に先頭へ動かす（Q-135）。
   const movedDmsRef = useRef<number[]>([])
 
-  const load = useCallback(() => {
+  const load = useCallback((): Promise<void> => {
     currentRef.current?.abort()
     // 新しく聞く。ここより前に届いた知らせの分は、これから聞く答えに入っている。
     movedDmsRef.current = []
@@ -303,7 +306,7 @@ function WorkspaceView({
       }
     }
 
-    fetchWorkspace(workspaceId, controller.signal)
+    const done = fetchWorkspace(workspaceId, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
@@ -357,6 +360,10 @@ function WorkspaceView({
         currentRef.current = null
         failed(undefined, true)
       })
+      // 新しい読み直しに替わっていたら、そちらの終わりを待つ（替わるたびに、たどる）。
+      .then((): Promise<void> | undefined => (latestLoadRef.current === done ? undefined : latestLoadRef.current))
+    latestLoadRef.current = done
+    return done
   }, [workspaceId, user.id, reloadList, refresh])
 
   useEffect(() => {
@@ -405,7 +412,12 @@ function WorkspaceView({
       if (heading === null) {
         return
       }
-      heading.focus()
+      // 押したボタンが消えて行き先がない（body）か、まだ知らせの枠の中にいるときだけ移す。
+      // 読めるまでの間に、自分で検索の入力などへ移っていたら、そこから動かさない（打っている途中のフォーカスを取らない）。
+      const active = document.activeElement
+      if (active === null || active === document.body || active.closest('.ws-notice') !== null) {
+        heading.focus()
+      }
     }
     setRetrying(false)
   }, [retrying, state.status, conversationId])

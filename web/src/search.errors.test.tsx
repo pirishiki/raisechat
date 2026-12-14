@@ -160,6 +160,45 @@ describe('A13 絞り込みの会話が見つからない', () => {
     expect(await screen.findByRole('heading', { name: /退出になりました/ })).toBeInTheDocument()
     expect(screen.queryByText(S.CONV_GONE)).toBeNull()
   })
+
+  it('S06-A13 絞り込みなしで「見つかりません」でも、読み直したらまだメンバーだった：探し直して結果を出す。その間に「探せませんでした。…」を出さない', async () => {
+    // レビューで見つけた：失敗の文を一瞬出し、まだメンバーだったときは、そのまま残っていた。
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    addMeetings(w, 3, undefined, '資料')
+    await openSearch(searchPath({ q: '会議' }))
+    await waitCards(2)
+    // 出た文を全部見張る（一瞬でも出たら分かるように）。
+    const seen: string[] = []
+    const observer = new MutationObserver(() => {
+      seen.push(document.body.textContent ?? '')
+    })
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+    const detailsBefore = w.count(DETAIL_URL)
+    w.when(SEARCH_URL, () => json(404, { code: 'not_found', message: '見つかりません' }), 1)
+    await searchHere(user, '資料')
+    await waitFor(() => expect(w.count(DETAIL_URL)).toBeGreaterThan(detailsBefore))
+    await waitCards(3)
+    observer.disconnect()
+    expect(seen.some((t) => t.includes(S.FAILED))).toBe(false)
+  })
+
+  it('S06-A13 探し直しも「見つかりません」：探し直しは 1 回だけで止め、「探せませんでした。…」と「もう一度試す」を出す', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addMeetings(w, 2)
+    await openSearch(searchPath({ q: '会議' }))
+    await waitCards(2)
+    w.when(SEARCH_URL, () => json(404, { code: 'not_found', message: '見つかりません' }), 2)
+    const searches = w.searchCount()
+    await searchHere(user, '資料')
+    await screen.findByText(S.FAILED)
+    expect(w.searchCount()).toBe(searches + 2)
+    expect(screen.getByRole('button', { name: 'もう一度試す' })).toBeInTheDocument()
+    await settle(150)
+    expect(w.searchCount()).toBe(searches + 2)
+  })
 })
 
 describe('A14・A15 打ち切り・届かない', () => {

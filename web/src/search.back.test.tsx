@@ -17,6 +17,7 @@ import {
   installLayoutSim,
   makeSearchWorld,
   openSearch,
+  optionLabels,
   removeLayoutSim,
   resultsHeading,
   saburoP,
@@ -26,6 +27,7 @@ import {
   settle,
   sidebarBox,
   topLink,
+  userSelect,
   waitCards,
   wordsBox,
 } from './test/searchWorld.tsx'
@@ -229,6 +231,36 @@ async function leaveFrom40(w: ReturnType<typeof makeSearchWorld>, user: ReturnTy
   await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/7(\?at=\d+)?$/))
   return { topBefore, pressedText }
 }
+
+describe('StrictMode（開発中の画面と同じ包み方。レビューで足した）', () => {
+  // StrictMode は、部品をいったん外したことにして付け直し、効果を 2 回動かす。覚えの読み込み・人の一覧・読み直しが、
+  // 2 回動いても壊れない（覚えを 2 回使って消す・同じ番号を 2 回頼む・フォーカスを取り上げる、をしない）ことを確かめる。
+  it('S06-D6 StrictMode：戻ると覚えを使い（探し直さない）、押した札のリンクにフォーカス。人の一覧も読める。読み直しは決まりどおり', async () => {
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addGeneral(w, 5)
+    renderApp(searchPath({ q: '会議' }), { strict: true })
+    await screen.findByLabelText(S.WORDS)
+    await waitCards(5)
+    await waitFor(() => expect(optionLabels(userSelect())).toContain('鈴木 次郎（@jiro）'))
+    const pressed = cards()[2] as HTMLElement
+    const pressedText = pressed.textContent ?? ''
+    await user.click(topLink(pressed))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/7(\?at=\d+)?$/))
+    const searches = w.searchCount()
+    const refreshBefore = w.refreshCount()
+    await back()
+    await waitCards(5)
+    await settle(100)
+    expect(w.searchCount()).toBe(searches)
+    const again = cards().find((c) => c.textContent === pressedText) as HTMLElement
+    await waitFor(() => expect(topLink(again)).toHaveFocus())
+    // そのあと、出ている 5 件を読み直す（同じ番号を 2 回頼まない。決まりの確かめは setupSearchSuite）。
+    await waitFor(() => expect(w.refreshCount()).toBeGreaterThan(refreshBefore))
+    expect(w.refreshes().at(-1)).toHaveLength(5)
+    expect(optionLabels(userSelect())).toContain('鈴木 次郎（@jiro）')
+  })
+})
 
 describe('D6 戻る（覚えあり）', () => {
   it('S06-D6 一覧の列の入力から探した結果へ戻った：押した札のリンクにフォーカス（「一覧から開いた」の印で、見出しへ移し直さない）', async () => {
