@@ -184,7 +184,7 @@ describe('F1 最初の 20 件を待つ間', () => {
     expect(queryResultsList()).toBeNull()
     expect(cards()).toHaveLength(0)
     expect(screen.queryByText(/会議の話/)).toBeNull()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     void w
   })
 
@@ -553,7 +553,7 @@ describe('F4 戻ったときの読み直しを待つ間', () => {
     gate.open()
     await settle(100)
     expect(queryResultsList()).toBeNull()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-F4f ログアウト：覚えは使わない（消えたまま。返事で書き戻さない）', async () => {
@@ -638,7 +638,7 @@ describe('F5 一覧を読み込む間', () => {
     await goTo('/w/3/c/7')
     gate.open()
     await settle(100)
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(screen.queryByText('画面の表示に失敗しました。最初の画面から開き直してください。')).toBeNull()
     await goTo(searchPath({ q: '会議', user: jiroP.id }))
     await waitFor(() => expect(selectedLabel(userSelect())).toBe('鈴木 次郎（@jiro）'))

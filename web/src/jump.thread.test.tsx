@@ -225,7 +225,7 @@ describe('F スレッドの返信', () => {
     expect(w.replyQueries(P)[0]).toBe('')
     await waitFor(() => expect(replyIds().at(-1)).toBe(1120))
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J78 thread がないのに thread_at：thread_at を外す。何も開かない', async () => {
@@ -236,7 +236,7 @@ describe('F スレッドの返信', () => {
     expect(queryThreadColumn()).toBeNull()
     expect(w.replyQueries(P)).toEqual([])
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J79 狭い画面（スレッドの列が会話の列の代わり）：スレッドの列が出て、R が真ん中あたり', async () => {

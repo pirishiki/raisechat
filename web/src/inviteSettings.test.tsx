@@ -197,7 +197,7 @@ describe('設定への入り口と、オーナーでない人（S-05・S-07・C-
 
     await user.click(link)
     expect(await screen.findByRole('heading', { name: '開発チーム の設定' })).toBeInTheDocument()
-    expect(currentLocation()).toBe(SETTINGS)
+    await waitFor(() => expect(currentLocation()).toBe(SETTINGS))
   })
 
   it('is_owner が false の人には「設定」を出さない（場面 10）', async () => {

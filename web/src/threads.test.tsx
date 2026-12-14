@@ -405,7 +405,7 @@ describe('OPEN：スレッドの列を開く', () => {
 
     await waitFor(() => expect(within(threadColumn()).getByText('三番への返信')).toBeInTheDocument())
     expect(within(threadColumn()).queryByText('返信1001')).not.toBeInTheDocument()
-    expect(currentLocation()).toContain('thread=3')
+    await waitFor(() => expect(currentLocation()).toContain('thread=3'))
     expect(currentLocation()).not.toContain('thread=2')
     await waitFor(() => expect(replyBox()).toHaveFocus())
   })
@@ -418,7 +418,7 @@ describe('URL：開いているスレッドは場所（?thread=親の番号）�
     const user = userEvent.setup()
     await open()
     await openOf(user)
-    expect(currentLocation()).toBe('/w/3/c/7?thread=2')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=2'))
   })
 
   it('URL-2 読み込み直しても（同じ場所を開き直しても）、そのスレッドが開いたまま（親・返信が出る）', async () => {
@@ -432,7 +432,7 @@ describe('URL：開いているスレッドは場所（?thread=親の番号）�
     const col = await findThreadColumn()
     await waitFor(() => expect(replyBodies()).toEqual(['返信1001', '返信1002']))
     expect(within(col).getByText('本文2')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7?thread=2')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=2'))
   })
 
   it('URL-3 リンクを開く：?thread=2 つきの場所を最初に開くと、そのスレッドが開く', async () => {
@@ -448,7 +448,7 @@ describe('URL：開いているスレッドは場所（?thread=親の番号）�
     await openOf(user)
     await user.click(closeButton())
     await waitFor(() => expect(queryThreadColumn()).toBeNull())
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('URL-5 ほかの会話へ移ると、列が閉じて、場所から外れる。元の会話に戻っても閉じたまま', async () => {
@@ -460,13 +460,13 @@ describe('URL：開いているスレッドは場所（?thread=親の番号）�
     await screen.findByRole('heading', { name: '# random' })
 
     expect(queryThreadColumn()).toBeNull()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
 
     await user.click(await screen.findByRole('link', { name: /general/ }))
     await screen.findByRole('heading', { name: '# general' })
     await waitFor(() => expect(mainItems().length).toBeGreaterThan(0))
     expect(queryThreadColumn()).toBeNull()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })
 
@@ -588,7 +588,7 @@ describe('CLS：閉じる・フォーカスの行き先（F-14）', () => {
     act(() => pressBack())
 
     await waitFor(() => expect(queryThreadColumn()).toBeNull())
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     await expectFocusOnButtonIn(() => mainRowWith('本文2'), 'スレッドで返信')
   })
 })
@@ -937,7 +937,7 @@ describe('REJ：親が見つからない・消えた・返信だった（F-14「
     await waitFor(() => expect(within(col).getByRole('heading', { name: 'スレッド' })).toHaveFocus())
     await user.click(within(col).getByRole('button', { name: 'スレッドを閉じる' }))
     await waitFor(() => expect(queryThreadColumn()).toBeNull())
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('REJ-7 返信の番号を親にしたスレッド（?thread=1001）も、同じ「見つかりません。」', async () => {
@@ -1381,7 +1381,7 @@ describe('NAR：スマホの幅では、スレッドの列が会話の列の代�
     await waitFor(() => expect(queryThreadColumn()).toBeNull())
     expect(await screen.findByRole('textbox', { name: 'メッセージ' })).toBeVisible()
     expect(screen.getByText('本文1')).toBeVisible()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     // 実物の画面で見つけた（12-11）：閉じたとき会話の列を作り直すと、読み込みの前でボタンがまだなく、入力欄へ落ちていた。
     await expectFocusOnButtonIn(() => mainRowWith('本文2'), 'スレッドで返信')
   })

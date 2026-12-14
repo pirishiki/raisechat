@@ -102,7 +102,7 @@ describe('D1〜D5 移る', () => {
     await waitFor(() => expect(highlighted(row)).toBe(true))
     // 履歴を足している：戻ると、検索の画面。
     await back()
-    expect(currentLocation()).toContain('/w/3/search')
+    await waitFor(() => expect(currentLocation()).toContain('/w/3/search'))
   })
 
   it('S06-D2 スレッドの返信の結果：?thread=（親）&thread_at=（返信の通し番号）', async () => {
@@ -193,7 +193,7 @@ describe('D1〜D5 移る', () => {
     selection?.addRange(range)
     fireEvent.click(bodyText)
     await settle(60)
-    expect(currentLocation()).toBe(before)
+    await waitFor(() => expect(currentLocation()).toBe(before))
     // 選んでいなければ、本文を押しても移る。
     selection?.removeAllRanges()
     fireEvent.click(bodyText)
@@ -295,7 +295,7 @@ describe('D6 戻る（覚えあり）', () => {
     // 探し直さない。
     await settle(100)
     expect(w.searchCount()).toBe(searchesBefore)
-    expect(currentLocation()).toContain('/w/3/search')
+    await waitFor(() => expect(currentLocation()).toContain('/w/3/search'))
     // 押した札（30 番目）が、前と同じ高さ。リンクにフォーカス。
     const pressed = cards()[29] as HTMLElement
     expect(cardTop(pressed)).toBe(topBefore)

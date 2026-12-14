@@ -159,7 +159,7 @@ describe('B 新しい側を読み足す', () => {
     await waitFor(() => expect(w.readSeqs()).toContain(200))
     expect(w.readSeqs().every((s) => s === 200)).toBe(true)
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J23 読み足したあと届いた新しい発言は、ふつうに足す（知らせで取り直す）', async () => {
@@ -308,7 +308,7 @@ describe('C 最新のメッセージへ', () => {
     const button = mainButton(J.LATEST)
     expect(button).toHaveFocus()
     expect(text.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(currentLocation()).toBe('/w/3/c/7?at=150')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
     // ボタンはそのまま押せる。
     await user.click(button)
     await expectIds(span(251, 300))
@@ -330,7 +330,7 @@ describe('C 最新のメッセージへ', () => {
     await expectIds(span(251, 300))
     await waitNoParam('at')
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J34 読み込み中にもう一度押す：二重に読まない', async () => {

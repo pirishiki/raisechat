@@ -73,7 +73,7 @@ describe('K 検索の画面にいる間', () => {
     await user.type(await screen.findByRole('textbox', { name: 'メッセージ' }), '書きかけの文')
     await user.type(sidebarBox(), '会議{Enter}')
     await screen.findByLabelText(S.WORDS)
-    expect(currentLocation()).toContain('/w/3/search')
+    await waitFor(() => expect(currentLocation()).toContain('/w/3/search'))
     await user.click(within(screen.getByRole('navigation', { name: 'チャンネル' })).getByRole('link', { name: /general/ }))
     expect(await screen.findByRole('textbox', { name: 'メッセージ' })).toHaveValue('書きかけの文')
   })

@@ -428,7 +428,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     await user.click(screen.getByRole('link', { name: '戻る' }))
     await user.click(await screen.findByRole('button', { name: '移る' }))
     await waitFor(() => expect(s.uploadDeletes).toEqual([id]))
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('[A13b] 「残る」を押して残ったときは、消す呼び出しをしない。そのあと保存すれば使われる', async () => {
