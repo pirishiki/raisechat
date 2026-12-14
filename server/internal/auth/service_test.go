@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -847,6 +848,11 @@ func TestRunLoop(t *testing.T) {
 	var before time.Time
 	works := 0
 	work := func(workCtx context.Context) error {
+		// 止める合図のあとに作業が呼ばれたら、止める合図を無視して回り続ける作り。
+		// この流れをここで終わらせる（本体は 5 秒の見切りで落ちる。テストが終わったあとも裏で回り続けないように）。
+		if ctx.Err() != nil {
+			runtime.Goexit()
+		}
 		works++
 		events = append(events, "work")
 		// 1 回の作業には、いつまでも終わらないことがないよう、ちょうど 1 分の期限が付いているはず。

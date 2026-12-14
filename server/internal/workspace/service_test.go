@@ -549,6 +549,22 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	var wg sync.WaitGroup
 	var firstErr, secondErr error
 	var second Created
+	// 落とす前に、止めていた流れが終わるのを待つ。そこで固まると、落とす理由の文が出ないまま 10 分止まるので、30 秒で見切る。
+	failAfterRelease := func(msg string) {
+		t.Helper()
+		close(release)
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(30 * time.Second):
+			msg += "（止めていた流れも、放したあと 30 秒たっても終わりません）"
+		}
+		t.Fatal(msg)
+	}
 	firstDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
@@ -563,9 +579,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	case <-firstDone:
 		t.Fatalf("1 本目が、行を入れる前に終わりました: %v", firstErr)
 	case <-time.After(30 * time.Second):
-		close(release)
-		wg.Wait()
-		t.Fatal("1 本目が 30 秒たっても、行を入れ終わりません")
+		failAfterRelease("1 本目が 30 秒たっても、行を入れ終わりません")
 	}
 
 	wg.Add(1)
@@ -583,9 +597,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			close(release)
-			wg.Wait()
-			t.Fatal("2 本目が、1 本目を待つ状態になりませんでした")
+			failAfterRelease("2 本目が、1 本目を待つ状態になりませんでした")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
