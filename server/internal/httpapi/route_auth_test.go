@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -21,23 +22,64 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 )
 
-// 機能定義書の C-01：ログインが要らない呼び出しのほかは、何よりも先にログインを確かめる。
-// このファイルは、server.go に登録した全部の行き先を、ログインなしで呼んで確かめる（Q-261〜Q-265）。
+// 機能定義書の C-12：ログインが要らない呼び出しのほかは、何よりも先にログインを確かめる。
+// このファイルは、server.go に登録した全部の行き先を、ログインなしで呼んで確かめる（Q-261〜Q-267）。
 //
-// ログインが要らない行き先の一覧の本体は、下の publicRoutes。ここに書いていない行き先は、
-// 足したときに自動で「ログインが要る」として試される（表を直し忘れても、見張りから漏れない）。
+// ログインが要らない行き先の一覧の本体は、機能定義書の「2.3 ログインが要らない呼び出し」の表（Q-267）。
+// テストはその表を読む。表にない行き先は、足したときに自動で「ログインが要る」として試される。
 
-// publicRoutes は、ログインが要らない行き先と、その理由。理由を空にすると落ちる。
-// 理由の中に Test で始まるテストの名前を書いたら、そのテストが本当にあるかも確かめる。
-var publicRoutes = map[string]string{
-	"GET /api/health":  "DB が動いているかを外から見るためのもの。人の情報は返さない",
-	"POST /api/signup": "登録する前なので、まだログインできない（ログイン中なら 409 で断る）",
-	"POST /api/login":  "ログインそのもの（ログイン中なら 409 で断る）",
-	"POST /api/logout": "もうログアウトしていても同じ 204 を返す決まり（F-02）",
-	"GET /api/invites/{token}": "招待リンクを開いた人に、登録・ログインの前に「使えるリンクか」を見せる（F-24）。" +
-		"札がないのに「この人のつもり」の印が付いていれば、中で 401 を返す",
-	"GET /ws": "中で自分でログインを確かめ、つないだあとに 4401 で閉じる（HTTP の 401 だと、画面のプログラムに理由が見えないため。realtime.go）。" +
-		"4401 で閉じることは TestWSUnauthenticated が確かめる",
+// publicRoutesSection は、一覧の表がある節の見出し。
+const publicRoutesSection = "### 2.3 ログインが要らない呼び出し"
+
+// 表の 1 行：| `GET /api/health` | 理由 |
+var publicRouteRowRE = regexp.MustCompile("^\\| `([^`]+)` \\| (.*) \\|$")
+
+// loadPublicRoutes は、機能定義書の表から、ログインが要らない行き先と理由を読む。
+// 節がない・行がない・形の崩れた行・同じ行き先の 2 回目があれば落とす（読めないまま「ログインが要る」扱いにしない）。
+func loadPublicRoutes(t *testing.T) map[string]string {
+	t.Helper()
+	path := filepath.Join("..", "..", "..", "docs", "features.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("機能定義書を読めません: %v", err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	start := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, publicRoutesSection) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("機能定義書に %q の節がありません", publicRoutesSection)
+	}
+	routes := map[string]string{}
+	for _, l := range lines[start+1:] {
+		if strings.HasPrefix(l, "#") {
+			break // 次の節
+		}
+		if !strings.HasPrefix(l, "|") {
+			continue
+		}
+		// 見出しの行と区切りの行は飛ばす。
+		if strings.HasPrefix(l, "| 呼び出し |") || strings.HasPrefix(l, "| ---") {
+			continue
+		}
+		m := publicRouteRowRE.FindStringSubmatch(l)
+		if m == nil {
+			t.Errorf("機能定義書 2.3 の行の形が違います（| `GET /...` | 理由 | の形にする）：%s", l)
+			continue
+		}
+		if _, dup := routes[m[1]]; dup {
+			t.Errorf("機能定義書 2.3 に %q が 2 回あります", m[1])
+		}
+		routes[m[1]] = m[2]
+	}
+	if len(routes) == 0 {
+		t.Fatal("機能定義書 2.3 の表から、行き先を 1 つも読めませんでした")
+	}
+	return routes
 }
 
 // route は、server.go から読んだ行き先 1 つ。
@@ -187,9 +229,10 @@ func loadRoutes(t *testing.T) []route {
 }
 
 // splitRoutes は、読んだ行き先を、ログインが要るものと要らないものに分ける。
-// publicRoutes の行が server.go にないとき・理由が空のときは落とす。
+// 機能定義書 2.3 の表の行が server.go にないとき・理由が空のときは落とす。
 func splitRoutes(t *testing.T, routes []route) (login, public []route) {
 	t.Helper()
+	publicRoutes := loadPublicRoutes(t)
 	found := map[string]bool{}
 	for _, r := range routes {
 		if _, ok := publicRoutes[r.pattern]; ok {
@@ -201,10 +244,10 @@ func splitRoutes(t *testing.T, routes []route) (login, public []route) {
 	}
 	for p, reason := range publicRoutes {
 		if !found[p] {
-			t.Errorf("publicRoutes の %q が server.go にありません（消した・名前を変えたなら表も直す）", p)
+			t.Errorf("機能定義書 2.3 の %q が server.go にありません（消した・名前を変えたなら表も直す）", p)
 		}
 		if strings.TrimSpace(reason) == "" {
-			t.Errorf("publicRoutes の %q に理由がありません", p)
+			t.Errorf("機能定義書 2.3 の %q に理由がありません", p)
 		}
 	}
 	if len(login) == 0 {
@@ -459,12 +502,12 @@ func mustDecode(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 	}
 }
 
-// wantUnauthenticated は、返事が C-01 の 401 と同じかを確かめる。
+// wantUnauthenticated は、返事が C-12 の 401 と同じかを確かめる。
 // 正しい返事は、writeUnauthenticated に書かせて作る（文をテストに書き写さない。Q-262）。
 func wantUnauthenticated(t *testing.T, what string, rec *httptest.ResponseRecorder, method string) {
 	t.Helper()
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("%s = %d（%s）、401 のはず（C-01）", what, rec.Code, strings.TrimSpace(rec.Body.String()))
+		t.Errorf("%s = %d（%s）、401 のはず（C-12）", what, rec.Code, strings.TrimSpace(rec.Body.String()))
 		return
 	}
 	// 返事をためさせない見張り（noStore）が、どの行き先にも効いているか（場面 13）。
@@ -522,10 +565,10 @@ func TestRouteAuthTableMatchesServer(t *testing.T) {
 	// 理由の中で名前を挙げたテストが、本当にある（名前を変えたら、理由も直す）。
 	names := testFuncNames(t)
 	testNameRE := regexp.MustCompile(`Test[A-Za-z0-9_]+`)
-	for p, reason := range publicRoutes {
+	for p, reason := range loadPublicRoutes(t) {
 		for _, n := range testNameRE.FindAllString(reason, -1) {
 			if !names[n] {
-				t.Errorf("publicRoutes の %q の理由にあるテスト %s がありません", p, n)
+				t.Errorf("機能定義書 2.3 の %q の理由にあるテスト %s がありません", p, n)
 			}
 		}
 	}
@@ -639,7 +682,7 @@ func TestRouteAuthWithUnusableSession(t *testing.T) {
 	e.wantSameSnapshot(t, "使えない札の呼び出し", before)
 }
 
-// 場面 9：ログインを確かめられない（DB が止まった）ときは 500。401 にも 200 にもしない（C-01）。
+// 場面 9：ログインを確かめられない（DB が止まった）ときは 500。401 にも 200 にもしない（C-12）。
 // 札なしで呼ぶと 401 になることも確かめる。これで、500 が「札の確かめ」から出たこと
 // （札の確かめより前に DB を使う所がないこと）が分かる。
 func TestRouteAuthWhenSessionCannotBeChecked(t *testing.T) {

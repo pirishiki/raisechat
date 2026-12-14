@@ -349,7 +349,7 @@ func writeError(w http.ResponseWriter, status int, body errorResponse) {
 }
 
 // writeUnauthenticated は、「ログインしていない」（401）を返す。
-// どの呼び出しも同じ答えにする（機能定義書の C-01・Q-262）。言い方を変えるときは、ここだけを直す。
+// どの呼び出しも同じ答えにする（機能定義書の C-12・Q-262）。言い方を変えるときは、ここだけを直す。
 func writeUnauthenticated(w http.ResponseWriter) {
 	writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
 }
