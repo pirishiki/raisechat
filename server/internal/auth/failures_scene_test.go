@@ -524,6 +524,7 @@ func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	// まちがった作りなら期限まで待つので、半分の線ではっきり分かれ、重い PC で少し遅れても落ちない。
 	svc.failures.turnWait = 20 * time.Second
 	quick := svc.failures.turnWait / 2
+	requireTurnOutlivesWait(t, svc)
 	id := newID(t)
 	mustSignup(t, svc, id)
 
@@ -693,11 +694,22 @@ func TestTurnBWaitTimeout(t *testing.T) {
 	}
 }
 
+// requireTurnOutlivesWait は、テストが持つ札の期限（turnTTL）が、待ちの期限（turnWait）より長いことを確かめる。
+// 短いと、まちがった作りでも、待っている間に持ち主の札が期限で消えて先へ進めてしまい、
+// 「期限まで待つ」まちがいと「すぐ返る」正しさを見分けられなくなる。
+func requireTurnOutlivesWait(t *testing.T, svc *Service) {
+	t.Helper()
+	if svc.failures.turnTTL <= svc.failures.turnWait {
+		t.Fatalf("札の期限 %s が、待ちの期限 %s より長くありません（テストの前提がくずれています）", svc.failures.turnTTL, svc.failures.turnWait)
+	}
+}
+
 // 順番の札 C：違う ID の札が取られていても、別の ID の Login は待たない。
 func TestTurnCOtherIDNotBlocked(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	// A8 と同じく、待ちの期限は長くし、「待っていない」の線はその半分にする（重い PC で少し遅れても落ちない）。
 	svc.failures.turnWait = 20 * time.Second
+	requireTurnOutlivesWait(t, svc)
 	idA, idB := newID(t), newID(t)
 	mustSignup(t, svc, idA)
 	mustSignup(t, svc, idB)

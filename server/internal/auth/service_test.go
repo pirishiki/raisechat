@@ -841,11 +841,19 @@ func TestRunLoop(t *testing.T) {
 	// 1 回目は成功、2 回目は失敗、3 回目からは成功。
 	// 本物の時計では測らない（PC が重いと待ちが延びて、正しい作りでも落ちるため）。
 	// 代わりに、作業と「待とうとした長さ」を、起きた順に 1 本の記録に並べる。
-	var events []string
+	// 裏の流れからは t を呼ばない（見切りで落ちたあとに呼ぶと panic になる）。気づいたことは記録し、帰ってから見る。
+	var events, wrongs []string
 	works := 0
-	work := func(context.Context) error {
+	work := func(workCtx context.Context) error {
 		works++
 		events = append(events, "work")
+		// 1 回の作業には、いつまでも終わらないことがないよう、1 分の期限が付いているはず。
+		// 時計で長さを測るのではなく、「期限があり、1 分より先ではない」ことだけを見る。
+		if deadline, ok := workCtx.Deadline(); !ok {
+			wrongs = append(wrongs, "作業に期限が付いていません")
+		} else if left := time.Until(deadline); left <= 0 || left > time.Minute {
+			wrongs = append(wrongs, "作業の期限が 1 分の内にありません: 残り "+left.String())
+		}
 		if works == 2 {
 			return errors.New("わざと失敗")
 		}
@@ -858,7 +866,7 @@ func TestRunLoop(t *testing.T) {
 		waits++
 		events = append(events, "wait "+d.String())
 		if waitCtx != ctx {
-			t.Errorf("待つときに、止める合図の ctx を渡していません")
+			wrongs = append(wrongs, "待つときに、止める合図の ctx を渡していません")
 		}
 		// 3 回目の待ちの途中で、止める合図が来たことにする。
 		if waits == 3 {
@@ -888,6 +896,22 @@ func TestRunLoop(t *testing.T) {
 	if !slices.Equal(events, want) {
 		t.Errorf("動いた順 = %v、ほしいのは %v", events, want)
 	}
+	for _, w := range wrongs {
+		t.Error(w)
+	}
+}
+
+// doneWatchCtx は、Done() を呼ばれたら called を閉じる ctx。
+// 「待つ処理が、止める合図を見ながら待ち始めた」ことを、時計に頼らずに知るために使う。
+type doneWatchCtx struct {
+	context.Context
+	once   sync.Once
+	called chan struct{}
+}
+
+func (c *doneWatchCtx) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.called) })
+	return c.Context.Done()
 }
 
 // 本物の待ち（NewService が入れる sleepCtx）は、決めた長さより短くは待たず、止める合図ではすぐに false で帰る。
@@ -901,37 +925,59 @@ func TestSleepCtx(t *testing.T) {
 	}
 	sleepCtx := svc.sleep
 
-	const d = 20 * time.Millisecond
-	start := time.Now()
-	if !sleepCtx(context.Background(), d) {
-		t.Fatal("止める合図がないのに false を返しました")
-	}
-	if waited := time.Since(start); waited < d {
-		t.Errorf("%s しか待っていません（%s は待つはず）", waited, d)
+	// どの呼び出しも、壊れた作りで待ち続けても止まらないよう、別の流れで呼び、5 秒で見切る。
+	call := func(ctx context.Context, d time.Duration) <-chan bool {
+		done := make(chan bool, 1)
+		go func() { done <- sleepCtx(ctx, d) }()
+		return done
 	}
 
-	// 止める合図で帰るかを見る。壊れた作りでも 1 時間待ち続けないよう、別の流れで呼び、5 秒で見切る。
-	stopsOnCancel := func(what string, cancelBefore bool) {
-		t.Helper()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if cancelBefore {
-			cancel()
+	const d = 20 * time.Millisecond
+	start := time.Now()
+	select {
+	case ok := <-call(context.Background(), d):
+		if !ok {
+			t.Error("止める合図がないのに false を返しました")
 		}
-		done := make(chan bool, 1)
-		go func() { done <- sleepCtx(ctx, time.Hour) }()
-		cancel()
-		select {
-		case ok := <-done:
-			if ok {
-				t.Errorf("%s：止める合図のあとなのに true を返しました", what)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("%s：止める合図のあとも待ち続けています", what)
+		if waited := time.Since(start); waited < d {
+			t.Errorf("%s しか待っていません（%s は待つはず）", waited, d)
 		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("%s の待ちが、5 秒たっても終わりません", d)
 	}
-	stopsOnCancel("待つ前から止まっている", true)
-	stopsOnCancel("待っている途中で止める", false)
+
+	// 待つ前から止まっている。
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	select {
+	case ok := <-call(stopped, time.Hour):
+		if ok {
+			t.Error("待つ前から止まっている：true を返しました")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("待つ前から止まっている：止める合図のあとも待ち続けています")
+	}
+
+	// 待っている途中で止める。「合図を見ながら待ち始めた（Done() を呼んだ）」のを確かめてから止める。
+	// 最初に合図を 1 回見るだけで、あとは合図を見ずに眠る作りは、ここで落ちる。
+	base, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	watched := &doneWatchCtx{Context: base, called: make(chan struct{})}
+	done := call(watched, time.Hour)
+	select {
+	case <-watched.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("待っている途中で止める：止める合図を見ずに待っています")
+	}
+	cancel2()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Error("待っている途中で止める：true を返しました")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("待っている途中で止める：止める合図のあとも待ち続けています")
+	}
 }
 
 // 止める合図で作業が途中になったときは、やり直さずに帰る。
