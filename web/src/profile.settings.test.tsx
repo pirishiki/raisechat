@@ -653,8 +653,16 @@ describe('読み上げ・キーボード（F-03「読み上げ・キーボード
   it('[S18d] ステータスの文は 50 文字・表示名は 30 文字まで入る（見た目の 1 文字で数える。絵文字も 1）', async () => {
     const user = userEvent.setup()
     const s = await openMe()
-    await replaceName(user, '👨‍👩‍👧'.repeat(30))
-    await replaceStatus(user, '🍜'.repeat(50))
+    // 長い絵文字の並びは、貼りつけで 1 回で入れる。1 文字ずつ打つと、キーを約 340 回打つことになり、
+    // テストの時間の上限（5 秒）すれすれになって、PC が重いときに落ちていた（12-14）。数え方の確かめは変わらない。
+    await user.clear(nameBox())
+    await user.click(nameBox())
+    await user.paste('👨‍👩‍👧'.repeat(30))
+    await user.clear(statusBox())
+    await user.click(statusBox())
+    await user.paste('🍜'.repeat(50))
+    expect(nameBox()).toHaveValue('👨‍👩‍👧'.repeat(30))
+    expect(statusBox()).toHaveValue('🍜'.repeat(50))
     await save(user)
     await waitFor(() => expect(s.saves).toHaveLength(1))
     expect(within(section()).queryByText(T.NAME_LONG)).not.toBeInTheDocument()

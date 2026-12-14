@@ -58,3 +58,19 @@ describe('MessageBody：書いたとおりの文字で出す本文の色（Q-177
     expect(marks[0].textContent).toBe('@channel')
   })
 })
+
+describe('MessageBody：検索の色が、メンションをまたぐ言葉にもつく（S-06。レビューで足した）', () => {
+  // マークダウンの本文（rehypeSearchMarks）は、メンションの前後の文字をつないで比べる。書いたままの本文も同じにする。
+  it.each([
+    ['マークダウンの本文', '@jiroさん 見て'],
+    ['書いたとおりの文字で出す本文', `${manyMarks} @jiroさん 見て`],
+  ])('%s：「次郎さん」で探すと、メンションの中の「次郎」と後ろの「さん」がつながって囲まれる。メンションの色はそのまま', (_name, body) => {
+    const { container } = render(<MessageBody body={body} mentions={[jiro]} searchWords={['次郎さん']} />)
+    const marks = Array.from(container.querySelectorAll('mark.search-hit')).map((m) => m.textContent)
+    expect(marks.join('')).toBe('次郎さん')
+    const mention = container.querySelector('.mention')
+    expect(mention?.textContent).toBe('@鈴木 次郎')
+    expect(mention?.querySelector('mark')?.textContent).toBe('次郎')
+    expect(container.textContent).toContain('@鈴木 次郎さん 見て')
+  })
+})

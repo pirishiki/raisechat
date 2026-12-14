@@ -47,6 +47,27 @@ describe('押せない間のボタンは、disabled ではなく aria-disabled �
   })
 })
 
+describe('検索の画面（S-06）の待っている間のボタンも、aria-disabled にする（N3）', () => {
+  // 上の「disabled= を書いていない」は、search/ の下も数える（決めた所に入っていないので、書けば落ちる）。
+  // ここでは、それに加えて、検索の画面のコードに、待っている間のボタンの文があるなら、同じファイルに aria-disabled があることを確かめる。
+  // 検索の画面がまだない間は、何も確かめない（作られたあとに効く）。
+  const searchSources = Object.entries(sources).filter(([path]) => path.startsWith('../search/'))
+
+  it('「探しています…」「読み込んでいます…」を書いたファイルには、aria-disabled がある', () => {
+    for (const [path, text] of searchSources) {
+      if (/探しています…|読み込んでいます…/.test(text)) {
+        expect(text, `${path}：待っている間のボタンは aria-disabled にする`).toMatch(/aria-disabled/)
+      }
+    }
+  })
+
+  it('search/ の下に、disabled= を書いていない', () => {
+    for (const [path, text] of searchSources) {
+      expect((text.match(/(?<![-\w])disabled=/g) ?? []).length, path).toBe(0)
+    }
+  })
+})
+
 describe('「まだ画面にあるか」の印は、useAliveRef だけで付け外しする', () => {
   // なぜ：useEffect の後片づけで印を外すと、画面を書き換えたあと少し遅れて外れる。そのすき間に前の人の返事が届くと、
   // 新しい人の画面が前の人の場所へ移る（12-13 に workspaces.test.tsx の C-11「作る」がまれに落ちて見つかった）。

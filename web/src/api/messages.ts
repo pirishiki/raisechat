@@ -115,7 +115,7 @@ function toMentionUser(v: unknown): MentionUser | null {
   return { id: v.id, loginId: v.login_id, displayName: v.display_name, active: v.active }
 }
 
-function toMessage(v: unknown): Message | null {
+export function toMessage(v: unknown): Message | null {
   // リアクションは、ないとき（かたまり 10 より前の形）は「付いていない」と読む。あって形が違うときは断る。
   const reactions = isRecord(v) && v.reactions !== undefined ? toList(v.reactions, toReaction) : []
   if (reactions === null) {

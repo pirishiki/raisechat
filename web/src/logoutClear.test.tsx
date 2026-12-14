@@ -14,6 +14,8 @@ import {
   taro,
   type Handler,
 } from './test/helpers.tsx'
+import { setupJumpSuite } from './test/jumpWorld.tsx'
+import { addMeetings, cards, makeSearchWorld, openSearch, topLink, waitCards } from './test/searchWorld.tsx'
 
 // 「ログアウトで、ブラウザに覚えたものを消す」決まりのテスト（F-02「ログアウトで、ブラウザに覚えたものを消す（Q-67）」
 // 「ログアウトのあとに届いた返事」「自分で押していないとき」「送れていないメッセージがあるとき（Q-68）」
@@ -805,5 +807,100 @@ describe('確かめを出している間に、送れていないメッセージ�
 
     expect(screen.getByText(CONFIRM_TEXT)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'ログアウトする' })).toBeInTheDocument()
+  })
+})
+
+// ---- 検索の画面（S-06）の覚え（N6）----
+
+// 検索の覚え（探した条件・出ていた札・続きの印・スクロール）が入った sessionStorage の鍵を、中身で探す（鍵の名前は作りに任せる）。
+function searchMemoryKeys(text: string): string[] {
+  const out: string[] = []
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const key = sessionStorage.key(i)
+    if (key !== null && (sessionStorage.getItem(key) ?? '').includes(text)) {
+      out.push(key)
+    }
+  }
+  return out
+}
+
+describe('検索の画面の覚えは、ログアウトで消す（Q-67・S-06「戻ったとき」）', () => {
+  setupJumpSuite()
+
+  // 会議の結果を出し、先頭の札を押して会話へ移る（検索の画面の覚えが残る）。
+  async function leaveSearch(user: User) {
+    const w = makeSearchWorld()
+    addMeetings(w, 3)
+    document.addEventListener('click', stopNav)
+    await openSearch('/w/3/search?q=会議')
+    await waitCards(3)
+    await user.click(topLink(cards()[0] as HTMLElement))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/\d+(\?at=\d+)?$/))
+    return w
+  }
+  function stopNav(e: Event) {
+    e.preventDefault()
+  }
+  afterEach(() => {
+    document.removeEventListener('click', stopNav)
+  })
+
+  it('N6 自分で押したログアウト：検索の覚えが全部消える。ログインし直しても出ない', async () => {
+    const user = userEvent.setup()
+    await leaveSearch(user)
+    // 会議の札の本文が、覚えの中にある（鍵の名前は問わない）。
+    expect(searchMemoryKeys('会議').length).toBeGreaterThan(0)
+
+    await logoutNormally(user)
+
+    expect(searchMemoryKeys('会議')).toEqual([])
+    expect(searchMemoryKeys('会議の')).toEqual([])
+  })
+
+  it('N6 ほかのタブでのログアウトの知らせ：検索の覚えが消える', async () => {
+    const user = userEvent.setup()
+    await leaveSearch(user)
+    expect(searchMemoryKeys('会議').length).toBeGreaterThan(0)
+
+    simulateLogoutInOtherTab(1)
+
+    await expectLoginScreen()
+    expect(searchMemoryKeys('会議')).toEqual([])
+  })
+
+  it('N6 止まっている間にほかのタブでログアウトされていた：次に開いたとき、前の検索の覚えは使わない', async () => {
+    const user = userEvent.setup()
+    await leaveSearch(user)
+    expect(searchMemoryKeys('会議').length).toBeGreaterThan(0)
+
+    simulateLogoutWhileAway(1)
+    cleanup()
+    resetOutboxInFlight()
+    await openSearch('/w/3/search?q=会議')
+    await waitCards(3)
+    await settle(80)
+
+    // 前の覚え（押した札・スクロール・続きの印）は残っていない。覚えはあったとしても、新しく探した分だけ。
+    expect(searchMemoryKeys('会議').every((k) => !k.includes('logged-out'))).toBe(true)
+  })
+
+  it('N6 別の人の検索の覚えは、ログアウトで消さない', async () => {
+    const user = userEvent.setup()
+    await leaveSearch(user)
+    // 別の人（番号 2）の覚えを、同じ形の鍵で置く（種類は、いま実際にできている覚えの鍵から借りる）。
+    const mine = searchMemoryKeys('会議')
+    expect(mine.length).toBeGreaterThan(0)
+    const other = mine
+      .filter((k) => /:1(:|$)/.test(k))
+      .map((k) => [k.replace(/:1(:|$)/, ':2$1'), sessionStorage.getItem(k) ?? ''] as const)
+    for (const [k, v] of other) {
+      sessionStorage.setItem(k, v)
+    }
+
+    await logoutNormally(user)
+
+    for (const [k] of other) {
+      expect(sessionStorage.getItem(k), `${k}（別の人の分）`).not.toBeNull()
+    }
   })
 })
