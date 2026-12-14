@@ -901,9 +901,7 @@ func TestAttachUploadChannelDeletedDuringPut(t *testing.T) {
 		t.Errorf("行が %d 個残っている", n)
 	}
 	e.store.BeforePut = nil
-	if _, err := e.svc.ProcessFileDeletions(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainDeletions(t, context.Background(), gotKey)
 	if _, ok := e.store.Get(gotKey); ok {
 		t.Errorf("置き場のファイル %s が、片づけのあとも残っている", gotKey)
 	}
@@ -926,8 +924,12 @@ func TestAttachUploadCleanupRanBeforePutFinished(t *testing.T) {
 			return
 		}
 		// 片づけが先に動く。ファイルはまだないが、待ち行列の名前は外れる。
-		if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
+		if _, err := e.drainDeletions(ctx, key); err != nil {
 			stepErr = err
+			return
+		}
+		if e.queued(t, key) {
+			stepErr = errors.New("先に動いた片づけで、待ち行列の名前が外れない")
 		}
 	}
 	if err := e.upErr(e.w.a, "p.png", atcPNG(5, 5)); err == nil {
@@ -1361,9 +1363,8 @@ func TestAttachSendAfterCleanup(t *testing.T) {
 	a := e.png(t, e.w.a)
 	key := e.objKey(t, a.ID)
 	e.age(t, a.ID, 25)
-	n, err := e.svc.CleanupUnsent(context.Background(), 24*time.Hour)
-	if err != nil || n < 1 {
-		t.Fatalf("CleanupUnsent = %d・%v", n, err)
+	if n := e.mustDrainUnsent(t, context.Background(), a.ID); n < 1 {
+		t.Fatalf("CleanupUnsent が消した数 = %d", n)
 	}
 	if e.exists(t, a.ID) {
 		t.Fatal("25 時間たった送っていない添付が消えていない")
@@ -1371,14 +1372,12 @@ func TestAttachSendAfterCleanup(t *testing.T) {
 	if !e.queued(t, key) {
 		t.Errorf("消した添付のファイルの名前が待ち行列にない")
 	}
-	_, err = e.sendKey(e.w.a, "遅かった", tKey(), []int64{a.ID})
+	_, err := e.sendKey(e.w.a, "遅かった", tKey(), []int64{a.ID})
 	e.wantUnavailable(t, "片づけのあとの送信", err, a.ID)
 	if tMsgCount(t, e.pool, e.w.convID) != 0 {
 		t.Errorf("断られたのにメッセージが入った")
 	}
-	if _, err := e.svc.ProcessFileDeletions(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainDeletions(t, context.Background(), key)
 	if _, ok := e.store.Get(key); ok {
 		t.Errorf("片づけのあとも、置き場にファイルが残っている")
 	}
@@ -1391,9 +1390,7 @@ func TestAttachCleanupLeavesSent(t *testing.T) {
 	a := e.png(t, e.w.a)
 	m := e.send(t, e.w.a, "付ける", a.ID)
 	e.age(t, a.ID, 48)
-	if _, err := e.svc.CleanupUnsent(context.Background(), 24*time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainUnsent(t, context.Background(), a.ID)
 	if !e.exists(t, a.ID) || e.queued(t, e.objKey(t, a.ID)) {
 		t.Errorf("送ったあとの添付が片づけで消えた・待ち行列に入った")
 	}
@@ -1411,15 +1408,15 @@ func TestAttachCleanupSkipsRowLockedBySend(t *testing.T) {
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM attachments WHERE id = $1 FOR UPDATE`, a.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	n, err := e.svc.CleanupUnsent(ctx, 24*time.Hour)
-	if err != nil {
+	// 消した数は数えない（ほかのテストの古い行も消すため）。自分の行が残っていることで確かめる。
+	if _, err := e.drainUnsent(ctx, a.ID); err != nil {
 		t.Fatalf("鍵を持たれた行がある間の CleanupUnsent: %v（待たずに飛ばすはず）", err)
 	}
-	if n != 0 || !e.exists(t, a.ID) {
-		t.Errorf("鍵を持たれた行を、片づけが消した（%d 個）", n)
+	if !e.exists(t, a.ID) {
+		t.Errorf("鍵を持たれた行を、片づけが消した")
 	}
 	h.rollback(t)
-	n, err = e.svc.CleanupUnsent(context.Background(), 24*time.Hour)
+	n, err := e.drainUnsent(context.Background(), a.ID)
 	if err != nil || n < 1 || e.exists(t, a.ID) {
 		t.Errorf("鍵が外れたあとの CleanupUnsent = %d・%v・行が残っている %v", n, err, e.exists(t, a.ID))
 	}
@@ -1516,6 +1513,11 @@ func TestAttachSendWinsWhenLockReleased(t *testing.T) {
 func TestAttachSendCleanupRace(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
+	// 先に、たまっている古い行（前の回の残り）を片づけておく。同時に動かす片づけは 1 回だけなので、古い行が
+	// 500 個より多く先に並んでいると、自分の行（25 時間前）まで届かない。片づけたあとに 24 時間をこえる行は、
+	// 自分の行より新しいので、自分の行が先に取られる（古い順に取る）。25 時間前より古い行を作るのは、
+	// 鍵（lockQueue）を持つテストだけなので、この間には増えない。
+	e.mustDrainUnsent(t, context.Background())
 	sent, refused := 0, 0
 	for round := 0; round < 25; round++ {
 		a := e.png(t, e.w.a)
@@ -1525,7 +1527,6 @@ func TestAttachSendCleanupRace(t *testing.T) {
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		var r atcSendOut
-		var cleaned int
 		var cerr error
 		wg.Add(2)
 		go func() {
@@ -1536,7 +1537,7 @@ func TestAttachSendCleanupRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			cleaned, cerr = e.svc.CleanupUnsent(context.Background(), 24*time.Hour)
+			_, cerr = e.svc.CleanupUnsent(context.Background(), 24*time.Hour)
 		}()
 		close(start)
 		wg.Wait()
@@ -1554,9 +1555,6 @@ func TestAttachSendCleanupRace(t *testing.T) {
 			}
 			if e.queued(t, key) {
 				t.Errorf("%d 回目: メッセージに付いた添付のファイルが、消す待ち行列に入った", round)
-			}
-			if cleaned != 0 {
-				t.Errorf("%d 回目: 送れたのに片づけも %d 個消した", round, cleaned)
 			}
 			if len(r.sent.Message.Attachments) != 1 {
 				t.Errorf("%d 回目: 返事の添付が %d 個", round, len(r.sent.Message.Attachments))
@@ -1832,9 +1830,7 @@ func TestAttachEditAddRemove(t *testing.T) {
 		t.Errorf("Changes に直したメッセージが出ない")
 	}
 	// 片づけ：待ち行列の名前が置き場から消える。
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainDeletions(t, ctx, k2, k3)
 	for _, k := range []string{k2, k3} {
 		if _, ok := e.store.Get(k); ok {
 			t.Errorf("外した添付のファイル %s が置き場に残っている", k)
@@ -2094,11 +2090,11 @@ func TestAttachDeleteMessage(t *testing.T) {
 		t.Errorf("2 回目の削除: %v", err)
 	}
 	// 片づけで、置き場から消える。
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := e.store.Get(k1); ok {
-		t.Errorf("置き場にファイルが残っている")
+	e.mustDrainDeletions(t, ctx, k1, k2)
+	for _, k := range []string{k1, k2} {
+		if _, ok := e.store.Get(k); ok {
+			t.Errorf("置き場にファイル %s が残っている", k)
+		}
 	}
 }
 
@@ -2164,9 +2160,11 @@ func TestAttachDeleteChannel(t *testing.T) {
 	if !e.exists(t, keep.ID) || e.queued(t, e.objKey(t, keep.ID)) {
 		t.Errorf("ほかの会話の添付が消えた・待ち行列に入った")
 	}
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
-		t.Fatal(err)
+	mineKeys := make([]string, 0, len(keys))
+	for _, k := range keys {
+		mineKeys = append(mineKeys, k)
 	}
+	e.mustDrainDeletions(t, ctx, mineKeys...)
 	for _, a := range mine {
 		if _, ok := e.store.Get(keys[a.ID]); ok {
 			t.Errorf("置き場に添付 %d のファイルが残っている", a.ID)
@@ -2193,7 +2191,18 @@ func TestAttachProcessStoreDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.store.SetFail(false, false, true)
-	_, _ = e.svc.ProcessFileDeletions(ctx)
+	// 待ち行列の終わりまで回す（自分の名前を、置き場で消しに行ったことを確かめる）。
+	var tried []string
+	e.store.BeforeRemove = func(key string) {
+		if key == k1 || key == k2 {
+			tried = append(tried, key)
+		}
+	}
+	_, _ = e.drainDeletions(ctx, k1, k2)
+	e.store.BeforeRemove = nil
+	if len(tried) != 2 {
+		t.Errorf("置き場が止まっている間に、自分の名前を消しに行っていない（%v）", tried)
+	}
 	if !e.queued(t, k1) || !e.queued(t, k2) {
 		t.Errorf("置き場が止まっているのに、待ち行列から名前が消えた（%v・%v）。次の回に試せない", e.queued(t, k1), e.queued(t, k2))
 	}
@@ -2201,7 +2210,7 @@ func TestAttachProcessStoreDown(t *testing.T) {
 		t.Errorf("置き場が止まっているのに、ファイルが消えた")
 	}
 	e.store.SetFail(false, false, false)
-	n, err := e.svc.ProcessFileDeletions(ctx)
+	n, err := e.drainDeletions(ctx, k1, k2)
 	if err != nil || n < 2 {
 		t.Errorf("直ったあとの ProcessFileDeletions = %d・%v、2 個以上消すはず", n, err)
 	}
@@ -2225,9 +2234,8 @@ func TestAttachCleanupUnsent(t *testing.T) {
 	e.age(t, young.ID, 23)
 	e.age(t, sent.ID, 48)
 	ko := e.objKey(t, old.ID)
-	n, err := e.svc.CleanupUnsent(context.Background(), 24*time.Hour)
-	if err != nil || n < 1 {
-		t.Fatalf("CleanupUnsent = %d・%v", n, err)
+	if n := e.mustDrainUnsent(t, context.Background(), old.ID); n < 1 {
+		t.Fatalf("CleanupUnsent が消した数 = %d", n)
 	}
 	if e.exists(t, old.ID) || !e.queued(t, ko) {
 		t.Errorf("25 時間前のもの：行が残っている %v・待ち行列にある %v", e.exists(t, old.ID), e.queued(t, ko))
@@ -2248,11 +2256,13 @@ func TestAttachCleanupUnsent(t *testing.T) {
 func TestAttachProcessConcurrent(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
+	// 数は、自分で入れた名前だけで確かめる（DB 全体の数は、ほかのパッケージのテストが同時に入れる行で変わる）。
+	const mine = 300
+	prefix := "atc-" + tKey() + "-"
 	if _, err := e.pool.Exec(context.Background(),
-		`INSERT INTO file_deletions (object_key) SELECT 'atc-' || $1::text || '-' || g FROM generate_series(1, 300) g`, tKey()); err != nil {
+		`INSERT INTO file_deletions (object_key) SELECT $1 || g FROM generate_series(1, $2::int) g`, prefix, mine); err != nil {
 		t.Fatal(err)
 	}
-	before := tCount(t, e.pool, `SELECT count(*) FROM file_deletions`)
 	const workers = 4
 	totals := make([]int, workers)
 	errs := make([]error, workers)
@@ -2285,12 +2295,36 @@ func TestAttachProcessConcurrent(t *testing.T) {
 		}
 		sum += totals[i]
 	}
-	after := tCount(t, e.pool, `SELECT count(*) FROM file_deletions`)
-	if after != 0 {
-		t.Errorf("待ち行列に %d 個残っている", after)
+	if after := tCount(t, e.pool, `SELECT count(*) FROM file_deletions WHERE starts_with(object_key, $1)`, prefix); after != 0 {
+		t.Errorf("待ち行列に自分の名前が %d 個残っている", after)
 	}
-	if sum != before {
-		t.Errorf("数えた合計 = %d、待ち行列にあったのは %d（二重に数えた・数え落とした）", sum, before)
+	// 二重に数えない：置き場で消した回数（同じ名前を 2 回消していない）と、数えた合計がそろう。
+	removed := map[string]int{}
+	for _, k := range e.store.Removed {
+		removed[k]++
+	}
+	own := 0
+	for k, c := range removed {
+		// 2 回消したかは、自分の名前だけで見る（ほかのテストは、同じ名前を途中でもう一度入れることがある）。
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		own++
+		if c != 1 {
+			t.Errorf("%s を置き場で %d 回消した（二重に扱った）", k, c)
+		}
+	}
+	if own != mine {
+		t.Errorf("置き場で消した自分の名前 = %d 個、%d 個のはず（数え落とした）", own, mine)
+	}
+	// 合計には、ほかのテストの名前も入るので、ちょうどの数とは比べない。
+	// 少なすぎ：自分の名前だけで mine 個あった。多すぎ：待ち行列から外した数は、置き場で消した回数をこえない
+	// （消せた行だけを外すため。ほかのテストの名前が混ざっても成り立つ）。
+	if sum < mine {
+		t.Errorf("数えた合計 = %d、自分の名前だけで %d 個あった（数え落とした）", sum, mine)
+	}
+	if sum > len(e.store.Removed) {
+		t.Errorf("数えた合計 = %d、置き場で消した回数 = %d（多く数えた）", sum, len(e.store.Removed))
 	}
 }
 
@@ -2307,7 +2341,8 @@ func TestAttachProcessSkipsLockedRows(t *testing.T) {
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM file_deletions WHERE object_key = ANY($1) FOR UPDATE`, []string{k1, k2})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
+	// 待ち行列の終わりまで回す（自分の行の順番が来ても、飛ばすことを確かめる）。
+	if _, err := e.drainDeletions(ctx, k1, k2); err != nil {
 		t.Fatalf("鍵を持たれた行がある間: %v（飛ばして成功のはず）", err)
 	}
 	if !e.queued(t, k1) || !e.queued(t, k2) {
@@ -2319,9 +2354,7 @@ func TestAttachProcessSkipsLockedRows(t *testing.T) {
 		}
 	}
 	h.rollback(t)
-	if _, err := e.svc.ProcessFileDeletions(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainDeletions(t, context.Background(), k1, k2)
 	if e.queued(t, k1) || e.queued(t, k2) {
 		t.Errorf("鍵が外れたあとも残っている")
 	}
@@ -2423,9 +2456,7 @@ func TestAttachKickedAndLeft(t *testing.T) {
 			}
 			// 送っていなかった添付は、24 時間の片づけで消える。
 			e.age(t, unsent.ID, 25)
-			if _, err := e.svc.CleanupUnsent(ctx, 24*time.Hour); err != nil {
-				t.Fatal(err)
-			}
+			e.mustDrainUnsent(t, ctx, unsent.ID)
 			if e.exists(t, unsent.ID) {
 				t.Errorf("送っていなかった添付が、24 時間のあとも残っている")
 			}

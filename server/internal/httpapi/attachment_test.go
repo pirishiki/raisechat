@@ -93,7 +93,15 @@ func newAtxEnv(t *testing.T) atxEnv {
 
 func (e atxEnv) lockQueue(t *testing.T) {
 	t.Helper()
-	conn, err := e.pool.Acquire(context.Background())
+	lockDeletionQueue(t, e.pool)
+}
+
+// lockDeletionQueue は、消す待ち行列（file_deletions）と 24 時間の片づけを使うテストを、パッケージをまたいで 1 つずつにする
+// （atxQueueKey）。待ち行列に入ったか・残っているかを確かめるテストも取る。取らないと、message のテストの片づけが、
+// その間に名前を待ち行列から外してしまう（片づけは、ほかのテストの名前も古い順に取る）。テストが終わると外れる。
+func lockDeletionQueue(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	conn, err := pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

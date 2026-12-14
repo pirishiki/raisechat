@@ -18,18 +18,33 @@ func atcQueueRaw(t *testing.T, e atcEnv, key string) {
 	}
 }
 
+// atcQueueFirst は、待ち行列に名前を 1 つ、いちばん古い日付（1970 年）で入れる。片づけは古い順に取るので、
+// 1 回の片づけで必ず取られる（ほかのテストの行や前の回の残りが、先に 100 個以上並んでいても）。
+// 1 回の片づけで何が起きるかを確かめるテストで使う。
+func atcQueueFirst(t *testing.T, e atcEnv, key string) {
+	t.Helper()
+	if _, err := e.pool.Exec(context.Background(),
+		`INSERT INTO file_deletions (object_key, created_at) VALUES ($1, '1970-01-01')`, key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `DELETE FROM file_deletions WHERE object_key = $1`, key)
+	})
+}
+
 // 置き場から消している間、待ち行列の行の鍵を持たない。アップロードの入れ直し（期限を空に戻す）は待たずに入り、
 // その行は片づけに消されずに残って、次の回に消える。
 func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
 	k := "atc-lease-" + tKey()
-	atcQueueRaw(t, e, k)
+	atcQueueFirst(t, e, k)
 	var stepErr error
 	e.store.BeforeRemove = func(key string) {
 		if key != k {
 			return
 		}
+		// 入れ直しは、本番と同じく日付を今の時刻にする（いちばん古い日付のままにはならない）。
 		// 鍵を持っていれば、ここで待たされて期限切れになる。
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -47,9 +62,8 @@ func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 	if !e.queued(t, k) {
 		t.Fatal("消している途中に入れ直した名前が、待ち行列から消えた（入れ直しのあとに置かれたファイルが残り続ける）")
 	}
-	if _, err := e.svc.ProcessFileDeletions(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	// 入れ直した名前は今の時刻なので、ほかの行のうしろに並ぶ。届くまで続ける。
+	e.mustDrainDeletions(t, context.Background(), k)
 	if e.queued(t, k) {
 		t.Error("次の回にも、入れ直した名前が消えない")
 	}
@@ -65,9 +79,8 @@ func TestFileDeletionLeaseSkipsAndExpires(t *testing.T) {
 	if _, err := e.pool.Exec(ctx, `UPDATE file_deletions SET locked_until = clock_timestamp() + interval '10 minutes' WHERE object_key = $1`, k); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// 待ち行列の終わりまで回す（自分の行の順番が来ても、飛ばすことを確かめる）。
+	e.mustDrainDeletions(t, ctx, k)
 	if !e.queued(t, k) {
 		t.Fatal("ほかの片づけが処理中（期限の間）の行を消した")
 	}
@@ -79,9 +92,7 @@ func TestFileDeletionLeaseSkipsAndExpires(t *testing.T) {
 	if _, err := e.pool.Exec(ctx, `UPDATE file_deletions SET locked_until = clock_timestamp() - interval '1 second' WHERE object_key = $1`, k); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.ProcessFileDeletions(ctx); err != nil {
-		t.Fatal(err)
-	}
+	e.mustDrainDeletions(t, ctx, k)
 	if e.queued(t, k) {
 		t.Error("期限が切れた行が、消えない")
 	}
@@ -92,10 +103,20 @@ func TestFileDeletionFailureClearsLease(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
 	k := "atc-lease-" + tKey()
-	atcQueueRaw(t, e, k)
+	atcQueueFirst(t, e, k)
+	tried := false
+	e.store.BeforeRemove = func(key string) {
+		if key == k {
+			tried = true
+		}
+	}
 	e.store.SetFail(false, false, true)
 	_, _ = e.svc.ProcessFileDeletions(context.Background())
 	e.store.SetFail(false, false, false)
+	e.store.BeforeRemove = nil
+	if !tried {
+		t.Fatal("片づけが、自分の名前を消しに行っていない（確かめになっていない）")
+	}
 	if n := tCount(t, e.pool, `SELECT count(*) FROM file_deletions WHERE object_key = $1 AND locked_until IS NULL`, k); n != 1 {
 		t.Errorf("消せなかった行に期限が残っている（または行がない）: %d", n)
 	}
@@ -137,8 +158,8 @@ func TestFileDeletionCtxCancelledMidway(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
 	good, bad := "atc-ctx-a-"+tKey(), "atc-ctx-b-"+tKey()
-	atcQueueRaw(t, e, good)
-	atcQueueRaw(t, e, bad)
+	atcQueueFirst(t, e, good)
+	atcQueueFirst(t, e, bad)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.store.RemoveFails = func(key string) bool { return key == bad }
@@ -195,11 +216,14 @@ func TestFileDeletionClaimsAtMostBatch(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = e.pool.Exec(context.Background(), `DELETE FROM file_deletions WHERE starts_with(object_key, $1)`, prefix)
 	})
-	// 期限を付けた行の数は、置き場で最初の 1 つを消す前（行を消す前）に数える。
+	// 期限を付けた行の数は、置き場で最初の 1 つを消す前（行を消す前）に数える。前の回の残りで、もう期限の間の行は
+	// 引いておく（ほかの片づけは鍵（lockQueue）で動かないので、この間に期限を付けるのは、この片づけだけ）。
+	const leasedSQL = `SELECT count(*) FROM file_deletions WHERE locked_until > clock_timestamp()`
+	leasedBefore := tCount(t, e.pool, leasedSQL)
 	leased := -1
 	e.store.BeforeRemove = func(string) {
 		if leased < 0 {
-			leased = tCount(t, e.pool, `SELECT count(*) FROM file_deletions WHERE locked_until IS NOT NULL`)
+			leased = tCount(t, e.pool, leasedSQL) - leasedBefore
 		}
 	}
 	_, claimed, _, err := e.svc.processFileDeletions(ctx, nil)

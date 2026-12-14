@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -844,6 +845,7 @@ func TestProfileAvatarUploadAccepted(t *testing.T) {
 // 1 人 1 つ（Q-207）：2 回目のアップロードで 1 回目が消え、置き場の名前が file_deletions に入る。
 func TestProfileAvatarUploadOnePerUser(t *testing.T) {
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	p := e.person(t)
 	first := e.mustUpload(t, p, prfPNG(20, 20))
 	firstKey := e.upRow(t, p.id).Key
@@ -872,6 +874,7 @@ func TestProfileAvatarUploadOnePerUser(t *testing.T) {
 
 func TestProfileAvatarSave(t *testing.T) {
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 
 	t.Run("保存：users に入り、avatar_uploads から消え、file_deletions には入らない", func(t *testing.T) {
 		p := e.person(t)
@@ -1014,6 +1017,7 @@ func TestProfileAvatarSave(t *testing.T) {
 
 func TestProfileAvatarDelete(t *testing.T) {
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	t.Run("delete：204・行が消え・名前が file_deletions に入る・2 回目も 204", func(t *testing.T) {
 		p := e.person(t)
 		up := e.mustUpload(t, p, prfPNG(10, 10))
@@ -1582,6 +1586,7 @@ func TestProfileRaceTwoSaves(t *testing.T) {
 
 func TestProfileRaceUploads(t *testing.T) {
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	// Q-230：ready にするとき、あとから選び直したもの（番号が大きい行）がもうあれば、古いほうは捨てて 409 を返す。
 	// どちらが先に ready になるかで、2 つとも 201（古いほうは、新しいほうが ready になるときに消える）か、
 	// 片方が 409 になる。どちらでも、最後に残るのは 201 を返したうちの番号が大きいほう 1 つだけ。
@@ -1765,11 +1770,19 @@ func TestProfileRaceUploads(t *testing.T) {
 // 場面の表 10：24 時間の片づけ（db-design「avatar_uploads」・F-03「同時」）
 // =====================================================================
 
-// prfCleanup は、24 時間たった avatar_uploads を消して file_deletions に入れる片づけを 1 回動かす。
+// prfCleanup は、24 時間たった avatar_uploads を消して file_deletions に入れる片づけを、消すものがなくなるまで動かす。
 // 片づけは、添付と同じ 1 時間ごとの片づけの中の message.Service.CleanupAvatarUploads（24 時間＝UnsentLifetime）。
+// 1 回では古い順に 500 個までしか消さないので、前の回のテストの残りがたまっていると、自分の行まで届かない。
+// 本番の片づけ（runUnsentCleanup）と同じく、続けて動かす。
 var prfCleanup = func(ctx context.Context, e prfEnv) error {
-	_, err := message.NewService(e.pool).CleanupAvatarUploads(ctx, message.UnsentLifetime)
-	return err
+	svc := message.NewService(e.pool)
+	for range 10000 {
+		n, err := svc.CleanupAvatarUploads(ctx, message.UnsentLifetime)
+		if err != nil || n == 0 {
+			return err
+		}
+	}
+	return errors.New("保存しなかったアバターの片づけが、10000 回続けても終わりません")
 }
 
 func prfRequireCleanup(t *testing.T) {
@@ -1782,6 +1795,7 @@ func prfRequireCleanup(t *testing.T) {
 func TestProfileCleanup24h(t *testing.T) {
 	prfRequireCleanup(t)
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	old, fresh := e.person(t), e.person(t)
 	oldID, oldKey := e.insertUpload(t, old, true, "25 hours")
 	freshID, freshKey := e.insertUpload(t, fresh, true, "23 hours")
@@ -1802,6 +1816,7 @@ func TestProfileCleanup24h(t *testing.T) {
 func TestProfileRaceSaveAndCleanup(t *testing.T) {
 	prfRequireCleanup(t)
 	e := newPrfEnv(t)
+	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	for round := 0; round < 6; round++ {
 		p := e.person(t)
 		id, key := e.insertUpload(t, p, true, "25 hours")
