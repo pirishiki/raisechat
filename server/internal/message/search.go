@@ -334,7 +334,7 @@ func searchSQL(userID, workspaceID int64, in SearchInput) (string, []any) {
 // isActiveWorkspaceMember は、その人が今ワークスペースのメンバー（やめていない・キックされていない）かを、
 // 渡されたトランザクションの同じ瞬間の DB の中身で返す（検索と結果の読み直しが使う。鍵はかけない＝見るだけ）。
 // 「メンバーか」の確かめは、channel・invite・workspace・message に分かれていて、あとで 1 か所にまとめる予定
-// （列 2 の B）。message の中では、ここ 1 つにしておく。
+// （要件定義書の L-46）。message の中では、ここ 1 つにしておく。
 func isActiveWorkspaceMember(ctx context.Context, tx pgx.Tx, workspaceID, userID int64) (bool, error) {
 	var active bool
 	err := tx.QueryRow(ctx,
