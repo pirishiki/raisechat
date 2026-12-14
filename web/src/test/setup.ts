@@ -6,6 +6,7 @@ import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
+import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 
@@ -31,6 +32,8 @@ afterEach(() => {
   resetAttachmentUploadsForTest()
   // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。
   resetTabGuard()
+  // 検索の結果の覚え（S-06「戻ったとき」）も、次のテストは「新しいページ」として、前のテストの覚えを使わない。
+  startNewPageForTest()
   for (const storage of [window.localStorage, window.sessionStorage]) {
     for (const name of Object.keys(storage)) {
       if (name.startsWith('raisechat:logged-out:') || name.startsWith('raisechat:written:')) {

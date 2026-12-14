@@ -248,7 +248,7 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     expect(last).toHaveAttribute('href', '/workspaces/new')
   })
 
-  it('まだ動かないもの（検索）は出さない。入力欄は、メッセージのものだけ（場面 ②）', async () => {
+  it('入力欄は、メッセージのものと、一覧の列の検索の入力だけ（場面 ②。検索はかたまり 16 で足した。S-06）', async () => {
     stubServer({
       'GET /api/me': loggedIn,
       'GET /api/workspaces': listOf(team),
@@ -257,10 +257,10 @@ describe('作って、メインの画面に移る（F-21・S-05）', () => {
     renderApp('/w/3/c/7')
 
     await screen.findByRole('heading', { name: '# general' })
-    // かたまり 3 で、メッセージの入力欄ができた。ほかの入力（検索など）は、まだ出さない。
-    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    // かたまり 3 で、メッセージの入力欄ができた。かたまり 16 で、一覧の列に検索の入力を足した（S-06「場所と入り口」）。
+    expect(screen.getAllByRole('textbox')).toHaveLength(2)
     expect(screen.getByRole('textbox', { name: 'メッセージ' })).toBeInTheDocument()
-    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'メッセージを探す' })).toBeInTheDocument()
   })
 
   it('作れたら、作りかけの名前は消える。もう一度作る画面を開くと空（場面 ②）', async () => {

@@ -177,6 +177,8 @@ export function AppRoutes() {
         <Route path="/w/:workspaceId" element={<WorkspaceRoute />}>
           <Route index element={null} />
           <Route path="c/:conversationId" element={null} />
+          {/* 検索の結果（S-06）。会話の列の場所に出す（Q-222）。 */}
+          <Route path="search" element={null} />
         </Route>
         {/* どれにも当てはまらない場所。ログインしていない人には、あるかないかを教えずにログインの画面へ移す。 */}
         <Route path="*" element={<NotFound />} />

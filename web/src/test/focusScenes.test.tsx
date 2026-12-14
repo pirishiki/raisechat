@@ -102,6 +102,16 @@ export const scenes: Scene[] = [
   { scene: '読み込めなかった画面で入力欄に打っている間に、つながり直して読めた', to: '入力欄のまま', rule: 'F-19「返事でフォーカスを移すとき」', file: 'jump.review2.test.tsx', test: 'RV-C 読み込めなかった画面で入力欄に打っている間に' },
   { scene: '「最新のメッセージへ」で枠へ移したあと、人が別の行へ移り、画面が描き直された', to: '人が移った行のまま（1 回の返事で移すのは 1 回だけ）', rule: 'F-19「返事でフォーカスを移すとき」', file: 'jump.review2.test.tsx', test: 'RV-A 「最新のメッセージへ」で枠へ移したあと' },
 
+  // ---- 検索の画面（画面設計書の S-06）----
+  { scene: '一覧の列の入力から検索の画面を開いて、結果が出た', to: '結果の見出し', rule: '画面設計書 S-06「フォーカス」', file: 'search.open.test.tsx', test: 'S06-A1 一覧の列の入力に「会議」を入れて Enter' },
+  { scene: '一覧の列の入力が空・空白だけで Enter（条件なしの S-06 を開いた）', to: '「探す言葉」の入力', rule: '画面設計書 S-06「フォーカス」', file: 'search.open.test.tsx', test: 'S06-A2 一覧の列の入力が%sで Enter' },
+  { scene: '「さらに 20 件を表示」で足した', to: '足した最初の札のリンク', rule: '画面設計書 S-06「続き」', file: 'search.more.test.tsx', test: 'S06-C1 「さらに 20 件を表示」成功' },
+  { scene: '「さらに 20 件を表示」で、足すものがなかった（ボタンが消えた）', to: '結果の見出し', rule: '画面設計書 S-06「続き」', file: 'search.more.test.tsx', test: 'S06-C2 足すものがなかった' },
+  { scene: '続きを読み込めなかった（同じボタンが「もう一度試す」に）', to: '同じボタンのまま', rule: '画面設計書 S-06「続き」', file: 'search.more.test.tsx', test: 'S06-C3 失敗（%s）' },
+  { scene: '続きを読み込み中にもう一度押した（ボタンは「読み込んでいます…」で押せない見た目）', to: '同じボタンのまま', rule: '画面設計書 S-06「続き」・「2. 見た目の決まり」', file: 'search.more.test.tsx', test: 'S06-C4 読み込み中にもう一度押す' },
+  { scene: '知らせで、フォーカスのある札が結果から外れた', to: '結果の見出し', rule: '画面設計書 S-06「結果を出したあとの変化」', file: 'search.live.test.tsx', test: 'S06-E6 チャンネルが削除された（channels）' },
+  { scene: 'ブラウザの「戻る」で検索の画面へ戻った', to: '押した札のリンク', rule: '画面設計書 S-06「戻ったとき」', file: 'search.back.test.tsx', test: 'S06-D6 読み足した分も戻る' },
+
   // ---- ログアウト（F-02・Q-68）----
   { scene: 'ログアウトの確かめを開いた', to: '確かめの文', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：確かめが出て、フォーカスが確かめの文にある' },
   { scene: 'ログアウトの確かめを「キャンセル」で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：「キャンセル」で枠が消え' },
