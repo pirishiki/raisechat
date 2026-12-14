@@ -848,11 +848,12 @@ func TestRunLoop(t *testing.T) {
 		works++
 		events = append(events, "work")
 		// 1 回の作業には、いつまでも終わらないことがないよう、1 分の期限が付いているはず。
-		// 時計で長さを測るのではなく、「期限があり、1 分より先ではない」ことだけを見る。
+		// 「1 分より先ではない」と「30 秒より短くない」を見る（短すぎると、本物の片づけが毎回打ち切られる）。
+		// 期限を作ってからここまでに 30 秒止まらない限り、重い PC でも揺れない。
 		if deadline, ok := workCtx.Deadline(); !ok {
 			wrongs = append(wrongs, "作業に期限が付いていません")
-		} else if left := time.Until(deadline); left <= 0 || left > time.Minute {
-			wrongs = append(wrongs, "作業の期限が 1 分の内にありません: 残り "+left.String())
+		} else if left := time.Until(deadline); left <= 30*time.Second || left > time.Minute {
+			wrongs = append(wrongs, "作業の期限が 30 秒〜1 分の内にありません: 残り "+left.String())
 		}
 		if works == 2 {
 			return errors.New("わざと失敗")
@@ -901,17 +902,26 @@ func TestRunLoop(t *testing.T) {
 	}
 }
 
-// doneWatchCtx は、Done() を呼ばれたら called を閉じる ctx。
+// doneWatchCtx は、Done() か Err() を呼ばれたら called を閉じる ctx。
 // 「待つ処理が、止める合図を見ながら待ち始めた」ことを、時計に頼らずに知るために使う。
+// 合図の見方（Done() で待つ・Err() を何度ものぞく）は問わない。
+// 最初に 1 回のぞくだけで、あとは合図を見ずに眠る作りは、印は立つが、止めたあとに帰らないので落ちる。
 type doneWatchCtx struct {
 	context.Context
 	once   sync.Once
 	called chan struct{}
 }
 
+func (c *doneWatchCtx) mark() { c.once.Do(func() { close(c.called) }) }
+
 func (c *doneWatchCtx) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.called) })
+	c.mark()
 	return c.Context.Done()
+}
+
+func (c *doneWatchCtx) Err() error {
+	c.mark()
+	return c.Context.Err()
 }
 
 // 本物の待ち（NewService が入れる sleepCtx）は、決めた長さより短くは待たず、止める合図ではすぐに false で帰る。
