@@ -112,7 +112,7 @@ describe('ログインなしで招待リンクを開く（S-03・S-01）', () =>
     renderApp(INVITE_PATH)
 
     expect(await screen.findByRole('heading', { name: '新規登録' })).toBeInTheDocument()
-    expect(currentLocation()).toBe(`/signup?next=${NEXT}`)
+    await waitFor(() => expect(currentLocation()).toBe(`/signup?next=${NEXT}`))
     expect(screen.getByText(NOTICE_SIGNUP)).toBeInTheDocument()
   })
 
@@ -154,7 +154,7 @@ describe('招待リンクから登録した人（Q-45）', () => {
 
     slowJoin.resolve(json(200, { workspace: team, general_conversation_id: 7, already_member: false }))
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(server.count(JOIN)).toBe(1)
     // 登録したあとの呼び出しには、その人の番号を付ける（C-11）。
     expect(server.calls.find((c) => c.key === JOIN)?.headers['x-raisechat-user']).toBe('1')
@@ -183,7 +183,7 @@ describe('登録の画面から「ログイン」に移った人', () => {
     await user.click(screen.getByRole('link', { name: 'ログイン' }))
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
-    expect(currentLocation()).toBe(`/login?next=${NEXT}`)
+    await waitFor(() => expect(currentLocation()).toBe(`/login?next=${NEXT}`))
     expect(await screen.findByText(NOTICE_LOGIN)).toBeInTheDocument()
     expect(screen.queryByText(NEED_LOGIN)).not.toBeInTheDocument()
     // 「新規登録」へのリンクにも、戻り先を持ちこす。
@@ -192,7 +192,7 @@ describe('登録の画面から「ログイン」に移った人', () => {
     await fillLoginAndSubmit(user)
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(server.count(JOIN)).toBe(1)
   })
 })
@@ -252,7 +252,7 @@ describe('ログインしている人が招待リンクを開く（S-03）', () 
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
     expect(screen.getByText(/@taro/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'ログアウト' })).toBeInTheDocument()
-    expect(currentLocation()).toBe(INVITE_PATH)
+    await waitFor(() => expect(currentLocation()).toBe(INVITE_PATH))
   })
 
   it('「参加する」を押すと join を呼び、全員のチャンネルに移る。人の番号を付けて送る（場面 6）', async () => {
@@ -269,7 +269,7 @@ describe('ログインしている人が招待リンクを開く（S-03）', () 
     await user.click(await screen.findByRole('button', { name: '参加する' }))
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(server.count(JOIN)).toBe(1)
     expect(server.calls.find((c) => c.key === JOIN)?.headers['x-raisechat-user']).toBe('1')
   })
@@ -283,7 +283,7 @@ describe('ログインしている人が招待リンクを開く（S-03）', () 
     renderApp(INVITE_PATH)
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    expect(currentLocation()).toMatch(/^\/w\/3(\/c\/7)?$/)
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3(\/c\/7)?$/))
     expect(server.count(JOIN)).toBe(0)
     expect(screen.queryByText(ASK_JOIN)).not.toBeInTheDocument()
   })
@@ -321,7 +321,7 @@ describe('使えないリンク（S-03）', () => {
     expect(screen.getByRole('link', { name: 'ログイン' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '最初の画面へ' })).not.toBeInTheDocument()
     await settle()
-    expect(currentLocation()).toBe(INVITE_PATH)
+    await waitFor(() => expect(currentLocation()).toBe(INVITE_PATH))
     expect(screen.queryByRole('heading', { name: '新規登録' })).not.toBeInTheDocument()
   })
 
@@ -490,7 +490,7 @@ describe('通信が届かないとき（C-07）', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(JOIN_SEND_FAILED)
     expect(screen.getByRole('button', { name: '参加する' })).toBeEnabled()
-    expect(currentLocation()).toBe(INVITE_PATH)
+    await waitFor(() => expect(currentLocation()).toBe(INVITE_PATH))
 
     await user.click(screen.getByRole('button', { name: '参加する' }))
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
@@ -512,7 +512,7 @@ describe('通信が届かないとき（C-07）', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(UNREACHABLE)
     expect(screen.queryByText(UNUSABLE)).not.toBeInTheDocument()
     await settle()
-    expect(currentLocation()).toBe(INVITE_PATH)
+    await waitFor(() => expect(currentLocation()).toBe(INVITE_PATH))
 
     fail = false
     await user.click(screen.getByRole('button', { name: 'もう一度試す' }))

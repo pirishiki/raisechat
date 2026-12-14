@@ -181,7 +181,7 @@ describe('「そのまま参加する」の印が効くのは、そのリンク�
     await fillSignupAndSubmit(user)
 
     expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(server.count(JOIN)).toBe(1)
     expect(screen.queryByText(ASK_JOIN)).not.toBeInTheDocument()
   })
@@ -290,7 +290,7 @@ describe('「参加しますか？」の画面（S-03）', () => {
     await user.click(await screen.findByRole('button', { name: 'ログアウト' }))
 
     expect(await screen.findByRole('heading', { name: '新規登録' })).toBeInTheDocument()
-    expect(currentLocation()).toBe(`/signup?next=${NEXT}`)
+    await waitFor(() => expect(currentLocation()).toBe(`/signup?next=${NEXT}`))
     expect(server.count(JOIN)).toBe(0)
   })
 })

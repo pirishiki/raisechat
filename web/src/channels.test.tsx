@@ -445,7 +445,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
 
     expect(await screen.findByRole('button', { name: '参加する' })).toBeInTheDocument()
     expect(server.count(LEAVE(8))).toBe(1)
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     expect(screen.queryByText(/から抜けますか/)).not.toBeInTheDocument()
     expect(screen.getByText(JOIN_NOTICE)).toBeInTheDocument()
     // 押したボタンが消えるので、フォーカスは会話の名前へ（画面設計書。focusScenes.test.tsx の表）。
@@ -465,7 +465,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     expect(screen.queryByText(LEAVE_PRIVATE_CONFIRM('design'))).not.toBeInTheDocument()
     await settle()
     expect(server.count(LEAVE(9))).toBe(0)
-    expect(currentLocation()).toBe('/w/3/c/9')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/9'))
   })
 
   it('プライベートの「抜ける」で leave → 全員のチャンネルに移り、「#〇〇 から抜けました」と「閉じる」が出る（場面 8）', async () => {
@@ -1152,7 +1152,7 @@ describe('開いていないチャンネルの書きかけ（C-05・Q-65。レ�
     expect(await screen.findByText('#random は削除されました')).toBeInTheDocument()
     expect(await screen.findByText(DRAFT_NOTICE)).toBeInTheDocument()
     expect(draftBox('あとで送る文')).toBeDefined()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('読み込み直す前に削除されていても、読み込み直したあとに、知らせの枠と文が出る。「閉じる」のあとは、もう出ない', async () => {

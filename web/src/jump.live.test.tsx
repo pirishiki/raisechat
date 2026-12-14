@@ -346,7 +346,7 @@ describe('D 途中を出している間の出来事', () => {
     await waitMainRow(150)
     await user.click(screen.getByRole('button', { name: J.JOIN }))
     await screen.findByRole('textbox', { name: 'メッセージ' })
-    expect(currentLocation()).toBe('/w/3/c/10?at=150')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/10?at=150'))
     await expectIds(span(125, 174))
     expect(mainButton(J.LATEST)).toBeInTheDocument()
     expect(w.count(/^GET \/api\/workspaces\/3\/conversations\/10\/messages$/)).toBe(0)

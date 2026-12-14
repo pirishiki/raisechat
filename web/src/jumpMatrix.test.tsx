@@ -1502,7 +1502,7 @@ describe('表 D 履歴', () => {
     await waitMainRow(10)
     const before = w.latestCount()
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     await waitFor(() => expect(w.latestCount(), '最新を読み直していない').toBe(before + 1))
     await waitFor(() => expect(mainIds()).toEqual(span(11, 60)))
   })
@@ -1516,7 +1516,7 @@ describe('表 D 履歴', () => {
     const row = await waitMainRow(150)
     await waitFor(() => expect(highlighted(row) || highlighted(mainRow(150))).toBe(true))
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('M-D3 スレッドを開いたまま本流が at を外し、「閉じる」：置き換えで閉じる・本流は動かない（Q-246）', async () => {
@@ -1531,7 +1531,7 @@ describe('表 D 履歴', () => {
     expect(mainIds()).toEqual(ids)
     expect(w.latestCount()).toBe(latestBefore)
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('M-D4a at を外す置き換えと「戻る」が行き違う（まわり）：戻った先を書きつぶさない（問題 8）', async () => {
@@ -1540,7 +1540,7 @@ describe('表 D 履歴', () => {
     await waitMainRow(40)
     const loc = currentLocation()
     await s.release()
-    expect(currentLocation()).toBe(loc)
+    await waitFor(() => expect(currentLocation()).toBe(loc))
     expect(loc).toBe('/w/3/c/7?at=40')
   })
 
@@ -1550,7 +1550,7 @@ describe('表 D 履歴', () => {
     await waitMainRow(40)
     const loc = currentLocation()
     await s.release()
-    expect(currentLocation()).toBe(loc)
+    await waitFor(() => expect(currentLocation()).toBe(loc))
     expect(loc).toBe('/w/3/c/7?at=40')
   })
 
@@ -1561,6 +1561,6 @@ describe('表 D 履歴', () => {
     expect(w.aroundCount()).toBe(0)
     expect(w.latestCount()).toBe(1)
     await waitNoParam('at')
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })

@@ -42,7 +42,7 @@ describe('画面の行き先（C-01）', () => {
     stubServer({ 'GET /api/me': notLoggedIn })
     renderApp('/')
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/login')
+    await waitFor(() => expect(currentLocation()).toBe('/login'))
   })
 
   it('ログインしていない人が中の画面を開くと、戻り先つきでログインに移り、ログインしたら元の画面に戻る（場面 21）', async () => {
@@ -51,11 +51,11 @@ describe('画面の行き先（C-01）', () => {
     renderApp('/workspaces/new?from=test')
 
     await fillLogin(user, 'taro', 'nagai-aikotoba-1')
-    expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew%3Ffrom%3Dtest')
+    await waitFor(() => expect(currentLocation()).toBe('/login?next=%2Fworkspaces%2Fnew%3Ffrom%3Dtest'))
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new?from=test')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new?from=test'))
   })
 
   it('戻り先が外のサイトなら無視して、普通の行き先に移る（場面 21）', async () => {
@@ -67,14 +67,14 @@ describe('画面の行き先（C-01）', () => {
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it.each(['/login', '/signup'])('ログインしている人が %s を開くと、中の画面に移る（場面 22）', async (path) => {
     stubServer({ 'GET /api/me': loggedIn })
     renderApp(path)
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it('ログインしている人が、ない場所を開くと「見つかりません」と出す', async () => {
@@ -104,7 +104,7 @@ describe('画面の行き先（C-01）', () => {
 
       expect(await screen.findByRole('alert')).toHaveTextContent('サーバーに届きません')
       expect(screen.queryByRole('heading', { name: 'ログイン' })).not.toBeInTheDocument()
-      expect(currentLocation()).toBe('/workspaces/new')
+      await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
 
       fail = false
       await user.click(screen.getByRole('button', { name: 'もう一度試す' }))
@@ -187,7 +187,7 @@ describe('新規登録（S-01・F-01）', () => {
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
     expect(server.calls.find((c) => c.key === 'POST /api/signup')?.body).toEqual({
       login_id: 'Taro',
       display_name: '山田 太郎',
@@ -328,7 +328,7 @@ describe('新規登録（S-01・F-01）', () => {
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it('表示名に HTML のタグを入れても、文字のまま出る（場面 11・C-10）', async () => {
@@ -406,7 +406,7 @@ describe('ログイン（S-02・F-02）', () => {
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
     expect(screen.getByLabelText('パスワード')).toHaveFocus()
     // ログインの失敗の 401 では、ログインの画面にいるまま（行ったり来たりしない）。
-    expect(currentLocation()).toBe('/login')
+    await waitFor(() => expect(currentLocation()).toBe('/login'))
   })
 
   it.each([
@@ -462,7 +462,7 @@ describe('ログイン（S-02・F-02）', () => {
     // パスワードが違ったわけではないので、どちらの入力も消さない（もう一度押すだけですむ）。
     expect(screen.getByLabelText('ユーザー ID')).toHaveValue('taro')
     expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
-    expect(currentLocation()).toBe('/login')
+    await waitFor(() => expect(currentLocation()).toBe('/login'))
 
     // 止まったままにならず、もう一度押すと、もう一度送る。
     await waitFor(() => expect(screen.getByRole('button', { name: 'ログイン' })).toHaveAttribute('aria-disabled', 'false'))
@@ -501,7 +501,7 @@ describe('ログアウト（F-02）', () => {
     await user.click(await screen.findByRole('button', { name: 'ログアウト' }))
 
     expect(await screen.findByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/login')
+    await waitFor(() => expect(currentLocation()).toBe('/login'))
   })
 
   it('ログアウトのあと、同じ画面でログインし直せる', async () => {
@@ -518,7 +518,7 @@ describe('ログアウト（F-02）', () => {
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it.each([
@@ -572,7 +572,7 @@ describe('ログアウト（F-02）', () => {
 
     await waitFor(() => expect(server.count('GET /api/me')).toBe(2))
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 })
 
@@ -614,7 +614,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     await returnToTab()
 
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it('タブに戻ったときの確かめ直しが失敗しても（通信が切れているだけ）、画面は変えない', async () => {
@@ -655,7 +655,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
 
     expect(screen.getByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 
   it('ログインの画面を開いたままの別のタブからログインを送ったら、ログインし直さず、中の画面に移る', async () => {
@@ -673,7 +673,7 @@ describe('開いたままの画面（ほかのタブでの変化）', () => {
 
     // ログインしているのは、先にログインしていた人。
     expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/workspaces/new')
+    await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })
 })
 
@@ -826,7 +826,7 @@ describe('確かめ直しの細かい場面', () => {
     slow.resolve(json(200, { user: taro }))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.getByRole('heading', { name: 'ログイン' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/login')
+    await waitFor(() => expect(currentLocation()).toBe('/login'))
   })
 })
 
@@ -923,7 +923,7 @@ describe('思わぬ失敗の受け止め', () => {
       stubServer({ 'GET /api/me': loggedIn })
       renderApp(`/login?next=${encodeURIComponent(next)}`)
       expect(await screen.findByText('山田 太郎')).toBeInTheDocument()
-      expect(currentLocation()).toBe('/workspaces/new')
+      await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
     },
   )
 })

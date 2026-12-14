@@ -1621,7 +1621,21 @@ func TestProfileRaceUploads(t *testing.T) {
 		t.Cleanup(func() { e.store.BeforePut = nil })
 		resA := make(chan *httptest.ResponseRecorder, 1)
 		go func() { resA <- e.upload(t, p, prfPNG(20, 20)) }()
-		<-entered
+		// A が置き場の手前で止まるのを待つ。手前で返事をしたら（DB につなげないなど）「着いた」は来ないので、
+		// 待ち続けずに理由を出して落とす（PC が重いときに、何も言わずに 10 分止まっていた）。
+		select {
+		case <-entered:
+		case ra := <-resA:
+			t.Fatalf("A が置き場の手前で止まる前に返事をしました: %d（%s）", ra.Code, ra.Body.String())
+		case <-time.After(30 * time.Second):
+			// 落とす前に、A を放して返事を待つ（テストが終わったあとに、裏の流れが t を使わないように）。
+			close(release)
+			select {
+			case <-resA:
+			case <-time.After(30 * time.Second):
+			}
+			t.Fatal("A が 30 秒たっても置き場の手前に着きません")
+		}
 		b := e.mustUpload(t, p, prfJPEG(20, 20))
 		// 片づけが A の名前を処理した（ファイルはまだないので、消すものがないまま行を外した）のと同じにする。
 		e.exec(t, `DELETE FROM file_deletions WHERE object_key = $1`, firstKey)
@@ -1652,8 +1666,35 @@ func TestProfileRaceUploads(t *testing.T) {
 		for i := 0; i < n; i++ {
 			go func(p prfP) { results <- e.upload(t, p, prfPNG(20, 20)) }(people[i])
 		}
-		for i := 0; i < n; i++ {
-			<-entered
+		// 4 つとも置き場の手前で止まるのを待つ。1 つでも手前で返事をしたら（DB につなげないなど）、
+		// 4 つ目の「着いた」は来ないので、待ち続けずに理由を出して落とす（PC が重いときに、何も言わずに 10 分止まっていた）。
+		// 落とす前に、止めている残りを放して返事を待つ（テストが終わったあとに、裏の流れが t を使わないように）。
+		var releaseOnce sync.Once
+		free := func() { releaseOnce.Do(func() { close(release) }) }
+		received := 0
+		fail := func(format string, args ...any) {
+			t.Helper()
+			free()
+			for received < n {
+				select {
+				case <-results:
+					received++
+				case <-time.After(30 * time.Second):
+					received = n
+				}
+			}
+			t.Fatalf(format, args...)
+		}
+		for got := 0; got < n; {
+			select {
+			case <-entered:
+				got++
+			case r := <-results:
+				received++
+				fail("%d 人目が置き場の手前で止まる前に返事をしました: %d（%s）", got+1, r.Code, r.Body.String())
+			case <-time.After(30 * time.Second):
+				fail("30 秒たっても、置き場の手前に着いたのが %d 人です（%d 人のはず）", got, n)
+			}
 		}
 		// 5 人目は、待たずに断る。行もファイルも作らない。
 		busy := e.upload(t, people[n], prfPNG(20, 20))
@@ -1661,7 +1702,7 @@ func TestProfileRaceUploads(t *testing.T) {
 		if row := e.upRow(t, people[n].id); row.Found {
 			t.Errorf("断ったのに行がある: %+v", row)
 		}
-		close(release)
+		free()
 		for i := 0; i < n; i++ {
 			if r := <-results; r.Code != http.StatusCreated {
 				t.Errorf("止めていたアップロード = %d（%s）", r.Code, r.Body.String())

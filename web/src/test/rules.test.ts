@@ -417,3 +417,38 @@ describe('XHR でアップロードするときは、送り終えたあと（upl
     expect(missing, '送り終えたあとの扱い（xhr.upload.onload）がない').toEqual([])
   })
 })
+
+describe('テストで「その場所に移った」を見るときは、移るまで待つ（Q-269）', () => {
+  // なぜ：行き先の切り替え（データのルーター）は、ほかの画面の書きかえより後回しで画面に届く。
+  // 「窓が消えた」などを待った直後に場所を見ると、CI が混んでいるときだけ、まだ前の場所のままで落ちる
+  // （スレッドの CH-1・DM の D6・DM の D3 で 3 回続いた）。
+  // 「移った」を見るときは await waitFor(() => expect(currentLocation())...) と書く。
+  // 「まだ移っていない」（.not.）は、待つと確かめが弱くなるので、その場で見てよい。
+  const testSources = import.meta.glob<string>(['../**/*.test.tsx'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+
+  it('テストのファイルを読めていて、待つ形の確かめを拾えている', () => {
+    const waited = Object.values(testSources).reduce(
+      (n, text) => n + (text.match(/waitFor\(\(\) => expect\(currentLocation\(\)\)\./g) ?? []).length,
+      0,
+    )
+    // 拾えていないなら、この検査は何も確かめていない（書き方を変えたら直す）。
+    expect(waited).toBeGreaterThan(100)
+  })
+
+  it('待たずに「その場所に移った」を見ていない', () => {
+    const bare: string[] = []
+    for (const [path, text] of Object.entries(testSources)) {
+      text.split('\n').forEach((line, i) => {
+        // waitFor の中にない、肯定の形（toBe・toContain・toMatch など。.not. を除く）を拾う。
+        if (/expect\(currentLocation\(\)\)\.(?!not\.)/.test(line) && !/waitFor\(\(\) => expect\(currentLocation\(\)\)/.test(line)) {
+          bare.push(`${path}:${i + 1}`)
+        }
+      })
+    }
+    expect(bare, 'await waitFor(() => expect(currentLocation())...) の形にする').toEqual([])
+  })
+})

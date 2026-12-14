@@ -436,13 +436,13 @@ describe('J1〜J3 リンクの押し方', () => {
     const before = currentLocation()
     const card = cards()[0] as HTMLElement
     await user.click(within(card).getByRole('button', { name: /a\.png/ }))
-    expect(currentLocation()).toBe(before)
+    await waitFor(() => expect(currentLocation()).toBe(before))
     expect(await screen.findByRole('dialog', { name: /a\.png/ })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     const video = card.querySelector('video')
     expect(video).not.toBeNull()
     fireEvent.click(video as HTMLVideoElement)
-    expect(currentLocation()).toBe(before)
+    await waitFor(() => expect(currentLocation()).toBe(before))
   })
 
   it('S06-J3 リアクション・「返信 n 件」の文を押す：札と同じく、そのメッセージへ移る', async () => {

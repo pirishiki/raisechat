@@ -141,7 +141,7 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     expect(w.searches().every((s) => s.conversation === null && s.user === null)).toBe(true)
     // 履歴は増えていない：「戻る」で、その前の場所（会話）へ戻る。
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-A5 同じ名前の条件が 2 つある（q も）：ないものとして外して場所を置き換える。履歴は増えない', async () => {
@@ -155,7 +155,7 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     await settle()
     expect(w.searchCount()).toBe(0)
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-A5 q は形を見ずにそのまま使う（長すぎる q も、サーバーの断りで出す。場所から外さない）', async () => {
@@ -231,7 +231,7 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     expect(locParams().get('q')).toBe('会議')
     expect(wordsBox()).toHaveValue('会議')
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-A9 同じ条件で「検索」：場所を置き換えて探し直す（履歴は増えない）', async () => {
@@ -246,7 +246,7 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     await waitCards(2)
     // 履歴は増えていない。
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-A10 選ぶ箱を変えただけ：探さない（場所も変わらない）', async () => {
@@ -261,7 +261,7 @@ describe('A 開く・探す（一覧の列の入力・場所）', () => {
     await user.selectOptions(userSelect(), '鈴木 次郎（@jiro）')
     await settle()
     expect(w.searchCount()).toBe(1)
-    expect(currentLocation()).toBe(before)
+    await waitFor(() => expect(currentLocation()).toBe(before))
     // 「検索」を押すと、選んだ条件で探す。
     await user.click(searchButton())
     await waitFor(() => expect(w.searchCount()).toBe(2))
@@ -312,7 +312,7 @@ describe('G2 変換中の Enter では探さない', () => {
     await user.type(sidebarBox(), 'かいぎ')
     fireEvent.keyDown(sidebarBox(), { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true })
     await settle()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(w.searchCount()).toBe(0)
     // 文字は消えない。
     expect(sidebarBox()).toHaveValue('かいぎ')
@@ -469,7 +469,7 @@ describe('H 記号・空白・戻る・続けて探す', () => {
     await back()
     expect(locParams().get('q')).toBe('会議')
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('S06-H7 一覧の列で続けて 2 回探す：あとの言葉の結果だけ出す（前の返事があとから届いても使わない）', async () => {

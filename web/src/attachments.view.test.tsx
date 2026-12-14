@@ -164,7 +164,7 @@ describe('読み込めなかったとき（F-16「読み込めなかったとき
 
     await waitFor(() => expect(aw.gets.length).toBeGreaterThan(0))
     await settle()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(within(row()).getByText(T.UNREADABLE)).toBeInTheDocument()
   })
 
@@ -461,7 +461,7 @@ describe('画像を大きく見る（S-05「画像を大きく見る」）', () 
     await waitFor(() => expect(aw.gets.length).toBeGreaterThan(0))
     await settle()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })
 

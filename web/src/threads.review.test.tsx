@@ -379,10 +379,10 @@ describe('RV-6 ブラウザの履歴（F-14 スレッドの列を開いたまま
     const user = userEvent.setup()
     await open()
     await openThread(user, mainRowWith('本文2'))
-    expect(currentLocation()).toBe('/w/3/c/7?thread=2')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=2'))
 
     await closeThread(user)
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     act(() => pressBack())
     await settle()
 
@@ -398,7 +398,7 @@ describe('RV-6 ブラウザの履歴（F-14 スレッドの列を開いたまま
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=3'))
 
     await closeThread(user)
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     act(() => pressBack())
     await settle()
 
@@ -413,7 +413,7 @@ describe('RV-6 ブラウザの履歴（F-14 スレッドの列を開いたまま
 
     await closeThread(user)
 
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })
 
@@ -496,7 +496,7 @@ describe('RV-8 閉じたスレッドの文が隠れたままにならない・�
 
     await closeThread(user)
 
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(queryThreadColumn()).toBeNull()
   })
 
@@ -581,7 +581,7 @@ describe('RV-8 閉じたスレッドの文が隠れたままにならない・�
 
     await closeThread(user)
 
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 })
 

@@ -78,7 +78,7 @@ describe('A 開いたとき（本流）', () => {
     const box = screen.getByRole('textbox', { name: 'メッセージ' })
     expect(latest.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // 場所は at を持ったまま。
-    expect(currentLocation()).toBe('/w/3/c/7?at=150')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
   })
 
   it('J02 N が会話の最初のあたり：「さらに古い…」はない。N は出ていて、見える中でいちばん真ん中に近い位置へ', async () => {
@@ -99,7 +99,7 @@ describe('A 開いたとき（本流）', () => {
     await expectIds(span(25, 60))
     expect(w.queries()).toEqual(['around=50'])
     await waitNoParam('at')
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(queryMainButton(J.NEWER)).toBeNull()
     expect(queryMainButton(J.LATEST)).toBeNull()
     expect(ctx.guard.centered(row)).toBe(true)
@@ -108,7 +108,7 @@ describe('A 開いたとき（本流）', () => {
     expect(ctx.guard.tops.filter((t) => t.el === frame()).every((t) => t.value < PANE.bottom)).toBe(true)
     // 「戻る」は、at の場所ではなく、その前の場所へ戻る（履歴を足していない）。
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J04 N が一番新しいメッセージ：J03 と同じ。見ている条件がそろい、一番下が見えていれば既読（範囲はその返事の一番新しい番号から）', async () => {
@@ -162,7 +162,7 @@ describe('A 開いたとき（本流）', () => {
     // 文は、「閉じる」を押すまで出しておく（at を外しても消えない）。
     expect(screen.getByText(J.NOT_FOUND)).toBeInTheDocument()
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   const badAts: [string, string][] = [
@@ -187,10 +187,10 @@ describe('A 開いたとき（本流）', () => {
     expect(w.aroundCount()).toBe(0)
     expect(w.latestCount()).toBe(1)
     await waitNoParam('at')
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(queryMainButton(J.LATEST)).toBeNull()
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J08 at が数として正しく扱える一番大きい数（9007199254740991）なら受け付ける（Q-245）', async () => {
@@ -214,9 +214,9 @@ describe('A 開いたとき（本流）', () => {
     await expectIds(span(71, 120))
     expect(w.aroundCount()).toBe(0)
     await waitNoParam('at')
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J10 ない会話（at つき）は、at のないときと同じ出し方', async () => {
@@ -449,7 +449,7 @@ describe('E 移り方', () => {
     await settleFor(80)
     await expectIds(span(25, 74))
     expect(uniq(mainIds())).toBe(true)
-    expect(currentLocation()).toBe('/w/3/c/7?at=50')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=50'))
   })
 
   it('J61 今の列に出ているメッセージの at：J60 と同じ（読み直す）', async () => {
@@ -484,7 +484,7 @@ describe('E 移り方', () => {
     await advance(1100)
     expect(highlighted(mainRow(150))).toBe(false)
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
   it('J63 一覧の列で同じ会話をもう一度押す：最新を読み直す・at なし', async () => {
@@ -495,7 +495,7 @@ describe('E 移り方', () => {
     await user.click(within(channelNav()).getByRole('link', { name: /general/ }))
     await expectIds(span(251, 300))
     expect(w.latestCount()).toBe(1)
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(queryMainButton(J.LATEST)).toBeNull()
   })
 
@@ -504,7 +504,7 @@ describe('E 移り方', () => {
     await openPushed('/w/3/c/7', '/w/3/c/7?at=150')
     await waitMainRow(150)
     await back()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     await expectIds(span(251, 300))
     expect(w.latestCount()).toBeGreaterThanOrEqual(2)
   })
@@ -527,7 +527,7 @@ describe('E 移り方', () => {
     const row = await waitMainRow(150)
     expect(row).toHaveFocus()
     await back()
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     expect(row.isConnected).toBe(false)
     // どこにもない（ページの頭）にはしない。会話の名前（見出し）へ移す。
     await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'))
@@ -541,7 +541,7 @@ describe('E 移り方', () => {
     await waitMainRow(150)
     const link = within(screen.getByRole('navigation', { name: 'チャンネル' })).getByRole('link', { name: /random/ })
     await user.click(link)
-    expect(currentLocation()).toBe('/w/3/c/8')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     await settleFor(60)
     expect(link).toHaveFocus()
   })
@@ -555,7 +555,7 @@ describe('E 移り方', () => {
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     await user.click(within(channelNav()).getByRole('link', { name: /general/ }))
     await expectIds(span(251, 300))
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(w.latestCount()).toBe(1)
   })
 

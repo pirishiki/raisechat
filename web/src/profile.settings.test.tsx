@@ -496,7 +496,7 @@ describe('保存しないで離れる（F-03「保存しないで離れるとき
     await replaceName(user, '新しい名前')
     await user.click(screen.getByRole('link', { name: '戻る' }))
     const text = await screen.findByText(T.LEAVE_CONFIRM)
-    expect(currentLocation()).toBe('/me')
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
     expect(screen.getByRole('button', { name: '移る' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '残る' })).toBeInTheDocument()
     expect(text.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -516,7 +516,7 @@ describe('保存しないで離れる（F-03「保存しないで離れるとき
     await waitFor(() => expect(confirmText()).not.toBeInTheDocument())
     expect(screen.getByRole('link', { name: '戻る' })).toHaveFocus()
     expect(nameBox()).toHaveValue('新しい名前')
-    expect(currentLocation()).toBe('/me')
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
   })
 
   it('[S15c] Esc でも閉じ、フォーカスは「戻る」へ戻る', async () => {
@@ -550,12 +550,12 @@ describe('保存しないで離れる（F-03「保存しないで離れるとき
     await replaceName(user, '新しい名前')
     await browserBack()
     expect(await screen.findByText(T.LEAVE_CONFIRM)).toBeInTheDocument()
-    expect(currentLocation()).toBe('/me')
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
     await user.click(screen.getByRole('button', { name: '残る' }))
     await waitFor(() => expect(confirmText()).not.toBeInTheDocument())
     expect(nameBox()).toHaveFocus()
     expect(nameBox()).toHaveValue('新しい名前')
-    expect(currentLocation()).toBe('/me')
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
   })
 
   it('[S15h] ブラウザの「戻る」で止めたあと「移る」なら、前の画面へ移る（変えた欄は捨てる）', async () => {

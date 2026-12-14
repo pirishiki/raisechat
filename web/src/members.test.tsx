@@ -1117,7 +1117,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     await user.click(link)
 
     expect(await screen.findByRole('heading', { name: '自分の設定' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/me')
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
   })
 })
 

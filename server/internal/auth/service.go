@@ -99,6 +99,8 @@ type Service struct {
 	failures *FailureStore
 	params   HashParams
 	now      func() time.Time
+	// 片づけのループが、次まで待つ係（ふだんは sleepCtx）。テストでは「どの長さを待とうとしたか」を記録するものに差しかえる。
+	sleep func(context.Context, time.Duration) bool
 	// パスワードの計算の順番待ち。入れられたら計算してよく、終わったら取り出す。
 	slots chan struct{}
 	// 登録のない ID でログインされたときに、代わりに確かめる相手。
@@ -126,6 +128,7 @@ func NewService(pool *pgxpool.Pool, failures *FailureStore, params HashParams, n
 		failures:  failures,
 		params:    params,
 		now:       now,
+		sleep:     sleepCtx,
 		slots:     make(chan struct{}, hashSlots),
 		dummyHash: dummyHash,
 	}, nil
@@ -438,34 +441,45 @@ func (s *Service) Cleanup(ctx context.Context) error {
 // RunCleanupLoop は、すぐに 1 回、そのあとは 1 日に 1 回、片づけを動かす。ctx が終わると帰る。
 // 失敗しても止まらず、1 時間後にもう一度試す。
 func (s *Service) RunCleanupLoop(ctx context.Context) {
-	runLoop(ctx, s.Cleanup, cleanupInterval, cleanupRetryInterval)
+	runLoop(ctx, s.Cleanup, cleanupInterval, cleanupRetryInterval, s.sleep)
 }
 
 // runLoop は、work を繰り返し動かす。成功したら interval 後、失敗したら retry 後に、次を動かす。
-func runLoop(ctx context.Context, work func(context.Context) error, interval, retry time.Duration) {
+// 待つところ（wait）は差しかえられる。テストでは本物の時計で測らず、「どの長さを待とうとしたか」を記録して確かめる
+// （本物の時計で測ると、PC が重いときに待ちが延びて、正しい作りでも落ちるため）。
+// wait は、d だけ待って true を返す。待つ途中で ctx が終わったら false を返す。
+func runLoop(ctx context.Context, work func(context.Context) error, interval, retry time.Duration, wait func(context.Context, time.Duration) bool) {
 	for {
 		// 1 回の作業が、いつまでも終わらないことがないようにする。
 		workCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		err := work(workCtx)
 		cancel()
 
-		wait := interval
+		next := interval
 		if err != nil {
 			if ctx.Err() != nil {
 				// 止める合図で途中になっただけ。
 				return
 			}
 			slog.Error("片づけに失敗しました。あとでもう一度試します", "error", err, "retry_after", retry.String())
-			wait = retry
+			next = retry
 		}
 
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !wait(ctx, next) {
 			return
-		case <-timer.C:
 		}
+	}
+}
+
+// sleepCtx は、d だけ待って true を返す。待つ途中で ctx が終わったら、すぐに false を返す。
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

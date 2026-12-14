@@ -341,7 +341,7 @@ describe('一覧の列（S-05・F-12）', () => {
     await user.click(within(nav).getByRole('link', { name: '佐藤 三郎' }))
 
     expect(await screen.findByText('三郎の DM')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/21')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/21'))
     expect(within(nav).getByRole('link', { name: '佐藤 三郎' })).toHaveAttribute('aria-current', 'page')
     expect(within(nav).getByRole('link', { name: '鈴木 次郎' })).not.toHaveAttribute('aria-current')
   })
@@ -362,7 +362,7 @@ describe('一覧の列（S-05・F-12）', () => {
     expect(await screen.findByText('直接開いた DM')).toBeInTheDocument()
     expect(within(dmNav()).getByRole('link', { name: '鈴木 次郎' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByText(/見つかりません/)).not.toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/25')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/25'))
     expect(w.count(DETAIL)).toBeGreaterThanOrEqual(2)
   })
 
@@ -401,7 +401,7 @@ describe('一覧にない DM を URL で開いた（F-12・Q-134）', () => {
     expect(screen.queryByRole('button', { name: /メンバー/ })).not.toBeInTheDocument()
     // 一覧の列には出さない。
     expect(within(dmNav()).queryAllByRole('link')).toHaveLength(0)
-    expect(currentLocation()).toBe('/w/3/c/40')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/40'))
   })
 
   it('L7 dm_partner の active が false なら、入力欄の代わりに「この人はワークスペースにいません」', async () => {
@@ -501,7 +501,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(w.callsTo(START).map((c) => c.body)).toEqual([{ user_id: 2 }])
-    expect(currentLocation()).toBe('/w/3/c/100')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/100'))
     expect(await within(dmNav()).findByRole('link', { name: '鈴木 次郎' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('heading', { name: /鈴木 次郎/ })).toHaveTextContent('@jiro')
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
@@ -516,7 +516,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     await user.click(await within(dialog).findByRole('button', { name: /鈴木 次郎/ }))
 
     expect(await screen.findByText('前からある DM')).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/20')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/20'))
     expect(within(dmNav()).getAllByRole('link')).toHaveLength(1)
   })
 
@@ -570,7 +570,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     expect(screen.getByRole('dialog', { name: 'DM を始める' })).toBeInTheDocument()
     expect(within(dialog).getByRole('heading', { name: 'DM を始める' })).toHaveFocus()
     // DM は開いていない。
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('D6 届かなかったとき → 窓の中に赤い文（文面は設計書で決まっていない。ほかの操作と同じ「送れませんでした。…」でも可）。窓は開いたままで、もう一度押せる', async () => {
@@ -827,7 +827,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
 
     expect(await within(card).findByText(TARGET_GONE)).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'メッセージを送る' })).toBeInTheDocument()
-    expect(currentLocation()).toBe('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
   it('C5 そのほかの失敗（届かない）→ 札の中に赤い文（文面は設計書で決まっていない）。もう一度押せる', async () => {
@@ -1209,7 +1209,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
 
     const text = await screen.findByText(PARTNER_GONE_BOX)
     await waitFor(() => expect(text).toHaveFocus())
-    expect(currentLocation()).toBe('/w/3/c/20')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/20'))
   })
 
   it('R3 札を開いている間に、そのメッセージがほかの人に消された：札は閉じ、フォーカスはメッセージの枠へ（ページ全体に落とさない）', async () => {
@@ -1370,7 +1370,7 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
     expect(within(dmNav()).getByRole('link', { name: '佐藤 三郎' })).toHaveAttribute('aria-current', 'page')
-    expect(currentLocation()).toBe('/w/3/c/20')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/20'))
 
     // 読み直しの答えが届いたら、サーバーの答え（この DM 入り）に置き換わる。
     w.dms.push(dm(20, saburoP))
@@ -1411,7 +1411,7 @@ describe('DM のスレッド（F-14・画面設計書 S-05「スレッドの列�
     await user.click(await actionButton(user, rowWith('DM の親'), 'スレッドで返信'))
 
     const column = await screen.findByRole('complementary', { name: 'スレッド' })
-    expect(currentLocation()).toBe('/w/3/c/20?thread=1')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/20?thread=1'))
     expect(within(column).getByText('鈴木 次郎', { selector: '.ws-thread-channel' })).toBeInTheDocument()
     expect(within(column).queryByText(/#/)).not.toBeInTheDocument()
     const reply = await within(column).findByText('DM の返信')
