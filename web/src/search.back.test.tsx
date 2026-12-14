@@ -231,6 +231,26 @@ async function leaveFrom40(w: ReturnType<typeof makeSearchWorld>, user: ReturnTy
 }
 
 describe('D6 戻る（覚えあり）', () => {
+  it('S06-D6 一覧の列の入力から探した結果へ戻った：押した札のリンクにフォーカス（「一覧から開いた」の印で、見出しへ移し直さない）', async () => {
+    // 12-14 に本物のブラウザーで見つけた：一覧の列から開いた場所には、結果が出たら見出しへ移す印が付いていて、
+    // 戻ったときもその印が残るため、押した札のリンクへ移したあとで見出しへ移し直していた。
+    const user = userEvent.setup()
+    const w = makeSearchWorld()
+    addGeneral(w, 5)
+    await openSearch(searchPath())
+    await user.type(sidebarBox(), '会議{Enter}')
+    await waitCards(5)
+    const pressed = cards()[2] as HTMLElement
+    const pressedText = pressed.textContent ?? ''
+    await user.click(topLink(pressed))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/7(\?at=\d+)?$/))
+    await back()
+    await waitCards(5)
+    await settle(100)
+    const again = cards().find((c) => c.textContent === pressedText) as HTMLElement
+    expect(topLink(again)).toHaveFocus()
+  })
+
   it('S06-D6 読み足した分も戻る。押した札が同じ高さ。押した札のリンクにフォーカス。探し直さない。そのあと全部を読み直す（ids の呼び出し）', async () => {
     const user = userEvent.setup()
     const w = makeSearchWorld()

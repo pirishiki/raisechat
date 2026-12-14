@@ -51,10 +51,7 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var active bool
-	err = tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND status = 'active')`,
-		workspaceID, userID).Scan(&active)
+	active, err := isActiveWorkspaceMember(ctx, tx, workspaceID, userID)
 	if err != nil {
 		return nil, searchError(err)
 	}

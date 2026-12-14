@@ -379,7 +379,9 @@ export function SearchPane({
   // 場所が変わったあと：前の返事をやめ、探す（または、戻した結果を全部読み直す）。
   // 画面に出す前（layout）に動かし、下の「結果を出したあと」の処理より先に、フォーカスの行き先を決める。
   useLayoutEffect(() => {
-    pendingFocusRef.current = fromList ? 'heading' : null
+    // 一覧の列から開いたら、結果が出たときに見出しへ。ただし「戻る」で覚えを戻したときは、押した札のリンクへ移すので
+    // 見出しへは移さない（戻った場所にも、一覧から開いた印が残っているため。S-06「戻ったとき」）。
+    pendingFocusRef.current = fromList && restored === null ? 'heading' : null
     if (restored !== null) {
       nextRun()
       restoreRef.current = { id: restored.clickedId, top: restored.clickedTop }
@@ -961,7 +963,7 @@ export function SearchPane({
             ))}
           </select>
         </div>
-        <button type="submit" aria-disabled={searching ? 'true' : undefined}>
+        <button type="submit" className="primary" aria-disabled={searching ? 'true' : undefined}>
           {searching ? '探しています…' : '検索'}
         </button>
       </form>

@@ -194,10 +194,7 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var active bool
-	err = tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND status = 'active')`,
-		workspaceID, userID).Scan(&active)
+	active, err := isActiveWorkspaceMember(ctx, tx, workspaceID, userID)
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("メンバーかを確かめられません: %w", err)
 	}
@@ -332,4 +329,16 @@ func searchSQL(userID, workspaceID int64, in SearchInput) (string, []any) {
 	  JOIN conversations c ON c.id = m.conversation_id
 	 ORDER BY m.created_at DESC, m.id DESC`
 	return query, args
+}
+
+// isActiveWorkspaceMember は、その人が今ワークスペースのメンバー（やめていない・キックされていない）かを、
+// 渡されたトランザクションの同じ瞬間の DB の中身で返す（検索と結果の読み直しが使う。鍵はかけない＝見るだけ）。
+// 「メンバーか」の確かめは、channel・invite・workspace・message に分かれていて、あとで 1 か所にまとめる予定
+// （列 2 の B）。message の中では、ここ 1 つにしておく。
+func isActiveWorkspaceMember(ctx context.Context, tx pgx.Tx, workspaceID, userID int64) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND status = 'active')`,
+		workspaceID, userID).Scan(&active)
+	return active, err
 }
