@@ -82,7 +82,7 @@ func (a *authHandlers) requireUser(w http.ResponseWriter, r *http.Request) (auth
 		return auth.User{}, false
 	}
 	if !loggedIn {
-		writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
+		writeUnauthenticated(w)
 		return auth.User{}, false
 	}
 	if !checkExpectedUser(w, r, user) {

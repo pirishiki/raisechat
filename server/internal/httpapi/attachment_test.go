@@ -19,19 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/pirishiki/raisechat/server/internal/auth"
-	"github.com/pirishiki/raisechat/server/internal/channel"
-	"github.com/pirishiki/raisechat/server/internal/db"
-	"github.com/pirishiki/raisechat/server/internal/invite"
-	"github.com/pirishiki/raisechat/server/internal/message"
-	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
-	"github.com/pirishiki/raisechat/server/internal/testdb"
-	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
 // かたまり 14（画像・動画の添付）の受け口のテスト。根拠は設計書だけ：
@@ -65,30 +56,13 @@ type atxPerson struct {
 
 func newAtxEnv(t *testing.T) atxEnv {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	authSvc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := storage.NewMemory()
-	msg := message.NewService(pool)
-	msg.SetStore(store)
-	hub := realtime.NewHub()
-	t.Cleanup(hub.Shutdown)
-	h := NewHandler(pool, authSvc, workspace.NewService(pool), msg, invite.NewService(pool), channel.NewService(pool), hub, Options{})
+	s := newTestServer(t, testServerConfig{})
+	t.Cleanup(s.hub.Shutdown)
+	h, pool := s.h, s.pool
 	id := newID(t)
 	c := signup(t, h, id)
 	created := wsMustCreate(t, h, c, "添付のテスト")
-	return atxEnv{h: h, pool: pool, store: store, owner: c, ownerID: wsUserID(t, pool, id), wid: created.Workspace.ID, cid: created.GeneralConversationID}
+	return atxEnv{h: h, pool: pool, store: s.store, owner: c, ownerID: wsUserID(t, pool, id), wid: created.Workspace.ID, cid: created.GeneralConversationID}
 }
 
 func (e atxEnv) lockQueue(t *testing.T) {
