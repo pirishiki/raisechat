@@ -549,12 +549,24 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	var wg sync.WaitGroup
 	var firstErr, secondErr error
 	var second Created
+	firstDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(firstDone)
 		_, firstErr = svc.Create(context.Background(), uid, "先", key)
 	}()
-	<-reached
+	// 1 本目が行を入れ終わるのを待つ。その手前で終わったら（DB につなげないなど）合図は来ないので、
+	// 待ち続けずに理由を出して落とす（PC が重いときに、何も言わずに 10 分止まりうる）。
+	select {
+	case <-reached:
+	case <-firstDone:
+		t.Fatalf("1 本目が、行を入れる前に終わりました: %v", firstErr)
+	case <-time.After(30 * time.Second):
+		close(release)
+		wg.Wait()
+		t.Fatal("1 本目が 30 秒たっても、行を入れ終わりません")
+	}
 
 	wg.Add(1)
 	go func() {

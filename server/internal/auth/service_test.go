@@ -843,17 +843,21 @@ func TestRunLoop(t *testing.T) {
 	// 代わりに、作業と「待とうとした長さ」を、起きた順に 1 本の記録に並べる。
 	// 裏の流れからは t を呼ばない（見切りで落ちたあとに呼ぶと panic になる）。気づいたことは記録し、帰ってから見る。
 	var events, wrongs []string
+	// before は「次の作業の期限が作られるより前」の時刻。動かし始める前と、待ちから戻る直前に取る。
+	var before time.Time
 	works := 0
 	work := func(workCtx context.Context) error {
 		works++
 		events = append(events, "work")
-		// 1 回の作業には、いつまでも終わらないことがないよう、1 分の期限が付いているはず。
-		// 「1 分より先ではない」と「30 秒より短くない」を見る（短すぎると、本物の片づけが毎回打ち切られる）。
-		// 期限を作ってからここまでに 30 秒止まらない限り、重い PC でも揺れない。
+		// 1 回の作業には、いつまでも終わらないことがないよう、ちょうど 1 分の期限が付いているはず。
+		// 期限は before のあと・ここ（now）より前に「作った時刻＋1 分」で作られるので、
+		// 正しければ必ず before+1 分 ≦ 期限 ≦ now+1 分 になる。時刻の前後だけで決まるので、
+		// PC が重くて途中で止まっても揺れず、1 分より少しでも短い・長い期限は落ちる。
+		now := time.Now()
 		if deadline, ok := workCtx.Deadline(); !ok {
 			wrongs = append(wrongs, "作業に期限が付いていません")
-		} else if left := time.Until(deadline); left <= 30*time.Second || left > time.Minute {
-			wrongs = append(wrongs, "作業の期限が 30 秒〜1 分の内にありません: 残り "+left.String())
+		} else if deadline.Before(before.Add(time.Minute)) || deadline.After(now.Add(time.Minute)) {
+			wrongs = append(wrongs, "作業の期限が 1 分ではありません: 残り "+deadline.Sub(now).String())
 		}
 		if works == 2 {
 			return errors.New("わざと失敗")
@@ -874,9 +878,11 @@ func TestRunLoop(t *testing.T) {
 			cancel()
 			return false
 		}
+		before = time.Now()
 		return true
 	}
 
+	before = time.Now()
 	done := make(chan struct{})
 	go func() {
 		runLoop(ctx, work, interval, retry, wait)
