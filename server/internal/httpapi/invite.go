@@ -199,7 +199,7 @@ func (h *inviteHandlers) preview(w http.ResponseWriter, r *http.Request) {
 		// 画面は「ログインしているつもり」なのに、札がない（ほかのタブでログアウトした）。
 		// ログインしていない人としての答えを返すと、画面は、前の人から見た答えだと思って出してしまう。
 		// 「ログインしていない」と答えて、画面に確かめ直してもらう。
-		writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
+		writeUnauthenticated(w)
 		return
 	}
 

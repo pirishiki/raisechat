@@ -3,44 +3,20 @@ package httpapi
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
-	"github.com/pirishiki/raisechat/server/internal/channel"
-	"github.com/pirishiki/raisechat/server/internal/db"
-	"github.com/pirishiki/raisechat/server/internal/invite"
-	"github.com/pirishiki/raisechat/server/internal/message"
-	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
-	"github.com/pirishiki/raisechat/server/internal/testdb"
-	"github.com/pirishiki/raisechat/server/internal/workspace"
-
-	"context"
 )
 
 // newDeadRedisHandler は、止まっている Redis（誰も待ち受けていないポート）につないだ受け口を作る。
 func newDeadRedisHandler(t *testing.T) http.Handler {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
 	rdb, err := redisconn.Open("redis://127.0.0.1:1/1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rdb.Close() })
-	svc, err := auth.NewService(pool, auth.NewFailureStore(rdb, "test:dead:"), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), realtime.NewHub(), Options{})
+	return newTestServer(t, testServerConfig{failures: auth.NewFailureStore(rdb, "test:dead:")}).h
 }
 
 // 受け口：Redis が止まっているとき、POST /api/login は 503・login_unavailable・決まった文。

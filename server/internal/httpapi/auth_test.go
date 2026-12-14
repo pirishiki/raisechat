@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,14 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
-	"github.com/pirishiki/raisechat/server/internal/channel"
-	"github.com/pirishiki/raisechat/server/internal/db"
-	"github.com/pirishiki/raisechat/server/internal/invite"
-	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
-	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testredis"
-	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
 // テストの決まりは auth のテストと同じ：表を空にせず、テストごとに重ならない ID を作る。
@@ -55,24 +48,8 @@ func newHandlerAndPool(t *testing.T, opts Options, now func() time.Time) (http.H
 // Hub を直接止める・数えるテスト（WebSocket のテスト）で使う。
 func newHandlerPoolHub(t *testing.T, opts Options, now func() time.Time) (http.Handler, *pgxpool.Pool, *realtime.Hub) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	// パスワードの計算は軽くする（本番の重さだと、テストが遅くなる）。
-	svc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := realtime.NewHub()
-	return NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), hub, opts), pool, hub
+	s := newTestServer(t, testServerConfig{opts: opts, now: now})
+	return s.h, s.pool, s.hub
 }
 
 // newFailureStore は、ログインを間違えた記録の置き場（テスト用の Redis）を作る。
@@ -456,23 +433,12 @@ func TestBadBody(t *testing.T) {
 // DB が使えないときは、「ログインしていない」ではなく失敗（500）として返す。
 // 401 にすると、ログインしている人までログインの画面に移してしまう。
 func TestMeReturns500WhenDBIsDown(t *testing.T) {
-	ctx := context.Background()
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	svc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := NewHandler(pool, svc, workspace.NewService(pool), message.NewService(pool), invite.NewService(pool), channel.NewService(pool), realtime.NewHub(), Options{})
+	s := newTestServer(t, testServerConfig{})
+	h := s.h
 	c := signup(t, h, newID(t))
 
 	// つなぎを閉じて、DB が使えない状態にする。
-	pool.Close()
+	s.pool.Close()
 
 	rec := call(t, h, http.MethodGet, "/api/me", nil, c, nil)
 	if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Code != codeInternal {

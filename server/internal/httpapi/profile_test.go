@@ -23,21 +23,15 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/pirishiki/raisechat/server/internal/auth"
-	"github.com/pirishiki/raisechat/server/internal/channel"
-	"github.com/pirishiki/raisechat/server/internal/db"
-	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/profile"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
-	"github.com/pirishiki/raisechat/server/internal/testdb"
-	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
 // かたまり 15（プロフィール）の受け口のテスト。根拠は設計書だけ：
-//   機能定義書 F-03・F-01（表示名・長すぎる入力・壊れた文字）・C-01〜C-11・2.1「すぐ届く仕組み」、
+//   機能定義書 F-03・F-01（表示名・長すぎる入力・壊れた文字）・C-01〜C-12・2.1「すぐ届く仕組み」、
 //   DB 設計書の users・avatar_uploads・file_deletions と「5. 同時に起きたときの決まり」、
 //   要件定義書 Q-199〜Q-211、呼び出しの形（api15.md）。
 // 作る側のプログラムはまだない（落ちるのが正しい）。作りに合わせて直さないこと。
@@ -88,33 +82,15 @@ type prfP struct {
 }
 
 // newPrfEnv は、置き場（メモリー）つきの受け口を作る。
-// 決められなかったこと：アバターの置き場を受け口へ渡す形は、設計書にない。ここは今の添付と同じ
-// message.Service.SetStore に合わせてある（作る側が別の形にするなら、この 1 か所だけ直す）。
+// 決められなかったこと：アバターの置き場を受け口へ渡す形は、設計書にない。今の添付と同じ
+// message.Service.SetStore に合わせてある（newTestServer の 1 か所）。
 func newPrfEnv(t *testing.T) prfEnv {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	authSvc, err := auth.NewService(pool, newFailureStore(t), auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := storage.NewMemory()
-	msg := message.NewService(pool)
-	msg.SetStore(store)
-	hub := realtime.NewHub()
-	h := NewHandler(pool, authSvc, workspace.NewService(pool), msg, invite.NewService(pool), channel.NewService(pool), hub, Options{})
-	srv := httptest.NewServer(h)
+	s := newTestServer(t, testServerConfig{})
+	srv := httptest.NewServer(s.h)
 	t.Cleanup(srv.Close)
-	t.Cleanup(hub.Shutdown) // 後に登録したものが先に動く：線を閉じてからサーバーを閉じる
-	return prfEnv{h: h, pool: pool, store: store, hub: hub, srv: srv}
+	t.Cleanup(s.hub.Shutdown) // 後に登録したものが先に動く：線を閉じてからサーバーを閉じる
+	return prfEnv{h: s.h, pool: s.pool, store: s.store, hub: s.hub, srv: srv}
 }
 
 func (e prfEnv) person(t *testing.T) prfP {
@@ -1251,7 +1227,7 @@ func TestProfilesIDsValidation(t *testing.T) {
 }
 
 // =====================================================================
-// 場面の表 7：C-01・C-11・よそのサイト
+// 場面の表 7：C-12・C-11・よそのサイト
 // =====================================================================
 
 func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {

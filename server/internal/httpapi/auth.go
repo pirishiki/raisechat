@@ -243,7 +243,7 @@ func (a *authHandlers) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !loggedIn {
-		writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
+		writeUnauthenticated(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, sessionResponse{User: toUserResponse(user)})
@@ -346,6 +346,12 @@ func decodeBodyLimit(w http.ResponseWriter, r *http.Request, dst any, limit int6
 
 func writeError(w http.ResponseWriter, status int, body errorResponse) {
 	writeJSON(w, status, body)
+}
+
+// writeUnauthenticated は、「ログインしていない」（401）を返す。
+// どの呼び出しも同じ答えにする（機能定義書の C-12・Q-262）。言い方を変えるときは、ここだけを直す。
+func writeUnauthenticated(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, errorResponse{Code: codeUnauthenticated, Message: "ログインしてください"})
 }
 
 // writeInternalError は、サーバーの中の失敗を記録して 500 を返す。

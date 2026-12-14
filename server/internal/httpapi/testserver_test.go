@@ -1,0 +1,85 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/invite"
+	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/storage"
+	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/workspace"
+)
+
+// テストのための「本物の部品をつないだ受け口」の組み立ては、ここの 2 つにまとめる。
+// 前は、同じ組み立てが 5 か所に写してあり、部品を足すたびに全部を直す必要があった。
+
+// newTestPool は、テスト用の DB につなぐ。テストが終わると閉じる（先に自分で閉じてもよい）。
+func newTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := db.Open(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// testServer は、組み立てた受け口と、テストが直接さわる部品。
+type testServer struct {
+	h     http.Handler
+	pool  *pgxpool.Pool
+	hub   *realtime.Hub
+	store *storage.Memory
+}
+
+// testServerConfig は、組み立ての違い。書かないものは、ふつうの値を使う。
+type testServerConfig struct {
+	opts Options
+	// now は、ログインの札の期限を決める時計。nil なら time.Now。
+	now func() time.Time
+	// failures は、ログインの失敗を数える場所。nil なら、テスト用の Redis（newFailureStore）。
+	failures *auth.FailureStore
+}
+
+// newTestServer は、テスト用の DB・置き場（メモリー）・Hub をつないだ受け口を作る。
+// Hub の後片づけ（Shutdown）は、順番に意味がある場所があるので、呼ぶ側で登録する。
+func newTestServer(t *testing.T, cfg testServerConfig) testServer {
+	t.Helper()
+	pool := newTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
+	failures := cfg.failures
+	if failures == nil {
+		failures = newFailureStore(t)
+	}
+	// パスワードの計算は軽くする（本番の重さだと、テストが遅くなる）。
+	authSvc, err := auth.NewService(pool, failures, auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 置き場は、添付・アバターと同じ message.Service.SetStore で渡す（作る側が別の形にするなら、ここだけ直す）。
+	store := storage.NewMemory()
+	msg := message.NewService(pool)
+	msg.SetStore(store)
+	hub := realtime.NewHub()
+	h := NewHandler(pool, authSvc, workspace.NewService(pool), msg, invite.NewService(pool), channel.NewService(pool), hub, cfg.opts)
+	return testServer{h: h, pool: pool, hub: hub, store: store}
+}

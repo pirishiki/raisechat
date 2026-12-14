@@ -16,9 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/pirishiki/raisechat/server/internal/db"
-	"github.com/pirishiki/raisechat/server/internal/testdb"
 )
 
 // メンバーの受け口（かたまり 17：キック・やめる・オーナーを譲る・メンバーの一覧・ワークスペースの状態）のテスト。
@@ -1903,14 +1900,7 @@ func TestMembersOrderedSameKeyCommittedWhileWaiting(t *testing.T) {
 // memLockPool は、鍵を持つ tx と待ちの確認に使う、テスト専用のつなぎ先の束（サーバーの束とは別。サーバー側のつなぎを食わないため）。
 func memLockPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	pool, err := db.Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+	return newTestPool(t)
 }
 
 // memLockWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数。
