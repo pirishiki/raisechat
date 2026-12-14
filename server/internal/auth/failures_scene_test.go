@@ -520,7 +520,10 @@ func TestTurnA6ReleaseAfterShutdownNoRetry(t *testing.T) {
 // あとで取った札を返せず期限まで残る（Opus のレビュー、2026-12-14。ユーザーが C に決めた）。パスワードの計算はしない。
 func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	svc, _, _ := newTestService(t)
-	svc.failures.turnWait = 5 * time.Second
+	// 待ちの期限は長くし、「すぐ返る」の線はその半分にする。
+	// まちがった作りなら期限まで待つので、半分の線ではっきり分かれ、重い PC で少し遅れても落ちない。
+	svc.failures.turnWait = 20 * time.Second
+	quick := svc.failures.turnWait / 2
 	id := newID(t)
 	mustSignup(t, svc, id)
 
@@ -541,10 +544,10 @@ func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	select {
 	case err := <-done:
 		wantUnavailable(t, err)
-		if waited := time.Since(start); waited > time.Second {
+		if waited := time.Since(start); waited > quick {
 			t.Errorf("止め始めてから %v 待ちました（すぐ返すはず）", waited)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(quick):
 		t.Fatal("止め始めたのに、ログインが順番を待ち続けています")
 	}
 	if n := svc.verifyCount.Load(); n != 0 {
@@ -555,7 +558,7 @@ func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	start = time.Now()
 	_, _, err = svc.Login(context.Background(), id, goodPassword, "")
 	wantUnavailable(t, err)
-	if waited := time.Since(start); waited > time.Second {
+	if waited := time.Since(start); waited > quick {
 		t.Errorf("止めたあとのログインが %v 待ちました", waited)
 	}
 }
@@ -693,7 +696,8 @@ func TestTurnBWaitTimeout(t *testing.T) {
 // 順番の札 C：違う ID の札が取られていても、別の ID の Login は待たない。
 func TestTurnCOtherIDNotBlocked(t *testing.T) {
 	svc, _, _ := newTestService(t)
-	svc.failures.turnWait = 5 * time.Second
+	// A8 と同じく、待ちの期限は長くし、「待っていない」の線はその半分にする（重い PC で少し遅れても落ちない）。
+	svc.failures.turnWait = 20 * time.Second
 	idA, idB := newID(t), newID(t)
 	mustSignup(t, svc, idA)
 	mustSignup(t, svc, idB)
@@ -709,7 +713,7 @@ func TestTurnCOtherIDNotBlocked(t *testing.T) {
 	if _, _, err := svc.Login(ctx, idB, goodPassword, ""); err != nil {
 		t.Fatalf("別の ID の Login が通りません: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > svc.failures.turnWait/2 {
 		t.Errorf("別の ID の札を待ったようです: %v", elapsed)
 	}
 }

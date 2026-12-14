@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -837,59 +838,100 @@ func TestRunLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 1 回目は成功、2 回目は失敗、3 回目からは成功。動いた時刻を記録する。
-	var mu sync.Mutex
-	var times []time.Time
+	// 1 回目は成功、2 回目は失敗、3 回目からは成功。
+	// 本物の時計では測らない（PC が重いと待ちが延びて、正しい作りでも落ちるため）。
+	// 代わりに、作業と「待とうとした長さ」を、起きた順に 1 本の記録に並べる。
+	var events []string
+	works := 0
 	work := func(context.Context) error {
-		mu.Lock()
-		defer mu.Unlock()
-		times = append(times, time.Now())
-		if len(times) == 2 {
+		works++
+		events = append(events, "work")
+		if works == 2 {
 			return errors.New("わざと失敗")
 		}
 		return nil
 	}
 
-	const interval, retry = 300 * time.Millisecond, 50 * time.Millisecond
+	const interval, retry = 24 * time.Hour, time.Hour
+	waits := 0
+	wait := func(waitCtx context.Context, d time.Duration) bool {
+		waits++
+		events = append(events, "wait "+d.String())
+		if waitCtx != ctx {
+			t.Errorf("待つときに、止める合図の ctx を渡していません")
+		}
+		// 3 回目の待ちの途中で、止める合図が来たことにする。
+		if waits == 3 {
+			cancel()
+			return false
+		}
+		return true
+	}
+
 	done := make(chan struct{})
 	go func() {
-		runLoop(ctx, work, interval, retry)
+		runLoop(ctx, work, interval, retry, wait)
 		close(done)
 	}()
-
-	// 3 回動くまで待つ（成功 → interval → 失敗 → retry → 成功）。
-	deadline := time.After(10 * time.Second)
-	for {
-		mu.Lock()
-		n := len(times)
-		mu.Unlock()
-		if n >= 3 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("10 秒待っても %d 回しか動きません", n)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-
-	mu.Lock()
-	afterSuccess, afterFailure := times[1].Sub(times[0]), times[2].Sub(times[1])
-	mu.Unlock()
-	if afterSuccess < interval {
-		t.Errorf("成功のあと %s で次が動きました（%s は待つはず）", afterSuccess, interval)
-	}
-	if afterFailure < retry || afterFailure >= interval {
-		t.Errorf("失敗のあと %s で次が動きました（%s 以上 %s 未満のはず）", afterFailure, retry, interval)
-	}
-
-	// 止める合図で帰る。
-	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("止める合図のあとも動き続けています")
 	}
+
+	// すぐに 1 回動く → 成功なので interval → 失敗なので retry → 成功なので interval（ここで止める）→ もう動かない。
+	want := []string{
+		"work", "wait " + interval.String(),
+		"work", "wait " + retry.String(),
+		"work", "wait " + interval.String(),
+	}
+	if !slices.Equal(events, want) {
+		t.Errorf("動いた順 = %v、ほしいのは %v", events, want)
+	}
+}
+
+// 本物の待ち（NewService が入れる sleepCtx）は、決めた長さより短くは待たず、止める合図ではすぐに false で帰る。
+// 時計で見るのは「短すぎない」ことと「帰ってくる」ことだけにする（重い PC で待ちが延びても落ちない）。
+func TestSleepCtx(t *testing.T) {
+	// NewService が入れたものを通して見る（ふだん使う待ちが、本物の待ちであることも確かめる）。
+	// DB と Redis は使わないので、渡さない。
+	svc, err := NewService(nil, nil, testParams, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleepCtx := svc.sleep
+
+	const d = 20 * time.Millisecond
+	start := time.Now()
+	if !sleepCtx(context.Background(), d) {
+		t.Fatal("止める合図がないのに false を返しました")
+	}
+	if waited := time.Since(start); waited < d {
+		t.Errorf("%s しか待っていません（%s は待つはず）", waited, d)
+	}
+
+	// 止める合図で帰るかを見る。壊れた作りでも 1 時間待ち続けないよう、別の流れで呼び、5 秒で見切る。
+	stopsOnCancel := func(what string, cancelBefore bool) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if cancelBefore {
+			cancel()
+		}
+		done := make(chan bool, 1)
+		go func() { done <- sleepCtx(ctx, time.Hour) }()
+		cancel()
+		select {
+		case ok := <-done:
+			if ok {
+				t.Errorf("%s：止める合図のあとなのに true を返しました", what)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s：止める合図のあとも待ち続けています", what)
+		}
+	}
+	stopsOnCancel("待つ前から止まっている", true)
+	stopsOnCancel("待っている途中で止める", false)
 }
 
 // 止める合図で作業が途中になったときは、やり直さずに帰る。
@@ -902,9 +944,15 @@ func TestRunLoopStopsWhenWorkIsCancelled(t *testing.T) {
 		<-workCtx.Done()
 		return workCtx.Err()
 	}
+	// 途中で止められたら、待たずに帰るはず（待とうとしたら、それだけでまちがい）。
+	waits := 0
+	wait := func(context.Context, time.Duration) bool {
+		waits++
+		return false
+	}
 	done := make(chan struct{})
 	go func() {
-		runLoop(ctx, work, time.Hour, time.Millisecond)
+		runLoop(ctx, work, time.Hour, time.Millisecond, wait)
 		close(done)
 	}()
 	select {
@@ -914,5 +962,47 @@ func TestRunLoopStopsWhenWorkIsCancelled(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("動いた回数 = %d、ほしいのは 1", calls)
+	}
+	if waits != 0 {
+		t.Errorf("止められたのに、次まで待とうとしました（%d 回）", waits)
+	}
+}
+
+// RunCleanupLoop は、片づけが成功したら 1 日（cleanupInterval）、失敗したら 1 時間（cleanupRetryInterval）待つ。
+// 渡す長さの取りちがえを見るため、本物の Service で動かし、待とうとした長さを記録する。
+func TestRunCleanupLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failCleanup bool // true なら、DB の接続を先に閉じて、片づけを失敗させる。
+		want        time.Duration
+	}{
+		{"成功のあと", false, cleanupInterval},
+		{"失敗のあと", true, cleanupRetryInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, pool := newTestService(t)
+			if tc.failCleanup {
+				pool.Close()
+			}
+			var got []time.Duration
+			// 最初の待ちで記録して、止める（2 回目は動かさない）。
+			svc.sleep = func(_ context.Context, d time.Duration) bool {
+				got = append(got, d)
+				return false
+			}
+			done := make(chan struct{})
+			go func() {
+				svc.RunCleanupLoop(context.Background())
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("片づけのループが帰りません")
+			}
+			if !slices.Equal(got, []time.Duration{tc.want}) {
+				t.Errorf("待とうとした長さ = %v、ほしいのは [%v]", got, tc.want)
+			}
+		})
 	}
 }
