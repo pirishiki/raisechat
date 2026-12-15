@@ -1,5 +1,5 @@
-import { useCallback, useId, useRef } from 'react'
-import type { KeyboardEvent } from 'react'
+import { Fragment, useCallback, useId, useRef } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { User } from '../api/auth.ts'
 import { MessagePane } from './MessagePane.tsx'
 import { PersonName } from '../components/PersonName.tsx'
@@ -20,7 +20,13 @@ export function ThreadPane({
   onStartedDm,
   jumpTo = null,
   onJumpSettled,
+  narrow = false,
+  notices = null,
 }: {
+  // スマホの幅か。上の行の「閉じる」の代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.1）。
+  narrow?: boolean
+  // スマホの幅で、この列の一番上に出す知らせの枠（会話の列は隠れているため。4.4・L-23）。
+  notices?: ReactNode
   // 検索の結果から返信へ移ったときの、その返信の通し番号（場所の thread_at。F-19・Q-243）。
   jumpTo?: number | null
   // 途中を出すのをやめたとき。外側が、場所から thread_at を外す。
@@ -55,8 +61,16 @@ export function ThreadPane({
   }
 
   return (
+    // 中の部品は、決まった名前（key）で置く（要件定義書 Q-296。幅が変わって知らせの枠が出入りしても、ほかを作り直さない）。
     <aside className="ws-thread" aria-labelledby={headingId} onKeyDown={handleKeyDown}>
-      <div className="ws-thread-header">
+      <Fragment key="notices">{notices}</Fragment>
+      <div key="header" className="ws-thread-header">
+        {narrow && (
+          // 押す・Esc は、PC の幅の「閉じる」と同じ（外側が、足した履歴を 1 つ戻すか、置き換えて閉じる）。
+          <button type="button" className="back-button" aria-label="会話へ戻る" onClick={onClose}>
+            <span aria-hidden="true">←</span>
+          </button>
+        )}
         <div className="ws-thread-title">
           {/* tabIndex -1：プログラムからフォーカスを移せる（入力欄がないときの、開いたときの行き先など）。 */}
           <h2 id={headingId} ref={headingRef} tabIndex={-1}>
@@ -79,11 +93,14 @@ export function ThreadPane({
             )}
           </p>
         </div>
-        <button type="button" className="secondary" aria-label="スレッドを閉じる" onClick={onClose}>
-          閉じる
-        </button>
+        {!narrow && (
+          <button type="button" className="secondary" aria-label="スレッドを閉じる" onClick={onClose}>
+            閉じる
+          </button>
+        )}
       </div>
       <MessagePane
+        key="messages"
         user={user}
         workspaceId={workspaceId}
         conversationId={conversation.id}

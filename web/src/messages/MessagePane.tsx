@@ -24,6 +24,7 @@ import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
+import { isNarrowNow } from '../lib/narrow.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -3483,9 +3484,8 @@ function JoinBox({
 }
 
 // スマホの幅（768px より小さい）か。スマホでは Enter は改行にし、送信はボタンだけにする（F-11）。
-function isNarrowScreen(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
-}
+// 幅の決まりは lib/narrow.ts の 1 か所。
+const isNarrowScreen = isNarrowNow
 
 // 入力欄の高さの上限。これより長い文は、入力欄の中でスクロールする。
 const COMPOSER_MAX_HEIGHT_PX = 200

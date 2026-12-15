@@ -289,7 +289,8 @@ export function scrollPane(state: 'up' | 'bottom'): void {
 // 画面を出して、一覧の列が出るのを待つ。
 export async function openApp(path = '/w/3/c/7'): Promise<void> {
   renderApp(path)
-  await screen.findByRole('navigation', { name: 'チャンネル' })
+  // スマホの幅の会話・スレッドの画面では、一覧の列は隠れたまま残る（画面設計書 4.1）。隠れていても、出たことを待つ。
+  await screen.findByRole('navigation', { name: 'チャンネル', hidden: true })
 }
 
 // 線が作られるのを待ってから、hello を届ける（画面は、resync として受ける）。

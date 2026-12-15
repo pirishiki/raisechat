@@ -1,0 +1,218 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Link } from 'react-router'
+import { firstChar } from '../lib/firstChar.ts'
+import { loadFailureMessage } from '../lib/messages.ts'
+import { countLabel, useUnread } from '../unread/context.ts'
+import { otherWorkspaceSummary, summarySuffix } from './badges.ts'
+import { useWorkspaces } from './context.ts'
+import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
+
+// スマホの幅のワークスペースの切り替え（画面設計書 4.3）。
+// name があれば「〇〇 ▾」のボタン（一覧の画面の上の名前）、null なら「ワークスペースを選ぶ」ボタン
+// （名前を出せない画面＝退出の画面・読み込めなかった・見つからないワークスペース）。
+// 押すと、すぐ下にワークスペースの一覧と「ワークスペースを作る」を出す。
+export function WorkspaceSwitcher({
+  currentId,
+  name,
+  onOpenChange,
+}: {
+  currentId: number
+  name: string | null
+  // 開いた・閉じたを外側へ知らせる（開いたまま広げたときに、外側がフォーカスをワークスペースの列へ移すため。4.6）。
+  onOpenChange?: (open: boolean) => void
+}) {
+  const { state, refresh } = useWorkspaces()
+  const { state: unreadState } = useUnread()
+  const [open, setOpenState] = useState(false)
+  const menuId = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  // 外側への知らせは、最新の関数で呼ぶ（effect の依存に入れない）。
+  const onOpenChangeRef = useRef(onOpenChange)
+  useLayoutEffect(() => {
+    onOpenChangeRef.current = onOpenChange
+  })
+  const setOpen = (next: boolean) => {
+    setOpenState(next)
+    onOpenChangeRef.current?.(next)
+  }
+  // 閉じたまま外れる（作り直される）ときも、外側の「開いている」を消す。
+  useEffect(() => () => onOpenChangeRef.current?.(false), [])
+
+  // ほかのワークスペースの未読の合計（ボタンの右の点・数字。ワークスペースの列の印と同じ決まり）。
+  let otherUnread = false
+  let otherCount = 0
+  if (state.status === 'ready') {
+    for (const w of state.workspaces) {
+      const s = otherWorkspaceSummary(w.id, currentId, unreadState)
+      otherUnread ||= s.unread
+      otherCount += s.badgeCount
+    }
+  }
+  const suffix = summarySuffix({ unread: otherUnread, badgeCount: otherCount })
+
+  // 行を押して移るのは 1 回だけ（続けて 2 回押しても、履歴に 2 つ積まない。4.3）。
+  // 共通の部品 useOncePerPlace で見張る（U-01。場所が変わったら忘れ、戻ってきたら、また押せる）。
+  const once = useOncePerPlace()
+
+  // 開いている間に一覧が変わり、フォーカスのあった行が消えたら、名前のボタンへ戻す（4.3）。
+  const focusInMenuRef = useRef(false)
+  useLayoutEffect(() => {
+    if (!open || !focusInMenuRef.current) {
+      return
+    }
+    const active = document.activeElement
+    if (active === null || active === document.body || !active.isConnected) {
+      focusInMenuRef.current = false
+      buttonRef.current?.focus()
+    }
+  })
+
+  // 外を押したら閉じる（フォーカスは、押した所のまま）。
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && rootRef.current?.contains(event.target) !== true) {
+        setOpenState(false)
+        onOpenChangeRef.current?.(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [open])
+
+  const close = (returnFocus: boolean) => {
+    setOpen(false)
+    focusInMenuRef.current = false
+    if (returnFocus) {
+      buttonRef.current?.focus()
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && open && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      close(true)
+    }
+  }
+
+  // 読み上げの名前（画面設計書 4.3 の文のまま）に、ほかのワークスペースの未読の文（ワークスペースの列と同じ）を足す。
+  const label = (name === null ? 'ワークスペースを選ぶ' : `${name}（ワークスペースを切り替える）`) + suffix
+
+  return (
+    <div
+      className="ws-switcher"
+      ref={rootRef}
+      onKeyDown={onKeyDown}
+      onFocus={(event) => {
+        // 名前のボタンでなく、一覧の中の行・ボタンにフォーカスが入ったか。
+        focusInMenuRef.current = (event.target as Node) !== buttonRef.current
+      }}
+      onBlur={(event) => {
+        // Tab で一覧の外へ出たら閉じる（フォーカスは、移った先のまま）。
+        const next = event.relatedTarget
+        if (open && next instanceof Node && rootRef.current?.contains(next) !== true) {
+          close(false)
+        }
+      }}
+    >
+      <button
+        type="button"
+        ref={buttonRef}
+        className="ws-switcher-button"
+        // 同じ部品の印（Q-296）。読み込み中の「ワークスペースを選ぶ」と、読めたあとの一覧の列の名前のボタンは置き場が違い、
+        // 読めると作り直されるので、フォーカスがあったまま消えたら、外側（WorkspacePage）が、新しいほうへ移す。
+        data-twin="switcher"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={label}
+        onClick={() => {
+          if (open) {
+            close(true)
+          } else {
+            setOpen(true)
+          }
+        }}
+      >
+        <span className="ws-switcher-name">{name ?? 'ワークスペースを選ぶ'}</span>
+        <span aria-hidden="true"> ▾</span>
+        {otherCount > 0 ? (
+          <span className="unread-count" aria-hidden="true">
+            {countLabel(otherCount)}
+          </span>
+        ) : (
+          otherUnread && <span className="ws-channel-dot" aria-hidden="true" />
+        )}
+      </button>
+      {open && (
+        <div id={menuId} className="ws-switcher-menu">
+          {state.status === 'loading' && (
+            <p role="status" className="sub">
+              読み込んでいます…
+            </p>
+          )}
+          {state.status === 'error' && (
+            <>
+              <p role="alert" className="alert-box">
+                {loadFailureMessage(state.failure)}
+              </p>
+              <button type="button" className="secondary" onClick={() => refresh()}>
+                もう一度試す
+              </button>
+            </>
+          )}
+          {state.status === 'ready' && (
+            <ul aria-label="ワークスペース">
+              {state.workspaces.map((w) => {
+                const s = otherWorkspaceSummary(w.id, currentId, unreadState)
+                const current = w.id === currentId
+                return (
+                  <li key={w.id}>
+                    <Link
+                      to={`/w/${w.id}`}
+                      aria-current={current ? 'page' : undefined}
+                      aria-label={`${w.name}${summarySuffix(s)}`}
+                      onClick={(event) => {
+                        if (current) {
+                          // 今のワークスペース：閉じるだけ（4.3）。
+                          event.preventDefault()
+                          close(true)
+                          return
+                        }
+                        // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、この画面は移らないので、覚えない（ブラウザに任せる）。
+                        if (!isPlainLeftClick(event)) {
+                          return
+                        }
+                        if (!once.claim()) {
+                          // 続けて 2 回押した。1 回目の移り先へ向かっている途中なので、何もしない。
+                          event.preventDefault()
+                        }
+                      }}
+                    >
+                      <span className="ws-badge ws-switcher-badge" aria-hidden="true">
+                        {firstChar(w.name)}
+                      </span>
+                      <span className="ws-switcher-item-name">{w.name}</span>
+                      {s.badgeCount > 0 ? (
+                        <span className="unread-count" aria-hidden="true">
+                          {countLabel(s.badgeCount)}
+                        </span>
+                      ) : (
+                        s.unread && <span className="ws-channel-dot" aria-hidden="true" />
+                      )}
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          <Link to="/workspaces/new" className="ws-switcher-new">
+            ワークスペースを作る
+          </Link>
+        </div>
+      )}
+    </div>
+  )
+}

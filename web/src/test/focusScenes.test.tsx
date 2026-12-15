@@ -116,6 +116,36 @@ export const scenes: Scene[] = [
   { scene: 'ログアウトの確かめを開いた', to: '確かめの文', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：確かめが出て、フォーカスが確かめの文にある' },
   { scene: 'ログアウトの確かめを「キャンセル」で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：「キャンセル」で枠が消え' },
   { scene: 'ログアウトの確かめを Esc で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：Esc でも' },
+
+  // ---- スマホの幅（画面設計書「4. スマホの幅」4.2・4.3・4.9）----
+  { scene: 'スマホの幅の会話で「←」を押した（「←」ごと会話の画面が消える）', to: '一覧の行（いた会話）', rule: '画面設計書 4.2', file: 'mobile.matrix.test.tsx', test: '会話（一覧から） × 「←」：一覧へ。フォーカスは行' },
+  { scene: 'スマホの幅のスレッドで「←」を押した（「←」ごとスレッドの画面が消える）', to: 'F-14 の行き先（押した「返信 〇 件」）', rule: '画面設計書 4.2・F-14', file: 'mobile.matrix.test.tsx', test: 'スレッド（会話から開いた） × 「←」：会話へ' },
+  { scene: 'スマホの幅で一覧の行を押した（一覧の画面が消える）', to: '会話の名前', rule: '画面設計書 4.1', file: 'mobile.rules.test.tsx', test: '一覧 → 会話：フォーカスは会話の名前' },
+  { scene: 'ワークスペースの一覧の行で、フォーカスのあった行が消えた', to: '名前のボタン', rule: '画面設計書 4.3', file: 'mobile.rules.test.tsx', test: 'フォーカスのあった行が消えたら、フォーカスは名前のボタンへ' },
+  { scene: '退出の画面で、ほかのワークスペースの通知を押した（ワークスペースの中身ごと作り直され、見出しが消える）', to: '移った画面の見出し（会話の名前）', rule: '画面設計書 4.3', file: 'mobile.matrix.test.tsx', test: '退出・読み込めない・見つからないワークスペース × 通知を押した：会話（ほかから）' },
+  { scene: 'スレッドの画面の知らせにフォーカスがあるまま、全員のチャンネルへ移った（スレッドの画面ごと知らせが消える）', to: '同じ知らせの、会話の画面の上の枠', rule: '画面設計書 4.4', file: 'mobile.rules.test.tsx', test: 'スレッドの画面でも、開いていたチャンネルが消えたら、知らせの文へフォーカスを移す' },
+
+  // ---- スマホの幅：幅を変えた（画面設計書 4.6）----
+  { scene: '会話で「←」にフォーカスがあるまま広げた（「←」が消える）', to: '会話の名前', rule: '画面設計書 4.6', file: 'mobile.matrix.test.tsx', test: '会話（一覧から） × 広げる：「←」にフォーカスがあったら、会話の名前へ' },
+  { scene: 'スレッドで「←」（会話へ戻る）にフォーカスがあるまま広げた', to: 'スレッドの見出し', rule: '画面設計書 4.6', file: 'mobile.matrix.test.tsx', test: 'スレッド（会話から開いた） × 広げる：「←」（会話へ戻る）にフォーカスがあったら、スレッドの見出しへ' },
+  { scene: 'ワークスペースの一覧を開いたまま広げた（一覧と名前のボタンが消える）', to: 'ワークスペースの列の今の印', rule: '画面設計書 4.6・4.3', file: 'mobile.matrix.test.tsx', test: 'ワークスペースの一覧 × 広げる：閉じる。フォーカスはワークスペースの列の今の印' },
+  { scene: 'PC の幅の会話から狭めた（会話の画面に着く）', to: '会話の名前', rule: '画面設計書 4.6', file: 'mobile.matrix.test.tsx', test: '会話（ほかから） × 狭める（PC の幅の同じ場所から）：ここに着く。フォーカスは会話の名前' },
+  { scene: 'PC の幅のスレッドから狭めた（スレッドの画面に着く）', to: 'スレッドの見出し', rule: '画面設計書 4.6', file: 'mobile.matrix.test.tsx', test: 'スレッド（URL・通知から直接） × 狭める（PC の幅の同じ場所から）：ここに着く。フォーカスはスレッドの見出し' },
+
+  // ---- 場所が同じまま画面の形が変わり、置き場の違う同じ部品が作り直された（Q-296。印 data-twin で同じ部品へ）----
+  { scene: '読み込み中の「ワークスペースを選ぶ」にフォーカスがあるまま読めた（一覧の画面）', to: '一覧の列の名前のボタン', rule: 'Q-296・画面設計書 4.3', file: 'mobile.rules.test.tsx', test: '読み込み中に「ワークスペースを選ぶ」にフォーカスがあるまま読めた（一覧の画面）' },
+  { scene: '読み込み中の「ワークスペースを選ぶ」で一覧を開いたまま読めた', to: '名前のボタン（一覧は閉じる）', rule: 'Q-296・画面設計書 4.3', file: 'mobile.rules.test.tsx', test: '読み込み中に「ワークスペースを選ぶ」で一覧を開いたまま読めた' },
+  { scene: '会話の場所で、読み込み中の「ワークスペースを選ぶ」にフォーカスがあるまま読めた', to: '会話の名前（名前のボタンは隠れている）', rule: 'Q-296・画面設計書 4.3', file: 'mobile.rules.test.tsx', test: '会話の場所で読み込み中に「ワークスペースを選ぶ」にフォーカスがあるまま読めた' },
+  { scene: '確かめの途中の「←」にフォーカスがあるまま、読める DM と分かった（「←」の置き場が変わる）', to: 'DM の見出しの「←」', rule: 'Q-296・Q-127', file: 'mobile.rules.test.tsx', test: '確かめの途中の「←」にフォーカスがあるまま、読める DM と分かった' },
+
+  // ---- 一覧の列の行が、ほかの人の操作で消えた（F-11・Q-301。PC・スマホ共通）----
+  { scene: '一覧の行（入っているチャンネルの真ん中）が消えた', to: '同じまとまりの次の行', rule: 'F-11・Q-301', file: 'listRowFocus.test.tsx', test: '：入っているチャンネルの真ん中の行 → 次の行' },
+  { scene: '一覧の行（入っているチャンネルの最後）が消えた', to: '前の行', rule: 'F-11・Q-301', file: 'listRowFocus.test.tsx', test: '：入っているチャンネルの最後の行 → 前の行' },
+  { scene: '「ほかのチャンネル」の行が消えた', to: '同じまとまりの次の行（なければ前の行）', rule: 'F-11・Q-301', file: 'listRowFocus.test.tsx', test: '：真ん中の行 → 次の行' },
+  { scene: '入っているチャンネルの行が 1 つもなくなった', to: 'まとまりの見出し「チャンネル」', rule: 'F-11・Q-301', file: 'listRowFocus.test.tsx', test: 'sp：入っているチャンネルの行が 1 つもなくなる' },
+  { scene: '開いている会話の行が消された（全員のチャンネルへ移る）', to: '知らせの文', rule: 'F-11・Q-301・S-05', file: 'listRowFocus.test.tsx', test: 'pc：開いている # random の行にフォーカス → random が消される' },
+  { scene: '開いている公開チャンネルに、ほかのタブで入った（行が「チャンネル」へ移る）', to: '移った先の同じ行', rule: 'F-11・Q-301', file: 'onceAndFocus.test.tsx', test: '4a. 入っていない公開チャンネル（lounge）を開いて行にフォーカス' },
+  { scene: '開いている公開チャンネルから、ほかのタブで抜けた（行が「ほかのチャンネル」へ移る）', to: '移った先の同じ行', rule: 'F-11・Q-301', file: 'onceAndFocus.test.tsx', test: '4b. 入っている公開チャンネル（dev）を開いて行にフォーカス' },
 ]
 
 // 見張りの外（迷子に数えないもの）。focusWatch.ts の決まりと、テストの中で allowFocusLoss を呼んだ所。
@@ -178,9 +208,26 @@ describe('フォーカスの行き先の表（Q-71）', () => {
     expect(text, `${s.file} がない（名前を変えたら、表も直す）`).toBeDefined()
     const body = testBody(text ?? '', s.test)
     expect(body, `${s.file} に「${s.test}」というテストがない（名前を変えたら、表も直す）`).not.toBeNull()
+    // expectFocusOn… は、そのファイルで書いたフォーカスの確かめの関数（中身は下の it で確かめる）。
     expect(body ?? '', `「${s.test}」の中で、フォーカスを確かめていない（toHaveFocus か activeElement）`).toMatch(
-      /toHaveFocus|activeElement/,
+      /toHaveFocus|activeElement|expectFocusOn\w*\(/,
     )
+  })
+
+  it('フォーカスの確かめの関数（expectFocusOn…）は、中で本当にフォーカスを見ている', () => {
+    const found: string[] = []
+    let defined = 0
+    for (const [path, text] of Object.entries(tests)) {
+      // 定義（const expectFocusOn… = … / function expectFocusOn…）から、次の空行まで。
+      for (const m of text.matchAll(/(?:const|function)\s+(expectFocusOn\w*)[\s\S]*?\n\n/g)) {
+        defined += 1
+        if (!/toHaveFocus|activeElement/.test(m[0])) {
+          found.push(`${path} ${m[1]}`)
+        }
+      }
+    }
+    expect(defined, '関数を読めている').toBeGreaterThan(0)
+    expect(found).toEqual([])
   })
 
   it('見張りを外した所（allowFocusLoss）は、全部「見張りの外」の表に載っている', () => {
