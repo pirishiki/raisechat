@@ -22,9 +22,13 @@
 }
 
 html,
-body,
-#root {
+body {
   height: 100%;
+}
+
+/* 画面の高さは、今見えている高さ（スマホのキーボードを除いた高さ）。測れないときは 100%（画面設計書 4.7・lib/viewportHeight.ts）。 */
+#root {
+  height: var(--app-height, 100%);
 }
 
 body {
@@ -1081,14 +1085,10 @@ button.secondary {
     margin-top: 4px;
   }
 
-  /* 編集の欄と確かめの窓のボタン。375px の幅では会話の列がとても細い（3 列を並べているため。1 画面ずつの形はかたまり 18）。
-     ふつうの大きさのままだと、「キャンセル」の文字がボタンの枠の外へはみ出した（測って確かめた）。
-     字を 14px・左右の余白を 4px に詰めて、ボタンの中に収める。それでも入らないほど細いときは、
-     文字を枠の外に出さず、ボタンの中で折り返す（上の「折らない」より、枠の外にはみ出さないほうを先にする）。 */
+  /* 編集の欄と確かめの窓のボタン。とても細いときも、文字をボタンの枠の外に出さず、ボタンの中で折り返す。
+     （会話の列が 160px ほどだったときの、字を小さく詰める決まりは、1 画面ずつの形で列が横いっぱいになったので外した。画面設計書 4.1） */
   .msg-edit-buttons button,
   .dialog-buttons button {
-    padding-inline: 4px;
-    font-size: 14px;
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
@@ -1818,16 +1818,11 @@ button.danger-text {
     padding: 11px 14px;
   }
 
-  /* 会話の列は細い（375px の幅で 160px ほど）。「チャンネルから抜ける」が 1 行に入らず右で切れるので、
-     スマホの幅では、ボタンの中で折り返す（列の幅を超えない）。 */
+  /* 会話の上の行のボタン（「メンバー 〇〇 人」「チャンネルから抜ける」）。並びきらないときは、次の行へ送る（上の .ws-main-header の折り返し）。
+     それでも 1 つが入らないほど細いときは、ボタンの中で折り返す（列の幅を超えない）。 */
   .ws-main-actions {
     min-width: 0;
     max-width: 100%;
-  }
-
-  /* 会話の名前は 1 行まるごと使い、ボタンはその下に並べる（横に並べると、名前が「# gen / era / l」のように細かく折れる）。 */
-  .ws-main-title {
-    flex-basis: 100%;
   }
 
   .ws-main-actions button {
@@ -1836,6 +1831,13 @@ button.danger-text {
     white-space: normal;
     overflow-wrap: anywhere;
     text-align: left;
+  }
+
+  /* 会話の名前は 1 行にし、入らない分は「…」で省く（「←」と並べるため。画面設計書 4.1）。 */
+  .ws-main-header h2 {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .channel-kind label {
@@ -1869,10 +1871,24 @@ button.danger-text {
     padding-block: calc((44px - 1em) / 2);
   }
 
-  /* メインの画面を 1 画面ずつ出す形は、スマホの幅のかたまり（作る順番の表の 18）で作る。
-     それまでは、列を細くして、はみ出さないようにだけする。 */
+  /* 1 画面に 1 つずつ出す（画面設計書 4.1）。一覧の画面では、一覧の列を横いっぱいに使う。
+     ほかの画面では、一覧の列は hidden で隠れている（下の .ws-list[hidden]）。 */
+  /* スマホの幅の一覧の画面（4.1）：列全体を 1 つにまとめてスクロールし、チャンネルの一覧は伸ばさない
+     （PC の幅のように伸ばすと、チャンネルが少ないとき、「ダイレクトメッセージ」が画面の下まで離れて見える）。
+     自分の名前とログアウトは、中身が短いときは画面の下にそろえる。 */
   .ws-list {
-    flex-basis: 40%;
+    flex: 1 1 auto;
+    border-right: none;
+    overflow-y: auto;
+  }
+
+  .ws-list .ws-channels {
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+
+  .ws-list .ws-me {
+    margin-top: auto;
   }
 
   .ws-channels a {
@@ -2614,5 +2630,155 @@ mark.search-hit {
 
   .search-form .field {
     flex: none;
+  }
+}
+
+/* ---- 1 画面ずつ進む形（画面設計書の「4. スマホの幅」。かたまり 18 の①） ---- */
+
+/* 一覧の列は display: flex なので、hidden を付けても消えない。会話の列（.ws-main[hidden]）と同じく、ここで消す。 */
+.ws-list[hidden] {
+  display: none;
+}
+
+/* 「←」（一覧へ戻る・会話へ戻る）。押せる大きさは 44px 以上（2 章）。横に、ほかの会話の未読の数字（4.2）。 */
+.back-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* 見出しのない画面の、「←」だけの行。 */
+.ws-back-row {
+  padding: 8px 12px 0;
+}
+
+/* スレッドの上の行の「←」は、見出しの左に置く（右の「閉じる」の代わり）。 */
+.ws-thread-header .back-button {
+  order: -1;
+}
+
+/* ワークスペースの切り替え（4.3）。名前のボタンと、すぐ下に出る一覧。 */
+.ws-switcher {
+  position: relative;
+  min-width: 0;
+}
+
+.ws-switcher-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.ws-switcher-button:hover {
+  border-color: var(--line-strong);
+}
+
+.ws-switcher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-switcher-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  width: min(320px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.ws-switcher-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ws-switcher-menu a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ws-switcher-menu a[aria-current='page'] {
+  font-weight: 700;
+}
+
+.ws-switcher-menu a:hover {
+  background: var(--bg);
+}
+
+/* 一覧の中の印は、ワークスペースの列の印を小さくしたもの。開いているものはオレンジの枠（色だけに頼らず、太字も）。 */
+.ws-switcher-badge {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  font-size: 15px;
+}
+
+.ws-switcher-menu a[aria-current='page'] .ws-switcher-badge {
+  border-color: var(--accent);
+}
+
+.ws-switcher-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ws-switcher-new {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+/* 名前を出せない画面（退出・読み込めなかった・見つからないワークスペース）の上の「ワークスペースを選ぶ」。 */
+.ws-switch-row {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+@media (max-width: 767px) {
+  /* 名前を出せない画面では、上の行と中身を縦に並べる（.ws-layout は横並びなので、ここだけ折り返す）。 */
+  .ws-layout:has(> .ws-switch-row) {
+    flex-direction: column;
+  }
+
+  /* 入力欄の文字は 16px（iPhone は、16px より小さい入力欄を押すと画面を拡大するため。画面設計書 4.7）。
+     入力欄ごとの「font: inherit」より強くするため、:root から書く（ほかの文字は 15px のまま）。 */
+  :root :is(input, textarea, select):not([type='checkbox']):not([type='radio']) {
+    font-size: 16px;
   }
 }

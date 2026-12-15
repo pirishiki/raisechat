@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { useParams } from 'react-router'
+import { SettingsBackLink } from '../components/SettingsBackLink.tsx'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
 import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
@@ -222,7 +223,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
         <main className="settings-page">
           <h1>{detail.workspace.name} の設定</h1>
           <p>
-            <Link to={`/w/${workspaceId}`}>戻る</Link>
+            <SettingsBackLink workspaceId={workspaceId}>戻る</SettingsBackLink>
           </p>
           <InviteSection userId={user.id} workspaceId={workspaceId} onNotFound={onNotFound} />
           <MemberSection workspaceId={workspaceId} onLostOwnership={onLostOwnership} onTransferred={onTransferred} />
@@ -283,7 +284,8 @@ function DemotedView({
           : 'オーナーではなくなったため、この画面は使えません。'}
       </p>
       <p>
-        <Link to={`/w/${workspaceId}`}>ワークスペースへ戻る</Link>
+        {/* 「戻る」と同じ決まり（Q-300）。 */}
+        <SettingsBackLink workspaceId={workspaceId}>ワークスペースへ戻る</SettingsBackLink>
       </p>
       {draftText !== '' && (
         <div className="leftover">

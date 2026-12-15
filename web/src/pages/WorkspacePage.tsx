@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
-import type { RefObject } from 'react'
-import { Link, Navigate, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router'
+import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
+import { Slots } from '../components/Slots.tsx'
+import type { MouseEvent, ReactNode, RefObject } from 'react'
+import { Link, Navigate, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
@@ -45,9 +47,14 @@ import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } 
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { useRealtime } from '../realtime/context.ts'
 import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
+import { BackToList } from '../components/BackToList.tsx'
+import { carryFromList, useNarrowScreen } from '../lib/narrow.ts'
+import { otherWorkspaceSummary, summarySuffix } from '../workspaces/badges.ts'
+import { WorkspaceSwitcher } from '../workspaces/WorkspaceSwitcher.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { parseSearchConditions } from '../search/searchConditions.ts'
 import { SearchEntry } from '../search/SearchEntry.tsx'
 import { SearchPane } from '../search/SearchPane.tsx'
@@ -87,6 +94,12 @@ function parseJumpParam(params: URLSearchParams, name: string): number | null | 
 //   jumpNonce：同じ場所をもう一度開いた（検索の結果をもう一度押した）。作り直して、もう一度目立たせる（Q-242）。
 type JumpLocationState = { jumpSettled?: { at?: string; thread_at?: string }; jumpNonce?: string } | null
 
+// スレッドを開いたときに履歴に足した 1 件の印（location.state の threadPushed。Q-295）。
+// 読み込み直しても履歴の 1 件ごとに残るので、「閉じる」が 1 つ戻ってよいかを、読み込み直したあとも見分けられる。
+function threadPushedHere(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && (state as { threadPushed?: unknown }).threadPushed === true
+}
+
 // 会話の列（スレッドの列）を作り直すかを決める印（key に使う）。
 // 作り直すのは：移る先が変わった・同じ所をもう一度開いた・途中を見ている会話で、at のない場所へ人が移った（最新を読み直す。Q-239）。
 // 自分で at を外したとき（jumpSettled）は作り直さない（作り直すと読み直しになり、見ていた所が消える）。
@@ -121,21 +134,6 @@ const NO_JUMP: JumpTrack = { scope: '', at: null, token: 'latest', nonce: undefi
 const NO_CHANNELS: Conversation[] = []
 const NO_DMS: DmItem[] = []
 
-// スマホの幅（768px より小さい）か。幅が変わったら、出し直す（スレッドの列を、会話の列の代わりに出すか。Q-118）。
-const NARROW_QUERY = '(max-width: 767px)'
-function useNarrowScreen(): boolean {
-  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(NARROW_QUERY).matches)
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') {
-      return
-    }
-    const query = window.matchMedia(NARROW_QUERY)
-    const onChange = () => setNarrow(query.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
-  }, [])
-  return narrow
-}
 
 // S-05 メインの画面（ワークスペースの列・一覧の列・会話の列）。
 // 場所は /w/（ワークスペースの番号）か、/w/（ワークスペースの番号）/c/（会話の番号）。
@@ -155,6 +153,38 @@ export function WorkspacePage({ user }: { user: User }) {
     setShownId(workspaceId)
     setViewNotFound(false)
   }
+  // スマホの幅では、ワークスペースの列を出さない（切り替えは一覧の上の名前のボタンから。画面設計書 4.3）。
+  const narrow = useNarrowScreen()
+
+  // ---- ワークスペースが替わって、中が作り直されたときのフォーカス ----
+  // 中（WorkspaceView）は、ワークスペースの番号が変わると作り直される。そのとき、フォーカスが中にあった
+  // （退出の画面の見出し・スマホの幅の名前のボタンの一覧の行・ほかのワークスペースの通知を押す前にいた所、など）と、
+  // フォーカスのあったものごと消えて、行き場をなくす。左はしの列で切り替えたときは、列は作り直さないので、押した印に残る。
+  // 行き場をなくしたときだけ、新しい中が画面を出したら、その画面の見出しへ移す（中が、この印を読んで移す）。
+  const lastFocusRef = useRef<Element | null>(null)
+  // 聞き始めるのは、画面を出すのと同じ瞬間（useLayoutEffect）。useEffect だと、出た直後に入ったフォーカスを聞き逃す（Q-296 の直しで見つけた）。
+  useLayoutEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element) {
+        lastFocusRef.current = event.target
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
+  const focusAfterSwitchRef = useRef(false)
+  const switchedFromRef = useRef(workspaceId)
+  // 中の layout effect（作り直した直後の 1 回目）より後に動く（親の effect は子の後）。中が画面を出すのは、
+  // 読み込みが終わってからなので、印はそのときまでに付いている。
+  useLayoutEffect(() => {
+    if (switchedFromRef.current === workspaceId) {
+      return
+    }
+    switchedFromRef.current = workspaceId
+    const active = document.activeElement
+    const last = lastFocusRef.current
+    focusAfterSwitchRef.current = (active === null || active === document.body) && last !== null && !last.isConnected
+  }, [workspaceId])
 
   // 番号の形が違う場所は、サーバーに聞くまでもなく「見つかりません」。
   if (workspaceId === null || (hasConversation && conversationId === null)) {
@@ -166,18 +196,21 @@ export function WorkspacePage({ user }: { user: User }) {
   // 消えて、フォーカスの行き場がなくなる（Q-71 の見張りで見つかった）。
   // 中が「見つかりません」を出している間は、左はしの列を出さない（列を外に出す前と同じ見た目）。
   // 中は外さない（見つからなかった会話が、招待などで見えるようになったら、そのまま切り替わるように）。
-  // 列の場所（1 番目）は、出さない間も空けておく（中の部品の場所が変わると、React が中を作り直してしまう）。
+  // 列と中は、決まった名前（key）で見分ける（列を出さない間も、中を作り直さない。Q-296）。
   return (
     <div className={viewNotFound ? undefined : 'ws-layout'}>
-      {!viewNotFound && <WorkspaceRail currentId={workspaceId} />}
-      <WorkspaceView
-        key={workspaceId}
-        user={user}
-        workspaceId={workspaceId}
-        conversationId={conversationId}
-        searching={searching}
-        onNotFoundChange={setViewNotFound}
-      />
+      <Slots>
+        <Fragment key="rail">{!viewNotFound && !narrow && <WorkspaceRail currentId={workspaceId} />}</Fragment>
+        <WorkspaceView
+          key={workspaceId}
+          user={user}
+          workspaceId={workspaceId}
+          conversationId={conversationId}
+          searching={searching}
+          onNotFoundChange={setViewNotFound}
+          focusAfterSwitchRef={focusAfterSwitchRef}
+        />
+      </Slots>
     </div>
   )
 }
@@ -234,6 +267,7 @@ function WorkspaceView({
   conversationId,
   searching,
   onNotFoundChange,
+  focusAfterSwitchRef,
 }: {
   user: User
   workspaceId: number
@@ -242,6 +276,8 @@ function WorkspaceView({
   searching: boolean
   // 「見つかりません」を出し始めた・やめたときに呼ぶ。外側が、左はしの列を出し入れする。
   onNotFoundChange: (notFound: boolean) => void
+  // 外側が付ける印：ワークスペースが替わって作り直されたとき、フォーカスが行き場をなくした。画面を出したら見出しへ移す。
+  focusAfterSwitchRef: { current: boolean }
 }) {
   const navigate = useNavigate()
   const { state: list, refresh, reload: reloadList } = useWorkspaces()
@@ -416,7 +452,13 @@ function WorkspaceView({
       // 読めるまでの間に、自分で検索の入力などへ移っていたら、そこから動かさない（打っている途中のフォーカスを取らない）。
       const active = document.activeElement
       if (active === null || active === document.body || active.closest('.ws-notice') !== null) {
-        heading.focus()
+        // スマホの幅の会話・スレッドの画面では、名前の見出しは隠れた一覧の列の中にあり、フォーカスが入らない
+        // （本物のブラウザは隠れた所に移さず、行き場をなくす）。そのときは、今出ている画面の見出しへ（画面設計書 4.1）。
+        if (heading.closest('[hidden]') === null) {
+          heading.focus()
+        } else {
+          focusScreenTop()
+        }
       }
     }
     setRetrying(false)
@@ -627,13 +669,22 @@ function WorkspaceView({
     if (key === null) {
       return
     }
-    const target = mainRef.current?.querySelector<HTMLElement>(`[data-notice="${key}"]`)
-    if (target != null) {
+    // 知らせの枠は、今出ている画面の一番上にある（PC の幅は会話の列、スマホの幅は一覧・会話・スレッドのどれか。画面設計書 4.4）。
+    // 隠れている所の枠は探さない。
+    const target = [...document.querySelectorAll<HTMLElement>(`[data-notice="${key}"]`)].find((el) => el.closest('[hidden]') === null)
+    if (target !== undefined) {
       focusNoticeRef.current = null
-      // 移すのは、フォーカスが行き場をなくしたとき（消えた会話の列の中にあった）か、会話の列の中にあるときだけ。
-      // 左の一覧など、ほかの所を触っている最中には、奪わない。
+      // 移すのは、フォーカスが行き場をなくしたとき（消えた会話の列の中にあった・隠れた所にあった）か、
+      // 枠と同じ画面（会話の列・スレッドの列）の中にあるときだけ。左の一覧など、ほかの所を触っている最中には、奪わない。
       const active = document.activeElement
-      if (active === null || active === document.body || mainRef.current?.contains(active) === true) {
+      const screen = target.closest('.ws-main, .ws-thread, .ws-list')
+      if (
+        active === null ||
+        active === document.body ||
+        active.closest('[hidden]') !== null ||
+        mainRef.current?.contains(active) === true ||
+        screen?.contains(active) === true
+      ) {
         target.focus()
       }
     } else if (stateRef.current.status === 'ready') {
@@ -691,9 +742,52 @@ function WorkspaceView({
     updateNotices((prev) =>
       prev.filter((n) => !(n.kind === notice.kind && n.conversationId === notice.conversationId)),
     )
-    // 押したボタンは消える。フォーカスを、会話の名前へ移す。会話を開いていないときは、会話の列へ。
-    ;(mainHeadingRef.current ?? mainRef.current)?.focus()
+    // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す。
+    focusScreenTop()
   }
+
+  // 今出ている画面の見出し（押したボタンが消えたときの行き先）。
+  // PC の幅・スマホの幅の会話の画面：会話の名前（会話を開いていないときは会話の列）。
+  // スマホの幅のスレッドの画面：スレッドの見出し。スマホの幅の一覧の画面：ワークスペースの名前の見出し。
+  function focusScreenTop() {
+    const main = mainRef.current
+    if (main !== null && !main.hidden) {
+      ;(mainHeadingRef.current ?? main).focus()
+      return
+    }
+    const threadHeading = document.querySelector<HTMLElement>('.ws-thread h2')
+    if (threadHeading !== null) {
+      threadHeading.focus()
+      return
+    }
+    workspaceHeadingRef.current?.focus()
+  }
+
+  // ワークスペースが替わって作り直されたとき、フォーカスが行き場をなくしていたら（外側の印）、画面を出したところで見出しへ移す。
+  // 読み込み中は、まだ行き先がないので待つ。待つ間に人がどこかへ移ったら、その場所を奪わない（印を外すだけ）。
+  useLayoutEffect(() => {
+    if (!focusAfterSwitchRef.current) {
+      return
+    }
+    const active = document.activeElement
+    if (active !== null && active !== document.body) {
+      focusAfterSwitchRef.current = false
+      return
+    }
+    if (state.status === 'loading') {
+      return
+    }
+    focusAfterSwitchRef.current = false
+    if (state.status === 'ready') {
+      focusScreenTop()
+      return
+    }
+    // 退出の画面：その見出し。読めなかった画面：「もう一度試す」（画面設計書 4.3。スマホの幅で上にある「ワークスペースを選ぶ」ではない）。
+    // 見つからないワークスペースは、ページごと「見つかりません」の画面に替わる（新しいページの頭から進む。見張りの決まりと同じ）。
+    const layout = document.querySelector('.ws-layout')
+    const retryButton = [...(layout?.querySelectorAll<HTMLElement>('button') ?? [])].find((b) => b.textContent === 'もう一度試す')
+    ;(layout?.querySelector<HTMLElement>(':is(h1, h2)[tabindex="-1"]') ?? retryButton)?.focus()
+  })
 
   // ---- スレッドの列（F-14） ----
   // 開いているスレッドは、場所（URL）の ?thread=親の番号 に入れる（読み込み直しても、リンクを開いても開く。Q-117）。
@@ -701,6 +795,50 @@ function WorkspaceView({
   const [searchParams] = useSearchParams()
   const threadId = parseId(searchParams.get('thread') ?? undefined)
   const narrow = useNarrowScreen()
+
+  // ---- 幅が変わったときのフォーカス（画面設計書 4.6） ----
+  // スマホの幅のワークスペースの一覧（4.3）が開いているか（一覧の部品が知らせてくる）。
+  const switcherOpenRef = useRef(false)
+  const onSwitcherOpenChange = useCallback((open: boolean) => {
+    switcherOpenRef.current = open
+  }, [])
+  const prevNarrowRef = useRef(narrow)
+  useLayoutEffect(() => {
+    const was = prevNarrowRef.current
+    prevNarrowRef.current = narrow
+    if (was === narrow) {
+      return
+    }
+    if (!narrow) {
+      // 広げた。ワークスペースの一覧を開いていたら、一覧は消えるので、ワークスペースの列の今の印へ。
+      if (switcherOpenRef.current) {
+        switcherOpenRef.current = false
+        document.querySelector<HTMLElement>('.ws-rail [aria-current="page"]')?.focus()
+        return
+      }
+      // 「←」（広い幅にはない）にフォーカスがあるまま広げた：「←」が消えて行き場をなくすので、今出ている画面の見出しへ
+      // （会話なら会話の名前、検索・確かめの途中などは会話の列。スレッドの「←」だったら、スレッドの見出し。画面設計書 4.6）。
+      // lastFocusRef（最後にフォーカスのあったもの）は下で宣言しているが、この処理は描き終わったあとに動くので読める。
+      const active = document.activeElement
+      if (active === null || active === document.body || !active.isConnected) {
+        const threadHeading = document.querySelector<HTMLElement>('.ws-thread h2')
+        const wasInThread = lastFocusRef.current?.getAttribute('aria-label') === '会話へ戻る'
+        if (wasInThread && threadHeading !== null) {
+          threadHeading.focus()
+        } else {
+          focusScreenTop()
+        }
+      }
+      return
+    }
+    // 狭めた。フォーカスのあった所が隠れた（一覧の列・スレッドを開いているときの会話の列）・消えた（ワークスペースの列）ときだけ、
+    // 今出ている画面の見出しへ移す。「DM を始める」の窓など、まだ見えている所にあるときは動かさない。
+    const active = document.activeElement
+    if (active !== null && active !== document.body && active.isConnected && active.closest('[hidden]') === null) {
+      return
+    }
+    focusScreenTop()
+  }, [narrow])
   // 開くときに押したボタン（会話・メッセージ・「スレッドで返信」か「返信 〇〇 件」か）。閉じたら、そこへフォーカスを戻す。
   type ThreadOpener = { conversationId: number; messageId: number; from: 'thread' | 'replies' }
   const openerRef = useRef<ThreadOpener | null>(null)
@@ -713,6 +851,26 @@ function WorkspaceView({
   // 足した直後はまだ分からない（null）ので、その場所を描いたときに下の useLayoutEffect で入れる。
   const location = useLocation()
   const pushedThreadRef = useRef<{ conversationId: number; threadId: number; key: string | null } | null>(null)
+
+  // ---- 一覧の画面の行（画面設計書 4.2） ----
+  // スマホの幅で、一覧の行（会話）を押して移るときだけ、「一覧から来た」の印を付ける（その会話の画面の「←」は履歴を 1 つ戻る）。
+  // 続けて 2 回押しても、履歴に積むのは 1 つだけ（2 つ積むと、「←」で同じ会話に戻る）。
+  // 共通の部品 useOncePerPlace で見張る（U-01。「←」で一覧に戻ってきたら、また押せる）。
+  const listOnce = useOncePerPlace()
+  const listLinkProps = narrow
+    ? {
+        state: { fromList: true },
+        onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+          // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、この画面は移らないので、覚えない（ブラウザに任せる）。
+          if (!isPlainLeftClick(event)) {
+            return
+          }
+          if (!listOnce.claim()) {
+            event.preventDefault()
+          }
+        },
+      }
+    : {}
 
   // ---- 検索の結果から移る場所（F-19・Q-239） ----
   const atParam = parseJumpParam(searchParams, 'at')
@@ -774,7 +932,13 @@ function WorkspaceView({
       const query = next.toString()
       // 本流とスレッドが、描き直しを挟まずに続けて外したとき：2 つ目は 1 つ目の結果（場所と印）から続ける。
       // 写しが古いままだと、1 つ目が外した at が場所に戻り、1 つ目の印も消えて列が作り直される（読み直しで見ていた所が消える）。
-      const state: JumpLocationState = { jumpSettled: { ...prev?.jumpSettled, [name]: jumpTokensRef.current[name] } }
+      // 「一覧から来た」の印も引きつぐ（画面設計書 4.2。引きつがないと、スマホの幅の「←」が置き換えになる）。
+      // 「スレッドを開いて足した 1 件」の印（Q-295）は、スレッドの thread_at を外すときだけ引きつぐ。
+      // 本流の at を外したときは、わざと落とす：そのあとの「閉じる」は置き換えで閉じる決まり（Q-246。1 つ戻ると、
+      // 戻った先の 1 件の at で本流が途中に作り直され、見ていた所が飛ぶ）。印を残すと、閉じるが 1 つ戻ってしまう。
+      const settled = { jumpSettled: { ...prev?.jumpSettled, [name]: jumpTokensRef.current[name] } }
+      const keepPushed = name === 'thread_at' && threadPushedHere(prev)
+      const state = carryFromList(prev, keepPushed ? { ...settled, threadPushed: true } : settled) as JumpLocationState
       const nextSearch = query === '' ? '' : `?${query}`
       searchRef.current = { pathname, search: nextSearch, state }
       navigate({ pathname, search: nextSearch }, { replace: true, state })
@@ -783,6 +947,14 @@ function WorkspaceView({
   )
   const settleMainJump = useCallback(() => settleJumpParam('at'), [settleJumpParam])
   const settleThreadJump = useCallback(() => settleJumpParam('thread_at'), [settleJumpParam])
+  // 押した瞬間の本流の at と場所の印（スレッドを開く・閉じるときに使う）。
+  // 本流が at を外した直後（描き直しの前）に押されると、描いたときの jumpAt・location.state はまだ古い（外す前の at と印）。
+  // それを使うと、外した at が場所に戻り、本流が途中に作り直されて見ていた所が飛ぶ（Q-246 の印も古いままで、1 つ戻ってしまう）。
+  // 外したときにすぐ書き換わる写し（searchRef）から読む。
+  const liveJump = useCallback((): { at: number | null; state: JumpLocationState } => {
+    const { search, state } = searchRef.current
+    return { at: new URLSearchParams(search).has('at') ? jumpAt : null, state }
+  }, [jumpAt])
 
   useLayoutEffect(() => {
     const pushed = pushedThreadRef.current
@@ -804,9 +976,20 @@ function WorkspaceView({
       // （閉じたあとの「戻る」で、前のスレッドが開き直さないように）。
       const opening = threadId === null
       const pushed = pushedThreadRef.current
+      const live = liveJump()
       // 本流の途中を見ているときは、at を残す（スレッドを閉じたら、同じ途中に戻る。Q-239）。
-      const keepAt = convId === conversationId && jumpAt !== null ? `at=${jumpAt}&` : ''
-      navigate(`/w/${workspaceId}/c/${convId}?${keepAt}thread=${messageId}`, { replace: !opening })
+      const keepAt = convId === conversationId && live.at !== null ? `at=${live.at}&` : ''
+      // 場所の印（location.state）にも「足した 1 件」を残す（Q-295）。読み込み直すと上の覚え（pushedThreadRef）は消えるが、
+      // 印は履歴の 1 件ごとに残るので、読み込み直したあとの「閉じる」（スマホの幅の「←」）も、正しく 1 つ戻れる。
+      // 別のスレッドへ置き換えるときは、同じ会話の中でだけ印を引きつぐ（1 つ前は、まだその会話）。
+      // 「一覧から来た」の印は、足した 1 件には付けない（その 1 つ前は会話であって、一覧ではない。付けると、そこから
+      // 全員のチャンネルへ置き換えたときに、「←」が 1 つ戻って、消えた会話に着く）。会話へ戻ると、会話の 1 件の印が使われる。
+      // 足していない置き換え（直接開いたスレッドから別のスレッドへ）は、今の 1 件の印を引きつぐ。
+      const keepPushed = opening || (convId === conversationId && threadPushedHere(live.state))
+      navigate(`/w/${workspaceId}/c/${convId}?${keepAt}thread=${messageId}`, {
+        replace: !opening,
+        state: keepPushed ? { threadPushed: true } : carryFromList(live.state, null),
+      })
       if (opening) {
         pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
       } else if (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) {
@@ -814,10 +997,17 @@ function WorkspaceView({
         pushedThreadRef.current = { conversationId: convId, threadId: messageId, key: null }
       }
     },
-    [navigate, workspaceId, conversationId, threadId, location.key, jumpAt],
+    [navigate, workspaceId, conversationId, threadId, location.key, liveJump],
   )
+  // スマホの幅の「←」（スレッドの画面）を続けて 2 回押したときに、2 回目で何もしないための見張り（U-01。共通の部品）。
+  // 場所が変わったら忘れる（進むで同じ場所に戻ってきたら、また閉じられる）。
+  const closeOnce = useOncePerPlace()
   const closeThread = useCallback(
     (convId: number) => {
+      // 続けて 2 回押した（1 回目の移り先へ向かっている途中）。2 つ戻らないように、何もしない（画面設計書 4.2）。
+      if (!closeOnce.claim()) {
+        return
+      }
       const opener = openerRef.current
       openerRef.current = null
       // 押したボタンが、この会話のものなら、そこへ戻す。リンクから開いたなど、ないときは、決めた順の行き先へ。
@@ -827,7 +1017,12 @@ function WorkspaceView({
           : { messageId: null, from: 'thread' }
       const pushed = pushedThreadRef.current
       pushedThreadRef.current = null
-      if (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) {
+      const live = liveJump()
+      const pushedHere =
+        (pushed !== null && pushed.conversationId === convId && pushed.threadId === threadId && pushed.key === location.key) ||
+        // 読み込み直したあとなど、上の覚えが消えていても、場所の印が「足した 1 件」なら同じ（Q-295）。
+        (convId === conversationId && threadPushedHere(live.state))
+      if (pushedHere) {
         // 今の場所は、開いたときに履歴に足した 1 件そのもの（同じ URL の別の 1 件ではない）。1 つ戻って閉じる
         // （置き換えると、履歴に同じ場所が 2 つ並び、閉じたあとの「戻る」が何も変えない）。
         navigate(-1)
@@ -835,16 +1030,200 @@ function WorkspaceView({
         // リンク・読み込み直し・履歴のメニューで飛んで開いた（1 つ前が、この会話とは限らない）。置き換えて閉じる。
         // thread と thread_at だけを外し、本流の at は残す（本流は途中のまま。Q-239）。
         // 自分で外すので、本流の列は作り直さない（jumpSettled ではないが、at は変わらないので作り直しにならない）。
-        const keepAt = convId === conversationId && jumpAt !== null ? `?at=${jumpAt}` : ''
-        navigate(`/w/${workspaceId}/c/${convId}${keepAt}`, { replace: true })
+        const keepAt = convId === conversationId && live.at !== null ? `?at=${live.at}` : ''
+        // 「一覧から来た」の印は引きつぐ（画面設計書 4.2）。
+        navigate(`/w/${workspaceId}/c/${convId}${keepAt}`, { replace: true, state: carryFromList(live.state, null) })
       }
     },
-    [navigate, workspaceId, threadId, location.key, conversationId, jumpAt],
+    [navigate, workspaceId, threadId, location.key, conversationId, liveJump, closeOnce],
   )
   // 閉じたあとのフォーカス（F-14「押したものが消えるとき」）：押したボタン → 本流のメッセージの枠 → 入力欄 → 会話の名前。
   // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、次の行き先へ。
   // 前の描画で出していたスレッド（「閉じる」を押さずに閉じたことに気づくため）。
   const shownThreadRef = useRef<number | null>(null)
+  // 最後にフォーカスのあったもの（消えたことに気づくため。下の「場所が替わって…」と、スレッドを閉じたときの処理が読む）。
+  const lastFocusRef = useRef<Element | null>(null)
+  // 画面を出すのと同じ瞬間に聞き始める（出た直後に入ったフォーカスを聞き逃さない）。
+  useLayoutEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element) {
+        lastFocusRef.current = event.target
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
+
+  // ---- 同じ部品（Q-296） ----
+  // 置き場が形ごとに違う部品（印 data-twin：「←」、読み込み中の「ワークスペースを選ぶ」と一覧の列の名前のボタン）は、
+  // 場所（URL）が同じまま形だけ変わると（確かめの途中 → 会話、読み込み中 → 読めた）、作り直される。
+  // フォーカスがあったまま消えたら、新しく出た同じ印の、見えている部品へ移す（行き場をなくさない）。
+  // 場所が変わったとき（「←」を押した・戻る）は、その画面の行き先の決まり（下の「場所が替わって…」・F-11）に任せる。
+  // 退出の画面は、自分で見出しへ移す（子の処理が先に動くので、ここでは「行き場をなくした」にならない）。
+  const twinFocusRef = useRef<{ el: HTMLElement; locationKey: string } | null>(null)
+  // 今の場所の印（フォーカスが入った瞬間に読むための写し）。
+  const locationKeyRef = useRef(location.key)
+  useLayoutEffect(() => {
+    locationKeyRef.current = location.key
+  })
+  // 聞き始めるのは、画面を出すのと同じ瞬間（useLayoutEffect）。useEffect だと、出た直後に入ったフォーカスを聞き逃す。
+  useLayoutEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      twinFocusRef.current =
+        target instanceof HTMLElement && target.dataset.twin !== undefined ? { el: target, locationKey: locationKeyRef.current } : null
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const target = event.target
+      if (event.relatedTarget !== null || twinFocusRef.current?.el !== target || !(target instanceof HTMLElement)) {
+        return
+      }
+      // 行き先なしで外れた：人が何もない所を押した（部品は残る）か、部品が消えた（消えるときに合図を出すブラウザがある）。
+      // 今の処理が終わった時点でまだ画面にあれば、人が自分で離れたので忘れる（あとで作り直されても、フォーカスを奪わない）。
+      // （ここでは focus() を呼ばない。覚えを消すだけ。）
+      queueMicrotask(() => {
+        if (target.isConnected && twinFocusRef.current?.el === target) {
+          twinFocusRef.current = null
+        }
+      })
+    }
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('focusout', onFocusOut)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', onFocusOut)
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const last = twinFocusRef.current
+    if (last === null || last.el.isConnected) {
+      return
+    }
+    // ここまで来たら、覚えていた部品は消えている。移しても移さなくても、覚えは今回で終わり。
+    twinFocusRef.current = null
+    const active = document.activeElement
+    if (last.locationKey !== location.key || (active !== null && active !== document.body && active.isConnected)) {
+      // 場所が変わった（ほかの決まりに任せる）・もうほかの所にフォーカスがある（奪わない）。
+      return
+    }
+    const twin = [...document.querySelectorAll<HTMLElement>(`[data-twin="${last.el.dataset.twin}"]`)].find(
+      (el) => el.closest('[hidden]') === null,
+    )
+    if (twin !== undefined) {
+      twin.focus()
+      return
+    }
+    // 見えている同じ部品がない（例：会話の場所で読み込みが終わった。名前のボタンは、隠れた一覧の列の中）。
+    // 行き場をなくさないよう、今出ている画面の見出しへ。
+    focusScreenTop()
+  })
+
+  // ---- 一覧の行が消えたとき（F-11・Q-301） ----
+  // 一覧の列の行（チャンネル・DM のリンク）にフォーカスがあるまま、ほかの人の操作でその行が消えた
+  // （チャンネルが消された・ほかのタブで抜けた・入った＝「ほかのチャンネル」から移った）ときは、
+  // 同じまとまりの次の行 → 前の行 → まとまりの見出しへ移す。
+  // まとまりは、見出しごとの行の並び（ul）：「チャンネル」（入っている）・「ほかのチャンネル」・「ダイレクトメッセージ」。
+  // 「チャンネル」の最後の行が消えても、「ほかのチャンネル」の先頭へは飛ばない（別のまとまり）。
+  // 覚えるのは、まとまり（nav の名前と、その中の何番目の ul か）と、その中で何番目の行だったか。消えたあと、同じ番目にある行が「次の行」になる。
+  // 行が 1 つもなくなったら、まとまりの見出し（「ほかのチャンネル」は 0 行で見出しごと消えるので、上の「チャンネル」）。
+  // 開いていた会話の行が別のまとまりへ移っただけ（会話は開いたまま）なら、移った先の同じ行へ。
+  // 本当に消えたとき（全員のチャンネルへ移る）は、S-05「知らせの枠と、フォーカス」の決まり（知らせの文へ）に任せる。
+  // 一覧の読み直しで行が消えるのは、移る前（場所がまだ同じ）なので、消えた行が開いている会話かどうかで見分ける。
+  const listRowFocusRef = useRef<{
+    el: HTMLElement
+    nav: string
+    group: number
+    index: number
+    href: string
+    locationKey: string
+  } | null>(null)
+  useLayoutEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      const nav = target instanceof HTMLElement ? target.closest<HTMLElement>('.ws-list nav[aria-label]') : null
+      const list = target instanceof HTMLElement ? target.closest<HTMLElement>('ul') : null
+      if (!(target instanceof HTMLAnchorElement) || nav === null || list === null || !nav.contains(list)) {
+        listRowFocusRef.current = null
+        return
+      }
+      const rows = [...list.querySelectorAll<HTMLElement>(':scope > li > a')]
+      listRowFocusRef.current = {
+        el: target,
+        nav: nav.getAttribute('aria-label') ?? '',
+        group: [...nav.querySelectorAll('ul')].indexOf(list as HTMLUListElement),
+        index: rows.indexOf(target),
+        href: target.getAttribute('href') ?? '',
+        locationKey: locationKeyRef.current,
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
+  useLayoutEffect(() => {
+    const last = listRowFocusRef.current
+    if (last === null || last.el.isConnected) {
+      return
+    }
+    listRowFocusRef.current = null
+    const active = document.activeElement
+    if (last.locationKey !== location.key || (active !== null && active !== document.body && active.isConnected)) {
+      // 場所が変わった（ほかの決まりに任せる）・もうほかの所にフォーカスがある（奪わない）。
+      return
+    }
+    if (last.href === location.pathname) {
+      // 開いている会話の行。会話は開いたまま、行だけが別のまとまりへ移った（ほかのタブで、開いている公開チャンネルに
+      // 入った・抜けた）ときは、移った先の同じ行へ（Q-301）。
+      const same = [...document.querySelectorAll<HTMLElement>('.ws-list nav[aria-label]')]
+        .filter((n) => n.closest('[hidden]') === null)
+        .flatMap((n) => [...n.querySelectorAll<HTMLAnchorElement>('ul > li > a')])
+        .find((a) => a.getAttribute('href') === last.href)
+      if (same !== undefined) {
+        same.focus()
+        return
+      }
+      // 本当に消えた（チャンネルが消された・プライベートを抜けた）：このあと全員のチャンネルへ移るので、
+      // S-05 の決まり（知らせの文へ）に任せる。
+      return
+    }
+    const nav = [...document.querySelectorAll<HTMLElement>('.ws-list nav[aria-label]')].find(
+      (n) => n.getAttribute('aria-label') === last.nav && n.closest('[hidden]') === null,
+    )
+    if (nav === undefined) {
+      // 一覧の列ごと見えなくなった（ほかの決まりに任せる。見張りが行き場のなさを見つける）。
+      return
+    }
+    // 同じまとまり（同じ番目の ul）の行。まとまりごと消えた（「ほかのチャンネル」が 0 行）なら、行はない。
+    const list = nav.querySelectorAll('ul')[last.group]
+    const rows = list === undefined ? [] : [...list.querySelectorAll<HTMLElement>(':scope > li > a')]
+    // 同じ番目＝消えた行の次の行。末尾だったなら、最後の行＝前の行。1 つもなければ、まとまりの見出し
+    // （nav の最初の見出し＝「チャンネル」「ダイレクトメッセージ」）。
+    const next = rows[Math.min(Math.max(last.index, 0), rows.length - 1)] ?? nav.querySelector<HTMLElement>('h2')
+    next?.focus()
+  })
+  // フォーカスのあった知らせの文が、画面ごと消えた・隠れたとき、同じ知らせの、今見えている枠へ移す（画面設計書 4.4）。
+  // スマホの幅では、知らせの枠は今出ている画面の一番上にあるので、画面が替わると、枠も別の所に作り直される。
+  // 例：スレッドの画面で、開いていたチャンネルが消えた → 知らせはまずスレッドの画面の上に出てフォーカスが移り、
+  // そのあと全員のチャンネルへ移るので、スレッドの画面ごと文が消える。放っておくと、行き場をなくしたフォーカスを
+  // 「スレッドを閉じたとき」の処理が入力欄へ移してしまい、何が起きたかが読み上げられない。
+  // 移したら true。
+  const refocusMovedNotice = useCallback((): boolean => {
+    const active = document.activeElement
+    const lostOrHidden = active === null || active === document.body || !active.isConnected || active.closest('[hidden]') !== null
+    const last = lastFocusRef.current
+    if (!lostOrHidden || !(last instanceof HTMLElement)) {
+      return false
+    }
+    const key = last.dataset.notice
+    if (key === undefined || (last.isConnected && last.closest('[hidden]') === null)) {
+      return false
+    }
+    const again = [...document.querySelectorAll<HTMLElement>(`[data-notice="${key}"]`)].find((el) => el !== last && el.closest('[hidden]') === null)
+    if (again === undefined) {
+      return false
+    }
+    again.focus()
+    return true
+  }, [])
   useLayoutEffect(() => {
     const wasOpen = shownThreadRef.current
     shownThreadRef.current = threadId
@@ -854,6 +1233,11 @@ function WorkspaceView({
     // 閉じた（「閉じる」・Esc・ブラウザの「戻る」・ほかの会話へ移った）。足した履歴は、もう戻す相手ではない。
     pushedThreadRef.current = null
     let target = returnFocusRef.current
+    if (target === null && wasOpen !== null && refocusMovedNotice()) {
+      // 知らせの文にフォーカスがあるまま、スレッドの画面ごと閉じた（上の refocusMovedNotice が、同じ知らせの今見える枠へ移した）。
+      openerRef.current = null
+      return
+    }
     if (target === null && wasOpen !== null) {
       // 「閉じる」を押さずに閉じた（ブラウザの「戻る」など）。フォーカスが列ごと消えて行き場をなくしたときだけ、同じ行き先へ移す
       // （ほかの会話のリンクを押して移った・知らせの枠へ移した、などでフォーカスがほかにあるときは、奪わない）。
@@ -887,17 +1271,28 @@ function WorkspaceView({
   // フォーカスのあった行・入力欄が消えて、フォーカスがどこにもなくなる。そのときだけ、会話の名前（見出し）へ移す。
   // 一覧の列のリンクを押して移ったときは、押したリンクにフォーカスが残るので、何もしない。
   // スレッドを閉じたときの行き先（すぐ上）を先に決めたいので、その layout effect より後に置く（同じ部品の中では、宣言の順に動く）。
-  const lastFocusRef = useRef<Element | null>(null)
-  useEffect(() => {
-    const onFocusIn = (event: FocusEvent) => {
-      if (event.target instanceof Element) {
-        lastFocusRef.current = event.target
+  // 最後にフォーカスのあったもの（lastFocusRef）は、スレッドを閉じたときの処理も読むので、その前で宣言している。
+  // スマホの幅で、前の描画まで開いていた会話（一覧の画面に戻ったときに、その行へフォーカスを戻すため。画面設計書 4.2）。
+  const focusConvRef = useRef<number | null>(conversationId)
+  useLayoutEffect(() => {
+    const prevConv = focusConvRef.current
+    focusConvRef.current = conversationId
+    if (narrow) {
+      const active = document.activeElement
+      const lost = active === null || active === document.body || !active.isConnected
+      const hidden = active !== null && active.closest('[hidden]') !== null
+      if (conversationId === null && !searching && (lost || hidden)) {
+        // 一覧の画面に戻った（「←」・ブラウザの「戻る」）。今まで開いていた会話の一覧の行へ（なければ、ワークスペースの名前の見出しへ）。
+        const row = prevConv === null ? null : document.querySelector<HTMLElement>(`.ws-list a[href="/w/${workspaceId}/c/${prevConv}"]`)
+        ;(row ?? workspaceHeadingRef.current)?.focus()
+        return
+      }
+      if (hidden) {
+        // 押した一覧の行・会話の中のボタンが、画面が変わって隠れた（一覧 → 会話、など）。今出ている画面の見出しへ。
+        focusScreenTop()
+        return
       }
     }
-    document.addEventListener('focusin', onFocusIn)
-    return () => document.removeEventListener('focusin', onFocusIn)
-  }, [])
-  useLayoutEffect(() => {
     const last = lastFocusRef.current
     // 最後にフォーカスのあったものがまだ画面にある・ほかの所にフォーカスがある（列の中の部品が自分で移した）ときは、触らない。
     if (last === null || last.isConnected) {
@@ -914,19 +1309,59 @@ function WorkspaceView({
       // スマホの幅で、会話の列が隠れて、スレッドの列だけが出ているときは、スレッドの見出しへ。
       document.querySelector<HTMLElement>('.ws-thread h2')?.focus()
     }
+    // 場所が替わったときだけ動かす。conversationId・searching は場所といっしょに変わり、workspaceId はこの部品の中で変わらない。
+    // narrow（幅）が変わったときのフォーカスは、別の処理（画面設計書 4.6）が受け持つ。ここで幅の変化にも動くと、
+    // 開いたままの窓・ワークスペースの一覧の中のフォーカスを、見出しへ取り上げてしまう。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key])
 
   // 全員のチャンネルへ移す（開いていたチャンネルが消えた・抜けた）。notice は、そのときに出した知らせ。
+  // スレッドの 1 件から全員のチャンネルへ移るとき、1 つ戻ったあとに置き換える先（下の goGeneral）。
+  const generalAfterPopRef = useRef<string | null>(null)
   const goGeneral = useCallback(
     (notice: ChannelNotice) => {
       // 移ったあとに、消えたチャンネルを「開いていた」と見続けない。
       shownRef.current = null
       focusNoticeRef.current = `${notice.kind}:${notice.conversationId}`
       const generalId = generalIdRef.current
-      navigate(generalId === null ? `/w/${workspaceId}` : `/w/${workspaceId}/c/${generalId}`, { replace: true })
+      const target = generalId === null ? `/w/${workspaceId}` : `/w/${workspaceId}/c/${generalId}`
+      if (threadPushedHere(searchRef.current.state)) {
+        // スレッドを開いて足した 1 件にいる（1 つ前は、消えた会話の 1 件）。先に 1 つ戻って、その会話の 1 件を全員のチャンネルに置き換える。
+        // 今の 1 件だけを置き換えると、履歴に消えた会話が残り、「←」・ブラウザの「戻る」が、消えた会話に着く。
+        // 戻り終わったら、下の layout effect が置き換える（そのときの場所の印＝会話の 1 件の「一覧から来た」を引きつぐ）。
+        generalAfterPopRef.current = target
+        navigate(-1)
+        return
+      }
+      // 「一覧から来た」の印は引きつぐ（画面設計書 4.2。今の場所の写しから読む）。
+      navigate(target, { replace: true, state: carryFromList(searchRef.current.state, null) })
     },
     [navigate, workspaceId],
   )
+  // ---- 一覧の場所だった 1 件（画面設計書 4.6） ----
+  // PC の幅で /w/3 に着くと、最後の会話へ置き換わる（その 1 件に listPlace の印）。スマホの幅で「戻る」「進む」で
+  // その 1 件に着いたら、もとの一覧の画面に戻す（会話のままだと、その先の会話の「一覧から来た」の「←」が、1 つ戻って
+  // 一覧ではなく会話に着く）。狭めただけ（今いる 1 件）のときは、開いている会話のまま。
+  useLayoutEffect(() => {
+    const state = location.state as { listPlace?: unknown } | null
+    if (narrow && navigationType === 'POP' && conversationId !== null && state?.listPlace === true) {
+      navigate(`/w/${workspaceId}`, { replace: true })
+    }
+    // 場所が替わったときだけ見る。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key])
+
+  // 上で 1 つ戻ったあと、着いた 1 件を全員のチャンネルに置き換える。
+  useLayoutEffect(() => {
+    const target = generalAfterPopRef.current
+    if (target === null) {
+      return
+    }
+    generalAfterPopRef.current = null
+    navigate(target, { replace: true, state: carryFromList(location.state, null) })
+    // 1 つ戻り終わった（場所が替わった）ときだけ動かす。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key])
 
   // ---- 見回り：一覧から消えたのに、書きかけが残っているチャンネル ----
   // 開いていなかったチャンネルが削除された・ほかのタブでプライベートから抜けた・読み込み直す前に消えていた、
@@ -985,6 +1420,17 @@ function WorkspaceView({
   // ---- DM を始める（F-12・Q-126） ----
   const [startDmOpen, setStartDmOpen] = useState(false)
   const startDmButtonRef = useRef<HTMLButtonElement>(null)
+  // ブラウザの「戻る」「進む」で、ほかの場所（パス）へ移ったら、窓も一緒に閉じる（窓だけを閉じる作りにはしない。画面設計書 4.6・4.8）。
+  // アプリが自分で移したとき（スマホの幅の一覧の画面のまま広げて、最後の会話へ移る、など）と、
+  // 場所の中の印（?at= を外す、など）が変わっただけのときは閉じない（4.8 表 2：広げても窓は残す）。描く途中で前の値と比べて合わせる。
+  const navigationType = useNavigationType()
+  const [dialogPath, setDialogPath] = useState(location.pathname)
+  if (dialogPath !== location.pathname) {
+    setDialogPath(location.pathname)
+    if (startDmOpen && navigationType === 'POP') {
+      setStartDmOpen(false)
+    }
+  }
   const closeStartDm = useCallback(() => {
     setStartDmOpen(false)
     // 閉じたら、フォーカスを「+」へ戻す。
@@ -1120,12 +1566,13 @@ function WorkspaceView({
   }, [probeDmId, probeDmName, user.id, workspaceId])
   const notFound =
     state.status === 'notFound' ||
+    // 会話のない場所（/w/3）で開ける会話が 1 つもないときは、「見つかりません」にせず一覧の画面のまま出す
+    // （チャンネルを作る「+」・DM を始める「+」から進める。全員のチャンネルには必ず入っているので、普通は起きない）。
     (state.status === 'ready' &&
-      ((conversationId === null && !searching && general === null && visible.length === 0) ||
-        (conversationId !== null &&
-          conversation === null &&
-          dm === null &&
-          currentProbeForNotFound?.status === 'notFound')))
+      conversationId !== null &&
+      conversation === null &&
+      dm === null &&
+      currentProbeForNotFound?.status === 'notFound')
   // 画面に出すのと同じタイミング（useLayoutEffect）で知らせる。あとから知らせると、列が一瞬、横に出る。
   useLayoutEffect(() => {
     onNotFoundChange(notFound)
@@ -1137,8 +1584,24 @@ function WorkspaceView({
     setRetrying(false)
   }
 
+  // スマホの幅の、名前を出せない画面（退出・読み込めなかった・見つからないワークスペース）の上の
+  // 「ワークスペースを選ぶ」（画面設計書 4.1・4.3）。PC の幅では、ワークスペースの列があるので出さない。
+  const pickWorkspace = narrow ? (
+    <div className="ws-switch-row">
+      <WorkspaceSwitcher currentId={workspaceId} name={null} onOpenChange={onSwitcherOpenChange} />
+    </div>
+  ) : null
+
+  // 画面の形ごとの部品は、決まった名前（key）で並べる（Q-296。Slots の説明を参照）。
+  // 名前：pick＝「ワークスペースを選ぶ」の行、gone＝退出の画面、not-found＝見つかりません、list＝一覧の列、
+  // start-dm＝「DM を始める」の窓、main＝会話の列、thread＝スレッドの列、redirect＝移り先。
   if (state.status === 'notFound') {
-    return <NotFound />
+    return (
+      <Slots>
+        <Fragment key="pick">{pickWorkspace}</Fragment>
+        <NotFound key="not-found" />
+      </Slots>
+    )
   }
 
   const noticeBoxes =
@@ -1160,8 +1623,8 @@ function WorkspaceView({
             name={knownWorkspaceName(user.id, id)}
             onClosed={() => {
               setLeftDrafts((prev) => prev.filter((x) => x !== id))
-              // 押したボタンは消える。フォーカスを、会話の名前へ移す。会話を開いていないときは、会話の列へ。
-              ;(mainHeadingRef.current ?? mainRef.current)?.focus()
+              // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す（画面設計書 4.4）。
+              focusScreenTop()
             }}
           />
         ))}
@@ -1170,119 +1633,200 @@ function WorkspaceView({
 
   // 検索の場所の条件（S-06）。形が合わないときは、外して置き換える（S-06「場所と入り口」。戻るの履歴は増やさない）。
   const search = searching ? parseSearchConditions(searchParams) : null
-  if (search !== null && search.cleaned !== null && state.status !== 'gone') {
-    return <Navigate to={`/w/${workspaceId}/search${search.cleaned === '' ? '' : `?${search.cleaned}`}`} replace state={location.state} />
+  // 移る部品は、画面の中身を描いたまま redirect の場所に置く（Navigate だけを返すと、中身がまるごと外れ、
+  // 一覧の検索の欄に打ちかけた文字などが黙って消える）。移るまでの 1 回は、検索の画面だけ描かない
+  // （形の崩れた条件のまま探し、移ったあとにもう一度探すことになるため）。
+  const searchRedirect =
+    search !== null && search.cleaned !== null && state.status !== 'gone' ? (
+      <Navigate to={`/w/${workspaceId}/search${search.cleaned === '' ? '' : `?${search.cleaned}`}`} replace state={location.state} />
+    ) : null
+
+  // ---- スマホの幅の「←」（画面設計書 4.1・4.2） ----
+  // 横の数字：このワークスペースのほかの会話の「DM の未読＋メンション」。未読をまだ読めていないときは出さない（null）。
+  let otherBadge: number | null = null
+  if (unreadState.status === 'ready') {
+    const others = new Map(unreadHere ?? [])
+    if (conversationId !== null) {
+      others.delete(conversationId)
+    }
+    otherBadge = workspaceSummary(others).badgeCount
   }
+  const backButton = narrow ? <BackToList workspaceId={workspaceId} badgeCount={otherBadge} /> : null
+  // 見出しのない画面（検索の結果・削除されたチャンネルの場所・確かめの途中など）は、「←」だけの行を、知らせの枠のすぐ下に置く。
+  // 会話の列のどの形でも、知らせの枠は key「notices」、この行は key「back」で置く（Q-296）。位置で見分けると、会話の画面と
+  // 確かめの途中の画面を行き来したときに、React が知らせの枠を作り直し、中の書きかけの文やフォーカスが消える。
+  // 会話の画面では「←」は見出しの中にあるので、行き来すると「←」は作り直される。フォーカスがあったら、新しい「←」へ移す（下の「同じ部品」）。
+  const backRow = narrow ? <div className="ws-back-row">{backButton}</div> : null
+  // 知らせの枠を、会話の列の上に出すか（スマホの幅の一覧の画面・スレッドの画面では、その画面の上に出す。4.4）。
+  let mainNotices = noticeBoxes
 
   let content
   if (state.status === 'gone') {
     // キックされた・やめた（Q-85）。一覧の列と会話の列の代わりに、退出の画面を出す。
     content = (
-      <LeftWorkspaceView
-        userId={user.id}
-        workspaceId={workspaceId}
-        reason={state.reason}
-        name={state.name}
-        knownChannels={state.known}
-        onStillMember={load}
-      />
+      <Slots>
+        <Fragment key="pick">{pickWorkspace}</Fragment>
+        <LeftWorkspaceView
+          key="gone"
+          userId={user.id}
+          workspaceId={workspaceId}
+          reason={state.reason}
+          name={state.name}
+          knownChannels={state.known}
+          onStillMember={load}
+        />
+      </Slots>
     )
   } else if (search !== null && (state.status === 'loading' || state.status === 'error')) {
     // 検索の場所で、一覧（ワークスペースの中身）をまだ読んでいる・読めなかった（S-06「上のまとまり：条件」）。
     // 探すのは一覧を待たずに始めるので、検索の画面は出したままにし、一覧の列の場所に「読み込んでいます…」か
     // 「もう一度試す」を出す（S-05 の一覧の列と同じ出し方・同じ読み直し）。選ぶ箱は「読み込んでいます…」のまま。
-    // 読めたあとと同じ並び（一覧の列・会話の列・スレッドの列の場所）に置き、読めたときに検索の画面を作り直さない（探し直さない）。
+    // 読めたあとと同じ名前（key）で置き、読めたときに検索の画面・検索の入力を作り直さない（探し直さない・打ちかけの文字を消さない）。
     content = (
-      <>
-        {/* 一覧の列は、読めたあとと同じ並び（1 つ目＝名前の行の場所、2 つ目＝検索の入力）にする。
-            並びが違うと、読めたときに検索の入力が作り直され、打ちかけの文字が黙って消える。 */}
-        <aside className="ws-list">
-          {state.status === 'error' ? (
-            <div className="ws-name-row ws-notice">
-              <p role="alert" className="alert-box">
-                {loadFailureMessage(state.failure)}
-              </p>
-              <button type="button" className="secondary" onClick={retry}>
-                もう一度試す
-              </button>
-            </div>
-          ) : (
-            <div className="ws-name-row ws-notice">
-              <p role="status" className="sub">
-                読み込んでいます…
-              </p>
-              {retrying && (
-                <button type="button" className="secondary" onClick={retry} aria-disabled="true">
-                  読み込んでいます…
+      <Slots>
+        {/* スマホの幅では、検索の結果の画面だけを出す（一覧の列は隠す。画面設計書 4.1）。読めなかった理由は、下の会話の列の上に出す。 */}
+        <aside key="list" className="ws-list" hidden={narrow}>
+          <Fragment key="name-row">
+            {state.status === 'error' ? (
+              <div className="ws-name-row ws-notice">
+                <p role="alert" className="alert-box">
+                  {loadFailureMessage(state.failure)}
+                </p>
+                <button type="button" className="secondary" onClick={retry}>
+                  もう一度試す
                 </button>
-              )}
-            </div>
-          )}
-          <SearchEntry workspaceId={workspaceId} />
+              </div>
+            ) : (
+              <div className="ws-name-row ws-notice">
+                <p role="status" className="sub">
+                  読み込んでいます…
+                </p>
+                {retrying && (
+                  <button type="button" className="secondary" onClick={retry} aria-disabled="true">
+                    読み込んでいます…
+                  </button>
+                )}
+              </div>
+            )}
+          </Fragment>
+          <SearchEntry key="search-entry" workspaceId={workspaceId} fromList={narrow} />
         </aside>
-        <section className="ws-main ws-search-main" ref={mainRef} tabIndex={-1}>
-          {noticeBoxes}
-          <SearchPane
-            userId={user.id}
-            workspaceId={workspaceId}
-            conditions={search.conditions}
-            joinedChannels={NO_CHANNELS}
-            otherChannels={NO_CHANNELS}
-            dms={NO_DMS}
-            listsLoading
-            onWorkspaceStale={load}
-          />
-        </section>
-        {null}
-      </>
+        <Fragment key="main">
+          <section className="ws-main ws-search-main" ref={mainRef} tabIndex={-1}>
+            <Fragment key="notices">{mainNotices}</Fragment>
+            <Fragment key="back">{backRow}</Fragment>
+            <Fragment key="load-error">
+              {narrow && state.status === 'error' && (
+                // スマホの幅では一覧の列が隠れているので、読めなかった理由と「もう一度試す」をここに出す
+                // （選ぶ箱が「読み込んでいます…」のまま止まって見え、理由が分からない、を作らない）。
+                <div className="ws-notice">
+                  <p role="alert" className="alert-box">
+                    {loadFailureMessage(state.failure)}
+                  </p>
+                  <button type="button" className="secondary" onClick={retry}>
+                    もう一度試す
+                  </button>
+                </div>
+              )}
+            </Fragment>
+            <Fragment key="search">
+              {searchRedirect === null && (
+                <SearchPane
+                  userId={user.id}
+                  workspaceId={workspaceId}
+                  conditions={search.conditions}
+                  joinedChannels={NO_CHANNELS}
+                  otherChannels={NO_CHANNELS}
+                  dms={NO_DMS}
+                  listsLoading
+                  onWorkspaceStale={load}
+                />
+              )}
+            </Fragment>
+          </section>
+        </Fragment>
+        <Fragment key="redirect">{searchRedirect}</Fragment>
+      </Slots>
     )
   } else if (state.status === 'loading') {
+    // スマホの幅では、上に「ワークスペースを選ぶ」（読めなかったときと同じ名前 pick で置き、ボタンを作り直さない。4.1）。
     content = retrying ? (
-      // 「もう一度試す」を押したあと。下の「読めなかった」と同じ形（文 1 つとボタン 1 つ）にして、
+      // 「もう一度試す」を押したあと。下の「読めなかった」と同じ形（文 message とボタン retry）にして、
       // React が同じボタンをそのまま使うようにする（フォーカスがボタンに残る）。
-      <section className="ws-main ws-notice">
-        <p role="status" className="sub">
-          読み込んでいます…
-        </p>
-        <button type="button" className="secondary" onClick={retry} aria-disabled="true">
-          読み込んでいます…
-        </button>
-      </section>
+      <Slots>
+        <Fragment key="pick">{pickWorkspace}</Fragment>
+        <Fragment key="main">
+          <section className="ws-main ws-notice">
+            <p key="message" role="status" className="sub">
+              読み込んでいます…
+            </p>
+            <button key="retry" type="button" className="secondary" onClick={retry} aria-disabled="true">
+              読み込んでいます…
+            </button>
+          </section>
+        </Fragment>
+      </Slots>
     ) : (
-      <section className="ws-main ws-notice">
-        <p role="status" className="sub">
-          読み込んでいます…
-        </p>
-      </section>
+      <Slots>
+        <Fragment key="pick">{pickWorkspace}</Fragment>
+        <Fragment key="main">
+          <section className="ws-main ws-notice">
+            <p key="message" role="status" className="sub">
+              読み込んでいます…
+            </p>
+          </section>
+        </Fragment>
+      </Slots>
     )
   } else if (state.status === 'error') {
     content = (
-      <section className="ws-main ws-notice">
-        <p role="alert" className="alert-box">
-          {loadFailureMessage(state.failure)}
-        </p>
-        <button type="button" className="secondary" onClick={retry}>
-          もう一度試す
-        </button>
-      </section>
+      <Slots>
+        <Fragment key="pick">{pickWorkspace}</Fragment>
+        <Fragment key="main">
+          <section className="ws-main ws-notice">
+            <p key="message" role="alert" className="alert-box">
+              {loadFailureMessage(state.failure)}
+            </p>
+            <button key="retry" type="button" className="secondary" onClick={retry}>
+              もう一度試す
+            </button>
+          </section>
+        </Fragment>
+      </Slots>
     )
   } else {
     const current = state.detail
-    if (conversationId === null && search === null) {
-      // 会話のない場所（/w/3）。このワークスペースで最後に開いていた会話へ移す。
-      // 覚えていない・その会話がもう一覧にない（消された・抜けた）ときは、全員のチャンネルへ。
+    // スマホの幅の一覧の画面（/w/3。画面設計書 4.1・Q-291）。PC の幅のように最後の会話へは移さず、一覧の列だけを出す。
+    // 最後に開いていた会話の覚え書きは変えない（会話を開いたときだけ覚える）。
+    // 会話のない場所（/w/3）。スマホの幅では一覧の画面（4.1）。PC の幅では、最後に開いていた会話へ移る
+    // （覚えていない・その会話がもう一覧にない（消された・抜けた）ときは、全員のチャンネルへ）。
+    // 移るまでの 1 回の描画も、一覧の画面と同じ形で描く（中身を外して <Navigate> だけを返すと、スマホの幅の一覧の画面で
+    // 広げたときに、打ちかけの検索の文字・「DM を始める」の窓（返事を待つ途中も）が黙って消える）。
+    // 移る部品（redirect）は、決まった名前 redirect で置く。
+    // 検索の条件の形が合わないときの移り先（上の searchRedirect）も、同じ場所に置く。
+    let redirect: ReactNode = searchRedirect
+    const onListPlace = conversationId === null && search === null
+    if (onListPlace && !narrow) {
       const remembered = readLastPlace(user.id).conversations[String(workspaceId)]
       const target = visible.find((c) => c.id === remembered) ?? dms.find((d) => d.id === remembered) ?? general ?? visible[0]
-      if (target === undefined) {
-        // 開ける会話が 1 つもない。全員のチャンネルには必ず入っているので、普通は起きない。
-        return <NotFound />
+      if (target !== undefined) {
+        // 置き換えた 1 件に「もとは一覧の場所」の印を付ける。あとで狭めて、「戻る」「進む」でこの 1 件に着いたら、
+        // 一覧の画面に戻す（下の「一覧の場所だった 1 件」。画面設計書 4.6）。
+        redirect = <Navigate to={`/w/${workspaceId}/c/${target.id}`} replace state={{ listPlace: true }} />
       }
-      return <Navigate to={`/w/${workspaceId}/c/${target.id}`} replace />
+      // 開ける会話が 1 つもないときは、一覧の画面のまま（全員のチャンネルには必ず入っているので、普通は起きない）。
     }
+    const listScreen = onListPlace
     const currentProbe = probe !== null && probe.id === conversationId ? probe : null
     if (conversation === null && dm === null && currentProbe?.status === 'notFound') {
       // このワークスペースの会話ではない（ほかのワークスペースの会話の番号・ない番号・入っていないプライベート）。
-      return <NotFound />
+      // スマホの幅では、会話の画面として出し、「←」で一覧へ戻れるようにする（画面設計書 4.1）。
+      return (
+        <Slots>
+          <Fragment key="back">{backRow}</Fragment>
+          <NotFound key="not-found" />
+        </Slots>
+      )
     }
 
     const joinedChannels = visible.filter((c) => c.joined)
@@ -1306,6 +1850,7 @@ function WorkspaceView({
         <li key={c.id}>
           <Link
             to={`/w/${workspaceId}/c/${c.id}`}
+            {...listLinkProps}
             aria-current={c.id === conversationId ? 'page' : undefined}
             className={unread ? 'ws-unread' : undefined}
           >
@@ -1349,6 +1894,8 @@ function WorkspaceView({
           parentId={threadId}
           canDeleteOthers={current.isOwner}
           onClose={() => closeThread(conversation.id)}
+          narrow={narrow}
+          notices={narrow ? noticeBoxes : null}
           onChannelsStale={load}
           onStartedDm={openStartedDm}
         />
@@ -1368,28 +1915,46 @@ function WorkspaceView({
           // DM のメッセージは、オーナーも消せない（F-12・F-13。会話の列と同じ）。
           canDeleteOthers={false}
           onClose={() => closeThread(dm.id)}
+          narrow={narrow}
+          notices={narrow ? noticeBoxes : null}
           onChannelsStale={load}
           onStartedDm={openStartedDm}
         />
       )
     }
 
+    // スマホの幅の一覧の画面・スレッドの画面では、知らせの枠をその画面の上に出す（会話の列には出さない。画面設計書 4.4）。
+    if (narrow && (listScreen || (thread !== null && search === null))) {
+      mainNotices = null
+    }
+
     let main
-    if (search !== null) {
+    if (listScreen) {
+      // スマホの幅の一覧の画面。会話の列もスレッドの列も出さない（/w/3 に thread があっても使わない。画面設計書 4.8）。
+      thread = null
+      main = null
+    } else if (search !== null) {
       // 検索の結果（S-06）。会話の列の場所に出す（Q-222）。スレッドの列は出さない。
       thread = null
       main = (
         <section className="ws-main ws-search-main" ref={mainRef} tabIndex={-1}>
-          {noticeBoxes}
-          <SearchPane
-            userId={user.id}
-            workspaceId={workspaceId}
-            conditions={search.conditions}
-            joinedChannels={joinedChannels}
-            otherChannels={otherChannels}
-            dms={dms}
-            onWorkspaceStale={load}
-          />
+          <Fragment key="notices">{mainNotices}</Fragment>
+          <Fragment key="back">{backRow}</Fragment>
+          {/* 読み込み途中の形と同じ名前 search で置く。違うと、ワークスペースを読めた瞬間に検索の画面が作り直され、
+              探し直しになり、フォーカスも失う。 */}
+          <Fragment key="search">
+            {searchRedirect === null && (
+              <SearchPane
+                userId={user.id}
+                workspaceId={workspaceId}
+                conditions={search.conditions}
+                joinedChannels={joinedChannels}
+                otherChannels={otherChannels}
+                dms={dms}
+                onWorkspaceStale={load}
+              />
+            )}
+          </Fragment>
         </section>
       )
     } else if (conversation !== null) {
@@ -1399,7 +1964,7 @@ function WorkspaceView({
       const hideMain = thread !== null && narrow
       main = (
         <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={hideMain}>
-          {noticeBoxes}
+          <Fragment key="notices">{mainNotices}</Fragment>
           {/* key に会話の番号を渡して、会話を切り替えたら、確かめ・エラーの表示を作り直す。 */}
           <ConversationHeader
             key={`header-${conversation.id}`}
@@ -1408,6 +1973,7 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
+            back={backButton}
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
@@ -1437,8 +2003,8 @@ function WorkspaceView({
       // DM でも、スマホの幅では、スレッドの列を会話の列の代わりに出す（上のチャンネルと同じ。Q-118・Q-124）。
       main = (
         <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={thread !== null && narrow}>
-          {noticeBoxes}
-          <DmHeader key={`dm-header-${dm.id}`} dm={dm} headingRef={mainHeadingRef} />
+          <Fragment key="notices">{mainNotices}</Fragment>
+          <DmHeader key={`dm-header-${dm.id}`} dm={dm} headingRef={mainHeadingRef} back={backButton} />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${dm.id}-${mainJumpToken}`}
@@ -1465,29 +2031,36 @@ function WorkspaceView({
       // 削除されたチャンネルの場所を、あとから開いた（Q-33）。一覧の列は出したまま、会話の列に知らせる。
       main = (
         <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
-          {noticeBoxes}
-          <p role="alert" className="alert-box">
+          <Fragment key="notices">{mainNotices}</Fragment>
+          <Fragment key="back">{backRow}</Fragment>
+          <p key="message" role="alert" className="alert-box">
             このチャンネルは削除されました。
           </p>
           {/* 残っている書きかけ。上の知らせの枠にもう出ているときは、2 つ並べない。 */}
-          {!notices.some((n) => n.conversationId === conversationId) && (
-            <Leftover userId={user.id} conversationId={conversationId} />
-          )}
-          {general !== null && (
-            <p>
-              <Link to={`/w/${workspaceId}/c/${general.id}`}>#{general.name} へ</Link>
-            </p>
-          )}
+          <Fragment key="leftover">
+            {!notices.some((n) => n.conversationId === conversationId) && (
+              <Leftover userId={user.id} conversationId={conversationId} />
+            )}
+          </Fragment>
+          <Fragment key="general">
+            {general !== null && (
+              <p>
+                <Link to={`/w/${workspaceId}/c/${general.id}`}>#{general.name} へ</Link>
+              </p>
+            )}
+          </Fragment>
         </section>
       )
     } else if (currentProbe?.status === 'error') {
       main = (
         <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
-          {noticeBoxes}
-          <p role="alert" className="alert-box">
+          <Fragment key="notices">{mainNotices}</Fragment>
+          <Fragment key="back">{backRow}</Fragment>
+          <p key="message" role="alert" className="alert-box">
             {loadFailureMessage(currentProbe.failure)}
           </p>
           <button
+            key="retry"
             type="button"
             className="secondary"
             onClick={() => {
@@ -1505,8 +2078,9 @@ function WorkspaceView({
       // サーバーに確かめている途中。
       main = (
         <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
-          {noticeBoxes}
-          <p role="status" className="sub">
+          <Fragment key="notices">{mainNotices}</Fragment>
+          <Fragment key="back">{backRow}</Fragment>
+          <p key="message" role="status" className="sub">
             読み込んでいます…
           </p>
         </section>
@@ -1514,28 +2088,39 @@ function WorkspaceView({
     }
 
     content = (
-      <>
-        <aside className="ws-list">
-          <div className="ws-name-row">
+      <Slots>
+        {/* スマホの幅では、一覧の画面のときだけ出す。会話の画面などでは、外さずに隠す
+            （「←」で戻ったときに、スクロールの位置と検索の入力が残るように。画面設計書 4.1）。 */}
+        <aside key="list" className="ws-list" hidden={narrow && !listScreen}>
+          {/* スマホの幅の一覧の画面の知らせの枠（4.4）。 */}
+          <Fragment key="notices">{listScreen ? noticeBoxes : null}</Fragment>
+          <div key="name-row" className="ws-name-row">
             {/* tabIndex -1：プログラムからフォーカスを移せる（「もう一度試す」で読めたあとの行き先）。 */}
             <h1 className="ws-name" ref={workspaceHeadingRef} tabIndex={-1}>
-              {current.workspace.name}
+              {/* スマホの幅では、名前を押すとワークスペースの一覧が出るボタンにする（4.3）。 */}
+              {narrow ? (
+                <WorkspaceSwitcher currentId={workspaceId} name={current.workspace.name} onOpenChange={onSwitcherOpenChange} />
+              ) : (
+                current.workspace.name
+              )}
             </h1>
             {/* 設定への入り口は、オーナーにだけ出す（S-07。本当の守りは、サーバーと設定の画面の側にある）。 */}
             {current.isOwner && (
-              <Link to={`/w/${workspaceId}/settings`} className="ws-settings-link">
+              // 「ワークスペースから来た」の印：設定の画面の「戻る」が、履歴を 1 つ戻る（Q-300）。
+              <Link to={`/w/${workspaceId}/settings`} state={FROM_WORKSPACE_STATE} className="ws-settings-link">
                 設定
               </Link>
             )}
           </div>
-          <SearchEntry workspaceId={workspaceId} />
-          <nav aria-label="チャンネル" className="ws-channels">
+          <SearchEntry key="search-entry" workspaceId={workspaceId} fromList={narrow} />
+          <nav key="channels" aria-label="チャンネル" className="ws-channels">
             <div className="ws-channels-head">
-              <h2>チャンネル</h2>
+              <h2 tabIndex={-1}>チャンネル</h2>
               {/* 「+」は、オーナーにだけ出す。上限のときも出したままにする（押すと設定の画面に移り、理由が分かる）。 */}
               {current.isOwner && (
                 <Link
                   to={`/w/${workspaceId}/settings#new-channel`}
+                  state={FROM_WORKSPACE_STATE}
                   className="ws-channel-add"
                   aria-label="チャンネルを作る"
                   title="チャンネルを作る"
@@ -1555,9 +2140,9 @@ function WorkspaceView({
               </>
             )}
           </nav>
-          <nav aria-label="ダイレクトメッセージ" className="ws-channels ws-dms">
+          <nav key="dms" aria-label="ダイレクトメッセージ" className="ws-channels ws-dms">
             <div className="ws-channels-head">
-              <h2>ダイレクトメッセージ</h2>
+              <h2 tabIndex={-1}>ダイレクトメッセージ</h2>
               <button
                 type="button"
                 className="ws-channel-add"
@@ -1583,6 +2168,7 @@ function WorkspaceView({
                     <li key={d.id}>
                       <Link
                         to={`/w/${workspaceId}/c/${d.id}`}
+                        {...listLinkProps}
                         aria-current={d.id === conversationId ? 'page' : undefined}
                         // 相手がいない DM は、薄い色にし、読み上げで分かるようにする（Q-129）。
                         className={classes.length > 0 ? classes.join(' ') : undefined}
@@ -1615,6 +2201,16 @@ function WorkspaceView({
               </ul>
             )}
           </nav>
+          {/* 自分のアバター・名前とステータスは、自分の設定の画面（S-08）への入り口（S-05「一覧の列」）。
+              ログアウトは、ここにも残す（S-08 にもある）。 */}
+          <div key="me" className="ws-me">
+            <SelfLink user={user} />
+            <LogoutButton />
+          </div>
+        </aside>
+        {/* 「DM を始める」の窓は、一覧の列の外に置く。スマホの幅に狭めて一覧の列が隠れても、窓は見えたまま
+            （フォーカスも窓の中のまま。画面設計書 4.6）。 */}
+        <Fragment key="start-dm">
           {startDmOpen && (
             <StartDmDialog
               workspaceId={workspaceId}
@@ -1627,16 +2223,12 @@ function WorkspaceView({
               onWorkspaceStale={load}
             />
           )}
-          {/* 自分のアバター・名前とステータスは、自分の設定の画面（S-08）への入り口（S-05「一覧の列」）。
-              ログアウトは、ここにも残す（S-08 にもある）。 */}
-          <div className="ws-me">
-            <SelfLink user={user} />
-            <LogoutButton />
-          </div>
-        </aside>
-        {main}
-        {thread}
-      </>
+        </Fragment>
+        <Fragment key="main">{main}</Fragment>
+        <Fragment key="thread">{thread}</Fragment>
+        {/* PC の幅で会話のない場所に着いたときの移り先（上の redirect）。中身を外さずに移る。 */}
+        <Fragment key="redirect">{redirect}</Fragment>
+      </Slots>
     )
   }
 
@@ -1727,9 +2319,11 @@ function SelfLink({ user }: { user: User }) {
 
 // 会話の列の上：名前・説明・メンバーの数・「チャンネルから抜ける」（画面設計書の S-05）。
 // DM の見出し（画面設計書の S-05「DM を開いているとき」）。相手の表示名と「@〇〇」。人数・抜けるは出さない。
-function DmHeader({ dm, headingRef }: { dm: DmItem; headingRef: RefObject<HTMLHeadingElement | null> }) {
+function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<HTMLHeadingElement | null>; back: ReactNode }) {
   return (
     <header className="ws-main-header">
+      {/* スマホの幅の「←」（画面設計書 4.1）。名前の左に置く。 */}
+      {back}
       <div className="ws-main-title">
         {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（押したボタンが消えたあとの行き先）。 */}
         <h2 ref={headingRef} tabIndex={-1}>
@@ -1747,6 +2341,7 @@ function ConversationHeader({
   headingRef,
   onChanged,
   onLeftPrivate,
+  back,
 }: {
   workspaceId: number
   conversation: Conversation
@@ -1755,6 +2350,8 @@ function ConversationHeader({
   onChanged: () => void
   // プライベートチャンネルから抜けたときに呼ぶ（外側が、全員のチャンネルに移して、知らせを出す）。
   onLeftPrivate: (left: Conversation) => void
+  // スマホの幅の「←」（PC の幅では null）。
+  back: ReactNode
 }) {
   const [confirming, setConfirming] = useState(false)
   const [leaving, setLeaving] = useState(false)
@@ -1893,6 +2490,8 @@ function ConversationHeader({
         }
       }}
     >
+      {/* スマホの幅の「←」（画面設計書 4.1）。名前の左に置く。 */}
+      {back}
       <div className="ws-main-title">
         {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる（押したボタンが消えたあとの行き先）。 */}
         <h2 ref={headingRef} tabIndex={-1}>
@@ -1985,19 +2584,9 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
         <ul>
           {state.workspaces.map((w) => {
             // 開いていないワークスペースの未読（F-41「ワークスペースの印」）。開いているものには出さない（一覧の列で分かる）。
-            const summary =
-              w.id === currentId || unreadState.status !== 'ready'
-                ? { unread: false, badgeCount: 0 }
-                : workspaceSummary(unreadState.byWorkspace.get(w.id))
-            // 数字は、DM の未読とチャンネルのメンションの合計（F-42「印とタイトル」）。
-            let label = w.name
-            if (summary.badgeCount >= 100) {
-              label = `${w.name}（DM の未読とメンション 99 件以上）`
-            } else if (summary.badgeCount > 0) {
-              label = `${w.name}（DM の未読とメンション ${summary.badgeCount} 件）`
-            } else if (summary.unread) {
-              label = `${w.name}（未読あり）`
-            }
+            // 決まりは workspaces/badges.ts の 1 か所（スマホの幅のワークスペースの一覧と同じ）。
+            const summary = otherWorkspaceSummary(w.id, currentId, unreadState)
+            const label = `${w.name}${summarySuffix(summary)}`
             return (
               <li key={w.id} className="ws-rail-item">
                 {/* 見える文字は最初の 1 文字だけなので、読み上げ・マウスを乗せたとき用に、名前を別に付ける。 */}

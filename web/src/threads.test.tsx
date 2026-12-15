@@ -1371,7 +1371,7 @@ describe('NAR：スマホの幅では、スレッドの列が会話の列の代�
     expect(screen.getByText('本文3')).not.toBeVisible()
   })
 
-  it('NAR-2 「スレッドを閉じる」で会話の列に戻る（入力欄・ほかのメッセージが出る）。フォーカスは押した「スレッドで返信」へ戻る（迷子にしない）', async () => {
+  it('NAR-2 「←」（会話へ戻る）で会話の列に戻る（入力欄・ほかのメッセージが出る）。フォーカスは押した「スレッドで返信」へ戻る（迷子にしない）', async () => {
     stubNarrowScreen()
     const user = userEvent.setup()
     await open()

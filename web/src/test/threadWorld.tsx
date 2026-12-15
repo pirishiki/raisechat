@@ -443,8 +443,9 @@ export function queryThreadColumn(): HTMLElement | null {
     if (parent === null || parent === document.body) {
       return el
     }
-    const hasMainBox = within(parent).queryByRole('textbox', { name: 'メッセージ' }) !== null
-    const hasShell = within(parent).queryByRole('button', { name: 'ログアウト' }) !== null
+    // 隠れているものも数える（スマホの幅では、会話の列と一覧の列が隠れたまま残る。画面設計書 4.1）。
+    const hasMainBox = within(parent).queryByRole('textbox', { name: 'メッセージ', hidden: true }) !== null
+    const hasShell = within(parent).queryByRole('button', { name: 'ログアウト', hidden: true }) !== null
     if (hasMainBox || hasShell) {
       return el
     }
@@ -592,8 +593,10 @@ export async function sendReply(user: User, text: string): Promise<HTMLElement> 
   return box
 }
 
+// スレッドを閉じるボタン。スマホの幅では「閉じる」を隠し、代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.2）。
 export function closeButton(): HTMLElement {
-  return within(threadColumn()).getByRole('button', { name: 'スレッドを閉じる' })
+  const col = threadColumn()
+  return within(col).queryByRole('button', { name: 'スレッドを閉じる' }) ?? within(col).getByRole('button', { name: '会話へ戻る' })
 }
 
 // 本流の入力欄。

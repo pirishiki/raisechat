@@ -13,30 +13,43 @@ import { loadFailureMessage } from '../lib/messages.ts'
 import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
 // ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は一番上に足した。
 export function MePage({ user }: { user: User }) {
   const navigate = useNavigate()
   const location = useLocation()
+  // 「戻る」を続けて 2 回押しても、動くのは 1 回だけ（U-01・Q-300。2 つ戻ってアプリの外へ出ない）。
+  const once = useOncePerPlace()
   return (
     <main className="settings-page">
       <h1>自分の設定</h1>
       <p>
-        {/* 前の画面へ。このアプリの中から来ていなければ（URL を直接開いた）、最初の画面へ。 */}
+        {/* 前の画面へ。このアプリの中から来ていなければ（URL を直接開いた）、今の場所を最初の画面「/」に置き換える（U-01・Q-328）。 */}
         <Link
           to="/"
           onClick={(e) => {
+            // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、ブラウザに任せる（この画面は移らないので、覚えない）。
+            if (!isPlainLeftClick(e)) {
+              return
+            }
+            e.preventDefault()
+            if (!once.claim()) {
+              return
+            }
             if (location.key !== 'default') {
-              e.preventDefault()
               void navigate(-1)
+            } else {
+              void navigate('/', { replace: true })
             }
           }}
         >
           戻る
         </Link>
       </p>
-      <ProfileSection user={user} />
+      {/* 変えた欄があって確かめを出し、「残る」を押したら、移るのは取りやめ。「戻る」をまた押せるようにする。 */}
+      <ProfileSection user={user} onStay={once.release} />
       <NotifySettings userId={user.id} />
       <section className="settings-section" aria-labelledby="me-other-heading">
         <h2 id="me-other-heading">そのほか</h2>

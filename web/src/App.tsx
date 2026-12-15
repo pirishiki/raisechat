@@ -1,11 +1,12 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useSearchParams } from 'react-router'
 import type { User } from './api/auth.ts'
 import { AuthProvider } from './auth/AuthProvider.tsx'
 import { useAuth } from './auth/context.ts'
 import { Loading, NotFound, Unreachable } from './components/StatusPages.tsx'
 import { readLastPlace } from './lib/lastPlace.ts'
-import { destinationAfterLogin, loginPathWithNext } from './lib/next.ts'
+import { destinationAfterLogin, loginPathWithNext, safeNext } from './lib/next.ts'
+import { forgetReturnState, readReturnState, saveReturnState } from './lib/returnState.ts'
 import { InvitePage } from './pages/InvitePage.tsx'
 import { LoginPage } from './pages/LoginPage.tsx'
 import { MePage } from './pages/MePage.tsx'
@@ -33,11 +34,37 @@ function GuestOnly({ children }: { children: ReactNode }) {
       return <Unreachable onRetry={reload} />
     case 'authenticated':
       return (
-        <Navigate to={destinationAfterLogin(searchParams.get('next'), searchParams.get('for'), state.user.id)} replace />
+        <ReturnNavigate
+          to={destinationAfterLogin(searchParams.get('next'), searchParams.get('for'), state.user.id)}
+          userId={state.user.id}
+          // ログインが切れて移ってきた（URL の for がこの人）ときだけ、覚えた印を使う。
+          fromExpiry={searchParams.get('for') === String(state.user.id)}
+        />
       )
     case 'anonymous':
       return children
   }
+}
+
+// ログインしたあと、戻り先へ移る。ログインが切れたときに覚えた印（Q-299）が、その戻り先のものなら付け直す。
+// 印を使うのは、ログインが切れて移ってきたとき（fromExpiry）だけ。自分で開いたリンク（for なし）から
+// 同じ場所へ戻るときに、前のログイン切れで覚えた古い印（「一覧から来た」など）を付けると、
+// 履歴の 1 つ前が一覧ではないのに「←」が履歴を戻り、アプリの外へ出ることがあるため。覚えた分は、どちらでも消す。
+// 読むのは描くとき（消さない）、消すのは画面を出したとき（StrictMode で 2 回描いても、印を落とさない）。
+function ReturnNavigate({ to, userId, fromExpiry }: { to: string; userId: number; fromExpiry: boolean }) {
+  const state = fromExpiry ? readReturnState(userId, to) : null
+  useLayoutEffect(() => {
+    forgetReturnState(userId)
+  }, [userId])
+  return <Navigate to={to} replace state={state} />
+}
+
+// ログインが切れて、ログインの画面へ移る。移る前に、今の場所の印を覚える（Q-299。ログインし直したら付け直す）。
+function ExpiredRedirect({ to, userId, path, state }: { to: string; userId: number; path: string; state: unknown }) {
+  useLayoutEffect(() => {
+    saveReturnState(userId, path, state)
+  }, [userId, path, state])
+  return <Navigate to={to} replace />
 }
 
 // ログインしている人だけが開ける画面を包む（C-01）。
@@ -55,13 +82,19 @@ function RequireAuth({ children }: { children: (user: User) => ReactNode }) {
       if (state.loggedOut === true) {
         return <Navigate to="/login" replace />
       }
-      // 開いていた画面でログインが切れたとき（previousUserId がある）は、戻り先に「誰のものか」を付ける。
-      return (
-        <Navigate
-          to={loginPathWithNext(location.pathname + location.search + location.hash, state.previousUserId)}
-          replace
-        />
-      )
+      // 開いていた画面でログインが切れたとき（previousUserId がある）は、戻り先に「誰のものか」を付け、場所の印も覚える（Q-299）。
+      if (state.previousUserId !== undefined) {
+        const path = location.pathname + location.search + location.hash
+        return (
+          <ExpiredRedirect
+            to={loginPathWithNext(path, state.previousUserId)}
+            userId={state.previousUserId}
+            path={safeNext(path)}
+            state={location.state}
+          />
+        )
+      }
+      return <Navigate to={loginPathWithNext(location.pathname + location.search + location.hash)} replace />
     case 'authenticated':
       return children(state.user)
   }

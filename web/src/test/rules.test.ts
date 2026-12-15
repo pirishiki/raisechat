@@ -1,3 +1,4 @@
+import { parseAst } from 'rolldown/parseAst'
 import { describe, expect, it } from 'vitest'
 import { NOT_USER_KEY_KINDS, USER_KEY_KINDS } from '../lib/tabMemory.ts'
 
@@ -450,5 +451,220 @@ describe('テストで「その場所に移った」を見るときは、移る�
       })
     }
     expect(bare, 'await waitFor(() => expect(currentLocation())...) の形にする').toEqual([])
+  })
+})
+describe('画面の形が変わっても残したい部品は、位置でなく名前（key）で置く（Q-296）', () => {
+  // なぜ：画面の形（読み込み中・会話・確かめの途中・検索など）ごとに並べる部品が違うと、位置がずれた部品を
+  // React が作り直し、打ちかけの文字・フォーカス・返事を待つ途中が黙って消える（かたまり 18 の①だけで 4 回起きた）。
+  // 決まり：
+  //   1. 入れ物（<Slots>、会話の列 section.ws-main、一覧の列 aside.ws-list、スレッドの列 aside.ws-thread）の
+  //      すぐ下の部品には、どれも key を付ける。式（{x}・{a && <B/>}）は <Fragment key="名前"> で包む。
+  //   2. 1 つの入れ物の中で、名前は重ならない。
+  //   3. 形をまたいで残したい部品は、どの形でも同じ名前にする（下の表）。
+  //   4. 入れ物の部品を、名前のない <>…</> に直接並べない（<Slots> で包む）。
+  // 文字のまま探すと取りこぼすので、vite が使う読み取り器（rolldown の parseAst）で、JSX を木の形に読んで調べる。
+
+  // 形をまたいで残したい部品の名前。部品の名前（型）と、Fragment で包む変数の名前ごと。
+  const keyOfElement: Record<string, string> = {
+    SearchPane: 'search',
+    SearchEntry: 'search-entry',
+    LeftWorkspaceView: 'gone',
+    NotFound: 'not-found',
+  }
+  const keyOfVariable: Record<string, string> = {
+    pickWorkspace: 'pick',
+    backRow: 'back',
+    mainNotices: 'notices',
+    notices: 'notices',
+    main: 'main',
+    thread: 'thread',
+    redirect: 'redirect',
+  }
+  // 入れ物の種類（className の言葉）と、それ自体に付ける名前（null は決めない）。
+  const containerClasses: Record<string, string | null> = { 'ws-main': null, 'ws-list': 'list', 'ws-thread': null }
+
+  type Node = { type: string; start: number; [k: string]: unknown }
+  const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as Node).type === 'string'
+  const tagName = (el: Node): string => {
+    const name = (el.openingElement as Node).name as Node
+    return name.type === 'JSXIdentifier' ? String(name.name) : ''
+  }
+  const attr = (el: Node, name: string): Node | undefined =>
+    ((el.openingElement as Node).attributes as Node[]).find((a) => a.type === 'JSXAttribute' && (a.name as Node).name === name)
+  const stringAttr = (el: Node, name: string): string | null => {
+    const value = attr(el, name)?.value as Node | null | undefined
+    return value?.type === 'Literal' && typeof value.value === 'string' ? value.value : null
+  }
+  // 入れ物なら、その種類（'Slots' か className の言葉）を返す。
+  const containerKind = (el: Node): string | null => {
+    const name = tagName(el)
+    if (name === 'Slots') return 'Slots'
+    if (name !== 'section' && name !== 'aside') return null
+    const classes = (stringAttr(el, 'className') ?? '').split(/\s+/)
+    return Object.keys(containerClasses).find((c) => classes.includes(c)) ?? null
+  }
+  // Fragment key="…" の中の、ただ 1 つの式が変数そのものなら、その名前。
+  const wrappedVariable = (el: Node): string | null => {
+    const kids = (el.children as Node[]).filter((c) => !(c.type === 'JSXText' && String(c.value).trim() === ''))
+    if (kids.length !== 1 || kids[0].type !== 'JSXExpressionContainer') return null
+    const expr = kids[0].expression as Node
+    return expr.type === 'Identifier' ? String(expr.name) : null
+  }
+  // Fragment の中に、そのまま・条件つき（{a && <X/>}・{a ? <X/> : <Y/>}・カッコ）で置いた部品の名前を全部集める。
+  // 包む Fragment の key が、その部品の決まった名前と違うと、形が変わったときに作り直されるため（すり抜けを防ぐ）。
+  const elementsInside = (el: Node): string[] => {
+    const names: string[] = []
+    const fromExpr = (expr: Node | null | undefined) => {
+      if (!isNode(expr)) return
+      if (expr.type === 'JSXElement') names.push(tagName(expr))
+      else if (expr.type === 'LogicalExpression') fromExpr(expr.right as Node)
+      else if (expr.type === 'ConditionalExpression') {
+        fromExpr(expr.consequent as Node)
+        fromExpr(expr.alternate as Node)
+      } else if (expr.type === 'ParenthesizedExpression') fromExpr(expr.expression as Node)
+      else if (expr.type === 'JSXFragment') (expr.children as Node[]).forEach(fromChild)
+    }
+    const fromChild = (c: Node) => {
+      if (c.type === 'JSXElement') names.push(tagName(c))
+      else if (c.type === 'JSXExpressionContainer') fromExpr(c.expression as Node)
+    }
+    ;(el.children as Node[]).forEach(fromChild)
+    return names
+  }
+  // section・aside の className が式（{…}）で、入れ物の言葉を含むなら、入れ物として拾えない（すり抜ける）。
+  const expressionContainerClass = (el: Node, text: string): string | null => {
+    const name = tagName(el)
+    if (name !== 'section' && name !== 'aside') return null
+    const value = attr(el, 'className')?.value as Node | null | undefined
+    if (value?.type !== 'JSXExpressionContainer') return null
+    const source = text.slice(value.start, Number(value.end))
+    return Object.keys(containerClasses).find((c) => new RegExp(`\\b${c}\\b`).test(source)) ?? null
+  }
+
+  // 全部の画面のファイルを読み、入れ物と、そのすぐ下の部品を集める。
+  const found: string[] = []
+  const counts: Record<string, number> = {}
+  for (const [path, text] of Object.entries(sources)) {
+    const lineOf = (pos: number) => text.slice(0, pos).split('\n').length
+    const program = parseAst(text, { lang: 'tsx' }, path)
+    const visit = (node: unknown, parent: Node | null) => {
+      if (Array.isArray(node)) {
+        node.forEach((n) => visit(n, parent))
+        return
+      }
+      if (!isNode(node)) return
+      if (node.type === 'JSXElement') {
+        const hidden = expressionContainerClass(node, text)
+        if (hidden !== null) {
+          found.push(`${path}:${lineOf(node.start)} <${tagName(node)}> の className は、入れ物の言葉 "${hidden}" を文字のまま書く（式だと検査が拾えない）`)
+        }
+        const kind = containerKind(node)
+        if (kind !== null) {
+          counts[kind] = (counts[kind] ?? 0) + 1
+          // 入れ物そのものの名前（一覧の列は list）。
+          const own = containerClasses[kind]
+          if (own !== undefined && own !== null && stringAttr(node, 'key') !== own) {
+            found.push(`${path}:${lineOf(node.start)} <${tagName(node)} className="${kind}"> の key は "${own}" にする`)
+          }
+          // 会話の列を Fragment で包むときの名前は main。
+          if (kind === 'ws-main' && parent !== null && parent.type === 'JSXElement' && tagName(parent) === 'Fragment') {
+            if (stringAttr(parent, 'key') !== 'main') {
+              found.push(`${path}:${lineOf(parent.start)} 会話の列を包む Fragment の key は "main" にする`)
+            }
+          }
+          const seen = new Set<string>()
+          for (const child of node.children as Node[]) {
+            if (child.type === 'JSXText' && String(child.value).trim() === '') continue
+            if (child.type === 'JSXExpressionContainer' && (child.expression as Node).type === 'JSXEmptyExpression') continue
+            const where = `${path}:${lineOf(child.start)}`
+            if (child.type !== 'JSXElement' || attr(child, 'key') === undefined) {
+              found.push(`${where} ${kind} のすぐ下に、key のない部品・式がある（式は <Fragment key="名前"> で包む）`)
+              continue
+            }
+            const key = stringAttr(child, 'key')
+            if (key !== null) {
+              if (seen.has(key)) found.push(`${where} ${kind} の中で key "${key}" が重なっている`)
+              seen.add(key)
+            }
+            const name = tagName(child)
+            const wantByType = keyOfElement[name]
+            if (wantByType !== undefined && key !== wantByType) {
+              found.push(`${where} <${name}> の key は "${wantByType}" にする（どの形でも同じ名前）`)
+            }
+            const variable = name === 'Fragment' ? wrappedVariable(child) : null
+            const wantByVariable = variable === null ? undefined : keyOfVariable[variable]
+            if (wantByVariable !== undefined && key !== wantByVariable) {
+              found.push(`${where} {${variable}} を包む Fragment の key は "${wantByVariable}" にする（どの形でも同じ名前）`)
+            }
+            // Fragment の中に条件つきで置いた、名前の決まった部品（{a && <SearchPane/>} など）。
+            if (name === 'Fragment') {
+              for (const inner of elementsInside(child)) {
+                const want = keyOfElement[inner]
+                if (want !== undefined && key !== want) {
+                  found.push(`${where} <${inner}> を包む Fragment の key は "${want}" にする（どの形でも同じ名前）`)
+                }
+              }
+            }
+          }
+        }
+      }
+      if (node.type === 'JSXFragment') {
+        // 名前のない <>…</> に、入れ物の部品や、表の変数を直接並べていない。
+        for (const child of node.children as Node[]) {
+          const bad =
+            (child.type === 'JSXElement' && (containerKind(child) !== null || keyOfElement[tagName(child)] !== undefined)) ||
+            (child.type === 'JSXExpressionContainer' &&
+              (child.expression as Node).type === 'Identifier' &&
+              keyOfVariable[String((child.expression as Node).name)] !== undefined)
+          if (bad) found.push(`${path}:${lineOf(child.start)} 名前のない <>…</> に並べている（<Slots> で包み、key を付ける）`)
+        }
+      }
+      for (const [k, v] of Object.entries(node)) {
+        if (k !== 'parent') visit(v, node.type === 'JSXElement' ? node : parent)
+      }
+    }
+    visit(program, null)
+  }
+
+  it('画面のコードを読めていて、入れ物を全部拾えている', () => {
+    // 文字で数えた数と、木の形で拾った数がそろう（読み取りの取りこぼしがない）。
+    const all = Object.values(sources).join('\n')
+    expect(counts.Slots ?? 0, '<Slots>').toBe((all.match(/<Slots>/g) ?? []).length)
+    for (const c of Object.keys(containerClasses)) {
+      const re = new RegExp(`<(section|aside)\\b[^>]*className="[^"]*\\b${c}\\b`, 'g')
+      expect(counts[c] ?? 0, c).toBe((all.match(re) ?? []).length)
+    }
+    // 少なすぎるのは、読む場所がずれている（WorkspacePage の形 8 つ＋外側 1 つ）。
+    expect(counts.Slots ?? 0).toBeGreaterThanOrEqual(9)
+    expect(counts['ws-main'] ?? 0).toBeGreaterThanOrEqual(9)
+  })
+
+  it('入れ物のすぐ下の部品には、決まった名前（key）が付いている', () => {
+    expect(found, '位置で見分けている部品がある').toEqual([])
+  })
+})
+
+describe('「続けて 2 回押しても 1 回だけ」は、共通の部品 useOncePerPlace だけで書く（U-01・Q-300）', () => {
+  // なぜ：画面ごとに「押した場所の札（location.key）」を自分で覚えると、
+  //   ・新しいタブで開く押し方（Ctrl・中ボタン）でも覚えてしまい、この画面で次に押すと黙って何もしない
+  //   ・確かめで「残る」を押して移るのをやめても覚えたままで、「戻る」が黙って効かない
+  // という同じ形の漏れが、書いた場所ごとに起きる（かたまり 18 の①の PR 前のレビューで 6 か所に見つかった）。
+  // lib/useOncePerPlace.ts の claim()・release()・isPlainLeftClick() を使う。
+  it('部品を使っている画面を読めている', () => {
+    const users = Object.entries(sources).filter(([, text]) => text.includes('useOncePerPlace()'))
+    // BackToList・SettingsBackLink・MePage・WorkspacePage（一覧の行・スレッドを閉じる）・WorkspaceSwitcher。
+    expect(users.length).toBeGreaterThanOrEqual(5)
+  })
+
+  it('画面のコードの中で、ref に覚えた場所の札と location.key を自分で比べていない', () => {
+    const found: string[] = []
+    for (const [path, text] of Object.entries(sources)) {
+      text.split('\n').forEach((line, i) => {
+        if (/\.current\s*[!=]==?\s*location\.key\b|location\.key\s*[!=]==?\s*\w+Ref\.current/.test(line)) {
+          found.push(`${path}:${i + 1}`)
+        }
+      })
+    }
+    expect(found, 'lib/useOncePerPlace.ts の claim() を使う').toEqual([])
   })
 })
