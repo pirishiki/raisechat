@@ -143,7 +143,9 @@ function sameAvatar(a: AvatarDraft, b: AvatarDraft): boolean {
 }
 
 
-export function ProfileSection({ user }: { user: User }) {
+// onStay：保存していない変更の確かめで「残る」を押した（移るのを取りやめた）ときに呼ぶ。
+// 押したリンクの 2 回押しの見張り（U-01）を空にして、また押せるようにするため。
+export function ProfileSection({ user, onStay }: { user: User; onStay?: () => void }) {
   const roster = useRoster()
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
@@ -376,6 +378,7 @@ export function ProfileSection({ user }: { user: User }) {
       return
     }
     blocker.reset()
+    onStay?.()
     const target = leaveFromRef.current
     leaveFromRef.current = null
     // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。

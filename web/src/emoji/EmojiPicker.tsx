@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { loadEmojiData, searchEmojis, type EmojiData, type EmojiEntry } from './emojiData.ts'
 import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
+import { isNarrowNow } from '../lib/narrow.ts'
 
 // 絵文字を選ぶ部品（画面設計書の「小さい部品」の「絵文字を選ぶ部品」、要件定義書の Q-139）。
 //
@@ -25,9 +26,8 @@ const HEIGHT_PX = 360
 // 開いたボタンとの間。
 const GAP_PX = 4
 
-function isNarrow(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
-}
+// スマホの幅かは、lib/narrow.ts の 1 つの決まりで見る。
+const isNarrow = isNarrowNow
 
 // 開いたボタンの近くの、画面からはみ出さない場所を決める。下に入らなければ上に出す。
 // 開いたボタンが画面から消えた（大きさが 0）ときは null（今の場所のまま動かさない）。

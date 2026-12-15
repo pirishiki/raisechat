@@ -4,6 +4,7 @@ import type { Attachment } from '../api/attachments.ts'
 import type { UploadTarget } from '../lib/attachmentUploads.ts'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
+import { isNarrowNow } from '../lib/narrow.ts'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
 import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
@@ -33,9 +34,8 @@ const channelConfirmMin = 6
 // 状態と、サーバーへの呼び出しは、外側（MessagePane）が持つ。ここは出すだけ。
 
 // スマホの幅（768px より小さい）か。スマホでは Enter は改行にし、保存はボタンだけにする（送信と同じ。F-11）。
-function isNarrowScreen(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
-}
+// 幅の決まりは lib/narrow.ts の 1 か所。
+const isNarrowScreen = isNarrowNow
 
 // 編集の欄の高さの上限。これより長い文は、欄の中でスクロールする。
 const EDIT_MAX_HEIGHT_PX = 240

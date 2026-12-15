@@ -4,7 +4,8 @@ import { searchQuery } from '../api/search.ts'
 import type { SearchLocationState } from './SearchPane.tsx'
 
 // 一覧の列の検索の入力（画面設計書 S-06「場所と入り口」・Q-223・Q-249）。入り口だけで、言葉を直すのは S-06 の上でする。
-export function SearchEntry({ workspaceId }: { workspaceId: number }) {
+// fromList：スマホの幅の一覧の画面から探すとき true。結果の画面の「←」が履歴を 1 つ戻るように、印を付ける（画面設計書 4.2）。
+export function SearchEntry({ workspaceId, fromList = false }: { workspaceId: number; fromList?: boolean }) {
   const navigate = useNavigate()
   const [text, setText] = useState('')
 
@@ -14,7 +15,7 @@ export function SearchEntry({ workspaceId }: { workspaceId: number }) {
     const blank = /^\p{White_Space}*$/u.test(text)
     const query = blank ? '' : searchQuery({ q: text, conversation: null, user: null })
     const state: SearchLocationState = blank ? { searchFocus: 'input' } : { searchFrom: 'list' }
-    navigate(`/w/${workspaceId}/search${query === '' ? '' : `?${query}`}`, { state })
+    navigate(`/w/${workspaceId}/search${query === '' ? '' : `?${query}`}`, { state: fromList ? { ...state, fromList: true } : state })
     setText('')
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {

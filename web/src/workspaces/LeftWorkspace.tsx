@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { fetchWorkspace } from '../api/workspaces.ts'
 import type { KnownChannel } from '../lib/channelNotices.ts'
@@ -180,46 +180,51 @@ export function LeftWorkspaceView({
   const others = state.status === 'ready' ? state.workspaces.filter((w) => w.id !== workspaceId) : null
 
   return (
+    // 中の部品は、決まった名前（key）で置く（要件定義書 Q-296）。
     <section className="ws-main ws-notice ws-left">
       {/* tabIndex -1：Tab キーでは止まらないが、プログラムからフォーカスを移せる。 */}
-      <h1 ref={headingRef} tabIndex={-1} className="ws-left-title">
+      <h1 key="title" ref={headingRef} tabIndex={-1} className="ws-left-title">
         {title}
       </h1>
-      {others !== null &&
-        (others.length > 0 ? (
-          <p>
-            <Link to={`/w/${others[0].id}`}>「{others[0].name}」へ移る</Link>
-          </p>
-        ) : (
-          <p>
-            <Link to="/workspaces/new">新しいワークスペースを作る</Link>
-          </p>
-        ))}
-      {leftovers.length > 0 && (
-        <div className="info-box">
-          <LeftoverList
-            leftovers={leftovers}
-            hintId={`left-ws-hint-${workspaceId}`}
-            hint="書きかけの文がありました。もう送れないため、要るときは、コピーしてください。"
-          />
-          <CloseButton
-            closing={closing}
-            closeError={closeError}
-            onClick={() => {
-              void close().then((outcome) => {
-                if (outcome === 'discarded') {
-                  // 押したボタンは消える。フォーカスを、見出しへ。
-                  headingRef.current?.focus()
-                } else if (outcome === 'member') {
-                  // 入り直していた。左の一覧と画面を読み直す（書きかけは、ふだんの画面の入力欄に戻る）。
-                  refresh()
-                  onStillMember()
-                }
-              })
-            }}
-          />
-        </div>
-      )}
+      <Fragment key="next">
+        {others !== null &&
+          (others.length > 0 ? (
+            <p>
+              <Link to={`/w/${others[0].id}`}>「{others[0].name}」へ移る</Link>
+            </p>
+          ) : (
+            <p>
+              <Link to="/workspaces/new">新しいワークスペースを作る</Link>
+            </p>
+          ))}
+      </Fragment>
+      <Fragment key="leftovers">
+        {leftovers.length > 0 && (
+          <div className="info-box">
+            <LeftoverList
+              leftovers={leftovers}
+              hintId={`left-ws-hint-${workspaceId}`}
+              hint="書きかけの文がありました。もう送れないため、要るときは、コピーしてください。"
+            />
+            <CloseButton
+              closing={closing}
+              closeError={closeError}
+              onClick={() => {
+                void close().then((outcome) => {
+                  if (outcome === 'discarded') {
+                    // 押したボタンは消える。フォーカスを、見出しへ。
+                    headingRef.current?.focus()
+                  } else if (outcome === 'member') {
+                    // 入り直していた。左の一覧と画面を読み直す（書きかけは、ふだんの画面の入力欄に戻る）。
+                    refresh()
+                    onStillMember()
+                  }
+                })
+              }}
+            />
+          </div>
+        )}
+      </Fragment>
     </section>
   )
 }

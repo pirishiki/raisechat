@@ -530,8 +530,8 @@ describe('スマホの幅でスレッドの列を出している間は、本流�
     await settle(100)
     expect(w.reads()).toEqual([])
 
-    // スレッドを閉じて本流が見えたら、送る。
-    await user.click(screen.getByRole('button', { name: 'スレッドを閉じる' }))
+    // スレッドを閉じて本流が見えたら、送る（スマホの幅の閉じるボタンは「←」。読み上げは「会話へ戻る」。画面設計書 4.2）。
+    await user.click(screen.getByRole('button', { name: '会話へ戻る' }))
     await waitFor(() => expect(w.reads()).toEqual([6]))
   })
 })

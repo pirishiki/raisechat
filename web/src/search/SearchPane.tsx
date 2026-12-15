@@ -7,6 +7,7 @@ import { REFRESH_MAX_IDS, refreshSearchHits, searchMessages, searchQuery, type S
 import type { Conversation, DmItem } from '../api/workspaces.ts'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { mentionsMe } from '../lib/mentions.ts'
+import { carryFromList } from '../lib/narrow.ts'
 import { formatDateLine, formatTime } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useNameOf } from '../lib/roster.tsx'
@@ -703,7 +704,10 @@ export function SearchPane({
     const query = searchQuery(next)
     const path = `/w/${workspaceId}/search${query === '' ? '' : `?${query}`}`
     // 条件が今と同じなら置き換えて探し直す（A9）。違えば、履歴を 1 つ足す（A8）。
-    navigate(path, { replace: conditionsEqual(next, conditions), state: { searchSubmitted: true } satisfies SearchLocationState })
+    // 置き換えるときは、スマホの幅の「一覧から来た」の印を引きつぐ（画面設計書 4.2。足すときは、新しい 1 件なので付けない）。
+    const replace = conditionsEqual(next, conditions)
+    const state: SearchLocationState = { searchSubmitted: true }
+    navigate(path, { replace, state: replace ? carryFromList(location.state, state) : state })
   }
   const onQKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // 日本語の変換を確定する Enter では探さない（G2。isComposing が付かないブラウザのために 229 も見る）。
