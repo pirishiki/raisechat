@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { json } from './test/helpers.tsx'
+import { json, pending } from './test/helpers.tsx'
 import {
   ch,
   channelNav,
@@ -930,8 +930,36 @@ describe('@channel の確かめ（A-10・Q-171・S-05「@channel の確かめ」
     await user.click(within(row).getByRole('button', { name: '保存' }))
     const again = await screen.findByRole('group', { name: GROUP })
     await user.click(within(again).getByRole('button', { name: '送る' }))
+    // 押した「送る」は確かめごと消える。フォーカスは編集の欄を通って（A-10「送る」で入力欄へ戻す）、
+    // 保存で編集の欄が閉じたら、その行の「編集」へ（行き場をなくさない）。
+    expect(screen.queryByRole('group', { name: GROUP })).toBeNull()
+    expect(within(row).getByRole('button', { name: '編集' })).toHaveFocus()
     await waitFor(() => expect(w.edits()).toHaveLength(1))
     expect(w.edits()[0]?.mention_channel).toBe(true)
+  })
+
+  it('V6b 場面 68：編集の確かめの「送る」のあと、保存の返事を待つ間と失敗のあとは、フォーカスは編集の欄（確かめごと消えた「送る」の行き場をなくさない）', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld({ memberCount: 6, msgs: { 7: [mk(1, me, { body: '集合です' })] } })
+    const waiting = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/1/edit', waiting.handler)
+    await openConversation()
+    const row = await findRowWith('集合です')
+    await user.hover(row)
+    await user.click(await within(row).findByRole('button', { name: '編集' }))
+    setBody(within(row).getByRole('textbox'), '集合です @channel')
+    await user.click(within(row).getByRole('button', { name: '保存' }))
+    const group = await screen.findByRole('group', { name: GROUP })
+    await user.click(within(group).getByRole('button', { name: '送る' }))
+
+    // 返事を待つ間
+    expect(screen.queryByRole('group', { name: GROUP })).toBeNull()
+    expect(within(row).getByRole('textbox')).toHaveFocus()
+
+    // 失敗：編集の欄は残り、フォーカスもそのまま
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    await waitFor(() => expect(within(row).getByRole('button', { name: '保存' })).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(within(row).getByRole('textbox')).toHaveFocus()
   })
 
   it('V7 場面 68：もとから @channel があったメッセージの編集では確かめない（保存しても通知は出ないため）', async () => {

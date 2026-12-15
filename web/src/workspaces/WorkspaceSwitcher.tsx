@@ -6,6 +6,8 @@ import { countLabel, useUnread } from '../unread/context.ts'
 import { otherWorkspaceSummary, summarySuffix } from './badges.ts'
 import { useWorkspaces } from './context.ts'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useFocusRescue } from '../lib/useFocusRescue.ts'
 
 // スマホの幅のワークスペースの切り替え（画面設計書 4.3）。
 // name があれば「〇〇 ▾」のボタン（一覧の画面の上の名前）、null なら「ワークスペースを選ぶ」ボタン
@@ -90,6 +92,18 @@ export function WorkspaceSwitcher({
       buttonRef.current?.focus()
     }
   }
+
+  // 画面ごと移った（戻る・進む・通知）ら閉じる（U-05 ④）。別のワークスペースへ移ったときは、画面ごと作り直されるので、ここは通らない。
+  // 同じ一覧の画面のまま移ったとき、一覧の中の行にフォーカスがあると、閉じて行が消え、行き場がなくなる。
+  // そのときだけ名前のボタンへ戻す（移った先の画面がフォーカスを置いていたら、取り上げない。Q-335）。
+  const armMoveRescue = useFocusRescue(() => buttonRef.current?.focus())
+  useCloseOnMove(() => {
+    if (!open) {
+      return
+    }
+    armMoveRescue()
+    close(false)
+  })
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape' && open && !event.nativeEvent.isComposing) {

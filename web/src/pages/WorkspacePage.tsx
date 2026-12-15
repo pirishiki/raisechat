@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
+import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import { Slots } from '../components/Slots.tsx'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { Link, Navigate, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router'
@@ -638,12 +639,26 @@ function WorkspaceView({
   // 「閉じる」を押すまで、出したままにする。読み込み直しても出るように、タブの中にも覚える
   // （もう開けないチャンネルの書きかけの文は、この知らせの中にだけ出る。Q-65）。
   const [notices, setNotices] = useState<ChannelNotice[]>(() => readChannelNotices(user.id, workspaceId))
-  // 返事を待つ間に別の会話へ移ったあとに届いた「チャンネルから抜けられなかった」（U-02。黙って捨てない）。
-  // 画面を読み込み直すまでの知らせなので、覚えておかない（読み込み直せば、入ったままのチャンネルが一覧に出る）。
-  const [leaveMissed, setLeaveMissed] = useState<{ conversationId: number; text: string }[]>([])
-  const addLeaveMissed = useCallback((conversationId: number, text: string) => {
-    setLeaveMissed((prev) => [...prev.filter((m) => m.conversationId !== conversationId), { conversationId, text }])
+  // 返事を待つ間に画面ごと移ったあと（会話の列・見出しが作り直された・もうない）に届いた失敗（U-02・Q-333。黙って捨てない）。
+  // 「チャンネルから抜けられなかった」「メッセージを削除できなかった」。key は「何の・どれの」（同じものの 2 回目は、その場で差しかえる）。
+  // 画面を読み込み直すまでの知らせなので、覚えておかない（読み込み直せば、今の様子が一覧・会話に出る）。
+  const [awayFailures, setAwayFailures] = useState<{ key: string; text: string }[]>([])
+  const addAwayFailure = useCallback((key: string, text: string) => {
+    setAwayFailures((prev) =>
+      // 同じものがもう出ていたら、並びを変えずに文だけ差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。
+      prev.some((m) => m.key === key) ? prev.map((m) => (m.key === key ? { key, text } : m)) : [...prev, { key, text }],
+    )
   }, [])
+  // 削除の失敗を、どの会話のものか分かる文にして出す。place は「#〇〇」か「〇〇さんとの DM」（F-12）。
+  // reason は、サーバーの理由か「少ししてから、もう一度試してください。」（MessagePane が決める）。
+  const deleteFailedAway = useCallback(
+    (conversationId: number, place: string) => (messageId: number, reason: string) => {
+      // 見分けはメッセージごと（同じ会話で 2 つ失敗しても、先の理由を差しかえて消さない）。
+      // 同じメッセージの失敗がもう出ていたら、その知らせの文だけを差しかえる。
+      addAwayFailure(`delete:${conversationId}:${messageId}`, `${place} のメッセージを削除できませんでした。${reason}`)
+    },
+    [addAwayFailure],
+  )
   // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
   const noticesRef = useRef(notices)
   const updateNotices = useCallback(
@@ -769,6 +784,21 @@ function WorkspaceView({
       return
     }
     workspaceHeadingRef.current?.focus()
+  }
+
+  // 同じ会話のまま画面ごと移って、会話の上の確かめ（「チャンネルから抜ける」）が閉じ、行き場がなくなったときの行き先（Q-335）。
+  // 会話の画面の順：メッセージの枠（Tab で止まる枠があるとき）→ 入力欄 → 会話の名前（今出ている画面の見出し）。
+  // 枠と入力欄は会話の列（MessagePane）の中にあるので、会話の列の中から探す。
+  function focusConversationInOrder() {
+    const main = mainRef.current
+    const frame = main?.querySelector<HTMLElement>('.ws-messages[tabindex]') ?? null
+    const input = main?.querySelector<HTMLElement>('.composer textarea') ?? null
+    const target = [frame, input].find((el) => el !== null && el.isConnected && el.closest('[hidden]') === null)
+    if (target !== undefined && target !== null) {
+      target.focus()
+      return
+    }
+    focusScreenTop()
   }
 
   // ワークスペースが替わって作り直されたとき、フォーカスが行き場をなくしていたら（外側の印）、画面を出したところで見出しへ移す。
@@ -1444,6 +1474,9 @@ function WorkspaceView({
     // 閉じたら、フォーカスを「+」へ戻す。
     startDmButtonRef.current?.focus()
   }, [setStartDmOpen])
+  // 同じ画面のまま画面ごと移って窓が閉じ（U-05 ④）、窓の中にあったフォーカスの行き場がなくなったら「+」へ（開いたボタン。Q-335）。
+  // 移った先の画面がフォーカスを置いていたら、取り上げない。
+  const armStartDmRescue = useFocusRescue(() => startDmButtonRef.current?.focus())
   // DM を開けた（窓・札の「メッセージを送る」）。その DM へ移り、入力欄へフォーカスを置き、一覧を読み直す。
   // 新しい DM は、読み直しが返るまで一覧にない。その間は会話の列が出ず、閉じた窓・札にあったフォーカスの行き場がない
   // （そのすき間にキーを押すと、打った文字がどこにも入らない）。相手はもう分かっているので、一覧の先頭に先に入れて、
@@ -1613,7 +1646,7 @@ function WorkspaceView({
   }
 
   const noticeBoxes =
-    notices.length === 0 && shownLeftDrafts.length === 0 && leaveMissed.length === 0 ? null : (
+    notices.length === 0 && shownLeftDrafts.length === 0 && awayFailures.length === 0 ? null : (
       <div className="channel-notices">
         {notices.map((notice) => (
           <NoticeBox
@@ -1636,15 +1669,15 @@ function WorkspaceView({
             }}
           />
         ))}
-        {leaveMissed.map((miss) => (
-          // 返事を待つ間に別の会話へ移り、そのあとに届いた「抜けられなかった」（U-02。会話の見出しはもう消えているので、ここに出す）。
-          <div className="alert-box channel-notice" key={`leave-missed:${miss.conversationId}`}>
+        {awayFailures.map((miss) => (
+          // 返事を待つ間に画面ごと移り、そのあとに届いた失敗（U-02。押した所はもう消えているので、ここに出す）。
+          <div className="alert-box channel-notice" key={`away:${miss.key}`}>
             <p role="alert">{miss.text}</p>
             <button
               type="button"
               className="secondary"
               onClick={() => {
-                setLeaveMissed((prev) => prev.filter((m) => m.conversationId !== miss.conversationId))
+                setAwayFailures((prev) => prev.filter((m) => m.key !== miss.key))
                 // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す（画面設計書 4.4）。
                 focusScreenTop()
               }}
@@ -1911,6 +1944,7 @@ function WorkspaceView({
         <ThreadPane
           // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
           key={`thread-${conversation.id}-${threadId}-${threadJumpToken}`}
+          onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
           jumpTo={threadJumpAt}
           onJumpSettled={settleThreadJump}
           user={user}
@@ -1929,6 +1963,7 @@ function WorkspaceView({
       thread = (
         <ThreadPane
           key={`thread-${dm.id}-${threadId}-${threadJumpToken}`}
+          onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
           jumpTo={threadJumpAt}
           onJumpSettled={settleThreadJump}
           user={user}
@@ -1998,12 +2033,14 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
-            onLeaveFailedAway={addLeaveMissed}
+            onLeaveFailedAway={(conversationId, text) => addAwayFailure(`leave:${conversationId}`, text)}
+            onMoveFocusLost={focusConversationInOrder}
             back={backButton}
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${conversation.id}-${mainJumpToken}`}
+            onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
             jumpTo={jumpAt}
             onJumpSettled={settleMainJump}
             user={user}
@@ -2034,6 +2071,7 @@ function WorkspaceView({
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${dm.id}-${mainJumpToken}`}
+            onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
             jumpTo={jumpAt}
             onJumpSettled={settleMainJump}
             user={user}
@@ -2242,7 +2280,10 @@ function WorkspaceView({
               workspaceId={workspaceId}
               selfId={user.id}
               onClose={closeStartDm}
-              onMoved={() => setStartDmOpen(false)}
+              onMoved={() => {
+                armStartDmRescue()
+                setStartDmOpen(false)
+              }}
               onStarted={(id, person) => {
                 setStartDmOpen(false)
                 openStartedDm(id, person)
@@ -2373,6 +2414,7 @@ function ConversationHeader({
   onChanged,
   onLeftPrivate,
   onLeaveFailedAway,
+  onMoveFocusLost,
   back,
 }: {
   workspaceId: number
@@ -2384,6 +2426,8 @@ function ConversationHeader({
   onLeftPrivate: (left: Conversation) => void
   // 返事を待つ間に別の会話へ移ったあとに、抜けられなかったと分かったときに呼ぶ（外側が、移った先の画面に知らせを出す）。
   onLeaveFailedAway: (conversationId: number, text: string) => void
+  // 同じ会話のまま画面ごと移って確かめ・メンバーの窓が閉じ、行き場がなくなったときに、会話の画面の順に移す（外側が持つ。Q-335）。
+  onMoveFocusLost: () => void
   // スマホの幅の「←」（PC の幅では null）。
   back: ReactNode
 }) {
@@ -2409,6 +2453,9 @@ function ConversationHeader({
   // ボタンが画面から消えたとき、ブラウザは「フォーカスが外れた」という合図を出さないことがあるので、
   // 「中にあった」ことは残る。それを、下で「消えたボタンにフォーカスがあった」印に使う。
   const focusInsideRef = useRef(false)
+  // 同じ会話のまま画面ごと移ってメンバーの窓が閉じ、中にあったフォーカスの行き場がなくなったら、会話の画面の順に移す（Q-335）。
+  // 下の「消えたボタンにフォーカスがあった」の見張り（会話の名前へ）より先に動くよう、ここで作る（効果は書いた順に動く）。
+  const armMembersRescue = useFocusRescue(onMoveFocusLost)
   useLayoutEffect(() => {
     const target = focusAfterRef.current
     focusAfterRef.current = null
@@ -2576,6 +2623,8 @@ function ConversationHeader({
           onAct={() => void handleLeave()}
           onClose={closeConfirm}
           returnFocus={() => leaveButtonRef.current}
+          // 同じ会話のまま移って閉じ、行き場がなくなったら、会話の画面の順（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
+          onMoveFocusLost={onMoveFocusLost}
         />
       {error !== null && (
         <p role="alert" className="alert-box ws-main-alert">
@@ -2594,7 +2643,10 @@ function ConversationHeader({
           conversationId={conversation.id}
           channelName={conversation.name}
           onClose={closeMembers}
-          onMoved={() => setMembersOpen(false)}
+          onMoved={() => {
+            armMembersRescue()
+            setMembersOpen(false)
+          }}
           onChanged={onChanged}
         />
       )}

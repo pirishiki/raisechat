@@ -130,6 +130,8 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
           openId={openId}
           onMove={setOpenId}
           // 画面ごと移ったら閉じる（U-05 ④）。移った先のフォーカスを取り上げないので、開いたボタンへは戻さない。
+          // 同じ列が残ったまま移り、行き場がなくなったときは、幕が消えるときの見張り（Lightbox の中）が、
+          // 画像のあったメッセージの枠へ置く（メッセージごと消えたときと同じ仕組み。Q-335）。
           onMoved={() => setOpenId(null)}
           onClose={(vanished) => {
             setOpenId(null)

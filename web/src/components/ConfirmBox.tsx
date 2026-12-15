@@ -50,28 +50,45 @@ type Props = {
   form?: 'inline' | 'dialog'
   // 窓の形のときの、問いの下の説明（「元に戻せません。」など）。
   detail?: ReactNode
+  // 画面ごと移って閉じたとき、フォーカスが確かめの中にあって、閉じたあとに行き場がなくなったら呼ぶ（Q-335）。
+  // 同じ画面が残ったまま移ったとき（スレッドを開いた URL から「戻る」・同じ会話への通知など）に、使う側が行き先へ移す
+  // （会話の画面はメッセージの枠 → 入力欄 → 会話の名前。入力欄・編集の欄から開いた確かめはその欄。設定の画面は開いたボタン、なければまとまりの見出し）。
+  // 移った先の画面がフォーカスを置いていたら、呼ばない（取り上げない）。
+  // 必ず渡す（渡し忘れると、確かめの中にあったフォーカスが迷子になる。再レビューで 10 か所中 9 か所の渡し忘れが見つかった）。
+  onMoveFocusLost: () => void
 }
 
-export function ConfirmBox({ open, returnFocus, onClose, ...rest }: Props) {
-  // 「やめる」・Esc で閉じたので、閉じた書き直しのあとにフォーカスを戻す、の印。
-  const returnPendingRef = useRef(false)
+export function ConfirmBox({ open, returnFocus, onClose, onMoveFocusLost, ...rest }: Props) {
+  // 閉じた書き直しのあとにすること。'return'＝「やめる」・Esc で閉じたので、開いたボタンへ戻す。
+  // 'rescue'＝画面ごと移って閉じ、フォーカスが中にあったので、行き場がなくなっていたら使う側の行き先へ。
+  const returnPendingRef = useRef<'return' | 'rescue' | null>(null)
+  const onMoveFocusLostRef = useRef(onMoveFocusLost)
   // 最新の戻し先（閉じたあとの書き直しで、その時の画面から探す）。
   const returnFocusRef = useRef(returnFocus)
   useLayoutEffect(() => {
     returnFocusRef.current = returnFocus
+    onMoveFocusLostRef.current = onMoveFocusLost
   })
 
   // 閉じた書き直しの直後に、開いたボタンへ戻す。
   // その間に人が自分でほかへフォーカスを移していた・戻し先が画面にないときは、動かさない。
   useLayoutEffect(() => {
-    if (open || !returnPendingRef.current) {
+    const pending = returnPendingRef.current
+    if (open || pending === null) {
       return
     }
-    returnPendingRef.current = false
-    const target = returnFocusRef.current()
+    returnPendingRef.current = null
     const active = document.activeElement
     const lost = active === null || active === document.body || !active.isConnected
-    if (target !== null && target.isConnected && lost) {
+    if (!lost) {
+      return
+    }
+    if (pending === 'rescue') {
+      onMoveFocusLostRef.current()
+      return
+    }
+    const target = returnFocusRef.current()
+    if (target !== null && target.isConnected) {
       target.focus()
     }
   }, [open])
@@ -82,9 +99,10 @@ export function ConfirmBox({ open, returnFocus, onClose, ...rest }: Props) {
   return (
     <ConfirmPanel
       {...rest}
-      onClose={(reason) => {
-        // 画面ごと移ったときは、戻さない（移った先の画面のフォーカスを奪わない）。
-        returnPendingRef.current = reason !== 'move'
+      onClose={(reason, focusInside) => {
+        // 画面ごと移ったときは、開いたボタンへは戻さない（移った先の画面のフォーカスを奪わない）。
+        // ただし中にフォーカスがあったら、閉じたあとに行き場がなくなっていないかを見る（Q-335）。
+        returnPendingRef.current = reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
         onClose(reason)
       }}
     />
@@ -109,15 +127,21 @@ function ConfirmPanel({
   children,
   form = 'inline',
   detail,
-}: Omit<Props, 'open' | 'returnFocus'>) {
+}: Omit<Props, 'open' | 'returnFocus' | 'onClose' | 'onMoveFocusLost'> & {
+  // focusInside：閉じる時に、フォーカスがこの枠の中にあったか。
+  onClose: (reason: ConfirmCloseReason, focusInside: boolean) => void
+}) {
   const { armed, isArmed } = useArmed()
   const questionRef = useRef<HTMLHeadingElement & HTMLParagraphElement>(null)
   const headingId = useId()
   const detailId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
+  // 枠の一番外（窓の形では後ろの幕）。フォーカスが中にあるかを見る。
+  const rootRef = useRef<HTMLDivElement>(null)
+  const focusInside = () => rootRef.current?.contains(document.activeElement) === true
 
   // 画面ごと移ったら閉じる（返事を待つ間でも）。
-  useCloseOnMove(() => onClose('move'))
+  useCloseOnMove(() => onClose('move', focusInside()))
 
   // 開いたら、フォーカスを問いの文（または「やめる」）へ。開いた時に 1 回だけなので、開いた時の値を覚えて使う。
   const initialFocusRef = useRef(initialFocus)
@@ -134,7 +158,7 @@ function ConfirmPanel({
       // 返事を待っている間は、やめられない（もう送っている）。
       return
     }
-    onClose(reason)
+    onClose(reason, focusInside())
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -217,17 +241,23 @@ function ConfirmPanel({
   if (form === 'dialog') {
     return (
       // 後ろの暗い幕。幕そのものを押したら「やめる」と同じ（中を押したときは閉じない）。返事を待つ間は閉じない。
+      // 幕を押したときは、ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。
+      // 落ちると、Tab が後ろの画面へ出て、Esc も窓に届かなくなる（返事待ちで閉じないとき・閉じて戻すまでの間）。
       <div
+        ref={rootRef}
         className="dialog-backdrop"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) {
+            e.preventDefault()
             close('cancel')
           }
         }}
       >
+        {/* tabIndex -1：窓の中の文字を押したとき、フォーカスを窓に残す（body に落とさない）。Tab の止まり場所にはしない。 */}
         <div
           className={className === undefined ? 'dialog' : `dialog ${className}`}
           role="alertdialog"
+          tabIndex={-1}
           aria-modal="true"
           aria-labelledby={headingId}
           aria-describedby={detail === undefined ? undefined : detailId}
@@ -246,6 +276,7 @@ function ConfirmPanel({
 
   return (
     <div
+      ref={rootRef}
       className={className === undefined ? 'invite-confirm' : `invite-confirm ${className}`}
       role="group"
       aria-label={label}

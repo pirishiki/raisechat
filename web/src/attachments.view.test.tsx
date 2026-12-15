@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { FakeXHR, T, amk, att, imgFailed, imgLoaded, makeAttachWorld, type AMsg } from './test/attachWorld.tsx'
 import { changedNotice, connect, push, rows, settle } from './test/editWorld.tsx'
-import { currentLocation, json, renderApp } from './test/helpers.tsx'
+import { browserPush, currentLocation, json, renderApp } from './test/helpers.tsx'
 
 // 「かたまり 14：添付（画像・動画）」の画面のテスト（その 2：メッセージでの表示・読み込めなかったとき・画像を大きく見る）。
 // 設計書（features.md の F-16「表示」「読み上げ」「読み込めなかったとき」「見られる人」「保存」「押したものが消えるとき」、
@@ -334,6 +334,19 @@ describe('画像を大きく見る（S-05「画像を大きく見る」）', () 
     await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true))
     expect(within(row(0)).queryByRole('button', { name: 'a.png を大きく見る' })).not.toBeInTheDocument()
     expect(bigButton('b.png')).toBeInTheDocument()
+  })
+
+  it('[V20b] 開いている間に、同じ会話のまま画面ごと移った（通知・戻る）ら、閉じる。幕の中にあったフォーカスは、メッセージの枠へ（U-05 ④・Q-335）', async () => {
+    const user = userEvent.setup()
+    await open([amk(1, [A]), amk(2, [], { body: 'となり' })])
+    await openViewer(user, 'a.png')
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+
+    await browserPush('/w/3/c/7')
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    // 画像のあったメッセージの行（メッセージの枠）へ。開いたボタンへは戻さない（移った先のフォーカスを取り上げない決まり）。
+    expect(document.activeElement).toBe(rows()[0])
   })
 
   it('[V21] 開いている間に、そのメッセージが消されたら、閉じる。フォーカスは、次のメッセージ（F-13「押したものが消えるとき」と同じ順）へ', async () => {

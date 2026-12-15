@@ -35,8 +35,7 @@ import {
   stubNarrowScreen,
   type User,
 } from './test/editWorld.tsx'
-import { allowFocusLoss } from './test/focusWatch.ts'
-import { browserBack, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
+import { browserBack, browserPush, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
 
 // 「かたまり 7：メッセージの編集・削除」の画面のテスト（その 1：編集・削除そのもの）。
 // 設計書（features.md の F-13・F-11、screen-design.md の S-05）と、サーバーの返事の形だけを根拠に書いている。
@@ -834,8 +833,8 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
 })
 
 // 返事を待つ間に、同じ会話のまま画面ごと移った（スレッドを開いた URL から「戻る」）。窓は閉じる（U-05 ④）。
-// 会話の列は作り直されないので、返事はこの列に届く（U-02・Q-333）。
-describe('削除の返事を待つ間に、同じ会話のまま画面ごと移った（U-02・Q-333）', () => {
+// 本流の列は作り直されない。失敗は、ワークスペースの画面の知らせの枠に出す（U-02・Q-333）。
+describe('削除の返事を待つ間に、同じ会話のまま画面ごと移った（U-02・Q-333・Q-335）', () => {
   async function deleteThenGoBack(user: User) {
     const w = await open()
     const waiting = pending()
@@ -846,28 +845,34 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     const dialog = await openConfirm(user, rowWith('本文2'))
     await user.click(within(dialog).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(w.count(DELETE)).toBe(1))
-    allowFocusLoss('画面ごと移って確かめの窓が閉じた。移った先のフォーカスを奪わない決まり（U-05 ④）なので戻さない')
     await browserBack()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     return { w, waiting }
   }
+  const FAILED_AWAY = '#general のメッセージを削除できませんでした。少ししてから、もう一度試してください。'
 
-  it('失敗：窓はもうないので、会話の列の上の知らせの枠に「削除できませんでした。…」と「閉じる」を出す。フォーカスは動かさない', async () => {
+  it('移ったとき：窓は閉じ、窓の中にあったフォーカスは、メッセージの枠へ（行き場をなくさない。Q-335）', async () => {
+    const user = userEvent.setup()
+    await deleteThenGoBack(user)
+    await waitFor(() => expect(document.activeElement?.classList.contains('ws-messages')).toBe(true))
+  })
+
+  it('失敗：窓はもうないので、ワークスペースの画面の知らせの枠に「#general のメッセージを削除できませんでした。…」と「閉じる」を出す。フォーカスは動かさない', async () => {
     const user = userEvent.setup()
     const { waiting } = await deleteThenGoBack(user)
     const focused = document.activeElement
 
     waiting.resolve(json(500, { code: 'internal', message: '' }))
-    expect(await screen.findByText(T.DELETE_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(FAILED_AWAY)).toBeInTheDocument()
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(focused)
     await expectSeqs([1, 2, 3])
 
     await user.click(screen.getByRole('button', { name: '閉じる' }))
-    expect(screen.queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
-    // 押した「閉じる」は消える。メッセージの枠へ（F-13「押したものが消えるとき」）。
-    await waitFor(() => expect(document.activeElement?.classList.contains('ws-messages')).toBe(true))
+    expect(screen.queryByText(FAILED_AWAY)).not.toBeInTheDocument()
+    // 押した「閉じる」は消える。今出ている画面の見出しへ（画面設計書 4.4）。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '# general' })).toHaveFocus())
   })
 
   it('成功：一覧からは消すが、フォーカスは動かさない', async () => {
@@ -879,7 +884,174 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     await expectSeqs([1, 3])
     await settle()
     expect(document.activeElement).toBe(focused)
-    expect(screen.queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
+    expect(screen.queryByText(FAILED_AWAY)).not.toBeInTheDocument()
+  })
+
+  it('返事待ちのまま、別のメッセージの窓を開く：押せる見た目で、「やめる」で閉じられ、「削除する」で送れる（黙って受けない、にならない）', async () => {
+    const user = userEvent.setup()
+    const { w } = await deleteThenGoBack(user)
+
+    const other = await openConfirm(user, rowWith('本文3'))
+    expect(within(other).getByRole('button', { name: '削除する' })).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(within(other).getByRole('button', { name: 'やめる' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+    const again = await openConfirm(user, rowWith('本文3'))
+    await user.click(within(again).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(2))
+  })
+
+  it('返事待ちのまま、別のメッセージの窓を開いている間に、前の削除が届いても、その窓は閉じない', async () => {
+    const user = userEvent.setup()
+    const { waiting } = await deleteThenGoBack(user)
+
+    const other = await openConfirm(user, rowWith('本文3'))
+    waiting.resolve(new Response(null, { status: 204 }))
+    await expectSeqs([1, 3])
+    expect(screen.getByRole('alertdialog')).toBe(other)
+    expect(within(other).getByRole('button', { name: '削除する' })).toBeInTheDocument()
+  })
+
+  it('同じメッセージの窓を開き直すと、返事待ちのまま見せる（「削除しています…」。2 回は送らない）', async () => {
+    const user = userEvent.setup()
+    const { w } = await deleteThenGoBack(user)
+
+    const dialog = await openConfirm(user, rowWith('本文2'))
+    const busy = within(dialog).getByRole('button', { name: '削除しています…' })
+    expect(busy).toHaveAttribute('aria-disabled', 'true')
+    await user.click(busy)
+    expect(w.count(DELETE)).toBe(1)
+  })
+
+  // 開き直した窓は、移った先の窓（人はそこにいる）。押した時の場所の札でなく、今その窓が開いているかで決める。
+  it('開き直した窓のまま成功が届いたら、窓を閉じて、フォーカスは次のメッセージへ（消えたメッセージの確かめを残さない）', async () => {
+    const user = userEvent.setup()
+    const { waiting } = await deleteThenGoBack(user)
+    await openConfirm(user, rowWith('本文2'))
+
+    waiting.resolve(new Response(null, { status: 204 }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await expectSeqs([1, 3])
+    await waitFor(() => expect(rowWith('本文3').contains(document.activeElement)).toBe(true))
+    expect(screen.queryByText(FAILED_AWAY)).not.toBeInTheDocument()
+  })
+
+  it('開き直した窓のまま失敗が届いたら、窓の中に文を出す（知らせの枠には出さない）。もう一度押せる', async () => {
+    const user = userEvent.setup()
+    const { w, waiting } = await deleteThenGoBack(user)
+    const dialog = await openConfirm(user, rowWith('本文2'))
+
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    expect(await within(dialog).findByText('削除できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
+    expect(screen.queryByText(FAILED_AWAY)).not.toBeInTheDocument()
+    const again = within(dialog).getByRole('button', { name: '削除する' })
+    await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(again)
+    await waitFor(() => expect(w.count(DELETE)).toBe(2))
+  })
+
+  it('失敗の理由がサーバーから来たら、その理由を「#general のメッセージを削除できませんでした。」に続けて出す', async () => {
+    const { waiting } = await deleteThenGoBack(userEvent.setup())
+
+    waiting.resolve(json(403, { code: 'forbidden', message: 'このメッセージは削除できません。' }))
+    expect(await screen.findByText('#general のメッセージを削除できませんでした。このメッセージは削除できません。')).toBeInTheDocument()
+  })
+
+  // 知らせの文を、上から順に読む。
+  const awayNotices = () => screen.queryAllByText(/^#general のメッセージを削除できませんでした。/).map((el) => el.textContent)
+  // 開いているスレッドの URL へ行き、「戻る」で同じ会話の URL に戻る（同じ会話のまま、画面ごと移る）。
+  async function threadAndBack(user: User) {
+    await user.click(await actionButton(user, rowWith('本文1'), 'スレッドで返信'))
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=1'))
+    await browserBack()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+  }
+
+  it('同じ会話の別々のメッセージの失敗は、知らせを 1 つずつ出す（先の知らせを差しかえて消さない）。並びは届いた順', async () => {
+    const user = userEvent.setup()
+    const { w, waiting } = await deleteThenGoBack(user)
+    const second = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/3/delete', second.handler)
+    await user.click(within(await openConfirm(user, rowWith('本文3'))).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(2))
+    await threadAndBack(user)
+
+    waiting.resolve(json(403, { code: 'forbidden', message: '1 つ目の理由。' }))
+    second.resolve(json(403, { code: 'forbidden', message: '2 つ目の理由。' }))
+    await waitFor(() =>
+      expect(awayNotices()).toEqual([
+        '#general のメッセージを削除できませんでした。1 つ目の理由。',
+        '#general のメッセージを削除できませんでした。2 つ目の理由。',
+      ]),
+    )
+  })
+
+  it('同じメッセージがもう一度失敗したら、その知らせの文だけを差しかえる（並びは変えない。2 つに増やさない）', async () => {
+    const user = userEvent.setup()
+    const { w, waiting } = await deleteThenGoBack(user)
+    const second = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/3/delete', second.handler)
+    await user.click(within(await openConfirm(user, rowWith('本文3'))).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(2))
+    await threadAndBack(user)
+    waiting.resolve(json(403, { code: 'forbidden', message: '1 つ目の理由。' }))
+    second.resolve(json(403, { code: 'forbidden', message: '2 つ目の理由。' }))
+    await waitFor(() => expect(awayNotices()).toHaveLength(2))
+
+    // 本文2 をもう一度消そうとして、また返事を待つ間に移り、また失敗した。
+    const third = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', third.handler)
+    await user.click(within(await openConfirm(user, rowWith('本文2'))).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(3))
+    await threadAndBack(user)
+    third.resolve(json(403, { code: 'forbidden', message: '新しい理由。' }))
+
+    await waitFor(() =>
+      expect(awayNotices()).toEqual([
+        '#general のメッセージを削除できませんでした。新しい理由。',
+        '#general のメッセージを削除できませんでした。2 つ目の理由。',
+      ]),
+    )
+  })
+})
+
+// 返事を待つ間に、別の会話へ移った。本流の列は作り直される（前の列はもうない）。失敗は知らせの枠に出す（U-02・Q-333・A1）。
+describe('削除の返事を待つ間に、別の会話へ移った（U-02・Q-333・Q-335）', () => {
+  async function deleteThenMoveAway(user: User) {
+    const w = await open()
+    const waiting = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', waiting.handler)
+    const dialog = await openConfirm(user, rowWith('本文2'))
+    await user.click(within(dialog).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(1))
+    await browserPush('/w/3/c/8')
+    await waitFor(() => expect(screen.getByRole('heading', { name: '# random' })).toBeInTheDocument())
+    return { w, waiting }
+  }
+
+  it('移ったとき：窓は閉じ、窓の中にあったフォーカスは、移った先の画面へ（body に落ちない。Q-335）', async () => {
+    await deleteThenMoveAway(userEvent.setup())
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body))
+    expect(document.activeElement?.isConnected).toBe(true)
+  })
+
+  it('失敗：前の会話の名前で「#general のメッセージを削除できませんでした。…」を知らせの枠に出す。フォーカスは動かさない', async () => {
+    const { waiting } = await deleteThenMoveAway(userEvent.setup())
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body))
+    const focused = document.activeElement
+
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    expect(await screen.findByText('#general のメッセージを削除できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
+    expect(document.activeElement).toBe(focused)
+  })
+
+  it('成功：知らせは出さない', async () => {
+    const { waiting } = await deleteThenMoveAway(userEvent.setup())
+
+    waiting.resolve(new Response(null, { status: 204 }))
+    await settle()
+    expect(screen.queryByText(/のメッセージを削除できませんでした/)).not.toBeInTheDocument()
   })
 })
 

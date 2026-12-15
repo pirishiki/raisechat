@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { ch, connect, networkDown, push, server500, settle, type Handler } from './test/editWorld.tsx'
-import { json, renderApp } from './test/helpers.tsx'
+import { browserPush, json, renderApp } from './test/helpers.tsx'
 import {
   gate,
   jiroUser,
@@ -1403,5 +1403,34 @@ describe('R33 自分の取り消しが「削除されました」で断られた
       // 枠があるときは、順のとおり枠へ移る
       expect(active).toBe(screen.getByRole('region', { name: '会話のメッセージ' }))
     })
+  })
+})
+
+// 同じ会話のまま画面ごと移った（通知を押した・戻る）。会話の列は作り直されないので、部品が自分で閉じる（U-05 ④）。
+// 部品の中にあったフォーカスは、行き場をなくさない（Q-335）。
+describe('R34 部品を開いたまま、同じ会話のまま画面ごと移った（U-05 ④・Q-335）', () => {
+  it('R34-a 行の「リアクションを付ける」から開いた部品：閉じて、フォーカスはメッセージの枠へ', async () => {
+    const user = userEvent.setup()
+    await open()
+    const dialog = await openPickerByAction(user, mainItems()[0] as HTMLElement)
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+
+    await browserPush('/w/3/c/7')
+
+    await waitFor(() => expect(queryPicker()).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: '会話のメッセージ' }))
+  })
+
+  it('R34-b 入力欄の「絵文字を入れる」から開いた部品：閉じて、フォーカスは入力欄へ', async () => {
+    const user = userEvent.setup()
+    await open()
+    await user.click(screen.getByRole('button', { name: '絵文字を入れる' }))
+    const dialog = await findPicker()
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+
+    await browserPush('/w/3/c/7')
+
+    await waitFor(() => expect(queryPicker()).toBeNull())
+    expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus()
   })
 })

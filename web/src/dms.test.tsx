@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writeMessageDraft } from './lib/messageDrafts.ts'
 import { actionButton, connect, findBox, networkDown, push, rowWith, server500, settle, type Handler, type User } from './test/editWorld.tsx'
 import { changedNotice, jiroUser, makeWorld as makeChannelWorld, mk as mkChannel } from './test/editWorld.tsx'
-import { currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
+import { browserPush, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
 
 // 「かたまり 11：DM」の画面のテスト（F-12・F-32 の Q-81・Q-88・2.2 の文、画面設計書の S-05、Q-126〜Q-133）。
 // 根拠は設計書の文と、サーバーの返事の形（依頼書）だけ。画面のコードの作りには合わせていない。
@@ -879,6 +879,19 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     const card = await screen.findByRole('group', { name: '鈴木 次郎さんの札' })
     expect(within(card).getByRole('button', { name: 'メッセージを送る' })).toBeInTheDocument()
   })
+
+  it('C6 札を開いたまま、同じ会話のまま画面ごと移った（通知・戻る）ら、閉じる。札の中にあったフォーカスは、メッセージの枠へ（U-05 ④・Q-335）', async () => {
+    const user = userEvent.setup()
+    const w = worldWithMessages()
+    await open(w)
+    const card = await openCard(user)
+    await waitFor(() => expect(card.contains(document.activeElement)).toBe(true))
+
+    await browserPush('/w/3/c/7')
+
+    await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: '会話のメッセージ' }))
+  })
 })
 
 // ======================================================================
@@ -932,6 +945,25 @@ describe('DM の見出しとメッセージの操作（S-05・F-12・F-13）', (
     await screen.findByText('チャンネルの相手のメッセージ')
 
     expect(await actionButton(user, rowWith('チャンネルの相手のメッセージ'), '削除')).toBeInTheDocument()
+  })
+
+  it('H3 DM のメッセージの削除の返事を待つ間に、チャンネルへ移った。失敗は「〇〇さんとの DM のメッセージを削除できませんでした。…」で知らせの枠に出る（F-12・Q-333）', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld({ dms: [dm(20, jiroP)], msgs: { 20: [mk(1, me, '自分のメッセージ')] } })
+    const waiting = pending()
+    w.on('POST /api/workspaces/3/conversations/20/messages/1/delete', waiting.handler)
+    await open(w, '/w/3/c/20')
+    await screen.findByText('自分のメッセージ')
+
+    await user.click(await actionButton(user, rowWith('自分のメッセージ'), '削除'))
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(/\/messages\/1\/delete$/)).toBe(1))
+    await browserPush('/w/3/c/7')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    expect(await screen.findByText('鈴木 次郎さんとの DM のメッセージを削除できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
   })
 })
 

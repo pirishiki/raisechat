@@ -1383,3 +1383,26 @@ describe('4.8 重なりの表：編集の欄（本流）の残りの列', () => 
 //   立場の表の S-07 の新しい行・U-06・U-07 の残り：時間切れ。
 void T
 void FakeXHR
+
+// 同じ画面のまま画面ごと移った（同じ場所への通知など。U-05 ④・Q-335）。
+// 画面は作り直されないので、重なりが自分で閉じる。中にあったフォーカスは行き場をなくさない。
+describe('同じ画面のまま画面ごと移った（Q-335）の続き', () => {
+  for (const l of [chMain, chEdit, card]) {
+    it(`${l.row} × 同じ画面のまま移った：閉じて、中にあったフォーカスの行き場をなくさない`, async () => {
+      await openLay(l)
+      await waitFor(() => expect(focusIsInside()).toBe(true))
+      await pushTo(l.path)
+      await waitFor(() => expect(l.isOpen()).toBe(false))
+      expect(focusIsInside()).toBe(true)
+      expect(document.activeElement?.isConnected).toBe(true)
+    })
+  }
+
+  it('ログアウトの確かめ（S-08） × 同じ画面のまま移った：閉じて、フォーカスは「ログアウト」へ', async () => {
+    await openLogoutS08()
+    await waitFor(() => expect(focusIsInside()).toBe(true))
+    await pushTo('/me')
+    await waitFor(() => expect(logoutLay.isOpen()).toBe(false))
+    expect(screen.getByRole('button', { name: 'ログアウト' })).toHaveFocus()
+  })
+})

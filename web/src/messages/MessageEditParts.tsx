@@ -210,11 +210,16 @@ export function EditBox({
           // Enter のうっかりで全員を呼ばないように、開いたら「やめる」へ（A-10）。
           initialFocus="cancel"
           onAct={() => {
+            // 確かめは消える。入力欄へは、閉じる前にその場で移す（入力欄はいつも画面にある。会話の入力欄の @channel と同じ）。
+            // 移さないと、保存の返事を待つ間（失敗したらそのあとも）、フォーカスがどこにもない。
+            inputRef.current?.focus()
             setConfirmChannel(false)
             onSave()
           }}
           onClose={closeConfirm}
           returnFocus={() => inputRef.current}
+          // 同じ会話のまま移って閉じ、行き場がなくなったら編集の欄へ（編集中の文は残す。Q-335）。
+          onMoveFocusLost={() => inputRef.current?.focus()}
         />
         <textarea
           ref={inputRef}

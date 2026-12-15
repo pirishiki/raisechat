@@ -1,4 +1,4 @@
-import { itOrNext } from './test/nextPr.ts'
+import { nextPrIt } from './test/nextPr.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -38,6 +38,9 @@ setupMobileSuite()
 afterEach(() => {
   vi.useRealTimers()
 })
+
+// 2 つ目の PR で直すまで飛ばす名前の一覧（test/nextPr.ts）を、このファイルの分で使う。
+const itOrNext = nextPrIt('mobile.matrix.layers')
 
 const loc = (path: string) => waitFor(() => expect(currentLocation()).toBe(path))
 
@@ -926,3 +929,31 @@ describe('4.8 表 2（重なり）：編集の欄（本流）の新しい列', (
 // 書けなかった：S-08「保存していない変更があります。移ると消えます。」（Q-225・Q-321）の列。
 //   この偽物のサーバー（mobileWorld）には、自分のプロフィールの読み書き（表示名の欄）がなく、「表示名」の欄が出ない。
 //   欄を出す偽物（test/profileWorld.tsx）は、別の世界なので、このファイルでは使っていない。
+
+// =====================================================================
+// 同じ画面のまま画面ごと移った（同じ場所への通知など。U-05 ④・Q-335）
+// 画面は作り直されないので、重なりが自分で閉じる。中にあったフォーカスは行き場をなくさない
+// （行き先は重なりごとに決めてある：会話の画面はメッセージの枠 → 入力欄 → 会話の名前、設定の画面は開いたボタン、なければまとまりの見出し）。
+// =====================================================================
+
+describe('同じ画面のまま画面ごと移った（Q-335）', () => {
+  for (const ov of ALL) {
+    it(`${ov.row} × 同じ画面のまま移った：閉じて、中にあったフォーカスの行き場をなくさない`, async () => {
+      await openOv(ov)
+      await waitFor(() => expect(focusIsInside()).toBe(true))
+      await pushTo(ov.path)
+      await waitFor(() => expect(ov.isOpen()).toBe(false))
+      expect(focusIsInside()).toBe(true)
+      expect(document.activeElement?.isConnected).toBe(true)
+    })
+  }
+
+  // 行き先が決まっているもの：メンバーの窓は、会話の画面の順（メッセージの枠 → 入力欄 → 会話の名前）の先頭へ（U-05 ④）。
+  it('メンバーの窓 × 同じ画面のまま移った：中にあったフォーカスは、会話の画面の順で入力欄へ（メッセージが 0 件で枠は止まり場所でない。会話の名前ではない）', async () => {
+    await openOv(membersWin)
+    await waitFor(() => expect(focusIsInside()).toBe(true))
+    await pushTo(membersWin.path)
+    await waitFor(() => expect(membersWin.isOpen()).toBe(false))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
+  })
+})

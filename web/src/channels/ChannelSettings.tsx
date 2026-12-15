@@ -246,6 +246,10 @@ export function ChannelSection({
                     returnFocus={() =>
                       sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-delete-id="${c.id}"]`) ?? null
                     }
+                    // 同じ画面のまま移って閉じ、行き場がなくなったら、開いたボタン（なければまとまりの見出し）へ（Q-335）。
+                    onMoveFocusLost={() =>
+                      (sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-delete-id="${c.id}"]`) ?? headingRef.current)?.focus()
+                    }
                     actDescribedBy={nameId}
                     cancelDescribedBy={nameId}
                   />

@@ -846,6 +846,8 @@ export function ProfileSection({ user }: { user: User }) {
         // 戻し先は closeLeave が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
         // ここは、それが済まなかったときの見出し。
         returnFocus={() => headingRef.current}
+        // 同じ画面のまま移って閉じ、行き場がなくなったら「プロフィール」の見出しへ（Q-335）。
+        onMoveFocusLost={() => headingRef.current?.focus()}
       />
 
       {/* 5. 保存する */}

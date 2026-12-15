@@ -287,6 +287,10 @@ function LeaveList({ userId }: { userId: number }) {
                     returnFocus={() =>
                       sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-leave-id="${w.id}"]`) ?? null
                     }
+                    // 同じ画面のまま移って閉じ、行き場がなくなったら、開いたボタン（なければまとまりの見出し）へ（Q-335）。
+                    onMoveFocusLost={() =>
+                      (sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-leave-id="${w.id}"]`) ?? headingRef.current)?.focus()
+                    }
                     actDescribedBy={nameId}
                     cancelDescribedBy={busy ? `${nameId} me-busy-hint` : nameId}
                   />

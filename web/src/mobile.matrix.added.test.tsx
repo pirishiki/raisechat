@@ -1,4 +1,4 @@
-import { itNextPr, itOrNext } from './test/nextPr.ts'
+import { itNextPr, nextPrIt } from './test/nextPr.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -45,6 +45,9 @@ import type { ApiMsg } from './test/unreadWorld.tsx'
 // 設計書のとおりに書いて落ちたテストは、直さず残してある（決まりに合わない画面の一覧になる）。
 
 setupMobileSuite()
+
+// 2 つ目の PR で直すまで飛ばす名前の一覧（test/nextPr.ts）を、このファイルの分で使う。
+const itOrNext = nextPrIt('mobile.matrix.added')
 
 const loc = (path: string) => waitFor(() => expect(currentLocation()).toBe(path))
 const locMatch = (re: RegExp) => waitFor(() => expect(currentLocation()).toMatch(re))

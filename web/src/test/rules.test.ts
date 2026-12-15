@@ -1,6 +1,7 @@
 import { parseAst } from 'rolldown/parseAst'
 import { describe, expect, it } from 'vitest'
 import { NOT_USER_KEY_KINDS, USER_KEY_KINDS } from '../lib/tabMemory.ts'
+import { NEXT_PR_TITLES } from './nextPr.ts'
 
 // 画面のコードの書き方の決まりを、機械で確かめるテスト。
 // レビューで同じ形の指摘が 2 回続いたものを、ここに足していく（文章の決まりだけだと、次に書くときにまた漏れる）。
@@ -10,6 +11,220 @@ const sources = import.meta.glob<string>(['../**/*.tsx', '!../**/*.test.tsx', '!
   query: '?raw',
   import: 'default',
   eager: true,
+})
+
+// 文字列・テンプレート・コメント・正規表現の書き方を、前から 1 文字ずつ読んで見分ける（screenTexts と codeOnly で同じものを使う）。
+// 別々に消すと、文字列の中の「/*」「 //」をコメントの始まりとみなし、そこから先が消えて検査されない
+// （accept="image/*" の「/*」から次の「*/」までが消えた。L-50 の差分の再レビューの指摘）。
+// 正規表現 1 つで見分ける形では、テンプレートの入れ子（`a${c ? `x` : `y`}`）の内と外を取り違え、
+// アロー関数のすぐあとの正規表現（=> /`/）を文字列の始まりと読み違えた（L-50 の差分の再レビュー 2 回目の指摘）ので、1 文字ずつ読む。
+type Token = {
+  // code：そのままのコード。comment：コメント。string：'…' か "…"。template：`…`。regex：正規表現の書き方（/…/）。
+  kind: 'code' | 'comment' | 'string' | 'template' | 'regex'
+  // 元の文字（そのまま）。
+  text: string
+  // 文字列の中身（引用符を除く。テンプレートの ${…} は「〇〇」に置き換える。Q-76）。ほかは空。
+  value: string
+}
+
+// 「//」をコメントの始まりとみなすのは、前が行の頭・空白・区切り（; , ( ) { } [ ]）のときだけ。
+// 前が英数字や「:」のとき（JSX の文の「A//B」・https://）は、コメントとみなさない（文やコードを消さない側に倒す）。
+const LINE_COMMENT_BEFORE = /^$|[\s;,(){}[\]]/
+// 正規表現の書き方（/…/）が始まれる所：直前の意味のある文字が ( , = : [ ! & | ? { } ; か、=> か、return などの言葉のあと。
+// それ以外（名前・数・「)」のあと）の「/」は割り算。
+const REGEX_CAN_START = /(?:^|[(,=:[!&|?{};]|=>|(?:^|[^\w$])(?:return|typeof|case|void|throw|yield|await|in|of))\s*$/
+
+// '…' か "…" の終わりの次の位置。同じ行で閉じていなければ -1（JSX の文の「'」などは、文字列とみなさない）。
+function endOfQuote(text: string, start: number): number {
+  const quote = text[start]
+  for (let i = start + 1; i < text.length; i += 1) {
+    const c = text[i]
+    if (c === '\\') {
+      i += 1
+    } else if (c === quote) {
+      return i + 1
+    } else if (c === '\n') {
+      return -1
+    }
+  }
+  return -1
+}
+
+// 正規表現の書き方の終わりの次の位置（後ろの g・i なども含める）。同じ行で閉じていなければ -1（割り算だった）。
+function endOfRegex(text: string, start: number): number {
+  let inClass = false
+  for (let i = start + 1; i < text.length; i += 1) {
+    const c = text[i]
+    if (c === '\n') {
+      return -1
+    }
+    if (c === '\\') {
+      i += 1
+    } else if (c === '[') {
+      inClass = true
+    } else if (c === ']') {
+      inClass = false
+    } else if (c === '/' && !inClass) {
+      let end = i + 1
+      while (/[a-z]/.test(text[end] ?? '')) {
+        end += 1
+      }
+      return end
+    }
+  }
+  return -1
+}
+
+// テンプレート（`…`）を読む。${…} の中は、コードとして読み進めて（入れ子のテンプレート・文字列・「}」を数える）、「〇〇」にする。
+function readTemplate(text: string, start: number): { end: number; value: string } {
+  let value = ''
+  let i = start + 1
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '\\') {
+      value += text.slice(i, i + 2)
+      i += 2
+    } else if (c === '`') {
+      return { end: i + 1, value }
+    } else if (c === '$' && text[i + 1] === '{') {
+      i = scanFrom(text, i + 2, true).end
+      value += '〇〇'
+    } else {
+      value += c
+      i += 1
+    }
+  }
+  return { end: text.length, value }
+}
+
+// start から読む。untilBrace のときは、対になっていない「}」（${…} の終わり）で止まる。
+function scanFrom(text: string, start: number, untilBrace: boolean): { tokens: Token[]; end: number } {
+  const tokens: Token[] = []
+  let code = ''
+  // 直前の意味のある文字（正規表現か割り算かを決める）。文字列などの値のあとは「x」（割り算になる）。
+  let recent = ''
+  let depth = 0
+  let i = start
+  const flush = () => {
+    if (code !== '') {
+      tokens.push({ kind: 'code', text: code, value: '' })
+      code = ''
+    }
+  }
+  const add = (kind: Token['kind'], end: number, value: string) => {
+    flush()
+    tokens.push({ kind, text: text.slice(i, end), value })
+    recent = (recent + (kind === 'comment' ? ' ' : 'x')).slice(-20)
+    i = end
+  }
+  while (i < text.length) {
+    const c = text[i]
+    const next = text[i + 1] ?? ''
+    if (c === '/' && next === '*') {
+      const close = text.indexOf('*/', i + 2)
+      add('comment', close === -1 ? text.length : close + 2, '')
+      continue
+    }
+    if (c === '/' && next === '/' && LINE_COMMENT_BEFORE.test(text[i - 1] ?? '')) {
+      const close = text.indexOf('\n', i)
+      add('comment', close === -1 ? text.length : close, '')
+      continue
+    }
+    if (c === "'" || c === '"') {
+      const close = endOfQuote(text, i)
+      if (close !== -1) {
+        add('string', close, text.slice(i + 1, close - 1))
+        continue
+      }
+    }
+    if (c === '`') {
+      const template = readTemplate(text, i)
+      add('template', template.end, template.value)
+      continue
+    }
+    if (c === '/' && REGEX_CAN_START.test(recent)) {
+      const close = endOfRegex(text, i)
+      if (close !== -1) {
+        add('regex', close, '')
+        continue
+      }
+    }
+    if (untilBrace && c === '{') {
+      depth += 1
+    } else if (untilBrace && c === '}') {
+      if (depth === 0) {
+        flush()
+        return { tokens, end: i + 1 }
+      }
+      depth -= 1
+    }
+    code += c
+    recent = (recent + c).slice(-20)
+    i += 1
+  }
+  flush()
+  return { tokens, end: text.length }
+}
+
+function scanCode(text: string): Token[] {
+  return scanFrom(text, 0, false).tokens
+}
+
+// コメントを除いた、コードだけの文字（行の数は変えない）。文字列と正規表現の書き方は、そのまま残す。
+// コメントに名前を書いただけで検査を通る、を防ぐ（L-50 の PR 前のレビューの指摘）。
+function codeOnly(text: string): string {
+  return scanCode(text)
+    .map((t) => (t.kind === 'comment' ? t.text.replace(/[^\n]/g, ' ') : t.text))
+    .join('')
+}
+
+describe('コードだけを取り出す codeOnly は、文字列を壊さず、コメントだけを消す（検査の土台の検査）', () => {
+  it('文字列の中の「/*」「//」はそのまま、そのあとのコードも残る', () => {
+    const text = ['<input accept="image/*" />', "const a = 'a // b'", 'useCloseOnMove(close)', '/* 閉じる */ x()'].join('\n')
+    const out = codeOnly(text).split('\n')
+    expect(out[0]).toBe('<input accept="image/*" />')
+    expect(out[1]).toBe("const a = 'a // b'")
+    expect(out[2]).toBe('useCloseOnMove(close)')
+    expect(out[3].trim()).toBe('x()')
+  })
+
+  it('コメントに書いた名前は消える（コメントで検査を通さない）。行の数は変わらない', () => {
+    const text = ['// useCloseOnMove(close) web/src/*.tsx', 'x() // it.skip(', '/*', ' useCloseOnMove(', '*/'].join('\n')
+    const out = codeOnly(text)
+    expect(out).not.toMatch(/useCloseOnMove|skip/)
+    expect(out.split('\n')).toHaveLength(5)
+    expect(out.split('\n')[1].trim()).toBe('x()')
+  })
+
+  it('正規表現の中の「//」「/*」は、コメントの始まりとみなさない', () => {
+    const text = "const r = /https?:\\/\\/x\\/*/\nuseCloseOnMove(close)"
+    expect(codeOnly(text)).toBe(text)
+  })
+
+  it('アロー関数のすぐあとの正規表現（=> /`/）を、文字列の始まりと読み違えない（あとのコメントも消える）', () => {
+    const out = codeOnly('const f = (s: string) => /`/.test(s) // it.skip(\nx()')
+    expect(out).not.toMatch(/skip/)
+    expect(out.split('\n')[1]).toBe('x()')
+  })
+
+  it('入れ子のテンプレートの内と外を取り違えない（中の「//」は文字列のまま、あとのコメントは消える）', () => {
+    const text = 'const a = `a${c ? `x // y` : `y`}b` // it.skip(\nuseCloseOnMove(close)'
+    const out = codeOnly(text).split('\n')
+    expect(out[0].trimEnd()).toBe('const a = `a${c ? `x // y` : `y`}b`')
+    expect(out[1]).toBe('useCloseOnMove(close)')
+  })
+
+  it('JSX の文の「A//B」（前が英数字）は、コメントとみなさず消さない。割り算も正規表現と読まない', () => {
+    const text = '<p>A//B useCloseOnMove(close)</p>\nconst half = total / 2 / 3'
+    expect(codeOnly(text)).toBe(text)
+  })
+
+  it('文字列の中身は、テンプレートの ${…} を「〇〇」にして取り出す（画面の文の検査が使う）', () => {
+    const values = scanCode("const a = `${n} 件の${`x`}` + '「保存」' + \"x\"").flatMap((t) =>
+      t.kind === 'string' || t.kind === 'template' ? [t.value] : [],
+    )
+    expect(values).toEqual(['〇〇 件の〇〇', '「保存」', 'x'])
+  })
 })
 
 describe('押せない間のボタンは、disabled ではなく aria-disabled にする', () => {
@@ -170,29 +385,23 @@ function screenTexts(code: string, path: string): string[] {
   const texts: string[] = []
   // JSX で空白 1 つを入れる書き方（{' '}）は、文字列として拾わず、印 SPACE にしておく（最後に空白に戻す）。
   const spaced = code.replace(/\{\s*(['"])\s\1\s*\}/g, SPACE)
-  // ① 文字列とコメントを、1 回の読み取りで前から順に見分ける。
-  //    別々に消すと、文字列の中の「/*」「 //」をコメントの始まりとみなし、そこから先の文が消えて検査されない。
-  //    先に始まったほうが勝つので、文字列の中の「/*」は文字列のまま、コメントの中の「'」はコメントのままになる。
+  // ① 文字列とコメントを、前から 1 文字ずつ読んで見分ける（scanCode。codeOnly と同じ読み取り）。
   //    ・文字列：`…`（${…} は「〇〇」に置き換える。Q-76）・'…'・"…"。拾ったものは、あとで JSX の文を探すときに
   //      邪魔にならないよう、空白に置き換えておく。
-  //    ・コメント（画面に出ない）は消す。「//」は、前が「:」や英数字のときは数えない（JSX の文の 'https://…' を消さないため）。
+  //    ・コメント（画面に出ない）は消す。「//」は、前が英数字や「:」のときは数えない（JSX の文の https://… を消さないため）。
   //    ・正規表現の書き方（/…/）も消す（画面に出ない。中の ` や ' を文字列の始まりと読み違えないため）。
-  //      割り算の「/」と見分けるため、前が ( , = : [ ! & | ? { } ; か return のときだけ正規表現とみなす。
-  const regexLiteral = String.raw`(?<=(?:[(,=:[!&|?{};]|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`
-  // 順に：`…`（1 つ目の組）・'…'（2 つ目）・"…"（3 つ目）・/* … */・// …・/…/。
-  const tokens = new RegExp(
-    ['`([^`]*)`', String.raw`'([^'\n]*)'`, String.raw`"([^"\n]*)"`, String.raw`\/\*[\s\S]*?\*\/`, String.raw`(?<![:\w])\/\/[^\n]*`, regexLiteral].join('|'),
-    'g',
-  )
-  const rest = spaced
-    .replace(tokens, (_whole, tpl?: string, single?: string, double?: string) => {
-      if (tpl === undefined && single === undefined && double === undefined) {
-        return ''
+  const rest = scanCode(spaced)
+    .map((t) => {
+      if (t.kind === 'code') {
+        return t.text
       }
-      const text = tpl !== undefined ? tpl.replace(/\$\{[^}]*\}/g, '〇〇') : (single ?? double ?? '')
-      texts.push(text)
-      return ' '
+      if (t.kind === 'string' || t.kind === 'template') {
+        texts.push(t.value)
+        return ' '
+      }
+      return ''
     })
+    .join('')
     // コメントを消したあとに残る空の {}（JSX のコメント {/* … */} の外側）は消す。
     .replace(/\{\s*\}/g, '')
   // ② JSX の文：1 つの文が、名前（{…}）や飾りのタグ（<strong> など）で分かれていても、1 つにつないでから拾う
@@ -687,32 +896,131 @@ describe('確かめ・窓の決まり（U-05）は、共通の部品の中だけ
         continue
       }
       text.split('\n').forEach((line, i) => {
-        if (/className=\{?[`'"][^`'"]*\binvite-confirm\b/.test(line) || /role=["']alertdialog["']/.test(line)) {
+        if (/className=\{?[`'"][^`'"]*\binvite-confirm\b/.test(line) || /\brole\s*=\s*(?:\{[^}\n]*)?["'`]alertdialog["'`]/.test(line)) {
           found.push(`${path}:${i + 1}`)
         }
       })
     }
     expect(found, '確かめは <ConfirmBox> で出す（窓の形は form="dialog"）').toEqual([])
   })
+
+  // 問いの文（「〜しますか？」）を、部品の question に渡さずに画面に出していないか。
+  // 枠の名前（invite-confirm）を変えて直書きされると上の検査をすり抜けるので、問いの文の側からも見る。
+  // 部品に渡さない問いは、理由をここに書く。
+  const questionExceptions: Record<string, string> = {
+    '../pages/InvitePage.tsx': '招待のページの見出し（「〇〇に参加しますか？」）。元に戻せない操作の確かめではない（参加しても、あとで抜けられる）',
+  }
+
+  // 「ますか？」だけで拾うと、「ですか？」「ませんか？」・疑問符なし・空白入りの問いが漏れるので、語尾で拾う。
+  // 「ですから」「ますから」は問いではないので除く。
+  const QUESTION = /(?:ますか|ですか|ませんか|でしょうか)(?!ら)/g
+
+  // question= に渡した値の範囲（{…} か "…"）。問いの文が、この範囲の中にあるかで見る
+  // （「3 行前までに question= がある」で見ると、部品のすぐ下に直書きした問いが通った。L-50 の差分の再レビュー 2 回目の指摘）。
+  function questionRanges(code: string): [number, number][] {
+    const ranges: [number, number][] = []
+    for (const m of code.matchAll(/\bquestion=/g)) {
+      const at = m.index + m[0].length
+      if (code[at] === '{') {
+        ranges.push([at, scanFrom(code, at + 1, true).end])
+      } else if (code[at] === '"' || code[at] === "'") {
+        ranges.push([at, endOfQuote(code, at)])
+      }
+    }
+    return ranges
+  }
+  // 問いの文のうち、question= の外にあるものの行の番号。
+  const strayQuestions = (text: string): number[] => {
+    const code = codeOnly(text)
+    const ranges = questionRanges(code)
+    return [...code.matchAll(QUESTION)]
+      .filter((m) => !ranges.some(([from, to]) => from <= m.index && m.index < to))
+      .map((m) => code.slice(0, m.index).split('\n').length)
+  }
+
+  it('「〜ますか？」の問いは、確かめの部品の question に渡している（直書きの確かめがない）', () => {
+    const found: string[] = []
+    for (const [path, text] of Object.entries(sources)) {
+      if (path === CONFIRM_FILE || questionExceptions[path] !== undefined) {
+        continue
+      }
+      for (const line of strayQuestions(text)) {
+        found.push(`${path}:${line}`)
+      }
+    }
+    expect(found, '問いは <ConfirmBox question=…> に渡す（確かめでない問いなら、理由を questionExceptions に書く）').toEqual([])
+  })
+
+  it('問いの文の検査は、部品のすぐ下の直書き・疑問符なし・空白入りも拾い、question= の中は通す（検査の検査）', () => {
+    const inside = '<ConfirmBox\n  question={ok\n    ? `${a} を削除しますか？`\n    : "抜けますか？"}\n/>'
+    expect(strayQuestions(inside)).toEqual([])
+    const below = '<ConfirmBox question="消しますか？" />\n<p>本当に送りますか？</p>'
+    expect(strayQuestions(below)).toEqual([2])
+    expect(strayQuestions('<p>消しますか</p>')).toEqual([1])
+    expect(strayQuestions('<p>送りますか ？</p>')).toEqual([1])
+    expect(strayQuestions('<p>大事ですから、確かめます。</p>')).toEqual([])
+  })
+
+  it('問いの例外の一覧は、まだ「〜ますか？」を書いているファイルのもの（古い例外を残さない）', () => {
+    const stale = Object.keys(questionExceptions).filter((path) => strayQuestions(sources[path] ?? '').length === 0)
+    expect(stale).toEqual([])
+  })
 })
 
 describe('窓・小さい部品は、画面ごと移ったら閉じる（U-05 ④）', () => {
   // なぜ：閉じ忘れた窓は、移った先の画面の上に残り、押すと前の画面の操作をしてしまう。
-  // 窓（role="dialog"）を出すファイルは、lib/useCloseOnMove.ts を使う。使わないものは、理由をここに書く。
-  const exceptions: Record<string, string> = {}
+  // 窓（role="dialog"）を出すファイルと、Esc で閉じるもの（札・一覧など、role="group" の重なりも入る）を出すファイルは、
+  // lib/useCloseOnMove.ts を使う。使わないものは、理由をここに書く。
+  // role だけで拾うと、role="group" の重なり（メンバーの札）が漏れた（L-50 の PR 前のレビューの指摘）ので、Esc の側からも拾う。
+  const exceptions: Record<string, string> = {
+    '../messages/MentionSuggest.tsx': '入力欄の文に付いた候補の一覧。移っても同じ会話の入力欄が残るなら、その文に合う候補のままで、前の画面の操作にならない。別の会話へ移ると入力欄ごと作り直されて消える',
+    '../messages/MessageEditParts.tsx': 'Esc は編集をやめる（メッセージの行の中の編集の欄で、重なりではない）。同じ会話のまま移っても、編集中の文は残す決まり（画面設計書 4.5）',
+    '../messages/ThreadPane.tsx': 'Esc はスレッドの列を閉じる（列そのもので、重なりではない）。移ったときの列の出し方は URL で決まる',
+  }
 
-  const dialogFiles = Object.entries(sources).filter(([, text]) => /\srole=["'](dialog|alertdialog)["']/.test(text))
+  // role={…} の中で選ぶ書き方と、'Esc'（古いブラウザーの名前）・keyCode 27 の Esc も拾う。
+  // 窓を出す書き方：role="dialog"（= の前後の空白・{条件 ? 'dialog' : …} も）、role を名前（定数・変数）から取る形、
+  // ブラウザーの窓（<dialog>・showModal()。Esc もブラウザーが受けるので、下の Esc の側からは拾えない）。
+  const DIALOG_ROLE = /(?<!\[)\brole\s*=\s*(?:\{[^}\n]*)?["'`](?:dialog|alertdialog)["'`]|\brole\s*=\s*\{\s*[A-Za-z_$][\w$.]*\s*\}|<dialog\b|\.showModal\s*\(/
+  const ESC_KEY = /['"`]Esc(?:ape)?['"`]|\b(?:keyCode|which)\s*===?\s*27\b/
+  const dialogFiles = Object.entries(sources).filter(
+    ([, text]) => DIALOG_ROLE.test(codeOnly(text)) || ESC_KEY.test(codeOnly(text)),
+  )
+  const useCloseOnMoveCalls = (text: string) => (codeOnly(text).replace(/import[^\n]*\n/g, '').match(/\buseCloseOnMove\(/g) ?? []).length
 
   it('窓を出すファイルを拾えている', () => {
-    // MembersDialog・StartDmDialog・EmojiPicker・MessageAttachments（画像を大きく見る）・ConfirmBox。
-    expect(dialogFiles.length).toBeGreaterThanOrEqual(5)
+    // MembersDialog・StartDmDialog・EmojiPicker・MessageAttachments（画像を大きく見る）・ConfirmBox・MemberCard・WorkspaceSwitcher。
+    expect(dialogFiles.length).toBeGreaterThanOrEqual(7)
   })
 
   it('窓を出すファイルは、useCloseOnMove を使うか、使わない理由が一覧にある', () => {
     const missing = dialogFiles
-      .filter(([path, text]) => !text.includes('useCloseOnMove(') && exceptions[path] === undefined)
+      .filter(([path, text]) => useCloseOnMoveCalls(text) === 0 && exceptions[path] === undefined)
       .map(([path]) => path)
     expect(missing, 'useCloseOnMove(…) で、移ったら閉じる').toEqual([])
+  })
+
+  it('1 つのファイルで窓を 2 つ出すなら、useCloseOnMove も窓の数だけ呼ぶ（2 つ目の窓の閉じ忘れを防ぐ）', () => {
+    const short = dialogFiles
+      .filter(([path]) => exceptions[path] === undefined)
+      .filter(([, text]) => (codeOnly(text).match(new RegExp(DIALOG_ROLE.source, 'g')) ?? []).length > useCloseOnMoveCalls(text))
+      .map(([path]) => path)
+    expect(short).toEqual([])
+  })
+
+  it('窓・Esc の拾い方は、すり抜けやすい書き方も拾う（検査の検査）', () => {
+    const caught = [
+      ' role={open ? "dialog" : undefined}',
+      " role='alertdialog'",
+      ' role={`dialog`}',
+      ' role = "dialog"',
+      ' role={DIALOG_ROLE}',
+      '<dialog open>',
+      'ref.current?.showModal()',
+    ]
+    expect(caught.filter((line) => !DIALOG_ROLE.test(line))).toEqual([])
+    expect([" role={muted ? 'img' : undefined}", ' role="group"', ' aria-haspopup="dialog"', "el.closest('a, [role=\"dialog\"]')"].filter((line) => DIALOG_ROLE.test(line))).toEqual([])
+    expect(["event.key === 'Esc'", 'event.keyCode === 27', "key === 'Escape'", 'e.which === 27'].filter((line) => !ESC_KEY.test(line))).toEqual([])
   })
 
   it('一覧に書いた理由は、まだ窓を出すファイルのもの（古い例外を残さない）', () => {
@@ -738,6 +1046,9 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
     const section = screenDesign.slice(start, end)
     const cells: string[] = []
     let header: string[] | null = null
+    // 何番目の表か。2 つ目（窓の形）の表は、1 つ目と同じ状態・列の名前があるので、マスの名前の頭に「窓の形・」を付けて見分ける。
+    let tableNo = 0
+    let prefix = ''
     for (const line of section.split('\n')) {
       if (!line.startsWith('|')) {
         header = null
@@ -746,6 +1057,8 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
       const parts = line.split('|').slice(1, -1).map((c) => c.trim())
       if (header === null) {
         header = parts
+        tableNo += 1
+        prefix = tableNo >= 2 ? '窓の形・' : ''
         continue
       }
       if (parts.every((c) => /^-+$/.test(c))) {
@@ -754,17 +1067,25 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
       parts.slice(1).forEach((cell, i) => {
         if (!cell.startsWith('（起きない')) {
           const column = header![i + 1].replace(/（[^）]*）$/, '')
-          cells.push(`${parts[0].replace(/（[^）]*）$/, '')} × ${column}`)
+          cells.push(`${prefix}${parts[0].replace(/（[^）]*）$/, '')} × ${column}`)
         }
       })
     }
     return cells
   }
-  const testNames = [...componentTest.matchAll(/\bit\('([^']*)'/g)].map((m) => m[1])
+  // it・it.each(…)・itOrNext・itNextPr・test の名前を、' でも ` でも " でも拾う（書き方を変えて、表の検査をすり抜けない）。
+  const testNames = [
+    ...codeOnly(componentTest).matchAll(/\b(?:it|test|itOrNext|itNextPr)(?:\.each\([^)]*\))?\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g),
+  ].map((m) => m[2])
+
+  it('部品のテストに、同じ名前のテストが 2 つない（片方を直しても、もう片方が残って表と合わなくなる）', () => {
+    const dup = testNames.filter((name, i) => testNames.indexOf(name) !== i)
+    expect(dup).toEqual([])
+  })
 
   it('表とテストを読めている', () => {
-    // 1 つ目の表（4 行 × 6 列）の 17 マスと、窓の形の表（4 行 × 3 列）の 9 マス。
-    expect(tableCells().length).toBe(26)
+    // 1 つ目の表（6 行 × 10 列＝60。起きない 14 マスを除く）の 46 マスと、窓の形の表（6 行 × 9 列＝54。起きない 11 マスを除く）の 43 マス。
+    expect(tableCells().length).toBe(89)
     expect(testNames.length).toBeGreaterThan(30)
   })
 
@@ -783,7 +1104,10 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
 describe('移る前の確かめ（useBlocker）で「残る」を押したら、押した覚えを全部消す（U-01・Q-300）', () => {
   // なぜ：止めた移動を始めた部品（戻るのリンクなど）は「押した」と覚えたまま。消さないと、次に押しても黙って何もしない。
   // どの部品が始めたかは確かめの側では分からないので、lib/useOncePerPlace.ts の releaseAllPlaceClaims() で全部消す。
-  const blockerFiles = Object.entries(sources).filter(([, text]) => text.includes('useBlocker('))
+  // コメントを除いたコードで見る（コメントに releaseAllPlaceClaims() と書いただけで通さない）。
+  const blockerFiles = Object.entries(sources)
+    .map(([path, text]) => [path, codeOnly(text)] as const)
+    .filter(([, text]) => text.includes('useBlocker('))
 
   it('useBlocker を使うファイルを拾えている', () => {
     // ProfileSection（保存していない変更の確かめ）。
@@ -806,16 +1130,113 @@ describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は
   // なぜ：飛ばす印（itNextPr・itOrNext の名前の一覧）は、黙って増やすと、落ちるテストを隠す道になる。
   // 増やす・減らすときは、要件定義書の L-50 の本数も直す（2 つ目の PR で 0 本にする）。
   const testSources = import.meta.glob<string>(['../**/*.test.tsx'], { query: '?raw', import: 'default', eager: true })
-  const nextPr = Object.values(
-    import.meta.glob<string>(['./nextPr.ts'], { query: '?raw', import: 'default', eager: true }),
-  )[0] ?? ''
   const requirements = Object.entries(designDocs).find(([path]) => path.endsWith('requirements.md'))?.[1] ?? ''
 
+  // テストのファイルを全部（.test.ts も）。
+  const allTests = {
+    ...testSources,
+    ...import.meta.glob<string>(['../**/*.test.ts'], { query: '?raw', import: 'default', eager: true }),
+  }
+
+  // テストの手伝いのファイル（test/ の .ts・.tsx。nextPr.ts は飛ばす印の置き場なので除く）も見る。
+  // 手伝いの中で it.skip を包むと、テストのファイルだけ見る検査をすり抜けるため。
+  const helperSources = import.meta.glob<string>(['./*.ts', './*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./nextPr.ts'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+
+  // 飛ばす・絞る書き方。it.concurrent.skip のような続けた形、{ skip: true } の形（行をまたいでも）、ctx.skip()、
+  // it['skip'] の形、const { skip } = ctx のように取り出して呼ぶ形も拾う。
+  // it.todo だけは使ってよい（本物のブラウザーでしか確かめられないものを、理由つきで記録する。飛ばすのではない）。
+  // テストの名前（it・test・describe・suite・bench）に続くものだけを見て、ほかの「.only」「.fails」（x.only・result.fails）は拾わない。
+  const TEST_FN = String.raw`\b(?:it|test|describe|suite|bench)(?:\.\w+)*`
+  const SKIP_PATTERN = new RegExp(
+    [
+      // it.skip・it.concurrent.only・describe.skipIf・test.fails など
+      String.raw`${TEST_FN}\.(?:skip|only|skipIf|runIf|fails)\b`,
+      // describe.todo・test.todo（it.todo は使ってよい）
+      String.raw`\b(?:describe|test|suite)\.todo\b`,
+      // xit・xdescribe・fit・fdescribe（前が「.」や名前の続きのとき＝chart.fit( などは拾わない）
+      String.raw`(?<![.\w$])(?:x(?:it|describe|test)|f(?:it|describe))\s*\(`,
+      // 中から飛ばす：ctx.skip()・t.skip()・context.skipIf() など、どの名前でも「.skip(」の呼び出し
+      String.raw`\.(?:skip|skipIf|runIf)\s*\(`,
+      // it('…', { skip: true }, …)：名前のあとの { … } に skip・only・fails が true（行をまたいでも）
+      String.raw`${TEST_FN}\s*\(\s*(?:'[^'\n]*'|"[^"\n]*"|` + '`[^`]*`' + String.raw`)\s*,\s*\{[^}]*\b(?:skip|only|fails)\s*:\s*true\b`,
+      // it['skip'](…) の形
+      String.raw`${TEST_FN}\s*\[\s*['"` + '`' + String.raw`](?:skip|only|skipIf|runIf|fails|todo)['"` + '`' + String.raw`]\s*\]`,
+      // const { skip } = ctx・({ skip }) => … のように取り出す形
+      String.raw`\{[^}\n]*\b(?:skip|only|skipIf|runIf)\b[^}\n]*\}\s*(?:=(?![=>])|\)\s*=>)`,
+    ].join('|'),
+    'g',
+  )
+  const skipFound = (text: string): number[] =>
+    [...codeOnly(text).matchAll(SKIP_PATTERN)].map((m) => codeOnly(text).slice(0, m.index).split('\n').length)
+
+  it('テストを飛ばす・絞る書き方（skip・only など）は、nextPr.ts の外で使わない', () => {
+    // なぜ：nextPr.ts の外で飛ばすと、下の本数の数えに入らず、落ちるテストを黙って隠せる。
+    const found: string[] = []
+    for (const [path, text] of Object.entries({ ...allTests, ...helperSources })) {
+      for (const line of skipFound(text)) {
+        found.push(`${path}:${line}`)
+      }
+    }
+    expect(Object.keys(helperSources).length, '手伝いのファイルを読めている').toBeGreaterThan(5)
+    expect(found, '2 つ目の PR で直すものは itNextPr・itOrNext（test/nextPr.ts）で飛ばし、L-50 の本数も直す').toEqual([])
+  })
+
+  it('飛ばす・絞る書き方の検査は、すり抜けやすい形も拾い、ふつうのコードは拾わない（検査の検査）', () => {
+    const caught = [
+      "it.concurrent.skip('a', () => {})",
+      "it('a', { skip: true }, () => {})",
+      "it(\n  'a',\n  {\n    only: true,\n  },\n  () => {},\n)",
+      'ctx.skip()',
+      "it['skip']('a', () => {})",
+      "describe.todo('a')",
+      "it.fails('a', () => {})",
+      "xit('a', () => {})",
+      "fdescribe('a', () => {})",
+      'const { skip } = ctx',
+      "it('a', ({ skip }) => skip())",
+    ]
+    const passed = [
+      "it.todo('a')",
+      "it('a', () => {})",
+      'const skipped = 1',
+      'chart.fit(a)',
+      'expect(x.only).toBe(1)',
+      'const opts = { only: true }',
+      "const kinds = ['todo']",
+      'expect(result.fails.length).toBe(0)',
+    ]
+    expect(caught.filter((text) => skipFound(text).length === 0)).toEqual([])
+    expect(passed.filter((text) => skipFound(text).length > 0)).toEqual([])
+  })
+
+  it('NEXT_PR_TITLES のファイルの名前は、そのファイルだけが nextPrIt で使う・名前の重なりがない', () => {
+    // 名前が全部使われたかは、そのファイルのテストの終わりに nextPrIt が確かめる（使われない名前があると落ちる）。
+    // ここでは、一覧の「ファイルの名前」が本物のファイルと 1 対 1 か（別のファイルが借りて使わないか）を見る。
+    const problems: string[] = []
+    for (const key of Object.keys(NEXT_PR_TITLES)) {
+      const users = Object.entries(allTests).filter(([, text]) =>
+        new RegExp(String.raw`\bnextPrIt\(\s*(['"\`])${key.replaceAll('.', String.raw`\.`)}\1\s*\)`).test(codeOnly(text)),
+      )
+      const paths = users.map(([path]) => path)
+      if (paths.length !== 1 || !paths[0].endsWith(`/${key}.test.tsx`)) {
+        problems.push(`${key}：${paths.join('、') || '使うファイルがない'}`)
+      }
+    }
+    // nextPrIt を、一覧の名前の文字で呼ばずに（変数などで）呼んでいないか。
+    const allCalls = Object.values(allTests).reduce((n, text) => n + (codeOnly(text).match(/\bnextPrIt\(/g) ?? []).length, 0)
+    expect(problems).toEqual([])
+    expect(allCalls).toBe(Object.keys(NEXT_PR_TITLES).length)
+    const titles = Object.values(NEXT_PR_TITLES).flat()
+    expect(new Set(titles).size).toBe(titles.length)
+  })
+
   it('飛ばすテストの本数が、L-50 に書いた本数と同じ', () => {
-    const marked = Object.values(testSources).reduce((n, text) => n + (text.match(/\bitNextPr\('/g) ?? []).length, 0)
-    const listStart = nextPr.indexOf('new Set([')
-    const listEnd = nextPr.indexOf('])', listStart)
-    const listed = (nextPr.slice(listStart, listEnd).match(/^ {2}'/gm) ?? []).length
+    const marked = Object.values(testSources).reduce((n, text) => n + (codeOnly(text).match(/\bitNextPr\(/g) ?? []).length, 0)
+    const listed = Object.values(NEXT_PR_TITLES).flat().length
     const written = /にしておく（(\d+) 本。2 つ目の PR で 0 本にする）/.exec(requirements)
     expect(written, '要件定義書の L-50 に「にしておく（〇〇 本。2 つ目の PR で 0 本にする）」がある').not.toBeNull()
     expect(marked + listed).toBe(Number(written?.[1]))

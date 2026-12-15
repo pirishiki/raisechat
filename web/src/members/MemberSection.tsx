@@ -344,6 +344,14 @@ export function MemberSection({
                           `button[data-member-action="${lastKindRef.current}:${m.id}"]`,
                         ) ?? null
                       }
+                      // 同じ画面のまま移って閉じ、行き場がなくなったら、開いたボタン（なければまとまりの見出し）へ（Q-335）。
+                      onMoveFocusLost={() =>
+                        (
+                          sectionRef.current?.querySelector<HTMLButtonElement>(
+                            `button[data-member-action="${lastKindRef.current}:${m.id}"]`,
+                          ) ?? headingRef.current
+                        )?.focus()
+                      }
                       actDescribedBy={nameId}
                       cancelDescribedBy={busy ? `${nameId} member-busy-hint` : nameId}
                     />

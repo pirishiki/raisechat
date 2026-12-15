@@ -163,6 +163,8 @@ export function LogoutButton() {
           onAct={() => void handleLogout()}
           onClose={closeConfirm}
           returnFocus={() => logoutButtonRef.current}
+          // 同じ画面のまま移って閉じ、行き場がなくなったら「ログアウト」へ（開いたボタン。Q-335）。
+          onMoveFocusLost={() => logoutButtonRef.current?.focus()}
         >
           {error !== null && (
             <p role="alert" className="alert-box">
