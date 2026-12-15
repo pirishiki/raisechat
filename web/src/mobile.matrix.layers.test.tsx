@@ -1,0 +1,928 @@
+import { itOrNext } from './test/nextPr.ts'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
+import { realArmTime } from './test/armTime.ts'
+import { currentLocation, json, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
+import { installBrowserStubs } from './test/attachWorld.tsx'
+import {
+  begin,
+  browserBack,
+  connect,
+  gate,
+  jiro,
+  mk,
+  openDmDialog,
+  openWsList,
+  pressNotification,
+  push,
+  pushTo,
+  routerOf,
+  saburo,
+  setupMobileSuite,
+  switchButton,
+  waitKind,
+  type MobileWorld,
+  type Scene,
+} from './test/mobileWorld.tsx'
+
+// 「かたまり 18：スマホの幅で 1 画面ずつ進む形」の組み合わせのテスト（重なりの表のうち、ほかのファイルにないマス）。
+// 根拠は、画面設計書の「4.8 組み合わせの表」の「上に重なっているもの × 出来事」と「重なりの表の続き」（新しい 7 列）、
+// 2 章の「開く・移るボタンの 2 回押し（Q-316）」「確かめの Esc（Q-317）」、機能定義書 2.4 の U-05〜U-07、
+// 要件定義書の Q-299〜Q-329 だけ。画面の作り（web/src のテスト以外）は読んでいない。
+// テストの名前は「行の名前 × 列の名前：マスの文」。表のマス 1 つにつき it を 1 本。
+// 起きないマスは、ファイルの最後の「起きないマス」の表に、理由を 1 行ずつ書いた。
+
+setupMobileSuite()
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+const loc = (path: string) => waitFor(() => expect(currentLocation()).toBe(path))
+
+async function browserForward(): Promise<void> {
+  await act(async () => {
+    await routerOf().navigate(1)
+  })
+}
+
+async function expectLoginScreen() {
+  await screen.findByLabelText('ユーザー ID')
+  await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+}
+
+async function expectExitScreen() {
+  await waitKind('exit')
+  await waitFor(() => expect(screen.getByRole('heading', { name: /退出になりました/ })).toHaveFocus())
+}
+
+// ログインの期限が切れた状態で、ほかのタブの知らせ（一覧を読み直す）を受けた。
+function expireAndNotice(s: Scene) {
+  s.mw.expireLogin()
+  push({ type: 'channels', workspace_id: 3 })
+}
+
+// 回線を切って、つなぎ直す（つながり直し）。
+async function cutLine(): Promise<number> {
+  await connect()
+  act(() => {
+    lastSocket().serverClose(1006)
+  })
+  await screen.findByText(/接続が切れています/)
+  return FakeWebSocket.instances.length
+}
+async function restoreLine(before: number) {
+  act(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(before))
+  act(() => {
+    lastSocket().serverHello()
+  })
+  await waitFor(() => expect(screen.queryByText(/接続が切れています/)).toBeNull())
+}
+
+// 「この画面は誰のつもりか」の番号が違うと断る、ほかの人がログインした世界（C-11）。
+function userSwitch() {
+  const inner = globalThis.fetch
+  const state = { other: false }
+  const wrapped = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET'
+    const url = String(input)
+    if (state.other) {
+      if (method === 'GET' && url === '/api/me') {
+        return json(200, { user: jiro })
+      }
+      if (new Headers(init?.headers).get('x-raisechat-user') === '1') {
+        return json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。' })
+      }
+    }
+    return inner(input, init)
+  })
+  vi.stubGlobal('fetch', wrapped)
+  return {
+    switchToJiro: () => {
+      state.other = true
+    },
+    newPersonCalls: () => wrapped.mock.calls.filter((c) => new Headers((c[1] as RequestInit | undefined)?.headers).get('x-raisechat-user') === '2').length,
+  }
+}
+
+// ---- 偽物のサーバーの足し分（設定の画面のメンバー・リンク・チャンネルの削除・ワークスペースをやめる） ----
+
+type Api = { calls: string[]; hold: { promise: Promise<void>; open: () => void } | null; count: (re: RegExp) => number }
+
+const owner3 = { id: 1, login_id: 'taro', display_name: taro.display_name, is_owner: true }
+const member2 = { id: 2, login_id: 'jiro', display_name: '鈴木 次郎', is_owner: false }
+const member5 = { id: 5, login_id: 'saburo', display_name: '佐藤 三郎', is_owner: false }
+
+function installApi(mw: MobileWorld): Api {
+  const inner = globalThis.fetch
+  const api: Api = { calls: [], hold: null, count: (re) => api.calls.filter((c) => re.test(c)).length }
+  const members = [owner3, member2, member5]
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET'
+    const [path = ''] = String(input).split('?')
+    const key = `${method} ${path}`
+    if (key === 'GET /api/workspaces/3/members') {
+      // キックされたあとは、本物のサーバーと同じく、退出（kicked）と答える。
+      if (!mw.w.workspaces.some((x) => x.id === 3)) {
+        return json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' })
+      }
+      return json(200, { members })
+    }
+    if (key === 'GET /api/workspaces/3/invites') {
+      return json(200, { invites: [{ id: 1, token: 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE', expires_at: new Date(Date.now() + 604800000).toISOString(), remaining_seconds: 604800 }] })
+    }
+    const done = async (res: () => Response) => {
+      api.calls.push(key)
+      if (api.hold !== null) {
+        await api.hold.promise
+      }
+      return res()
+    }
+    if (/^POST \/api\/workspaces\/3\/members\/\d+\/kick$/.test(key)) {
+      return done(() => json(200, {}))
+    }
+    if (key === 'POST /api/workspaces/3/owner') {
+      return done(() => json(200, {}))
+    }
+    if (key === 'POST /api/workspaces/3/invites/1/revoke') {
+      return done(() => new Response(null, { status: 204 }))
+    }
+    if (/^POST \/api\/workspaces\/3\/conversations\/\d+\/delete$/.test(key)) {
+      return done(() => {
+        const id = Number(/conversations\/(\d+)\/delete/.exec(key)?.[1])
+        mw.w.channels = mw.w.channels.filter((c) => c.id !== id)
+        return json(200, {})
+      })
+    }
+    if (key === 'POST /api/workspaces/4/leave') {
+      return done(() => {
+        mw.w.workspaces = mw.w.workspaces.filter((x) => x.id !== 4)
+        return json(200, {})
+      })
+    }
+    if (key === 'POST /api/workspaces/3/dms') {
+      api.calls.push(key)
+    }
+    if (/^POST \/api\/workspaces\/3\/conversations\/\d+\/leave$/.test(key)) {
+      return done(() => json(200, {}))
+    }
+    return inner(input, init)
+  })
+  return api
+}
+
+// 会話の人の一覧（GET …/conversations/〇〇/members）。会話 11（プライベート）は、入っている人 2 人と招待できる人 1 人。
+function stubConvMembers() {
+  const previous = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    const [path = ''] = String(input).split('?')
+    const found = /^\/api\/workspaces\/3\/conversations\/(\d+)\/members$/.exec(path)
+    if (found !== null && (init?.method ?? 'GET') === 'GET') {
+      return Promise.resolve(found[1] === '11' ? json(200, { members: [taro, jiro], candidates: [saburo] }) : json(200, { members: [taro, jiro, saburo], candidates: [] }))
+    }
+    return previous(input, init)
+  })
+}
+
+function withSecret(mw: MobileWorld) {
+  stubConvMembers()
+  mw.w.channels = [...mw.w.channels, { id: 11, kind: 'channel', name: 'secret', is_private: true, is_general: false, joined: true, member_count: 2 }]
+}
+
+function withImage(mw: MobileWorld) {
+  installBrowserStubs()
+  const msg = {
+    ...mk(5, jiro),
+    parent_id: null,
+    reply_count: 0,
+    last_reply_at: null,
+    reactions: [],
+    mentions: [],
+    mentions_channel: false,
+    reply_mentions_me: false,
+    attachments: [{ id: 101, kind: 'image', content_type: 'image/png', size_bytes: 1234, file_name: 'photo.png', width: 640, height: 360 }],
+  }
+  mw.w.msgs[8] = [...(mw.w.msgs[8] ?? []), msg]
+}
+
+// 行（listitem の一番内側）を、文字で探す。
+function rowWith(text: string | RegExp): HTMLElement {
+  const rows = screen
+    .getAllByRole('listitem')
+    .filter((li) => (typeof text === 'string' ? (li.textContent ?? '').includes(text) : text.test(li.textContent ?? '')))
+    .filter((li) => within(li).queryAllByRole('listitem').length === 0)
+  if (rows.length === 0) {
+    throw new Error(`「${String(text)}」の行が見つかりません`)
+  }
+  return rows[0] as HTMLElement
+}
+
+// ---- 重なりの種類ごとの、開き方と、出ているかの見分け方 ----
+
+type Ov = {
+  row: string
+  path: string
+  heading: string | RegExp
+  // 設定の画面など、ワークスペースの中でない画面の重なり（退出になったときの動きが違う）。
+  outside?: boolean
+  prepare?: (mw: MobileWorld) => void
+  ready: () => Promise<unknown>
+  open: (s: Scene) => Promise<void>
+  isOpen: () => boolean
+  // 開いたボタン（Esc のあと、フォーカスが戻る先）。
+  trigger: () => HTMLElement | null
+  // 確かめの「元に戻せない操作」のボタン（なければ null）。
+  act?: () => HTMLElement
+  // 操作が送る呼び出し（ここに合うものが何回送られたか）。
+  sent?: RegExp
+  // やめる・Esc で閉じるボタン。
+  cancel?: () => HTMLElement
+  // 開くボタンを押す（2 回押しで使う）。
+  openButton?: () => HTMLElement
+  // 返事を待つ間の確かめ（Esc が効かない）。
+  asyncConfirm?: boolean
+  api?: boolean
+}
+
+let api: Api | null = null
+const prepareWith = (ov: Ov) => (mw: MobileWorld) => {
+  api = ov.api === true ? installApi(mw) : null
+  ov.prepare?.(mw)
+}
+
+const DELETE_HEADING = 'メッセージを削除しますか？'
+async function myMessageRow(s: Scene): Promise<HTMLElement> {
+  const text = await screen.findByText('自分の本文')
+  const row = (text.closest('li') ?? text.parentElement) as HTMLElement
+  await s.user.hover(row)
+  act(() => row.focus())
+  return row
+}
+
+const delMsg: Ov = {
+  row: '削除などの確かめの窓（メッセージの削除）',
+  path: '/w/3/c/8',
+  heading: '# random',
+  ready: () => screen.findByText('自分の本文'),
+  open: async (s) => {
+    const row = await myMessageRow(s)
+    await s.user.click(await within(row).findByRole('button', { name: '削除' }))
+    await screen.findByRole('heading', { name: DELETE_HEADING })
+  },
+  isOpen: () => screen.queryByRole('heading', { name: DELETE_HEADING }) !== null,
+  trigger: () => screen.queryAllByRole('button', { name: '削除' })[0] ?? null,
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+}
+
+const MEMBERS_DIALOG = /のメンバー/
+const membersBtn = () => screen.findByRole('button', { name: /^メンバー \d+ 人/ })
+const membersWin: Ov = {
+  row: 'メンバーの窓',
+  path: '/w/3/c/11',
+  heading: /secret/,
+  prepare: withSecret,
+  ready: membersBtn,
+  open: async (s) => {
+    await s.user.click(await membersBtn())
+    await screen.findByRole('dialog', { name: MEMBERS_DIALOG })
+  },
+  isOpen: () => screen.queryByRole('dialog', { name: MEMBERS_DIALOG }) !== null,
+  trigger: () => screen.queryByRole('button', { name: /^メンバー \d+ 人/ }),
+  openButton: () => screen.getByRole('button', { name: /^メンバー \d+ 人/ }),
+}
+
+const LEAVE_TEXT = /から抜けますか/
+const leaveBtn = () => screen.findByRole('button', { name: 'チャンネルから抜ける' })
+const leaveCh: Ov = {
+  row: '「チャンネルから抜ける」の確かめ',
+  path: '/w/3/c/11',
+  heading: /secret/,
+  prepare: withSecret,
+  api: true,
+  ready: leaveBtn,
+  open: async (s) => {
+    await s.user.click(await leaveBtn())
+    await screen.findByText(LEAVE_TEXT)
+  },
+  isOpen: () => screen.queryByText(LEAVE_TEXT) !== null,
+  trigger: () => screen.queryByRole('button', { name: 'チャンネルから抜ける' }),
+  act: () => screen.getByRole('button', { name: '抜ける' }),
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+  sent: /conversations\/11\/leave$/,
+  openButton: () => screen.getByRole('button', { name: 'チャンネルから抜ける' }),
+  asyncConfirm: true,
+}
+
+const viewerBtn = () => screen.findByRole('button', { name: 'photo.png を大きく見る' })
+const viewer: Ov = {
+  row: '画像を大きく見る',
+  path: '/w/3/c/8',
+  heading: '# random',
+  prepare: withImage,
+  ready: viewerBtn,
+  open: async (s) => {
+    await s.user.click(await viewerBtn())
+    await screen.findByRole('dialog', { name: /^photo\.png/ })
+  },
+  isOpen: () => screen.queryByRole('dialog', { name: /^photo\.png/ }) !== null,
+  trigger: () => screen.queryByRole('button', { name: 'photo.png を大きく見る' }),
+  openButton: () => screen.getByRole('button', { name: 'photo.png を大きく見る' }),
+}
+
+const emojiBtn = () => screen.findByRole('button', { name: '絵文字を入れる' })
+const emoji: Ov = {
+  row: '絵文字を選ぶ部品（本流の入力欄）',
+  path: '/w/3/c/8',
+  heading: '# random',
+  ready: emojiBtn,
+  open: async (s) => {
+    await s.user.click(await emojiBtn())
+    await screen.findByRole('dialog', { name: '絵文字を選ぶ' })
+  },
+  isOpen: () => screen.queryByRole('dialog', { name: '絵文字を選ぶ' }) !== null,
+  // 「Esc で閉じたときも入力欄へ戻す」（S-05 会話の列）。
+  trigger: () => screen.queryByRole('textbox', { name: 'メッセージ' }),
+}
+
+const dmWin: Ov = {
+  row: '「DM を始める」の窓',
+  path: '/w/3',
+  heading: /開発チーム/,
+  ready: () => screen.findByRole('button', { name: 'DM を始める' }),
+  open: async (s) => {
+    await openDmDialog(s)
+  },
+  isOpen: () => screen.queryByRole('dialog', { name: 'DM を始める' }) !== null,
+  trigger: () => screen.queryByRole('button', { name: 'DM を始める' }),
+  openButton: () => screen.getByRole('button', { name: 'DM を始める' }),
+}
+
+const wsList: Ov = {
+  row: 'ワークスペースの一覧（4.3）',
+  path: '/w/3',
+  heading: /開発チーム/,
+  ready: () => screen.findByRole('button', { name: /（ワークスペースを切り替える）/ }),
+  open: async (s) => {
+    await openWsList(s)
+  },
+  isOpen: () => screen.queryByRole('navigation', { name: 'ワークスペース' }) !== null || screen.queryByText('ワークスペースを作る') !== null,
+  trigger: () => switchButton(),
+}
+
+// S-07（ワークスペースの設定）。オーナーの世界。
+const S07 = { path: '/w/3/settings', heading: /開発チームの設定|開発チーム の設定/, outside: false, api: true }
+const owned = (mw: MobileWorld) => {
+  mw.owner = true
+}
+
+const KICK_TEXT = '鈴木 次郎さんを退出させますか？'
+const GIVE_TEXT = '鈴木 次郎さんにオーナーを譲りますか？ あなたはオーナーではなくなります'
+const REVOKE_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
+const DELCH_TEXT = '#random を削除しますか？ メッセージとファイルもすべて消え、元に戻せません'
+
+const kick: Ov = {
+  ...S07,
+  row: 'S-07「退出させる」の確かめ',
+  prepare: owned,
+  ready: () => screen.findByRole('heading', { name: /開発チーム.*の設定/ }).then(() => screen.findByText('鈴木 次郎')),
+  open: async (s) => {
+    await screen.findByText('鈴木 次郎')
+    await s.user.click(within(rowWith('鈴木 次郎')).getAllByRole('button', { name: '退出させる' })[0] as HTMLElement)
+    await screen.findByText(KICK_TEXT)
+  },
+  isOpen: () => screen.queryByText(KICK_TEXT) !== null,
+  trigger: () => within(rowWith('鈴木 次郎')).queryByRole('button', { name: '退出させる' }),
+  act: () => within(rowWith('鈴木 次郎')).getAllByRole('button', { name: '退出させる' }).at(-1) as HTMLElement,
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+  sent: /members\/2\/kick$/,
+  openButton: () => within(rowWith('鈴木 次郎')).getAllByRole('button', { name: '退出させる' })[0] as HTMLElement,
+  asyncConfirm: true,
+}
+
+const give: Ov = {
+  ...S07,
+  row: 'S-07「オーナーを譲る」の確かめ',
+  prepare: owned,
+  ready: () => screen.findByText('鈴木 次郎'),
+  open: async (s) => {
+    await screen.findByText('鈴木 次郎')
+    await s.user.click(within(rowWith('鈴木 次郎')).getByRole('button', { name: 'オーナーを譲る' }))
+    await screen.findByText(GIVE_TEXT)
+  },
+  isOpen: () => screen.queryByText(GIVE_TEXT) !== null,
+  trigger: () => within(rowWith('鈴木 次郎')).queryByRole('button', { name: 'オーナーを譲る' }),
+  act: () => screen.getByRole('button', { name: '譲る' }),
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+  sent: /\/owner$/,
+  openButton: () => within(rowWith('鈴木 次郎')).getByRole('button', { name: 'オーナーを譲る' }),
+  asyncConfirm: true,
+}
+
+const revoke: Ov = {
+  ...S07,
+  row: 'S-07 招待リンクの「無効にする」の確かめ',
+  prepare: owned,
+  ready: () => screen.findByRole('button', { name: '無効にする' }),
+  open: async (s) => {
+    await s.user.click(await screen.findByRole('button', { name: '無効にする' }))
+    await screen.findByText(REVOKE_TEXT)
+  },
+  isOpen: () => screen.queryByText(REVOKE_TEXT) !== null,
+  trigger: () => screen.queryAllByRole('button', { name: '無効にする' })[0] ?? null,
+  act: () => {
+    const buttons = Array.from(screen.getByText(REVOKE_TEXT).parentElement?.querySelectorAll('button') ?? [])
+    const at = buttons.findIndex((b) => b.textContent === 'やめる')
+    return buttons[at - 1] as HTMLElement
+  },
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+  sent: /invites\/1\/revoke$/,
+  openButton: () => screen.getAllByRole('button', { name: '無効にする' })[0] as HTMLElement,
+  asyncConfirm: true,
+}
+
+const delCh: Ov = {
+  ...S07,
+  row: 'S-07 チャンネルの「削除」の確かめ',
+  prepare: owned,
+  ready: () => screen.findByText('鈴木 次郎'),
+  open: async (s) => {
+    await screen.findByText('鈴木 次郎')
+    await s.user.click(within(rowWith(/random.*(パブリック|プライベート)/)).getByRole('button', { name: '削除' }))
+    await screen.findByText(DELCH_TEXT)
+  },
+  isOpen: () => screen.queryByText(DELCH_TEXT) !== null,
+  trigger: () => within(rowWith(/random.*(パブリック|プライベート)/)).queryByRole('button', { name: '削除' }),
+  act: () => screen.getByRole('button', { name: '削除する' }),
+  cancel: () => screen.getByRole('button', { name: 'やめる' }),
+  sent: /conversations\/8\/delete$/,
+  openButton: () => within(rowWith(/random.*(パブリック|プライベート)/)).getByRole('button', { name: '削除' }),
+  asyncConfirm: true,
+}
+
+// S-08（自分の設定）の「やめる」の確かめ。ワークスペース「デザイン」（オーナーではない）をやめる。
+const LEAVE4_TEXT = 'デザイン をやめますか？ 入っていたチャンネルから外れます。また入るには、招待リンクが要ります。'
+const leaveWs: Ov = {
+  row: 'S-08「やめる」の確かめ（Q-89）',
+  path: '/me',
+  heading: /自分の設定/,
+  outside: true,
+  api: true,
+  ready: () => screen.findByText('デザイン'),
+  open: async (s) => {
+    await screen.findByText('デザイン')
+    await s.user.click(within(rowWith('デザイン')).getByRole('button', { name: 'やめる' }))
+    await screen.findByText(LEAVE4_TEXT)
+  },
+  isOpen: () => screen.queryByText(LEAVE4_TEXT) !== null,
+  trigger: () => within(rowWith('デザイン')).queryByRole('button', { name: 'やめる' }),
+  act: () => within(rowWith('デザイン')).getByRole('button', { name: 'やめる' }),
+  cancel: () => screen.getByRole('button', { name: 'キャンセル' }),
+  sent: /workspaces\/4\/leave$/,
+  openButton: () => within(rowWith('デザイン')).getByRole('button', { name: 'やめる' }),
+  asyncConfirm: true,
+}
+
+const ALL: Ov[] = [delMsg, membersWin, leaveCh, viewer, emoji, dmWin, wsList, kick, give, revoke, delCh, leaveWs]
+
+// ---- 道具：開いた状態まで進める ----
+
+async function openOv(ov: Ov, o: { narrow?: boolean; from?: string } = {}): Promise<Scene> {
+  const s = begin(o.from ?? ov.path, { narrow: o.narrow, prepare: prepareWith(ov), world: { owner: ov.path === '/w/3/settings' } })
+  if (o.from !== undefined) {
+    await waitKind('conversation')
+    await pushTo(ov.path)
+  }
+  await ov.ready()
+  await ov.open(s)
+  return s
+}
+
+const focusIsInside = () => document.activeElement !== null && document.activeElement !== document.body
+
+// =====================================================================
+// 新しい 7 列と、前の 6 列のうち、まだテストのない行（行ごとに同じ形で確かめる）
+// =====================================================================
+
+for (const ov of ALL) {
+  describe(`4.8 表 2（重なり）：${ov.row}`, () => {
+    // ---- 前の 6 列（ほかのファイルにあるものは、同じ行・同じ列を作らない） ----
+    const inOverlays = ['メンバーの窓', '「チャンネルから抜ける」の確かめ', '画像を大きく見る', '絵文字を選ぶ部品（本流の入力欄）'].includes(ov.row)
+    if (!inOverlays && ov.row !== '削除などの確かめの窓（メッセージの削除）' && ov.row !== 'ワークスペースの一覧（4.3）' && ov.row !== '「DM を始める」の窓') {
+      itOrNext(`${ov.row} × 広げる：確かめは残す`, async () => {
+        await openOv(ov, { narrow: true }).then(async (s) => {
+          await s.vp.setNarrow(false)
+          // 設定の画面（S-07・S-08）にはワークスペースの列がないので、幅の印は見ない。
+          await waitFor(() => expect(ov.isOpen()).toBe(true))
+        })
+      })
+
+      itOrNext(`${ov.row} × 狭める：確かめは残す（Q-319）`, async () => {
+        const s = await openOv(ov, { narrow: false })
+        await s.vp.setNarrow(true)
+        await waitFor(() => expect(ov.isOpen()).toBe(true))
+        await waitFor(() => expect(focusIsInside()).toBe(true))
+      })
+
+      itOrNext(`${ov.row} × ブラウザの「戻る」：画面ごと戻り、閉じる`, async () => {
+        await openOv(ov, { from: '/w/3/c/7' })
+        await browserBack()
+        await loc('/w/3/c/7')
+        await waitFor(() => expect(ov.isOpen()).toBe(false))
+      })
+
+      itOrNext(`${ov.row} × ブラウザの「進む」：画面ごと進み、閉じる`, async () => {
+        await openOv(ov, { from: '/w/3/c/7' })
+        await browserBack()
+        await loc('/w/3/c/7')
+        await browserForward()
+        await loc(ov.path)
+        await ov.ready()
+        expect(ov.isOpen()).toBe(false)
+      })
+
+      itOrNext(`${ov.row} × 退出になった：${ov.outside === true ? '確かめも閉じる（一覧を読み直し、その行が消える）' : '閉じて退出の画面'}`, async () => {
+        const s = await openOv(ov)
+        await connect()
+        if (ov.outside === true) {
+          s.mw.w.workspaces = s.mw.w.workspaces.filter((x) => x.id !== 4)
+          push({ type: 'members', workspace_id: 4 })
+          await waitFor(() => expect(ov.isOpen()).toBe(false))
+        } else {
+          s.mw.kickAndNotify(3)
+          await expectExitScreen()
+          expect(ov.isOpen()).toBe(false)
+        }
+      })
+
+      itOrNext(`${ov.row} × ログイン切れ：閉じてログインの画面`, async () => {
+        const s = await openOv(ov)
+        await connect()
+        expireAndNotice(s)
+        await expectLoginScreen()
+        expect(ov.isOpen()).toBe(false)
+      })
+    }
+
+    // ---- 新しい 7 列 ----
+    itOrNext(`${ov.row} × 通知を押した：閉じて会話（ほかから）（4.6。Q-315）`, async () => {
+      await openOv(ov)
+      await connect()
+      await pressNotification({ conversation_id: 9 })
+      await loc('/w/3/c/9')
+      await waitFor(() => expect(ov.isOpen()).toBe(false))
+    })
+
+    itOrNext(`${ov.row} × つながり直し：開いたまま残る（確かめ・窓・部品は閉じない）`, async () => {
+      await openOv(ov)
+      const before = await cutLine()
+      await restoreLine(before)
+      expect(ov.isOpen()).toBe(true)
+    })
+
+    itOrNext(`${ov.row} × ほかのタブでログアウト：閉じてログインの画面（Q-69。戻り先なし）`, async () => {
+      await openOv(ov)
+      await connect()
+      simulateLogoutInOtherTab(1)
+      await expectLoginScreen()
+      expect(ov.isOpen()).toBe(false)
+    })
+
+    itOrNext(`${ov.row} × ほかのタブで別の人がログイン（C-11）：閉じて、新しい人の画面に作り直す`, async () => {
+      await openOv(ov)
+      const sw = userSwitch()
+      sw.switchToJiro()
+      await returnToTab()
+      await waitFor(() => expect(sw.newPersonCalls()).toBeGreaterThan(0))
+      await waitFor(() => expect(ov.isOpen()).toBe(false))
+      expect(currentLocation()).not.toMatch(/^\/login/)
+    })
+
+    if (ov.cancel !== undefined || ov.row === '削除などの確かめの窓（メッセージの削除）') {
+      // 確かめ：Esc は「やめる」と同じに閉じ、開いたボタンへフォーカスを戻す（Q-317）。
+    }
+    itOrNext(`${ov.row} × Esc：閉じて、開いたボタンへフォーカスを戻す（Q-317・U-05 ①）`, async () => {
+      const s = await openOv(ov)
+      await s.user.keyboard('{Escape}')
+      await waitFor(() => expect(ov.isOpen()).toBe(false))
+      if (ov.trigger() !== null || ov.row !== '画像を大きく見る') {
+        await waitFor(() => expect(ov.trigger()).toHaveFocus())
+      }
+    })
+
+    if (ov.asyncConfirm === true && ov.act !== undefined && ov.sent !== undefined) {
+      itOrNext(`${ov.row} × Esc（返事を待つ間）：効かない。確かめは開いたまま（Q-317）`, async () => {
+        const s = await openOv(ov)
+        const g = gate()
+        if (api === null) {
+          throw new Error('偽物のサーバーの足し分がない')
+        }
+        api.hold = g
+        await s.user.click(ov.act!())
+        await waitFor(() => expect(api!.count(ov.sent!)).toBe(1))
+        await s.user.keyboard('{Escape}')
+        expect(ov.isOpen() || screen.queryByRole('button', { name: /しています…/ }) !== null).toBe(true)
+        g.open()
+      })
+
+      itOrNext(`${ov.row} × 2 回押し（確かめのボタン）：送るのは 1 回だけ`, async () => {
+        const s = await openOv(ov)
+        api!.hold = gate()
+        const button = ov.act!()
+        act(() => {
+          fireEvent.click(button)
+          fireEvent.click(button)
+        })
+        await s.user.click(button).catch(() => {})
+        await waitFor(() => expect(api!.count(ov.sent!)).toBeGreaterThan(0))
+        expect(api!.count(ov.sent!)).toBe(1)
+        api!.hold.open()
+      })
+    }
+
+    if (ov.openButton !== undefined) {
+      itOrNext(`${ov.row} × 2 回押し（開くボタン）：開くのは 1 回だけ（Q-316）`, async () => {
+        const s = begin(ov.path, { prepare: prepareWith(ov), world: { owner: ov.path === '/w/3/settings' } })
+        await ov.ready()
+        const button = ov.openButton!()
+        act(() => {
+          fireEvent.click(button)
+          fireEvent.click(button)
+        })
+        await waitFor(() => expect(ov.isOpen()).toBe(true))
+        // 2 回目の押しで、閉じない・二重に開かない（開いたまま 1 つだけ）。
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 80))
+        })
+        expect(ov.isOpen()).toBe(true)
+        void s
+      })
+    }
+  })
+}
+
+// =====================================================================
+// 2 章「開く・移るボタンの 2 回押し（Q-316）」：確かめを開いてから 0.5 秒（U-05 ②・U-08）
+// 偽の時計で、0.5 秒の少し前（300ms。開く待ちの誤差を見込む）と、0.5 秒ちょうど（500ms）を確かめる。
+// 「0.5 秒未満の押しは受けない」ので、ちょうどは受ける。
+// =====================================================================
+
+for (const ov of ALL.filter((o) => o.act !== undefined && o.sent !== undefined)) {
+  describe(`2 章 Q-316（0.5 秒の決まり）：${ov.row}`, () => {
+    // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
+    realArmTime()
+    itOrNext(`${ov.row} × 2 回押し（開いてから 0.5 秒の少し前）：元に戻せないボタンの押しを受けない`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      await openOv(ov)
+      await vi.advanceTimersByTimeAsync(300)
+      fireEvent.click(ov.act!())
+      await vi.advanceTimersByTimeAsync(30)
+      expect(api!.count(ov.sent!)).toBe(0)
+      expect(ov.isOpen() || screen.queryByRole('button', { name: /しています…/ }) === null).toBe(true)
+    })
+
+    itOrNext(`${ov.row} × 2 回押し（開いてから 0.5 秒ちょうど）：元に戻せないボタンの押しを受ける`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      await openOv(ov)
+      await vi.advanceTimersByTimeAsync(500)
+      fireEvent.click(ov.act!())
+      await waitFor(() => expect(api!.count(ov.sent!)).toBe(1))
+    })
+  })
+}
+
+// =====================================================================
+// U-06・Q-324：「参加する」のあと、フォーカスは入力欄へ
+// U-07：行き止まりを作らない（画面全体の「見つかりません」に「最初の画面へ」）
+// =====================================================================
+
+describe('機能定義書 2.4 U-06・U-07', () => {
+  it('U-06 × 参加する（入っていないパブリック・スマホの幅）：押したボタンが消えるので、フォーカスは入力欄へ（Q-324）', async () => {
+    const s = begin('/w/3/c/10', {
+      prepare: (mw) => {
+        const inner = globalThis.fetch
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const method = init?.method ?? 'GET'
+          if (method === 'POST' && String(input) === '/api/workspaces/3/conversations/10/join') {
+            mw.w.channels = mw.w.channels.map((c) => (c.id === 10 ? { ...c, joined: true } : c))
+            return json(200, {})
+          }
+          return inner(input, init)
+        })
+      },
+    })
+    await s.user.click(await screen.findByRole('button', { name: '参加する' }))
+    const box = await screen.findByRole('textbox', { name: 'メッセージ' })
+    await waitFor(() => expect(box).toHaveFocus())
+  })
+
+  it('U-07 × 画面全体の「見つかりません」：押せる出口「最初の画面へ」がある', async () => {
+    begin('/w/3/nothing-here')
+    expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '最初の画面へ' }) ?? screen.getByRole('button', { name: '最初の画面へ' })).toBeInTheDocument()
+  })
+})
+
+// =====================================================================
+// 起きないマス（表のとおり。理由つき）
+// =====================================================================
+// 起きない：ワークスペースの一覧 × ワークスペースを切り替える以外の重なりの「ワークスペースを切り替える」列は、
+//   会話・スレッドの画面に名前のボタンがない（表の「（起きない：…）」）。S-07・S-08 にも名前のボタンがない。
+// 起きない：@channel の確かめ（スレッドの返信・返信の編集）の全部の列。features F-18 の決まりで、スレッドの返信では使えない。
+// 起きない：ファイルを落とすときの見た目 × 戻る・進む・通知を押した・ワークスペースを切り替える・2 回押し。ファイルを引いている間は押せない。
+// 起きない：ファイルを選ぶ窓 × 戻る・進む・ワークスペースを切り替える。OS の窓が開いている間はブラウザを押せない。
+
+// =====================================================================
+// 続き（2 回目の依頼）：返事待ちの間（2 章・4.6）・ワークスペースの一覧の分け・画像の幕の 0.5 秒・S-08 の確かめ・ログアウトの確かめ・編集の欄
+// =====================================================================
+
+for (const ov of ALL.filter((o) => o.asyncConfirm === true && o.act !== undefined && o.sent !== undefined)) {
+  describe(`返事待ちの間（2 章・4.6）：${ov.row}`, () => {
+    itOrNext(`${ov.row} × 返事を待つ間の「やめる」：効かない。確かめは開いたまま（2 章）`, async () => {
+      const s = await openOv(ov)
+      api!.hold = gate()
+      await s.user.click(ov.act!())
+      await waitFor(() => expect(api!.count(ov.sent!)).toBe(1))
+      const cancel = ov.cancel!()
+      fireEvent.click(cancel)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      })
+      expect(ov.isOpen()).toBe(true)
+      api!.hold.open()
+    })
+
+    itOrNext(`${ov.row} × 返事を待つ間に通知を押した：画面は移り、確かめは閉じる。あとから届いた返事で、移った先を動かさない（4.6）`, async () => {
+      const s = await openOv(ov)
+      await connect()
+      api!.hold = gate()
+      await s.user.click(ov.act!())
+      await waitFor(() => expect(api!.count(ov.sent!)).toBe(1))
+      await pressNotification({ conversation_id: 9 })
+      await loc('/w/3/c/9')
+      await waitFor(() => expect(ov.isOpen()).toBe(false))
+      api!.hold.open()
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      })
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/9'))
+    })
+  })
+}
+
+describe('ワークスペースの一覧（4.3）：選ぶ（2 本に分けた）', () => {
+  it('ワークスペースの一覧 × ワークスペースを切り替える（ほかを選ぶ）：そのワークスペースの一覧の画面へ移り、一覧を閉じる', async () => {
+    const s = begin('/w/3')
+    await openWsList(s)
+    const item = screen.getAllByRole('link', { name: /デザイン/ })[0] ?? screen.getAllByRole('button', { name: /デザイン/ })[0]
+    await s.user.click(item as HTMLElement)
+    await loc('/w/4')
+    await waitFor(() => expect(screen.queryByText('ワークスペースを作る')).toBeNull())
+  })
+
+  it('ワークスペースの一覧 × ワークスペースを切り替える（今のワークスペースを選ぶ）：閉じるだけ。場所は変えない', async () => {
+    const s = begin('/w/3')
+    await openWsList(s)
+    const item = screen.getAllByRole('link', { name: /開発チーム/ }).at(-1) ?? screen.getAllByRole('button', { name: /開発チーム/ }).at(-1)
+    await s.user.click(item as HTMLElement)
+    await waitFor(() => expect(screen.queryByText('ワークスペースを作る')).toBeNull())
+    await waitFor(() => expect(currentLocation()).toBe('/w/3'))
+  })
+})
+
+describe('画像を大きく見る幕の 0.5 秒（2 章 Q-316）', () => {
+  // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
+  realArmTime()
+  it('画像を大きく見る × 2 回押し（開いてから 0.5 秒の少し前）：幕を押しても閉じない', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await openOv(viewer)
+    await vi.advanceTimersByTimeAsync(300)
+    fireEvent.click(screen.getByRole('dialog', { name: /^photo\.png/ }))
+    await vi.advanceTimersByTimeAsync(30)
+    expect(viewer.isOpen()).toBe(true)
+  })
+
+  it('画像を大きく見る × 2 回押し（開いてから 0.5 秒ちょうど）：幕を押すと閉じる', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await openOv(viewer)
+    await vi.advanceTimersByTimeAsync(500)
+    fireEvent.click(screen.getByRole('dialog', { name: /^photo\.png/ }))
+    await waitFor(() => expect(viewer.isOpen()).toBe(false))
+  })
+})
+
+// ---- ログアウトの確かめ（一覧の画面の下。Q-68）：送れていないメッセージがあるとき ----
+
+const LOGOUT_TEXT = '送れていないメッセージがあります。ログアウトすると消えます。'
+async function openLogoutConfirm(): Promise<Scene> {
+  const s = begin('/w/3/c/8')
+  s.mw.sendHandler = () => json(500, { code: 'internal', message: 'x' })
+  const box = await screen.findByRole('textbox', { name: 'メッセージ' })
+  await s.user.type(box, '送れない文')
+  await s.user.click(screen.getByRole('button', { name: '送信' }))
+  await screen.findByText(/送れませんでした/)
+  await s.user.click(screen.getByRole('button', { name: '一覧へ戻る' }))
+  await waitKind('list')
+  await s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
+  await screen.findByText(LOGOUT_TEXT)
+  return s
+}
+
+describe('4.8 表 2（重なり）：ログアウトの確かめ（一覧の画面の下。Q-68）', () => {
+  it('ログアウトの確かめ × Esc：閉じて「ログアウト」へフォーカスを戻す', async () => {
+    const s = await openLogoutConfirm()
+    await s.user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByText(LOGOUT_TEXT)).toBeNull())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'ログアウト' })).toHaveFocus())
+  })
+
+  it('ログアウトの確かめ × 通知を押した：閉じて会話（ほかから）。送れていない文は消さない', async () => {
+    await openLogoutConfirm()
+    await connect()
+    await pressNotification({ conversation_id: 9 })
+    await loc('/w/3/c/9')
+    await waitFor(() => expect(screen.queryByText(LOGOUT_TEXT)).toBeNull())
+  })
+
+  it('ログアウトの確かめ × ほかのタブでログアウト：閉じてログインの画面', async () => {
+    await openLogoutConfirm()
+    await connect()
+    simulateLogoutInOtherTab(1)
+    await expectLoginScreen()
+    expect(screen.queryByText(LOGOUT_TEXT)).toBeNull()
+  })
+
+  it('ログアウトの確かめ × つながり直し：確かめは残す', async () => {
+    await openLogoutConfirm()
+    const before = await cutLine()
+    await restoreLine(before)
+    expect(screen.queryByText(LOGOUT_TEXT)).not.toBeNull()
+  })
+
+  it('ログアウトの確かめ × 2 回押し（「ログアウト」）：開くのは 1 回だけ（Q-316）', async () => {
+    const s = await openLogoutConfirm()
+    await s.user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByText(LOGOUT_TEXT)).toBeNull())
+    const b = screen.getByRole('button', { name: 'ログアウト' })
+    act(() => {
+      fireEvent.click(b)
+      fireEvent.click(b)
+    })
+    await screen.findByText(LOGOUT_TEXT)
+    expect(screen.getAllByText(LOGOUT_TEXT)).toHaveLength(1)
+  })
+})
+
+// ---- 編集の欄（本流）：Esc・ほかのタブ ----
+
+async function startEditing(s: Scene): Promise<HTMLElement> {
+  const row = await myMessageRow(s)
+  await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+  const box = await screen.findByRole('textbox', { name: 'メッセージを編集' })
+  await s.user.type(box, '直した')
+  return box
+}
+
+describe('4.8 表 2（重なり）：編集の欄（本流）の新しい列', () => {
+  it('編集の欄 × Esc：「キャンセル」と同じ（編集を取りやめる）', async () => {
+    const s = begin('/w/3/c/8')
+    await startEditing(s)
+    await s.user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'メッセージを編集' })).toBeNull())
+  })
+
+  it('編集の欄 × ほかのタブでログアウト：ログインの画面。編集中の文は消す（Q-67）', async () => {
+    const s = begin('/w/3/c/8')
+    await startEditing(s)
+    await connect()
+    simulateLogoutInOtherTab(1)
+    await expectLoginScreen()
+  })
+
+  it('編集の欄 × つながり直し：欄は残す（打ちかけも）', async () => {
+    const s = begin('/w/3/c/8')
+    await startEditing(s)
+    const before = await cutLine()
+    await restoreLine(before)
+    expect(screen.getByRole('textbox', { name: 'メッセージを編集' })).toHaveValue('自分の本文直した')
+  })
+
+  it('編集の欄 × 2 回押し（「編集」）：開くのは 1 回だけ（Q-316）', async () => {
+    const s = begin('/w/3/c/8')
+    const row = await myMessageRow(s)
+    const b = await within(row).findByRole('button', { name: '編集' })
+    act(() => {
+      fireEvent.click(b)
+      fireEvent.click(b)
+    })
+    await screen.findByRole('textbox', { name: 'メッセージを編集' })
+    expect(screen.getAllByRole('textbox', { name: 'メッセージを編集' })).toHaveLength(1)
+  })
+})
+
+// 書けなかった：S-08「保存していない変更があります。移ると消えます。」（Q-225・Q-321）の列。
+//   この偽物のサーバー（mobileWorld）には、自分のプロフィールの読み書き（表示名の欄）がなく、「表示名」の欄が出ない。
+//   欄を出す偽物（test/profileWorld.tsx）は、別の世界なので、このファイルでは使っていない。

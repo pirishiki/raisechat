@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { SettingsBackLink } from '../components/SettingsBackLink.tsx'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
@@ -406,7 +407,6 @@ function InviteSection({
   // フォーカスを移すための道具。
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const questionRef = useRef<HTMLParagraphElement | null>(null)
   const focusTargetRef = useRef<FocusTarget | null>(null)
 
   // 一覧をサーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書き換える。
@@ -572,13 +572,6 @@ function InviteSection({
     headingRef.current?.focus()
   })
 
-  // 確かめを開いたら、フォーカスを、確かめの文へ移す（読み上げる道具が、何を聞かれているかを読む）。
-  useEffect(() => {
-    if (confirmVisible) {
-      questionRef.current?.focus()
-    }
-  }, [confirmVisible, confirmId])
-
   // 自分の操作（作った・無効にした）の結果を、一覧に当てはめたあとで呼ぶ。
   // 一覧を聞いている途中だったら、聞き直す。途中の呼び出しは、操作の前に出したものかもしれない。
   // その答え（作ったリンクが入っていない・無効にしたリンクが残っている一覧）があとから届くと、
@@ -681,13 +674,9 @@ function InviteSection({
     setConfirmId(inviteId)
   }
 
-  // 確かめを「やめる」で閉じる。フォーカスは、その行の「無効にする」へ戻す。
-  function cancelConfirm(inviteId: number) {
-    if (revokingRef.current.has(inviteId)) {
-      // 無効にする返事を待っている間は、やめられない（もう送っている）。
-      return
-    }
-    focusTargetRef.current = { kind: 'revoke', id: inviteId }
+  // 確かめを閉じる（やめる・Esc・画面ごと移った）。返事待ちの間のやめる・Esc は、ConfirmBox が止める。
+  // フォーカスを「無効にする」へ戻すのは、ConfirmBox の returnFocus。
+  function closeConfirm() {
     setConfirmId(null)
   }
 
@@ -853,33 +842,23 @@ function InviteSection({
                     {drifted(row, now) ? REMAINING_UNKNOWN : remainingLabel(Math.floor(remainingMs(row, now) / 1000))}
                   </span>
                 </div>
-                {confirmId === invite.id ? (
-                  <div className="invite-confirm">
-                    <p ref={questionRef} tabIndex={-1}>
-                      このリンクを無効にしますか？ 渡した相手は入れなくなります。
-                    </p>
-                    <div className="invite-actions">
-                      <button
-                        type="button"
-                        className="danger"
-                        aria-describedby={remainingId}
-                        aria-disabled={revoking}
-                        onClick={() => void handleRevoke(invite.id)}
-                      >
-                        {revoking ? '無効にしています…' : '無効にする'}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary"
-                        aria-describedby={remainingId}
-                        aria-disabled={revoking}
-                        onClick={() => cancelConfirm(invite.id)}
-                      >
-                        やめる
-                      </button>
-                    </div>
-                  </div>
-                ) : (
+                {/* 確かめは、出さない間も置いておく（閉じたあとに「無効にする」へフォーカスを戻すため。ConfirmBox）。 */}
+                <ConfirmBox
+                    open={confirmId === invite.id}
+                    question="このリンクを無効にしますか？ 渡した相手は入れなくなります。"
+                    actLabel="無効にする"
+                    busyLabel="無効にしています…"
+                    busy={revoking}
+                    onAct={() => void handleRevoke(invite.id)}
+                    onClose={closeConfirm}
+                    returnFocus={() =>
+                      sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-revoke-id="${invite.id}"]`) ??
+                      null
+                    }
+                    actDescribedBy={remainingId}
+                    cancelDescribedBy={remainingId}
+                  />
+                {confirmId !== invite.id && (
                   <div className="invite-actions">
                     <button
                       type="button"

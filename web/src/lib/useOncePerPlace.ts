@@ -9,19 +9,29 @@ import { useLocation } from 'react-router'
 //
 // claim()：今の場所で、まだ押していなければ true を返して覚える。もう押していれば false（何もしない）。
 // release()：移るのが取りやめになった（確かめで「残る」を押した、など）とき、覚えを消して、また押せるようにする。
+// releaseAllPlaceClaims()：画面のどの部品が押した覚えでも、全部消す。移る前の確かめ（useBlocker）で「残る」を押したときに呼ぶ
+//   （止めた移動を、どの部品が始めたかは確かめの側では分からない。1 つでも消し忘れると、その部品は次に押しても黙って何もしない）。
 //
 // 2 回押しの見張りは、この部品だけで書く（機械の検査 rules.test.ts の Q-300 が、ほかの場所に書いていないかを見る）。
+// 全部を消した回数。覚えに、覚えた時の回数を添え、回数が変わっていたら、覚えはないものとみなす。
+let releaseGeneration = 0
+
+export function releaseAllPlaceClaims(): void {
+  releaseGeneration += 1
+}
+
 export function useOncePerPlace() {
   const location = useLocation()
-  const claimedRef = useRef<string | null>(null)
+  const claimedRef = useRef<{ key: string; generation: number } | null>(null)
   useEffect(() => {
     claimedRef.current = null
   }, [location.key])
   const claim = useCallback(() => {
-    if (claimedRef.current === location.key) {
+    const claimed = claimedRef.current
+    if (claimed !== null && claimed.key === location.key && claimed.generation === releaseGeneration) {
       return false
     }
-    claimedRef.current = location.key
+    claimedRef.current = { key: location.key, generation: releaseGeneration }
     return true
   }, [location.key])
   const release = useCallback(() => {

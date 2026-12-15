@@ -6,6 +6,7 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
 // 今のメンバーのうち自分でない人を、1 人 1 つのボタンで並べる。押すと DM を開く。
@@ -21,6 +22,7 @@ export function StartDmDialog({
   workspaceId,
   selfId,
   onClose,
+  onMoved,
   onStarted,
   onWorkspaceStale,
 }: {
@@ -29,6 +31,9 @@ export function StartDmDialog({
   selfId: number
   // 閉じる。呼ぶ側が、フォーカスを「+」へ戻す。
   onClose: () => void
+  // 画面ごと移った（戻る・進む・通知・切り替え）ので閉じる（U-05 ④・Q-315）。
+  // 移った先の画面からフォーカスを奪わないように、onClose（「+」へ戻す）とは分ける。
+  onMoved: () => void
   // DM を開けた。person は相手。呼ぶ側が、一覧を読み直して、その DM へ移る（入力欄へのフォーカスも、呼ぶ側が頼む）。
   onStarted: (conversationId: number, person: Person) => void
   // 自分がワークスペースにいない・見つからないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
@@ -44,6 +49,7 @@ export function StartDmDialog({
   const currentRef = useRef<AbortController | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
+  useCloseOnMove(onMoved)
 
   const load = useCallback(() => {
     currentRef.current?.abort()

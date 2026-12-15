@@ -14,6 +14,7 @@ import { loadEmojiData, searchEmojis, type EmojiData, type EmojiEntry } from './
 import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 
 // 絵文字を選ぶ部品（画面設計書の「小さい部品」の「絵文字を選ぶ部品」、要件定義書の Q-139）。
 //
@@ -105,6 +106,9 @@ export function EmojiPicker({
     onCloseRef.current = onClose
     onPickRef.current = onPick
   })
+
+  // 画面ごと移ったら閉じる（U-05 ④）。
+  useCloseOnMove(() => onCloseRef.current('move'))
 
   // 「もう一度試す」。押したボタンは消えるので、フォーカスを探す欄へ移す（開いたときと同じ場所。行き場をなくさない）。
   function startLoad() {

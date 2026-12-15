@@ -12,6 +12,8 @@ import {
 import { createPortal } from 'react-dom'
 
 import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
+import { useArmed } from '../lib/useArmed.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 
 // 縦横が分からない動画の形（Q-183）。
 const FALLBACK_RATIO = 16 / 9
@@ -127,6 +129,8 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
           images={images}
           openId={openId}
           onMove={setOpenId}
+          // 画面ごと移ったら閉じる（U-05 ④）。移った先のフォーカスを取り上げないので、開いたボタンへは戻さない。
+          onMoved={() => setOpenId(null)}
           onClose={(vanished) => {
             setOpenId(null)
             const opener = openerRef.current
@@ -150,6 +154,7 @@ function Lightbox({
   openId,
   onMove,
   onClose,
+  onMoved,
   listRef,
 }: {
   images: Attachment[]
@@ -157,12 +162,18 @@ function Lightbox({
   onMove: (id: number) => void
   // vanished：開いていた画像がなくなって閉じた。
   onClose: (vanished: boolean) => void
+  // 画面ごと移った（U-05 ④）。
+  onMoved: () => void
   listRef: RefObject<HTMLUListElement | null>
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 読めなかった画像の番号。前・次で移ったら消す（移った先も、あとで戻ってきた画像も、読み直す）。
   const [failedId, setFailedId] = useState<number | null>(null)
+  // 開いてから 0.5 秒未満は、幕を押しても閉じない（U-05 ②・Q-316）。
+  // 画像を続けて 2 回押すと、2 回目が開いたばかりの幕に当たり、すぐ閉じてしまうため。
+  const { isArmed } = useArmed()
+  useCloseOnMove(onMoved)
   const index = images.findIndex((a) => a.id === openId)
   const current = index >= 0 ? images[index] : null
 
@@ -259,9 +270,9 @@ function Lightbox({
       tabIndex={-1}
       ref={dialogRef}
       onKeyDown={onKeyDown}
-      // 幕（画像の外）を押したら閉じる。
+      // 幕（画像の外）を押したら閉じる（開いて 0.5 秒未満の押しは受けない）。
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (e.target === e.currentTarget && isArmed()) {
           onClose(false)
         }
       }}
@@ -284,7 +295,7 @@ function Lightbox({
       <div
         className="lightbox-stage"
         onClick={(e) => {
-          if (e.target === e.currentTarget) {
+          if (e.target === e.currentTarget && isArmed()) {
             onClose(false)
           }
         }}

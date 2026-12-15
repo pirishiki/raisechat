@@ -35,7 +35,8 @@ import {
   stubNarrowScreen,
   type User,
 } from './test/editWorld.tsx'
-import { json, pending, renderApp, taro } from './test/helpers.tsx'
+import { allowFocusLoss } from './test/focusWatch.ts'
+import { browserBack, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
 
 // 「かたまり 7：メッセージの編集・削除」の画面のテスト（その 1：編集・削除そのもの）。
 // 設計書（features.md の F-13・F-11、screen-design.md の S-05）と、サーバーの返事の形だけを根拠に書いている。
@@ -829,6 +830,56 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
     await waitFor(() => expect(screen.getByText(/まだメッセージがありません/)).toBeInTheDocument())
     // 0 件のときのメッセージの枠は Tab の止まり場所でないので、行き先は入力欄（F-13「押したものが消えるとき」）。
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
+  })
+})
+
+// 返事を待つ間に、同じ会話のまま画面ごと移った（スレッドを開いた URL から「戻る」）。窓は閉じる（U-05 ④）。
+// 会話の列は作り直されないので、返事はこの列に届く（U-02・Q-333）。
+describe('削除の返事を待つ間に、同じ会話のまま画面ごと移った（U-02・Q-333）', () => {
+  async function deleteThenGoBack(user: User) {
+    const w = await open()
+    const waiting = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', waiting.handler)
+    // スレッドを開く（URL に ?thread=1 が足される）。
+    await user.click(await actionButton(user, rowWith('本文1'), 'スレッドで返信'))
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=1'))
+    const dialog = await openConfirm(user, rowWith('本文2'))
+    await user.click(within(dialog).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.count(DELETE)).toBe(1))
+    allowFocusLoss('画面ごと移って確かめの窓が閉じた。移った先のフォーカスを奪わない決まり（U-05 ④）なので戻さない')
+    await browserBack()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    return { w, waiting }
+  }
+
+  it('失敗：窓はもうないので、会話の列の上の知らせの枠に「削除できませんでした。…」と「閉じる」を出す。フォーカスは動かさない', async () => {
+    const user = userEvent.setup()
+    const { waiting } = await deleteThenGoBack(user)
+    const focused = document.activeElement
+
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    expect(await screen.findByText(T.DELETE_FAILED)).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(focused)
+    await expectSeqs([1, 2, 3])
+
+    await user.click(screen.getByRole('button', { name: '閉じる' }))
+    expect(screen.queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
+    // 押した「閉じる」は消える。メッセージの枠へ（F-13「押したものが消えるとき」）。
+    await waitFor(() => expect(document.activeElement?.classList.contains('ws-messages')).toBe(true))
+  })
+
+  it('成功：一覧からは消すが、フォーカスは動かさない', async () => {
+    const user = userEvent.setup()
+    const { waiting } = await deleteThenGoBack(user)
+    const focused = document.activeElement
+
+    waiting.resolve(new Response(null, { status: 204 }))
+    await expectSeqs([1, 3])
+    await settle()
+    expect(document.activeElement).toBe(focused)
+    expect(screen.queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
   })
 })
 

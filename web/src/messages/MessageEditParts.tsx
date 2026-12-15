@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
 import type { Attachment } from '../api/attachments.ts'
 import type { UploadTarget } from '../lib/attachmentUploads.ts'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
@@ -104,13 +105,8 @@ export function EditBox({
   })
 
   // @channel を足して保存するときの確かめ（Q-171）。
+  // 開いたときに「やめる」へフォーカスを置くのは、ConfirmBox（initialFocus="cancel"）。
   const [confirmChannel, setConfirmChannel] = useState(false)
-  const confirmCancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (confirmChannel) {
-      confirmCancelRef.current?.focus()
-    }
-  }, [confirmChannel])
   // 文が変わって @channel がなくなったら、確かめは閉じる（書き直しの途中で閉じる）。
   if (confirmChannel && !findMentions(body).channel) {
     setConfirmChannel(false)
@@ -133,9 +129,9 @@ export function EditBox({
     onSave()
   }
 
+  // 確かめだけを閉じる（編集はやめない）。やめる・Esc のあとに入力欄へ戻すのは、ConfirmBox の returnFocus。
   function closeConfirm() {
     setConfirmChannel(false)
-    inputRef.current?.focus()
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -203,42 +199,23 @@ export function EditBox({
       <InterruptedNotice userId={attach.userId} slot={attach.slot} state={uploads} />
       <div className="msg-edit-field">
         {suggest.list}
-        {confirmChannel && mention.channel !== null && (
-          // @channel の確かめ（A-10）。欄のすぐ上に出す。
-          <div className="mention-confirm" role="group" aria-label="全員への通知の確かめ">
-            <p>
-              #{mention.channel.name} の {mention.channel.memberCount} 人全員に通知します。送りますか？
-            </p>
-            <div className="mention-confirm-actions">
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  setConfirmChannel(false)
-                  onSave()
-                }}
-              >
-                送る
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                ref={confirmCancelRef}
-                onClick={closeConfirm}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    // 確かめだけを閉じる（編集はやめない）。
-                    e.preventDefault()
-                    e.stopPropagation()
-                    closeConfirm()
-                  }
-                }}
-              >
-                やめる
-              </button>
-            </div>
-          </div>
-        )}
+        {/* @channel の確かめ（A-10）。欄のすぐ上に出す。出さない間も置いておく（閉じたあとに入力欄へ戻すため。ConfirmBox）。 */}
+        <ConfirmBox
+          open={confirmChannel && mention.channel !== null}
+          className="mention-confirm"
+          label="全員への通知の確かめ"
+          question={`#${mention.channel?.name ?? ''} の ${mention.channel?.memberCount ?? 0} 人全員に通知します。送りますか？`}
+          actLabel="送る"
+          actKind="primary"
+          // Enter のうっかりで全員を呼ばないように、開いたら「やめる」へ（A-10）。
+          initialFocus="cancel"
+          onAct={() => {
+            setConfirmChannel(false)
+            onSave()
+          }}
+          onClose={closeConfirm}
+          returnFocus={() => inputRef.current}
+        />
         <textarea
           ref={inputRef}
           aria-label="メッセージを編集"
@@ -303,101 +280,3 @@ export function EditBox({
   )
 }
 
-// 削除の確かめの窓。「やめる」に最初のフォーカスを置く（Enter のうっかりで消さない）。
-export function DeleteDialog({
-  deleting,
-  error,
-  onConfirm,
-  onClose,
-}: {
-  // 返事を待っている間か（「削除しています…」）。
-  deleting: boolean
-  // 窓の中に出す理由（ないときは null）。
-  error: string | null
-  onConfirm: () => void
-  onClose: () => void
-}) {
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    cancelRef.current?.focus()
-  }, [])
-
-  return (
-    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。返事を待つ間は閉じない。
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !deleting) {
-          onClose()
-        }
-      }}
-    >
-      <div
-        className="dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-message-heading"
-        aria-describedby="delete-message-text"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation()
-            if (!deleting) {
-              onClose()
-            }
-            return
-          }
-          if (e.key !== 'Tab') {
-            return
-          }
-          // Tab で、窓の外（後ろの画面）へ出ないようにする。ボタンは 2 つなので、行き来させる。
-          const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
-          const first = buttons[0]
-          const last = buttons[buttons.length - 1]
-          const active = document.activeElement
-          if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
-            e.preventDefault()
-            last.focus()
-          } else if (!e.shiftKey && active === last) {
-            e.preventDefault()
-            first.focus()
-          }
-        }}
-      >
-        <h2 id="delete-message-heading">メッセージを削除しますか？</h2>
-        <p id="delete-message-text">元に戻せません。</p>
-        {error !== null && (
-          <p role="alert" className="alert-box">
-            {error}
-          </p>
-        )}
-        <div className="dialog-buttons">
-          <button
-            type="button"
-            className="danger"
-            aria-disabled={deleting ? true : undefined}
-            onClick={() => {
-              if (!deleting) {
-                onConfirm()
-              }
-            }}
-          >
-            {deleting ? '削除しています…' : '削除する'}
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            ref={cancelRef}
-            aria-disabled={deleting ? true : undefined}
-            onClick={() => {
-              if (!deleting) {
-                onClose()
-              }
-            }}
-          >
-            やめる
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}

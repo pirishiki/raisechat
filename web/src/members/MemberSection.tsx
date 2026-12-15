@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { PersonName } from '../components/PersonName.tsx'
 import { useNameOf } from '../lib/roster.tsx'
@@ -55,6 +56,8 @@ export function MemberSection({
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
+  // 最後に開いた確かめの種類（閉じたあとに、どちらのボタンへフォーカスを戻すかに使う）。
+  const lastKindRef = useRef<Confirm['kind']>('kick')
   // 返事を待っている行の番号（表示用と、2 回押しを止める用。待っている間は、ほかの行の操作もしない）。
   const [busyId, setBusyId] = useState<number | null>(null)
   const busyRef = useRef<number | null>(null)
@@ -64,7 +67,6 @@ export function MemberSection({
   // フォーカスの行き先に使う部品と印。
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const questionRef = useRef<HTMLParagraphElement | null>(null)
   const focusTargetRef = useRef<FocusTarget | null>(null)
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
@@ -170,13 +172,6 @@ export function MemberSection({
     headingRef.current?.focus()
   })
 
-  // 確かめを開いたら、フォーカスを、確かめの文へ移す。
-  useEffect(() => {
-    if (confirmVisible) {
-      questionRef.current?.focus()
-    }
-  }, [confirmVisible, confirm])
-
   function openConfirm(next: Omit<Confirm, 'key'>) {
     if (busyRef.current !== null) {
       // 返事を待っている間は開かない（理由は、ボタンに結び付けた 1 行に出ている）。
@@ -184,15 +179,12 @@ export function MemberSection({
     }
     setError(null)
     setNotice('')
+    lastKindRef.current = next.kind
     setConfirm({ ...next, key: newClientKey() })
   }
 
-  function cancelConfirm() {
-    if (busyRef.current !== null || confirm === null) {
-      // 返事を待っている間は、やめられない（もう送っている）。
-      return
-    }
-    focusTargetRef.current = { kind: 'button', id: confirm.id, action: confirm.kind }
+  // 確かめを閉じる（やめる・Esc・画面ごと移った）。返事待ちの間のやめる・Esc は、ConfirmBox が止める。
+  function closeConfirm() {
     setConfirm(null)
   }
 
@@ -327,42 +319,35 @@ export function MemberSection({
                       {m.isOwner && <span className="owner-mark">オーナー</span>}
                     </span>
                   </div>
-                  {m.isOwner ? null : confirming !== null ? (
-                    <div className="invite-confirm">
-                      <p ref={questionRef} tabIndex={-1}>
-                        {confirming === 'kick'
-                          ? `${nameOf(m.id, m.displayName)}さんを退出させますか？`
-                          : `${nameOf(m.id, m.displayName)}さんにオーナーを譲りますか？ あなたはオーナーではなくなります`}
-                      </p>
-                      <div className="invite-actions">
-                        {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-                        <button
-                          type="button"
-                          className="danger"
-                          aria-describedby={nameId}
-                          aria-disabled={busy}
-                          onClick={() => void run(m, confirming, confirmKey)}
-                        >
-                          {confirming === 'kick'
-                            ? busy
-                              ? '退出させています…'
-                              : '退出させる'
-                            : busy
-                              ? '譲っています…'
-                              : '譲る'}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary"
-                          aria-describedby={busy ? `${nameId} member-busy-hint` : nameId}
-                          aria-disabled={busy}
-                          onClick={cancelConfirm}
-                        >
-                          やめる
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
+                  {m.isOwner ? null : (
+                    <>
+                    {/* 確かめは、出さない間も置いておく（閉じたあとに、押したボタンへフォーカスを戻すため。ConfirmBox）。 */}
+                    <ConfirmBox
+                      open={confirming !== null}
+                      question={
+                        confirming === 'transfer'
+                          ? `${nameOf(m.id, m.displayName)}さんにオーナーを譲りますか？ あなたはオーナーではなくなります`
+                          : `${nameOf(m.id, m.displayName)}さんを退出させますか？`
+                      }
+                      actLabel={confirming === 'transfer' ? '譲る' : '退出させる'}
+                      busyLabel={confirming === 'transfer' ? '譲っています…' : '退出させています…'}
+                      busy={busy}
+                      onAct={() => {
+                        if (confirming !== null) {
+                          void run(m, confirming, confirmKey)
+                        }
+                      }}
+                      onClose={closeConfirm}
+                      // 閉じたあとは confirming が消えているので、最後に開いた方（lastKindRef）のボタンへ戻す。
+                      returnFocus={() =>
+                        sectionRef.current?.querySelector<HTMLButtonElement>(
+                          `button[data-member-action="${lastKindRef.current}:${m.id}"]`,
+                        ) ?? null
+                      }
+                      actDescribedBy={nameId}
+                      cancelDescribedBy={busy ? `${nameId} member-busy-hint` : nameId}
+                    />
+                    {confirming === null && (
                     <div className="invite-actions">
                       <button
                         type="button"
@@ -385,6 +370,8 @@ export function MemberSection({
                         退出させる
                       </button>
                     </div>
+                    )}
+                    </>
                   )}
                 </li>
               )

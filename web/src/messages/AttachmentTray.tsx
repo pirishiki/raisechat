@@ -3,7 +3,7 @@
 // 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
 // 会話を移っても店のほうは残るので、戻ったときに同じ見本が出る（F-16「アップロード中にほかの会話へ移る」）。
 
-import { useRef, type RefObject } from 'react'
+import type { RefObject } from 'react'
 
 import { attachmentUrl, type Attachment } from '../api/attachments.ts'
 import {
@@ -16,6 +16,7 @@ import {
   type UploadTarget,
 } from '../lib/attachmentUploads.ts'
 import { filesOf } from './attachHooks.ts'
+import { useFilePicker } from '../lib/useFilePicker.ts'
 
 // ファイルを選ぶ窓で選べる種類（F-16「種類」）。
 const ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm'
@@ -33,7 +34,8 @@ export function AttachButton({
   blocked: boolean
   reserved?: number
 }) {
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  // ファイルを選ぶ窓。開いている間の 2 回目の押しは何もしない（U-05 ②・Q-316）。
+  const picker = useFilePicker()
   if (target === null) {
     return null
   }
@@ -47,14 +49,14 @@ export function AttachButton({
         aria-disabled={blocked || undefined}
         onClick={() => {
           if (!blocked) {
-            inputRef.current?.click()
+            picker.open()
           }
         }}
       >
         <span aria-hidden="true">📎</span>
       </button>
       <input
-        ref={inputRef}
+        ref={picker.inputRef}
         type="file"
         accept={ACCEPT}
         multiple

@@ -54,6 +54,8 @@ import { WorkspaceSwitcher } from '../workspaces/WorkspaceSwitcher.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { parseSearchConditions } from '../search/searchConditions.ts'
 import { SearchEntry } from '../search/SearchEntry.tsx'
@@ -636,6 +638,12 @@ function WorkspaceView({
   // 「閉じる」を押すまで、出したままにする。読み込み直しても出るように、タブの中にも覚える
   // （もう開けないチャンネルの書きかけの文は、この知らせの中にだけ出る。Q-65）。
   const [notices, setNotices] = useState<ChannelNotice[]>(() => readChannelNotices(user.id, workspaceId))
+  // 返事を待つ間に別の会話へ移ったあとに届いた「チャンネルから抜けられなかった」（U-02。黙って捨てない）。
+  // 画面を読み込み直すまでの知らせなので、覚えておかない（読み込み直せば、入ったままのチャンネルが一覧に出る）。
+  const [leaveMissed, setLeaveMissed] = useState<{ conversationId: number; text: string }[]>([])
+  const addLeaveMissed = useCallback((conversationId: number, text: string) => {
+    setLeaveMissed((prev) => [...prev.filter((m) => m.conversationId !== conversationId), { conversationId, text }])
+  }, [])
   // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
   const noticesRef = useRef(notices)
   const updateNotices = useCallback(
@@ -1605,7 +1613,7 @@ function WorkspaceView({
   }
 
   const noticeBoxes =
-    notices.length === 0 && shownLeftDrafts.length === 0 ? null : (
+    notices.length === 0 && shownLeftDrafts.length === 0 && leaveMissed.length === 0 ? null : (
       <div className="channel-notices">
         {notices.map((notice) => (
           <NoticeBox
@@ -1627,6 +1635,23 @@ function WorkspaceView({
               focusScreenTop()
             }}
           />
+        ))}
+        {leaveMissed.map((miss) => (
+          // 返事を待つ間に別の会話へ移り、そのあとに届いた「抜けられなかった」（U-02。会話の見出しはもう消えているので、ここに出す）。
+          <div className="alert-box channel-notice" key={`leave-missed:${miss.conversationId}`}>
+            <p role="alert">{miss.text}</p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setLeaveMissed((prev) => prev.filter((m) => m.conversationId !== miss.conversationId))
+                // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す（画面設計書 4.4）。
+                focusScreenTop()
+              }}
+            >
+              閉じる
+            </button>
+          </div>
         ))}
       </div>
     )
@@ -1973,6 +1998,7 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
+            onLeaveFailedAway={addLeaveMissed}
             back={backButton}
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
@@ -2216,6 +2242,7 @@ function WorkspaceView({
               workspaceId={workspaceId}
               selfId={user.id}
               onClose={closeStartDm}
+              onMoved={() => setStartDmOpen(false)}
               onStarted={(id, person) => {
                 setStartDmOpen(false)
                 openStartedDm(id, person)
@@ -2335,12 +2362,17 @@ function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<
   )
 }
 
+// チャンネルから抜けられなかったとき（届かない・サーバーの中の失敗）の文。
+const LEAVE_FAILED_RETRY = '少ししてから、もう一度試してください。'
+const LEAVE_FAILED = 'チャンネルから抜けられませんでした。少ししてから、もう一度試してください。'
+
 function ConversationHeader({
   workspaceId,
   conversation,
   headingRef,
   onChanged,
   onLeftPrivate,
+  onLeaveFailedAway,
   back,
 }: {
   workspaceId: number
@@ -2350,6 +2382,8 @@ function ConversationHeader({
   onChanged: () => void
   // プライベートチャンネルから抜けたときに呼ぶ（外側が、全員のチャンネルに移して、知らせを出す）。
   onLeftPrivate: (left: Conversation) => void
+  // 返事を待つ間に別の会話へ移ったあとに、抜けられなかったと分かったときに呼ぶ（外側が、移った先の画面に知らせを出す）。
+  onLeaveFailedAway: (conversationId: number, text: string) => void
   // スマホの幅の「←」（PC の幅では null）。
   back: ReactNode
 }) {
@@ -2363,12 +2397,14 @@ function ConversationHeader({
   const [membersOpen, setMembersOpen] = useState(false)
 
   const aliveRef = useAliveRef()
+  // 「押した時と同じ場所に、まだいるか」の札（U-02。返事を待つ間に通知などで移ったら、返事で画面を動かさない）。
+  const takeTicket = usePlaceTicket()
 
-  const questionRef = useRef<HTMLParagraphElement>(null)
   const leaveButtonRef = useRef<HTMLButtonElement>(null)
   const membersButtonRef = useRef<HTMLButtonElement>(null)
   // 画面を書き直したあとに、フォーカスを移す先（ボタンを画面から消す前に、移す先を決めておく）。
-  const focusAfterRef = useRef<'question' | 'leave' | 'members' | null>(null)
+  // 確かめを開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
+  const focusAfterRef = useRef<'leave' | 'members' | null>(null)
   // フォーカスが、この見出しの行（人数・「抜ける」・確かめ）の中にあるか。
   // ボタンが画面から消えたとき、ブラウザは「フォーカスが外れた」という合図を出さないことがあるので、
   // 「中にあった」ことは残る。それを、下で「消えたボタンにフォーカスがあった」印に使う。
@@ -2376,9 +2412,7 @@ function ConversationHeader({
   useLayoutEffect(() => {
     const target = focusAfterRef.current
     focusAfterRef.current = null
-    if (target === 'question') {
-      questionRef.current?.focus()
-    } else if (target === 'leave') {
+    if (target === 'leave') {
       leaveButtonRef.current?.focus()
     } else if (target === 'members') {
       membersButtonRef.current?.focus()
@@ -2410,9 +2444,26 @@ function ConversationHeader({
     setLeaving(true)
     setError(null)
     setNotice('')
+    // 押した時の場所の札。返事を待つ間に、人が自分でほかへ移ったかを、返事のあとに見る。
+    const stillHere = takeTicket()
+    // 失敗を出す。もう移っていたら、見出しの下ではなく、移った先の画面に、どのチャンネルかを添えて出す（U-02。黙って捨てない）。
+    const showLeaveFailure = (message: string) => {
+      if (stillHere()) {
+        setError(message)
+        return
+      }
+      const reason = message === LEAVE_FAILED ? LEAVE_FAILED_RETRY : message
+      onLeaveFailedAway(conversation.id, `#${conversation.name} から抜けられませんでした。${reason}`)
+    }
     try {
       const result = await leaveChannel(workspaceId, conversation.id)
       if (result.ok) {
+        if (!stillHere()) {
+          // 返事を待つ間に、ほかの画面へ移っていた。移った先は動かさない（U-02）。
+          // 抜けたことは、外側が一覧を読み直して、一覧の表示にだけ出す。
+          onChanged()
+          return
+        }
         if (conversation.isPrivate) {
           // プライベートは、もう読めない。外側が、全員のチャンネルに移す。
           onLeftPrivate(conversation)
@@ -2433,13 +2484,9 @@ function ConversationHeader({
         // 削除されていた・ワークスペースから外れていた。外側が読み直して、今の様子に合わせる。
         onChanged()
       }
-      if (aliveRef.current) {
-        setError(actionErrorMessage(err, 'チャンネルから抜けられませんでした。少ししてから、もう一度試してください。'))
-      }
+      showLeaveFailure(actionErrorMessage(err, LEAVE_FAILED))
     } catch {
-      if (aliveRef.current) {
-        setError('チャンネルから抜けられませんでした。少ししてから、もう一度試してください。')
-      }
+      showLeaveFailure(LEAVE_FAILED)
     } finally {
       leavingRef.current = false
       if (aliveRef.current) {
@@ -2453,7 +2500,6 @@ function ConversationHeader({
       // プライベートは、また入るのに招待が要る。先に確かめる（Q-58）。
       setError(null)
       setNotice('')
-      focusAfterRef.current = 'question'
       setConfirming(true)
       return
     }
@@ -2461,12 +2507,10 @@ function ConversationHeader({
     void handleLeave()
   }
 
-  function cancelConfirm() {
-    if (leavingRef.current) {
-      // 返事を待っている間は、やめられない（もう送っている）。
-      return
-    }
-    focusAfterRef.current = 'leave'
+  // 確かめを閉じる（やめる・Esc・画面ごと移った）。返事待ちの間のやめる・Esc は、ConfirmBox が止める。
+  // やめる・Esc のあとに「チャンネルから抜ける」へ戻すのは、ConfirmBox（閉じた書き直しの直後。この見出しの効果より先に動くので、
+  // 下の「フォーカスのあったボタンが消えた」の見張りは、フォーカスがもうボタンにあるのを見て、何もしない）。
+  function closeConfirm() {
     setConfirming(false)
   }
 
@@ -2521,21 +2565,18 @@ function ConversationHeader({
           </button>
         )}
       </div>
-      {canLeave && confirming && (
-        <div className="invite-confirm ws-main-confirm">
-          <p ref={questionRef} tabIndex={-1}>
-            #{conversation.name} から抜けますか？ また入るには、入っている人からの招待が要ります。
-          </p>
-          <div className="invite-actions">
-            <button type="button" className="danger" aria-disabled={leaving} onClick={() => void handleLeave()}>
-              {leaving ? '抜けています…' : '抜ける'}
-            </button>
-            <button type="button" className="secondary" aria-disabled={leaving} onClick={cancelConfirm}>
-              やめる
-            </button>
-          </div>
-        </div>
-      )}
+      {/* 確かめは、出さない間も置いておく（閉じたあとに「チャンネルから抜ける」へフォーカスを戻すため。ConfirmBox）。 */}
+      <ConfirmBox
+          open={canLeave && confirming}
+          className="ws-main-confirm"
+          question={`#${conversation.name} から抜けますか？ また入るには、入っている人からの招待が要ります。`}
+          actLabel="抜ける"
+          busyLabel="抜けています…"
+          busy={leaving}
+          onAct={() => void handleLeave()}
+          onClose={closeConfirm}
+          returnFocus={() => leaveButtonRef.current}
+        />
       {error !== null && (
         <p role="alert" className="alert-box ws-main-alert">
           {error}
@@ -2553,6 +2594,7 @@ function ConversationHeader({
           conversationId={conversation.id}
           channelName={conversation.name}
           onClose={closeMembers}
+          onMoved={() => setMembersOpen(false)}
           onChanged={onChanged}
         />
       )}

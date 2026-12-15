@@ -8,6 +8,7 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 
 // 「プライベートチャンネルへの招待」の窓（F-23・Q-60。画面設計書の S-05）。
 // 入っている人の一覧と、招待できる人（まだ入っていない、ワークスペースのメンバー）の一覧を出す。
@@ -23,6 +24,7 @@ export function MembersDialog({
   conversationId,
   channelName,
   onClose,
+  onMoved,
   onChanged,
 }: {
   workspaceId: number
@@ -30,6 +32,9 @@ export function MembersDialog({
   channelName: string
   // 閉じる。呼ぶ側が、フォーカスを「メンバー 〇 人」のボタンへ戻す。
   onClose: () => void
+  // 画面ごと移った（戻る・進む・通知・切り替え）ので閉じる（U-05 ④・Q-315）。
+  // 移った先の画面からフォーカスを奪わないように、onClose（ボタンへ戻す）とは分ける。
+  onMoved: () => void
   // 人が増えた・チャンネルの様子が違っていたときに呼ぶ（呼ぶ側が、チャンネルの一覧を読み直す）。
   onChanged: () => void
 }) {
@@ -44,6 +49,7 @@ export function MembersDialog({
   const invitingRef = useRef(new Set<number>())
 
   const aliveRef = useAliveRef()
+  useCloseOnMove(onMoved)
   // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
   const currentRef = useRef<AbortController | null>(null)
   const loadedRef = useRef(false)

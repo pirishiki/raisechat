@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { logout } from '../api/auth.ts'
+import { ConfirmBox } from './ConfirmBox.tsx'
 import { useAuth } from '../auth/context.ts'
 import { DRAFTS_CHANGED_EVENT, hasUnsentMessages } from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
@@ -19,15 +20,13 @@ export function LogoutButton() {
   // submitting（画面の表示用）は、書き換えが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
   const submittingRef = useRef(false)
   const logoutButtonRef = useRef<HTMLButtonElement>(null)
-  const confirmTextRef = useRef<HTMLParagraphElement>(null)
   // 確かめを閉じたあと、フォーカスを「ログアウト」へ戻すかどうか（閉じた結果が画面に出てから移す）。
   const returnFocusRef = useRef(false)
 
+  // 開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
+  // ここで見るのは、送れていなかった分がなくなって、こちらから閉じたときの戻し先だけ。
   useEffect(() => {
-    if (confirming) {
-      // 開いたら、フォーカスを確かめの文へ（何を確かめているかを、読み上げでも先に伝える）。
-      confirmTextRef.current?.focus()
-    } else if (returnFocusRef.current) {
+    if (!confirming && returnFocusRef.current) {
       returnFocusRef.current = false
       // 枠の中にあったフォーカスは、枠が消えるとどこにもなくなる（ページの頭）。そのときだけ「ログアウト」へ戻す。
       // 自分でほかの所へ移っていた人（薄いメッセージの「取り消す」を押して入力欄へ移った、など）のフォーカスは、動かさない。
@@ -56,13 +55,20 @@ export function LogoutButton() {
     return () => window.removeEventListener(DRAFTS_CHANGED_EVENT, onChanged)
   }, [confirming, state])
 
+  // 確かめを閉じる（キャンセル・Esc・画面ごと移った）。
+  // 送っている間のキャンセル・Esc は、ConfirmBox が止める（押したボタンが消えて、フォーカスの行き場がなくなる。結果もそこに出す）。
+  // フォーカスを「ログアウト」へ戻すのは、ConfirmBox の returnFocus。
   function closeConfirm() {
-    // 送っている間は閉じない（押したボタンが消えて、フォーカスの行き場がなくなる。結果もそこに出す）。
-    if (submittingRef.current) {
-      return
-    }
-    returnFocusRef.current = true
     setConfirming(false)
+  }
+
+  // 確かめの問いの文（確かめを出している間に、もとの「ログアウト」をもう一度押したときの戻し先）。
+  function confirmQuestion(): HTMLElement | null {
+    // 「ログアウト」のすぐ後ろに置いた確かめ（ConfirmBox）の、問いの文。
+    const box = logoutButtonRef.current?.nextElementSibling
+    return box instanceof HTMLElement && box.classList.contains('invite-confirm')
+      ? box.querySelector<HTMLElement>(':scope > p')
+      : null
   }
 
   function handlePress() {
@@ -71,7 +77,7 @@ export function LogoutButton() {
     }
     if (confirming) {
       // 確かめを出している間に、もとの「ログアウト」をもう一度押した：確かめの文へ戻すだけ。
-      confirmTextRef.current?.focus()
+      confirmQuestion()?.focus()
       return
     }
     // 送れていないメッセージ（送っている最中・送れなかった）があれば、消える前に確かめる。
@@ -126,13 +132,6 @@ export function LogoutButton() {
     }
   }
 
-  function handleConfirmKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      closeConfirm()
-    }
-  }
-
   return (
     <>
       {error !== null && !confirming && (
@@ -152,26 +151,25 @@ export function LogoutButton() {
       >
         {submitting && !confirming ? 'ログアウトしています…' : 'ログアウト'}
       </button>
-      {confirming && (
-        <div className="invite-confirm" role="group" aria-label="ログアウトの確かめ" onKeyDown={handleConfirmKeyDown}>
-          <p ref={confirmTextRef} tabIndex={-1}>
-            送れていないメッセージがあります。ログアウトすると消えます。
-          </p>
+      {/* 確かめは、出さない間も置いておく（閉じたあとに「ログアウト」へフォーカスを戻すため。ConfirmBox）。 */}
+      <ConfirmBox
+          open={confirming}
+          label="ログアウトの確かめ"
+          question="送れていないメッセージがあります。ログアウトすると消えます。"
+          actLabel="ログアウトする"
+          busyLabel="ログアウトしています…"
+          cancelLabel="キャンセル"
+          busy={submitting}
+          onAct={() => void handleLogout()}
+          onClose={closeConfirm}
+          returnFocus={() => logoutButtonRef.current}
+        >
           {error !== null && (
             <p role="alert" className="alert-box">
               {error}
             </p>
           )}
-          <div className="invite-actions">
-            <button type="button" className="danger" onClick={() => void handleLogout()} aria-disabled={submitting}>
-              {submitting ? 'ログアウトしています…' : 'ログアウトする'}
-            </button>
-            <button type="button" className="secondary" onClick={closeConfirm} aria-disabled={submitting}>
-              キャンセル
-            </button>
-          </div>
-        </div>
-      )}
+        </ConfirmBox>
     </>
   )
 }

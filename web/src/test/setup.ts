@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
+import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
@@ -17,6 +18,9 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeWebSocket)
   // フォーカスの迷子の見張りを始める（Q-71。focusWatch.ts）。
   startFocusWatch()
+  // 確かめを開いて 0.5 秒の待ち（U-05 ②）は、ふだん 0（開いてすぐ押せる）。
+  // 0.5 秒を確かめるテストだけ、test/armTime.ts の realArmTime() で本物に戻す（Q-331 ⑤）。
+  setArmMsForTest(0)
 })
 
 // テストが終わるたびに、出した画面を片づける（次のテストに前の画面が残らないように）。

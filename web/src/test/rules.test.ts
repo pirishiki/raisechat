@@ -668,3 +668,156 @@ describe('「続けて 2 回押しても 1 回だけ」は、共通の部品 use
     expect(found, 'lib/useOncePerPlace.ts の claim() を使う').toEqual([])
   })
 })
+
+describe('確かめ・窓の決まり（U-05）は、共通の部品の中だけに書く（Q-331・Q-332）', () => {
+  // なぜ：確かめを画面ごとに直書きすると、0.5 秒・Esc・移ったら閉じる・フォーカスの戻し、のどれかが画面ごとに漏れる
+  // （L-50 の前に、7 か所の確かめで、それぞれ違う漏れがあった）。確かめは components/ConfirmBox.tsx だけで出す。
+  const CONFIRM_FILE = '../components/ConfirmBox.tsx'
+
+  it('画面のコードを読めていて、確かめの部品を使っている画面を拾えている', () => {
+    const users = Object.entries(sources).filter(([path, text]) => path !== CONFIRM_FILE && text.includes('<ConfirmBox'))
+    // ChannelSettings・MemberSection・WorkspaceSettingsPage・MePage・WorkspacePage・LogoutButton・ProfileSection・MessagePane・MessageEditParts。
+    expect(users.length).toBeGreaterThanOrEqual(9)
+  })
+
+  it('確かめの枠（invite-confirm）と警告の窓（alertdialog）を、部品の外で書いていない', () => {
+    const found: string[] = []
+    for (const [path, text] of Object.entries(sources)) {
+      if (path === CONFIRM_FILE) {
+        continue
+      }
+      text.split('\n').forEach((line, i) => {
+        if (/className=\{?[`'"][^`'"]*\binvite-confirm\b/.test(line) || /role=["']alertdialog["']/.test(line)) {
+          found.push(`${path}:${i + 1}`)
+        }
+      })
+    }
+    expect(found, '確かめは <ConfirmBox> で出す（窓の形は form="dialog"）').toEqual([])
+  })
+})
+
+describe('窓・小さい部品は、画面ごと移ったら閉じる（U-05 ④）', () => {
+  // なぜ：閉じ忘れた窓は、移った先の画面の上に残り、押すと前の画面の操作をしてしまう。
+  // 窓（role="dialog"）を出すファイルは、lib/useCloseOnMove.ts を使う。使わないものは、理由をここに書く。
+  const exceptions: Record<string, string> = {}
+
+  const dialogFiles = Object.entries(sources).filter(([, text]) => /\srole=["'](dialog|alertdialog)["']/.test(text))
+
+  it('窓を出すファイルを拾えている', () => {
+    // MembersDialog・StartDmDialog・EmojiPicker・MessageAttachments（画像を大きく見る）・ConfirmBox。
+    expect(dialogFiles.length).toBeGreaterThanOrEqual(5)
+  })
+
+  it('窓を出すファイルは、useCloseOnMove を使うか、使わない理由が一覧にある', () => {
+    const missing = dialogFiles
+      .filter(([path, text]) => !text.includes('useCloseOnMove(') && exceptions[path] === undefined)
+      .map(([path]) => path)
+    expect(missing, 'useCloseOnMove(…) で、移ったら閉じる').toEqual([])
+  })
+
+  it('一覧に書いた理由は、まだ窓を出すファイルのもの（古い例外を残さない）', () => {
+    const stale = Object.keys(exceptions).filter((path) => !dialogFiles.some(([p]) => p === path))
+    expect(stale).toEqual([])
+  })
+})
+
+describe('確かめの部品の表（画面設計書 4.8）のマスと、部品のテストは 1 対 1（Q-331）', () => {
+  // なぜ：表にマスを足してもテストを足し忘れる・テストだけ足して表に書き忘れる、を防ぐ（D の決まり：1 マス 1 本）。
+  // テストの名前は「<いまの状態> × <列の名前>…」。状態・列の名前の後ろの（…）は、名前では省いてよい。
+  // 「（起きない…）」のマスは、テストを作らない（理由は表に書いてある）。
+  const screenDesign = Object.entries(designDocs).find(([path]) => path.endsWith('screen-design.md'))?.[1] ?? ''
+  const componentTest =
+    Object.entries(
+      import.meta.glob<string>(['../confirmBox.test.tsx'], { query: '?raw', import: 'default', eager: true }),
+    )[0]?.[1] ?? ''
+
+  // 「#### 確かめの部品の表」から次の見出しまでの表を、全部読む。
+  function tableCells(): string[] {
+    const start = screenDesign.indexOf('#### 確かめの部品の表')
+    const end = screenDesign.indexOf('\n### ', start)
+    const section = screenDesign.slice(start, end)
+    const cells: string[] = []
+    let header: string[] | null = null
+    for (const line of section.split('\n')) {
+      if (!line.startsWith('|')) {
+        header = null
+        continue
+      }
+      const parts = line.split('|').slice(1, -1).map((c) => c.trim())
+      if (header === null) {
+        header = parts
+        continue
+      }
+      if (parts.every((c) => /^-+$/.test(c))) {
+        continue
+      }
+      parts.slice(1).forEach((cell, i) => {
+        if (!cell.startsWith('（起きない')) {
+          const column = header![i + 1].replace(/（[^）]*）$/, '')
+          cells.push(`${parts[0].replace(/（[^）]*）$/, '')} × ${column}`)
+        }
+      })
+    }
+    return cells
+  }
+  const testNames = [...componentTest.matchAll(/\bit\('([^']*)'/g)].map((m) => m[1])
+
+  it('表とテストを読めている', () => {
+    // 1 つ目の表（4 行 × 6 列）の 17 マスと、窓の形の表（4 行 × 3 列）の 9 マス。
+    expect(tableCells().length).toBe(26)
+    expect(testNames.length).toBeGreaterThan(30)
+  })
+
+  it('表のマスごとに、テストがある', () => {
+    const missing = tableCells().filter((cell) => !testNames.some((name) => name.startsWith(cell)))
+    expect(missing, 'confirmBox.test.tsx に「<状態> × <列>：…」の it を足す').toEqual([])
+  })
+
+  it('「<状態> × <列>」の名前のテストは、表のどこかのマスのもの', () => {
+    const cells = tableCells()
+    const stray = testNames.filter((name) => name.includes(' × ') && !cells.some((cell) => name.startsWith(cell)))
+    expect(stray, '表にマスを足すか、テストの名前を直す').toEqual([])
+  })
+})
+
+describe('移る前の確かめ（useBlocker）で「残る」を押したら、押した覚えを全部消す（U-01・Q-300）', () => {
+  // なぜ：止めた移動を始めた部品（戻るのリンクなど）は「押した」と覚えたまま。消さないと、次に押しても黙って何もしない。
+  // どの部品が始めたかは確かめの側では分からないので、lib/useOncePerPlace.ts の releaseAllPlaceClaims() で全部消す。
+  const blockerFiles = Object.entries(sources).filter(([, text]) => text.includes('useBlocker('))
+
+  it('useBlocker を使うファイルを拾えている', () => {
+    // ProfileSection（保存していない変更の確かめ）。
+    expect(blockerFiles.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('useBlocker を使うファイルは、blocker.reset() のそばで releaseAllPlaceClaims() を呼ぶ', () => {
+    const missing = blockerFiles
+      .filter(([, text]) => {
+        const resets = [...text.matchAll(/blocker\.reset\(\)/g)]
+        // reset のすぐあと（5 行以内）に呼んでいるか。
+        return resets.length === 0 || resets.some((m) => !text.slice(m.index, m.index + 400).split('\n').slice(0, 6).join('\n').includes('releaseAllPlaceClaims()'))
+      })
+      .map(([path]) => path)
+    expect(missing).toEqual([])
+  })
+})
+
+describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は、要件定義書の L-50 と同じ', () => {
+  // なぜ：飛ばす印（itNextPr・itOrNext の名前の一覧）は、黙って増やすと、落ちるテストを隠す道になる。
+  // 増やす・減らすときは、要件定義書の L-50 の本数も直す（2 つ目の PR で 0 本にする）。
+  const testSources = import.meta.glob<string>(['../**/*.test.tsx'], { query: '?raw', import: 'default', eager: true })
+  const nextPr = Object.values(
+    import.meta.glob<string>(['./nextPr.ts'], { query: '?raw', import: 'default', eager: true }),
+  )[0] ?? ''
+  const requirements = Object.entries(designDocs).find(([path]) => path.endsWith('requirements.md'))?.[1] ?? ''
+
+  it('飛ばすテストの本数が、L-50 に書いた本数と同じ', () => {
+    const marked = Object.values(testSources).reduce((n, text) => n + (text.match(/\bitNextPr\('/g) ?? []).length, 0)
+    const listStart = nextPr.indexOf('new Set([')
+    const listEnd = nextPr.indexOf('])', listStart)
+    const listed = (nextPr.slice(listStart, listEnd).match(/^ {2}'/gm) ?? []).length
+    const written = /にしておく（(\d+) 本。2 つ目の PR で 0 本にする）/.exec(requirements)
+    expect(written, '要件定義書の L-50 に「にしておく（〇〇 本。2 つ目の PR で 0 本にする）」がある').not.toBeNull()
+    expect(marked + listed).toBe(Number(written?.[1]))
+  })
+})

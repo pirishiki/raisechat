@@ -12,6 +12,7 @@ import {
 } from '../lib/newChannelDraft.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 
 // ワークスペースの設定（S-07）の、「チャンネル」と「チャンネルを作る」のまとまり（F-22・F-23・F-33）。
 // チャンネルの一覧と数は、外側（設定の画面）が読んで渡す。ここは、出すことと、作る・削除する呼び出しだけを持つ。
@@ -60,7 +61,6 @@ export function ChannelSection({
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const questionRef = useRef<HTMLParagraphElement | null>(null)
   const focusTargetRef = useRef<FocusTarget | null>(null)
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
@@ -101,25 +101,14 @@ export function ChannelSection({
     headingRef.current?.focus()
   })
 
-  // 確かめを開いたら、フォーカスを、確かめの文へ移す（読み上げる道具が、何を聞かれているかを読む）。
-  useEffect(() => {
-    if (confirmVisible) {
-      questionRef.current?.focus()
-    }
-  }, [confirmVisible, confirmId])
-
   function openConfirm(id: number) {
     setError(null)
     setNotice('')
     setConfirmId(id)
   }
 
-  function cancelConfirm(id: number) {
-    if (deletingRef.current.has(id)) {
-      // 削除の返事を待っている間は、やめられない（もう送っている）。
-      return
-    }
-    focusTargetRef.current = { kind: 'delete', id }
+  // 確かめを閉じる（やめる・Esc・画面ごと移った）。返事待ちの間のやめる・Esc は、ConfirmBox が止める。
+  function closeConfirm() {
     setConfirmId(null)
   }
 
@@ -230,45 +219,37 @@ export function ChannelSection({
               </div>
               {c.isGeneral ? (
                 <p className="sub">削除できません</p>
-              ) : confirmId === c.id ? (
-                <div className="invite-confirm">
-                  <p ref={questionRef} tabIndex={-1}>
-                    #{c.name} を削除しますか？ メッセージとファイルもすべて消え、元に戻せません
-                  </p>
-                  <div className="invite-actions">
-                    {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-                    <button
-                      type="button"
-                      className="danger"
-                      aria-describedby={nameId}
-                      aria-disabled={deleting}
-                      onClick={() => void handleDelete(c.id)}
-                    >
-                      {deleting ? '削除しています…' : '削除する'}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      aria-describedby={nameId}
-                      aria-disabled={deleting}
-                      onClick={() => cancelConfirm(c.id)}
-                    >
-                      やめる
-                    </button>
-                  </div>
-                </div>
               ) : (
-                <div className="invite-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    aria-describedby={nameId}
-                    data-delete-id={c.id}
-                    onClick={() => openConfirm(c.id)}
-                  >
-                    削除
-                  </button>
-                </div>
+                <>
+                  {confirmId !== c.id && (
+                    <div className="invite-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-describedby={nameId}
+                        data-delete-id={c.id}
+                        onClick={() => openConfirm(c.id)}
+                      >
+                        削除
+                      </button>
+                    </div>
+                  )}
+                  {/* 確かめは、出さない間も置いておく（閉じたあとに「削除」へフォーカスを戻すため。ConfirmBox）。 */}
+                  <ConfirmBox
+                    open={confirmId === c.id}
+                    question={`#${c.name} を削除しますか？ メッセージとファイルもすべて消え、元に戻せません`}
+                    actLabel="削除する"
+                    busyLabel="削除しています…"
+                    busy={deleting}
+                    onAct={() => void handleDelete(c.id)}
+                    onClose={closeConfirm}
+                    returnFocus={() =>
+                      sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-delete-id="${c.id}"]`) ?? null
+                    }
+                    actDescribedBy={nameId}
+                    cancelDescribedBy={nameId}
+                  />
+                </>
               )}
             </li>
           )
