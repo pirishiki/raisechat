@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // メンバーの受け口（かたまり 17：キック・やめる・オーナーを譲る・メンバーの一覧・ワークスペースの状態）のテスト。
@@ -287,7 +289,7 @@ func (s memSnap) clone() memSnap {
 
 func (e memEnv) snap(t *testing.T) memSnap {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp) // 見切り（合否ではない）
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp) // 見切り（合否ではない）
 	defer cancel()
 	s := memSnap{Rows: map[int64]memRow{}, Conv: map[memConvKey]bool{}}
 	if err := e.pool.QueryRow(ctx, `SELECT owner_id, created_by FROM workspaces WHERE id = $1`, e.wid).Scan(&s.Owner, &s.CreatedBy); err != nil {
@@ -1029,38 +1031,37 @@ func TestMembersAfterTransfer(t *testing.T) {
 
 // --- members の知らせ（WebSocket。2.1・Q-84） ---
 
-// memCollect は、いくつかの線で、d の間に届いた ping 以外の知らせを集める（線ごとの別の goroutine。t は使わない）。
-func memCollect(clients []*rtClient, d time.Duration) [][]rtEvent {
+// memSettle は、いくつかの線で、それまでの操作の知らせ（ping 以外）を集める。線が閉じられていたら、最後に closed を入れる。
+// 時間の窓で集めない（要件定義書の Q-275）：目印を全員の線に配り、各線で目印が届くまでに来たものを集める。
+// 目印は Hub につながっている全員（メンバーでない人・やめた人・オーナーも）に届くので、「来ない」をどの立場でも確かめられる。
+// 閉じた線を除き、どの線にも目印が届いたことを確かめる（届かなければ見切りで落とす）。
+func memSettle(t *testing.T, clients []*rtClient) [][]rtEvent {
+	t.Helper()
 	out := make([][]rtEvent, len(clients))
-	var wg sync.WaitGroup
-	until := time.Now().Add(d)
-	for i, c := range clients {
-		wg.Add(1)
-		go func(i int, c *rtClient) {
-			defer wg.Done()
-			for {
-				ev, kind := c.poll(until)
-				if kind == rtTimeout {
-					return
-				}
-				if kind == rtClosed {
-					out[i] = append(out[i], rtEvent{Type: "closed"})
-					return
-				}
-				if ev.Type != "ping" {
-					out[i] = append(out[i], ev)
-				}
-			}
-		}(i, c)
+	if len(clients) == 0 {
+		return out
 	}
-	wg.Wait()
+	hub := clients[0].hub
+	for i, c := range clients {
+		if c.hub != hub {
+			t.Fatalf("線 %d が、ほかの線と違う Hub につながっています（目印が届きません）", i)
+		}
+	}
+	marker := rtBroadcastMarker(hub)
+	for i, c := range clients {
+		got, closed := c.untilMarker(t, marker, "線 "+itoa(int64(i)))
+		out[i] = got
+		if closed {
+			out[i] = append(out[i], rtEvent{Type: "closed"})
+		}
+	}
 	return out
 }
 
 // memWaitMembers は、その線に members の知らせ（ワークスペースの番号つき）が 1 つ届くまで待つ（ping・channels は読み飛ばす）。
 func memWaitMembers(t *testing.T, c *rtClient, label string, wid int64) {
 	t.Helper()
-	until := time.Now().Add(rtWait)
+	until := rtGiveUp()
 	for {
 		ev, kind := c.poll(until)
 		switch kind {
@@ -1089,7 +1090,7 @@ type memListener struct {
 	c    *rtClient
 }
 
-// wantMembers は、want の線には members が 1 つずつ届き、そのあと短い間、どの線にも余分な members・resync が届かない（none の線には 1 つも）ことを確かめる。
+// wantMembers は、want の線には members が 1 つずつ届き、そのあと目印までに、どの線にも余分な members・resync が届かない（none の線には 1 つも）ことを確かめる（memSettle）。
 func wantMembers(t *testing.T, label string, wid int64, want []memListener, none []memListener) {
 	t.Helper()
 	for _, l := range want {
@@ -1100,7 +1101,7 @@ func wantMembers(t *testing.T, label string, wid int64, want []memListener, none
 	for i, l := range all {
 		clients[i] = l.c
 	}
-	for i, evs := range memCollect(clients, rtNone) {
+	for i, evs := range memSettle(t, clients) {
 		for _, ev := range evs {
 			switch ev.Type {
 			case "members", "resync", "closed":
@@ -1250,8 +1251,8 @@ func memRace(t *testing.T, label string, fns ...func() *httptest.ResponseRecorde
 	close(start)
 	select {
 	case <-done:
-	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない。止まりつづけないためだけ）
-		t.Fatalf("%s: 見切り（%v。合否ではない）まで終わりません（鍵の待ち合いで止まっている）", label, lkmNoWaitGiveUp)
+	case <-testwait.After(): // 見切り（合否ではない。止まりつづけないためだけ）
+		t.Fatalf("%s: 見切り（%v。合否ではない）まで終わりません（鍵の待ち合いで止まっている）", label, testwait.GiveUp)
 	}
 	for i, r := range res {
 		if r.Code >= 500 {
@@ -1543,7 +1544,7 @@ func TestMembersKeyKickReplayAfterRejoin(t *testing.T) {
 	memWant(t, e.kickKey(t, cast.ownerP, itoa(cast.targetP.id), key), "キック K", http.StatusOK, "", "")
 	wantMembers(t, "キック K", e.wid, want, none)
 	e.memRejoin(t, cast.targetP)
-	memCollect(append(append([]*rtClient{}, listenerClients(want)...), listenerClients(none)...), rtNone) // 入り直しの知らせがあれば捨てる
+	memSettle(t, append(append([]*rtClient{}, listenerClients(want)...), listenerClients(none)...)) // 入り直しの知らせがあれば捨てる
 	before := e.snap(t)
 	if before.Rows[cast.targetP.id].Status != "active" {
 		t.Fatalf("入り直したあとの行 = %+v、ほしいのは active", before.Rows[cast.targetP.id])
@@ -1894,7 +1895,7 @@ func TestMembersOrderedSameKeyCommittedWhileWaiting(t *testing.T) {
 // memRace は、同時に送るだけで、どちらが先に鍵を取るかは運まかせ（t.Logf で見るだけでは、重なりが 0 回でも通ってしまう）。
 // ここでは、テストの DB に直接つないだまとまり（tx）で、決めた行に鍵をかけたまま、HTTP の呼び出しを 1 つずつ始め、
 // 「その呼び出しの DB のつなぎが鍵を待っている」ことを pg_stat_activity で確かめてから、tx を確定する。
-// 待ちが 5 秒たっても見えなければ、テストを落とす（重なりが 0 回なら合格にしない）。
+// 待ちが見切り（testwait）まで見えなければ、テストを落とす（重なりが 0 回なら合格にしない）。
 // 鍵を待つ呼び出しは、始めた順に並ぶ（行の鍵の待ちは、先に待った呼び出しが先に鍵を取る）ので、始める順が、鍵を取る順になる。
 
 // memLockPool は、鍵を持つ tx と待ちの確認に使う、テスト専用のつなぎ先の束（サーバーの束とは別。サーバー側のつなぎを食わないため）。
@@ -1953,10 +1954,10 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		if s.waits {
 			waiting++
 			// 合否は時間で決めない（Q-268）。待ちが見えるまでくり返し見る。見切りは止まりつづけないためだけ。
-			until := time.Now().Add(lkmNoWaitGiveUp)
+			until := time.Now().Add(testwait.GiveUp)
 			for memLockWaiters(t, pool, holderPid) < waiting {
 				if time.Now().After(until) {
-					t.Fatalf("%s: 「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（重なりが起きていない）", label, s.name, lkmNoWaitGiveUp)
+					t.Fatalf("%s: 「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（重なりが起きていない）", label, s.name, testwait.GiveUp)
 				}
 				// 呼び出しが先に終わった＝待たずに終わった（鍵を取っていない）。待ちが見えるのを待たず、すぐ落とす。
 				select {
@@ -1976,8 +1977,8 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		select {
 		case res[i] = <-ch:
 			chans[i] = nil
-		case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-			t.Fatalf("%s: 「%s」は鍵に関係なく終わるはずなのに、見切り（%v。合否ではない）まで終わりません", label, s.name, lkmNoWaitGiveUp)
+		case <-testwait.After(): // 見切り（合否ではない）
+			t.Fatalf("%s: 「%s」は鍵に関係なく終わるはずなのに、見切り（%v。合否ではない）まで終わりません", label, s.name, testwait.GiveUp)
 		}
 	}
 	if beforeCommit != nil {
@@ -1994,8 +1995,8 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		}
 		select {
 		case res[i] = <-ch:
-		case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-			t.Fatalf("%s: 「%s」が、鍵を渡したあとも見切り（%v。合否ではない）まで終わりません", label, steps[i].name, lkmNoWaitGiveUp)
+		case <-testwait.After(): // 見切り（合否ではない）
+			t.Fatalf("%s: 「%s」が、鍵を渡したあとも見切り（%v。合否ではない）まで終わりません", label, steps[i].name, testwait.GiveUp)
 		}
 		if res[i].Code >= 500 {
 			t.Errorf("%s: 「%s」の返事が %d（サーバーの失敗）: %s", label, steps[i].name, res[i].Code, res[i].Body.String())

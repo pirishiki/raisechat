@@ -3,9 +3,9 @@ package message
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -453,7 +453,7 @@ func TestReactionKindLimit(t *testing.T) {
 func rxGoAdd(svc *Service, w edWorld, user, msgID int64, emoji string) <-chan edOut {
 	ch := make(chan edOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		_, err := svc.AddReaction(ctx, user, w.wsID, w.convID, msgID, emoji)
 		ch <- edOut{err: err}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
@@ -36,7 +37,7 @@ func r(code rune) string { return string(code) }
 
 func newTestService(t *testing.T) (*Service, *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := db.Open(ctx, testdb.URL(t))
@@ -551,7 +552,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	var wg sync.WaitGroup
 	var firstErr, secondErr error
 	var second Created
-	// 落とす前に、止めていた流れが終わるのを待つ。そこで固まると、落とす理由の文が出ないまま 10 分止まるので、30 秒で見切る。
+	// 落とす前に、止めていた流れが終わるのを待つ。そこで固まると、落とす理由の文が出ないまま 10 分止まるので、testwait の見切りで止める。
 	failAfterRelease := func(msg string) {
 		t.Helper()
 		close(release)
@@ -562,8 +563,8 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 		}()
 		select {
 		case <-finished:
-		case <-time.After(30 * time.Second):
-			msg += "（止めていた流れも、放したあと 30 秒たっても終わりません）"
+		case <-testwait.After():
+			msg += "（止めていた流れも、放したあと見切り（合否ではない）まで終わりません）"
 		}
 		t.Fatal(msg)
 	}
@@ -580,8 +581,8 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	case <-reached:
 	case <-firstDone:
 		t.Fatalf("1 本目が、行を入れる前に終わりました: %v", firstErr)
-	case <-time.After(30 * time.Second):
-		failAfterRelease("1 本目が 30 秒たっても、行を入れ終わりません")
+	case <-testwait.After():
+		failAfterRelease("1 本目が見切り（合否ではない）まで、行を入れ終わりません")
 	}
 
 	wg.Add(1)
@@ -591,7 +592,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	}()
 
 	// 2 本目が、1 本目の行の鍵を待っていることを、DB の中の様子で確かめる。
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testwait.GiveUp)
 	for {
 		waiting := count(t, pool, `SELECT count(*) FROM pg_stat_activity
 			WHERE application_name = $1 AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO workspaces%'`, app)

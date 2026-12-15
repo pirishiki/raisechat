@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/invite"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // 招待リンクの期限ちょうど（場面 15。担当 M）。根拠は、DB 設計書「招待リンクを無効にするのと、入るのが同時」の「期限・無効を確かめる」と、
@@ -49,9 +50,9 @@ func lkmJoinAtExpiry(t *testing.T, offset time.Duration) (e env, u int64, joinEr
 		done <- err
 	}()
 
-	// 参加が、鍵を持つ tx に止められるのを待つ（5 秒で見切る。時間は測らない）。
+	// 参加が、鍵を持つ tx に止められるのを待つ（見切りは testwait。時間は測らない）。
 	var joinPid int
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(testwait.GiveUp)
 	for {
 		select {
 		case err := <-done:
@@ -64,7 +65,7 @@ func lkmJoinAtExpiry(t *testing.T, offset time.Duration) (e env, u int64, joinEr
 			break
 		}
 		if time.Now().After(until) {
-			t.Fatalf("参加が鍵を待つ状態が 5 秒たっても見えません")
+			t.Fatalf("参加が鍵を待つ状態が見切り（合否ではない）まで見えません")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -80,8 +81,8 @@ func lkmJoinAtExpiry(t *testing.T, offset time.Duration) (e env, u int64, joinEr
 	}
 	select {
 	case joinErr = <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatalf("鍵を放したあとも、参加が 15 秒たっても終わりません")
+	case <-testwait.After():
+		t.Fatalf("鍵を放したあとも、参加が見切り（合否ではない）まで終わりません")
 	}
 	return e, u, joinErr
 }

@@ -38,6 +38,16 @@ const (
 	msgBadEmoji = "この絵文字は使えません。"
 )
 
+// 呼び出しが切られても続ける後始末の持ち時間（durations_test.go が数を確かめる。要件定義書の Q-274）。
+const (
+	// 保存したあとで、知らせる相手を調べる長さ。
+	audienceTimeout = 10 * time.Second
+	// アップロードが途中で失敗したときに、行を消す長さ。
+	uploadFailCleanupTimeout = 10 * time.Second
+	// 入れ終わる前に行が消えていたときに、置き場から消す（消せなければ待ち行列に入れ直す）長さ。
+	uploadDiscardTimeout = 30 * time.Second
+)
+
 // MaxProfileIDs は、名簿の読み直しで 1 回に聞ける人の数。
 const MaxProfileIDs = 100
 
@@ -368,7 +378,7 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	// （知らせを黙って捨てない。機能定義書 2.1「知らせる相手を調べられなかったとき」）。
 	out := Updated{Profile: p, Changed: changed}
 	if changed {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), audienceTimeout)
 		defer cancel()
 		audience, aerr := audienceOf(actx, s.pool, userID)
 		if aerr != nil {
@@ -462,10 +472,8 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	}
 
 	// 1 枚ずつ作る（順番を待つ間に呼び出しが切られたら、やめる）。
-	select {
-	case s.makeAvatar <- struct{}{}:
-	case <-ctx.Done():
-		return AvatarUpload{}, ctx.Err()
+	if err := s.takeAvatarTurn(ctx); err != nil {
+		return AvatarUpload{}, err
 	}
 	out, contentType, err := s.makeAvatarHeld(data)
 	if err != nil {
@@ -488,7 +496,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 
 	// ここから先で失敗したら、行を消す（置き場の名前は、トリガーで消す待ち行列に入る）。
 	fail := func(cause error) (AvatarUpload, error) {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadFailCleanupTimeout)
 		defer cancel()
 		_, _ = s.pool.Exec(cctx, `DELETE FROM avatar_uploads WHERE id = $1`, id)
 		return AvatarUpload{}, cause
@@ -542,7 +550,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	// 消せなければ待ち行列に入れ直す（添付の Upload と同じ。DO UPDATE で処理中の期限を空に戻し、
 	// 片づけの途中でも次の回に消させる）。この名前は一度も ready になっていないので、使っている画像ではない。
 	discard := func(cause error) (AvatarUpload, error) {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadDiscardTimeout)
 		defer cancel()
 		_, _ = s.pool.Exec(cctx, `DELETE FROM avatar_uploads WHERE id = $1`, id)
 		if rmErr := s.store.Remove(cctx, key); rmErr != nil {
@@ -562,6 +570,21 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		return discard(ErrUploadUnavailable)
 	}
 	return AvatarUpload{ID: id}, nil
+}
+
+// takeAvatarTurn は、アバターを作る順番を待って取る（取れたら makeAvatarHeld が返す）。待つ間に ctx が終わったら、取らずに返す。
+func (s *Service) takeAvatarTurn(ctx context.Context) error {
+	select {
+	case s.makeAvatar <- struct{}{}:
+		// 空きと取り消しが同時に来て、空きが選ばれたときも、相手がもういないなら作らない（順番は返す）。
+		if err := ctx.Err(); err != nil {
+			<-s.makeAvatar
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // makeAvatarFunc は、アバターを作る関数（テストで panic をまねるために差しかえられる形にしてある）。

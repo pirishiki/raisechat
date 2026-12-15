@@ -256,7 +256,7 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	// ここから先で失敗したら、行を消す（DB の決まりで、置き場の名前は消す待ち行列に入る。Q-186）。
 	// 呼び出しが切られていても消せるよう、切られない ctx で消す。
 	fail := func(cause error) (Attachment, error) {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadFailCleanupTimeout)
 		defer cancel()
 		_, _ = s.pool.Exec(cleanupCtx, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
 		return Attachment{}, cause
@@ -280,7 +280,7 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 		// 入れ直しは DO UPDATE で、処理中の期限（locked_until）を空に戻す：片づけが同じ名前を処理している途中でも、
 		// 片づけは「自分が付けた期限のままの行」だけを消すので、この行は残り、次の回に消される
 		// （DO NOTHING だと「もうある」で何もせず、そのあと片づけが行を消し、入れ終わったファイルが残り続ける）。
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadDiscardTimeout)
 		defer cancel()
 		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil {
 			_, _ = s.pool.Exec(cleanupCtx,

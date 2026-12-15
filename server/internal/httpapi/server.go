@@ -33,9 +33,24 @@ type Options struct {
 	SessionCheckInterval time.Duration
 	// SearchTimeout は、検索を打ち切るまでの長さ（F-19「時間がかかりすぎたとき」）。0 なら 5 秒。
 	SearchTimeout time.Duration
-	// searchSleepForTest は、テストだけで使う。0 より大きいと、検索の SQL の前と、添付などを読む前の 2 回、
-	// 同じまとまりの中でその長さだけ DB を待たせる（打ち切りの場面を、本文を大量に入れずに作るため）。
-	searchSleepForTest time.Duration
+	// searchPauseForTest は、テストだけで使う（本番では nil）。検索・読み直しの SQL の前と、添付などを読む前の 2 回呼ぶ
+	// （message.SearchPause。打ち切りの場面を、本文を大量に入れず、時間にも頼らずに作るため。要件定義書の Q-277）。
+	searchPauseForTest message.SearchPause
+}
+
+// withDefaults は、書かなかった（0 以下の）長さに、決まりの長さを入れて返す。
+// NewHandler はこれを通した値を使う（テストは、この結果で本番の長さを確かめる）。
+func (o Options) withDefaults() Options {
+	if o.PingInterval <= 0 {
+		o.PingInterval = defaultPingInterval
+	}
+	if o.SessionCheckInterval <= 0 {
+		o.SessionCheckInterval = defaultSessionCheckInterval
+	}
+	if o.SearchTimeout <= 0 {
+		o.SearchTimeout = defaultSearchTimeout
+	}
+	return o
 }
 
 // DB の確かめを待つ長さ。これより長くかかるなら、動いていないものとして答える。
@@ -44,12 +59,7 @@ const healthTimeout = 2 * time.Second
 // NewHandler は、呼び出しの行き先をまとめたものを作る。
 // hub は、つなぎっぱなしの線の集まり。サーバーを止めるときは、呼ぶ側が hub.Shutdown() を呼ぶ。
 func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, inviteService *invite.Service, channelService *channel.Service, hub *realtime.Hub, opts Options) http.Handler {
-	if opts.PingInterval <= 0 {
-		opts.PingInterval = defaultPingInterval
-	}
-	if opts.SessionCheckInterval <= 0 {
-		opts.SessionCheckInterval = defaultSessionCheckInterval
-	}
+	opts = opts.withDefaults()
 	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure, hub: hub}
 	ws := &workspaceHandlers{auth: a, service: workspaceService}
 	rt := &realtimeHandlers{
@@ -66,10 +76,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
 	att := &attachmentHandlers{auth: a, service: messageService}
 	prof := newProfileHandlers(a, messageService, rt)
-	if opts.SearchTimeout <= 0 {
-		opts.SearchTimeout = defaultSearchTimeout
-	}
-	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, sleepForTest: opts.searchSleepForTest}
+	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, pauseForTest: opts.searchPauseForTest}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))

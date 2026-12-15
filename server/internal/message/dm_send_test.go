@@ -13,6 +13,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -105,7 +106,7 @@ func (w dmsWorld) seq(t *testing.T) int64 { return tLastSeq(t, w.pool, w.conv) }
 
 func dmsMon(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	pool, err := db.Open(ctx, testdb.URL(t))
 	if err != nil {
@@ -139,10 +140,10 @@ func dmsWaiters(t *testing.T, mon *pgxpool.Pool, holderPid int) int {
 
 func dmsWaitFor(t *testing.T, mon *pgxpool.Pool, holderPid, n int, what string) {
 	t.Helper()
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(testwait.GiveUp)
 	for dmsWaiters(t, mon, holderPid) < n {
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません（重なりが起きていない）", what)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）まで見えません（重なりが起きていない）", what)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -167,8 +168,8 @@ func dmsRecv(t *testing.T, ch chan dmsOut, what string) dmsOut {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: 10 秒たっても終わりません（鍵の待ち合いで止まっている）", what)
+	case <-testwait.After():
+		t.Fatalf("%s: 見切り（合否ではない）まで終わりません（鍵の待ち合いで止まっている）", what)
 		return dmsOut{}
 	}
 }
@@ -670,7 +671,7 @@ func TestDMSendFirstThenGone(t *testing.T) {
 				if err != nil {
 					t.Fatalf("キック・やめる: %v", err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-testwait.After():
 				t.Fatal("キック・やめるが終わりません")
 			}
 			if w.msgs(t) != 1 || w.seq(t) != 1 {
@@ -710,7 +711,7 @@ func TestDMSendRaceGone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("キック: %v", err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-testwait.After():
 			t.Fatal("キックが終わりません")
 		}
 		switch {
@@ -759,8 +760,8 @@ func TestDMSendRaceCrossSend(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
-			t.Fatal("15 秒たっても終わりません（鍵の待ち合いで止まっている）")
+		case <-testwait.After():
+			t.Fatal("見切り（合否ではない）まで終わりません（鍵の待ち合いで止まっている）")
 		}
 		seen := map[int64]bool{}
 		for j, r := range out {

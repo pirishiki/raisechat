@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -32,7 +34,7 @@ import (
 // edOpen は、鍵待ちをたくさん同時に作っても足りるよう、つなぎの数を多めにした束で Service を作る。
 func edOpen(t *testing.T) (*Service, *workspace.Service, *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	url := testdb.URL(t)
 	if strings.Contains(url, "?") {
@@ -161,7 +163,7 @@ type edOut struct {
 func edGoEdit(svc *Service, user, wsID, convID, msgID int64, body string, base int64) <-chan edOut {
 	ch := make(chan edOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		e, err := svc.Edit(ctx, user, wsID, convID, msgID, body, base)
 		ch <- edOut{edited: e, err: err}
@@ -172,7 +174,7 @@ func edGoEdit(svc *Service, user, wsID, convID, msgID int64, body string, base i
 func edGoDelete(svc *Service, user, wsID, convID, msgID int64) <-chan edOut {
 	ch := make(chan edOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		d, err := svc.Delete(ctx, user, wsID, convID, msgID)
 		ch <- edOut{deleted: d, err: err}
@@ -185,8 +187,8 @@ func edRecv(t *testing.T, label string, ch <-chan edOut) edOut {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(edGiveUp): // 見切り（合否ではない）
-		t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ち合いで止まっている）", label, edGiveUp)
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ち合いで止まっている）", label, testwait.GiveUp)
 		return edOut{}
 	}
 }
@@ -235,7 +237,7 @@ func (h *edHolder) start(t *testing.T, label string, run func() <-chan edOut) <-
 	t.Helper()
 	h.waiting++
 	ch := run()
-	until := time.Now().Add(edGiveUp) // 見切り（合否ではない）
+	until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
 	for h.blocked(t) < h.waiting {
 		select {
 		case r := <-ch:
@@ -243,21 +245,18 @@ func (h *edHolder) start(t *testing.T, label string, run func() <-chan edOut) <-
 		default:
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, edGiveUp)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, testwait.GiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	return ch
 }
 
-// edGiveUp は、待ちの見切り（合否には使わない。壊れたときにテストが止まりつづけないためだけ）。
-const edGiveUp = 60 * time.Second
-
 // noWait は、この tx が鍵を持つ間に走っている呼び出し ch が、鍵を待たずに終わることを確かめて、返事を返す。
 // 合否は時間で決めない（Q-268）。終わるまで、この tx に止められているつなぎを見つづけ、見えたらすぐ落とす。
 func (h *edHolder) noWait(t *testing.T, label string, ch <-chan edOut) edOut {
 	t.Helper()
-	giveUp := time.After(edGiveUp)
+	giveUp := testwait.After()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -269,7 +268,7 @@ func (h *edHolder) noWait(t *testing.T, label string, ch <-chan edOut) edOut {
 				t.Fatalf("%s: この tx の鍵を待っています（待ち %d）", label, n)
 			}
 		case <-giveUp:
-			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, edGiveUp)
+			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
 			return edOut{}
 		}
 	}
@@ -1589,7 +1588,7 @@ func TestEditSceneRaceChannelDelete(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
+				ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 				defer cancel()
 				if i%2 == 0 {
 					_, errs[i] = svc.Edit(ctx, w.a, w.wsID, w.convID, id, "同時に直す"+strconv.Itoa(i), 0)
@@ -1702,9 +1701,14 @@ func TestEditSceneRaceReadSnapshot(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	// 読む側を何回で終えるかは、時間ではなく回数で決める（Q-268・Q-275。遅い PC でも、読む回数と、その間に
+	// 直った回数が同じになり、「直し続ける間に読む」場面が薄くならない）。
+	var edits atomic.Int64
+	var editorEnded atomic.Bool
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer editorEnded.Store(true)
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -1721,10 +1725,28 @@ func TestEditSceneRaceReadSnapshot(t *testing.T) {
 				t.Errorf("編集: %v", err)
 				return
 			}
+			edits.Add(1)
 		}
 	}()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	// 読む回数が足り、かつその間に直された回数も足りたら終える（直す側が失敗で止まったときは、直された回数を待たない）。
+	// 見切りは、止まりつづけないためだけ（合否ではない）。
+	// 見切りで落とすときも、直す側を止めてから終える（t を使う流れを残したまま、テストを終えない）。
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	const readRounds, minEdits = 300, 100
+	giveUp := testwait.After()
+	for reads := 0; ; reads++ {
+		if reads >= readRounds && (edits.Load() >= minEdits || editorEnded.Load()) {
+			break
+		}
+		select {
+		case <-giveUp:
+			// 黙って終えると、決めた回数を読めていないのに通ってしまう。
+			t.Fatalf("見切りまでに、読む %d 回・直す %d 回に届きません（読んだ %d 回・直した %d 回）", readRounds, minEdits, reads, edits.Load())
+		default:
+		}
 		page, err := svc.Latest(ctx, w.b, w.wsID, w.convID)
 		if err != nil {
 			t.Fatal(err)
@@ -1744,8 +1766,6 @@ func TestEditSceneRaceReadSnapshot(t *testing.T) {
 			}
 		}
 	}
-	close(stop)
-	wg.Wait()
 }
 
 // 編集・削除（本人・オーナー）・オーナーを譲る・キック・やめる・送信・チャンネルから抜けるを、いっせいに走らせる。
@@ -1788,7 +1808,7 @@ func TestEditSceneRaceMixedNoDeadlock(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
+				ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 				defer cancel()
 				changed, err := f(ctx)
 				record(label, changed, err)
@@ -1841,8 +1861,8 @@ func TestEditSceneRaceMixedNoDeadlock(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(edGiveUp): // 見切り（合否ではない）
-			t.Fatalf("%d 回目: 見切り（合否ではない）の 60 秒たっても終わらない（鍵の待ち合いで止まっている）", round)
+		case <-testwait.After(): // 見切り（合否ではない）
+			t.Fatalf("%d 回目: 見切り（合否ではない）まで終わらない（鍵の待ち合いで止まっている）", round)
 		}
 		if got := edLastChange(t, pool, w.convID); got != changedCount {
 			t.Errorf("%d 回目: last_change = %d、成功した変化の数 = %d（変えなかった・断った操作で進んだ・進んでいない）", round, got, changedCount)

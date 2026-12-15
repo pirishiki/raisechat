@@ -29,6 +29,15 @@ const (
 	// fileDeletionLease は、取った行の「処理中の期限」。1 回で消す数 × 待つ長さ（100 × 30 秒 = 50 分）より長くする
 	// （期限が切れたら、ほかの片づけが同じ名前を取れる。サーバーが途中で止まっても、期限のあとに消される）。
 	fileDeletionLease = time.Hour
+	// fileDeletionEndTimeout は、終わりの 2 つの文（消す・期限を戻す）の、文ごとの持ち時間（止めている途中でも動かす）。
+	fileDeletionEndTimeout = 10 * time.Second
+	// fileCleanupInterval・unsentCleanupInterval は、片づけのループの刻みの本番の値（NewService が入れる）。
+	fileCleanupInterval   = time.Minute
+	unsentCleanupInterval = time.Hour
+	// uploadFailCleanupTimeout は、アップロードが途中で失敗したときに、行を消す長さ。
+	uploadFailCleanupTimeout = 10 * time.Second
+	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、置き場から消す（消せなければ入れ直す）長さ。
+	uploadDiscardTimeout = 30 * time.Second
 )
 
 // fileDeletionClaim は、取った待ち行列の行（名前と、付けた期限）。
@@ -101,7 +110,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 	// 終わりの 2 つの文は、ctx が切れても（サーバーを止めた など）動かす。動かさないと、消せた行・消せなかった行が
 	// 期限（1 時間）の間、誰にも取られずに止まる。持ち時間は、文ごとに 10 秒。
 	endCtx := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		return context.WithTimeout(context.WithoutCancel(ctx), fileDeletionEndTimeout)
 	}
 	if len(failedKeys) > 0 {
 		// 期限を空に戻せなくても、期限が切れれば次の回に取れるので、失敗にはしない。
@@ -166,21 +175,39 @@ func (s *Service) CleanupUploadCancels(ctx context.Context, olderThan time.Durat
 // （F-16「片づけ」）。すぐに 1 回動かすのは、1 時間より短い間隔で起動し直しが続いても、送らなかった添付の片づけが
 // 一度も動かない（送っていない添付の 30 個の枠が空かない）、にならないため。
 func (s *Service) RunCleanupLoop(ctx context.Context) {
+	startTicks := func() (fileC, unsentC <-chan time.Time, stop func()) {
+		fileTick := time.NewTicker(s.fileCleanupEvery)
+		unsentTick := time.NewTicker(s.unsentCleanupEvery)
+		return fileTick.C, unsentTick.C, func() { fileTick.Stop(); unsentTick.Stop() }
+	}
+	cleanupLoop(ctx, startTicks, s.runFileDeletions, s.runUnsentCleanup)
+}
+
+// cleanupLoop は、RunCleanupLoop の中身（刻みと止める合図の扱い）。刻みの作り方と動かす作業を受け取るので、
+// テストは「もう来ている刻み」と数えるだけの作業を渡して、止めたあとに作業が始まらないかを確かめられる。
+// 刻みは、起動直後の 1 回ずつが終わってから始める（始める前に作ると、1 回目が長いときに、すぐ次が動く）。
+func cleanupLoop(ctx context.Context, startTicks func() (fileC, unsentC <-chan time.Time, stop func()), files, unsent func(context.Context)) {
 	// 送らなかった添付を先に消す（消した行の名前は待ち行列に入るので、続けて置き場から消せる）。
-	s.runUnsentCleanup(ctx)
-	s.runFileDeletions(ctx)
-	fileTick := time.NewTicker(time.Minute)
-	defer fileTick.Stop()
-	unsentTick := time.NewTicker(time.Hour)
-	defer unsentTick.Stop()
+	unsent(ctx)
+	files(ctx)
+	fileC, unsentC, stop := startTicks()
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-fileTick.C:
-			s.runFileDeletions(ctx)
-		case <-unsentTick.C:
-			s.runUnsentCleanup(ctx)
+		case <-fileC:
+			// 刻みと止める合図が同時に来て、刻みが選ばれたときは、片づけを始めずに帰る
+			// （止めたあとに 1 回多く動き、終わった ctx で失敗の記録を出さないように）。
+			if ctx.Err() != nil {
+				return
+			}
+			files(ctx)
+		case <-unsentC:
+			if ctx.Err() != nil {
+				return
+			}
+			unsent(ctx)
 		}
 	}
 }

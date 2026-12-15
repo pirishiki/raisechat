@@ -1,0 +1,29 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+// サーバーを止めるときに待つ長さが、決まり（DB 設計書 3.1「サーバーを止めるときの順番」の 2・3、
+// 「添付の片づけ」の 25 秒、機能定義書の 2.1「サーバーを止めるとき」の 5 秒）と同じかを、数として確かめる。
+// 止める流れそのものは時間に頼るので、テストでは動かさない。長さが黙って変わらないことだけを見る（再レビュー）。
+// 起動のときの確かめの長さ（Redis の返事・置き場の入れ物・ヘッダーを読む長さ）も、ここで見る（要件定義書の Q-274）。
+func TestShutdownDurations(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"処理中の呼び出しを待つ", shutdownWait, 10 * time.Second},
+		{"札の返し直しを待つ", turnReleaseWait, 5 * time.Second},
+		{"閉じる番号を書き終えるのを待つ", closeWriteWait, 5 * time.Second},
+		{"添付の片づけを待つ", cleanupWait, 25 * time.Second},
+		{"起動のときに Redis の返事を待つ", redisPingWait, 5 * time.Second},
+		{"起動のときに置き場の入れ物を確かめる", bucketCheckWait, 10 * time.Second},
+		{"ヘッダーを読み終えるまで", readHeaderWait, 10 * time.Second},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v、ほしいのは %v", c.name, c.got, c.want)
+		}
+	}
+}

@@ -45,6 +45,8 @@ const (
 	cleanupInterval = 24 * time.Hour
 	// 片づけに失敗したとき、次に試すまでの間隔。
 	cleanupRetryInterval = time.Hour
+	// 片づけ 1 回の持ち時間（いつまでも終わらないことがないように）。
+	cleanupWorkTimeout = time.Minute
 
 	// パスワードの計算を同時に動かす数。1 回で 19MiB のメモリーを使うので、
 	// 大ぜいが同時にログインしてもメモリーを使い切らないように、順番待ちにする。
@@ -138,6 +140,12 @@ func NewService(pool *pgxpool.Pool, failures *FailureStore, params HashParams, n
 func (s *Service) acquireSlot(ctx context.Context) (func(), error) {
 	select {
 	case s.slots <- struct{}{}:
+		// 空きと取り消しが同時に来ると、select はどちらかを気まぐれに選ぶ。空きが選ばれても、
+		// 相手がもういないなら、順番を返してそのことを返す（取り消した ctx のまま計算や DB へ進まない）。
+		if err := ctx.Err(); err != nil {
+			<-s.slots
+			return nil, err
+		}
 		return func() { <-s.slots }, nil
 	case <-ctx.Done():
 		// 待っている間に、相手がいなくなった。
@@ -451,7 +459,7 @@ func (s *Service) RunCleanupLoop(ctx context.Context) {
 func runLoop(ctx context.Context, work func(context.Context) error, interval, retry time.Duration, wait func(context.Context, time.Duration) bool) {
 	for {
 		// 1 回の作業が、いつまでも終わらないことがないようにする。
-		workCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		workCtx, cancel := context.WithTimeout(ctx, cleanupWorkTimeout)
 		err := work(workCtx)
 		cancel()
 
@@ -479,7 +487,8 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	case <-timer.C:
-		return true
+		// 時間と取り消しが同時に来て、時間が選ばれたときも、ctx が終わっていれば false（約束どおり）。
+		return ctx.Err() == nil
 	}
 }
 

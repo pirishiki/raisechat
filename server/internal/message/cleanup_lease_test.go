@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // 片づけの「処理中の期限」（file_deletions.locked_until）と、起動直後の片づけのテスト（PR #25 のレビューの直し）。
@@ -46,7 +48,7 @@ func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 		}
 		// 入れ直しは、本番と同じく日付を今の時刻にする（いちばん古い日付のままにはならない）。
 		// 鍵を持っていれば、ここで待たされて期限切れになる。
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		_, stepErr = e.pool.Exec(ctx,
 			`INSERT INTO file_deletions (object_key) VALUES ($1)
@@ -129,6 +131,8 @@ func TestCleanupLoopRunsAtStart(t *testing.T) {
 	old := e.png(t, e.w.a)
 	e.age(t, old.ID, 25)
 	ko := e.objKey(t, old.ID)
+	// 刻みの 1 回では片づかないよう、刻みを見切りよりずっと長くする（起動してすぐの 1 回だけを見る）。
+	e.svc.fileCleanupEvery, e.svc.unsentCleanupEvery = 24*time.Hour, 24*time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -139,7 +143,7 @@ func TestCleanupLoopRunsAtStart(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testwait.GiveUp)
 	for time.Now().Before(deadline) {
 		if !e.exists(t, old.ID) && !e.queued(t, ko) {
 			if _, ok := e.store.Get(ko); ok {
@@ -149,7 +153,34 @@ func TestCleanupLoopRunsAtStart(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Errorf("起動から 10 秒たっても片づけが動かない（行がある %v・待ち行列にある %v）", e.exists(t, old.ID), e.queued(t, ko))
+	t.Errorf("起動から見切り（合否ではない）まで待っても片づけが動かない（行がある %v・待ち行列にある %v）", e.exists(t, old.ID), e.queued(t, ko))
+}
+
+// 片づけのループの刻みは、本番では置き場が 1 分、送らなかった添付が 1 時間（F-16「片づけ」）。
+// テストは刻みを変えて動かすので、既定の長さは、ここで確かめる。
+func TestCleanupLoopDefaultIntervals(t *testing.T) {
+	s := NewService(nil)
+	if s.fileCleanupEvery != time.Minute || s.unsentCleanupEvery != time.Hour {
+		t.Errorf("刻み = %v・%v、ほしいのは 1m0s・1h0m0s", s.fileCleanupEvery, s.unsentCleanupEvery)
+	}
+	// 本番の長さそのもの（要件定義書の Q-274。テストは刻みを変えて動かし、持ち時間には当たらないので、数として見る）。
+	for _, c := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"置き場から消す刻み（定数）", fileCleanupInterval, time.Minute},
+		{"送らなかった添付を消す刻み（定数）", unsentCleanupInterval, time.Hour},
+		{"送らなかった添付を残す長さ", UnsentLifetime, 24 * time.Hour},
+		{"置き場で 1 つ消すのを待つ長さ", fileDeletionTimeout, 30 * time.Second},
+		{"取った行の処理中の期限", fileDeletionLease, time.Hour},
+		{"終わりの文の持ち時間", fileDeletionEndTimeout, 10 * time.Second},
+		{"アップロードの失敗で行を消す長さ", uploadFailCleanupTimeout, 10 * time.Second},
+		{"入れ終わる前に消えた行の名前を消す長さ", uploadDiscardTimeout, 30 * time.Second},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v、ほしいのは %v", c.name, c.got, c.want)
+		}
+	}
 }
 
 // 置き場から消している途中に ctx が切れても（サーバーを止めた など）、消せた行は待ち行列から外し、

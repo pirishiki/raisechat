@@ -59,7 +59,9 @@ jobs:
           RAISECHAT_TEST_STORAGE_SECRET_KEY: raisechat-local-secret
           RAISECHAT_TEST_STORAGE_BUCKET: raisechat-files-test
         # -race は、同時に動く処理どうしのぶつかりを見つける
-        run: go test -race ./...
+        # -timeout 30m：テストの見切り（testwait の 60 秒）がいくつも重なっても、包みごとの上限（既定 10 分）に先に当たって
+        # 原因の文が消えないようにする（要件定義書の Q-280）
+        run: go test -race -timeout 30m ./...
 
   web:
     name: web（React）

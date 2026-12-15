@@ -17,6 +17,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -45,7 +46,7 @@ func tKey() string {
 
 func tOpen(t *testing.T) (*Service, *workspace.Service, *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	pool, err := db.Open(ctx, testdb.URL(t))
 	if err != nil {
@@ -1334,17 +1335,20 @@ func TestS25InviteWaitsForKick(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var kickPID int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&kickPID); err != nil {
+		t.Fatal(err)
+	}
+
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.svc.Invite(ctx, e.owner, e.wid, conv, target)
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		// 確定前に答えが出るなら、確定前の「active」を見て入れたことになる（DB 設計書 5：キックが終わるまで待つ）。
-		t.Fatalf("キックが確定する前に Invite が終わった: err = %v", err)
-	case <-time.After(300 * time.Millisecond):
-	}
+	// 時間で「待っている」を決めない（要件定義書の Q-275）。Invite のつなぎが、キックの tx に止められているのを
+	// pg_blocking_pids で見てから確定する。確定前に答えが出るなら、確定前の「active」を見て入れたことになる
+	// （DB 設計書 5：キックが終わるまで待つ）。
+	tWaitBlockedBy(t, e.pool, kickPID, done)
 	if err := lockChannels(ctx, tx, e.wid); err != nil {
 		t.Fatal(err)
 	}
@@ -1360,11 +1364,39 @@ func TestS25InviteWaitsForKick(t *testing.T) {
 		if !errors.Is(err, ErrTargetNotMember) {
 			t.Errorf("キックが確定したあとの Invite の err = %v、ErrTargetNotMember のはず", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-testwait.After(): // 見切り（合否ではない）
 		t.Fatal("キックが確定しても Invite が終わらない")
 	}
 	if e.rows(t, conv, target) != 0 {
 		t.Errorf("キックされた人が入っている")
+	}
+}
+
+// tWaitBlockedBy は、つなぎ blocker に止められているつなぎが 1 つ以上見えるまで待つ（pg_blocking_pids。
+// DB 全体の鍵待ちを数えないので、同時に動くほかのテストの鍵待ちを拾わない）。見切りは testwait（合否には使わない）。
+// 待っているはずの処理が先に終わったら（done に届いたら）、すぐ落とす。
+func tWaitBlockedBy(t *testing.T, pool *pgxpool.Pool, blocker int32, done <-chan error) {
+	t.Helper()
+	giveUp := testwait.After()
+	// 問い合わせにも見切りを付ける（DB が返事をしないときも、テストが止まったままにならない）。
+	ctx := testwait.Context(t)
+	for {
+		var n int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, blocker).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("鍵を待つはずの処理が、待たずに終わった: err = %v", err)
+		case <-giveUp:
+			t.Fatal("鍵を待っているつなぎが見えません")
+		default:
+		}
+		time.Sleep(time.Millisecond) // 見直しの間（DB を休みなく読まない。合否には使わない）
 	}
 }
 
