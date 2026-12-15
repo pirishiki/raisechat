@@ -287,7 +287,7 @@ func (s memSnap) clone() memSnap {
 
 func (e memEnv) snap(t *testing.T) memSnap {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp) // 見切り（合否ではない）
 	defer cancel()
 	s := memSnap{Rows: map[int64]memRow{}, Conv: map[memConvKey]bool{}}
 	if err := e.pool.QueryRow(ctx, `SELECT owner_id, created_by FROM workspaces WHERE id = $1`, e.wid).Scan(&s.Owner, &s.CreatedBy); err != nil {
@@ -1250,8 +1250,8 @@ func memRace(t *testing.T, label string, fns ...func() *httptest.ResponseRecorde
 	close(start)
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: 10 秒たっても終わりません（鍵の待ち合いで止まっている）", label)
+	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない。止まりつづけないためだけ）
+		t.Fatalf("%s: 見切り（%v。合否ではない）まで終わりません（鍵の待ち合いで止まっている）", label, lkmNoWaitGiveUp)
 	}
 	for i, r := range res {
 		if r.Code >= 500 {
@@ -1952,10 +1952,17 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		go func(run func() *httptest.ResponseRecorder) { ch <- run() }(s.run)
 		if s.waits {
 			waiting++
-			until := time.Now().Add(5 * time.Second)
+			// 合否は時間で決めない（Q-268）。待ちが見えるまでくり返し見る。見切りは止まりつづけないためだけ。
+			until := time.Now().Add(lkmNoWaitGiveUp)
 			for memLockWaiters(t, pool, holderPid) < waiting {
 				if time.Now().After(until) {
-					t.Fatalf("%s: 「%s」が鍵を待つのが 5 秒たっても見えません（重なりが起きていない）", label, s.name)
+					t.Fatalf("%s: 「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（重なりが起きていない）", label, s.name, lkmNoWaitGiveUp)
+				}
+				// 呼び出しが先に終わった＝待たずに終わった（鍵を取っていない）。待ちが見えるのを待たず、すぐ落とす。
+				select {
+				case r := <-ch:
+					t.Fatalf("%s: 「%s」は鍵を待つはずなのに、待ちが見える前にもう返事が出ました（%d）", label, s.name, r.Code)
+				default:
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -1969,8 +1976,8 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		select {
 		case res[i] = <-ch:
 			chans[i] = nil
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: 「%s」は鍵に関係なく終わるはずなのに、10 秒たっても終わりません", label, s.name)
+		case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
+			t.Fatalf("%s: 「%s」は鍵に関係なく終わるはずなのに、見切り（%v。合否ではない）まで終わりません", label, s.name, lkmNoWaitGiveUp)
 		}
 	}
 	if beforeCommit != nil {
@@ -1987,8 +1994,8 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		}
 		select {
 		case res[i] = <-ch:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: 「%s」が、鍵を渡したあとも 10 秒たっても終わりません", label, steps[i].name)
+		case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
+			t.Fatalf("%s: 「%s」が、鍵を渡したあとも見切り（%v。合否ではない）まで終わりません", label, steps[i].name, lkmNoWaitGiveUp)
 		}
 		if res[i].Code >= 500 {
 			t.Errorf("%s: 「%s」の返事が %d（サーバーの失敗）: %s", label, steps[i].name, res[i].Code, res[i].Body.String())

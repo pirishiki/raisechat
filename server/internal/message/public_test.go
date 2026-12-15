@@ -259,7 +259,7 @@ func TestPubSendWhileDeleting(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				deadline := time.Now().Add(10 * time.Second)
+				deadline := time.Now().Add(rvwGiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
 				for time.Now().Before(deadline) {
 					if _, err := svc.Send(ctx, u, c.wsID, conv, "送り続ける", tKey()); err != nil {
 						finalErrs[i] = err
@@ -269,8 +269,12 @@ func TestPubSendWhileDeleting(t *testing.T) {
 			}()
 		}
 		// 何件か入ってから削除する。
-		start := time.Now()
-		for tMsgCount(t, pool, conv) < 5 && time.Since(start) < 5*time.Second {
+		// 5 件入るまで待つ。見切り（合否ではない）を過ぎたら、待ちきれなかったと落とす（遅い CI で、入らないまま削除に進まないため）。
+		giveUpAt := time.Now().Add(rvwGiveUp)
+		for tMsgCount(t, pool, conv) < 5 {
+			if time.Now().After(giveUpAt) {
+				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 5 件入りません", round, rvwGiveUp)
+			}
 			time.Sleep(2 * time.Millisecond)
 		}
 		if _, err := chSvc.Delete(ctx, c.ownerID, c.wsID, conv); err != nil {
@@ -318,7 +322,7 @@ func TestPubSendWhileLeaving(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(rvwGiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
 			for time.Now().Before(deadline) {
 				if _, err := svc.Send(ctx, sender, c.wsID, conv, "送り続ける", tKey()); err != nil {
 					finalErr = err
@@ -326,8 +330,12 @@ func TestPubSendWhileLeaving(t *testing.T) {
 				}
 			}
 		}()
-		start := time.Now()
-		for tCount(t, pool, `SELECT count(*) FROM messages WHERE conversation_id = $1 AND user_id = $2`, conv, sender) < 3 && time.Since(start) < 5*time.Second {
+		// 3 件入るまで待つ。見切り（合否ではない）を過ぎたら落とす。
+		giveUpAt := time.Now().Add(rvwGiveUp)
+		for tCount(t, pool, `SELECT count(*) FROM messages WHERE conversation_id = $1 AND user_id = $2`, conv, sender) < 3 {
+			if time.Now().After(giveUpAt) {
+				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 3 件入りません", round, rvwGiveUp)
+			}
 			time.Sleep(2 * time.Millisecond)
 		}
 		left, err := chSvc.Leave(ctx, sender, c.wsID, conv)

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
+	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
 
@@ -332,18 +333,10 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 	if partnerID != 0 {
 		ids = append(ids, partnerID)
 	}
-	rows, err := tx.Query(ctx,
-		`SELECT user_id FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id = ANY($2) AND status = 'active'
-		  ORDER BY user_id
-		    FOR SHARE`,
-		workspaceID, ids)
+	// 自分と DM の相手の行に、人の番号の小さい順で FOR SHARE の鍵をかけて、今のメンバーを読む（送信と同じ。部品が順を守る）。
+	activeIDs, err := membership.ActiveAmong(ctx, tx, workspaceID, ids, membership.ForShare)
 	if err != nil {
-		return fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-	}
-	activeIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		return err
 	}
 	if !slices.Contains(activeIDs, userID) {
 		return ErrNotFound

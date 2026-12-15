@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
@@ -349,18 +350,9 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	if partnerID != 0 {
 		ids = append(ids, partnerID)
 	}
-	rows, err := tx.Query(ctx,
-		`SELECT user_id FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id = ANY($2) AND status = 'active'
-		  ORDER BY user_id
-		    FOR SHARE`,
-		workspaceID, ids)
+	activeIDs, err := membership.ActiveAmong(ctx, tx, workspaceID, ids, membership.ForShare)
 	if err != nil {
-		return Sent{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-	}
-	activeIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return Sent{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		return Sent{}, err
 	}
 	if !slices.Contains(activeIDs, userID) {
 		return Sent{}, ErrNotFound

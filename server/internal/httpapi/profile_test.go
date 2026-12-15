@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1329,8 +1330,9 @@ func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {
 // =====================================================================
 
 type prfEvent struct {
-	Type   string `json:"type"`
-	UserID int64  `json:"user_id"`
+	Type           string `json:"type"`
+	UserID         int64  `json:"user_id"`
+	ConversationID int64  `json:"conversation_id"`
 }
 
 type prfListener struct {
@@ -1344,7 +1346,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 	t.Helper()
 	header := http.Header{}
 	header.Set("Cookie", cookieHeader(p.c))
-	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	dctx, dcancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp) // 見切り（合否ではない）
 	defer dcancel()
 	url := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/ws?user=" + itoa(p.id)
 	conn, _, err := websocket.Dial(dctx, url, &websocket.DialOptions{HTTPHeader: header})
@@ -1367,7 +1369,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 			}
 		}
 	}()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
@@ -1375,7 +1377,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 				return l
 			}
 		case <-deadline:
-			t.Fatalf("%s: hello が届きません", name)
+			t.Fatalf("%s: hello が見切り（合否ではない）の 60 秒たっても届きません", name)
 		}
 	}
 }
@@ -1394,7 +1396,7 @@ func (l *prfListener) flush() {
 // wantProfile は、profile（user_id が uid）が届くまで待つ。ping 以外のほかの知らせ（resync など）が先に来たら失敗。
 func (l *prfListener) wantProfile(t *testing.T, uid int64) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
@@ -1410,24 +1412,50 @@ func (l *prfListener) wantProfile(t *testing.T, uid int64) {
 			t.Errorf("%s: 線が閉じられた", l.name)
 			return
 		case <-deadline:
-			t.Errorf("%s: profile(%d) が届かない", l.name, uid)
+			t.Errorf("%s: profile(%d) が見切り（合否ではない）の 60 秒たっても届かない", l.name, uid)
 			return
 		}
 	}
 }
 
-// wantNone は、deadline まで、ping 以外の知らせが届かないことを確かめる。
-func (l *prfListener) wantNone(t *testing.T, deadline time.Time) {
+// prfMarker は、「目印」の知らせを全員に配り、その番号を返す（番号は呼ぶたびに違う負の数）。
+// 知らせは線ごとに届いた順に並ぶので、目印より前に配られた知らせは、目印が届いた時点で全部届いている。
+func (e prfEnv) prfMarker() int64 {
+	marker := -atomic.AddInt64(&edxMarkerSeq, 1)
+	e.hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
+	return marker
+}
+
+// untilMarker は、目印 marker が届くまで読み、その前に来た ping・目印以外の知らせを返す。
+// 時間では決めない（Q-268）：目印が届けば「来なかった」と言える。見切りは、止まりつづけないためだけのもの。
+func (l *prfListener) untilMarker(t *testing.T, marker int64) []prfEvent {
 	t.Helper()
+	var got []prfEvent
+	giveUp := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
-			if ev.Type != realtime.TypePing {
-				t.Errorf("%s: 届かないはずの知らせが届いた: %+v", l.name, ev)
+			if ev.Type == realtime.TypeChannels && ev.ConversationID == marker {
+				return got
 			}
-		case <-time.After(time.Until(deadline)):
-			return
+			if ev.Type != realtime.TypePing {
+				got = append(got, ev)
+			}
+		case <-l.done:
+			t.Errorf("%s: 目印を待っている間に線が閉じられた", l.name)
+			return got
+		case <-giveUp:
+			t.Errorf("%s: 目印が見切り（合否ではない）の 60 秒たっても届かない", l.name)
+			return got
 		}
+	}
+}
+
+// wantNone は、目印 marker が届くまでに、ping 以外の知らせが届かないことを確かめる。
+func (l *prfListener) wantNone(t *testing.T, marker int64) {
+	t.Helper()
+	for _, ev := range l.untilMarker(t, marker) {
+		t.Errorf("%s: 届かないはずの知らせが届いた: %+v", l.name, ev)
 	}
 }
 
@@ -1463,10 +1491,10 @@ func TestProfileNotify(t *testing.T) {
 		e.listen(t, "O（よその人）", o),
 		e.listen(t, "Z（ws2 のオーナー：S は ws2 をやめた）", z),
 	}
-	receivers := listeners[:4]
-	nots := listeners[4:8]
 	// Z は active のオーナーで、S は ws2 に入っていた人なので、受け取る側。
-	receivers = append(receivers, listeners[8])
+	// （listeners[:4] に append すると、元の並びの 4 番目を上書きして、やめた人 L の線が見られなくなる。別の並びに写してから足す）
+	receivers := append(append([]*prfListener{}, listeners[:4]...), listeners[8])
+	nots := listeners[4:8]
 
 	type action struct {
 		name   string
@@ -1503,14 +1531,17 @@ func TestProfileNotify(t *testing.T) {
 					t.Errorf("知らせのあとに読んだ版 = %d、DB は %d", list[s.id].Version, want)
 				}
 			}
-			deadline := time.Now().Add(400 * time.Millisecond)
-			if !a.notify {
-				for _, li := range receivers {
-					li.wantNone(t, deadline)
+			// 待たずに、目印を配って、全員の線に目印が届くまでを見る（目印より前に来なかったら、来なかったと言える）。
+			marker := e.prfMarker()
+			for _, li := range receivers {
+				if a.notify {
+					li.untilMarker(t, marker) // 届く側：目印まで読み進めるだけ（次の場面に目印を持ち越さない）
+				} else {
+					li.wantNone(t, marker)
 				}
 			}
 			for _, li := range nots {
-				li.wantNone(t, deadline)
+				li.wantNone(t, marker)
 			}
 		})
 	}

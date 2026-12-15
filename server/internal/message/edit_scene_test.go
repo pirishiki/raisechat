@@ -161,7 +161,7 @@ type edOut struct {
 func edGoEdit(svc *Service, user, wsID, convID, msgID int64, body string, base int64) <-chan edOut {
 	ch := make(chan edOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
 		defer cancel()
 		e, err := svc.Edit(ctx, user, wsID, convID, msgID, body, base)
 		ch <- edOut{edited: e, err: err}
@@ -172,7 +172,7 @@ func edGoEdit(svc *Service, user, wsID, convID, msgID int64, body string, base i
 func edGoDelete(svc *Service, user, wsID, convID, msgID int64) <-chan edOut {
 	ch := make(chan edOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
 		defer cancel()
 		d, err := svc.Delete(ctx, user, wsID, convID, msgID)
 		ch <- edOut{deleted: d, err: err}
@@ -185,8 +185,8 @@ func edRecv(t *testing.T, label string, ch <-chan edOut) edOut {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(15 * time.Second):
-		t.Fatalf("%s: 15 秒たっても終わりません（鍵の待ち合いで止まっている）", label)
+	case <-time.After(edGiveUp): // 見切り（合否ではない）
+		t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ち合いで止まっている）", label, edGiveUp)
 		return edOut{}
 	}
 }
@@ -235,7 +235,7 @@ func (h *edHolder) start(t *testing.T, label string, run func() <-chan edOut) <-
 	t.Helper()
 	h.waiting++
 	ch := run()
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(edGiveUp) // 見切り（合否ではない）
 	for h.blocked(t) < h.waiting {
 		select {
 		case r := <-ch:
@@ -243,11 +243,36 @@ func (h *edHolder) start(t *testing.T, label string, run func() <-chan edOut) <-
 		default:
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません", label)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, edGiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	return ch
+}
+
+// edGiveUp は、待ちの見切り（合否には使わない。壊れたときにテストが止まりつづけないためだけ）。
+const edGiveUp = 60 * time.Second
+
+// noWait は、この tx が鍵を持つ間に走っている呼び出し ch が、鍵を待たずに終わることを確かめて、返事を返す。
+// 合否は時間で決めない（Q-268）。終わるまで、この tx に止められているつなぎを見つづけ、見えたらすぐ落とす。
+func (h *edHolder) noWait(t *testing.T, label string, ch <-chan edOut) edOut {
+	t.Helper()
+	giveUp := time.After(edGiveUp)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case r := <-ch:
+			return r
+		case <-tick.C:
+			if n := h.blocked(t); n > 0 {
+				t.Fatalf("%s: この tx の鍵を待っています（待ち %d）", label, n)
+			}
+		case <-giveUp:
+			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, edGiveUp)
+			return edOut{}
+		}
+	}
 }
 
 func (h *edHolder) commit(t *testing.T) {
@@ -1430,13 +1455,9 @@ func TestEditSceneOrderOwnerDeleteAndTransfer(t *testing.T) {
 		lock, arg := edLockWorkspace(w.wsID)
 		h := edNewHolder(t, pool, lock, arg)
 		ch := edGoEdit(svc, w.a, w.wsID, w.convID, m.ID, "待たずに直す", 0)
-		select {
-		case r := <-ch:
-			if r.err != nil || !r.edited.Changed {
-				t.Errorf("編集 = %+v", r)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("編集が workspaces の行の鍵を待っている（編集は ① を飛ばす決まり）")
+		// 編集は ① を飛ばす決まり：workspaces の行の鍵を待ったら落ちる。
+		if r := h.noWait(t, "編集（workspaces の行の鍵）", ch); r.err != nil || !r.edited.Changed {
+			t.Errorf("編集 = %+v", r)
 		}
 		h.rollback(t)
 	})
@@ -1481,13 +1502,8 @@ func TestEditSceneOrderKick(t *testing.T) {
 		m, _ := edSend(t, svc, w, w.a, "a の文")
 		h := edNewHolder(t, pool, `UPDATE workspace_members SET status = 'kicked' WHERE workspace_id = $1 AND user_id = $2`, w.wsID, w.b)
 		ch := edGoEdit(svc, w.a, w.wsID, w.convID, m.ID, "待たない", 0)
-		select {
-		case r := <-ch:
-			if r.err != nil {
-				t.Errorf("編集 = %+v", r)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("ほかの人のメンバーの行の鍵を待っている")
+		if r := h.noWait(t, "編集（ほかの人のメンバーの行の鍵）", ch); r.err != nil {
+			t.Errorf("編集 = %+v", r)
 		}
 		h.rollback(t)
 	})
@@ -1573,7 +1589,7 @@ func TestEditSceneRaceChannelDelete(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
 				defer cancel()
 				if i%2 == 0 {
 					_, errs[i] = svc.Edit(ctx, w.a, w.wsID, w.convID, id, "同時に直す"+strconv.Itoa(i), 0)
@@ -1772,7 +1788,7 @@ func TestEditSceneRaceMixedNoDeadlock(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), edGiveUp)
 				defer cancel()
 				changed, err := f(ctx)
 				record(label, changed, err)
@@ -1825,8 +1841,8 @@ func TestEditSceneRaceMixedNoDeadlock(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(60 * time.Second):
-			t.Fatalf("%d 回目: 60 秒たっても終わらない（鍵の待ち合いで止まっている）", round)
+		case <-time.After(edGiveUp): // 見切り（合否ではない）
+			t.Fatalf("%d 回目: 見切り（合否ではない）の 60 秒たっても終わらない（鍵の待ち合いで止まっている）", round)
 		}
 		if got := edLastChange(t, pool, w.convID); got != changedCount {
 			t.Errorf("%d 回目: last_change = %d、成功した変化の数 = %d（変えなかった・断った操作で進んだ・進んでいない）", round, got, changedCount)

@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // MaxActive は、1 つのワークスペースで、同時に使えるリンクの数（Q-43）。
@@ -117,25 +119,6 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// querier は、DB に聞けるもの（つなぎの集まりでも、まとまりの中でも使えるように）。
-type querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-// isOwner は、その人が、そのワークスペースのオーナーかを返す。ワークスペースがないときも false。
-// lock が空でなければ、ワークスペースの行に、その鍵をかけて読む（まとまりの中で呼ぶこと）。
-func isOwner(ctx context.Context, q querier, userID, workspaceID int64, lock string) (bool, error) {
-	var ownerID int64
-	err := q.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1 `+lock, workspaceID).Scan(&ownerID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("オーナーかどうかを確かめられません: %w", err)
-	}
-	return ownerID == userID, nil
-}
-
 // 「今使えるリンク」の決まり（DB 設計書の invites）。一覧・数の上限・参加のどれも、この 1 つで見る。
 const sqlUsable = `(i.revoked_at IS NULL AND i.expires_at > now())`
 
@@ -160,7 +143,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientK
 	}
 	// 先に、鍵をかけずにオーナーかを見る。オーナーでない人（番号を当てただけの人）の呼び出しで、
 	// ワークスペースの行に鍵をかけない。正しい確かめは、下で鍵を取ったあとにもう一度行う。
-	if owner, err := isOwner(ctx, s.pool, userID, workspaceID, ""); err != nil {
+	if owner, err := membership.IsOwner(ctx, s.pool, workspaceID, userID, membership.NoLock); err != nil {
 		return Created{}, err
 	} else if !owner {
 		return Created{}, ErrNotFound
@@ -179,7 +162,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientK
 	// 鍵は FOR NO KEY UPDATE。FOR UPDATE にすると、「このワークスペースを指す行を入れる」処理
 	// （招待リンクで参加する、など。DB が自動でワークスペースの行に軽い鍵をかける）まで待たせてしまい、
 	// 無効にする処理と参加する処理が、お互いを待って止まる組み合わせができる。
-	if owner, err := isOwner(ctx, tx, userID, workspaceID, "FOR NO KEY UPDATE"); err != nil {
+	if owner, err := membership.IsOwner(ctx, tx, workspaceID, userID, membership.ForNoKeyUpdate); err != nil {
 		return Created{}, err
 	} else if !owner {
 		return Created{}, ErrNotFound
@@ -254,7 +237,7 @@ func (s *Service) List(ctx context.Context, userID, workspaceID int64) ([]Invite
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if owner, err := isOwner(ctx, tx, userID, workspaceID, ""); err != nil {
+	if owner, err := membership.IsOwner(ctx, tx, workspaceID, userID, membership.NoLock); err != nil {
 		return nil, err
 	} else if !owner {
 		return nil, ErrNotFound
@@ -288,7 +271,7 @@ func (s *Service) List(ctx context.Context, userID, workspaceID int64) ([]Invite
 // もう無効・期限切れのリンクでは、何もせずに nil を返す（古い一覧・2 回押しで、エラーにしない）。
 func (s *Service) Revoke(ctx context.Context, userID, workspaceID, inviteID int64) error {
 	// Create と同じ理由で、先に鍵なしで見る。
-	if owner, err := isOwner(ctx, s.pool, userID, workspaceID, ""); err != nil {
+	if owner, err := membership.IsOwner(ctx, s.pool, workspaceID, userID, membership.NoLock); err != nil {
 		return err
 	} else if !owner {
 		return ErrNotFound
@@ -303,7 +286,7 @@ func (s *Service) Revoke(ctx context.Context, userID, workspaceID, inviteID int6
 	// ワークスペースの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、オーナーかを確かめる。
 	// オーナーを譲る処理は、この行を書き換えるので、この処理が終わるまで待つ。
 	// 鍵の順は、いつも「ワークスペースの行 → 招待の行」（DB 設計書の 5）。
-	if owner, err := isOwner(ctx, tx, userID, workspaceID, "FOR SHARE"); err != nil {
+	if owner, err := membership.IsOwner(ctx, tx, workspaceID, userID, membership.ForShare); err != nil {
 		return err
 	} else if !owner {
 		return ErrNotFound
@@ -468,12 +451,9 @@ func (s *Service) Join(ctx context.Context, userID int64, token string) (Joined,
 	// 読んだ直後にその人がやめた・キックされたとしても、困るのは「入っている」という答えが一瞬古いことだけ
 	// （移った先のワークスペースの読み込みが、今の状態で断る）。鍵をかけると、キック・やめる処理を待たせるだけになる。
 	if !inv.usable {
-		var status string
-		err := tx.QueryRow(ctx,
-			`SELECT status FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`,
-			inv.workspaceID, userID).Scan(&status)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return Joined{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		status, err := membership.Status(ctx, tx, inv.workspaceID, userID, membership.NoLock)
+		if err != nil {
+			return Joined{}, err
 		}
 		if decide(inv, memberRow{status: status}) != outcomeMember {
 			return Joined{}, ErrUnusable
@@ -497,14 +477,15 @@ func (s *Service) Join(ctx context.Context, userID int64, token string) (Joined,
 	case errors.Is(err, pgx.ErrNoRows):
 		// 前から行がある（入っている・やめた・キックされた）。行に鍵をかけてから、今の状態を読む。
 		// キック・やめる処理も、この行を書き換える。鍵があるので、読んでから書き換えるまでの間に、状態が変わらない。
-		var m memberRow
-		if err := tx.QueryRow(ctx,
-			`SELECT status, kicked_at FROM workspace_members
-			  WHERE workspace_id = $1 AND user_id = $2
-			    FOR UPDATE`,
-			inv.workspaceID, userID).Scan(&m.status, &m.kickedAt); err != nil {
-			return Joined{}, fmt.Errorf("メンバーの行を読めません: %w", err)
+		r, found, err := membership.Read(ctx, tx, inv.workspaceID, userID, membership.ForUpdate)
+		if err != nil {
+			return Joined{}, err
 		}
+		if !found {
+			// 入れようとして重なったのに行がない＝ありえない（メンバーの行は消さない）。黙って進めずに止める。
+			return Joined{}, errors.New("メンバーの行が見つかりません（入れようとして重なったのに、行がありません）")
+		}
+		m := memberRow{status: r.Status, kickedAt: r.KickedAt}
 		switch decide(inv, m) {
 		case outcomeMember:
 			joined.AlreadyMember = true

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
@@ -518,6 +519,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	}
 	app := "ws-lock-" + newID(t)
 	cfg.ConnConfig.RuntimeParams["application_name"] = app
+	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
 	named, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

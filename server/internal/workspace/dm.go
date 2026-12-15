@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // ErrDMSelf は、自分宛ての DM を始めようとしたとき（F-12「相手」）。
@@ -44,7 +46,7 @@ func (s *Service) People(ctx context.Context, callerID, workspaceID int64) ([]Pe
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	status, err := memberStatus(ctx, tx, workspaceID, callerID)
+	status, err := membership.Status(ctx, tx, workspaceID, callerID, membership.NoLock)
 	if err != nil {
 		return nil, err
 	}
@@ -101,28 +103,10 @@ func (s *Service) StartDM(ctx context.Context, userID, workspaceID, targetID int
 	// （DB 設計書の「5. 同時に起きたときの決まり」の「DM を始めると、相手のキック・やめるが同時」）。
 	// キック・やめるは、この行を書き換えるので、この処理が終わるまで待つ。先に確定していれば、ここで読める。
 	// 鍵の順は「メンバーの行 → 会話の行」（送信と同じ。逆の順で取る処理と待ち合わないように）。
-	rows, err := tx.Query(ctx,
-		`SELECT user_id, status FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id IN ($2, $3)
-		  ORDER BY user_id
-		    FOR SHARE`,
-		workspaceID, userID, targetID)
+	// 小さい順に鍵をかけるのは部品が守る。
+	statuses, err := membership.Statuses(ctx, tx, workspaceID, []int64{userID, targetID}, membership.ForShare)
 	if err != nil {
-		return StartedDM{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-	}
-	statuses := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var st string
-		if err := rows.Scan(&id, &st); err != nil {
-			rows.Close()
-			return StartedDM{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-		}
-		statuses[id] = st
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return StartedDM{}, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		return StartedDM{}, err
 	}
 
 	// 聞いた人の状態が先（自分がもういないなら、相手のことは教えない）。

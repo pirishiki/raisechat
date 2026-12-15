@@ -243,7 +243,7 @@ func mnDial(t *testing.T, e memEnv, name string, p memP) *mnLine {
 	t.Helper()
 	header := http.Header{}
 	header.Set("Cookie", cookieHeader(p.c))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, e.wsURL(""), &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
@@ -275,8 +275,8 @@ func mnDial(t *testing.T, e memEnv, name string, p memP) *mnLine {
 		if ev.Type != realtime.TypeHello {
 			t.Fatalf("%s: 最初の知らせ = %s", name, ev.raw)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("%s: hello が届きません", name)
+	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
+		t.Fatalf("%s: hello が見切り（合否ではない）の 60 秒たっても届きません", name)
 	}
 	return l
 }
@@ -290,7 +290,7 @@ func mnSettle(t *testing.T, e memEnv, lines ...*mnLine) map[*mnLine][]mnEvent {
 	e.hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
 	seen := map[*mnLine][]mnEvent{}
 	for _, l := range lines {
-		until := time.After(3 * time.Second)
+		until := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
 	wait:
 		for {
 			select {
@@ -304,7 +304,7 @@ func mnSettle(t *testing.T, e memEnv, lines ...*mnLine) map[*mnLine][]mnEvent {
 			case <-l.done:
 				t.Fatalf("%s: 目印を待っている間に線が閉じられました", l.name)
 			case <-until:
-				t.Fatalf("%s: 目印が届きません", l.name)
+				t.Fatalf("%s: 目印が見切り（合否ではない）の 60 秒たっても届きません", l.name)
 			}
 		}
 	}

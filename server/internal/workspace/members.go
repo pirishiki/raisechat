@@ -13,13 +13,15 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
-// メンバーの状態（workspace_members.status）。
+// メンバーの状態（workspace_members.status）。本体は membership にある（Q-270）。
 const (
-	statusActive = "active"
-	statusLeft   = "left"
-	statusKicked = "kicked"
+	statusActive = membership.StatusActive
+	statusLeft   = membership.StatusLeft
+	statusKicked = membership.StatusKicked
 )
 
 // ErrKicked は、見ている人が、そのワークスペースからキックされているとき（Q-85）。
@@ -148,47 +150,16 @@ type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// memberStatus は、その人の、そのワークスペースでの状態を読む（鍵はかけない）。行がなければ空の文字。
-func memberStatus(ctx context.Context, q queryer, workspaceID, userID int64) (string, error) {
-	var status string
-	err := q.QueryRow(ctx,
-		`SELECT status FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`,
-		workspaceID, userID).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("メンバーの状態を読めません: %w", err)
-	}
-	return status, nil
-}
-
-// lockedMemberStatus は、その人の行に鍵をかけてから状態を読む。lock は "FOR SHARE" か "FOR NO KEY UPDATE"。
-// 行がなければ空の文字。
-func lockedMemberStatus(ctx context.Context, tx pgx.Tx, workspaceID, userID int64, lock string) (string, error) {
-	var status string
-	err := tx.QueryRow(ctx,
-		`SELECT status FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 `+lock,
-		workspaceID, userID).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("メンバーの行を読めません: %w", err)
-	}
-	return status, nil
-}
-
-// lockWorkspaceOwner は、workspaces の行に鍵をかけて、オーナーの番号を読む。lock は "FOR SHARE" か "FOR NO KEY UPDATE"
-// （FOR UPDATE は使わない。DB 設計書の「workspaces の行にかける鍵の種類」）。ないワークスペースは ErrNotFound。
-func lockWorkspaceOwner(ctx context.Context, tx pgx.Tx, workspaceID int64, lock string) (int64, error) {
-	var ownerID int64
-	err := tx.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1 `+lock, workspaceID).Scan(&ownerID)
-	if errors.Is(err, pgx.ErrNoRows) {
+// lockWorkspaceOwner は、workspaces の行に鍵をかけて、オーナーの番号を読む。lock は ForShare か ForNoKeyUpdate
+// （ForUpdate は部品が断る。DB 設計書の「workspaces の行にかける鍵の種類」）。ないワークスペースは ErrNotFound。
+// メンバーの状態は membership.Status で読む（Q-270。このパッケージで SQL を書かない）。
+func lockWorkspaceOwner(ctx context.Context, tx pgx.Tx, workspaceID int64, lock membership.Lock) (int64, error) {
+	ownerID, err := membership.OwnerID(ctx, tx, workspaceID, lock)
+	if errors.Is(err, membership.ErrNoWorkspace) {
 		return 0, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("ワークスペースを読めません: %w", err)
+		return 0, err
 	}
 	return ownerID, nil
 }
@@ -270,7 +241,7 @@ func (s *Service) precheck(ctx context.Context, userID int64, clientKey string, 
 
 // precheckState は、precheck のうち、メンバーの状態とオーナーかどうかを鍵なしで見る部分。断るときはそのエラー。
 func (s *Service) precheckState(ctx context.Context, userID int64, a memberAction, owner bool, transferTarget int64) error {
-	status, err := memberStatus(ctx, s.pool, a.workspaceID, userID)
+	status, err := membership.Status(ctx, s.pool, a.workspaceID, userID, membership.NoLock)
 	if err != nil {
 		return err
 	}
@@ -284,12 +255,12 @@ func (s *Service) precheckState(ctx context.Context, userID int64, a memberActio
 	if err := stateError(status); err != nil {
 		return err
 	}
-	var ownerID int64
-	if err := s.pool.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1`, a.workspaceID).Scan(&ownerID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		return fmt.Errorf("ワークスペースを読めません: %w", err)
+	ownerID, err := membership.OwnerID(ctx, s.pool, a.workspaceID, membership.NoLock)
+	if errors.Is(err, membership.ErrNoWorkspace) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
 	}
 	// 譲るは、相手がもうオーナーなら、2 回届いた分として、まとまりの中で 200 にする。
 	if ownerID != userID && (transferTarget == 0 || ownerID != transferTarget) {
@@ -329,7 +300,7 @@ func (s *Service) Kick(ctx context.Context, ownerID, workspaceID, targetID int64
 
 	// ① workspaces の行に FOR SHARE。オーナーを譲る処理（FOR NO KEY UPDATE）と順に並ぶ。
 	// 別の人を同時にキックする処理どうしは、同じ鍵を同時に持てるので、待たない。
-	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, "FOR SHARE")
+	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, membership.ForShare)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -342,7 +313,7 @@ func (s *Service) Kick(ctx context.Context, ownerID, workspaceID, targetID int64
 	}
 	if currentOwner != ownerID {
 		// オーナーでない。メンバーでなければ、その状態（キックされた・やめた・行なし）を返す。
-		status, err := memberStatus(ctx, tx, workspaceID, ownerID)
+		status, err := membership.Status(ctx, tx, workspaceID, ownerID, membership.NoLock)
 		if err != nil {
 			return Changed{}, err
 		}
@@ -353,7 +324,7 @@ func (s *Service) Kick(ctx context.Context, ownerID, workspaceID, targetID int64
 	}
 
 	// ② 相手の行に FOR NO KEY UPDATE。相手の送信・参加・招待（どれも、その行に FOR SHARE をかける）と順に並ぶ。
-	status, err := lockedMemberStatus(ctx, tx, workspaceID, targetID, "FOR NO KEY UPDATE")
+	status, err := membership.Status(ctx, tx, workspaceID, targetID, membership.ForNoKeyUpdate)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -416,7 +387,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID int64, clientKe
 
 	// ① workspaces の行に FOR SHARE。自分へのオーナーの譲り（FOR NO KEY UPDATE）と順に並ぶ
 	// （譲りが先なら、ここで読むオーナーは自分になっていて、断る）。
-	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, "FOR SHARE")
+	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, membership.ForShare)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -427,7 +398,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID int64, clientKe
 		return replayFound(ctx, tx, workspaceID, userID)
 	}
 	// ② 自分の行に FOR NO KEY UPDATE。自分の送信・参加と順に並ぶ。
-	status, err := lockedMemberStatus(ctx, tx, workspaceID, userID, "FOR NO KEY UPDATE")
+	status, err := membership.Status(ctx, tx, workspaceID, userID, membership.ForNoKeyUpdate)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -492,7 +463,7 @@ func (s *Service) TransferOwner(ctx context.Context, callerID, workspaceID, targ
 	// ① workspaces の行に FOR NO KEY UPDATE。キック・やめる・チャンネルの削除・招待リンクの無効（FOR SHARE）とも、
 	// 招待リンク・チャンネルを作る（FOR NO KEY UPDATE）とも、順に並ぶ。
 	// 譲ったあとの前のオーナーが、これらをできないのは、このため（あとの処理は、変わったオーナーを読む）。
-	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, "FOR NO KEY UPDATE")
+	currentOwner, err := lockWorkspaceOwner(ctx, tx, workspaceID, membership.ForNoKeyUpdate)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -503,7 +474,7 @@ func (s *Service) TransferOwner(ctx context.Context, callerID, workspaceID, targ
 		return replayFound(ctx, tx, workspaceID)
 	}
 	// 送った人がメンバーでなければ、その状態を返す。
-	callerStatus, err := memberStatus(ctx, tx, workspaceID, callerID)
+	callerStatus, err := membership.Status(ctx, tx, workspaceID, callerID, membership.NoLock)
 	if err != nil {
 		return Changed{}, err
 	}
@@ -517,7 +488,7 @@ func (s *Service) TransferOwner(ctx context.Context, callerID, workspaceID, targ
 		replayed = true
 	case callerID:
 		// ② 相手の行に FOR SHARE。相手のやめる・キック（その行を書き換える）と順に並ぶ。
-		status, err := lockedMemberStatus(ctx, tx, workspaceID, targetID, "FOR SHARE")
+		status, err := membership.Status(ctx, tx, workspaceID, targetID, membership.ForShare)
 		if err != nil {
 			return Changed{}, err
 		}
@@ -562,16 +533,20 @@ func (s *Service) Members(ctx context.Context, callerID, workspaceID int64) ([]M
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	status, err := memberStatus(ctx, tx, workspaceID, callerID)
+	status, err := membership.Status(ctx, tx, workspaceID, callerID, membership.NoLock)
 	if err != nil {
 		return nil, err
 	}
 	if err := stateError(status); err != nil {
 		return nil, err
 	}
-	var ownerID int64
-	if err := tx.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1`, workspaceID).Scan(&ownerID); err != nil {
-		return nil, fmt.Errorf("ワークスペースを読めません: %w", err)
+	// メンバーの行があるので、ワークスペースもある（ないときも、黙らずに「見つかりません」で断る）。
+	ownerID, err := membership.OwnerID(ctx, tx, workspaceID, membership.NoLock)
+	if errors.Is(err, membership.ErrNoWorkspace) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	if ownerID != callerID {
 		return nil, ErrNotOwner

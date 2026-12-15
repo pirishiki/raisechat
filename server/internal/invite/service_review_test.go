@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
@@ -32,6 +33,7 @@ func lockSvc(t *testing.T) (*invite.Service, string) {
 	}
 	app := "invite-lock-" + randHex(t, 6)
 	cfg.ConnConfig.RuntimeParams["application_name"] = app
+	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

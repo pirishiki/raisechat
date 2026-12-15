@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // メッセージの編集・削除と、変わったものを読む処理（機能定義書の F-13・A-01、2.1 の message_changed。Q-93〜Q-99）。
@@ -85,17 +87,12 @@ type lockedTarget struct {
 // ①（workspaces の行。削除でオーナーかを見るとき）は、呼ぶ側が先に取る。
 func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID, messageID int64) (lockedTarget, error) {
 	var t lockedTarget
-	var active bool
-	err := tx.QueryRow(ctx,
-		`SELECT true FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id = $2 AND status = 'active'
-		    FOR SHARE`,
-		workspaceID, userID).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return t, ErrNotFound
-	}
+	active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.ForShare)
 	if err != nil {
-		return t, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		return t, err
+	}
+	if !active {
+		return t, ErrNotFound
 	}
 
 	// 変わった回数を 1 進める。断る・何も変えないときは、まとまりごと取り消すので、進んだ数は残らない。
@@ -362,13 +359,12 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 
 	// ① workspaces の行に FOR SHARE をかけて、オーナーの番号を読む。オーナーを譲る処理（FOR NO KEY UPDATE）と順に並ぶので、
 	// 譲ったあとの前のオーナーが、オーナーとして消すことはない。
-	var ownerID int64
-	err = tx.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1 FOR SHARE`, workspaceID).Scan(&ownerID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	ownerID, err := membership.OwnerID(ctx, tx, workspaceID, membership.ForShare)
+	if errors.Is(err, membership.ErrNoWorkspace) {
 		return Deleted{}, ErrNotFound
 	}
 	if err != nil {
-		return Deleted{}, fmt.Errorf("ワークスペースのオーナーを読めません: %w", err)
+		return Deleted{}, err
 	}
 
 	t, err := lockTarget(ctx, tx, userID, workspaceID, conversationID, messageID)

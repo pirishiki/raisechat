@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pressly/goose/v3"
 )
@@ -223,6 +224,7 @@ func TestMigrate00010BackfillAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
