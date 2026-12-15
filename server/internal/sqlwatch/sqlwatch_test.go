@@ -1,9 +1,14 @@
 package sqlwatch
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // 見張りの語の数え方（① と② が同じものを使う）。
@@ -121,5 +126,57 @@ func TestCallerKeysStopAtTest(t *testing.T) {
 	want := []string{"channel/service.go:queryPeople", "channel/service.go:Service.Members"}
 	if !ok || strings.Join(keys, ",") != strings.Join(want, ",") {
 		t.Errorf("CallerKeys = %v, %v、want %v", keys, ok, want)
+	}
+}
+
+// otherTracer は、ほかの見張り（ログ・計測など）の代わり。
+type otherTracer struct{}
+
+func (otherTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+func (otherTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Attach は、ほかの見張りを黙って消さず、2 回呼んでも二重にしない。
+func TestAttachKeepsOtherTracer(t *testing.T) {
+	newCfg := func() *pgxpool.Config {
+		cfg, err := pgxpool.ParseConfig("postgres://u@127.0.0.1:1/db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	// 何も付いていない → この見張りだけ
+	cfg := newCfg()
+	Attach(cfg)
+	if _, ok := cfg.ConnConfig.Tracer.(Tracer); !ok {
+		t.Fatalf("何もないとき: %T、want Tracer", cfg.ConnConfig.Tracer)
+	}
+	// 2 回目 → 二重にしない
+	Attach(cfg)
+	if _, ok := cfg.ConnConfig.Tracer.(Tracer); !ok {
+		t.Fatalf("2 回目: %T、want Tracer のまま", cfg.ConnConfig.Tracer)
+	}
+
+	// ほかの見張りがある → 両方を動かす
+	cfg = newCfg()
+	cfg.ConnConfig.Tracer = otherTracer{}
+	Attach(cfg)
+	mt, ok := cfg.ConnConfig.Tracer.(*multitracer.Tracer)
+	if !ok {
+		t.Fatalf("ほかの見張りがあるとき: %T、want *multitracer.Tracer", cfg.ConnConfig.Tracer)
+	}
+	var haveOther, haveMine bool
+	for _, q := range mt.QueryTracers {
+		switch q.(type) {
+		case otherTracer:
+			haveOther = true
+		case Tracer:
+			haveMine = true
+		}
+	}
+	if !haveOther || !haveMine || len(mt.QueryTracers) != 2 {
+		t.Errorf("QueryTracers = %v、want ほかの見張りとこの見張りの 2 つ", mt.QueryTracers)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -257,7 +258,17 @@ func ForTests() pgx.QueryTracer {
 // DB へのつなぎを作る所（db.Open と、テストが自分で作るつなぎ）は、必ずこれを呼ぶ
 // （呼ばずにつなぎを作る関数は、① の検査が落とす）。
 func Attach(cfg *pgxpool.Config) {
-	if tr := ForTests(); tr != nil {
+	tr := ForTests()
+	if tr == nil {
+		return
+	}
+	switch old := cfg.ConnConfig.Tracer.(type) {
+	case nil:
 		cfg.ConnConfig.Tracer = tr
+	case Tracer:
+		// もう付いている（2 回呼んだ）。二重にしない
+	default:
+		// ほかの見張り（ログ・計測など）がもう付いているときは、上書きして黙って消さずに、両方を動かす
+		cfg.ConnConfig.Tracer = multitracer.New(old, tr)
 	}
 }
