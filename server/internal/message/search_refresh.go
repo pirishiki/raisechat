@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // SearchRefreshMax は、検索の結果の読み直しで、1 回に送れるメッセージの番号の数（F-19「結果の読み直し」・Q-252）。
@@ -51,7 +52,7 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	active, err := isActiveWorkspaceMember(ctx, tx, workspaceID, userID)
+	active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.NoLock)
 	if err != nil {
 		return nil, searchError(err)
 	}

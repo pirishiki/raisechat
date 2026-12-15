@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 )
@@ -22,11 +23,17 @@ var migrationFiles embed.FS
 
 // Open は DB につなぎ、本当につながるかを 1 回確かめてから返す。
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("DB のつなぎ先を読めません: %w", err)
 	}
-	// pgxpool.New は、つなぎ先の形を見るだけで、まだつながない。
+	// テストのときだけ、メンバーの行・オーナーを部品の外で読み書きする SQL を見張る（Q-273 の②。本番では何も付けない）。
+	sqlwatch.Attach(cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+	}
+	// pgxpool.NewWithConfig は、つなぎ先の形を見るだけで、まだつながない。
 	// ここで確かめないと、最初の利用者が来たときに初めて失敗が分かる。
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()

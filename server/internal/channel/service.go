@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 )
 
@@ -214,36 +215,6 @@ func AccessOf(ctx context.Context, q interface {
 	}
 }
 
-// isOwner は、その人が、そのワークスペースのオーナーかを返す。ワークスペースがないときも false。
-// lock が空でなければ、ワークスペースの行に、その鍵をかけて読む（まとまりの中で呼ぶこと）。
-func isOwner(ctx context.Context, q querier, userID, workspaceID int64, lock string) (bool, error) {
-	var ownerID int64
-	err := q.QueryRow(ctx, `SELECT owner_id FROM workspaces WHERE id = $1 `+lock, workspaceID).Scan(&ownerID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("オーナーかどうかを確かめられません: %w", err)
-	}
-	return ownerID == userID, nil
-}
-
-// isActiveMember は、その人が、今ワークスペースのメンバー（やめていない・キックされていない）かを返す。
-// lock が空でなければ、メンバーの行に、その鍵をかけて読む（まとまりの中で呼ぶこと）。
-func isActiveMember(ctx context.Context, q querier, userID, workspaceID int64, lock string) (bool, error) {
-	var active bool
-	err := q.QueryRow(ctx,
-		`SELECT status = 'active' FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 `+lock,
-		workspaceID, userID).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-	}
-	return active, nil
-}
-
 // conversationRow は、鍵をかけて読んだ会話の行。
 type conversationRow struct {
 	kind      string
@@ -339,7 +310,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, rawName
 	}
 	// 先に、鍵をかけずにオーナーかを見る。オーナーでない人（番号を当てただけの人）の呼び出しで、
 	// ワークスペースの行に鍵をかけない。正しい確かめは、下で鍵を取ったあとにもう一度行う。
-	if owner, err := isOwner(ctx, s.pool, userID, workspaceID, ""); err != nil {
+	if owner, err := membership.IsOwner(ctx, s.pool, workspaceID, userID, membership.NoLock); err != nil {
 		return Created{}, err
 	} else if !owner {
 		return Created{}, ErrNotFound
@@ -370,7 +341,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, rawName
 	//   - 同じ名前があるかを見てから入れるまでの間に、同じ名前が入らない。
 	//   - オーナーを譲る処理も同じ行を書き換えるので、譲ったあとの前のオーナーが作ることはない。
 	// 鍵の種類が FOR NO KEY UPDATE なのは、招待リンクの処理と同じ理由（DB 設計書の 5）。
-	if owner, err := isOwner(ctx, tx, userID, workspaceID, "FOR NO KEY UPDATE"); err != nil {
+	if owner, err := membership.IsOwner(ctx, tx, workspaceID, userID, membership.ForNoKeyUpdate); err != nil {
 		return Created{}, err
 	} else if !owner {
 		return Created{}, ErrNotFound
@@ -460,7 +431,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, rawName
 // 全員のチャンネルは ErrGeneral、オーナーでない・ない番号・DM は ErrNotFound。
 func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID int64) (Deleted, error) {
 	// 先に、鍵をかけずにオーナーかを見る（オーナーでない人の呼び出しで、行に鍵をかけない）。
-	if owner, err := isOwner(ctx, s.pool, userID, workspaceID, ""); err != nil {
+	if owner, err := membership.IsOwner(ctx, s.pool, workspaceID, userID, membership.NoLock); err != nil {
 		return Deleted{}, err
 	} else if !owner {
 		return Deleted{}, ErrNotFound
@@ -474,7 +445,7 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 
 	// ワークスペースの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、オーナーかを確かめる。
 	// オーナーを譲る処理は、この行を書き換えるので、削除が終わるまで待つ（譲ったあとの前のオーナーが消すことはない）。
-	if owner, err := isOwner(ctx, tx, userID, workspaceID, "FOR SHARE"); err != nil {
+	if owner, err := membership.IsOwner(ctx, tx, workspaceID, userID, membership.ForShare); err != nil {
 		return Deleted{}, err
 	} else if !owner {
 		return Deleted{}, ErrNotFound
@@ -546,7 +517,7 @@ func (s *Service) Join(ctx context.Context, userID, workspaceID, conversationID 
 
 	// メンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、今もメンバーかを確かめる。
 	// キック・やめる処理は、この行を書き換えるので、参加が終わるまで待つ。キックが先に確定していれば、ここで断れる。
-	if active, err := isActiveMember(ctx, tx, userID, workspaceID, "FOR SHARE"); err != nil {
+	if active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.ForShare); err != nil {
 		return false, err
 	} else if !active {
 		return false, ErrNotFound
@@ -596,7 +567,7 @@ func addMember(ctx context.Context, tx pgx.Tx, conversationID, userID, lastSeq i
 // 全員のチャンネルは ErrGeneral、削除されていれば ErrDeleted、ワークスペースのメンバーでなければ ErrNotFound。
 func (s *Service) Leave(ctx context.Context, userID, workspaceID, conversationID int64) (left bool, err error) {
 	// 先に、鍵をかけずに見る。抜けるものがない呼び出しで、行に鍵をかけない。
-	if active, err := isActiveMember(ctx, s.pool, userID, workspaceID, ""); err != nil {
+	if active, err := membership.IsActive(ctx, s.pool, workspaceID, userID, membership.NoLock); err != nil {
 		return false, err
 	} else if !active {
 		return false, ErrNotFound
@@ -631,7 +602,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID, conversationID
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if active, err := isActiveMember(ctx, tx, userID, workspaceID, "FOR SHARE"); err != nil {
+	if active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.ForShare); err != nil {
 		return false, err
 	} else if !active {
 		return false, ErrNotFound
@@ -692,27 +663,12 @@ func (s *Service) Invite(ctx context.Context, inviterID, workspaceID, conversati
 	// キック・やめる処理は、この行を書き換えるので、招待が終わるまで待つ。だから、
 	// 「メンバーだと確かめた直後にキックが確定し、そのあとで招待が確定する」順にならない
 	// （いない人が、チャンネルに入った状態にならない）。
-	// 2 行は、人の番号の小さい順に鍵をかける（かける順を、いつも同じにする）。
-	rows, err := tx.Query(ctx,
-		`SELECT user_id, status = 'active'
-		   FROM workspace_members
-		  WHERE workspace_id = $1 AND user_id = ANY($2)
-		  ORDER BY user_id
-		    FOR SHARE`,
-		workspaceID, []int64{inviterID, targetID})
+	// 2 行は、人の番号の小さい順に鍵をかける（かける順を、いつも同じにする。部品が守る）。
+	statuses, err := membership.Statuses(ctx, tx, workspaceID, []int64{inviterID, targetID}, membership.ForShare)
 	if err != nil {
-		return false, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
+		return false, err
 	}
-	activeByUser := map[int64]bool{}
-	var uid int64
-	var active bool
-	if _, err := pgx.ForEachRow(rows, []any{&uid, &active}, func() error {
-		activeByUser[uid] = active
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("メンバーかどうかを確かめられません: %w", err)
-	}
-	if !activeByUser[inviterID] {
+	if statuses[inviterID] != membership.StatusActive {
 		return false, ErrNotFound
 	}
 
@@ -736,7 +692,7 @@ func (s *Service) Invite(ctx context.Context, inviterID, workspaceID, conversati
 	}
 	// 相手のことを答えるのは、招待する人が招待できると分かったあと
 	// （よその人に、誰がメンバーかを教えない）。
-	if !activeByUser[targetID] {
+	if statuses[targetID] != membership.StatusActive {
 		return false, ErrTargetNotMember
 	}
 

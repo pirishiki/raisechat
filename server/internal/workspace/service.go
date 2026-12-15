@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 )
 
@@ -282,26 +283,27 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	detail := Detail{}
-	err = tx.QueryRow(ctx,
-		`SELECT w.id, w.name, w.owner_id = $2
-		   FROM workspaces w
-		   JOIN workspace_members m ON m.workspace_id = w.id
-		  WHERE w.id = $1 AND m.user_id = $2 AND m.status = 'active'`,
-		workspaceID, userID).Scan(&detail.Workspace.ID, &detail.Workspace.Name, &detail.IsOwner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// 開けない。自分がキックされた・やめたワークスペースなら、そのことを返す（Q-85。画面が「退出になりました」と出す）。
-		// 行がなければ ErrNotFound（ないワークスペースと、入ったことのないワークスペースは分けない。C-02）。
-		status, err := memberStatus(ctx, tx, workspaceID, userID)
-		if err != nil {
-			return Detail{}, err
-		}
-		if err := stateError(status); err != nil {
-			return Detail{}, err
-		}
-		// active なのに上で読めなかった（普通は起きない）。見つからないとして扱う。
+	// まず、今のメンバーかを部品で読む（Q-270。このパッケージで、1 人分を確かめる SQL を書かない）。
+	// キックされた・やめたワークスペースなら、そのことを返す（Q-85。画面が「退出になりました」と出す）。
+	// 行がなければ ErrNotFound（ないワークスペースと、入ったことのないワークスペースは分けない。C-02）。
+	status, err := membership.Status(ctx, tx, workspaceID, userID, membership.NoLock)
+	if err != nil {
+		return Detail{}, err
+	}
+	if err := stateError(status); err != nil { // active 以外（行なし・やめた・キック）は、ここで断る
+		return Detail{}, err
+	}
+	// メンバーの行があるので、ワークスペースもある（ないときも、黙らずに「見つかりません」で断る）。
+	ownerID, err := membership.OwnerID(ctx, tx, workspaceID, membership.NoLock)
+	if errors.Is(err, membership.ErrNoWorkspace) {
 		return Detail{}, ErrNotFound
 	}
+	if err != nil {
+		return Detail{}, err
+	}
+	detail := Detail{IsOwner: ownerID == userID}
+	err = tx.QueryRow(ctx, `SELECT id, name FROM workspaces WHERE id = $1`, workspaceID).
+		Scan(&detail.Workspace.ID, &detail.Workspace.Name)
 	if err != nil {
 		return Detail{}, fmt.Errorf("ワークスペースを読めません: %w", err)
 	}
