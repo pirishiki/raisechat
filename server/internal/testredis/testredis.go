@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // URL は、テスト用の Redis のつなぎ先を返す。
@@ -66,7 +66,8 @@ func New(t testing.TB) (*redis.Client, string) {
 	prefix := "test:" + hex.EncodeToString(b) + ":"
 
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// 片づけの見切り（合否には使わない）。見切りは testwait の 1 か所（要件定義書の Q-274）。
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		// SCAN は、名前の形に合う記録を、少しずつ探す（KEYS と違って、探している間 Redis を止めない）。
 		iter := rdb.Scan(ctx, 0, prefix+"*", 100).Iterator()

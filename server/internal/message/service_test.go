@@ -16,6 +16,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -56,7 +57,7 @@ func tLoginID(t *testing.T) string {
 
 func tOpen(t *testing.T) (*Service, *workspace.Service, *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := db.Open(ctx, testdb.URL(t))

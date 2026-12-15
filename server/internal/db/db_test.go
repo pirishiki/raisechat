@@ -7,17 +7,17 @@ import (
 	"io/fs"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pressly/goose/v3"
 )
 
 func TestMigrate(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := Open(ctx, testdb.URL(t))
@@ -74,7 +74,7 @@ const searchBody = "明日の文化祭の準備、集合は何時？ 出席は 1
 // 検索の拡張は pg_trgm だけで、索引は pg_trgm で作られ、DB の文字の設定が日本語を索引に入れられる（V-01・要件定義書の Q-197）。
 // 前の形（pg_bigm）が残っていないことも確かめる（00016 の入れ替え）。
 func TestSearchIndexUsesTrgm(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := Open(ctx, testdb.URL(t))
@@ -130,7 +130,7 @@ func TestSearchIndexUsesTrgm(t *testing.T) {
 
 // DB の決まり（D-03）：プログラムの確かめをすり抜けても、DB が止める。
 func TestAuthTableConstraints(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := Open(ctx, testdb.URL(t))
@@ -185,7 +185,7 @@ func TestAuthTableConstraints(t *testing.T) {
 // 00010（メッセージの編集・削除）：今ある行の sent_body_sha256 を、今の本文から作る・戻せる・もう一度上げられる（Q-98）。
 // 上げ下げは、ほかのテストが使う public の表に触れないよう、専用のスキーマ（表の置き場）の中だけで行う。
 func TestMigrate00010BackfillAndRollback(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	admin, err := Open(ctx, testdb.URL(t))

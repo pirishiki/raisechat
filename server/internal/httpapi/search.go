@@ -30,7 +30,7 @@ type searchHandlers struct {
 	auth         *authHandlers
 	service      *message.Service
 	timeout      time.Duration
-	sleepForTest time.Duration
+	pauseForTest message.SearchPause
 }
 
 type searchConversationResponse struct {
@@ -91,7 +91,7 @@ func (h *searchHandlers) search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	in := message.SearchInput{Timeout: h.timeout, SleepForTest: h.sleepForTest}
+	in := message.SearchInput{Timeout: h.timeout, PauseForTest: h.pauseForTest}
 	// 番号は、URL の中の番号と同じ読み方（1 以上・普通の書き方だけ）。
 	for name, dst := range map[string]*int64{"conversation": &in.ConversationID, "user": &in.AuthorID} {
 		if !query.Has(name) {
@@ -188,7 +188,7 @@ func (h *searchHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hits, err := h.service.RefreshSearch(r.Context(), user.ID, workspaceID, message.SearchRefreshInput{
-		IDs: ids, Timeout: h.timeout, SleepForTest: h.sleepForTest,
+		IDs: ids, Timeout: h.timeout, PauseForTest: h.pauseForTest,
 	})
 	switch {
 	case errors.Is(err, message.ErrNotFound):

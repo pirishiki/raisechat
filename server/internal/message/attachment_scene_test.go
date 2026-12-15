@@ -25,6 +25,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/storage"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -883,7 +884,7 @@ func TestAttachUploadChannelDeletedDuringPut(t *testing.T) {
 	var delErr error
 	e.store.BeforePut = func(key string) {
 		gotKey = key
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		_, delErr = chSvc.Delete(ctx, e.w.ownerID, e.w.wsID, e.w.convID)
 	}
@@ -917,7 +918,7 @@ func TestAttachUploadCleanupRanBeforePutFinished(t *testing.T) {
 	var stepErr error
 	e.store.BeforePut = func(key string) {
 		gotKey = key
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		if _, err := chSvc.Delete(ctx, e.w.ownerID, e.w.wsID, e.w.convID); err != nil {
 			stepErr = err
@@ -1406,7 +1407,7 @@ func TestAttachCleanupSkipsRowLockedBySend(t *testing.T) {
 	a := e.png(t, e.w.a)
 	e.age(t, a.ID, 25)
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM attachments WHERE id = $1 FOR UPDATE`, a.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	// 消した数は数えない（ほかのテストの古い行も消すため）。自分の行が残っていることで確かめる。
 	if _, err := e.drainUnsent(ctx, a.ID); err != nil {
@@ -1430,7 +1431,7 @@ type atcSendOut struct {
 func (e atcEnv) goSend(user int64, ids []int64) chan atcSendOut {
 	ch := make(chan atcSendOut, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		s, err := e.svc.SendWithAttachments(ctx, user, e.w.wsID, e.w.convID, 0, "送る", tKey(), ids, MentionInput{})
 		ch <- atcSendOut{s, err}
@@ -1440,14 +1441,14 @@ func (e atcEnv) goSend(user int64, ids []int64) chan atcSendOut {
 
 func atcWaitBlocked(t *testing.T, h *edHolder, ch chan atcSendOut, what string) {
 	t.Helper()
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(testwait.GiveUp)
 	for h.blocked(t) < 1 {
 		if len(ch) > 0 {
 			r := <-ch
 			t.Fatalf("%s: 鍵を待つはずなのに、待たずに終わった（err = %v）。添付の行に鍵（FOR UPDATE）をかけて読んでいない", what, r.err)
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません", what)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）まで見えません", what)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1458,8 +1459,8 @@ func atcRecv(t *testing.T, ch chan atcSendOut, what string) atcSendOut {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(15 * time.Second):
-		t.Fatalf("%s: 15 秒たっても終わりません", what)
+	case <-testwait.After():
+		t.Fatalf("%s: 見切り（合否ではない）まで終わりません", what)
 		return atcSendOut{}
 	}
 }
@@ -2339,7 +2340,7 @@ func TestAttachProcessSkipsLockedRows(t *testing.T) {
 		}
 	}
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM file_deletions WHERE object_key = ANY($1) FOR UPDATE`, []string{k1, k2})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	// 待ち行列の終わりまで回す（自分の行の順番が来ても、飛ばすことを確かめる）。
 	if _, err := e.drainDeletions(ctx, k1, k2); err != nil {

@@ -1,0 +1,132 @@
+package testwait_test
+
+// 同じ理由が何度も出るものは、ここに名前をつけてまとめる。
+const (
+	// reasonPollGap は、鍵の待ちなどが「見える」まで状態を見直す間（Sleep・Ticker）。
+	reasonPollGap = "見直しの間（待っている状態が見えるまでくり返し見る間隔）。ループの見切りは testwait で、この長さは合否に使わない（Q-275）"
+
+	// reasonOrder は、時刻の前後を作る Sleep。
+	reasonOrder = "時刻の前後を作る Sleep（あとで作る行の日時が、前の行より確実にあとになるように。眠りは指定より短くならないので、遅い PC でも前後は逆にならない。Q-268・Q-276）"
+
+	// reasonDateValue は、日時の値を作る・比べる Add（待ちでも、かかった長さの上限でもない）。
+	reasonDateValue = "日時の値を作る・比べる（DB に入れる日時・製品が決める期限の値の確かめ・テストの進められる時計）。待つためでも、かかった長さで合否を決めるためでもない（Q-276）"
+
+	// reasonJitter は、わざと競争させる揺らし。
+	reasonJitter = "わざと競争させる揺らし（2 つの操作の始めをずらし、どちらが先の回もどちらが後の回も作る。ずれ方は結果の合否に使わず、どの順でも同じ決まりを確かめる）"
+)
+
+// timingAllowed は、時間で待つ書き方を許す一覧（要件定義書の Q-276）。
+// 許してよいのは：Q-268 で許した下限、Q-268 の ①（まちがいの側を大きくし、線をその半分に置く）・②（正しい作りの 10 倍以上か
+// 10 秒以上長い線）、時刻の前後を作るための Sleep（眠りが短くなることはないので、遅い PC で壊れない）、わざと競争させる揺らし、
+// 見直しの間（見切りは testwait）、テストの対象そのものが時間を扱うもの。
+// 「来ない」を時間で決める・Sleep で起きるのを待つ・見切りを testwait 以外で書く、は許さない。
+var timingAllowed = []timingAllow{
+	// --- auth ---
+	{"internal/auth/failures_review_test.go", "TestLoginGivesUpAfterHoldLimit", "since", 1,
+		"Q-268 ②：turnHold を 150 ミリ秒にして、あきらめるまでの長さを見る。正しい作りは約 0.15 秒で、線は 5 秒（33 倍）。計算の順番は全部ふさいだままなので、turnHold を見ない作りは帰らない。それは見切り（testwait）で落とす"},
+	{"internal/auth/failures_review_test.go", "TestWaitingForTurnDoesNotHoldSlots", "after", 1,
+		"Q-268 ①：まちがった作り（札を待つ処理が計算の順番をふさぐ）は、待つ処理があきらめる turnWait（既定の 10 秒）まで、別の ID のログインが進めない。線はその半分（5 秒）。正しい作りは、軽いパスワードの計算（testParams）1 回だけで通る（10 倍以上の余り）"},
+	{"internal/auth/failures_scene_test.go", "TestScene15RedisSilentLoginReturnsSoon", "since", 1,
+		"Q-268 ②：返事をしない Redis の場面。正しい作りでも、札を取る頼みの期限（5 秒）と札を返す最初の頼みの待ち（2 秒）を待つので、線はその合計より 10 秒長い 17 秒（定数から作る）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA5ShutdownFlushesRetries", "since", 1,
+		"失敗の文に待った長さを出すだけ（合否には使わない）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA5ShutdownFlushesRetries", "timeout", 1,
+		"Q-268 ①：返し直しの眠りを 20 秒にして、Shutdown の待ちの期限を半分の 10 秒にする。眠りを起こす正しい作りはすぐ返り、起こさない作りは 20 秒眠るので、10 秒で大きく分かれる"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA7FullWarnLimited", "sleep", 1,
+		"時刻の前後を作る Sleep：知らせの間（warnFull.every）を 50 ミリ秒にし、60 ミリ秒眠って「間を過ぎた」状態を作る。眠りは短くならないので、遅い PC でも間は必ず過ぎる（Q-268 の下限）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA8StopWaitingEndsTurnWait", "after", 1,
+		"Q-268 ①：turnWait を 20 秒にし、線をその半分（quick）に置く。止めたのに待ちつづける作りは 20 秒待つので、10 秒で大きく分かれる（待ち始めたかは数で見てから止める）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA8StopWaitingEndsTurnWait", "since", 2,
+		"Q-268 ①：上と同じ線（turnWait の半分）。正しい作りは数ミリ秒で返る"},
+	{"internal/auth/failures_scene_test.go", "TestTurnBWaitTimeout", "since", 1,
+		"下限と上限：turnWait（200 ミリ秒）より短く返したら落とす（Q-268 の下限。製品は計り始めよりあとに「今＋turnWait」を締め切りにするので、正しい作りがこれより早く返ることはない）。上限の 5 秒は正しい作りの約 0.2 秒の 25 倍（Q-268 ②）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnCOtherIDNotBlocked", "since", 1,
+		"Q-268 ①：turnWait を 20 秒にし、線をその半分に置く。別の ID の札を待つまちがった作りは 20 秒待つ。正しい作りは数ミリ秒"},
+	{"internal/auth/failures_review_test.go", "TestRecordTimesAreRoundedUp", "add", 3, reasonDateValue + "。止める時刻（決めた時刻＋止める長さ）を作り、切り上げで早くなっていないかを見る"},
+	{"internal/auth/failures_review_test.go", "waitTurnTaken", "sleep", 1, reasonPollGap + "（Login が札を取るまで。Redis を休みなく読まない）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnD0TurnHasTTL", "durpass", 1, "待ちではない。札の期限を先に 10 秒へ縮める（Redis の PExpire へ渡す）前準備で、合否は「台本のあとで 10 秒より長くのびたか」で決める。10 秒は、隣り合う 2 つの Redis の頼み（数ミリ秒）の間で切れないための長さ（Q-268 の ②）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnDStaleTurnCannotWrite", "unix", 1, reasonDateValue + "。Redis の記録に入れる「最後に間違えた時刻」（マイクロ秒の数）を作る"},
+	{"internal/auth/failures_scene_test.go", "TestUnreadableRecordIsUnavailable", "unix", 1, reasonDateValue + "。Redis の記録に入れる「最後に間違えた時刻」（マイクロ秒の数）を作る"},
+	{"internal/auth/service_test.go", "TestCleanup", "add", 2, reasonDateValue + "。片づけの境目の前後の期限を、進められる時計から作る"},
+	{"internal/auth/service_test.go", "TestExpiredSessionIsRejectedBeforeCleanup", "add", 1, reasonDateValue + "。もう切れた期限（進められる時計の 1 秒前）を DB に入れる"},
+	{"internal/auth/service_test.go", "TestRunLoop", "add", 2,
+		reasonDateValue + "。1 回の作業の期限が「作る前の時刻＋1 分」以上・「作ったあとの時刻＋1 分」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない）"},
+	{"internal/auth/service_test.go", "TestRunLoop", "sub", 1, "失敗の文に、作業の期限までの残りを出すだけ（合否には使わない）"},
+	{"internal/auth/service_test.go", "TestSessionExpiryAndRenewal", "add", 2, reasonDateValue + "。のびた期限が「進められる時計＋ログインの長さ」と同じかを見る"},
+	{"internal/auth/service_test.go", "clock.Advance", "add", 1, reasonDateValue + "（テストの進められる時計そのもの）"},
+	{"internal/auth/service_test.go", "TestSleepCtx", "since", 1,
+		"下限だけ：sleepCtx（テストの対象そのもの）が、指定した 20 ミリ秒より短く返ったら落とす（Q-268 の下限）。上限では見ない"},
+
+	// --- channel ---
+	{"internal/channel/service_test.go", "TestS25InviteAndKickRace", "durconv", 1, reasonJitter + "。キックの始めを 400 マイクロ秒ずつずらす（回ごとに 0〜4.4 ミリ秒）"},
+	{"internal/channel/service_test.go", "TestS25InviteAndKickRace", "sleep", 1, reasonJitter},
+	{"internal/channel/service_test.go", "tWaitBlockedBy", "sleep", 1, reasonPollGap + "（鍵の待ちが pg_blocking_pids に見えるまで。DB を休みなく読まない）"},
+
+	// --- httpapi ---
+	{"internal/httpapi/auth_test.go", "TestSessionCookieIsRenewed", "add", 1, reasonDateValue + "。のびた Cookie の期限が「進められる時計＋ログインの長さ」と同じかを見る"},
+	{"internal/httpapi/auth_test.go", "testClock.Advance", "add", 1, reasonDateValue + "（テストの進められる時計そのもの）"},
+	{"internal/httpapi/auth_test.go", "TestSignupSetsSessionCookie", "until", 1,
+		"Cookie の期限の値の確かめ：期限が約 30 日後（前後 1 分のずれはよい）。速さの上限ではなく、サーバーが決める期限の値を見る。Q-268 の下限・上限の形ではない"},
+	{"internal/httpapi/invite_test.go", "TestInviteAPICreateListRevoke", "until", 1,
+		"リンクの期限の値の確かめ：expires_at が約 7 日後（前後 2 分のずれはよい）。速さの上限ではなく、サーバーが決める期限の値を見る"},
+	{"internal/httpapi/lock_order_extra_test.go", "TestLkxCancelWhileWaitingOnMemberRow", "sleep", 1, reasonPollGap},
+	{"internal/httpapi/lock_order_member_test.go", "lkmNoWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
+	{"internal/httpapi/lock_order_owner_test.go", "lkwCancelWhileWaiting", "sleep", 1, reasonPollGap},
+	{"internal/httpapi/members_test.go", "TestMembersDoublePress", "sleep", 1,
+		"時刻の前後を作る Sleep：2 回目が kicked_at を書き換えていれば日時が変わって見つかるように、20 ミリ秒空ける。" + reasonOrder},
+	{"internal/httpapi/members_test.go", "TestMembersInviteAfterKickAndLeave", "sleep", 1, reasonOrder},
+	{"internal/httpapi/members_test.go", "TestMembersRaceKickSamePerson", "sleep", 1,
+		"時刻の前後を作る Sleep：3 回目のキックが kicked_at を書き換えていれば日時が変わって見つかるように、10 ミリ秒空ける。" + reasonOrder},
+	{"internal/httpapi/members_test.go", "memEnv.memRejoin", "sleep", 1, reasonOrder},
+	{"internal/httpapi/members_test.go", "memOrdered", "sleep", 1, reasonPollGap},
+	{"internal/httpapi/message_edit_test.go", "edxHolder.start", "sleep", 1, reasonPollGap},
+	{"internal/httpapi/realtime_test.go", "rtClient.pollFor", "timer", 1,
+		"引数 until は、呼び出し側が rtGiveUp()（testwait の見切りの時刻）で作る。この関数は、その時刻までのタイマーを作るだけで、短い until を渡す呼び出しはない（全部 rtGiveUp）"},
+	{"internal/httpapi/realtime_test.go", "rtClient.pollFor", "until", 1,
+		"同上：見切りの時刻までの残りでタイマーを作る。合否には使わず、知らせが来る・線が閉じる・見切りのどれかで返る"},
+	{"internal/httpapi/realtime_test.go", "waitHubCount", "sleep", 1, reasonPollGap + "（Hub の線の数が want になるまで。見切りは rtGiveUp）"},
+	{"internal/httpapi/search_refresh_test.go", "TestSearchRefreshR11SameMoment", "sleep", 1, reasonPollGap + "（読み直しの回数が決めた数になるまで）"},
+	{"internal/httpapi/search_test.go", "srchPause.pause", "sleep", 1,
+		"時計を進める Sleep：段 1 で時計が進むのを待ち、段ごとに時間の枠を作り直す作りなら枠の終わりがずれるようにする。眠りは短くならないので、遅い PC でも時計は必ず進む（Q-268 の下限。見切りは testwait）"},
+
+	// --- invite ---
+	{"internal/invite/lock_boundary_test.go", "lkmJoinAtExpiry", "sleep", 1, reasonPollGap},
+	{"internal/invite/service_test.go", "TestScene14LeftUserRejoins", "add", 1, reasonDateValue + "。入り直した日時が、前の日時＋24 時間よりあとかを見る（DB の日時を書き換えて作った値）"},
+	{"internal/invite/service_test.go", "TestScene1CreateAndList", "add", 1, reasonDateValue + "。リンクの期限が「作る前の時刻＋7 日」の前後 2 分以内かを見る（DB の時計と手元の時計のずれの分。期限の値の確かめで、速さの上限ではない）"},
+	{"internal/invite/service_review_test.go", "waitLocked", "sleep", 1, reasonPollGap},
+
+	// --- membership ---
+	{"internal/membership/membership_test.go", "TestStatusAndKickedAt", "add", 1, reasonDateValue + "。キックされた日時（1 時間前）を作って DB に入れる"},
+	{"internal/membership/membership_test.go", "holder.noWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
+	{"internal/membership/membership_test.go", "holder.waitBlocked", "sleep", 1, reasonPollGap},
+
+	// --- message ---
+	{"internal/message/attachment_scene_test.go", "atcWaitBlocked", "sleep", 1, reasonPollGap},
+	{"internal/message/cleanup_lease_test.go", "TestCleanupLoopRunsAtStart", "sleep", 1, reasonPollGap + "（起動したら片づけが動くまで。見切りは testwait）"},
+	{"internal/message/dm_send_test.go", "dmsWaitFor", "sleep", 1, reasonPollGap},
+	{"internal/message/edit_scene_test.go", "edHolder.noWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
+	{"internal/message/edit_scene_test.go", "edHolder.start", "sleep", 1, reasonPollGap},
+	{"internal/message/public_test.go", "TestPubSendWhileDeleting", "sleep", 1, reasonPollGap + "（5 件入るまで。見切りは testwait）"},
+	{"internal/message/public_test.go", "TestPubSendWhileLeaving", "sleep", 1, reasonPollGap + "（5 件入るまで。見切りは testwait）"},
+	{"internal/message/service_review_test.go", "TestSendGoesThroughWhenKickIsRolledBack", "sleep", 1, reasonPollGap},
+	{"internal/message/service_review_test.go", "TestSendWaitingForLockIsRejectedAfterRemoval", "sleep", 1, reasonPollGap},
+	{"internal/message/service_review_test.go", "TestSendWaitsForKickAndIsRejected", "sleep", 1, reasonPollGap},
+	{"internal/message/service_review_test.go", "rvwNoWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
+	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "durconv", 1, reasonJitter + "。外す始めを 1〜6 ミリ秒ずらす"},
+	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "sleep", 1, reasonJitter},
+	{"internal/message/thread_test.go", "thrOrdered", "sleep", 1, reasonPollGap},
+
+	// --- realtime ---
+	{"internal/realtime/hub_wait_test.go", "waitIdleMade", "sleep", 1, reasonPollGap + "（Wait が待ちの口を作るまで）"},
+
+	// --- testwait ---
+	{"internal/testwait/timing_rules_test.go", "TestTimingRulesCatches", "sqlwait", 2, "検査が SQL の中の時間を見つけるかを試す見本の文字（動かさない）"},
+	{"internal/testwait/timing_rules_test.go", "(top)", "sqlwait", 1, "この検査が探す語（DB を眠らせる関数の名前など）を書いた正規表現そのもの。SQL ではない"},
+
+	// --- workspace ---
+	{"internal/workspace/dm_test.go", "TestDMGoneAndRejoin", "sleep", 1, reasonOrder},
+	{"internal/workspace/dm_test.go", "TestDMListOrder", "add", 2, reasonDateValue + "。並び順を決める日時（基準＋ずらし）を作って DB に書く"},
+	{"internal/workspace/dm_test.go", "dmw.rejoin", "sleep", 1, reasonOrder},
+	{"internal/workspace/dm_test.go", "dmwWaitFor", "sleep", 1, reasonPollGap},
+	{"internal/workspace/service_test.go", "TestCreateConcurrentSameKeyFirstRollsBack", "sleep", 1, reasonPollGap},
+}

@@ -163,6 +163,8 @@ type FailureStore struct {
 	turnTTL  time.Duration
 	turnHold time.Duration
 	turnWait time.Duration
+	// 札が取れなかったとき、取り直すまでの間（turnPollInterval）。テストだけが 0 にする（取り消しとタイマーを同時に来させるため）。
+	turnPoll time.Duration
 	// 返し直しの枠。入れられたら返し直し、終わったら抜く（turnReleaseRetrySlots）。
 	retrySlots chan struct{}
 	// 裏で動いている返し直しの見張り（サーバーを止めるときに、起こして終わるのを待つ。Shutdown）。
@@ -173,6 +175,9 @@ type FailureStore struct {
 	// 閉じたら、順番を待っているログインは待つのをやめる（StopWaiting）。
 	stopWait     chan struct{}
 	stopWaitOnce sync.Once
+	// テストのときだけ使う口（要件定義書の Q-277）。札をほかの処理が持っていて断られるたびに、そのログインの合言葉で呼ぶ。
+	// テストは、これで「順番を待ち始めた」「何人が待っている」を時間ではなく数で知る。本番では nil のままで、何もしない。
+	onTurnBusy func(token string)
 }
 
 // releaseWarnLimiters は、札を返せなかった知らせの見張りを全部返す（止めるときに、省いた数を書き出すため）。
@@ -242,6 +247,9 @@ type releaseRetries struct {
 	stopped bool
 	stop    chan struct{}
 	wg      sync.WaitGroup
+	// まだ終わっていない返し直しの数（mu で守る）。Shutdown が「期限と終わりが同時」のときに、
+	// 終わったかどうかを正しく答えるために数える（wg は、数を読めないため）。
+	active int
 }
 
 // begin は、返し直しを 1 つ始めてよいかを答える（止めていなければ数に足す）。true なら、終わったら end を呼ぶ。
@@ -252,10 +260,16 @@ func (r *releaseRetries) begin() bool {
 		return false
 	}
 	r.wg.Add(1)
+	r.active++
 	return true
 }
 
-func (r *releaseRetries) end() { r.wg.Done() }
+func (r *releaseRetries) end() {
+	r.mu.Lock()
+	r.active--
+	r.mu.Unlock()
+	r.wg.Done()
+}
 
 // sleep は、d だけ眠る。止められたら、すぐ起きて true を返す。
 func (r *releaseRetries) sleep(d time.Duration) (stopping bool) {
@@ -263,7 +277,14 @@ func (r *releaseRetries) sleep(d time.Duration) (stopping bool) {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return false
+		// 時間と止める合図が同時に来て、時間が選ばれたときも、止められていれば true にする
+		// （false にすると、止めたあとの「最後に 1 回だけ」が 2 回になり、最後の周では知らせの種類もずれる）。
+		select {
+		case <-r.stop:
+			return true
+		default:
+			return false
+		}
 	case <-r.stop:
 		return true
 	}
@@ -290,7 +311,11 @@ func (f *FailureStore) Shutdown(ctx context.Context) bool {
 	select {
 	case <-done:
 	case <-ctx.Done():
-		finished = false
+		// 期限と終わりが同時に来て、期限が選ばれたときは、数で決める（全部終わっていれば true）。
+		// done を閉じる流れがまだ動いていなくても、数は end の時点で減っているので正しく答えられる。
+		r.mu.Lock()
+		finished = r.active == 0
+		r.mu.Unlock()
 	}
 	// 省いたままの知らせの数を書き出す（このあとは次の知らせが来ないので、書かないと記録から黙って消える）。
 	for _, l := range f.releaseWarnLimiters() {
@@ -319,6 +344,7 @@ func NewFailureStore(rdb redis.UniversalClient, prefix string) *FailureStore {
 		turnTTL:     defaultTurnTTL,
 		turnHold:    defaultTurnHold,
 		turnWait:    defaultTurnWait,
+		turnPoll:    turnPollInterval,
 		retrySlots:  make(chan struct{}, turnReleaseRetrySlots),
 		retries:     &releaseRetries{stop: make(chan struct{})},
 		stopWait:    make(chan struct{}),
@@ -391,20 +417,19 @@ func (f *FailureStore) begin(ctx context.Context, loginID string) (*loginTurn, f
 		if got == 1 {
 			break
 		}
+		if f.onTurnBusy != nil {
+			f.onTurnBusy(turn.token)
+		}
+		// 待つ長さの確かめより先に、相手がいるかを見る。待つ長さがちょうど切れたのと取り消しが重なっても、
+		// 取り消しのまま返す（「Redis に届かない」の 503 にしない）。
+		if err := ctx.Err(); err != nil {
+			return nil, failureRecord{}, err
+		}
 		if !time.Now().Before(deadline) {
 			return nil, failureRecord{}, unavailable("順番の札を取れません", errors.New("待つ長さをこえました"))
 		}
-		timer := time.NewTimer(turnPollInterval)
-		select {
-		case <-ctx.Done():
-			// 待っている間に、相手がいなくなった。
-			timer.Stop()
-			return nil, failureRecord{}, ctx.Err()
-		case <-f.stopWait:
-			// サーバーを止め始めた。札を持っていないので、返さずに終わる（StopWaiting）。
-			timer.Stop()
-			return nil, failureRecord{}, unavailable("順番の札を取れません", errors.New("サーバーを止めています"))
-		case <-timer.C:
+		if err := f.waitRetry(ctx); err != nil {
+			return nil, failureRecord{}, err
 		}
 	}
 
@@ -422,6 +447,38 @@ func (f *FailureStore) begin(ctx context.Context, loginID string) (*loginTurn, f
 		return nil, failureRecord{}, unavailable("間違いの記録が読めない形です", err)
 	}
 	return turn, rec, nil
+}
+
+// waitRetry は、札を取り直す前に turnPoll だけ待つ。待てたら nil。相手がいなくなったら取り消しのまま、
+// サーバーを止め始めたら（StopWaiting）ErrLoginUnavailable を返す。
+// 取り消し・止める合図・タイマーのうち 2 つ以上が同時に来ると、select はどれかを気まぐれに選ぶ。
+// どれが選ばれても、取り消しがいちばん先（相手がいないなら、そのことをそのまま返す。取り消した ctx で
+// Redis へ頼んで「Redis に届かない」の 503 にしない）、次が止める合図、になるようにする。
+func (f *FailureStore) waitRetry(ctx context.Context) error {
+	timer := time.NewTimer(f.turnPoll)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		// 待っている間に、相手がいなくなった。
+		return ctx.Err()
+	case <-f.stopWait:
+		// サーバーを止め始めた。札を持っていないので、返さずに終わる（StopWaiting）。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return unavailable("順番の札を取れません", errors.New("サーバーを止めています"))
+	case <-timer.C:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// タイマーと止める合図が同時なら、止める合図のほうにする（もう 1 回 Redis へ頼まない）。
+		select {
+		case <-f.stopWait:
+			return unavailable("順番の札を取れません", errors.New("サーバーを止めています"))
+		default:
+			return nil
+		}
+	}
 }
 
 // parseFailureRecord は、Redis から読んだ項目を記録に直す。項目が 1 つもなければ、記録なし（回数 0）。

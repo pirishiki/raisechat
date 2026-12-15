@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // メンバーの行（workspace_members）の鍵の、順番を決めたテスト（担当 M・場面 5〜14）。
@@ -45,7 +47,7 @@ func lkmMemberLock(wid, uid int64, mode string) func(ctx context.Context, tx pgx
 //
 // 合否は時間で決めない（Q-268。CI で遅くなっても、正しい作りが落ちないように）。
 // 終わるまで、その tx に止められているつなぎ（pg_blocking_pids でたどれるもの）を見つづけ、1 つでも見えたら落とす。
-// 見切り（lkmNoWaitGiveUp）は、壊れたときにテストが止まりつづけないためだけのもの。
+// 見切り（testwait.GiveUp）は、壊れたときにテストが止まりつづけないためだけのもの。
 func lkmNoWait(t *testing.T, label string, lock func(ctx context.Context, tx pgx.Tx) error, run func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -65,7 +67,7 @@ func lkmNoWait(t *testing.T, label string, lock func(ctx context.Context, tx pgx
 	}
 	ch := make(chan *httptest.ResponseRecorder, 1)
 	go func() { ch <- run() }()
-	giveUp := time.After(lkmNoWaitGiveUp)
+	giveUp := testwait.After()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -81,14 +83,11 @@ func lkmNoWait(t *testing.T, label string, lock func(ctx context.Context, tx pgx
 				t.Fatalf("%s: 共有の鍵を持つ tx があるだけで、呼び出しが鍵を待っています（待ち %d。共有でない鍵を取っている）", label, n)
 			}
 		case <-giveUp:
-			t.Fatalf("%s: %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, lkmNoWaitGiveUp)
+			t.Fatalf("%s: %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
 			return nil
 		}
 	}
 }
-
-// lkmNoWaitGiveUp は、lkmNoWait の見切り（合否には使わない。止まりつづけないためだけ）。
-const lkmNoWaitGiveUp = 60 * time.Second
 
 // lkmExit は、キックかやめる（相手の行を書き換える側）。run は、p を出ていかせる呼び出し。
 type lkmExit struct {
@@ -746,7 +745,7 @@ func lkmSharedCases() []lkmShared {
 
 // 同じ人の行に FOR SHARE の鍵を持つ tx があっても、その人の参加・招待・アップロード・DM・送信・編集・削除・リアクションは、待たずに終わる
 // （共有の鍵は、何人でも同時に持てる。DB 設計書「招待リンクを無効にするのと、入るのが同時」と同じ考え方）。
-// 鍵を FOR NO KEY UPDATE に取りちがえると、共有の鍵を持つ tx と待ち合うので、5 秒たっても終わらず落ちる。
+// 鍵を FOR NO KEY UPDATE に取りちがえると、共有の鍵を持つ tx と待ち合うので、待っているのが見えて落ちる（Q-275 ③。時間では決めない）。
 func TestLkmSharedLockDoesNotWait(t *testing.T) {
 	base := newMemEnv(t)
 	for _, c := range lkmSharedCases() {
@@ -821,7 +820,7 @@ func TestLkmLeftPartnerSendAndRejoin(t *testing.T) {
 				if !sendFirst {
 					steps = []memStep{join, op}
 				}
-				// P の行（left）に鍵を持つ tx。待ちは 5 秒で見切るので、止まったら落ちる。
+				// P の行（left）に鍵を持つ tx。待ちは testwait の見切りで止めるので、止まったら落ちる。
 				res := memOrdered(t, name, lkmMemberLock(e.wid, pp.id, "NO KEY UPDATE"), steps, nil)
 				opRec, joinRec := res[0], res[1]
 				if !sendFirst {

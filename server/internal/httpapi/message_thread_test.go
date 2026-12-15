@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // かたまり 8（スレッド・返信）の受け口のテスト。根拠は設計書だけ：
@@ -740,7 +741,7 @@ func thxSettleAll(t *testing.T, e memEnv, clients ...*edxWS) map[*edxWS][]edxEve
 	e.hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
 	seen := map[*edxWS][]edxEvent{}
 	for _, c := range clients {
-		until := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+		until := testwait.After() // 見切り（合否ではない）
 	wait:
 		for {
 			select {
@@ -755,7 +756,7 @@ func thxSettleAll(t *testing.T, e memEnv, clients ...*edxWS) map[*edxWS][]edxEve
 			case <-c.done:
 				t.Fatalf("%s: 目印を待っている間に線が閉じられました", c.name)
 			case <-until:
-				t.Fatalf("%s: 目印が見切り（合否ではない）の 60 秒たっても届きません", c.name)
+				t.Fatalf("%s: 目印が見切り（合否ではない）まで届きません", c.name)
 			}
 		}
 	}

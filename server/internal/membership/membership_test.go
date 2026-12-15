@@ -21,6 +21,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // ---- 道具 ----
@@ -35,7 +36,7 @@ func rnd(n int) string {
 
 func openPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	pool, err := db.Open(ctx, testdb.URL(t))
 	if err != nil {
@@ -137,15 +138,12 @@ func async(f func() error) <-chan error {
 	return ch
 }
 
-// giveUp は、待ちの見切り（合否には使わない。壊れたときにテストが止まりつづけないためだけ）。
-const giveUp = 60 * time.Second
-
 // noWait は、holder が鍵を持つ間に走っている ch が、その鍵を待たずに終わることを確かめて、返ったエラーを返す。
 // 合否は時間で決めない（Q-268。CI で遅くなっても、正しい作りが落ちないように）。
 // 終わるまで、holder に止められているつなぎを見つづけ、1 つでも見えたらすぐ落とす。
 func (h *holder) noWait(t *testing.T, label string, ch <-chan error) error {
 	t.Helper()
-	until := time.After(giveUp)
+	until := testwait.After()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -157,7 +155,7 @@ func (h *holder) noWait(t *testing.T, label string, ch <-chan error) error {
 				t.Fatalf("%s: 鍵を待っています（待ち %d。NoLock なのに鍵をかけている）", label, n)
 			}
 		case <-until:
-			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, giveUp)
+			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
 			return nil
 		}
 	}
@@ -167,7 +165,7 @@ func (h *holder) noWait(t *testing.T, label string, ch <-chan error) error {
 // 待たずに終わってしまったら、その場で落とす。
 func (h *holder) waitBlocked(t *testing.T, label string, want int, chs ...<-chan error) {
 	t.Helper()
-	until := time.Now().Add(giveUp) // 見切り（合否ではない）
+	until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
 	for h.blocked(t) < want {
 		for _, ch := range chs {
 			select {
@@ -177,7 +175,7 @@ func (h *holder) waitBlocked(t *testing.T, label string, want int, chs ...<-chan
 			}
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, giveUp)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, testwait.GiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -195,8 +193,8 @@ func (h *holder) finish(t *testing.T, label string, chs ...<-chan error) {
 			if err != nil {
 				t.Errorf("%s: 待っていた処理が失敗した: %v", label, err)
 			}
-		case <-time.After(giveUp): // 見切り（合否ではない）
-			t.Fatalf("%s: ロールバックしても、見切り（合否ではない）の %v たっても終わりません", label, giveUp)
+		case <-testwait.After(): // 見切り（合否ではない）
+			t.Fatalf("%s: ロールバックしても、見切り（合否ではない）の %v たっても終わりません", label, testwait.GiveUp)
 		}
 	}
 }
@@ -223,7 +221,7 @@ var ctx context.Context
 
 func TestMain(m *testing.M) {
 	var cancel context.CancelFunc
-	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel = context.WithTimeout(context.Background(), testwait.GiveUp)
 	code := m.Run()
 	cancel()
 	os.Exit(code)

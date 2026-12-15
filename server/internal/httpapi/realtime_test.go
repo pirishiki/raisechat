@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // すぐ届く仕組み（GET /ws）のテスト。根拠は、機能定義書の「2.1 すぐ届く仕組み」と F-11。
@@ -20,13 +22,14 @@ import (
 //   - テストごとに、新しいユーザー・ワークスペース・Hub・テスト用サーバーを作る（並べて動かしても重ならない）。
 //   - 待つときは必ず時間切れをつける。sleep で順番を決めない。
 //     線が登録されたことは、hello が届いたことで分かる（サーバーは hello を送る前に登録する決まり）。
-//   - 「届かないこと」の確かめだけ、300 ミリ秒ほど待つ。ping は来てもよいので、type で見分ける。
+//   - 「届かないこと」は時間で決めない（要件定義書の Q-275）。目印（会話の番号が負の channels の知らせ）を
+//     Hub から全員の線に配り、目印が届くまでに来なかったことで確かめる。知らせは線ごとに配った順に届き、
+//     サーバーは返事を書く前に知らせを配り終える（配る処理は、どれも呼び出しを扱う処理の中で、返事より前にある）ので、
+//     目印が届いた時点で、それより前の操作の知らせは全部届いている。ping は来てもよいので、type で見分ける。
+//   - 待つときの見切りは testwait（合否には使わない）。
 //   - 受け取りは、線ごとの別の goroutine で行う（読み取りに時間切れをつけると、線が閉じてしまうため）。
 
 const (
-	rtWait = 3 * time.Second
-	rtNone = 300 * time.Millisecond
-
 	rtCodeUnauthenticated websocket.StatusCode = 4401
 	rtCodeUserChanged     websocket.StatusCode = 4409
 )
@@ -42,10 +45,26 @@ type rtEvent struct {
 // rtClient は、つないだ線 1 本。届いた知らせを msgs に溜め、閉じられたら done を閉じる。
 type rtClient struct {
 	conn *websocket.Conn
+	hub  *realtime.Hub // 目印を配るため（dial が入れる）
 	msgs chan rtEvent
 	done chan struct{}
 	err  error // done が閉じる前に書く
 }
+
+// rtIsMarker は、テストが配った目印かを返す（本物の会話の番号は正の数なので、負の数なら目印）。
+func rtIsMarker(ev rtEvent) bool {
+	return ev.Type == realtime.TypeChannels && ev.ConversationID < 0
+}
+
+// rtBroadcastMarker は、目印を hub につながっている全員の線に配り、その番号を返す（呼ぶたびに違う負の数）。
+func rtBroadcastMarker(hub *realtime.Hub) int64 {
+	marker := -atomic.AddInt64(&edxMarkerSeq, 1)
+	hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
+	return marker
+}
+
+// rtGiveUp は、見切りの時刻（いまから testwait の長さ。合否には使わない）。
+func rtGiveUp() time.Time { return time.Now().Add(testwait.GiveUp) }
 
 func newRTClient(t *testing.T, conn *websocket.Conn) *rtClient {
 	t.Helper()
@@ -80,22 +99,55 @@ const (
 	rtClosed
 )
 
-// poll は、知らせが 1 つ届く・線が閉じられる・時間切れのどれかまで待つ。
+// poll は、知らせが 1 つ届く・線が閉じられる・見切りのどれかまで待つ。
+// ほかの確かめが配った目印は読み飛ばす（目印は全員の線に届くので、その線を読むほかの確かめの邪魔をしない）。
 func (c *rtClient) poll(until time.Time) (rtEvent, int) {
+	return c.pollFor(until, 0)
+}
+
+// pollFor は poll と同じだが、番号が marker の目印だけは読み飛ばさずに返す（marker が 0 なら、目印は全部読み飛ばす）。
+func (c *rtClient) pollFor(until time.Time, marker int64) (rtEvent, int) {
 	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
-	select {
-	case ev := <-c.msgs:
-		return ev, rtGotEvent
-	case <-timer.C:
-		return rtEvent{}, rtTimeout
-	case <-c.done:
-		// 閉じる前に届いていた分を先に渡す。
+	for {
+		var ev rtEvent
 		select {
-		case ev := <-c.msgs:
-			return ev, rtGotEvent
-		default:
-			return rtEvent{}, rtClosed
+		case ev = <-c.msgs:
+		case <-timer.C:
+			return rtEvent{}, rtTimeout
+		case <-c.done:
+			// 閉じる前に届いていた分を先に渡す。
+			select {
+			case ev = <-c.msgs:
+			default:
+				return rtEvent{}, rtClosed
+			}
+		}
+		if rtIsMarker(ev) && (marker == 0 || ev.ConversationID != marker) {
+			continue
+		}
+		return ev, rtGotEvent
+	}
+}
+
+// untilMarker は、目印 marker が届くまで読み、その前に来た ping 以外の知らせを返す。
+// 線が閉じられたら closed を true にして、そこまでの分を返す。見切りまで目印が来なければ落とす（合否ではなく、止まらないため）。
+func (c *rtClient) untilMarker(t *testing.T, marker int64, label string) (got []rtEvent, closed bool) {
+	t.Helper()
+	until := rtGiveUp()
+	for {
+		ev, kind := c.pollFor(until, marker)
+		switch kind {
+		case rtTimeout:
+			t.Fatalf("%s: 目印が見切り（合否ではない）までに届きません", label)
+		case rtClosed:
+			return got, true
+		}
+		if ev.ConversationID == marker && rtIsMarker(ev) {
+			return got, false
+		}
+		if ev.Type != realtime.TypePing {
+			got = append(got, ev)
 		}
 	}
 }
@@ -103,7 +155,7 @@ func (c *rtClient) poll(until time.Time) (rtEvent, int) {
 // next は、type が want の知らせが届くまで待つ（ping は読み飛ばす。want が ping のときは ping を返す）。
 func (c *rtClient) next(t *testing.T, want string) rtEvent {
 	t.Helper()
-	until := time.Now().Add(rtWait)
+	until := rtGiveUp()
 	for {
 		ev, kind := c.poll(until)
 		switch kind {
@@ -122,28 +174,26 @@ func (c *rtClient) next(t *testing.T, want string) rtEvent {
 	}
 }
 
-// expectNone は、短い間、ping 以外の知らせが届かず、線も閉じられないことを確かめる。
+// expectNone は、それまでの操作の知らせのうち、ping 以外がこの線に届いておらず、線も閉じられていないことを確かめる。
+// 時間で待たない：目印を配り、目印が届くまでに何も来なかったことで決める（要件定義書の Q-275）。
 func (c *rtClient) expectNone(t *testing.T, label string) {
 	t.Helper()
-	until := time.Now().Add(rtNone)
-	for {
-		ev, kind := c.poll(until)
-		switch kind {
-		case rtTimeout:
-			return
-		case rtClosed:
-			t.Fatalf("%s: 閉じてはいけない線が閉じられました（%v）", label, c.err)
-		}
-		if ev.Type != realtime.TypePing {
-			t.Fatalf("%s: 届かないはずの知らせが届きました: %+v", label, ev)
-		}
+	got, closed := c.untilMarker(t, rtBroadcastMarker(c.hub), label)
+	for _, ev := range got {
+		t.Errorf("%s: 届かないはずの知らせが届きました: %+v", label, ev)
+	}
+	if closed {
+		t.Fatalf("%s: 閉じてはいけない線が閉じられました（%v）", label, c.err)
+	}
+	if len(got) > 0 {
+		t.FailNow()
 	}
 }
 
 // waitClose は、線が閉じられるのを待ち、閉じる番号を返す。閉じるまでに ping 以外が届いたら失敗にする（hello を含む）。
 func (c *rtClient) waitClose(t *testing.T, label string) websocket.StatusCode {
 	t.Helper()
-	until := time.Now().Add(rtWait)
+	until := rtGiveUp()
 	for {
 		ev, kind := c.poll(until)
 		switch kind {
@@ -209,13 +259,15 @@ func (e rtEnv) dial(t *testing.T, cookie *http.Cookie, query, origin string) (*r
 	if origin != "" {
 		header.Set("Origin", origin)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	conn, resp, err := websocket.Dial(ctx, e.wsURL(query), &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		return nil, resp, err
 	}
-	return newRTClient(t, conn), resp, nil
+	c := newRTClient(t, conn)
+	c.hub = e.hub
+	return c, resp, nil
 }
 
 // connect は、つないで、最初の知らせが hello であることまで確かめる。
@@ -542,7 +594,7 @@ func TestWSClientMessageClosesTheConnection(t *testing.T) {
 	e := newRTEnv(t, Options{})
 	c := e.connect(t, e.c, "")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	if err := c.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello"}`)); err != nil {
 		t.Fatalf("書き込みに失敗: %v", err)
@@ -566,7 +618,7 @@ func TestWSShutdownClosesWithGoingAway(t *testing.T) {
 // waitHubCount は、Hub の線の数が want になるのを、時間切れつきで待つ。
 func waitHubCount(t *testing.T, hub *realtime.Hub, want int) {
 	t.Helper()
-	deadline := time.Now().Add(rtWait)
+	deadline := rtGiveUp()
 	for hub.Count() != want {
 		if time.Now().After(deadline) {
 			t.Fatalf("Count = %d、ほしいのは %d", hub.Count(), want)

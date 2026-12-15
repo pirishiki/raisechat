@@ -17,6 +17,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testredis"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // テストの決まり：
@@ -49,7 +50,7 @@ func (c *clock) Advance(d time.Duration) {
 
 func newTestService(t *testing.T) (*Service, *clock, *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
 	pool, err := db.Open(ctx, testdb.URL(t))
@@ -664,6 +665,29 @@ func TestSessionExpiryAndRenewal(t *testing.T) {
 	}
 }
 
+// ログインの札・間違いの記録・片づけの本番の長さを、数として確かめる（要件定義書の Q-274）。
+// ほかのテストは進められる時計で境目を見るので、長さそのものが黙って変わっても落ちない。ここで見る。
+func TestServiceDurations(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"ログインの札の寿命（30 日）", SessionLifetime, 30 * 24 * time.Hour},
+		{"札の期限をのばすまでの間", sessionRenewAfter, time.Hour},
+		{"止める長さ", lockDuration, 15 * time.Minute},
+		{"間違いを数え直すまでの長さ", failureWindow, 15 * time.Minute},
+		{"間違いの記録を残すゆとり", failureKeepGrace, time.Hour},
+		{"切れた札を消すまでのゆとり", cleanupGrace, time.Hour},
+		{"片づけの間隔", cleanupInterval, 24 * time.Hour},
+		{"片づけに失敗したときの間隔", cleanupRetryInterval, time.Hour},
+		{"片づけ 1 回の持ち時間", cleanupWorkTimeout, time.Minute},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v、ほしいのは %v", c.name, c.got, c.want)
+		}
+	}
+}
+
 // 場面 28：切れた札と古い間違いの記録を片づける。生きているものは消さない。
 func TestCleanup(t *testing.T) {
 	svc, c, pool := newTestService(t)
@@ -849,7 +873,7 @@ func TestRunLoop(t *testing.T) {
 	works := 0
 	work := func(workCtx context.Context) error {
 		// 止める合図のあとに作業が呼ばれたら、止める合図を無視して回り続ける作り。
-		// この流れをここで終わらせる（本体は 5 秒の見切りで落ちる。テストが終わったあとも裏で回り続けないように）。
+		// この流れをここで終わらせる（本体は testwait の見切りで落ちる。テストが終わったあとも裏で回り続けないように）。
 		if ctx.Err() != nil {
 			runtime.Goexit()
 		}
@@ -896,7 +920,7 @@ func TestRunLoop(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-testwait.After():
 		t.Fatal("止める合図のあとも動き続けています")
 	}
 
@@ -947,7 +971,7 @@ func TestSleepCtx(t *testing.T) {
 	}
 	sleepCtx := svc.sleep
 
-	// どの呼び出しも、壊れた作りで待ち続けても止まらないよう、別の流れで呼び、5 秒で見切る。
+	// どの呼び出しも、壊れた作りで待ち続けても止まらないよう、別の流れで呼び、testwait の見切りで止める。
 	call := func(ctx context.Context, d time.Duration) <-chan bool {
 		done := make(chan bool, 1)
 		go func() { done <- sleepCtx(ctx, d) }()
@@ -964,8 +988,8 @@ func TestSleepCtx(t *testing.T) {
 		if waited := time.Since(start); waited < d {
 			t.Errorf("%s しか待っていません（%s は待つはず）", waited, d)
 		}
-	case <-time.After(5 * time.Second):
-		t.Errorf("%s の待ちが、5 秒たっても終わりません", d)
+	case <-testwait.After():
+		t.Errorf("%s の待ちが、見切りまで待っても終わりません", d)
 	}
 
 	// 待つ前から止まっている。
@@ -976,7 +1000,7 @@ func TestSleepCtx(t *testing.T) {
 		if ok {
 			t.Error("待つ前から止まっている：true を返しました")
 		}
-	case <-time.After(5 * time.Second):
+	case <-testwait.After():
 		t.Error("待つ前から止まっている：止める合図のあとも待ち続けています")
 	}
 
@@ -988,7 +1012,7 @@ func TestSleepCtx(t *testing.T) {
 	done := call(watched, time.Hour)
 	select {
 	case <-watched.called:
-	case <-time.After(5 * time.Second):
+	case <-testwait.After():
 		t.Fatal("待っている途中で止める：止める合図を見ずに待っています")
 	}
 	cancel2()
@@ -997,7 +1021,7 @@ func TestSleepCtx(t *testing.T) {
 		if ok {
 			t.Error("待っている途中で止める：true を返しました")
 		}
-	case <-time.After(5 * time.Second):
+	case <-testwait.After():
 		t.Error("待っている途中で止める：止める合図のあとも待ち続けています")
 	}
 }
@@ -1025,7 +1049,7 @@ func TestRunLoopStopsWhenWorkIsCancelled(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-testwait.After():
 		t.Fatal("止める合図のあとも動き続けています")
 	}
 	if calls != 1 {
@@ -1065,7 +1089,7 @@ func TestRunCleanupLoop(t *testing.T) {
 			}()
 			select {
 			case <-done:
-			case <-time.After(30 * time.Second):
+			case <-testwait.After():
 				t.Fatal("片づけのループが帰りません")
 			}
 			if !slices.Equal(got, []time.Duration{tc.want}) {

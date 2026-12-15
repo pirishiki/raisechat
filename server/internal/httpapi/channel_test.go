@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // チャンネルの受け口（作る・削除・参加・抜ける・人の一覧・招待）のテスト。
@@ -852,7 +852,7 @@ func TestChannelWSMessageReachesUnjoinedReaders(t *testing.T) {
 // 知らせの中身に、conversation_id がない（どのチャンネルかを送らない。Q-56）。
 func TestChannelWSEventHasNoConversationID(t *testing.T) {
 	e := newChnEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, e.wsURL(""), &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": []string{cookieHeader(e.c)}}})
 	if err != nil {

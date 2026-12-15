@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // PR 前のレビューで足したテスト。
@@ -35,9 +37,6 @@ func tBlockedBy(t *testing.T, pool *pgxpool.Pool, holderPid int, like string) in
 		  WHERE a.query LIKE $2`, holderPid, like)
 }
 
-// rvwGiveUp は、待ちの見切り（合否には使わない。壊れたときにテストが止まりつづけないためだけ）。
-const rvwGiveUp = 60 * time.Second
-
 // rvwNoWait は、holderPid の tx が鍵を持つ間に run を流し、その鍵を待たずに終わることを確かめて、返ったエラーを返す。
 // 合否は時間で決めない（Q-268。CI で遅くなっても、正しい作りが落ちないように）。
 // 終わるまで、その tx に止められているつなぎ（pg_blocking_pids でたどれるもの）を見つづけ、1 つでも見えたら落とす。
@@ -46,7 +45,7 @@ func rvwNoWait(t *testing.T, pool *pgxpool.Pool, holderPid int, label string, ru
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- run() }()
-	giveUp := time.After(rvwGiveUp)
+	giveUp := testwait.After()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -58,7 +57,7 @@ func rvwNoWait(t *testing.T, pool *pgxpool.Pool, holderPid int, label string, ru
 				t.Fatalf("%s: 呼び出しが鍵を待っています（待ち %d）", label, n)
 			}
 		case <-giveUp:
-			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, rvwGiveUp)
+			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
 			return nil
 		}
 	}
@@ -76,7 +75,7 @@ func rvwNoWait(t *testing.T, pool *pgxpool.Pool, holderPid int, label string, ru
 // 鍵を取ったあとの確かめがないと、5 で入ってしまう。
 func TestSendWaitingForLockIsRejectedAfterRemoval(t *testing.T) {
 	svc, ws, pool := tOpen(t)
-	ctx, cancel := context.WithTimeout(context.Background(), rvwGiveUp)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	c := tNewChat(t, ws, pool)
 	u := tAddMember(t, pool, c)
@@ -103,7 +102,7 @@ func TestSendWaitingForLockIsRejectedAfterRemoval(t *testing.T) {
 	// 3. 送信が、会話の通し番号を進める文で、鍵を待つまで待つ。
 	holderPid := tTxPid(t, tx)
 	waiting := false
-	giveUpAt := time.Now().Add(rvwGiveUp) // 見切り（合否ではない）
+	giveUpAt := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
 	for !waiting && time.Now().Before(giveUpAt) {
 		select {
 		case err := <-done:
@@ -118,7 +117,7 @@ func TestSendWaitingForLockIsRejectedAfterRemoval(t *testing.T) {
 		}
 	}
 	if !waiting {
-		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）の 60 秒たってもならなかった")
+		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）までならなかった")
 	}
 
 	// 4. 外して確定する。
@@ -171,7 +170,7 @@ func TestCleanBodyWhitespaceSet(t *testing.T) {
 // 会話の番号を当てただけの人が、送信を繰り返して、その会話の本当の送信を待たせられないようにする。
 func TestSendByOutsiderDoesNotWaitForConversationLock(t *testing.T) {
 	svc, ws, pool := tOpen(t)
-	ctx, cancel := context.WithTimeout(context.Background(), rvwGiveUp)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	c := tNewChat(t, ws, pool)
 	outsider := tNewUser(t, pool)
@@ -208,7 +207,7 @@ func TestSendByOutsiderDoesNotWaitForConversationLock(t *testing.T) {
 // メンバーの行に鍵をかけない作りだと、2 で止まらずに入ってしまう（3 の確かめで落ちる）。
 func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 	svc, ws, pool := tOpen(t)
-	ctx, cancel := context.WithTimeout(context.Background(), rvwGiveUp)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	c := tNewChat(t, ws, pool)
 	u := tAddMember(t, pool, c)
@@ -234,7 +233,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 	// 3. 送信が、メンバーの行の鍵を待つまで待つ。
 	holderPid := tTxPid(t, tx)
 	waiting := false
-	giveUpAt := time.Now().Add(rvwGiveUp) // 見切り（合否ではない）
+	giveUpAt := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
 	for !waiting && time.Now().Before(giveUpAt) {
 		select {
 		case err := <-done:
@@ -249,7 +248,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 		}
 	}
 	if !waiting {
-		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）の 60 秒たってもならなかった")
+		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）までならなかった")
 	}
 
 	// 4. キックを確定する。
@@ -273,7 +272,7 @@ func TestSendWaitsForKickAndIsRejected(t *testing.T) {
 // 「待ったあとは、いつも断る」という作りの間違いを見つける。
 func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 	svc, ws, pool := tOpen(t)
-	ctx, cancel := context.WithTimeout(context.Background(), rvwGiveUp)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	c := tNewChat(t, ws, pool)
 	u := tAddMember(t, pool, c)
@@ -299,7 +298,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 
 	holderPid := tTxPid(t, tx)
 	waiting := false
-	giveUpAt := time.Now().Add(rvwGiveUp) // 見切り（合否ではない）
+	giveUpAt := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
 	for !waiting && time.Now().Before(giveUpAt) {
 		select {
 		case r := <-done:
@@ -314,7 +313,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 		}
 	}
 	if !waiting {
-		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）の 60 秒たってもならなかった")
+		t.Fatal("送信が鍵を待つ状態に、見切り（合否ではない）までならなかった")
 	}
 
 	// キックを取り消す。
@@ -336,7 +335,7 @@ func TestSendGoesThroughWhenKickIsRolledBack(t *testing.T) {
 // 外から同じ種類の鍵を持ったままにして、送信が待たずに終わることで確かめる。
 func TestSendDoesNotWaitForSharedMemberLock(t *testing.T) {
 	svc, ws, pool := tOpen(t)
-	ctx, cancel := context.WithTimeout(context.Background(), rvwGiveUp)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	c := tNewChat(t, ws, pool)
 	u := tAddMember(t, pool, c)

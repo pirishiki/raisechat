@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 )
@@ -15,6 +16,33 @@ import (
 type fakePinger struct{ err error }
 
 func (f fakePinger) Ping(context.Context) error { return f.err }
+
+// 書かないときの長さ（機能定義書：ping は 10 秒ごと・期限の切れた札の線は 1 分ごとの確かめで閉じる・
+// 検索は 5 秒で打ち切り）。テストは時間で合否を決めないよう長さを変えて動かす（要件定義書の Q-268）ので、
+// 本番で使う長さそのものは、ここで数として確かめる（PR 前のレビュー）。本番は長さを書かない（0）ので、
+// 書かなかったときに NewHandler が使う値（withDefaults の結果）を見る（定数だけを見ると、0 のときに定数を入れる所を
+// まちがえても通ってしまう。再レビュー）。
+func TestDefaultDurations(t *testing.T) {
+	opts := Options{}.withDefaults()
+	for _, c := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"ping の間隔", opts.PingInterval, 10 * time.Second},
+		{"札の確かめの間隔", opts.SessionCheckInterval, time.Minute},
+		{"検索の打ち切り", opts.SearchTimeout, 5 * time.Second},
+		{"ping の間隔（定数）", defaultPingInterval, 10 * time.Second},
+		{"札の確かめの間隔（定数）", defaultSessionCheckInterval, time.Minute},
+		{"検索の打ち切り（定数）", defaultSearchTimeout, 5 * time.Second},
+		{"線に 1 つ書く・Ping の返事を待つ長さ", wsWriteTimeout, 10 * time.Second},
+		{"線の札を確かめ直す長さ", wsQueryTimeout, 3 * time.Second},
+		{"生きているかの確かめで DB を待つ長さ", healthTimeout, 2 * time.Second},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v、ほしいのは %v", c.name, c.got, c.want)
+		}
+	}
+}
 
 func TestHealth(t *testing.T) {
 	tests := []struct {

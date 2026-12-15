@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // 「ワークスペースの行の鍵」の場面のテスト（担当 X）。
@@ -535,10 +537,10 @@ func lkwCancelWhileWaiting(t *testing.T, e memEnv, op lkwOp, lock func(ctx conte
 	go func() { done <- op.run(reqCtx) }()
 
 	// 鍵を待っていることを、見えるまでくり返し見て確かめる（合否は時間で決めない。見切りは止まりつづけないためだけ）。
-	until := time.Now().Add(lkmNoWaitGiveUp)
+	until := time.Now().Add(testwait.GiveUp)
 	for memLockWaiters(t, pool, holderPid) < 1 {
 		if time.Now().After(until) {
-			t.Fatalf("「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（待たずに終わったか、別の鍵を待っている）", op.name, lkmNoWaitGiveUp)
+			t.Fatalf("「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（待たずに終わったか、別の鍵を待っている）", op.name, testwait.GiveUp)
 		}
 		// 呼び出しが先に終わった＝待たずに終わった（鍵を取っていない）。待ちが見えるのを待たず、すぐ落とす。
 		select {
@@ -558,8 +560,8 @@ func lkwCancelWhileWaiting(t *testing.T, e memEnv, op lkwOp, lock func(ctx conte
 	var rec *httptest.ResponseRecorder
 	select {
 	case rec = <-done:
-	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-		t.Fatalf("「%s」が、ctx を取り消したのに見切り（%v。合否ではない）まで返りません", op.name, lkmNoWaitGiveUp)
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatalf("「%s」が、ctx を取り消したのに見切り（%v。合否ではない）まで返りません", op.name, testwait.GiveUp)
 	}
 	if rec.Code >= 200 && rec.Code < 300 {
 		t.Errorf("「%s」が、打ち切られたのに成功（%d）を返しました: %s", op.name, rec.Code, rec.Body.String())
@@ -574,8 +576,8 @@ func lkwCancelWhileWaiting(t *testing.T, e memEnv, op lkwOp, lock func(ctx conte
 
 	// holder を放して、同じ操作をやり直す。
 	release()
-	// 壊れて止まったときに、パッケージの時間切れ（10 分）まで待たないよう、60 秒（lkmNoWaitGiveUp）の期限をつける（合否には使わない）。
-	retryCtx, cancelRetry := context.WithTimeout(context.Background(), lkmNoWaitGiveUp)
+	// 壊れて止まったときに、パッケージの時間切れ（10 分）まで待たないよう、testwait の見切りをつける（合否には使わない）。
+	retryCtx, cancelRetry := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancelRetry()
 	retry := op.run(retryCtx)
 	memWant(t, retry, "やり直した「"+op.name+"」", http.StatusOK, "", "")
