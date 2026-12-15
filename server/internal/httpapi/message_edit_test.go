@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // かたまり 7（メッセージの編集・削除）の受け口のテスト。根拠は設計書だけ：
@@ -839,7 +840,7 @@ func edxDial(t *testing.T, e memEnv, name string, p memP) *edxWS {
 	t.Helper()
 	header := http.Header{}
 	header.Set("Cookie", cookieHeader(p.c))
-	ctx, cancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp) // 見切り（合否ではない）
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp) // 見切り（合否ではない）
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, e.wsURL(""), &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
@@ -872,8 +873,8 @@ func edxDial(t *testing.T, e memEnv, name string, p memP) *edxWS {
 		if ev.Type != "hello" {
 			t.Fatalf("%s: 最初の知らせ = %s", name, ev.raw)
 		}
-	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-		t.Fatalf("%s: hello が見切り（%v。合否ではない）まで届きません", name, lkmNoWaitGiveUp)
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatalf("%s: hello が見切り（%v。合否ではない）まで届きません", name, testwait.GiveUp)
 	}
 	return c
 }
@@ -881,7 +882,7 @@ func edxDial(t *testing.T, e memEnv, name string, p memP) *edxWS {
 // next は、message_changed が届くまで待つ（ping・そのほかは読み飛ばす）。
 func (c *edxWS) next(t *testing.T) edxEvent {
 	t.Helper()
-	until := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+	until := testwait.After() // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-c.msgs:
@@ -891,7 +892,7 @@ func (c *edxWS) next(t *testing.T) edxEvent {
 		case <-c.done:
 			t.Fatalf("%s: 待っている間に線が閉じられました", c.name)
 		case <-until:
-			t.Fatalf("%s: message_changed が見切り（%v。合否ではない）まで届きません", c.name, lkmNoWaitGiveUp)
+			t.Fatalf("%s: message_changed が見切り（%v。合否ではない）まで届きません", c.name, testwait.GiveUp)
 		}
 	}
 }
@@ -925,7 +926,7 @@ func edxSettle(t *testing.T, e memEnv, clients ...*edxWS) map[*edxWS][]edxEvent 
 	e.hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
 	seen := map[*edxWS][]edxEvent{}
 	for _, c := range clients {
-		until := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+		until := testwait.After() // 見切り（合否ではない）
 	wait:
 		for {
 			select {
@@ -939,7 +940,7 @@ func edxSettle(t *testing.T, e memEnv, clients ...*edxWS) map[*edxWS][]edxEvent 
 			case <-c.done:
 				t.Fatalf("%s: 目印を待っている間に線が閉じられました", c.name)
 			case <-until:
-				t.Fatalf("%s: 目印が見切り（%v。合否ではない）まで届きません", c.name, lkmNoWaitGiveUp)
+				t.Fatalf("%s: 目印が見切り（%v。合否ではない）まで届きません", c.name, testwait.GiveUp)
 			}
 		}
 	}
@@ -1178,7 +1179,7 @@ func (h *edxHolder) start(t *testing.T, label string, run func() *httptest.Respo
 	ch := make(chan *httptest.ResponseRecorder, 1)
 	go func() { ch <- run() }()
 	// 合否は時間で決めない（Q-268）。待ちが見えるまでくり返し見る。見切りは止まりつづけないためだけ。
-	until := time.Now().Add(lkmNoWaitGiveUp)
+	until := time.Now().Add(testwait.GiveUp)
 	for h.blocked(t) < h.waiting {
 		select {
 		case r := <-ch:
@@ -1186,7 +1187,7 @@ func (h *edxHolder) start(t *testing.T, label string, run func() *httptest.Respo
 		default:
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見えないまま見切り（%v。合否ではない）に来ました", label, lkmNoWaitGiveUp)
+			t.Fatalf("%s: 鍵を待つ状態が見えないまま見切り（%v。合否ではない）に来ました", label, testwait.GiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1201,8 +1202,8 @@ func edxRecv(t *testing.T, label string, ch <-chan *httptest.ResponseRecorder) *
 			t.Errorf("%s: %d（サーバーの失敗）: %s", label, r.Code, r.Body.String())
 		}
 		return r
-	case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-		t.Fatalf("%s: 見切り（%v。合否ではない）まで終わりません", label, lkmNoWaitGiveUp)
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatalf("%s: 見切り（%v。合否ではない）まで終わりません", label, testwait.GiveUp)
 		return nil
 	}
 }

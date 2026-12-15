@@ -16,6 +16,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // DM（かたまり 11）のサービスの関数（People・StartDM・Get の dms・入り直しの DMPartners）のテスト。
@@ -224,7 +225,7 @@ func (w dmw) wantDMs(t *testing.T, label string, uid int64, want ...int64) {
 
 func dmwMonPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	pool, err := db.Open(ctx, testdb.URL(t))
 	if err != nil {
@@ -256,13 +257,13 @@ func dmwWaiters(t *testing.T, mon *pgxpool.Pool, holderPid int) int {
 		) SELECT count(*) FROM chain`, holderPid)
 }
 
-// dmwWaitFor は、holderPid の鍵を待っているつなぎが n 本になるまで待つ。5 秒たっても見えなければ落とす。
+// dmwWaitFor は、holderPid の鍵を待っているつなぎが n 本になるまで待つ。見切り（testwait）まで見えなければ落とす。
 func dmwWaitFor(t *testing.T, mon *pgxpool.Pool, holderPid, n int, what string) {
 	t.Helper()
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(testwait.GiveUp)
 	for dmwWaiters(t, mon, holderPid) < n {
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が 5 秒たっても見えません（重なりが起きていない）", what)
+			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）まで見えません（重なりが起きていない）", what)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -288,8 +289,8 @@ func dmwWaitStart(t *testing.T, ch chan dmwStart, label string) dmwStart {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: 10 秒たっても終わりません（鍵の待ち合いで止まっている）", label)
+	case <-testwait.After():
+		t.Fatalf("%s: 見切り（合否ではない）まで終わりません（鍵の待ち合いで止まっている）", label)
 		return dmwStart{}
 	}
 }
@@ -831,7 +832,7 @@ func TestDMStartFirstThenGone(t *testing.T) {
 				if err != nil {
 					t.Fatalf("キック・やめる: %v", err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-testwait.After():
 				t.Fatal("キック・やめるが終わりません")
 			}
 			var status string
@@ -877,7 +878,7 @@ func TestDMStartRaceGone(t *testing.T) {
 		var kickErr error
 		select {
 		case kickErr = <-goneCh:
-		case <-time.After(10 * time.Second):
+		case <-testwait.After():
 			t.Fatal("キックが終わりません")
 		}
 		if kickErr != nil {
@@ -1216,7 +1217,7 @@ func TestDMStartManyTimesKeepsOne(t *testing.T) {
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-testwait.After():
 		t.Fatal("終わりません")
 	}
 	for i, r := range results {

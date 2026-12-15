@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // 検索の結果の読み直し（Q-252・F-19「結果の読み直し」。GET /api/workspaces/{id}/messages?ids=…）の受け口のテスト。
@@ -823,8 +824,10 @@ func TestSearchRefreshR08Unauthenticated(t *testing.T) {
 // =====================================================================
 
 // R09：SearchTimeout をこえたら 503・search_timeout・検索と同じ文。こえなければ 200。
+// 打ち切りは、読む SQL の前で時間の枠が終わるまで止めて作る（どれだけ遅い PC でも、必ず枠が先に終わる。Q-275）。
 func TestSearchRefreshR09Timeout(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
+	hold := &srchPause{holdAt: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
 	o := e.ownerP()
 	m := edxSend(t, e, o, e.pub, srchTok(t)).ID
 	parent := edxSend(t, e, o, e.pub, srchTok(t)).ID
@@ -849,37 +852,86 @@ func TestSearchRefreshR09Timeout(t *testing.T) {
 		t.Errorf("打ち切りのあとの読む = %d", rec.Code)
 	}
 
-	// 打ち切りの設定が長ければ、待たされても通る。
-	e2 := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 5 * time.Second, searchSleepForTest: 100 * time.Millisecond})}}.fresh(t)
+	// 打ち切りの設定が長ければ、3 つの段を通っても終わる（段が呼ばれたことも見る＝口の道を通った）。
+	pass := &srchPause{}
+	e2 := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: pass.pause})}}.fresh(t)
 	m2 := edxSend(t, e2, e2.ownerP(), e2.pub, srchTok(t)).ID
 	srfWantIDs(t, "打ち切りの前に終わる", srfOK(t, e2, e2.ownerP(), m2), m2)
+	if got := pass.stepsSeen(); len(got) != 3 {
+		t.Errorf("呼ばれた段 = %v、ほしいのは [1 2 3]", got)
+	}
 }
 
-// R09（全体の時間。Q-221）：1 回ずつの待ちは打ち切りより短いが、合わせると長い → 打ち切る。
+// R09（段ごと）：打ち切りは、読む SQL の前（段 1）でも、添付などを読む前（段 2）でも、確定の前（段 3）でも、503・search_timeout になる。
+// 「段は通す」形では、そのあとの SQL が時間の枠の ctx で打ち切られるかを見る（外の ctx で SQL を動かすまちがいなら 200 になる）。
+func TestSearchRefreshR09TimeoutEachStep(t *testing.T) {
+	for _, step := range []int{1, 2, 3} {
+		for _, pass := range []bool{false, true} {
+			name := fmt.Sprintf("段 %d・口が打ち切りを返す", step)
+			if pass {
+				name = fmt.Sprintf("段 %d・口は通し SQL が打ち切られる", step)
+			}
+			t.Run(name, func(t *testing.T) {
+				hold := &srchPause{holdAt: step, passAfterHold: pass}
+				e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+				o := e.ownerP()
+				m := edxSend(t, e, o, e.pub, srchTok(t)).ID
+				memWant(t, srfGet(t, e, o, srfIDs(m)), name, http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+				if got := hold.stepsSeen(); len(got) == 0 || got[len(got)-1] != step {
+					t.Errorf("呼ばれた段 = %v、ほしいのは段 %d で止まる", got, step)
+				}
+			})
+		}
+	}
+}
+
+// R09（全体の時間。Q-221）：打ち切りは、1 文ごとではなく読み直し 1 回の全体で数える。
+// 時間で確かめない：3 つの段が同じ 1 つの時間の枠で動くことを見る（段 1 で時計が進むのを待つので、作り直す作りなら必ずずれる）。
 func TestSearchRefreshR09WholeTimeout(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 500 * time.Millisecond, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
+	p := &srchPause{tickAfter: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: p.pause})}}.fresh(t)
 	o := e.ownerP()
 	m := edxSend(t, e, o, e.pub, srchTok(t)).ID
-	memWant(t, srfGet(t, e, o, srfIDs(m)), "全体で打ち切り", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+	srfWantIDs(t, "読み直し", srfOK(t, e, o, m), m)
+	p.wantOneWindow(t, "読み直し")
 }
 
 // R09（やめた人）：呼び出し元が先にやめたときは、「時間がかかりすぎました」（503・search_timeout）を返さない。
+// 読む SQL の前で呼び出し元を終わらせ、そのまま止める（時間で切れる ctx だと、遅い PC では読む前に切れて場面にならない）。
+// 終わり方は、取り消しと、呼び出し元の期限切れの 2 通り（Q-278。srchCaller）。終わらせる所は、段 1（読む SQL の前）と
+// 段 2（添付などを読む前）・段 3（確定の前）の 3 か所。
 func TestSearchRefreshR09CanceledCaller(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 5 * time.Second, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
-	o := e.ownerP()
-	m := edxSend(t, e, o, e.pub, srchTok(t)).ID
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	req := httptest.NewRequest(http.MethodGet, e.base()+"/messages?"+srfIDs(m), nil).WithContext(ctx)
-	req.AddCookie(o.c)
-	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, req)
-	if rec.Code == http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "search_timeout") {
-		t.Errorf("やめた人に打ち切りを返しています：%d %s", rec.Code, rec.Body.String())
-	}
-	// 取り消しが残らない：やめた呼び出しのあとも、ふつうに読み直せる。
-	for i := range 3 {
-		srfWantIDs(t, fmt.Sprintf("やめた呼び出しのあと %d 回目", i+1), srfOK(t, e, o, m), m)
+	for _, end := range srchCallerEnds {
+		for _, at := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s・段 %d", end.name, at), func(t *testing.T) {
+				caller := newSrchCaller(end.why)
+				defer caller.end()
+				p := &srchPause{holdAt: at, onStep: func(step int) {
+					if step == at {
+						caller.end()
+					}
+				}}
+				e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: p.pause})}}.fresh(t)
+				o := e.ownerP()
+				m := edxSend(t, e, o, e.pub, srchTok(t)).ID
+				req := httptest.NewRequest(http.MethodGet, e.base()+"/messages?"+srfIDs(m), nil).WithContext(caller)
+				req.AddCookie(o.c)
+				rec := httptest.NewRecorder()
+				e.h.ServeHTTP(rec, req)
+				if rec.Code == http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "search_timeout") {
+					t.Errorf("やめた人に打ち切りを返しています：%d %s", rec.Code, rec.Body.String())
+				}
+				if got := p.stepsSeen(); len(got) != at || got[len(got)-1] != at {
+					t.Fatalf("呼ばれた段 = %v、ほしいのは段 %d で終わる（その段の手前で終わらせられていない）", got, at)
+				}
+				// ここからはふつうの読み直し（止めない・終わらせない）。呼び出しは 1 つずつ終わってから次を始めるので、書きかえてよい。
+				p.holdAt, p.onStep = 0, nil
+				// 取り消しが残らない：やめた呼び出しのあとも、ふつうに読み直せる。
+				for i := range 3 {
+					srfWantIDs(t, fmt.Sprintf("やめた呼び出しのあと %d 回目", i+1), srfOK(t, e, o, m), m)
+				}
+			})
+		}
 	}
 }
 
@@ -916,7 +968,13 @@ func TestSearchRefreshR11SameMoment(t *testing.T) {
 	var mu sync.Mutex
 	var bad []string
 	reads := 0
+	// perReader は、この回の読み手ごとの読んだ回数（どの読み手も読んだかを見るため。合計の reads では、
+	// 1 人だけが何回も読んで、ほかの読み手が 1 回も走らない回を見逃す）。
+	var perReader [readers]int
 	for round := 0; round < rounds; round++ {
+		mu.Lock()
+		perReader = [readers]int{}
+		mu.Unlock()
 		tok := srchTok(t)
 		m1 := edxSend(t, e, o, e.pub, tok+" 1 つ目")
 		srchAttach(t, e, e.pub, m1.ID, o.id, "a.png")
@@ -928,7 +986,7 @@ func TestSearchRefreshR11SameMoment(t *testing.T) {
 		var wg sync.WaitGroup
 		for r := 0; r < readers; r++ {
 			wg.Add(1)
-			go func() {
+			go func(r int) {
 				defer wg.Done()
 				for {
 					select {
@@ -947,6 +1005,7 @@ func TestSearchRefreshR11SameMoment(t *testing.T) {
 					by := srfByID(resp)
 					mu.Lock()
 					reads++
+					perReader[r]++
 					for _, id := range []int64{m1.ID, m2.ID} {
 						if why := srfConsistent(by[id].Message); why != "" {
 							bad = append(bad, fmt.Sprintf("メッセージ %d が半分だけの形: %s", id, why))
@@ -957,12 +1016,52 @@ func TestSearchRefreshR11SameMoment(t *testing.T) {
 					}
 					mu.Unlock()
 				}
-			}()
+			}(r)
 		}
-		time.Sleep(5 * time.Millisecond)
+		// 眠って待たず、読んだ回数で区切る（要件定義書の Q-275。眠る形だと、遅い PC では読み手が 1 回も走らないまま
+		// 次へ進み、確かめにならない）。消す前に、どの読み手も 1 回は読み終えている形にし、1 つ目を消したあと・2 つ目を
+		// 消したあとにも、どの読み手にも、消し終えてから数えて 2 回多く読ませる（1 回だと、消す前に読み始めて消したあとに
+		// 読み終えた古い読みでも満たされるため。再レビュー）。読み手ごとに数える（合計では、1 人が何回も読んで
+		// ほかが走らない回を見逃す）。
+		snapshot := func() [readers]int {
+			mu.Lock()
+			defer mu.Unlock()
+			return perReader
+		}
+		// waitEachRead は、どの読み手も、since のときより more 回以上多く読むまで待つ。
+		waitEachRead := func(since [readers]int, more int, what string) {
+			t.Helper()
+			giveUp := testwait.After()
+			for {
+				mu.Lock()
+				now, failed := perReader, len(bad) > 0
+				mu.Unlock()
+				if failed {
+					return
+				}
+				lagging := -1
+				for i := range now {
+					if now[i] < since[i]+more {
+						lagging = i
+						break
+					}
+				}
+				if lagging < 0 {
+					return
+				}
+				select {
+				case <-giveUp:
+					t.Fatalf("%s：読み手 %d が読みません（読み手ごとの回数 %v、はじめ %v）", what, lagging, now, since)
+				default:
+				}
+				time.Sleep(time.Millisecond) // 見直しの間（合否には使わない）
+			}
+		}
+		waitEachRead([readers]int{}, 1, "消す前")
 		edxNoContent(t, edxDelete(t, e, o, e.pub, m1.ID), "1 つ目の削除")
+		waitEachRead(snapshot(), 2, "1 つ目を消したあと")
 		edxNoContent(t, edxDelete(t, e, o, e.pub, m2.ID), "2 つ目の削除")
-		time.Sleep(5 * time.Millisecond)
+		waitEachRead(snapshot(), 2, "2 つ目を消したあと")
 		close(stop)
 		wg.Wait()
 	}

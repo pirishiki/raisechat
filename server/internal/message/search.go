@@ -139,8 +139,21 @@ type SearchInput struct {
 	Cursor *SearchCursor
 	// Timeout は、探す SQL を打ち切るまでの長さ（F-19「時間がかかりすぎたとき」）。
 	Timeout time.Duration
-	// SleepForTest は、テストだけで使う。0 より大きいと、探す SQL の前と、添付などを読む前の 2 回、同じまとまりの中で DB を待たせる。
-	SleepForTest time.Duration
+	// PauseForTest は、テストだけで使う（要件定義書の Q-277。本番では nil で、何もしない）。
+	PauseForTest SearchPause
+}
+
+// SearchPause は、テストだけで使う口。検索・読み直しの 1 回の中で、探す（読む）SQL の前（step 1）・
+// 添付などを読む前（step 2）・読み終えて確定する前（step 3）に、時間の枠の ctx を渡して呼ぶ。テストは、枠の終わりの時刻を記録する・枠が終わるまで止める・
+// 呼び出し元を取り消す、などで、打ち切りの場面を時間に頼らずに作る（Q-275）。error を返すと、その段で DB の失敗と同じに扱う。
+type SearchPause func(ctx context.Context, step int) error
+
+// pauseForTest は、口があれば呼ぶ。
+func pauseForTest(ctx context.Context, p SearchPause, step int) error {
+	if p == nil {
+		return nil
+	}
+	return p(ctx, step)
 }
 
 // SearchConversation は、結果の会話（F-19「結果」）。
@@ -213,15 +226,8 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 		}
 	}
 
-	// テストだけ：DB を待たせる。探す SQL の前と、添付などを読む前の 2 回（1 文ごとの長さでなく、全体で打ち切ることを確かめるため）。
-	sleepForTest := func() error {
-		if in.SleepForTest <= 0 {
-			return nil
-		}
-		_, err := tx.Exec(ctx, `SELECT pg_sleep($1)`, in.SleepForTest.Seconds())
-		return err
-	}
-	if err := sleepForTest(); err != nil {
+	// テストだけ：探す SQL の前・添付などを読む前・確定の前の 3 回、口を呼ぶ（1 文ごとの長さでなく、全体で打ち切ることを確かめるため）。
+	if err := pauseForTest(ctx, in.PauseForTest, 1); err != nil {
 		return SearchResult{}, searchError(err)
 	}
 
@@ -253,7 +259,7 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	for i := range hits {
 		list[i] = hits[i].Message
 	}
-	if err := sleepForTest(); err != nil {
+	if err := pauseForTest(ctx, in.PauseForTest, 2); err != nil {
 		return SearchResult{}, searchError(err)
 	}
 	if err := attachDetails(ctx, tx, userID, list); err != nil {
@@ -261,6 +267,9 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	}
 	for i := range hits {
 		hits[i].Message = list[i]
+	}
+	if err := pauseForTest(ctx, in.PauseForTest, 3); err != nil {
+		return SearchResult{}, searchError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return SearchResult{}, fmt.Errorf("読み込みを終えられません: %w", err)

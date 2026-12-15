@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -1624,7 +1625,7 @@ func thrWaitingCount(t *testing.T, pool *pgxpool.Pool, holderPid int, pattern st
 // 返信も削除も会話の行の鍵を取る作りになっていないと、2 で待ちが見えず（または待たずに終わって）落ちる。
 func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -1649,7 +1650,8 @@ func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep
 		}(s.run)
 
 		waiting := false
-		for n := 0; n < 250 && !waiting; n++ {
+		until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
+		for !waiting && time.Now().Before(until) {
 			select {
 			case <-done:
 				t.Fatalf("%s が、鍵を待たずに終わった", s.name)
@@ -1671,7 +1673,7 @@ func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep
 	for i, done := range dones {
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
+		case <-testwait.After():
 			t.Fatalf("%s が、鍵を放したあとも終わらない", steps[i].name)
 		}
 	}

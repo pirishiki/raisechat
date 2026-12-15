@@ -197,11 +197,16 @@ type Service struct {
 	pool *pgxpool.Pool
 	// store は、添付のファイルの置き場（F-16）。SetStore で決める。
 	store storage.Store
+	// fileCleanupEvery・unsentCleanupEvery は、片づけのループの刻み（RunCleanupLoop）。
+	// テストだけが変える（要件定義書の Q-277）：刻みがテストの見切り（testwait）と同じくらいだと、
+	// 「起動してすぐに 1 回動く」を消しても、刻みの 1 回で片づいてテストが通ってしまうため。
+	fileCleanupEvery   time.Duration
+	unsentCleanupEvery time.Duration
 }
 
 // NewService は Service を作る。
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool}
+	return &Service{pool: pool, fileCleanupEvery: fileCleanupInterval, unsentCleanupEvery: unsentCleanupInterval}
 }
 
 // CleanBody は、本文を保存する形に直す（F-11）。

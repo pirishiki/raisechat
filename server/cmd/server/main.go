@@ -24,6 +24,29 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
+// サーバーを止めるときに待つ長さ（DB 設計書「3.1 Redis に置くもの」の「サーバーを止めるときの順番」・
+// 「添付の片づけ」、機能定義書の 2.1「サーバーを止めるとき」）。main_test.go が、決まりの数と同じかを確かめる。
+const (
+	// 処理中の呼び出しが終わるのを待つ長さ。
+	shutdownWait = 10 * time.Second
+	// ログインの札の返し直しを起こして、最後に 1 回返し終えるのを待つ長さ。
+	turnReleaseWait = 5 * time.Second
+	// つなぎっぱなしの線が、閉じる番号（1001）を書き終えるのを待つ長さ。
+	closeWriteWait = 5 * time.Second
+	// 添付の片づけが終わるのを待つ長さ。
+	cleanupWait = 25 * time.Second
+)
+
+// 起動のときに待つ長さ（届かなくても起動は続けるので、長く待たない）。main_test.go が数を確かめる（要件定義書の Q-274）。
+const (
+	// Redis が返事をするかを、起動のときに 1 回確かめる長さ。
+	redisPingWait = 5 * time.Second
+	// 置き場の入れ物（バケット）を確かめる・作る長さ。
+	bucketCheckWait = 10 * time.Second
+	// 呼び出しの頭（ヘッダー）を読み終えるまでの長さ（ゆっくり送り続けて接続をふさぐ相手を切る）。
+	readHeaderWait = 10 * time.Second
+)
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("サーバーを止めます", "error", err)
@@ -61,7 +84,7 @@ func run() error {
 	defer func() { _ = rdb.Close() }()
 	// 起動のときに 1 回、返事をするかを確かめる。返事がなくても起動は続ける（機能定義書の F-02「Redis に届かなくても変わらないもの」）。
 	// 止めてしまうと、Redis が落ちている間はサーバーも立ち上がらず、ログイン済みの人まで使えなくなる。
-	pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
+	pingCtx, cancelPing := context.WithTimeout(ctx, redisPingWait)
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
 		slog.Warn("Redis に届きません。届くようになるまで、新しいログインはできません", "error", err)
 	}
@@ -85,7 +108,7 @@ func run() error {
 		return err
 	}
 	// 入れ物（バケット）がなければ作る。置き場が止まっていても起動は続ける（アップロードと見るだけが失敗する。Redis と同じ考え方）。
-	bucketCtx, cancelBucket := context.WithTimeout(ctx, 10*time.Second)
+	bucketCtx, cancelBucket := context.WithTimeout(ctx, bucketCheckWait)
 	if err := store.EnsureBucket(bucketCtx); err != nil {
 		slog.Warn("置き場に届きません。届くようになるまで、アップロードと添付の表示はできません", "error", err)
 	}
@@ -107,7 +130,7 @@ func run() error {
 		Addr:    cfg.ListenAddr,
 		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), messageService, invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: readHeaderWait,
 	}
 
 	// 待ち受けは別の流れで動かし、こちらは「止める合図」と「待ち受けの失敗」のどちらかを待つ。
@@ -137,7 +160,7 @@ func run() error {
 	hub.Shutdown()
 
 	// 処理中の呼び出しを最大 10 秒待ってから止める（途中で切って、書きかけを作らないため）。
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
 	shutdownErr := srv.Shutdown(shutdownCtx)
 
@@ -146,7 +169,7 @@ func run() error {
 	releaseDone := make(chan struct{})
 	go func() {
 		defer close(releaseDone)
-		releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 5*time.Second)
+		releaseCtx, cancelRelease := context.WithTimeout(context.Background(), turnReleaseWait)
 		defer cancelRelease()
 		if !failures.Shutdown(releaseCtx) {
 			slog.Warn("ログインの順番の札の返し直しが終わりません。待たずに止めます")
@@ -157,7 +180,7 @@ func run() error {
 	// 待たずにプログラムを終えると、画面には番号が届かず、「急に切れた」としか見えない。
 	// 上の Shutdown のあとに待つのは、待ち受けを止めてからなら、新しい線がもう来ないため。
 	// 5 秒は、部品が相手の「閉じます」の返事を待つ長さと同じ。返事をしない相手は、待たずに切る。
-	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), closeWriteWait)
 	defer cancelWait()
 	if !hub.Wait(waitCtx) {
 		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
@@ -167,9 +190,7 @@ func run() error {
 
 	// 添付の片づけが終わるのを、最大 25 秒待つ（置き場の呼び出しは止める合図で切れる。そのあとの後始末の文は、
 	// 1 つ 10 秒まで）。待ちきれなくても、取った行は期限（1 時間）のあとに、次の起動の片づけが取り直す。
-	select {
-	case <-cleanupDone:
-	case <-time.After(25 * time.Second):
+	if !waitDone(cleanupDone, cleanupWait) {
 		slog.Warn("添付の片づけが終わりません。待たずに止めます")
 	}
 
@@ -180,4 +201,22 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// waitDone は、done が閉じるのを最大 wait だけ待つ。終わっていれば true。
+// 終わりと期限が同時に来て、期限が選ばれたときは、もう一度だけ見る（終わっているのに「終わりません」と知らせない）。
+func waitDone(done <-chan struct{}, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
 }

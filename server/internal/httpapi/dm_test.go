@@ -16,7 +16,7 @@ import (
 // 根拠は設計書だけ：機能定義書の F-12・F-13・F-32・2.1・2.2、DB 設計書の conversation_members と「5. 同時に起きたときの決まり」、
 // 要件定義書の Q-126〜Q-134、依頼書の「呼び出しの形」。作りのプログラム（httpapi/dm.go）の書き方には合わせていない。
 //
-// newMemEnv・memP・newPerson・kick・leave・join・mustInvite・memRejoin・memWant・memOrdered・memRace・memCollect・memListener・
+// newMemEnv・memP・newPerson・kick・leave・join・mustInvite・memRejoin・memWant・memOrdered・memRace・memSettle・memListener・
 // edxSend・edxEdit・edxDelete・edxNoContent・wsCount・wsExec・call・expectHeader・msgPath・decodeError は、同じパッケージの既存のテストのもの。
 // このファイルで足す名前は、ほかと重ならないよう dmt で始める。
 
@@ -719,13 +719,13 @@ func TestDMOpenUnlistedAndPartnerField(t *testing.T) {
 // | 断られた送信・始める         | なし       | なし       | なし |
 // | 相手が入り直した            | -          | （DM のある今のメンバー）members | DM のない人・やめている人・オーナー：なし |
 // =====================================================================
-func dmtCollect(ls []memListener) map[string]map[string]int {
+func dmtCollect(t *testing.T, ls []memListener) map[string]map[string]int {
 	clients := make([]*rtClient, len(ls))
 	for i, l := range ls {
 		clients[i] = l.c
 	}
 	out := map[string]map[string]int{}
-	for i, evs := range memCollect(clients, 700*1e6) {
+	for i, evs := range memSettle(t, clients) {
 		m := map[string]int{}
 		for _, ev := range evs {
 			m[ev.Type]++
@@ -768,33 +768,33 @@ func TestDMNotify(t *testing.T) {
 	watch := []string{"channels", "message", "members", "resync", "closed"}
 
 	conv := dmtMustStart(t, e, a, b.id)
-	dmtWantEvents(t, "始める", dmtCollect(all), watch, map[string]map[string]int{"a1": {"channels": 1}, "a2": {"channels": 1}})
+	dmtWantEvents(t, "始める", dmtCollect(t, all), watch, map[string]map[string]int{"a1": {"channels": 1}, "a2": {"channels": 1}})
 
 	dmtMustSend(t, e, a, conv, "最初")
 	one := map[string]int{"message": 1, "channels": 1}
-	dmtWantEvents(t, "最初のメッセージ", dmtCollect(all), watch, map[string]map[string]int{"a1": one, "a2": one, "b1": one, "b2": one})
+	dmtWantEvents(t, "最初のメッセージ", dmtCollect(t, all), watch, map[string]map[string]int{"a1": one, "a2": one, "b1": one, "b2": one})
 
 	dmtMustSend(t, e, b, conv, "2 通め")
 	two := map[string]int{"message": 1}
-	dmtWantEvents(t, "2 通め", dmtCollect(all), watch, map[string]map[string]int{"a1": two, "a2": two, "b1": two, "b2": two})
+	dmtWantEvents(t, "2 通め", dmtCollect(t, all), watch, map[string]map[string]int{"a1": two, "a2": two, "b1": two, "b2": two})
 
 	// 断られたもの：自分宛て・いない相手・形の違う本文では、誰にも届かない。
 	dmtStartTo(t, e, a, a.id)
 	dmtStart(t, e, a, map[string]any{"user_id": 0})
-	dmtWantEvents(t, "断られた始める", dmtCollect(all), watch, map[string]map[string]int{})
+	dmtWantEvents(t, "断られた始める", dmtCollect(t, all), watch, map[string]map[string]int{})
 
 	// 相手が先に最初のメッセージを送る場合も、2 人に channels。
 	cc := dmtMustStart(t, e, c, a.id)
-	dmtCollect(all) // 始めた知らせを読み捨てる
+	dmtCollect(t, all) // 始めた知らせを読み捨てる
 	dmtMustSend(t, e, a, cc, "a から先に")
-	dmtWantEvents(t, "相手が最初に送る", dmtCollect(all), watch, map[string]map[string]int{
+	dmtWantEvents(t, "相手が最初に送る", dmtCollect(t, all), watch, map[string]map[string]int{
 		"a1": one, "a2": one, "c1": one})
 
 	// 相手がいなくなったあとの送信は断られ、誰にも届かない。
 	e.kick(t, owner, b.id)
-	dmtCollect(all) // キックの members を読み捨てる
+	dmtCollect(t, all) // キックの members を読み捨てる
 	memWant(t, dmtSend(t, e, a, conv, "いない人に", wsKey(t)), "送る", http.StatusConflict, "dm_partner_gone", dmtMsgPartnerGone)
-	dmtWantEvents(t, "断られた送信", dmtCollect(all), watch, map[string]map[string]int{})
+	dmtWantEvents(t, "断られた送信", dmtCollect(t, all), watch, map[string]map[string]int{})
 }
 
 func TestDMNotifyRejoin(t *testing.T) {
@@ -816,7 +816,7 @@ func TestDMNotifyRejoin(t *testing.T) {
 			conn := func(name string, p memP) memListener { return memListener{name: name, c: e.connect(t, p.c, "")} }
 			ls := []memListener{conn("a", a), conn("c", c), conn("o", owner), conn("d", d)}
 			e.memRejoin(t, b)
-			dmtWantEvents(t, "入り直し", dmtCollect(ls), []string{"members", "resync", "closed"},
+			dmtWantEvents(t, "入り直し", dmtCollect(t, ls), []string{"members", "resync", "closed"},
 				map[string]map[string]int{"a": {"members": 1}})
 
 			// 初めて入る人：DM のある人がいないので、誰にも members は届かない。
@@ -825,7 +825,7 @@ func TestDMNotifyRejoin(t *testing.T) {
 			if rec := e.join(t, p, e.mustInvite(t, owner)); rec.Code != http.StatusOK {
 				t.Fatalf("参加 = %d（%s）", rec.Code, rec.Body.String())
 			}
-			dmtWantEvents(t, "初めて入る", dmtCollect(ls), []string{"members", "resync", "closed"}, map[string]map[string]int{})
+			dmtWantEvents(t, "初めて入る", dmtCollect(t, ls), []string{"members", "resync", "closed"}, map[string]map[string]int{})
 		})
 	}
 }

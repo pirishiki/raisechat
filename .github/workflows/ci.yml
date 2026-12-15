@@ -19,7 +19,8 @@ jobs:
   server:
     name: server（Go）
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # go test の -timeout 30m（下）より長くする。短いと、go test が止まったテストの名前を出す前に、仕事ごと切られる（Q-280）
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
 
@@ -59,7 +60,9 @@ jobs:
           RAISECHAT_TEST_STORAGE_SECRET_KEY: raisechat-local-secret
           RAISECHAT_TEST_STORAGE_BUCKET: raisechat-files-test
         # -race は、同時に動く処理どうしのぶつかりを見つける
-        run: go test -race ./...
+        # -timeout 30m：テストの見切り（testwait の 60 秒）がいくつも重なっても、包みごとの上限（既定 10 分）に先に当たって
+        # 原因の文が消えないようにする（要件定義書の Q-280）
+        run: go test -race -timeout 30m ./...
 
   web:
     name: web（React）

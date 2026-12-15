@@ -21,8 +21,8 @@ type SearchRefreshInput struct {
 	IDs []int64
 	// Timeout は、読み直し 1 回の全体を打ち切るまでの長さ（検索と同じ。Q-221）。
 	Timeout time.Duration
-	// SleepForTest は、テストだけで使う。検索と同じく、読む SQL の前と、添付などを読む前の 2 回、DB を待たせる。
-	SleepForTest time.Duration
+	// PauseForTest は、テストだけで使う。検索と同じく、読む SQL の前（step 1）・添付などを読む前（step 2）・確定の前（step 3）に呼ぶ（SearchPause）。
+	PauseForTest SearchPause
 }
 
 // RefreshSearch は、画面が出している検索の結果を、今の中身で読み直す（F-19「結果の読み直し」・Q-252）。
@@ -60,14 +60,7 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 		return nil, ErrNotFound
 	}
 
-	sleepForTest := func() error {
-		if in.SleepForTest <= 0 {
-			return nil
-		}
-		_, err := tx.Exec(ctx, `SELECT pg_sleep($1)`, in.SleepForTest.Seconds())
-		return err
-	}
-	if err := sleepForTest(); err != nil {
+	if err := pauseForTest(ctx, in.PauseForTest, 1); err != nil {
 		return nil, searchError(err)
 	}
 
@@ -104,7 +97,7 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	for i := range hits {
 		list[i] = hits[i].Message
 	}
-	if err := sleepForTest(); err != nil {
+	if err := pauseForTest(ctx, in.PauseForTest, 2); err != nil {
 		return nil, searchError(err)
 	}
 	if err := attachDetails(ctx, tx, userID, list); err != nil {
@@ -112,6 +105,9 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	}
 	for i := range hits {
 		hits[i].Message = list[i]
+	}
+	if err := pauseForTest(ctx, in.PauseForTest, 3); err != nil {
+		return nil, searchError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("読み込みを終えられません: %w", err)

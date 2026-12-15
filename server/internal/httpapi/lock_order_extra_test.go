@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // 鍵の順番の、足りなかった場面を足すテスト（lkm・lkw に入っていなかったもの。PR 前のレビューと差分の再レビューで見つけた）。
@@ -598,15 +600,15 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 			}
 
 			// 期限つきの ctx。期限（見切り）は止まらないためだけで、合否には使わない。待ちが見えたら、自分で打ち切る。
-			reqCtx, cancel := context.WithTimeout(bg, lkmNoWaitGiveUp)
+			reqCtx, cancel := context.WithTimeout(bg, testwait.GiveUp)
 			defer cancel()
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() { done <- c.run(reqCtx) }()
 
-			until := time.Now().Add(lkmNoWaitGiveUp)
+			until := time.Now().Add(testwait.GiveUp)
 			for memLockWaiters(t, pool, holderPid) < 1 {
 				if time.Now().After(until) {
-					t.Fatalf("「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（待たずに終わったか、別の鍵を待っている）", o.name, lkmNoWaitGiveUp)
+					t.Fatalf("「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（待たずに終わったか、別の鍵を待っている）", o.name, testwait.GiveUp)
 				}
 				select {
 				case r := <-done:
@@ -619,8 +621,8 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 			var rec *httptest.ResponseRecorder
 			select {
 			case rec = <-done:
-			case <-time.After(lkmNoWaitGiveUp): // 見切り（合否ではない）
-				t.Fatalf("「%s」が、ctx を打ち切ったのに見切り（%v。合否ではない）まで返りません", o.name, lkmNoWaitGiveUp)
+			case <-testwait.After(): // 見切り（合否ではない）
+				t.Fatalf("「%s」が、ctx を打ち切ったのに見切り（%v。合否ではない）まで返りません", o.name, testwait.GiveUp)
 			}
 			t.Logf("打ち切られた「%s」の返事 = %d（%q）", o.name, rec.Code, rec.Body.String())
 			release()
@@ -647,7 +649,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 			}
 
 			// 3. やり直し：同じ操作が成功し、表の中身が変わる。
-			retryCtx, cancelRetry := context.WithTimeout(bg, lkmNoWaitGiveUp) // 見切り（合否ではない）
+			retryCtx, cancelRetry := context.WithTimeout(bg, testwait.GiveUp) // 見切り（合否ではない）
 			defer cancelRetry()
 			retry := c.run(retryCtx)
 			if retry.Code != c.retry {

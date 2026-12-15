@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // メッセージ検索（かたまり 16。F-19・A-03）の受け口のテスト。
@@ -1321,9 +1324,93 @@ func TestSearchS26Empty(t *testing.T) {
 // 重さと守り（S49）
 // =====================================================================
 
+// srchPause は、検索・読み直しのテスト用の口（Options.searchPauseForTest）に付ける見張り。
+// 打ち切りの場面を、DB を決まった時間だけ待たせる形ではなく、出来事で作る（要件定義書の Q-275・Q-277）。
+//   - holdAt：この段で、時間の枠（ctx）が終わるまで止める（0 なら止めない）。
+//   - passAfterHold：止めたあと、打ち切りを返さずに先へ進める（そのあとの SQL が、時間の枠の ctx を受け取って
+//     打ち切られるかを見るため。外の ctx を渡すまちがった作りなら、SQL は通ってしまう）。
+//   - onStep：段の手前で呼ぶ（呼び出し元を取り消す、など）。
+//   - tickAfter：この段で、時計が進むまで待つ（Windows は時計の刻みが粗く、段ごとに枠を作り直すまちがいでも
+//     2 つの段の枠の終わりが同じ時刻に見えることがあるため。時計が進むのを見るだけで、合否には使わない）。
+//   - 段ごとの時間の枠の終わり（deadlines）と、呼ばれた段（steps）を記録する。
+type srchPause struct {
+	holdAt        int
+	passAfterHold bool
+	tickAfter     int
+	onStep        func(step int)
+
+	mu        sync.Mutex
+	steps     []int
+	deadlines map[int]time.Time
+}
+
+func (p *srchPause) pause(ctx context.Context, step int) error {
+	p.mu.Lock()
+	p.steps = append(p.steps, step)
+	if dl, ok := ctx.Deadline(); ok {
+		if p.deadlines == nil {
+			p.deadlines = map[int]time.Time{}
+		}
+		p.deadlines[step] = dl
+	}
+	p.mu.Unlock()
+	if p.onStep != nil {
+		p.onStep(step)
+	}
+	if step == p.tickAfter {
+		start := time.Now()
+		giveUp := testwait.After()
+		for !time.Now().After(start) {
+			select {
+			case <-giveUp:
+				return errors.New("時計が進みません")
+			default:
+			}
+			time.Sleep(time.Millisecond) // 時計を進める（眠りは短くならないので、必ず進む。合否には使わない）
+		}
+	}
+	if step == p.holdAt {
+		select {
+		case <-ctx.Done():
+			if p.passAfterHold {
+				return nil
+			}
+			return ctx.Err()
+		case <-testwait.After(): // 見切り（合否ではない）
+			return errors.New("時間の枠が見切りまでに終わりません")
+		}
+	}
+	return nil
+}
+
+// stepsSeen は、呼ばれた段を返す。
+func (p *srchPause) stepsSeen() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int(nil), p.steps...)
+}
+
+// wantOneWindow は、3 つの段が同じ 1 つの時間の枠の中で動いた（枠の終わりが同じ）ことを確かめる（Q-221）。
+func (p *srchPause) wantOneWindow(t *testing.T, label string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d1, ok1 := p.deadlines[1]
+	d2, ok2 := p.deadlines[2]
+	d3, ok3 := p.deadlines[3]
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("%s: 3 つの段の時間の枠を見られません（段 1：%v、段 2：%v、段 3：%v、呼ばれた段：%v）", label, ok1, ok2, ok3, p.steps)
+	}
+	if !d1.Equal(d2) || !d1.Equal(d3) {
+		t.Errorf("%s: 段ごとに時間の枠が違います（段 1 の終わり %v、段 2 の終わり %v、段 3 の終わり %v）。打ち切りは 1 回の全体で数えるはず", label, d1, d2, d3)
+	}
+}
+
 // S49：打ち切り → 503 search_timeout と決まりの文。ふつうの検索は、打ち切りの設定が長ければ通る。
+// 打ち切りは、探す SQL の前で時間の枠が終わるまで止めて作る（どれだけ遅い PC でも、必ず枠が先に終わる）。
 func TestSearchS49Timeout(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
+	hold := &srchPause{holdAt: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	edxSend(t, e, o, e.pub, tok)
@@ -1336,37 +1423,133 @@ func TestSearchS49Timeout(t *testing.T) {
 	if rec := call(t, e.h, http.MethodGet, msgPath(e.wid, e.pub, ""), nil, o.c, nil); rec.Code != http.StatusOK {
 		t.Errorf("打ち切りのあとの読む = %d", rec.Code)
 	}
-	// 打ち切りの設定が長ければ、待たされても通る。
-	e2 := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 5 * time.Second, searchSleepForTest: 100 * time.Millisecond})}}.fresh(t)
+	// 打ち切りの設定が長ければ、3 つの段を通っても終わる（段が呼ばれたことも見る＝口の道を通った）。
+	pass := &srchPause{}
+	e2 := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: pass.pause})}}.fresh(t)
 	m := edxSend(t, e2, e2.ownerP(), e2.pub, tok)
 	srchWantIDs(t, "打ち切りの前に終わる検索", srchDo(t, e2, e2.ownerP(), srchQ(tok)), m.ID)
+	if got := pass.stepsSeen(); len(got) != 3 {
+		t.Errorf("呼ばれた段 = %v、ほしいのは [1 2 3]", got)
+	}
+}
+
+// S49（段ごと）：打ち切りは、探す SQL の前（段 1）でも、添付などを読む前（段 2）でも、確定の前（段 3）でも、503・search_timeout になる。
+// 「段は通す」形では、口は打ち切りを返さずに先へ進めるので、そのあとの SQL が時間の枠の ctx で打ち切られるかを見る
+// （外の ctx で SQL を動かすまちがいなら、SQL が通って 200 になる。コードを読むだけでなく、テストで確かめる）。
+func TestSearchS49TimeoutEachStep(t *testing.T) {
+	for _, step := range []int{1, 2, 3} {
+		for _, pass := range []bool{false, true} {
+			name := fmt.Sprintf("段 %d・口が打ち切りを返す", step)
+			if pass {
+				name = fmt.Sprintf("段 %d・口は通し SQL が打ち切られる", step)
+			}
+			t.Run(name, func(t *testing.T) {
+				hold := &srchPause{holdAt: step, passAfterHold: pass}
+				e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+				o := e.ownerP()
+				tok := srchTok(t)
+				edxSend(t, e, o, e.pub, tok)
+				rec := srchGetRec(t, e, o, srchQ(tok))
+				memWant(t, rec, name, http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+				if got := hold.stepsSeen(); len(got) == 0 || got[len(got)-1] != step {
+					t.Errorf("呼ばれた段 = %v、ほしいのは段 %d で止まる", got, step)
+				}
+			})
+		}
+	}
 }
 
 // S49（全体の時間。Q-221）：打ち切りは、1 文ごとではなく検索 1 回の全体で数える。
-// 待ちは 2 回（探す SQL の前・添付などを読む前）で、1 回ずつは打ち切りより短いが、合わせると長い。
+// 時間で確かめない：3 つの段（探す SQL の前・添付などを読む前・確定の前）が、同じ 1 つの時間の枠（枠の終わりが同じ）で動くことを見る。
+// 段 1 で時計が進むのを待つので、段ごとに枠を作り直す作りなら、枠の終わりは必ずずれる。
 func TestSearchS49WholeTimeout(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 500 * time.Millisecond, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
+	p := &srchPause{tickAfter: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: p.pause})}}.fresh(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	edxSend(t, e, o, e.pub, tok)
-	memWant(t, srchGetRec(t, e, o, srchQ(tok)), "全体で打ち切り", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+	srchDo(t, e, o, srchQ(tok))
+	p.wantOneWindow(t, "検索")
+}
+
+// srchCaller は、テストが好きなときに終わらせられる呼び出し元の ctx。
+// 終わったときの理由（Err）を決めて作る：取り消し（Canceled）か、期限切れ（DeadlineExceeded）か。
+// 期限切れは、本物の期限（WithDeadline）だと時計しだいで切れる時が決まらないので、この形で作る（要件定義書の Q-278）。
+// 呼び出し元の期限切れを作るのは、時間の枠（子）の Err も DeadlineExceeded になり、「枠が切れた」と見分けがつかない
+// ので、製品が呼び出し元の様子（ctx.Err()）も見ているかを確かめられるため（取り消しだけでは、それを見なくても通る）。
+type srchCaller struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	why  error
+}
+
+func newSrchCaller(why error) *srchCaller {
+	return &srchCaller{Context: context.Background(), done: make(chan struct{}), why: why}
+}
+
+func (c *srchCaller) Done() <-chan struct{} { return c.done }
+
+func (c *srchCaller) Err() error {
+	select {
+	case <-c.done:
+		return c.why
+	default:
+		return nil
+	}
+}
+
+// end は、呼び出し元を終わらせる（何回呼んでもよい）。
+func (c *srchCaller) end() { c.once.Do(func() { close(c.done) }) }
+
+// srchCallerEnds は、やめた人の場面の 2 通り（取り消し・期限切れ）。
+var srchCallerEnds = []struct {
+	name string
+	why  error
+}{
+	{"取り消し", context.Canceled},
+	{"呼び出し元の期限切れ", context.DeadlineExceeded},
 }
 
 // S49（やめた人）：呼び出し元が先にやめたときは、「時間がかかりすぎました」（503・search_timeout）を返さない。
+// 探す SQL の前で呼び出し元を終わらせ、そのまま止める（時間で切れる ctx だと、遅い PC では検索の前に切れて場面にならない）。
+// 終わり方は、取り消しと、呼び出し元の期限切れの 2 通り（Q-278）。終わらせる所は、段 1（探す SQL の前）と
+// 段 2（添付などを読む前）・段 3（確定の前）の 3 か所（どちらでも、やめた人に打ち切りを返さない）。
 func TestSearchS49CanceledCaller(t *testing.T) {
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 5 * time.Second, searchSleepForTest: 300 * time.Millisecond})}}.fresh(t)
+	for _, end := range srchCallerEnds {
+		for _, at := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s・段 %d", end.name, at), func(t *testing.T) {
+				testSearchS49CanceledCallerAt(t, end.why, at)
+			})
+		}
+	}
+}
+
+// testSearchS49CanceledCallerAt は、段 at の手前で呼び出し元を終わらせ（終わり方は why）、そのまま止める。
+func testSearchS49CanceledCallerAt(t *testing.T, why error, at int) {
+	caller := newSrchCaller(why)
+	defer caller.end()
+	p := &srchPause{holdAt: at, onStep: func(step int) {
+		if step == at {
+			caller.end()
+		}
+	}}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: p.pause})}}.fresh(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	edxSend(t, e, o, e.pub, tok)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	req := httptest.NewRequest(http.MethodGet, "/api/workspaces/"+itoa(e.wid)+"/search?"+srchQ(tok), nil).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodGet, "/api/workspaces/"+itoa(e.wid)+"/search?"+srchQ(tok), nil).WithContext(caller)
 	req.AddCookie(o.c)
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
 	if rec.Code == http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "search_timeout") {
 		t.Errorf("やめた人に打ち切りを返しています：%d %s", rec.Code, rec.Body.String())
 	}
+	if got := p.stepsSeen(); len(got) != at || got[len(got)-1] != at {
+		t.Fatalf("呼ばれた段 = %v、ほしいのは段 %d で終わる（その段の手前で終わらせられていない）", got, at)
+	}
+	// ここからはふつうの検索（止めない・終わらせない）。呼び出しは 1 つずつ終わってから次を始めるので、書きかえてよい。
+	p.holdAt, p.onStep = 0, nil
 	// やめた呼び出しのあとも、同じサーバー・同じ DB のつなぎの集まりで、ふつうに探せる（取り消しが残らない）。
 	for i := range 3 {
 		got := srchDo(t, e, o, srchQ(tok))

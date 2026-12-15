@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // パブリックチャンネル・削除されたチャンネルの読む・書く（機能定義書の F-11「読める人」「できないとき（会話）」、
@@ -259,7 +260,7 @@ func TestPubSendWhileDeleting(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				deadline := time.Now().Add(rvwGiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
+				deadline := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
 				for time.Now().Before(deadline) {
 					if _, err := svc.Send(ctx, u, c.wsID, conv, "送り続ける", tKey()); err != nil {
 						finalErrs[i] = err
@@ -270,10 +271,10 @@ func TestPubSendWhileDeleting(t *testing.T) {
 		}
 		// 何件か入ってから削除する。
 		// 5 件入るまで待つ。見切り（合否ではない）を過ぎたら、待ちきれなかったと落とす（遅い CI で、入らないまま削除に進まないため）。
-		giveUpAt := time.Now().Add(rvwGiveUp)
+		giveUpAt := time.Now().Add(testwait.GiveUp)
 		for tMsgCount(t, pool, conv) < 5 {
 			if time.Now().After(giveUpAt) {
-				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 5 件入りません", round, rvwGiveUp)
+				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 5 件入りません", round, testwait.GiveUp)
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
@@ -322,7 +323,7 @@ func TestPubSendWhileLeaving(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			deadline := time.Now().Add(rvwGiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
+			deadline := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない。削除・抜けるで必ずエラーになって先に終わる）
 			for time.Now().Before(deadline) {
 				if _, err := svc.Send(ctx, sender, c.wsID, conv, "送り続ける", tKey()); err != nil {
 					finalErr = err
@@ -331,10 +332,10 @@ func TestPubSendWhileLeaving(t *testing.T) {
 			}
 		}()
 		// 3 件入るまで待つ。見切り（合否ではない）を過ぎたら落とす。
-		giveUpAt := time.Now().Add(rvwGiveUp)
+		giveUpAt := time.Now().Add(testwait.GiveUp)
 		for tCount(t, pool, `SELECT count(*) FROM messages WHERE conversation_id = $1 AND user_id = $2`, conv, sender) < 3 {
 			if time.Now().After(giveUpAt) {
-				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 3 件入りません", round, rvwGiveUp)
+				t.Fatalf("%d 回目：見切り（合否ではない）の %v たっても 3 件入りません", round, testwait.GiveUp)
 			}
 			time.Sleep(2 * time.Millisecond)
 		}

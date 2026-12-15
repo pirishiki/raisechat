@@ -4,76 +4,75 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // テストの決まり：
 //   - DB は使わない。Hub だけを、設計書（機能定義書 2.1）と約束どおりに動かす。
-//   - 待つときは、必ず時間切れをつける。順番を sleep で決めない。
-//   - 「届かないこと」の確かめだけは、短く（300 ミリ秒）待つ。
+//   - 時間で待たない（要件定義書の Q-275）。Hub は、配る・閉じる・数えるを、呼んだ処理の中で
+//     全部済ませる作り（受け箱へは待たずに入れ、別に走る処理を持たない）なので、
+//     Publish・Unsubscribe・CloseSession・Shutdown が返った時点で結果は決まっている。
+//     だから「届いた」「届いていない」「閉じた」「開いている」は、その場で見る。
+//     （Hub が別に走る処理で配る作りに変わったら、ここの確かめは落ちる。そのときは目印で待つ形に直す。）
+//   - 別に走らせた処理の終わりを待つときだけ、testwait の見切りを使う（合否には使わない）。
 
-const (
-	waitLong = 3 * time.Second
-	waitNone = 300 * time.Millisecond
-)
-
-// recvEvent は、知らせを 1 つ受け取る。時間切れなら失敗にする。
+// recvEvent は、受け箱にもう入っている知らせを 1 つ取り出し、ほかに残っていないことも確かめる。
+// （同じ知らせを 2 回配るまちがいを見逃さないため。どの使い方も、配った直後にちょうど 1 つを取り出す場面。）
 func recvEvent(t *testing.T, s *Subscriber, label string) Event {
 	t.Helper()
+	var got Event
 	select {
-	case ev := <-s.Events():
-		return ev
-	case <-time.After(waitLong):
-		t.Fatalf("%s: 知らせが届きません", label)
+	case got = <-s.Events():
+	default:
+		t.Fatalf("%s: 知らせが受け箱に入っていません", label)
 	}
-	return Event{}
+	select {
+	case extra := <-s.Events():
+		t.Fatalf("%s: 知らせが 1 つより多く入っています（%+v のあとに %+v）", label, got, extra)
+	default:
+	}
+	return got
 }
 
-// wantNoEvent は、短い間、知らせが届かないことを確かめる。
+// wantNoEvent は、受け箱が空であることを確かめる。
 func wantNoEvent(t *testing.T, s *Subscriber, label string) {
 	t.Helper()
 	select {
 	case ev := <-s.Events():
 		t.Fatalf("%s: 届かないはずの知らせが届きました: %+v", label, ev)
-	case <-time.After(waitNone):
+	default:
 	}
 }
 
-// wantClosed は、線が閉じられて、理由が want であることを確かめる。
+// wantClosed は、線がもう閉じられていて、理由が want であることを確かめる。
 func wantClosed(t *testing.T, s *Subscriber, want CloseReason, label string) {
 	t.Helper()
 	select {
 	case <-s.Done():
-	case <-time.After(waitLong):
-		t.Fatalf("%s: 線が閉じられません", label)
+	default:
+		t.Fatalf("%s: 線が閉じられていません", label)
 	}
 	if got := s.Reason(); got != want {
 		t.Errorf("%s: Reason = %v、ほしいのは %v", label, got, want)
 	}
 }
 
-// wantOpen は、短い間、線が閉じられないことを確かめる。
+// wantOpen は、線がまだ閉じられていないことを確かめる。
 func wantOpen(t *testing.T, s *Subscriber, label string) {
 	t.Helper()
 	select {
 	case <-s.Done():
 		t.Fatalf("%s: 閉じてはいけない線が閉じられました（Reason = %v）", label, s.Reason())
-	case <-time.After(waitNone):
+	default:
 	}
 }
 
-// waitCount は、Count が want になるのを、時間切れつきで待つ。
-func waitCount(t *testing.T, h *Hub, want int, label string) {
+// wantCount は、今の Count が want であることを確かめる。
+func wantCount(t *testing.T, h *Hub, want int, label string) {
 	t.Helper()
-	deadline := time.Now().Add(waitLong)
-	for {
-		if h.Count() == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: Count = %d、ほしいのは %d", label, h.Count(), want)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if got := h.Count(); got != want {
+		t.Fatalf("%s: Count = %d、ほしいのは %d", label, got, want)
 	}
 }
 
@@ -225,7 +224,9 @@ func TestSlowSubscriberIsClosedAndOthersKeepReceiving(t *testing.T) {
 	received := make([]int64, 0, total)
 	var failure string
 
-	// 配る側。1 つ配るごとに、速い線が受け取るのを待つ（速い線の入れ物があふれないように）。
+	// 配る側。1 つ配るごとに、速い線から取り出す（速い線の入れ物があふれないように）。
+	// Publish が返った時点で受け箱に入っているので、その場で取り出す（待たない）。
+	// 別に走らせるのは、Publish が受け取らない線に引きずられて止まったときに、見切りで気づくため。
 	go func() {
 		defer close(finished)
 		for i := 1; i <= total; i++ {
@@ -233,8 +234,8 @@ func TestSlowSubscriberIsClosedAndOthersKeepReceiving(t *testing.T) {
 			select {
 			case ev := <-fast.Events():
 				received = append(received, ev.Seq)
-			case <-time.After(waitLong):
-				failure = fmt.Sprintf("%d 個目が速い線に届きません", i)
+			default:
+				failure = fmt.Sprintf("%d 個目が速い線に届いていません", i)
 				return
 			}
 		}
@@ -242,7 +243,7 @@ func TestSlowSubscriberIsClosedAndOthersKeepReceiving(t *testing.T) {
 
 	select {
 	case <-finished:
-	case <-time.After(10 * time.Second):
+	case <-testwait.After(): // 見切り（合否ではない）
 		t.Fatal("配る側が止まりました（受け取らない線に引きずられています）")
 	}
 	if failure != "" {
@@ -260,7 +261,7 @@ func TestSlowSubscriberIsClosedAndOthersKeepReceiving(t *testing.T) {
 
 	wantClosed(t, slow, ReasonSlow, "遅い線")
 	wantOpen(t, fast, "速い線")
-	waitCount(t, h, 1, "遅い線を外したあと")
+	wantCount(t, h, 1, "遅い線を外したあと")
 }
 
 // Shutdown は、全部閉じる。そのあとの Subscribe は、すぐ閉じた線を返す。Publish しても落ちない。
@@ -273,7 +274,7 @@ func TestShutdown(t *testing.T) {
 
 	wantClosed(t, a, ReasonShutdown, "a")
 	wantClosed(t, b, ReasonShutdown, "b")
-	waitCount(t, h, 0, "Shutdown のあと")
+	wantCount(t, h, 0, "Shutdown のあと")
 
 	late := h.Subscribe(3, "k3")
 	wantClosed(t, late, ReasonShutdown, "Shutdown のあとの Subscribe")
@@ -331,8 +332,8 @@ func TestConcurrentUse(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(): // 見切り（合否ではない）
 		t.Fatal("同時の呼び出しが終わりません（止まっています）")
 	}
-	waitCount(t, h, 0, "全部の線を外したあと")
+	wantCount(t, h, 0, "全部の線を外したあと")
 }

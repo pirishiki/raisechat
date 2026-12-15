@@ -16,6 +16,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -25,7 +26,7 @@ import (
 // newTestPool は、テスト用の DB につなぐ。テストが終わると閉じる（先に自分で閉じてもよい）。
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	pool, err := db.Open(ctx, testdb.URL(t))
 	if err != nil {
@@ -57,7 +58,7 @@ type testServerConfig struct {
 func newTestServer(t *testing.T, cfg testServerConfig) testServer {
 	t.Helper()
 	pool := newTestPool(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)

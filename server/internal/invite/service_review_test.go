@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
@@ -45,7 +46,7 @@ func lockSvc(t *testing.T) (*invite.Service, string) {
 // waitLocked は、app のつなぎが、鍵を待って止まるまで待つ。
 func waitLocked(t *testing.T, pool *pgxpool.Pool, app string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testwait.GiveUp)
 	for time.Now().Before(deadline) {
 		n := count(t, pool,
 			`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, app)
@@ -73,7 +74,7 @@ func finish(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(15 * time.Second):
+	case <-testwait.After():
 		t.Fatal("鍵が外れたのに、処理が終わらない")
 		return nil
 	}
@@ -217,8 +218,8 @@ func TestReviewCreateDoesNotWaitForJoiningMember(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 待ってしまったら、5 秒で打ち切って失敗にする。
-	ctx, cancel := context.WithTimeout(bg, 5*time.Second)
+	// 待ってしまったら、見切り（合否ではない）で打ち切って失敗にする。
+	ctx, cancel := context.WithTimeout(bg, testwait.GiveUp)
 	defer cancel()
 	if _, err := e.svc.Create(ctx, e.owner, e.wid, newKey(t)); err != nil {
 		t.Errorf("参加の途中の人がいる間の Create の err = %v、待たずに成功のはず", err)

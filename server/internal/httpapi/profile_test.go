@@ -17,9 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,6 +27,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/profile"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // かたまり 15（プロフィール）の受け口のテスト。根拠は設計書だけ：
@@ -1346,7 +1345,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 	t.Helper()
 	header := http.Header{}
 	header.Set("Cookie", cookieHeader(p.c))
-	dctx, dcancel := context.WithTimeout(context.Background(), lkmNoWaitGiveUp) // 見切り（合否ではない）
+	dctx, dcancel := context.WithTimeout(context.Background(), testwait.GiveUp) // 見切り（合否ではない）
 	defer dcancel()
 	url := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/ws?user=" + itoa(p.id)
 	conn, _, err := websocket.Dial(dctx, url, &websocket.DialOptions{HTTPHeader: header})
@@ -1369,7 +1368,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 			}
 		}
 	}()
-	deadline := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+	deadline := testwait.After() // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
@@ -1377,7 +1376,7 @@ func (e prfEnv) listen(t *testing.T, name string, p prfP) *prfListener {
 				return l
 			}
 		case <-deadline:
-			t.Fatalf("%s: hello が見切り（合否ではない）の 60 秒たっても届きません", name)
+			t.Fatalf("%s: hello が見切り（合否ではない）まで届きません", name)
 		}
 	}
 }
@@ -1396,7 +1395,7 @@ func (l *prfListener) flush() {
 // wantProfile は、profile（user_id が uid）が届くまで待つ。ping 以外のほかの知らせ（resync など）が先に来たら失敗。
 func (l *prfListener) wantProfile(t *testing.T, uid int64) {
 	t.Helper()
-	deadline := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+	deadline := testwait.After() // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
@@ -1412,7 +1411,7 @@ func (l *prfListener) wantProfile(t *testing.T, uid int64) {
 			t.Errorf("%s: 線が閉じられた", l.name)
 			return
 		case <-deadline:
-			t.Errorf("%s: profile(%d) が見切り（合否ではない）の 60 秒たっても届かない", l.name, uid)
+			t.Errorf("%s: profile(%d) が見切り（合否ではない）まで届かない", l.name, uid)
 			return
 		}
 	}
@@ -1421,22 +1420,24 @@ func (l *prfListener) wantProfile(t *testing.T, uid int64) {
 // prfMarker は、「目印」の知らせを全員に配り、その番号を返す（番号は呼ぶたびに違う負の数）。
 // 知らせは線ごとに届いた順に並ぶので、目印より前に配られた知らせは、目印が届いた時点で全部届いている。
 func (e prfEnv) prfMarker() int64 {
-	marker := -atomic.AddInt64(&edxMarkerSeq, 1)
-	e.hub.Broadcast(realtime.Event{Type: realtime.TypeChannels, ConversationID: marker})
-	return marker
+	return rtBroadcastMarker(e.hub)
 }
 
 // untilMarker は、目印 marker が届くまで読み、その前に来た ping・目印以外の知らせを返す。
+// ほかの目印（前の場面で配って、この線では読まなかったもの）は、知らせとして数えずに読み飛ばす。
 // 時間では決めない（Q-268）：目印が届けば「来なかった」と言える。見切りは、止まりつづけないためだけのもの。
 func (l *prfListener) untilMarker(t *testing.T, marker int64) []prfEvent {
 	t.Helper()
 	var got []prfEvent
-	giveUp := time.After(lkmNoWaitGiveUp) // 見切り（合否ではない）
+	giveUp := testwait.After() // 見切り（合否ではない）
 	for {
 		select {
 		case ev := <-l.ch:
 			if ev.Type == realtime.TypeChannels && ev.ConversationID == marker {
 				return got
+			}
+			if ev.Type == realtime.TypeChannels && ev.ConversationID < 0 {
+				continue // ほかの目印（本物の会話の番号は正の数）
 			}
 			if ev.Type != realtime.TypePing {
 				got = append(got, ev)
@@ -1445,7 +1446,7 @@ func (l *prfListener) untilMarker(t *testing.T, marker int64) []prfEvent {
 			t.Errorf("%s: 目印を待っている間に線が閉じられた", l.name)
 			return got
 		case <-giveUp:
-			t.Errorf("%s: 目印が見切り（合否ではない）の 60 秒たっても届かない", l.name)
+			t.Errorf("%s: 目印が見切り（合否ではない）まで届かない", l.name)
 			return got
 		}
 	}
@@ -1658,14 +1659,14 @@ func TestProfileRaceUploads(t *testing.T) {
 		case <-entered:
 		case ra := <-resA:
 			t.Fatalf("A が置き場の手前で止まる前に返事をしました: %d（%s）", ra.Code, ra.Body.String())
-		case <-time.After(30 * time.Second):
+		case <-testwait.After():
 			// 落とす前に、A を放して返事を待つ（テストが終わったあとに、裏の流れが t を使わないように）。
 			close(release)
 			select {
 			case <-resA:
-			case <-time.After(30 * time.Second):
+			case <-testwait.After():
 			}
-			t.Fatal("A が 30 秒たっても置き場の手前に着きません")
+			t.Fatal("A が見切り（合否ではない）まで置き場の手前に着きません")
 		}
 		b := e.mustUpload(t, p, prfJPEG(20, 20))
 		// 片づけが A の名前を処理した（ファイルはまだないので、消すものがないまま行を外した）のと同じにする。
@@ -1710,7 +1711,7 @@ func TestProfileRaceUploads(t *testing.T) {
 				select {
 				case <-results:
 					received++
-				case <-time.After(30 * time.Second):
+				case <-testwait.After():
 					received = n
 				}
 			}
@@ -1723,8 +1724,8 @@ func TestProfileRaceUploads(t *testing.T) {
 			case r := <-results:
 				received++
 				fail("%d 人目が置き場の手前で止まる前に返事をしました: %d（%s）", got+1, r.Code, r.Body.String())
-			case <-time.After(30 * time.Second):
-				fail("30 秒たっても、置き場の手前に着いたのが %d 人です（%d 人のはず）", got, n)
+			case <-testwait.After():
+				fail("見切り（合否ではない）まで待っても、置き場の手前に着いたのが %d 人です（%d 人のはず）", got, n)
 			}
 		}
 		// 5 人目は、待たずに断る。行もファイルも作らない。
