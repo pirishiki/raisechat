@@ -1,6 +1,7 @@
 import { parseAst } from 'rolldown/parseAst'
 import { describe, expect, it } from 'vitest'
 import { NOT_USER_KEY_KINDS, USER_KEY_KINDS } from '../lib/tabMemory.ts'
+import { inertBreaks } from './inertBreaks.ts'
 import { NEXT_PR_TITLES } from './nextPr.ts'
 
 // 画面のコードの書き方の決まりを、機械で確かめるテスト。
@@ -1115,19 +1116,29 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     }
     return calls
   }
-  // 2 つ目の引数が、いつも偽になる式か。名前（変数・プロパティ）を、いろいろな値（true・false・null・0・1・空の文字・式の中の文字）に
-  // 置きかえて実際に計算し、どの組み合わせでも偽なら「いつも偽」。
-  // 名前が同じファイルの const 名前 = 式 なら、その式に置きかえてから計算する（const NEVER = false を渡す、を拾う）。
-  // 知らない関数を呼ぶ式・名前が 4 つより多い式は、計算しない（いつも偽とは言えない）。
+  // 2 つ目の引数が、いつも偽になる式か。名前（変数・プロパティ）を、いろいろな値に置きかえて実際に計算し、
+  // どの組み合わせでも偽なら「いつも偽」。値は、true・false・null・undefined・0・1・2・-1・空の文字と、
+  // 式の中の文字・数（とその前後の数）。式の中の数・文字でだけ真になる式（count > 1・x === 5・mode === 'a'）も、正しく真になる。
+  // 名前が同じファイルの一番外の const 名前 = 式（1 行で終わるもの）なら、その式に置きかえてから計算する（const NEVER = false を渡す、を拾う）。
+  // 計算しないもの（いつも偽とは言えない、とする）：知らない関数を呼ぶ・[ ] で読む・?. ・テンプレートの ${…}・=>・new を含む式、
+  // 名前が 4 つより多い式。どの組み合わせも計算できなかった式。
   const KEEP_WORDS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'void', 'typeof', 'Boolean', 'Number', 'String'])
+  const NOT_EVALUATED = /\[|\?\.|\$\{|=>|\bnew\b/
   const isFixed = (arg: string, fileCode = ''): boolean => {
     // 型の書き足し（as boolean）を外す。
     let expr = arg.replace(/\bas\s+[A-Za-z_$][\w$.<>[\]]*/g, '')
-    // 同じファイルの const 名前 = 式 を、1 回だけ置きかえる。
+    // 同じファイルの一番外の const 名前 = 式（1 行で終わるもの）を、1 回だけ置きかえる。
+    // 次の行が演算子で続く（const X = false\n  || y）・行の終わりが演算子の式は、置きかえない（1 行目だけでは値が決まらない）。
     expr = expr.replace(/\b[A-Za-z_$][\w$]*\b/g, (name) => {
-      const found = new RegExp(String.raw`\bconst\s+${name}\s*(?::[^=]+)?=\s*([^;\n]+)`).exec(fileCode)
-      return found === null || KEEP_WORDS.has(name) ? name : `(${found[1].trim()})`
+      if (KEEP_WORDS.has(name)) return name
+      const found = new RegExp(String.raw`^const\s+${name}\s*(?::[^=\n]+)?=\s*([^;\n]+);?[ \t]*\n?([^\n]*)`, 'm').exec(fileCode)
+      if (found === null) return name
+      const value = found[1].trim()
+      const next = found[2].trim()
+      if (/(?:[|&?:+\-*/%<>=!,(]|\.)$/.test(value) || /^(?:[|&?:+\-*/%<>=.]|\?\?)/.test(next)) return name
+      return `(${value})`
     })
+    if (NOT_EVALUATED.test(expr)) return false
     // 文字列と、そのほかに分ける。
     const parts: { text: string; isString: boolean }[] = []
     for (let i = 0; i < expr.length; i++) {
@@ -1147,6 +1158,7 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     }
     const NAME = /(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*/g
     const names = new Set<string>()
+    const numbers = new Set<string>()
     for (const part of parts.filter((p) => !p.isString)) {
       for (const m of part.text.matchAll(NAME)) {
         const name = m[0].replace(/\s+/g, '')
@@ -1155,24 +1167,32 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
         if (/^\s*\(/.test(part.text.slice((m.index ?? 0) + m[0].length))) return false
         names.add(name)
       }
+      for (const m of part.text.matchAll(/(?<![\w$.])\d+(?:\.\d+)?/g)) {
+        const n = Number(m[0])
+        for (const v of [n, n + 1, n - 1, -n]) numbers.add(String(v))
+      }
     }
     if (names.size > 4) return false
-    const values = ['true', 'false', 'null', '0', '1', "''", ...parts.filter((p) => p.isString).map((p) => p.text)]
+    const values = ['true', 'false', 'null', 'undefined', '0', '1', '2', '-1', "''", ...numbers, ...parts.filter((p) => p.isString).map((p) => p.text)]
     const list = [...names]
     const combos = (n: number): string[][] => (n === 0 ? [[]] : combos(n - 1).flatMap((rest) => values.map((v) => [...rest, v])))
+    let evaluated = 0
     for (const combo of combos(list.length)) {
       const filled = parts
         .map((p) => (p.isString ? p.text : p.text.replace(NAME, (m) => { const at = list.indexOf(m.replace(/\s+/g, '')); return at < 0 ? m : combo[at] })))
         .join('')
+      let result: unknown
       try {
-        // eslint-disable-next-line no-new-func -- 自分たちのコードの短い式を、検査のために計算するだけ。
-        if (new Function(`return (${filled})`)()) return false
+        // 自分たちのコードの短い式（名前は値に置きかえ済み・関数の呼び出しや [ ] を含まない）を、検査のために計算するだけ。
+        result = new Function(`return (${filled})`)()
       } catch {
-        // 計算できない（書き方が読めない）：いつも偽とは言えない。
-        return false
+        // この組み合わせでは計算できない（null.x など）：この組み合わせだけ飛ばす。
+        continue
       }
+      evaluated += 1
+      if (result) return false
     }
-    return true
+    return evaluated > 0
   }
   const modalFiles = Object.entries(allSources).filter(
     ([path, text]) => path !== '../lib/useInertOutside.ts' && (code(text).match(MODAL) ?? []).length > 0,
@@ -1205,6 +1225,23 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     expect(problems).toEqual([])
   })
 
+  it('見張りを外した所（allowInertBreak）は、全部 test/inertBreaks.ts の表に理由つきで載っている', () => {
+    const testFiles = import.meta.glob<string>(['../**/*.test.tsx', '../**/*.test.ts'], { query: '?raw', import: 'default', eager: true })
+    const calls: Record<string, number> = {}
+    for (const [path, text] of Object.entries(testFiles)) {
+      const count = (codeOnly(text).match(/\ballowInertBreak\(/g) ?? []).length
+      if (count > 0) {
+        calls[path.replace(/^\.\.\//, '')] = count
+      }
+    }
+    const listed: Record<string, number> = {}
+    for (const b of inertBreaks) {
+      listed[b.file] = (listed[b.file] ?? 0) + 1
+    }
+    expect(calls).toEqual(listed)
+    expect(inertBreaks.filter((b) => b.why.trim() === '')).toEqual([])
+  })
+
   it('useInertOutside は呼ぶだけにする（別の名前に入れて呼ぶと、①② で数えられない）', () => {
     const aliased = Object.entries(allSources)
       .filter(([path]) => path !== '../lib/useInertOutside.ts')
@@ -1220,13 +1257,22 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
 
   it('閉じたあとにフォーカスを戻す印は、窓の閉じる処理（onClose）だけが立てる（印が残ったまま次に開かない）', () => {
     // 印を捨てる行はない（通る道がない）。その前提を、ここで守る：印を立てる所を増やさない・閉じる処理をほかから呼ばない。
+    // 印への代入（=・||=・&&=・??=）を全部数える。立てる所 1 つと、閉じた書き直しで消す所（= false）1 つだけ。
+    const assigns = (text: string, ref: string) =>
+      [...text.matchAll(new RegExp(String.raw`\b${ref}\.current\s*((?:\|\||&&|\?\?)?=)(?!=)\s*([^\n;]*)`, 'g'))].map((m) => `${m[1]} ${m[2].trim()}`)
     const ws = code(allSources['../pages/WorkspacePage.tsx'] ?? '')
-    expect(ws.match(/\bcloseStartDm\b/g)?.length, 'closeStartDm は、定義と StartDmDialog の onClose だけ').toBe(2)
-    expect(ws).toMatch(/onClose=\{closeStartDm\}/)
-    expect(ws.match(/\bstartDmReturnRef\.current\s*=\s*true\b/g)?.length).toBe(1)
+    expect(assigns(ws, 'startDmReturnRef').sort()).toEqual(['= false', '= true'])
     expect(ws).toMatch(/const closeStartDm = useCallback\(\(\) => \{\s*startDmReturnRef\.current = true/)
+    // closeStartDm を使ってよい所：定義・依存の一覧（[…]）・StartDmDialog の onClose（そのまま渡す・関数で包む）。
+    const outside = [...ws.matchAll(/\bcloseStartDm\b/g)].filter((m) => {
+      const before = ws.slice(Math.max(0, (m.index ?? 0) - 40), m.index)
+      const lineBefore = before.slice(before.lastIndexOf('\n') + 1)
+      return !/const\s+$/.test(before) && !/onClose=\{\s*(?:\(\)\s*=>\s*)?$/.test(before) && !/\[[^\]]*$/.test(lineBefore)
+    })
+    expect(outside.length, 'closeStartDm は、定義・依存の一覧・StartDmDialog の onClose だけで使う').toBe(0)
+    expect(ws).toMatch(/onClose=\{\s*(?:\(\)\s*=>\s*)?closeStartDm/)
     const ma = code(allSources['../messages/MessageAttachments.tsx'] ?? '')
-    expect(ma.match(/\breturnToOpenerRef\.current\s*=(?!=)\s*(?!\s|false\b)/g)?.length).toBe(1)
+    expect(assigns(ma, 'returnToOpenerRef').sort()).toEqual(['= !vanished', '= false'])
     expect(ma).toMatch(/onClose=\{\(vanished\) => \{\s*returnToOpenerRef\.current = !vanished/)
   })
 
@@ -1263,7 +1309,9 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
       'useInertOutside(a, Boolean(false))',
       'useInertOutside(a, NEVER)',
     ]
-    const fileWithConst = 'const NEVER = false\n'
+    // 一番外の const NEVER は拾う。OTHER_CONST = 5 は、5 と比べる式を真にできる。LATER は次の行で続くので置きかえない。
+    // 関数の中の const open = false（一番外でない）は、引数の open に当てない。
+    const fileWithConst = 'const NEVER = false\nconst OTHER_CONST = 5\nconst LATER = false\n  || later\nfunction f() {\n  const open = false\n}\n'
     expect(fixed.filter((call) => !isFixed(inertCalls(call)[0][1] ?? 'x', fileWithConst))).toEqual([])
     const live = [
       'useInertOutside(a, open)',
@@ -1275,6 +1323,20 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
       'useInertOutside(a, true)',
       'useInertOutside(a, props.open)',
       'useInertOutside(a, isOpen(x))',
+      'useInertOutside(a, count > 1)',
+      'useInertOutside(a, n >= 2)',
+      'useInertOutside(a, items.length > 1)',
+      'useInertOutside(a, x === 2)',
+      'useInertOutside(a, x == 5)',
+      'useInertOutside(a, x === -1)',
+      'useInertOutside(a, x === undefined)',
+      'useInertOutside(a, typeof x === "undefined")',
+      'useInertOutside(a, x?.y)',
+      'useInertOutside(a, mode === OTHER_CONST)',
+      'useInertOutside(a, LATER)',
+      'useInertOutside(a, open)',
+      'useInertOutside(a, `${x}` === "1")',
+      "useInertOutside(a, a['constructor'])",
     ]
     expect(live.filter((call) => isFixed(inertCalls(call)[0][1], fileWithConst))).toEqual([])
     expect(inertCalls('useInertOutside(dialogRef)')).toEqual([['dialogRef']])

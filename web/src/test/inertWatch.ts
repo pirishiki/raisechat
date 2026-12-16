@@ -80,8 +80,36 @@ let problems: string[] = []
 // わざと決まりを外すテストの理由（allowInertBreak）。あれば、そのテストでは記録を落とす理由にしない。
 let allowedReason: string | null = null
 // 窓が画面に出た順の番号（一番あとに出た窓＝いちばん上の窓を見分ける）。
+// 画面の変化の知らせ（足された要素・aria-modal の付け直し）が届いた順に付ける（画面の上での並び順ではない）。
 const shownOrder = new WeakMap<Element, number>()
 let shownCount = 0
+
+function markShown(el: Element): void {
+  shownCount += 1
+  shownOrder.set(el, shownCount)
+}
+
+// 知らせを届いた順に読み、足された窓に番号を付ける。aria-modal が外れた・true でなくなった窓は、番号を消す
+// （同じ要素に付け直したら、番号がないので、次に見たときに新しい番号＝いちばん上になる。下の checkNow）。
+function recordShown(records: MutationRecord[]): void {
+  for (const record of records) {
+    if (record.type === 'attributes' && record.attributeName === 'aria-modal' && record.target instanceof Element) {
+      if (record.target.getAttribute('aria-modal') !== 'true') {
+        shownOrder.delete(record.target)
+      }
+      continue
+    }
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) {
+        continue
+      }
+      const dialogs = [...(node.matches('[aria-modal="true"]') ? [node] : []), ...node.querySelectorAll('[aria-modal="true"]')]
+      for (const dialog of dialogs) {
+        markShown(dialog)
+      }
+    }
+  }
+}
 
 function note(problem: string): void {
   if (!problems.includes(problem)) {
@@ -101,9 +129,9 @@ function checkNow(): void {
   // 下の窓が inert なのは正しい（上の窓の後ろ）。窓が 2 つあると「窓がないのに inert」では見つからないので、別に見る。
   let top: HTMLElement | null = null
   for (const dialog of document.querySelectorAll<HTMLElement>('[aria-modal="true"]')) {
+    // 見張りを始める前からあった窓（知らせが来ていない）は、いま見つけた順に付ける。
     if (!shownOrder.has(dialog)) {
-      shownCount += 1
-      shownOrder.set(dialog, shownCount)
+      markShown(dialog)
     }
     if (top === null || (shownOrder.get(dialog) ?? 0) > (shownOrder.get(top) ?? 0)) {
       top = dialog
@@ -129,12 +157,17 @@ function checkNow(): void {
 
 // 画面が変わったら、見る。useInertOutside 自身の見張り（あとから足された要素を inert にする）の知らせが、
 // 同じ回に先に動くよう、1 つあとに回してから見る。
-const watcher = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => queueMicrotask(checkNow))
+const watcher = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
+        recordShown(records)
+        queueMicrotask(checkNow)
+      })
 
 const plainFocus = HTMLElement.prototype.focus
 const plainSvgFocus = SVGElement.prototype.focus
 // 本物のブラウザーで、inert の中の要素に届かない出来事（押す・乗せる・指で触る・転がす・引きずる・打つ・貼る）。
 // 打つ・貼るは、ふつうはフォーカスが置けないので届かない（fireEvent で直接送ったときも、本物と同じく届かない形にする）。
+// 本物のブラウザーで確かめていないこと：すでにマウスが乗っていた要素が inert になったとき、離れる出来事（mouseleave など）が
+// 届くか。いまの画面に、離れる出来事で動く処理はない（ホバーの見た目は CSS だけ）。足すときは、本物のブラウザー（Playwright）で確かめる。
 const BLOCKED_EVENTS = [
   'click',
   'dblclick',
@@ -160,6 +193,22 @@ const BLOCKED_EVENTS = [
   'wheel',
   'dragstart',
   'drop',
+  'drag',
+  'dragenter',
+  'dragover',
+  'dragleave',
+  'dragend',
+  'touchcancel',
+  'pointercancel',
+  'change',
+  'submit',
+  'select',
+  'selectstart',
+  'cut',
+  'copy',
+  'compositionstart',
+  'compositionupdate',
+  'compositionend',
   'keydown',
   'keyup',
   'keypress',
@@ -198,8 +247,11 @@ export function installInertRules(): void {
 }
 
 // わざと決まりを外すテスト（本物のブラウザーで、決まりを破って正しい場面）で、理由を書いて呼ぶ。そのテストだけ、記録で落とさない。
-// 呼んだら、理由をテストの名前か表（focusScenes.test.tsx と同じく）に書く。
+// 呼んだ所は、全部 test/inertBreaks.ts の表に、理由つきで載せる（rules.test.ts が数えて確かめる）。
 export function allowInertBreak(reason: string): void {
+  if (reason.trim() === '') {
+    throw new Error('allowInertBreak には、見張りを外す理由を書いてください')
+  }
   allowedReason = reason
 }
 

@@ -738,11 +738,48 @@ describe('機能定義書 2.4 U-06・U-07', () => {
 
 // at：新しいメッセージを届けるときに開いておく画面（後ろに会話が出ている画面。省くと、その行のふだんの画面）。
 // 「DM を始める」の窓のふだんの画面（/w/3）には会話が出ていないので、会話を開いた広い幅の画面で開く（後ろに本当に足されるように）。
+// スレッドの列の画像を大きく見る幕（本流と同じ部品の、もう 1 つの置き場所）。返信 1 に画像を付ける。
+function withThreadImage(mw: MobileWorld) {
+  installBrowserStubs()
+  const thread = mw.w.thread
+  if (thread === null) {
+    throw new Error('スレッドがない')
+  }
+  thread.replies = thread.replies.map((r, i) =>
+    i === 0
+      ? ({
+          ...r,
+          reactions: [],
+          mentions: [],
+          mentions_channel: false,
+          reply_mentions_me: false,
+          attachments: [{ id: 102, kind: 'image', content_type: 'image/png', size_bytes: 1234, file_name: 'reply.png', width: 640, height: 360 }],
+        } as typeof r)
+      : r,
+  )
+}
+const threadViewerBtn = () => screen.findByRole('button', { name: 'reply.png を大きく見る' })
+const threadViewer: Ov = {
+  row: '画像を大きく見る（スレッドの列）',
+  path: '/w/3/c/8?thread=2',
+  heading: '# random',
+  prepare: withThreadImage,
+  ready: threadViewerBtn,
+  open: async (s) => {
+    await s.user.click(await threadViewerBtn())
+    await screen.findByRole('dialog', { name: /^reply\.png/ })
+  },
+  isOpen: () => screen.queryByRole('dialog', { name: /^reply\.png/ }) !== null,
+  trigger: () => screen.queryByRole('button', { name: 'reply.png を大きく見る' }),
+}
+
 const MODAL_ROWS: { ov: Ov; conv: number; narrow: boolean; at?: string }[] = [
   { ov: delMsg, conv: 8, narrow: true },
   { ov: membersWin, conv: 11, narrow: true },
   { ov: viewer, conv: 8, narrow: true },
   { ov: dmWin, conv: 8, narrow: false, at: '/w/3/c/8' },
+  // 広い幅で、本流とスレッドの列が並ぶ画面（新しいメッセージは、後ろの本流に出る）。
+  { ov: threadViewer, conv: 8, narrow: false },
 ]
 
 const openModal = () => {
@@ -811,6 +848,15 @@ describe('窓の後ろは押せないまま（Q-336）', () => {
       await expectLoginScreen()
       expect(ov.isOpen()).toBe(false)
       expect(inertLeft()).toBe(0)
+    })
+
+    it(`${ov.row} × タブに戻った（開いたままの古い画面。読み直す）：後ろは押せないまま、閉じたら inert は残らない`, async () => {
+      const s = await openOv(ov, { narrow })
+      await connect()
+      await returnToTab()
+      await waitFor(() => expect(ov.isOpen()).toBe(true))
+      expect(reachableOutside(openModal())).toEqual([])
+      await closeAndExpectNoInert(ov, s)
     })
 
     it(`${ov.row} × ほかのタブでログアウト：ログインの画面に inert は残らない`, async () => {

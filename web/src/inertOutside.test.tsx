@@ -293,3 +293,91 @@ describe('窓の後ろを止める決まりの見張り（test/inertWatch.ts）'
     cleanup()
   })
 })
+
+// 見張りを外した所（allowInertBreak を呼んだテスト）の表は test/inertBreaks.ts。表と呼び出しの数の突き合わせは rules.test.ts
+// （テストのファイルは、自分自身をファイルの一覧に入れられないため）。
+
+describe('窓の後ろを止める決まりの見張り（続き）', () => {
+  const takeProblems = () => {
+    const found = finishInertWatch()
+    startInertWatch()
+    return found ?? ''
+  }
+
+  it('見張りを外す理由が空なら、落とす', () => {
+    expect(() => allowInertBreak('  ')).toThrow('理由')
+  })
+
+  it('じかに付けた mouseenter・pointerenter（React を通さない）も、inert の中には届かない', () => {
+    const got: string[] = []
+    render(
+      <main>
+        <button type="button">後ろ</button>
+        <Dialog name="窓" />
+      </main>,
+    )
+    const back = screen.getByRole('button', { name: '後ろ' })
+    back.addEventListener('mouseenter', () => got.push('mouseenter'))
+    back.addEventListener('pointerenter', () => got.push('pointerenter'))
+    back.dispatchEvent(new MouseEvent('mouseenter'))
+    back.dispatchEvent(new MouseEvent('pointerenter'))
+    expect(got).toEqual([])
+  })
+
+  it('inert の中の入力欄は、change・submit も届かない', () => {
+    const got: string[] = []
+    render(
+      <main>
+        <form
+          aria-label="後ろの書く所"
+          onSubmit={(e) => {
+            e.preventDefault()
+            got.push('submit')
+          }}
+        >
+          <input aria-label="後ろの欄" onChange={() => got.push('change')} />
+        </form>
+        <Dialog name="窓" />
+      </main>,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: '後ろの欄' }), { target: { value: 'a' } })
+    fireEvent.submit(screen.getByRole('form', { name: '後ろの書く所' }))
+    expect(got).toEqual([])
+  })
+
+  it('同じ窓に aria-modal を付け直したら、その窓がいちばん上になる（前の番号を残さない）', async () => {
+    render(
+      <main>
+        <div role="dialog" aria-modal="true" aria-label="窓 1">
+          1
+        </div>
+        <div role="dialog" aria-modal="true" aria-label="窓 2">
+          2
+        </div>
+      </main>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    takeProblems()
+    const first = screen.getByRole('dialog', { name: '窓 1' })
+    // 窓 1 を閉じて開き直した（同じ要素）。いま上は窓 1 なので、窓 1 が inert なら記録される。
+    await act(async () => {
+      first.setAttribute('aria-modal', 'false')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      first.setAttribute('aria-modal', 'true')
+      first.setAttribute('inert', '')
+      await Promise.resolve()
+    })
+    expect(takeProblems()).toContain('いちばん上の窓')
+    cleanup()
+  })
+
+  it('窓を開いたまま終わるテストは、決まりを守っていれば落とさない（テストの終わりの判定）', () => {
+    render(<Host />)
+    act(() => ctl.setOpen(true))
+    expect(takeProblems()).toBe('')
+  })
+})

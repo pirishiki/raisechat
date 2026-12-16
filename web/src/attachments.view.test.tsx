@@ -274,6 +274,19 @@ describe('画像を大きく見る（S-05「画像を大きく見る」）', () 
     expect(bigButton('b.png')).toHaveFocus()
   })
 
+  it('[V16b] 前・次で別の画像へ移ってから閉じても、フォーカスは最初に押した画像のボタンへ戻る（窓を開いたボタンへ戻す）', async () => {
+    const user = userEvent.setup()
+    await open([amk(1, [A, B])])
+    await openViewer(user, 'a.png')
+    await user.keyboard('{ArrowRight}')
+    await screen.findByRole('dialog', { name: /^b\.png/ })
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(bigButton('a.png')).toHaveFocus()
+  })
+
   it('[V17] 「閉じる」で閉じる。フォーカスは、開いた画像のボタンへ', async () => {
     const user = userEvent.setup()
     await open([amk(1, [A, B])])
