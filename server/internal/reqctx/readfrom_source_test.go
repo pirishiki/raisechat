@@ -84,7 +84,9 @@ func TestWatchReadFromSource(t *testing.T) {
 					t.Errorf("Error = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
 				}
 			})
-			t.Run("相手が去って、元の失敗が context.Canceled を含む → Error なし", func(t *testing.T) {
+			// 起きない：「置き場の読みが打ち切られた（Canceled を含む）× 相手がいる」。
+			// 設計書（D6 の表）が「相手がいれば読みは打ち切られない」とするので、テストにしない。
+			t.Run("相手が去って、元の失敗が context.Canceled を含む → Info 1 つ・Error なし", func(t *testing.T) {
 				lg := testlog.Capture(t)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
@@ -93,7 +95,67 @@ func TestWatchReadFromSource(t *testing.T) {
 				if n := len(lg.AtLevel(slog.LevelError)); n != 0 {
 					t.Errorf("相手が去っただけなのに Error が %d 件\n%s", n, lg.Dump())
 				}
+				if n := len(lg.Find(slog.LevelInfo, msgWriteFail)); n != 1 {
+					t.Errorf("Info「%s」= %d 件、ほしいのは 1 件\n%s", msgWriteFail, n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 1 {
+					t.Errorf("Info の総数 = %d 件、ほしいのは 1 件（二重に書かない）\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelWarn)); n != 0 {
+					t.Errorf("Warn が %d 件\n%s", n, lg.Dump())
+				}
 			})
+			t.Run("相手が去って、元の失敗が context.DeadlineExceeded を含む → Info 1 つ・Error なし", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				src := &failingSource{err: fmt.Errorf("置き場を読めません: %w", context.DeadlineExceeded), onFail: cancel}
+				run(t, k.mk(false), ctx, src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 0 {
+					t.Errorf("Error が %d 件\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 1 {
+					t.Errorf("Info の総数 = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
+				}
+			})
+			t.Run("相手が去っていて、元の失敗が打ち切りを含まない故障 → Error 1 つ（故障を隠さない）", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				src := &failingSource{err: errors.New("置き場が壊れた"), onFail: cancel}
+				run(t, k.mk(false), ctx, src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 1 {
+					t.Errorf("Error = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
+				}
+			})
+			t.Run("相手が去っていて、元の失敗が打ち切りと別の故障の両方を含む（errors.Join）→ 打ち切りを含むので Error なし・Info 1 つ", func(t *testing.T) {
+				// 決まりの文は「エラーに打ち切りが含まれ、かつ相手が去った」だけを書かない側にする。両方を含むときも「含む」。
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				src := &failingSource{err: errors.Join(errors.New("置き場が壊れた"), context.Canceled), onFail: cancel}
+				run(t, k.mk(false), ctx, src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 0 {
+					t.Errorf("Error が %d 件\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 1 {
+					t.Errorf("Info の総数 = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
+				}
+			})
+			t.Run("相手が去って、相手へ書けない → Info 1 つ・Error なし", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				src := &failingSource{err: io.EOF, onFail: cancel}
+				run(t, k.mk(true), ctx, src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 0 {
+					t.Errorf("Error が %d 件\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 1 {
+					t.Errorf("Info の総数 = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
+				}
+			})
+			// 起きない：「相手へ書けない × 相手がいる」。書けないのは相手がいなくなった印なので、設計書（D6 の表）が「起きない」とする。
 			t.Run("書く側の失敗 → Info（Error なし）", func(t *testing.T) {
 				lg := testlog.Capture(t)
 				run(t, k.mk(true), context.Background(), &failingSource{err: io.EOF})

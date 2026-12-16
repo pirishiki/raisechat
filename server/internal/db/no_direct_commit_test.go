@@ -75,7 +75,7 @@ var (
 		{"internal/db/tx.go", "windowErr", 2, "確定の入り口：自分の 15 秒の期限が切れたかを見る（相手の判定ではない）"},
 		{"internal/httpapi/realtime.go", "realtimeHandlers.serve", 3, "乗っ取ったあとの線の見張り：線が閉じると切れる札を見る（呼び出しの札は乗っ取ったあとは切れない。機能定義書 2.5）"},
 		{"internal/message/attachment.go", "Service.Upload", 2, "置き場に入れる途中で切られたら、打ち切りのエラーのまま行を消して返す流れの判定"},
-		{"internal/message/cleanup.go", "Service.processFileDeletions", 2, "定期的な片づけを止める合図のあとは、置き場から消しに行かず、Warn も書かない（止めるときに Warn が並ばない）"},
+		{"internal/message/cleanup.go", "Service.processFileDeletions", 1, "定期的な片づけを止める合図のあとは、置き場から消しに行かない（Warn を書かないのは reqctx.WatchStop と LogFailure の入り口に任せる）"},
 		{"internal/message/cleanup.go", "Service.runFileDeletions", 1, "定期的な片づけを止める合図"},
 		{"internal/message/cleanup.go", "Service.runUnsentCleanup", 4, "定期的な片づけを止める合図"},
 		{"internal/message/cleanup.go", "cleanupLoop", 3, "定期的な片づけを止める合図"},

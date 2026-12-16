@@ -54,7 +54,7 @@ func stateOf(ctx context.Context) *state {
 }
 
 // ClientGone は、Watch が入れた呼び出しの札が打ち切られたか（相手がいなくなったか）を返す。
-// Watch を通っていない札（定期的な片づけ・サーバーの起動）は、いつも false。
+// Watch・WatchStop を通っていない札（サーバーの起動など）は、いつも false。WatchStop を通った定期的な処理の札は、止める合図が来たら true。
 func ClientGone(ctx context.Context) bool {
 	st := stateOf(ctx)
 	if st == nil {
@@ -102,6 +102,26 @@ func isDetached(ctx context.Context) bool {
 	return v
 }
 
+// WatchStop は、定期的な処理（片づけのループ）の札に、サーバーを止める合図の札を「呼び出しの札」として入れる。
+// これで ClientGone は「止める合図が来たか」を返し、LogFailure は、止める合図で打ち切られた失敗を書かない
+// （呼び出しの相手がいなくなったときと同じ扱い。機能定義書 2.5）。止める合図とは別の原因の失敗（置き場の故障など）は、
+// 合図と重なっても書く。すでに Watch・WatchStop を通った札は、そのまま返す（何回呼んでも同じ）。
+func WatchStop(ctx context.Context) context.Context {
+	if stateOf(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, stateKey, &state{req: ctx})
+}
+
+// causedByCancel は、err の原因が呼び出しの札（定期的な処理では止める合図）の打ち切りかを返す。
+// 「打ち切りが原因か」の判定はここだけ（LogFailure と、返事を流す途中の読み取りの失敗が使う）。
+//
+//	原因が打ち切り ＝ 札が打ち切られない札でない ＆ 相手がいなくなった ＆ err が context.Canceled か DeadlineExceeded を含む
+func causedByCancel(ctx context.Context, err error) bool {
+	return err != nil && !isDetached(ctx) && ClientGone(ctx) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
 // LogFailure は、Error・Warn を書くただ 1 つの口。
 // 書かないのは、エラーの原因が呼び出しの札の打ち切りのときだけ（見張りの Info に任せる）。
 //
@@ -110,8 +130,7 @@ func isDetached(ctx context.Context) bool {
 // 打ち切られない札は相手が去っても切れないので、その札で切れたならサーバーの期限が原因（書く）。
 // 確定の本当の失敗・Redis の故障など、原因がほかにあるときは、相手がいなくても書く（故障を隠さない）。
 func LogFailure(ctx context.Context, level slog.Level, msg string, err error, args ...any) {
-	if err != nil && !isDetached(ctx) && ClientGone(ctx) &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+	if causedByCancel(ctx, err) {
 		return
 	}
 	if err != nil {
@@ -253,11 +272,12 @@ func (ww *watchWriter) ReadFrom(src io.Reader) (int64, error) {
 		n, err = io.Copy(writerOnly{ww}, rs)
 	}
 	if err != nil {
-		if rs.err != nil && errors.Is(err, rs.err) {
-			// 流している途中で、読む側が失敗した（置き場の故障など）。本当の故障なので Error を書く
-			// （相手がいなくなって読みが打ち切られたのなら、LogFailure が書かない）。
+		if rs.err != nil && errors.Is(err, rs.err) && !causedByCancel(ww.ctx, err) {
+			// 流している途中で、読む側が失敗した（置き場の故障など）。本当の故障なので Error を書く。
 			LogFailure(ww.ctx, slog.LevelError, "返事を流している途中で、元を読めなくなりました", err)
 		} else {
+			// 書く側の失敗、または相手がいなくなって読みが打ち切られた。どちらも返事を書き終える前に相手が去ったので、
+			// 見張りの Info を 1 つ残す（Error は書かない。機能定義書 2.5）。
 			ww.writeFailed = true
 		}
 	}

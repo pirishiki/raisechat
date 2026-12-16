@@ -67,6 +67,8 @@ func (s *Service) ProcessFileDeletions(ctx context.Context) (int, error) {
 // 消せない名前が 100 個以上あっても、そのうしろの名前に順番が回るように）。
 // 返すのは、消せた数・取った数・消せなかった名前。
 func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int, int, []string, error) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
 	if s.store == nil {
 		return 0, 0, nil, ErrStorage
 	}
@@ -110,10 +112,8 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		err := s.store.Remove(rctx, c.Key)
 		cancel()
 		if err != nil {
-			// 消している最中に止める合図が来たのなら、故障ではないので Warn を書かない。
-			if ctx.Err() == nil {
-				reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
-			}
+			// 消している最中に止める合図が来て打ち切られたのなら、LogFailure が書かない（置き場の故障なら、合図と重なっても書く）。
+			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
 			failedKeys = append(failedKeys, c.Key)
 			failedUntil = append(failedUntil, c.Until)
 			continue
@@ -250,6 +250,8 @@ func cleanupLoop(ctx context.Context, startTicks func() (fileC, unsentC <-chan t
 // この回で消せなかった名前は、続きでは取らない（消せない名前が先頭にたまっても、うしろの名前を消せるように。
 // 消せなかった名前は、次の回（1 分後）にもう一度試す）。
 func (s *Service) runFileDeletions(ctx context.Context) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
 	var failed []string
 	for ctx.Err() == nil {
 		_, claimed, f, err := s.processFileDeletions(ctx, failed)
@@ -266,6 +268,8 @@ func (s *Service) runFileDeletions(ctx context.Context) {
 
 // runUnsentCleanup は、送らなかった添付を消しきるまで続け、取り消したアップロードの古い記録も消す。
 func (s *Service) runUnsentCleanup(ctx context.Context) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
 	// 入れ終わらないまま 1 時間たった行を、先に消す（「送っていない 30 個」の枠をふさがない。Q-287）。
 	for ctx.Err() == nil {
 		n, err := s.CleanupStuckUploads(ctx, StuckUploadLifetime)
