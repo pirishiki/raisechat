@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { FakeXHR, T, amk, att, imgFailed, imgLoaded, makeAttachWorld, type AMsg } from './test/attachWorld.tsx'
 import { changedNotice, connect, push, rows, settle } from './test/editWorld.tsx'
-import { browserPush, currentLocation, json, renderApp } from './test/helpers.tsx'
+import { browserPush, currentLocation, inertLeft, json, reachableOutside, renderApp } from './test/helpers.tsx'
 
 // 「かたまり 14：添付（画像・動画）」の画面のテスト（その 2：メッセージでの表示・読み込めなかったとき・画像を大きく見る）。
 // 設計書（features.md の F-16「表示」「読み上げ」「読み込めなかったとき」「見られる人」「保存」「押したものが消えるとき」、
@@ -499,5 +499,19 @@ describe('添付つきのメッセージの読み込み（F-16「表示」）', 
     push(changedNotice(change))
 
     await waitFor(() => expect(within(row()).getByRole('button', { name: 'b.png を大きく見る' })).toBeInTheDocument())
+  })
+})
+
+// 後ろを暗くした窓を開いている間、後ろの画面は読み上げ・Tab・押しで届かない（inert）。閉じたら inert は残さない（U-05 ⑥・Q-336）。
+describe('画像を大きく見る幕を開いている間、後ろの画面は inert（U-05 ⑥・Q-336）', () => {
+  it('幕の外の文字と押せるものは、全部 inert の中。Esc で閉じたら inert は残らない', async () => {
+    const user = userEvent.setup()
+    await open([amk(1, [A]), amk(2, [], { body: 'となり' })])
+    const dialog = await openViewer(user, 'a.png')
+    expect(reachableOutside(dialog)).toEqual([])
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
   })
 })

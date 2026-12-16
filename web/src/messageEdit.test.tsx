@@ -35,7 +35,7 @@ import {
   stubNarrowScreen,
   type User,
 } from './test/editWorld.tsx'
-import { browserBack, browserPush, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
+import { browserBack, browserPush, currentLocation, inertLeft, json, pending, reachableOutside, renderApp, taro } from './test/helpers.tsx'
 
 // 「かたまり 7：メッセージの編集・削除」の画面のテスト（その 1：編集・削除そのもの）。
 // 設計書（features.md の F-13・F-11、screen-design.md の S-05）と、サーバーの返事の形だけを根拠に書いている。
@@ -1277,3 +1277,29 @@ describe('見張りの確認（Q-71）', () => {
   })
 })
 
+
+// 後ろを暗くした窓を開いている間、後ろの画面は読み上げ・Tab・押しで届かない（inert）。閉じたら inert は残さない（U-05 ⑥・Q-336）。
+describe('メッセージの削除の窓を開いている間、後ろの画面は inert（U-05 ⑥・Q-336）', () => {
+  it('窓の外の文字と押せるもの（メッセージの枠・入力欄・一覧も）は、全部 inert の中。「やめる」で閉じたら inert は残らず、開いたボタンへ戻る', async () => {
+    const user = userEvent.setup()
+    await open()
+    const dialog = await openConfirm(user, rowWith('本文2'))
+    expect(reachableOutside(dialog)).toEqual([])
+
+    await user.click(within(dialog).getByRole('button', { name: 'やめる' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
+    expect(document.activeElement?.closest('[inert]') ?? null).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('成功して閉じたときも、inert は残らない（次のメッセージへフォーカスが移れる）', async () => {
+    const user = userEvent.setup()
+    await open()
+    const dialog = await openConfirm(user, rowWith('本文2'))
+    await user.click(within(dialog).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
+    await waitFor(() => expect(rowWith('本文3').contains(document.activeElement)).toBe(true))
+  })
+})

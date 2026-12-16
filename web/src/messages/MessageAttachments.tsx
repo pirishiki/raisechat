@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom'
 import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 縦横が分からない動画の形（Q-183）。
 const FALLBACK_RATIO = 16 / 9
@@ -169,6 +170,8 @@ function Lightbox({
   listRef: RefObject<HTMLUListElement | null>
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
+  useInertOutside(dialogRef)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 読めなかった画像の番号。前・次で移ったら消す（移った先も、あとで戻ってきた画像も、読み直す）。
   const [failedId, setFailedId] = useState<number | null>(null)

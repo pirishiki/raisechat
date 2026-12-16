@@ -19,6 +19,11 @@ export const ARM_MS = 500
 let armMs = ARM_MS
 
 export function setArmMsForTest(ms: number): void {
+  // テストの外（本番の画面）では効かない。うっかり呼ばれても、0.5 秒は変わらない（Claude のレビューの指摘）。
+  // 本番の組み立てでは MODE が 'production' に置き換わり、この関数は何もしない形になる。
+  if (import.meta.env.MODE !== 'test') {
+    return
+  }
   armMs = ms
 }
 

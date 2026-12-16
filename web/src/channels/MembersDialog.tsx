@@ -9,6 +9,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 「プライベートチャンネルへの招待」の窓（F-23・Q-60。画面設計書の S-05）。
 // 入っている人の一覧と、招待できる人（まだ入っていない、ワークスペースのメンバー）の一覧を出す。
@@ -107,6 +108,8 @@ export function MembersDialog({
   // フォーカスがどこにもなくなると、Esc も Tab も、この窓に届かなくなる。画面を書き直すたびに確かめて、見出しへ戻す。
   // 「窓の外にある」ときも戻す（窓が開いている間、フォーカスは窓の中にあるはず）。
   const dialogRef = useRef<HTMLDivElement>(null)
+  // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
+  useInertOutside(dialogRef)
   // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
   // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
   useLayoutEffect(() => {

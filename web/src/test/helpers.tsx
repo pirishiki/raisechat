@@ -160,3 +160,31 @@ export function simulateLogoutWhileAway(userId: number): void {
   const key = `raisechat:logged-out:${userId}`
   window.localStorage.setItem(key, String(Number(window.localStorage.getItem(key) ?? '0') + 1))
 }
+
+// ---- 後ろを暗くした窓（U-05 ⑥・Q-336） ----
+
+// 窓を開いている間、窓の外の「読める文字」と「押せるもの」が、全部 inert の中にあるか（読み上げ・Tab・押しで後ろへ届かない）。
+// 窓の外で inert の外に残ったものを返す（空なら、後ろは全部止まっている）。
+export function reachableOutside(dialog: HTMLElement): string[] {
+  const outside = (node: Node) => !dialog.contains(node) && (node.parentElement?.closest('[inert]') ?? null) === null
+  const found: string[] = []
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node.textContent?.trim() ?? ''
+    if (text !== '' && outside(node) && node.parentElement?.closest('script, style') == null) {
+      found.push(`文字「${text.slice(0, 20)}」`)
+    }
+  }
+  for (const el of document.body.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [tabindex]')) {
+    // 窓を中に含む入れ物（窓へ続く道）は除く。入れ物に直に書いた文字は、上の文字の確かめで見る。
+    if (!dialog.contains(el) && !el.contains(dialog) && el.closest('[inert]') === null) {
+      found.push(`押せるもの <${el.tagName.toLowerCase()}> ${el.getAttribute('aria-label') ?? el.textContent?.trim().slice(0, 20) ?? ''}`)
+    }
+  }
+  return found
+}
+
+// 窓を閉じたあと、inert が 1 つも残っていないか（閉じたのに後ろが押せない、を防ぐ）。
+export function inertLeft(): number {
+  return document.querySelectorAll('[inert]').length
+}

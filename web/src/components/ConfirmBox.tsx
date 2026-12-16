@@ -1,13 +1,12 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 確かめの共通の部品（画面の動きの決まり U-05・Q-331）。
 // 「元に戻せない操作」の前に出す確かめは、全部この部品で出す（機械の検査 rules.test.ts が、直書きを落とす）。
-// 決まりは、この部品の中だけに書く：
-//   ① Esc は「やめる」と同じ。一番上の 1 つだけを閉じ、開いたボタンへフォーカスを戻す。返事を待つ間は、Esc も「やめる」も効かない（Q-317・Q-318）。
-//   ② 開いてから 0.5 秒未満は、元に戻せないボタンの押しを受けない。その間は薄くする（Q-316・Q-330）。
-//   ④ 画面ごと移ったら閉じる（返事を待つ間でも。Q-315）。返事のあとに画面を動かさないのは、使う側が usePlaceTicket で見る。
+// 決まりの本体は、機能定義書 U-05（①Esc・②0.5 秒・④移ったら閉じる・⑥窓の後ろ）と、画面設計書 4.8「確かめの部品の表」。
+// ここには書き写さない（2 か所に書くと、直すときに食い違う）。決まりは、この部品の中だけで守る。
 //
 // 使い方：この部品は、確かめを出さない間も画面に置いたまま、open で開け閉めする。
 //   閉じても画面に残るのは、「やめる」・Esc で閉じたあとに、開いたボタン（確かめの間は隠れていて、閉じると戻ってくる）へ、
@@ -50,10 +49,8 @@ type Props = {
   form?: 'inline' | 'dialog'
   // 窓の形のときの、問いの下の説明（「元に戻せません。」など）。
   detail?: ReactNode
-  // 画面ごと移って閉じたとき、フォーカスが確かめの中にあって、閉じたあとに行き場がなくなったら呼ぶ（Q-335）。
-  // 同じ画面が残ったまま移ったとき（スレッドを開いた URL から「戻る」・同じ会話への通知など）に、使う側が行き先へ移す
-  // （会話の画面はメッセージの枠 → 入力欄 → 会話の名前。入力欄・編集の欄から開いた確かめはその欄。設定の画面は開いたボタン、なければまとまりの見出し）。
-  // 移った先の画面がフォーカスを置いていたら、呼ばない（取り上げない）。
+  // 画面ごと移って閉じたとき、フォーカスが確かめの中にあって、閉じたあとに行き場がなくなったら呼ぶ。
+  // 行き先は使う側が決める（機能定義書 U-05 ④・Q-335）。移った先の画面がフォーカスを置いていたら、呼ばない。
   // 必ず渡す（渡し忘れると、確かめの中にあったフォーカスが迷子になる。再レビューで 10 か所中 9 か所の渡し忘れが見つかった）。
   onMoveFocusLost: () => void
 }
@@ -139,6 +136,8 @@ function ConfirmPanel({
   // 枠の一番外（窓の形では後ろの幕）。フォーカスが中にあるかを見る。
   const rootRef = useRef<HTMLDivElement>(null)
   const focusInside = () => rootRef.current?.contains(document.activeElement) === true
+  // 窓の形のときだけ、開いている間、後ろの画面を inert にする（U-05 ⑥・Q-336）。
+  useInertOutside(rootRef, form === 'dialog')
 
   // 画面ごと移ったら閉じる（返事を待つ間でも）。
   useCloseOnMove(() => onClose('move', focusInside()))
@@ -215,26 +214,26 @@ function ConfirmPanel({
 
   const buttons = (
     <>
-        {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-        <button
-          type="button"
-          className={actKind}
-          aria-describedby={actDescribedBy}
-          aria-disabled={busy || !armed}
-          onClick={pressAct}
-        >
-          {busy && busyLabel !== undefined ? busyLabel : actLabel}
-        </button>
-        <button
-          ref={cancelRef}
-          type="button"
-          className="secondary"
-          aria-describedby={cancelDescribedBy}
-          aria-disabled={busy}
-          onClick={() => close('cancel')}
-        >
-          {cancelLabel}
-        </button>
+      {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+      <button
+        type="button"
+        className={actKind}
+        aria-describedby={actDescribedBy}
+        aria-disabled={busy || !armed}
+        onClick={pressAct}
+      >
+        {busy && busyLabel !== undefined ? busyLabel : actLabel}
+      </button>
+      <button
+        ref={cancelRef}
+        type="button"
+        className="secondary"
+        aria-describedby={cancelDescribedBy}
+        aria-disabled={busy}
+        onClick={() => close('cancel')}
+      >
+        {cancelLabel}
+      </button>
     </>
   )
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { ConfirmBox, type ConfirmCloseReason } from './components/ConfirmBox.tsx'
 import { allowFocusLoss } from './test/focusWatch.ts'
 import { realArmTime } from './test/armTime.ts'
+import { setArmMsForTest } from './lib/useArmed.ts'
 
 // このファイルのテストは、全部、本物の 0.5 秒（Q-331 ⑤。部品の表の 0.5 秒の列を確かめるため）。
 realArmTime()
@@ -1500,5 +1501,24 @@ describe('返事待ちにしない確かめの 2 回押し（U-05 ②）', () =>
     expect(screen.getByText(ERROR_TEXT)).toBeInTheDocument()
     fireEvent.click(actButton())
     expect(ctl.onAct).toHaveBeenCalledTimes(2)
+  })
+})
+
+// 0.5 秒を変える関数（setArmMsForTest）は、テストの外では効かない（Claude のレビューの指摘）。
+describe('0.5 秒を変える関数は、テストの外（本番の画面）では効かない', () => {
+  it('MODE が production のときに 0 にしようとしても、0.5 秒のまま（開いてすぐは押せない）', async () => {
+    vi.stubEnv('MODE', 'production')
+    try {
+      setArmMsForTest(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    mount()
+    openBox()
+    looksDisabled(actButton())
+    fireEvent.click(actButton())
+    expect(ctl.onAct).not.toHaveBeenCalled()
+    await wait(500)
+    looksEnabled(actButton())
   })
 })

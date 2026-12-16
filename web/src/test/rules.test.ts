@@ -1029,6 +1029,35 @@ describe('窓・小さい部品は、画面ごと移ったら閉じる（U-05 �
   })
 })
 
+describe('後ろを暗くした窓（aria-modal）は、開いている間、後ろの画面を inert にする（U-05 ⑥・Q-336）', () => {
+  // なぜ：aria-modal だけでは、読み上げる道具によっては後ろの画面が読めた（PR #40 の Claude のレビューの指摘）。
+  // 窓を足したときに付け忘れないよう、aria-modal を書いたファイルは lib/useInertOutside.ts を呼ぶ。
+  // aria-modal の数だけ呼ぶ（1 つのファイルに窓が 2 つあれば、2 回）。コメントを除いたコードで見る。
+  const MODAL = /\baria-modal\s*=\s*(?:\{\s*)?(?:["'`]true["'`]|true\b)/g
+  const modalFiles = Object.entries(sources).filter(([, text]) => (codeOnly(text).match(MODAL) ?? []).length > 0)
+
+  it('aria-modal を書いたファイルを拾えている', () => {
+    // ConfirmBox・MembersDialog・StartDmDialog・MessageAttachments（画像を大きく見る幕）。
+    expect(modalFiles.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('aria-modal を書いたファイルは、窓の数だけ useInertOutside を呼ぶ', () => {
+    const short = modalFiles
+      .filter(([, text]) => {
+        const code = codeOnly(text).replace(/import[^\n]*\n/g, '')
+        return (code.match(/\buseInertOutside\(/g) ?? []).length < (code.match(MODAL) ?? []).length
+      })
+      .map(([path]) => path)
+    expect(short, 'useInertOutside(窓の ref) を呼ぶ').toEqual([])
+  })
+
+  it('aria-modal の拾い方は、{true}・\'true\' の書き方も拾う（検査の検査）', () => {
+    const caught = ['aria-modal="true"', 'aria-modal={true}', "aria-modal='true'", 'aria-modal = "true"']
+    expect(caught.filter((line) => (line.match(MODAL) ?? []).length === 0)).toEqual([])
+    expect('aria-modal="false"'.match(MODAL)).toBeNull()
+  })
+})
+
 describe('確かめの部品の表（画面設計書 4.8）のマスと、部品のテストは 1 対 1（Q-331）', () => {
   // なぜ：表にマスを足してもテストを足し忘れる・テストだけ足して表に書き忘れる、を防ぐ（D の決まり：1 マス 1 本）。
   // テストの名前は「<いまの状態> × <列の名前>…」。状態・列の名前の後ろの（…）は、名前では省いてよい。

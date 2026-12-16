@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writeMessageDraft } from './lib/messageDrafts.ts'
 import { actionButton, connect, findBox, networkDown, push, rowWith, server500, settle, type Handler, type User } from './test/editWorld.tsx'
 import { changedNotice, jiroUser, makeWorld as makeChannelWorld, mk as mkChannel } from './test/editWorld.tsx'
-import { browserPush, currentLocation, json, pending, renderApp, taro } from './test/helpers.tsx'
+import { browserPush, currentLocation, inertLeft, json, pending, reachableOutside, renderApp, taro } from './test/helpers.tsx'
 
 // 「かたまり 11：DM」の画面のテスト（F-12・F-32 の Q-81・Q-88・2.2 の文、画面設計書の S-05、Q-126〜Q-133）。
 // 根拠は設計書の文と、サーバーの返事の形（依頼書）だけ。画面のコードの作りには合わせていない。
@@ -1466,5 +1466,22 @@ describe('DM のスレッド（F-14・画面設計書 S-05「スレッドの列�
     await within(column).findByText('DM の返信')
     expect(within(column).getByText(PARTNER_GONE_BOX)).toBeInTheDocument()
     expect(within(column).queryByRole('textbox', { name: '返信' })).not.toBeInTheDocument()
+  })
+})
+
+// 後ろを暗くした窓を開いている間、後ろの画面は読み上げ・Tab・押しで届かない（inert）。閉じたら inert は残さない（U-05 ⑥・Q-336）。
+describe('「DM を始める」の窓を開いている間、後ろの画面は inert（U-05 ⑥・Q-336）', () => {
+  it('窓の外の文字と押せるもの（一覧の列・会話の画面）は、全部 inert の中。Esc で閉じたら inert は残らない', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld({ dms: [dm(20, jiroP)] })
+    await open(w, '/w/3/c/7')
+    const dialog = await openDialog(user)
+    await within(dialog).findByText(/佐藤 三郎/)
+    expect(reachableOutside(dialog)).toEqual([])
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'DM を始める' })).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
+    expect(screen.getByRole('button', { name: 'DM を始める' })).toHaveFocus()
   })
 })

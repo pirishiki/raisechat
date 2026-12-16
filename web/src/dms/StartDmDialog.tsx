@@ -7,6 +7,7 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
 // 今のメンバーのうち自分でない人を、1 人 1 つのボタンで並べる。押すと DM を開く。
@@ -49,6 +50,8 @@ export function StartDmDialog({
   const currentRef = useRef<AbortController | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
+  // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
+  useInertOutside(dialogRef)
   useCloseOnMove(onMoved)
 
   const load = useCallback(() => {

@@ -5,8 +5,10 @@ import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import {
   currentLocation,
   json,
+  inertLeft,
   loggedIn,
   pending,
+  reachableOutside,
   renderApp,
   stubServer,
   taro,
@@ -1459,5 +1461,25 @@ describe('直しの再レビューで足した', () => {
     await settle()
     expect(document.activeElement?.textContent ?? '').toContain('general')
     expect(screen.getByText('#random は削除されました')).not.toHaveFocus()
+  })
+})
+
+// 後ろを暗くした窓を開いている間、後ろの画面は読み上げ・Tab・押しで届かない（inert）。閉じたら inert は残さない（U-05 ⑥・Q-336）。
+describe('メンバーの窓を開いている間、後ろの画面は inert（U-05 ⑥・Q-336）', () => {
+  it('窓の外の文字と押せるもの（見出しの行・メッセージ・一覧）は、全部 inert の中。Esc で閉じたら inert は残らず、「メンバー 〇 人」へ戻る', async () => {
+    const user = userEvent.setup()
+    const world = makeWorld([general(), design()])
+    world.members.set(9, { members: [taro, jiro], candidates: [saburo] })
+    open('/w/3/c/9', world)
+
+    await user.click(await screen.findByRole('button', { name: memberText(2) }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/佐藤 三郎/)
+    expect(reachableOutside(dialog)).toEqual([])
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
+    expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus()
   })
 })
