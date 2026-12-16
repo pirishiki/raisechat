@@ -336,6 +336,27 @@ describe('画像を大きく見る（S-05「画像を大きく見る」）', () 
     expect(bigButton('b.png')).toBeInTheDocument()
   })
 
+  it('[V20c] 開いている間に、添付が全部外されても、閉じてメッセージの枠へ。あとで画像が足されても、幕は出ず、入力中のフォーカスを取らない', async () => {
+    const user = userEvent.setup()
+    const aw = await open([amk(1, [A]), amk(2, [], { body: 'となり' })])
+    await connect()
+    await openViewer(user, 'a.png')
+
+    push(changedNotice(aw.changeAttachmentsExt(1, [])))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true))
+    expect(within(row(0)).queryByRole('button', { name: 'a.png を大きく見る' })).not.toBeInTheDocument()
+
+    // 入力欄で打っている間に、同じメッセージへ画像が足し直された。
+    const input = screen.getByRole('textbox', { name: 'メッセージ' })
+    await user.click(input)
+    await user.keyboard('打っている途中')
+    push(changedNotice(aw.changeAttachmentsExt(1, [A])))
+    await waitFor(() => expect(bigButton('a.png')).toBeInTheDocument())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(input).toHaveFocus()
+  })
+
   it('[V20b] 開いている間に、同じ会話のまま画面ごと移った（通知・戻る）ら、閉じる。幕の中にあったフォーカスは、メッセージの枠へ（U-05 ④・Q-335）', async () => {
     const user = userEvent.setup()
     await open([amk(1, [A]), amk(2, [], { body: 'となり' })])

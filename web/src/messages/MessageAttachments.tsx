@@ -106,13 +106,15 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
   const [openId, setOpenId] = useState<number | null>(null)
   const openerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
+  // 画像のあったメッセージの枠（開いたときに覚える）。添付が全部外されると並び（listRef）ごと消えるので、開いたときに覚えておく。
+  const frameRef = useRef<HTMLElement | null>(null)
   // 幕を閉じたあとに戻す先（'opener'＝開いた画像のボタン、'message'＝画像が外されたのでメッセージの枠）。
   // 幕が画面から消えた書き直しのあとに戻す（幕がある間は後ろが inert で、focus() が効かない。U-05 ⑥・Q-336）。
   const returnAfterCloseRef = useRef<'opener' | 'message' | null>(null)
   useLayoutEffect(() => {
+    // 印は、閉じる処理（onClose）が立て、閉じた（openId が null になった）この書き直しで必ず読んで消す。
+    // 閉じる処理は幕が出ている間（openId がある間）にしか呼ばれないので、印が残ったまま次に開くことはない。
     if (openId !== null) {
-      // 開いた：前に立てたままの印を残さない。
-      returnAfterCloseRef.current = null
       return
     }
     const target = returnAfterCloseRef.current
@@ -124,14 +126,38 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
     }
     if (target !== null) {
       // 画像が外された（編集）・開いたボタンがもうない：メッセージの枠へ（画面設計書「画像を大きく見る」）。
-      listRef.current?.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')?.focus()
+      const frame = frameRef.current
+      if (frame !== null && frame.isConnected) {
+        frame.focus()
+      }
     }
   }, [openId])
 
-  if (attachments.length === 0) {
-    return null
-  }
   const images = attachments.filter((a) => a.kind === 'image')
+  const lightbox = openId !== null && (
+    <Lightbox
+      images={images}
+      openId={openId}
+      onMove={setOpenId}
+      // 画面ごと移ったら閉じる（U-05 ④）。移った先のフォーカスを取り上げないので、開いたボタンへは戻さない。
+      // 同じ列が残ったまま移り、行き場がなくなったときは、幕が消えるときの見張り（Lightbox の中）が、
+      // 画像のあったメッセージの枠へ置く（メッセージごと消えたときと同じ仕組み。Q-335）。
+      onMoved={() => setOpenId(null)}
+      onClose={(vanished) => {
+        // フォーカスを戻すのは、幕が画面から消えた書き直しのあと（上の効果）。ここで focus() すると、
+        // 幕がまだ画面にあって後ろが inert なので、本物のブラウザーでは効かない（U-05 ⑥・Q-336）。
+        returnAfterCloseRef.current = vanished ? 'message' : 'opener'
+        setOpenId(null)
+      }}
+      listRef={listRef}
+    />
+  )
+  if (attachments.length === 0) {
+    // 開いている間に添付が全部外された（編集）ときも、幕は「画像が外された」の流れ（onClose(true)）で閉じる。
+    // ここで何も描かずに返すと、開いていた番号（openId）が残り、あとで同じメッセージに画像が足されたときに、
+    // 古い番号のまま幕が出て閉じ、入力中のフォーカスをメッセージの枠へ取り上げてしまう（PR #40 の差分レビューの指摘）。
+    return <>{lightbox}</>
+  }
   return (
     <>
       <ul className="msg-attachments" ref={listRef}>
@@ -141,29 +167,13 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
             attachment={a}
             onOpen={(button) => {
               openerRef.current = button
+              frameRef.current = button.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')
               setOpenId(a.id)
             }}
           />
         ))}
       </ul>
-      {openId !== null && (
-        <Lightbox
-          images={images}
-          openId={openId}
-          onMove={setOpenId}
-          // 画面ごと移ったら閉じる（U-05 ④）。移った先のフォーカスを取り上げないので、開いたボタンへは戻さない。
-          // 同じ列が残ったまま移り、行き場がなくなったときは、幕が消えるときの見張り（Lightbox の中）が、
-          // 画像のあったメッセージの枠へ置く（メッセージごと消えたときと同じ仕組み。Q-335）。
-          onMoved={() => setOpenId(null)}
-          onClose={(vanished) => {
-            // フォーカスを戻すのは、幕が画面から消えた書き直しのあと（下の効果）。ここで focus() すると、
-            // 幕がまだ画面にあって後ろが inert なので、本物のブラウザーでは効かない（U-05 ⑥・Q-336）。
-            returnAfterCloseRef.current = vanished ? 'message' : 'opener'
-            setOpenId(null)
-          }}
-          listRef={listRef}
-        />
-      )}
+      {lightbox}
     </>
   )
 }
@@ -197,9 +207,10 @@ function Lightbox({
   const index = images.findIndex((a) => a.id === openId)
   const current = index >= 0 ? images[index] : null
   // 幕を出している間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
-  // 画像が外されて幕を出さなくなった（current が null。このあと閉じる）ときは、すぐ外す（幕がないのに後ろが押せない、を残さない）。
-  // 下の「幕が消えるときの見張り」より前に置く：後片づけは書いた順に動くので、inert を外してから行き場を探す
-  // （inert が残ったままだと、見張りの focus() が効かない）。
+  // 画像が外されて幕を出さなくなった（current が null）ときは、閉じる（onClose(true)。下の効果）のを待たず、その書き直しで外す
+  // （幕がないのに後ろが押せない間を、1 回の書き直しぶんも残さない）。
+  // inert は、このフックの後片づけ（useLayoutEffect）で外れる。幕が消えるときの見張り（下の useEffect の後片づけ）や、
+  // 閉じたあとの戻し（MessageAttachments の useLayoutEffect）の focus() より、必ず先に動く（書いた順ではなく、React の段の順）。
   useInertOutside(dialogRef, current !== null)
 
   function move(id: number) {

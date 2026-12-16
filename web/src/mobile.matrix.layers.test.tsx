@@ -736,11 +736,13 @@ describe('機能定義書 2.4 U-06・U-07', () => {
 // 閉じたら、どこにも inert が残らない（残ると、画面の一部が黙って押せなくなる）。
 // 会話（conv）は、新しいメッセージを届ける先（開いた画面の後ろに出る会話）。
 
-const MODAL_ROWS: { ov: Ov; conv: number; narrow: boolean }[] = [
+// at：新しいメッセージを届けるときに開いておく画面（後ろに会話が出ている画面。省くと、その行のふだんの画面）。
+// 「DM を始める」の窓のふだんの画面（/w/3）には会話が出ていないので、会話を開いた広い幅の画面で開く（後ろに本当に足されるように）。
+const MODAL_ROWS: { ov: Ov; conv: number; narrow: boolean; at?: string }[] = [
   { ov: delMsg, conv: 8, narrow: true },
   { ov: membersWin, conv: 11, narrow: true },
   { ov: viewer, conv: 8, narrow: true },
-  { ov: dmWin, conv: 7, narrow: false },
+  { ov: dmWin, conv: 8, narrow: false, at: '/w/3/c/8' },
 ]
 
 const openModal = () => {
@@ -756,7 +758,7 @@ async function closeAndExpectNoInert(ov: Ov, s: Scene) {
 }
 
 describe('窓の後ろは押せないまま（Q-336）', () => {
-  for (const { ov, conv, narrow } of MODAL_ROWS) {
+  for (const { ov, conv, narrow, at } of MODAL_ROWS) {
     it(`${ov.row} × 幅が変わる：後ろは押せないまま、閉じたら inert は残らない`, async () => {
       const s = await openOv(ov, { narrow })
       expect(reachableOutside(openModal())).toEqual([])
@@ -770,16 +772,21 @@ describe('窓の後ろは押せないまま（Q-336）', () => {
     })
 
     it(`${ov.row} × 後ろに新しいメッセージが届く：足されたものも押せない、閉じたら inert は残らない`, async () => {
-      const s = await openOv(ov, { narrow })
+      let s: Scene
+      if (at === undefined) {
+        s = await openOv(ov, { narrow })
+      } else {
+        s = begin(at, { narrow, prepare: prepareWith(ov) })
+        await ov.ready()
+        await ov.open(s)
+      }
       await connect()
       const list = (s.mw.w.msgs[conv] ??= [])
       const seq = Math.max(0, ...list.map((m) => m.seq)) + 1
       list.push({ ...mk(seq, jiro), id: 900 + seq, body: '後から来た本文' })
       push({ type: 'message', workspace_id: 3, conversation_id: conv, seq })
-      // 開いている会話なら本文が出るまで、ほかの会話なら一覧が描き直されるまで待つ（後ろは inert でも DOM にはある）。
-      if (conv !== 7) {
-        await screen.findByText('後から来た本文')
-      }
+      // 後ろの会話に本文が出るまで待つ（後ろは inert でも DOM にはある）。どの行も、開いている会話へ届ける。
+      await screen.findByText('後から来た本文')
       await waitFor(() => expect(reachableOutside(openModal())).toEqual([]))
       expect(ov.isOpen()).toBe(true)
       await closeAndExpectNoInert(ov, s)

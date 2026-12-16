@@ -1478,12 +1478,9 @@ function WorkspaceView({
     setStartDmOpen(false)
   }, [setStartDmOpen])
   useLayoutEffect(() => {
-    if (startDmOpen) {
-      // 開いた：前に立てたままの印（もう閉じていたのに閉じる処理が来た、など）を残さない。
-      startDmReturnRef.current = false
-      return
-    }
-    if (!startDmReturnRef.current) {
+    // 印は closeStartDm（窓の onClose だけが呼ぶ＝窓が出ている間だけ）が立て、窓が閉じたこの書き直しで必ず読んで消す。
+    // なので、印が残ったまま次に開くことはない。
+    if (startDmOpen || !startDmReturnRef.current) {
       return
     }
     startDmReturnRef.current = false

@@ -1,9 +1,9 @@
 /* oxlint-disable react/only-export-components */
-import { act, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { useInertOutside } from './lib/useInertOutside.ts'
-import { inertLeft, reachableOutside } from './test/helpers.tsx'
+import { finishInertWatch, inertLeft, reachableOutside, startInertWatch } from './test/inertWatch.ts'
 
 // 後ろを暗くした窓を開いている間、窓のほかの画面を inert にする部品 useInertOutside のテスト（U-05 ⑥・Q-336）。
 // 4 つの窓（削除の窓・メンバーの窓・「DM を始める」の窓・画像を大きく見る幕）の画面のテストは、それぞれのファイルにある。
@@ -13,7 +13,7 @@ function Dialog({ name, children }: { name: string; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   useInertOutside(ref)
   return (
-    <div ref={ref} role="dialog" aria-label={name}>
+    <div ref={ref} role="dialog" aria-modal="true" aria-label={name}>
       <button type="button">{name}の中のボタン</button>
       {children}
     </div>
@@ -114,7 +114,7 @@ function Shown() {
     <main>
       <button type="button">後ろのボタン</button>
       {shown && (
-        <div ref={ref} role="dialog" aria-label="幕">
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="幕">
           中
         </div>
       )}
@@ -132,25 +132,108 @@ describe('useInertOutside の enabled', () => {
 })
 
 // 確かめの道具（reachableOutside）自身のテスト：見落とすと、上のテストが何も確かめずに通ってしまう。
+// 画面（document.body）には付けない入れ物で作る（付けると、テストの間ずっとの見張りが、作りかけの形を決まり破りと見るため）。
 describe('reachableOutside（確かめの道具）', () => {
   const build = (html: string) => {
-    document.body.innerHTML = html
-    return document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement
+    const root = document.createElement('div')
+    root.innerHTML = html
+    return { root, dialog: root.querySelector<HTMLElement>('[aria-modal]') as HTMLElement }
   }
+  const leaks = (html: string) => {
+    const { root, dialog } = build(html)
+    return reachableOutside(dialog, root)
+  }
+  const DIALOG = '<div role="dialog" aria-modal="true">中</div>'
 
-  it('窓の外の文字・押せるもの・名前つきの画像を見つける', () => {
-    const dialog = build('<p>外の文</p><img alt="外の絵"><div tabindex="0"></div><div role="dialog">中</div>')
-    expect(reachableOutside(dialog).length).toBe(3)
+  it('窓の外の文字・押せるもの・名前や役だけのもの・あとで文字が入る枠を、1 つずつ見つける', () => {
+    const outside = [
+      '<p>外の文</p>',
+      '<img alt="外の絵">',
+      '<div tabindex="0"></div>',
+      '<div role="button"></div>',
+      '<div aria-labelledby="x"></div>',
+      '<div aria-live="polite"></div>',
+      '<label></label>',
+      '<select></select>',
+      '<canvas></canvas>',
+      '<svg></svg>',
+      '<iframe></iframe>',
+      '<a href="#"></a>',
+    ]
+    expect(outside.filter((html) => leaks(html + DIALOG).length === 0)).toEqual([])
   })
 
   it('窓そのもの、または窓へ続く道が inert なら、見つける（窓の中まで押せなくなるため）', () => {
-    expect(reachableOutside(build('<div role="dialog" inert>中</div>')).length).toBeGreaterThan(0)
-    expect(reachableOutside(build('<section inert><div role="dialog">中</div></section>')).length).toBeGreaterThan(0)
+    expect(leaks('<div role="dialog" aria-modal="true" inert>中</div>').length).toBeGreaterThan(0)
+    expect(leaks(`<section inert>${DIALOG}</section>`).length).toBeGreaterThan(0)
   })
 
-  it('外が全部 inert の中なら、何も見つけない', () => {
-    const dialog = build('<section inert><p>外の文</p><button>外</button></section><div role="dialog">中</div>')
-    expect(reachableOutside(dialog)).toEqual([])
-    document.body.innerHTML = ''
+  it('外が全部 inert の中なら、何も見つけない。窓へ続く道の入れ物（役や名前つき・tabindex -1）は漏れにしない', () => {
+    expect(leaks(`<section inert><p>外の文</p><button>外</button></section>${DIALOG}`)).toEqual([])
+    expect(leaks(`<main aria-label="会話" tabindex="-1"><section inert><p>外</p></section>${DIALOG}</main>`)).toEqual([])
+  })
+
+  it('窓へ続く道の入れ物が Tab で止まる（tabindex 0）なら、見つける', () => {
+    expect(leaks(`<section tabindex="0">${DIALOG}</section>`).length).toBe(1)
+  })
+})
+
+// テストの間ずっとの見張り（test/inertWatch.ts）自身のテスト：見張りが黙ると、決まり破りがどのテストでも通ってしまう。
+// 決まり破りをわざと作り、見張りの記録を取り出して確かめる（取り出したら、見張りを始め直す）。
+describe('窓の後ろを止める決まりの見張り（test/inertWatch.ts）', () => {
+  const takeProblems = () => {
+    const found = finishInertWatch()
+    startInertWatch()
+    return found ?? ''
+  }
+
+  it('inert の中へ focus() すると、フォーカスは動かず、記録される', () => {
+    render(<Host />)
+    act(() => ctl.setOpen(true))
+    const inner = screen.getByRole('button', { name: '外の窓の中のボタン' })
+    act(() => inner.focus())
+    act(() => screen.getByRole('button', { name: 'メッセージ 1' }).focus())
+    expect(screen.getByRole('button', { name: 'メッセージ 1' })).not.toHaveFocus()
+    expect(inner).toHaveFocus()
+    expect(takeProblems()).toContain('inert の中へ focus() した')
+  })
+
+  it('inert の中の要素は、押しても届かない', () => {
+    let pressed = 0
+    render(
+      <main>
+        <button type="button" onClick={() => (pressed += 1)}>
+          後ろ
+        </button>
+        <Dialog name="窓" />
+      </main>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '後ろ' }))
+    expect(pressed).toBe(0)
+  })
+
+  it('窓がないのに inert が残ると、記録される', async () => {
+    render(<main><p inert>残った</p></main>)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(takeProblems()).toContain('inert が残った')
+    cleanup()
+  })
+
+  it('窓の後ろに、inert の外のものがあると、記録される', async () => {
+    render(
+      <main>
+        <p>後ろの文</p>
+        <div role="dialog" aria-modal="true" aria-label="付け忘れた窓">
+          中
+        </div>
+      </main>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(takeProblems()).toContain('後ろの文')
+    cleanup()
   })
 })

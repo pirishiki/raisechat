@@ -960,8 +960,10 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
   // 知らせの文を、上から順に読む。
   const awayNotices = () => screen.queryAllByText(/^#general のメッセージを削除できませんでした。/).map((el) => el.textContent)
   // 開いているスレッドの URL へ行き、「戻る」で同じ会話の URL に戻る（同じ会話のまま、画面ごと移る）。
-  async function threadAndBack(user: User) {
-    await user.click(await actionButton(user, rowWith('本文1'), 'スレッドで返信'))
+  // 削除の窓を開いたまま（返事を待つ間）でも使うので、後ろの「スレッドで返信」は押さず、URL で移る
+  // （窓の後ろは inert で押せない。U-05 ⑥。ブラウザーの「進む」・通知で開いた、と同じ移り方）。
+  async function threadAndBack() {
+    await browserPush('/w/3/c/7?thread=1')
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=1'))
     await browserBack()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
@@ -974,7 +976,7 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     w.on('POST /api/workspaces/3/conversations/7/messages/3/delete', second.handler)
     await user.click(within(await openConfirm(user, rowWith('本文3'))).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(w.count(DELETE)).toBe(2))
-    await threadAndBack(user)
+    await threadAndBack()
 
     waiting.resolve(json(403, { code: 'forbidden', message: '1 つ目の理由。' }))
     second.resolve(json(403, { code: 'forbidden', message: '2 つ目の理由。' }))
@@ -993,7 +995,7 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     w.on('POST /api/workspaces/3/conversations/7/messages/3/delete', second.handler)
     await user.click(within(await openConfirm(user, rowWith('本文3'))).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(w.count(DELETE)).toBe(2))
-    await threadAndBack(user)
+    await threadAndBack()
     waiting.resolve(json(403, { code: 'forbidden', message: '1 つ目の理由。' }))
     second.resolve(json(403, { code: 'forbidden', message: '2 つ目の理由。' }))
     await waitFor(() => expect(awayNotices()).toHaveLength(2))
@@ -1003,7 +1005,7 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', third.handler)
     await user.click(within(await openConfirm(user, rowWith('本文2'))).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(w.count(DELETE)).toBe(3))
-    await threadAndBack(user)
+    await threadAndBack()
     third.resolve(json(403, { code: 'forbidden', message: '新しい理由。' }))
 
     await waitFor(() =>

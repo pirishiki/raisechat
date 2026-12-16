@@ -1034,9 +1034,12 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   // 窓を足したときに付け忘れないよう、次を見る。どれもコメントを除いたコードで見る。
   //   ① aria-modal を書いたファイル（.tsx も .ts も。値は問わない）は、窓の数だけ useInertOutside を呼ぶ。
   //   ② useInertOutside に渡す ref は、そのファイルで ref={…} として要素に付けている（別の ref を渡して数だけ合わせない）。
-  //      2 つ目の引数（窓の形のときだけ、など）に false をそのまま書かない（いつも効かない形にしない）。
-  //   ③ 窓（role="dialog"・"alertdialog"）を出すのに aria-modal がないファイルは、後ろを止めない窓（重なりの小さい部品）
-  //      として、理由を下の一覧に書く（aria-modal の書き忘れを、黙って通さない）。
+  //      2 つ目の引数（窓の形のときだけ、など）は、値の決まった式（false・(false)・!true・0 など、名前を 1 つも含まない式）にしない
+  //      （いつも効かない形にしない）。
+  //   ③ 窓（role="dialog"・"alertdialog"。JSX の属性も、{ role: 'dialog' } の書き方も、<dialog>・showModal() も）を出すのに
+  //      aria-modal がないファイル（.tsx も .ts も）は、後ろを止めない窓（重なりの小さい部品）として、理由を下の一覧に書く。
+  // ref を付けた要素が本当にその窓か（窓が 2 つあるファイル・別の部品の中の呼び出し）は、ファイルを読む検査では決めきれない。
+  // それは、テストの間ずっとの見張り（test/inertWatch.ts）が、窓を開いたすべてのテストで、実際の画面で確かめる。
   const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
     query: '?raw',
     import: 'default',
@@ -1045,11 +1048,43 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   const allSources: Record<string, string> = { ...sources, ...tsSources }
   // aria-modal の書き方：aria-modal="true"・aria-modal={open}・値なしの aria-modal・{ 'aria-modal': true } の展開・setAttribute('aria-modal', …)。
   const MODAL = /(?<![\w-])aria-modal(?![\w-])/g
-  const DIALOG = /(?<!\[)\brole\s*=\s*(?:\{[^}\n]*)?["'`](?:dialog|alertdialog)["'`]/
+  const DIALOG =
+    /(?<!\[)\brole['"]?\s*[=:]\s*(?:\{[^}\n]*)?["'`](?:dialog|alertdialog)["'`]|\brole\s*=\s*\{\s*[A-Za-z_$][\w$.]*\s*\}|<dialog\b|\.showModal\s*\(/
   const nonModal: Record<string, string> = {
     '../emoji/EmojiPicker.tsx': '絵文字を選ぶ小さい部品（開いたボタンのそばに出す重なり）。後ろを暗くしない。外を押すと閉じる（画面設計書 S-05）',
   }
-  const code = (text: string) => codeOnly(text).replace(/import[^\n]*\n/g, '')
+  // コメントを除いたコード（import の行も残す。import の行に aria-modal・useInertOutside( は出てこない）。
+  const code = (text: string) => codeOnly(text)
+  // useInertOutside( の引数を、かっこの入れ子を数えて取り出す（(false) や、2 行にまたがる呼び出しも読む）。
+  const inertCalls = (text: string): string[][] => {
+    const calls: string[][] = []
+    for (const m of text.matchAll(/\buseInertOutside\(/g)) {
+      const args: string[] = []
+      let depth = 0
+      let current = ''
+      for (let i = (m.index ?? 0) + m[0].length; i < text.length; i++) {
+        const ch = text[i]
+        if (depth === 0 && (ch === ')' || ch === ',')) {
+          args.push(current.trim())
+          current = ''
+          if (ch === ')') {
+            break
+          }
+          continue
+        }
+        if (ch === '(' || ch === '[' || ch === '{') depth++
+        if (ch === ')' || ch === ']' || ch === '}') depth--
+        current += ch
+      }
+      calls.push(args.filter((a, i) => a !== '' || i === 0))
+    }
+    return calls
+  }
+  // 値の決まった式：名前（変数・プロパティ）を 1 つも含まない（false・(false)・!true・0 > 1・false as boolean など）。
+  const LITERAL_WORDS = new Set(['true', 'false', 'null', 'undefined', 'as', 'boolean', 'void', 'NaN', 'Infinity'])
+  // 「… && false」「false && …」も、いつも false なので拾う。
+  const isFixed = (arg: string) =>
+    (arg.match(/[A-Za-z_$][\w$]*/g) ?? []).every((word) => LITERAL_WORDS.has(word)) || /&&\s*\(?\s*false\b|\bfalse\s*\)?\s*&&/.test(arg)
   const modalFiles = Object.entries(allSources).filter(
     ([path, text]) => path !== '../lib/useInertOutside.ts' && (code(text).match(MODAL) ?? []).length > 0,
   )
@@ -1069,12 +1104,12 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   it('② useInertOutside に渡す ref は、そのファイルで要素に付けている。2 つ目の引数に false をそのまま書かない', () => {
     const problems: string[] = []
     for (const [path, text] of modalFiles) {
-      for (const m of code(text).matchAll(/\buseInertOutside\(\s*([\w$.]+)\s*(?:,\s*([^)]*))?\)/g)) {
-        if (!new RegExp(String.raw`\bref=\{\s*${m[1].replaceAll('.', String.raw`\.`)}\s*\}`).test(code(text))) {
-          problems.push(`${path}：${m[1]} を ref={…} で要素に付けていない`)
+      for (const [ref, enabled] of inertCalls(code(text))) {
+        if (!/^[\w$.]+$/.test(ref) || !new RegExp(String.raw`\bref=\{\s*${ref.replaceAll('.', String.raw`\.`)}\s*\}`).test(code(text))) {
+          problems.push(`${path}：${ref} を ref={…} で要素に付けていない`)
         }
-        if (m[2] !== undefined && /^\s*false\s*$/.test(m[2])) {
-          problems.push(`${path}：2 つ目の引数が false のまま`)
+        if (enabled !== undefined && isFixed(enabled)) {
+          problems.push(`${path}：2 つ目の引数が値の決まった式（${enabled}）`)
         }
       }
     }
@@ -1082,11 +1117,11 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   })
 
   it('③ 窓を出すのに aria-modal がないファイルは、後ろを止めない窓として理由が一覧にある。一覧は古くない', () => {
-    const missing = Object.entries(sources)
+    const missing = Object.entries(allSources)
       .filter(([path, text]) => DIALOG.test(code(text)) && (code(text).match(MODAL) ?? []).length === 0 && nonModal[path] === undefined)
       .map(([path]) => path)
     expect(missing, 'aria-modal="true" と useInertOutside を付けるか、後ろを止めない理由を nonModal に書く').toEqual([])
-    const stale = Object.keys(nonModal).filter((path) => !DIALOG.test(code(sources[path] ?? '')))
+    const stale = Object.keys(nonModal).filter((path) => !DIALOG.test(code(allSources[path] ?? '')))
     expect(stale).toEqual([])
   })
 
@@ -1094,6 +1129,22 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     const caught = ['aria-modal="true"', 'aria-modal={open}', '<div aria-modal>', "{...{ 'aria-modal': true }}", "el.setAttribute('aria-modal', 'true')"]
     expect(caught.filter((line) => (line.match(MODAL) ?? []).length === 0)).toEqual([])
     expect(['data-aria-modal="x"', 'aria-modality'].filter((line) => (line.match(MODAL) ?? []).length > 0)).toEqual([])
+    // import を含む言葉（important など）の行でも、拾い落とさない（前は import の行ごと消していた）。
+    expect(code('<div className="important" aria-modal="true">').match(MODAL)?.length).toBe(1)
+  })
+
+  it('②・③ の読み方は、いろいろな書き方を拾い、拾ってはいけないものは拾わない（検査の検査）', () => {
+    // 2 つ目の引数：値の決まった式は拾う。名前を含む式は拾わない。
+    const fixed = ['useInertOutside(a, false)', 'useInertOutside(a, (false))', 'useInertOutside(a,\n  false,\n)', 'useInertOutside(a, !true)', 'useInertOutside(a, 0 > 1)', 'useInertOutside(a, false as boolean)', 'useInertOutside(a, enabled && false)']
+    expect(fixed.filter((call) => !isFixed(inertCalls(call)[0][1] ?? 'x'))).toEqual([])
+    const live = ['useInertOutside(a, open)', "useInertOutside(a, form === 'dialog')", 'useInertOutside(a, current !== null)', 'useInertOutside(a, open && !busy)']
+    expect(live.filter((call) => isFixed(inertCalls(call)[0][1]))).toEqual([])
+    expect(inertCalls('useInertOutside(dialogRef)')).toEqual([['dialogRef']])
+    expect(inertCalls('useInertOutside(importantRef, f(x, y))')).toEqual([['importantRef', 'f(x, y)']])
+    // 窓の書き方：JSX の属性・オブジェクトの書き方・変数・<dialog>・showModal() を拾い、CSS の選び方は拾わない。
+    const dialogs = ['role="dialog"', "role='alertdialog'", "{ role: 'dialog' }", "{ 'role': 'dialog' }", 'role={ROLE}', '<dialog open>', 'el.showModal()']
+    expect(dialogs.filter((line) => !DIALOG.test(line))).toEqual([])
+    expect(['[role="dialog"]', "closest('[role=\"dialog\"]')", 'roles = "dialog"'].filter((line) => DIALOG.test(line))).toEqual([])
   })
 })
 

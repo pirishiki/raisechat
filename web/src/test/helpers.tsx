@@ -163,43 +163,5 @@ export function simulateLogoutWhileAway(userId: number): void {
 
 // ---- 後ろを暗くした窓（U-05 ⑥・Q-336） ----
 
-// 窓を開いている間、窓の外の「読める文字」と「押せるもの」が、全部 inert の中にあるか（読み上げ・Tab・押しで後ろへ届かない）。
-// 窓の外で inert の外に残ったものを返す（空なら、後ろは全部止まっている）。
-export function reachableOutside(dialog: HTMLElement): string[] {
-  const found: string[] = []
-  // 窓そのものや、窓へ続く道（窓を中に含む入れ物）が inert だと、窓の中まで押せなくなる（押しても何も起きない）。
-  if (dialog.closest('[inert]') !== null) {
-    found.push('窓そのもの・窓へ続く道が inert（窓の中が押せない）')
-  }
-  const outside = (node: Node) => !dialog.contains(node) && (node.parentElement?.closest('[inert]') ?? null) === null
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    const text = node.textContent?.trim() ?? ''
-    if (text !== '' && outside(node) && node.parentElement?.closest('script, style') == null) {
-      found.push(`文字「${text.slice(0, 20)}」`)
-    }
-  }
-  // 押せるもの・読み上げで名前を読むもの（文字のない画像・名前だけの部品も）。
-  const reachable =
-    'button, a[href], input, textarea, select, summary, iframe, video[controls], audio[controls], [contenteditable], [tabindex], [aria-label], img[alt]'
-  for (const el of document.body.querySelectorAll<HTMLElement>(reachable)) {
-    if (dialog.contains(el) || el.closest('[inert]') !== null) {
-      continue
-    }
-    if (el.contains(dialog)) {
-      // 窓へ続く道の入れ物は inert にできない。Tab で止まる（tabindex が 0 以上）ものだけを漏れとする
-      // （tabindex -1 はプログラムからだけ置ける所で、窓の暗い幕が前にあるので、押しても届かない）。
-      if (el.tabIndex >= 0 && el.hasAttribute('tabindex')) {
-        found.push(`窓へ続く道の Tab で止まるもの <${el.tagName.toLowerCase()}>`)
-      }
-      continue
-    }
-    found.push(`押せるもの <${el.tagName.toLowerCase()}> ${el.getAttribute('aria-label') ?? el.getAttribute('alt') ?? el.textContent?.trim().slice(0, 20) ?? ''}`)
-  }
-  return found
-}
-
-// 窓を閉じたあと、inert が 1 つも残っていないか（閉じたのに後ろが押せない、を防ぐ）。
-export function inertLeft(): number {
-  return document.querySelectorAll('[inert]').length
-}
+// 確かめの道具は、テストの間ずっと見張る部品と同じ所に置いた（test/inertWatch.ts）。ここからも使えるよう出す。
+export { inertLeft, reachableOutside } from './inertWatch.ts'
