@@ -1469,11 +1469,26 @@ function WorkspaceView({
       setStartDmOpen(false)
     }
   }
+  // 閉じたら、フォーカスを「+」へ戻す。戻すのは、窓が画面から消えた書き直しのあと（下の効果）。
+  // ここ（押した処理の中）で focus() すると、窓がまだ画面にあって「+」が inert なので、本物のブラウザーでは効かず、
+  // フォーカスが body に落ちる（U-05 ⑥・Q-336。PR #40 の差分レビューの指摘）。
+  const startDmReturnRef = useRef(false)
   const closeStartDm = useCallback(() => {
+    startDmReturnRef.current = true
     setStartDmOpen(false)
-    // 閉じたら、フォーカスを「+」へ戻す。
-    startDmButtonRef.current?.focus()
   }, [setStartDmOpen])
+  useLayoutEffect(() => {
+    if (startDmOpen) {
+      // 開いた：前に立てたままの印（もう閉じていたのに閉じる処理が来た、など）を残さない。
+      startDmReturnRef.current = false
+      return
+    }
+    if (!startDmReturnRef.current) {
+      return
+    }
+    startDmReturnRef.current = false
+    startDmButtonRef.current?.focus()
+  }, [startDmOpen])
   // 同じ画面のまま画面ごと移って窓が閉じ（U-05 ④）、窓の中にあったフォーカスの行き場がなくなったら「+」へ（開いたボタン。Q-335）。
   // 移った先の画面がフォーカスを置いていたら、取り上げない。
   const armStartDmRescue = useFocusRescue(() => startDmButtonRef.current?.focus())

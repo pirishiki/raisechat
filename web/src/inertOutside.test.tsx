@@ -100,3 +100,57 @@ describe('useInertOutside（U-05 ⑥・Q-336）', () => {
     expect(inertLeft()).toBe(0)
   })
 })
+
+// 画像を大きく見る幕のまね：部品は残ったまま、出すものがなくなる（画像が外された）と何も描かない。
+let shownCtl: (v: boolean) => void
+function Shown() {
+  const [shown, setShown] = useState(true)
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    shownCtl = setShown
+  }, [])
+  useInertOutside(ref, shown)
+  return (
+    <main>
+      <button type="button">後ろのボタン</button>
+      {shown && (
+        <div ref={ref} role="dialog" aria-label="幕">
+          中
+        </div>
+      )}
+    </main>
+  )
+}
+
+describe('useInertOutside の enabled', () => {
+  it('部品が残ったまま窓を描かなくなったら（enabled が false）、すぐ inert を外す（窓がないのに後ろが押せない、を残さない）', () => {
+    render(<Shown />)
+    expect(screen.getByRole('button', { name: '後ろのボタン' }).closest('[inert]')).not.toBeNull()
+    act(() => shownCtl(false))
+    expect(inertLeft()).toBe(0)
+  })
+})
+
+// 確かめの道具（reachableOutside）自身のテスト：見落とすと、上のテストが何も確かめずに通ってしまう。
+describe('reachableOutside（確かめの道具）', () => {
+  const build = (html: string) => {
+    document.body.innerHTML = html
+    return document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement
+  }
+
+  it('窓の外の文字・押せるもの・名前つきの画像を見つける', () => {
+    const dialog = build('<p>外の文</p><img alt="外の絵"><div tabindex="0"></div><div role="dialog">中</div>')
+    expect(reachableOutside(dialog).length).toBe(3)
+  })
+
+  it('窓そのもの、または窓へ続く道が inert なら、見つける（窓の中まで押せなくなるため）', () => {
+    expect(reachableOutside(build('<div role="dialog" inert>中</div>')).length).toBeGreaterThan(0)
+    expect(reachableOutside(build('<section inert><div role="dialog">中</div></section>')).length).toBeGreaterThan(0)
+  })
+
+  it('外が全部 inert の中なら、何も見つけない', () => {
+    const dialog = build('<section inert><p>外の文</p><button>外</button></section><div role="dialog">中</div>')
+    expect(reachableOutside(dialog)).toEqual([])
+    document.body.innerHTML = ''
+  })
+})

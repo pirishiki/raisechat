@@ -57,8 +57,12 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = tr
     for (const parent of parents) {
       observer.observe(parent, { childList: true })
     }
-    // 閉じたら（窓が画面から消えたら）外す。閉じた書き直しのフォーカスの戻し（使う側の useLayoutEffect）より先に外れる
-    // （子の後片づけが先に動く）ので、開いたボタンへ戻すときに、ボタンが inert のまま、にはならない。
+    // 閉じたら（窓が画面から消えたら）外す。
+    // 使う側の注意：戻し先への focus() は、窓が消えた書き直しのあとの効果（useLayoutEffect か useEffect）で呼ぶ。
+    // 子の後片づけ（ここ）はその効果より先に動くので、そこでは inert はもう外れている。
+    // 押した処理（ハンドラ）の中で、閉じる setState と同時に focus() を呼ぶと、窓がまだ画面にあり、戻し先が inert なので、
+    // 本物のブラウザーでは効かず、フォーカスが body に落ちる（PR #40 の差分レビューで 2 か所見つかった）。
+    // テストの準備（test/setup.ts）は、inert の中への focus() を何もしない形にして、この誤りを落とす。
     return () => {
       observer.disconnect()
       for (const el of marked) {

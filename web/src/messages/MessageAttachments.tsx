@@ -106,6 +106,27 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
   const [openId, setOpenId] = useState<number | null>(null)
   const openerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
+  // 幕を閉じたあとに戻す先（'opener'＝開いた画像のボタン、'message'＝画像が外されたのでメッセージの枠）。
+  // 幕が画面から消えた書き直しのあとに戻す（幕がある間は後ろが inert で、focus() が効かない。U-05 ⑥・Q-336）。
+  const returnAfterCloseRef = useRef<'opener' | 'message' | null>(null)
+  useLayoutEffect(() => {
+    if (openId !== null) {
+      // 開いた：前に立てたままの印を残さない。
+      returnAfterCloseRef.current = null
+      return
+    }
+    const target = returnAfterCloseRef.current
+    returnAfterCloseRef.current = null
+    const opener = openerRef.current
+    if (target === 'opener' && opener !== null && opener.isConnected) {
+      opener.focus()
+      return
+    }
+    if (target !== null) {
+      // 画像が外された（編集）・開いたボタンがもうない：メッセージの枠へ（画面設計書「画像を大きく見る」）。
+      listRef.current?.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')?.focus()
+    }
+  }, [openId])
 
   if (attachments.length === 0) {
     return null
@@ -135,14 +156,10 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
           // 画像のあったメッセージの枠へ置く（メッセージごと消えたときと同じ仕組み。Q-335）。
           onMoved={() => setOpenId(null)}
           onClose={(vanished) => {
+            // フォーカスを戻すのは、幕が画面から消えた書き直しのあと（下の効果）。ここで focus() すると、
+            // 幕がまだ画面にあって後ろが inert なので、本物のブラウザーでは効かない（U-05 ⑥・Q-336）。
+            returnAfterCloseRef.current = vanished ? 'message' : 'opener'
             setOpenId(null)
-            const opener = openerRef.current
-            if (!vanished && opener !== null && opener.isConnected) {
-              opener.focus()
-              return
-            }
-            // 画像が外された（編集）：メッセージの枠へ（画面設計書「画像を大きく見る」）。
-            listRef.current?.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')?.focus()
           }}
           listRef={listRef}
         />
@@ -170,8 +187,6 @@ function Lightbox({
   listRef: RefObject<HTMLUListElement | null>
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null)
-  // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
-  useInertOutside(dialogRef)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 読めなかった画像の番号。前・次で移ったら消す（移った先も、あとで戻ってきた画像も、読み直す）。
   const [failedId, setFailedId] = useState<number | null>(null)
@@ -181,6 +196,11 @@ function Lightbox({
   useCloseOnMove(onMoved)
   const index = images.findIndex((a) => a.id === openId)
   const current = index >= 0 ? images[index] : null
+  // 幕を出している間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
+  // 画像が外されて幕を出さなくなった（current が null。このあと閉じる）ときは、すぐ外す（幕がないのに後ろが押せない、を残さない）。
+  // 下の「幕が消えるときの見張り」より前に置く：後片づけは書いた順に動くので、inert を外してから行き場を探す
+  // （inert が残ったままだと、見張りの focus() が効かない）。
+  useInertOutside(dialogRef, current !== null)
 
   function move(id: number) {
     setFailedId(null)

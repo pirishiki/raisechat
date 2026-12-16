@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { realArmTime } from './test/armTime.ts'
-import { currentLocation, json, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
+import { currentLocation, inertLeft, json, reachableOutside, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
 import { installBrowserStubs } from './test/attachWorld.tsx'
 import {
   begin,
@@ -727,6 +727,64 @@ describe('機能定義書 2.4 U-06・U-07', () => {
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '最初の画面へ' }) ?? screen.getByRole('button', { name: '最初の画面へ' })).toBeInTheDocument()
   })
+})
+
+// =====================================================================
+// 窓（aria-modal）の後ろは押せない（Q-336・U-05 ⑥）：開いたまま、幅が変わる・後ろに新しいものが足される
+// =====================================================================
+// 窓を開いている間に後ろの画面が描き直されても、後ろへ Tab で出られない・読み上げで後ろを読まないままか。
+// 閉じたら、どこにも inert が残らない（残ると、画面の一部が黙って押せなくなる）。
+// 会話（conv）は、新しいメッセージを届ける先（開いた画面の後ろに出る会話）。
+
+const MODAL_ROWS: { ov: Ov; conv: number; narrow: boolean }[] = [
+  { ov: delMsg, conv: 8, narrow: true },
+  { ov: membersWin, conv: 11, narrow: true },
+  { ov: viewer, conv: 8, narrow: true },
+  { ov: dmWin, conv: 7, narrow: false },
+]
+
+const openModal = () => {
+  const dialog = document.querySelector<HTMLElement>('[aria-modal="true"]')
+  expect(dialog).not.toBeNull()
+  return dialog as HTMLElement
+}
+
+async function closeAndExpectNoInert(ov: Ov, s: Scene) {
+  await s.user.keyboard('{Escape}')
+  await waitFor(() => expect(ov.isOpen()).toBe(false))
+  expect(inertLeft()).toBe(0)
+}
+
+describe('窓の後ろは押せないまま（Q-336）', () => {
+  for (const { ov, conv, narrow } of MODAL_ROWS) {
+    it(`${ov.row} × 幅が変わる：後ろは押せないまま、閉じたら inert は残らない`, async () => {
+      const s = await openOv(ov, { narrow })
+      expect(reachableOutside(openModal())).toEqual([])
+      await s.vp.setNarrow(!narrow)
+      await waitFor(() => expect(ov.isOpen()).toBe(true))
+      expect(reachableOutside(openModal())).toEqual([])
+      await s.vp.setNarrow(narrow)
+      await waitFor(() => expect(ov.isOpen()).toBe(true))
+      expect(reachableOutside(openModal())).toEqual([])
+      await closeAndExpectNoInert(ov, s)
+    })
+
+    it(`${ov.row} × 後ろに新しいメッセージが届く：足されたものも押せない、閉じたら inert は残らない`, async () => {
+      const s = await openOv(ov, { narrow })
+      await connect()
+      const list = (s.mw.w.msgs[conv] ??= [])
+      const seq = Math.max(0, ...list.map((m) => m.seq)) + 1
+      list.push({ ...mk(seq, jiro), id: 900 + seq, body: '後から来た本文' })
+      push({ type: 'message', workspace_id: 3, conversation_id: conv, seq })
+      // 開いている会話なら本文が出るまで、ほかの会話なら一覧が描き直されるまで待つ（後ろは inert でも DOM にはある）。
+      if (conv !== 7) {
+        await screen.findByText('後から来た本文')
+      }
+      await waitFor(() => expect(reachableOutside(openModal())).toEqual([]))
+      expect(ov.isOpen()).toBe(true)
+      await closeAndExpectNoInert(ov, s)
+    })
+  }
 })
 
 // =====================================================================

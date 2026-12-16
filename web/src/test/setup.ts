@@ -11,6 +11,17 @@ import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 
+// 本物のブラウザーと同じく、inert の中の要素は focus() しても何も起きない（U-05 ⑥・Q-336）。
+// テストの環境（jsdom）は inert を扱わないので、置き換えないと、窓がまだ画面にある間に後ろのボタンへ focus() する誤り
+// （本物のブラウザーではフォーカスが body に落ちる）を、テストが見つけられない（PR #40 の差分レビューの指摘）。
+const plainFocus = HTMLElement.prototype.focus
+HTMLElement.prototype.focus = function focusUnlessInert(this: HTMLElement, options?: FocusOptions) {
+  if (this.closest('[inert]') !== null) {
+    return
+  }
+  plainFocus.call(this, options)
+}
+
 // テストごとに、WebSocket（つなぎっぱなしの通信）を偽物に置き換える。
 // 置き換えないと、テストの環境が、本当にどこかへつなごうとする。
 beforeEach(() => {

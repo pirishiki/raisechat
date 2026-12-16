@@ -1031,30 +1031,69 @@ describe('窓・小さい部品は、画面ごと移ったら閉じる（U-05 �
 
 describe('後ろを暗くした窓（aria-modal）は、開いている間、後ろの画面を inert にする（U-05 ⑥・Q-336）', () => {
   // なぜ：aria-modal だけでは、読み上げる道具によっては後ろの画面が読めた（PR #40 の Claude のレビューの指摘）。
-  // 窓を足したときに付け忘れないよう、aria-modal を書いたファイルは lib/useInertOutside.ts を呼ぶ。
-  // aria-modal の数だけ呼ぶ（1 つのファイルに窓が 2 つあれば、2 回）。コメントを除いたコードで見る。
-  const MODAL = /\baria-modal\s*=\s*(?:\{\s*)?(?:["'`]true["'`]|true\b)/g
-  const modalFiles = Object.entries(sources).filter(([, text]) => (codeOnly(text).match(MODAL) ?? []).length > 0)
+  // 窓を足したときに付け忘れないよう、次を見る。どれもコメントを除いたコードで見る。
+  //   ① aria-modal を書いたファイル（.tsx も .ts も。値は問わない）は、窓の数だけ useInertOutside を呼ぶ。
+  //   ② useInertOutside に渡す ref は、そのファイルで ref={…} として要素に付けている（別の ref を渡して数だけ合わせない）。
+  //      2 つ目の引数（窓の形のときだけ、など）に false をそのまま書かない（いつも効かない形にしない）。
+  //   ③ 窓（role="dialog"・"alertdialog"）を出すのに aria-modal がないファイルは、後ろを止めない窓（重なりの小さい部品）
+  //      として、理由を下の一覧に書く（aria-modal の書き忘れを、黙って通さない）。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const allSources: Record<string, string> = { ...sources, ...tsSources }
+  // aria-modal の書き方：aria-modal="true"・aria-modal={open}・値なしの aria-modal・{ 'aria-modal': true } の展開・setAttribute('aria-modal', …)。
+  const MODAL = /(?<![\w-])aria-modal(?![\w-])/g
+  const DIALOG = /(?<!\[)\brole\s*=\s*(?:\{[^}\n]*)?["'`](?:dialog|alertdialog)["'`]/
+  const nonModal: Record<string, string> = {
+    '../emoji/EmojiPicker.tsx': '絵文字を選ぶ小さい部品（開いたボタンのそばに出す重なり）。後ろを暗くしない。外を押すと閉じる（画面設計書 S-05）',
+  }
+  const code = (text: string) => codeOnly(text).replace(/import[^\n]*\n/g, '')
+  const modalFiles = Object.entries(allSources).filter(
+    ([path, text]) => path !== '../lib/useInertOutside.ts' && (code(text).match(MODAL) ?? []).length > 0,
+  )
 
   it('aria-modal を書いたファイルを拾えている', () => {
     // ConfirmBox・MembersDialog・StartDmDialog・MessageAttachments（画像を大きく見る幕）。
     expect(modalFiles.length).toBeGreaterThanOrEqual(4)
   })
 
-  it('aria-modal を書いたファイルは、窓の数だけ useInertOutside を呼ぶ', () => {
+  it('① aria-modal を書いたファイルは、窓の数だけ useInertOutside を呼ぶ', () => {
     const short = modalFiles
-      .filter(([, text]) => {
-        const code = codeOnly(text).replace(/import[^\n]*\n/g, '')
-        return (code.match(/\buseInertOutside\(/g) ?? []).length < (code.match(MODAL) ?? []).length
-      })
+      .filter(([, text]) => (code(text).match(/\buseInertOutside\(/g) ?? []).length < (code(text).match(MODAL) ?? []).length)
       .map(([path]) => path)
     expect(short, 'useInertOutside(窓の ref) を呼ぶ').toEqual([])
   })
 
-  it('aria-modal の拾い方は、{true}・\'true\' の書き方も拾う（検査の検査）', () => {
-    const caught = ['aria-modal="true"', 'aria-modal={true}', "aria-modal='true'", 'aria-modal = "true"']
+  it('② useInertOutside に渡す ref は、そのファイルで要素に付けている。2 つ目の引数に false をそのまま書かない', () => {
+    const problems: string[] = []
+    for (const [path, text] of modalFiles) {
+      for (const m of code(text).matchAll(/\buseInertOutside\(\s*([\w$.]+)\s*(?:,\s*([^)]*))?\)/g)) {
+        if (!new RegExp(String.raw`\bref=\{\s*${m[1].replaceAll('.', String.raw`\.`)}\s*\}`).test(code(text))) {
+          problems.push(`${path}：${m[1]} を ref={…} で要素に付けていない`)
+        }
+        if (m[2] !== undefined && /^\s*false\s*$/.test(m[2])) {
+          problems.push(`${path}：2 つ目の引数が false のまま`)
+        }
+      }
+    }
+    expect(problems).toEqual([])
+  })
+
+  it('③ 窓を出すのに aria-modal がないファイルは、後ろを止めない窓として理由が一覧にある。一覧は古くない', () => {
+    const missing = Object.entries(sources)
+      .filter(([path, text]) => DIALOG.test(code(text)) && (code(text).match(MODAL) ?? []).length === 0 && nonModal[path] === undefined)
+      .map(([path]) => path)
+    expect(missing, 'aria-modal="true" と useInertOutside を付けるか、後ろを止めない理由を nonModal に書く').toEqual([])
+    const stale = Object.keys(nonModal).filter((path) => !DIALOG.test(code(sources[path] ?? '')))
+    expect(stale).toEqual([])
+  })
+
+  it('aria-modal の拾い方は、いろいろな書き方を拾い、似た名前は拾わない（検査の検査）', () => {
+    const caught = ['aria-modal="true"', 'aria-modal={open}', '<div aria-modal>', "{...{ 'aria-modal': true }}", "el.setAttribute('aria-modal', 'true')"]
     expect(caught.filter((line) => (line.match(MODAL) ?? []).length === 0)).toEqual([])
-    expect('aria-modal="false"'.match(MODAL)).toBeNull()
+    expect(['data-aria-modal="x"', 'aria-modality'].filter((line) => (line.match(MODAL) ?? []).length > 0)).toEqual([])
   })
 })
 
