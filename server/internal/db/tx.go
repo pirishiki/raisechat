@@ -60,7 +60,6 @@ func commitWindow(ctx context.Context) time.Duration {
 }
 
 // detachedUntil は、打ち切られない札を、期限 deadline で作り、「打ち切られない札」の印を付ける。
-// context.WithoutCancel は、製品のコードではここだけで使う（値はそのまま残るので、テストの見張りも届く）。
 //
 // 外の札がもう「打ち切られない札」（KeepGoing・AfterCommit などで作ったもの）なら、その期限より先には伸ばさない。
 // WithoutCancel は外の期限も捨てるので、そのままだと KeepGoing で決めた短い期限の中で ExecToEnd を呼ぶたびに
@@ -70,6 +69,13 @@ func detachedUntil(ctx context.Context, deadline time.Time) (context.Context, co
 	if outer, ok := ctx.Deadline(); ok && reqctx.IsDetached(ctx) && outer.Before(deadline) {
 		deadline = outer
 	}
+	return detachedOwn(ctx, deadline)
+}
+
+// detachedOwn は、外の期限を見ずに、打ち切られない札を期限 deadline で作り、印を付ける。
+// context.WithoutCancel は、製品のコードではここだけで使う（値はそのまま残るので、テストの見張りも届く）。
+// 直接使うのは Rollback だけ（巻き戻しは外の期限が過ぎていても自分の 5 秒で送る。DB 設計書 5.1 の「期限は外より伸ばさない」の例外）。
+func detachedOwn(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
 	c, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	return reqctx.WithDetachedMark(c), cancel
 }
@@ -108,8 +114,11 @@ func CommitOrStop(ctx context.Context, tx pgx.Tx) error {
 // もう確定・巻き戻し済みなら、pgx が何もせずに pgx.ErrTxClosed を返す。
 // ふだんは `defer db.Rollback(ctx, tx)` で使い、返すエラーは捨てる（巻き戻せなかった接続は pgx が捨てる）。
 // 途中で巻き戻してから先へ進む所（送信のやり直し）は、エラーを見る。
+// 外の札がもう打ち切られない札で、その期限が過ぎていても（または 5 秒より短くても）、外の期限は引き継がず今から 5 秒。
+// 引き継ぐと、期限の過ぎた札では ROLLBACK を送れず、pgx が接続を捨てる（上の理由に反する。PR #41 で決めた A）。
+// 巻き戻しは短く終わるので、伸びるのは長くても 5 秒。
 func Rollback(ctx context.Context, tx pgx.Tx) error {
-	rctx, cancel := detachedUntil(ctx, time.Now().Add(RollbackWindow))
+	rctx, cancel := detachedOwn(ctx, time.Now().Add(RollbackWindow))
 	defer cancel()
 	return tx.Rollback(rctx)
 }

@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -28,12 +30,46 @@ import (
 // 台本は script.Run で呼ばれる：まず EVALSHA（短い名前）で頼み、Redis がその台本をまだ覚えていない
 // （NOSCRIPT で断られた）ときだけ、EVAL（中身ごと）で頼み直す。まっさらな Redis（CI）では初めての台本が
 // 2 回の頼みになるので、頼み直しの EVAL は同じ段階として数えず、act も呼ばない（Redis の覚え具合で段階がずれないように）。
+// 裏で別の台本が同時に来ても取りちがえないよう、断られた台本を名前（sha）ごとに数えて覚える（evalRetries）。
 type stageHook struct {
-	mu     sync.Mutex
-	n      int
-	retry  bool // 直前の EVALSHA が NOSCRIPT で断られた（次の EVAL はその頼み直し）
-	act    func(i int) error
-	onRead func() // 記録を読んだ（HGETALL が成功した）直後
+	mu      sync.Mutex
+	n       int
+	retries evalRetries
+	act     func(i int) error
+	onRead  func() // 記録を読んだ（HGETALL が成功した）直後
+}
+
+// evalRetries は、NOSCRIPT で断られた台本の名前（sha）ごとの、まだ来ていない頼み直しの数。
+// 同じ台本が 2 つの流れで同時に断られることもあるので、旗ではなく数で持つ。呼ぶ側が mu を持って使う。
+type evalRetries map[string]int
+
+// isRetry は、この頼みが NOSCRIPT のあとの頼み直しの EVAL なら、覚えた数を 1 つ減らして true を返す。
+func (r *evalRetries) isRetry(cmd redis.Cmder) bool {
+	args := cmd.Args()
+	if cmd.Name() != "eval" || len(args) < 2 || *r == nil {
+		return false
+	}
+	body, _ := args[1].(string)
+	sum := sha1.Sum([]byte(body))
+	sha := hex.EncodeToString(sum[:])
+	if (*r)[sha] == 0 {
+		return false
+	}
+	(*r)[sha]--
+	return true
+}
+
+// noteNoScript は、EVALSHA が NOSCRIPT で断られたら、その台本の頼み直しが 1 つ来ると覚える。
+func (r *evalRetries) noteNoScript(cmd redis.Cmder, err error) {
+	args := cmd.Args()
+	if cmd.Name() != "evalsha" || len(args) < 2 || !redis.HasErrorPrefix(err, "NOSCRIPT") {
+		return
+	}
+	sha, _ := args[1].(string)
+	if *r == nil {
+		*r = evalRetries{}
+	}
+	(*r)[strings.ToLower(sha)]++
 }
 
 func (h *stageHook) DialHook(next redis.DialHook) redis.DialHook { return next }
@@ -43,12 +79,10 @@ func (h *stageHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		name := cmd.Name()
 		if name == "eval" || name == "evalsha" {
 			h.mu.Lock()
-			if name == "eval" && h.retry {
+			if h.retries.isRetry(cmd) {
 				// NOSCRIPT のあとの頼み直し：同じ段階なので数えない。
-				h.retry = false
 				h.mu.Unlock()
 			} else {
-				h.retry = false
 				i := h.n
 				h.n++
 				act := h.act
@@ -61,9 +95,9 @@ func (h *stageHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 			}
 		}
 		err := next(ctx, cmd)
-		if name == "evalsha" && redis.HasErrorPrefix(err, "NOSCRIPT") {
+		if name == "evalsha" {
 			h.mu.Lock()
-			h.retry = true
+			h.retries.noteNoScript(cmd, err)
 			h.mu.Unlock()
 		}
 		if err == nil && name == "hgetall" && h.onRead != nil {

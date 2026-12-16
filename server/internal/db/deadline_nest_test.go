@@ -14,7 +14,9 @@ import (
 
 // DB 設計書 5.1「期限は外より伸ばさない」と「部品 × 観点（続き）」の「遅れ・境目」のテスト。
 // 確かめ方：pgx の見張り（probe）で、1 文を送る瞬間のその文の札の期限（Deadline）を記録して比べる。
-// 経過時間を測らないので、重い PC でも壊れない。ふるまいの確かめ（1・4）は、エラーと成功だけを見る。
+// 経過時間を測らず、待ちもしないので、重い PC でも壊れない。
+// 値くらべの場面では、自分の期限を 1 時間（farWindow）にのばし、外の札を 30 分（outerWindow）にする。
+// 「のびる作りのまちがい」は 1 時間、「正しい作り」は 30 分になるので、時間を待たずに見分けられる。
 //
 // 場面（テスト名の頭）：
 //   1. TestNestKeepGoingExecDoesNotExtend
@@ -23,6 +25,16 @@ import (
 //   4. TestNestPlainOuterDeadlineNotInherited
 //   5. TestNestExpiredOuterDoesNotSend
 //   6. TestNestOuterLaterThanOwnWindowUsesOwn
+//   7. TestNestExpiredOuterRollback（期限の切れた外でも ROLLBACK は今から 5 秒で送る）
+//   8. TestNestExpiredOuterCommitToEnd（期限の切れた外の CommitToEnd は ErrCommitWindow で、行は残らない）
+//   9. TestNestShortLiveOuterRollback（5 秒より短い外が生きていても ROLLBACK はその期限を引き継がない）
+
+const (
+	// farWindow は、自分の期限（CommitWindow）を縮めずに「のばす」ほうへ動かす長さ。のびる作りのまちがいなら、文の札の期限がこの長さになる。
+	farWindow = time.Hour
+	// outerWindow は、外の札の期限。farWindow より短く、正しい作りなら文の札の期限はこれ以下になる。
+	outerWindow = 30 * time.Minute
+)
 
 // deadlineLog は、marker を含む文を送る瞬間の、その文の札の期限を集める。
 type deadlineLog struct {
@@ -80,18 +92,18 @@ func TestNestKeepGoingExecDoesNotExtend(t *testing.T) {
 	t.Run("期限の比べ", func(t *testing.T) {
 		ctx, p := request(t)
 		l := p.watchDeadline("nest1a")
-		k, cancel := db.KeepGoing(ctx, 5*time.Second)
+		k, cancel := db.KeepGoing(ctx, outerWindow)
 		defer cancel()
 		kd, ok := k.Deadline()
 		if !ok {
 			t.Fatal("KeepGoing の札に期限がありません")
 		}
-		// 期限内に終わる速い文。
-		_, err := db.ExecToEnd(k, e.pool, e.insertSQL("nest1a"), "nest1a")
-		if err != nil {
+		// 自分の期限を 1 時間にのばす。のびる作りなら文の札の期限が 1 時間になり、外の 30 分をこえる。
+		c := db.WithCommitWindowForTests(k, farWindow)
+		if _, err := db.ExecToEnd(c, e.pool, e.insertSQL("nest1a"), "nest1a"); err != nil {
 			t.Fatal(err)
 		}
-		requireNotAfter(t, "KeepGoing 5 秒の中の ExecToEnd", l, 1, kd)
+		requireNotAfter(t, "KeepGoing 30 分の中の ExecToEnd", l, 1, kd)
 	})
 	t.Run("遅い文は d のころに失敗する", func(t *testing.T) {
 		ctx, _ := request(t)
@@ -110,11 +122,12 @@ func TestNestKeepGoingRepeatedExecDoesNotExtend(t *testing.T) {
 	e := newEnv(t)
 	ctx, p := request(t)
 	l := p.watchDeadline("nest2")
-	k, cancel := db.KeepGoing(ctx, 5*time.Second)
+	k, cancel := db.KeepGoing(ctx, outerWindow)
 	defer cancel()
 	kd, _ := k.Deadline()
+	c := db.WithCommitWindowForTests(k, farWindow)
 	for i, v := range []string{"nest2-a", "nest2-b"} {
-		if _, err := db.ExecToEnd(k, e.pool, e.insertSQL("nest2"), v); err != nil {
+		if _, err := db.ExecToEnd(c, e.pool, e.insertSQL("nest2"), v); err != nil {
 			t.Fatalf("%d 回目の ExecToEnd: %v", i+1, err)
 		}
 	}
@@ -127,11 +140,12 @@ func TestNestScanCommitAfterCommitDoNotExtend(t *testing.T) {
 	t.Run("KeepGoing の中の ScanToEnd", func(t *testing.T) {
 		ctx, p := request(t)
 		l := p.watchDeadline("nest3a")
-		k, cancel := db.KeepGoing(ctx, 5*time.Second)
+		k, cancel := db.KeepGoing(ctx, outerWindow)
 		defer cancel()
 		kd, _ := k.Deadline()
+		c := db.WithCommitWindowForTests(k, farWindow)
 		var id int64
-		if err := db.ScanToEnd(k, e.pool, e.insertSQL("nest3a")+" RETURNING id", []any{"nest3a"}, &id); err != nil {
+		if err := db.ScanToEnd(c, e.pool, e.insertSQL("nest3a")+" RETURNING id", []any{"nest3a"}, &id); err != nil {
 			t.Fatal(err)
 		}
 		requireNotAfter(t, "ScanToEnd", l, 1, kd)
@@ -139,12 +153,13 @@ func TestNestScanCommitAfterCommitDoNotExtend(t *testing.T) {
 	t.Run("KeepGoing で始めたまとまりの CommitToEnd", func(t *testing.T) {
 		ctx, p := request(t)
 		l := p.watchDeadline("commit")
-		k, cancel := db.KeepGoing(ctx, 5*time.Second)
+		k, cancel := db.KeepGoing(ctx, outerWindow)
 		defer cancel()
 		kd, _ := k.Deadline()
 		tx := e.beginInsert(t, k, "nest3b", "nest3b")
 		defer db.Rollback(k, tx)
-		if err := db.CommitToEnd(k, tx); err != nil {
+		c := db.WithCommitWindowForTests(k, farWindow)
+		if err := db.CommitToEnd(c, tx); err != nil {
 			t.Fatal(err)
 		}
 		// 確定の文（COMMIT）だけを数える。"commit" を含む別の文があれば数が合わないので、期限だけを見る。
@@ -161,20 +176,28 @@ func TestNestScanCommitAfterCommitDoNotExtend(t *testing.T) {
 	t.Run("AfterCommit の中の ExecToEnd と ScanToEnd", func(t *testing.T) {
 		ctx, p := request(t)
 		l := p.watchDeadline("nest3c")
-		a, cancel := db.AfterCommit(db.WithCommitWindowForTests(ctx, 5*time.Second))
+		// 外は 30 分の KeepGoing。AfterCommit の自分の期限は 1 時間にのばす（のびる作りなら 1 時間になる）。
+		k, cancelK := db.KeepGoing(ctx, outerWindow)
+		defer cancelK()
+		kd, _ := k.Deadline()
+		a, cancel := db.AfterCommit(db.WithCommitWindowForTests(k, farWindow))
 		defer cancel()
 		ad, ok := a.Deadline()
 		if !ok {
 			t.Fatal("AfterCommit の札に期限がありません")
 		}
-		if _, err := db.ExecToEnd(a, e.pool, e.insertSQL("nest3c"), "nest3c-1"); err != nil {
+		if ad.After(kd) {
+			t.Errorf("AfterCommit の札の期限 %v が、外の KeepGoing の期限 %v より先に伸びています", ad, kd)
+		}
+		c := db.WithCommitWindowForTests(a, farWindow)
+		if _, err := db.ExecToEnd(c, e.pool, e.insertSQL("nest3c"), "nest3c-1"); err != nil {
 			t.Fatal(err)
 		}
 		var id int64
-		if err := db.ScanToEnd(a, e.pool, e.insertSQL("nest3c")+" RETURNING id", []any{"nest3c-2"}, &id); err != nil {
+		if err := db.ScanToEnd(c, e.pool, e.insertSQL("nest3c")+" RETURNING id", []any{"nest3c-2"}, &id); err != nil {
 			t.Fatal(err)
 		}
-		requireNotAfter(t, "AfterCommit の中", l, 2, ad)
+		requireNotAfter(t, "AfterCommit の中", l, 2, kd)
 	})
 	t.Run("AfterCommit の中の遅い文は期限で失敗する", func(t *testing.T) {
 		ctx, _ := request(t)
@@ -191,22 +214,21 @@ func TestNestPlainOuterDeadlineNotInherited(t *testing.T) {
 	e := newEnv(t)
 	ctx, p := request(t)
 	l := p.watchDeadline("nest4")
-	// 外の期限は 2 秒。1 文は 2.5 秒かかる。外が切れたあとも、最後まで終わるはず（CommitWindow 15 秒よりは十分短い）。
-	outer, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// 外は印のないふつうの札で、期限は 30 分。自分の期限は 1 時間にのばす。
+	// 外の期限を引き継ぐ作りなら文の札の期限は 30 分になり、引き継がない正しい作りなら 1 時間になる。時間は待たない。
+	outer, cancel := context.WithTimeout(ctx, outerWindow)
 	defer cancel()
 	od, _ := outer.Deadline()
-	if _, err := db.ExecToEnd(outer, e.pool, "SELECT pg_sleep(2.5) /* nest4 */"); err != nil {
-		t.Fatalf("外の期限が切れたあとで、1 文が失敗しました（外の期限を引き継いでいる）: %v", err)
+	c := db.WithCommitWindowForTests(outer, farWindow)
+	if _, err := db.ExecToEnd(c, e.pool, e.insertSQL("nest4"), "nest4"); err != nil {
+		t.Fatal(err)
 	}
 	dls, oks := l.snapshot()
 	if len(dls) != 1 || !oks[0] {
 		t.Fatalf("1 文の札の期限が記録されませんでした: %v %v", dls, oks)
 	}
 	if !dls[0].After(od) {
-		t.Error("1 文の札の期限が、外の期限より後になっていません")
-	}
-	if err := outer.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("外の札は切れているはず: %v", err)
+		t.Error("1 文の札の期限が、外の期限より後になっていません（外の期限を引き継いでいる）")
 	}
 }
 
@@ -253,8 +275,8 @@ func TestNestOuterLaterThanOwnWindowUsesOwn(t *testing.T) {
 	outer, cancel := db.KeepGoing(ctx, time.Hour)
 	defer cancel()
 	od, _ := outer.Deadline()
-	// 自分の期限（CommitWindow）を 5 秒に縮める。外は 1 時間なので、5 秒のほうが使われるはず。
-	c := db.WithCommitWindowForTests(outer, 5*time.Second)
+	// 自分の期限（CommitWindow）を 30 分に縮める。外は 1 時間なので、30 分のほうが使われるはず。
+	c := db.WithCommitWindowForTests(outer, outerWindow)
 	if _, err := db.ExecToEnd(c, e.pool, e.insertSQL("nest6"), "nest6"); err != nil {
 		t.Fatal(err)
 	}
@@ -264,5 +286,94 @@ func TestNestOuterLaterThanOwnWindowUsesOwn(t *testing.T) {
 	}
 	if !dls[0].Before(od) {
 		t.Error("外の期限（1 時間）より早くなっていません。自分の期限（CommitWindow）が使われていません")
+	}
+}
+
+// expiredKeep は、生きている KeepGoing の札 live（tx を始める用）の中に、1 ミリ秒の KeepGoing の札を作り、
+// 切れるのを Done で待って返す。見切りは testwait（合否ではない）。
+// tx は長い札で始めるので、遅い PC で tx を始める前に切れて落ちることはない。
+func expiredKeep(t *testing.T, live context.Context) context.Context {
+	t.Helper()
+	k, cancel := db.KeepGoing(live, time.Millisecond)
+	t.Cleanup(cancel)
+	select {
+	case <-k.Done():
+	case <-testwait.After():
+		t.Fatal("見切りまでに KeepGoing の期限が切れませんでした")
+	}
+	return k
+}
+
+// 7. 外の印のある札の期限がもう過ぎていても、Rollback は外の期限を引き継がず、今から 5 秒で ROLLBACK を送る。
+func TestNestExpiredOuterRollback(t *testing.T) {
+	e := newEnv(t)
+	ctx, p := request(t)
+	live, cancel := db.KeepGoing(ctx, farWindow)
+	defer cancel()
+	tx := e.beginInsert(t, live, "nest7", "nest7")
+	defer db.Rollback(live, tx)
+	l := p.watchDeadline("rollback")
+	k := expiredKeep(t, live)
+	kd, _ := k.Deadline()
+	db.Rollback(k, tx)
+	requireAfter(t, "期限の切れた札の Rollback", l, kd)
+	if n := e.rows(t, "nest7"); n != 0 {
+		t.Errorf("巻き戻したのに行が %d 行残っています", n)
+	}
+}
+
+// 8. 外の印のある札の期限がもう過ぎているとき、CommitToEnd は ErrCommitWindow を返し、行は残らない。
+func TestNestExpiredOuterCommitToEnd(t *testing.T) {
+	e := newEnv(t)
+	ctx, _ := request(t)
+	live, cancel := db.KeepGoing(ctx, farWindow)
+	defer cancel()
+	tx := e.beginInsert(t, live, "nest8", "nest8")
+	defer db.Rollback(live, tx)
+	k := expiredKeep(t, live)
+	err := db.CommitToEnd(k, tx)
+	if !errors.Is(err, db.ErrCommitWindow) {
+		t.Fatalf("CommitToEnd = %v、ほしいのは db.ErrCommitWindow", err)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("エラーに打ち切り（Canceled・DeadlineExceeded）が含まれています: %v", err)
+	}
+	if n := e.rows(t, "nest8"); n != 0 {
+		t.Errorf("確定に失敗したのに行が %d 行残っています（半分だけ確定した）", n)
+	}
+}
+
+// 9. 外の印のある札が生きていて、期限が RollbackWindow（5 秒）より短いとき、ROLLBACK の札の期限は外より後（今から 5 秒）になる。
+func TestNestShortLiveOuterRollback(t *testing.T) {
+	e := newEnv(t)
+	ctx, p := request(t)
+	live, cancel := db.KeepGoing(ctx, farWindow)
+	defer cancel()
+	tx := e.beginInsert(t, live, "nest9", "nest9")
+	defer db.Rollback(live, tx)
+	l := p.watchDeadline("rollback")
+	// 外の期限は 2 秒。値だけをくらべるので、待たない。巻き戻しは外より後（あと）に作る今から 5 秒なので、遅い PC でも順番は変わらない。
+	k, cancelK := db.KeepGoing(live, 2*time.Second)
+	defer cancelK()
+	kd, _ := k.Deadline()
+	db.Rollback(k, tx)
+	requireAfter(t, "生きている短い札の Rollback", l, kd)
+	if n := e.rows(t, "nest9"); n != 0 {
+		t.Errorf("巻き戻したのに行が %d 行残っています", n)
+	}
+}
+
+// requireAfter は、記録した文が 1 回あり、その期限があって、limit より後であることを確かめる。
+func requireAfter(t *testing.T, name string, l *deadlineLog, limit time.Time) {
+	t.Helper()
+	dls, oks := l.snapshot()
+	if len(dls) != 1 {
+		t.Fatalf("%s: 文が 1 回記録されるはずが %d 回", name, len(dls))
+	}
+	if !oks[0] {
+		t.Fatalf("%s: 文の札に期限がありません", name)
+	}
+	if !dls[0].After(limit) {
+		t.Errorf("%s: 文の期限 %v が、外の期限 %v より後になっていません（外の期限を引き継いでいる）", name, dls[0], limit)
 	}
 }
