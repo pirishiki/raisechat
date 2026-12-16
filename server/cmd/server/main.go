@@ -147,7 +147,7 @@ func run() error {
 		// ポートがもう使われている、など。
 		return err
 	case <-ctx.Done():
-		// 合図の受け取りをやめる。止まるのを待っている間（最大 15 秒ほど）に、もう一度 Ctrl+C を押したら、
+		// 合図の受け取りをやめる。止まるのを待っている間（最大 25 秒ほど）に、もう一度 Ctrl+C を押したら、
 		// 待たずにすぐ止められるようにする（受け取ったままだと、2 回目は何も起きない）。
 		stop()
 		slog.Info("止める合図を受けました。処理中の呼び出しが終わるのを待ちます")
@@ -161,7 +161,7 @@ func run() error {
 	// つなぎっぱなしの線は待たないし、閉じもしない。閉じられた画面は、自分でつなぎ直す（機能定義書の 2.1）。
 	hub.Shutdown()
 
-	// 処理中の呼び出しを最大 10 秒待ってから止める（途中で切って、書きかけを作らないため）。
+	// 処理中の呼び出しを最大 20 秒（shutdownWait。Q-284）待ってから止める（途中で切って、書きかけを作らないため）。
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
 	shutdownErr := srv.Shutdown(shutdownCtx)

@@ -54,6 +54,7 @@ var (
 	directTxAllowed = []exempt{
 		{"internal/auth/service.go", "Service.Cleanup", 1, "期限の切れた札を消す定期的な片づけ。呼び出しではなく、切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupAvatarUploads", 1, "保存しなかったアバターの定期的な片づけ。切られても次の回に消す"},
+		{"internal/message/cleanup.go", "Service.CleanupStuckUploads", 1, "入れ終わらないまま 1 時間たった添付の定期的な片づけ（Q-287）。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUnsent", 1, "送らなかった添付の定期的な片づけ。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUploadCancels", 1, "取り消しの記録の定期的な片づけ。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.processFileDeletions", 3, "消す待ち行列の定期的な片づけ（取る UPDATE … RETURNING・期限を戻す UPDATE・消せた行の DELETE）。取った行は期限（1 時間）のあとに取り直され、終わりの 2 文は止めている途中でも db.KeepGoing の札で動く"},
@@ -65,7 +66,7 @@ var (
 		{"internal/auth/failures.go", "FailureStore.Shutdown", 1, "止めるときの待ちの期限。呼び出しではない"},
 		{"internal/auth/failures.go", "FailureStore.begin", 1, "札を取る前から終わっていたら頼まずに返す流れの判定（返すエラーで 499 か 503 を決めるのは reqctx）"},
 		{"internal/auth/failures.go", "FailureStore.waitRetry", 4, "札を取り直すまで待つ間に、止める合図・タイマー・札の終わりのどれが来たかで流れを分ける"},
-		{"internal/auth/service.go", "Service.Login", 2, "札を持って待てる上限（サーバーの期限）に当たったかを見る。相手の判定ではない"},
+		{"internal/auth/service.go", "Service.Login", 2, "札を持って待てる上限（サーバーの期限）に当たったかを、自分の札の期限で見る。相手がいなくなったかは reqctx.ClientGone で見ている"},
 		{"internal/auth/service.go", "Service.acquireSlot", 3, "パスワードの計算の順番を待つ間に終わったら順番を取らない流れの判定"},
 		{"internal/auth/service.go", "runLoop", 1, "定期的な片づけを止める合図"},
 		{"internal/auth/service.go", "sleepCtx", 2, "定期的な片づけの待ち"},
@@ -74,8 +75,9 @@ var (
 		{"internal/db/tx.go", "windowErr", 2, "確定の入り口：自分の 15 秒の期限が切れたかを見る（相手の判定ではない）"},
 		{"internal/httpapi/realtime.go", "realtimeHandlers.serve", 3, "乗っ取ったあとの線の見張り：線が閉じると切れる札を見る（呼び出しの札は乗っ取ったあとは切れない。機能定義書 2.5）"},
 		{"internal/message/attachment.go", "Service.Upload", 2, "置き場に入れる途中で切られたら、打ち切りのエラーのまま行を消して返す流れの判定"},
+		{"internal/message/cleanup.go", "Service.processFileDeletions", 2, "定期的な片づけを止める合図のあとは、置き場から消しに行かず、Warn も書かない（止めるときに Warn が並ばない）"},
 		{"internal/message/cleanup.go", "Service.runFileDeletions", 1, "定期的な片づけを止める合図"},
-		{"internal/message/cleanup.go", "Service.runUnsentCleanup", 3, "定期的な片づけを止める合図"},
+		{"internal/message/cleanup.go", "Service.runUnsentCleanup", 4, "定期的な片づけを止める合図"},
 		{"internal/message/cleanup.go", "cleanupLoop", 3, "定期的な片づけを止める合図"},
 		{"internal/message/search.go", "Service.Search", 2, "検索の 5 秒（サーバーの期限）が切れたかを見る。相手がいなくなったかは reqctx.ClientGone で見ている"},
 		{"internal/message/search_refresh.go", "Service.RefreshSearch", 2, "検索の 5 秒（サーバーの期限）が切れたかを見る。相手がいなくなったかは reqctx.ClientGone で見ている"},
@@ -86,6 +88,25 @@ var (
 	}
 	// ③ Error・Warn を reqctx.LogFailure の外で書く所：なし。
 	slogAllowed []exempt
+	// ④ やめてよい確定・1 文（打ち切られた札のまま）を使う所。書く操作は「最後までやる」が決まりなので、
+	// ここに足すときは、やめても害がない理由を書く（DB 設計書 5.1 の表）。
+	stopAllowed = []exempt{
+		{"internal/channel/service.go", "Service.Members", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/invite/service.go", "Service.List", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/attachment.go", "Service.OpenAttachment", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/attachment.go", "Service.Upload", 1, "添付を ready にする 1 文：打ち切りは「やめて」か「去った」で、行を消して終わるのが正しい"},
+		{"internal/message/edit.go", "Service.Get", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/edit.go", "Service.Changes", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/search.go", "Service.search", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/search_refresh.go", "Service.refreshSearch", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/service.go", "Service.replay", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/service.go", "Service.readIn", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/message/unread.go", "Service.Unread", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/profile/profile.go", "Service.upload", 3, "アバターを ready にするまとまり：呼び出しが切られていたら確定しない（確定してしまったら、すぐ消す）"},
+		{"internal/workspace/dm.go", "Service.People", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/workspace/members.go", "Service.Members", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+		{"internal/workspace/service.go", "Service.Get", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
+	}
 )
 
 // 検査の名前。
@@ -94,6 +115,7 @@ const (
 	checkPool  = "プールへ直接、書きこみの SQL を送る"
 	checkCtx   = "呼び出しの札が打ち切られたかを直接見る"
 	checkSlogE = "slog の Error・Warn を直接書く"
+	checkStop  = "やめてよい確定・1 文（db.CommitOrStop・db.ExecOrStop）を使う"
 )
 
 // hit は、当たった所 1 つ。
@@ -277,6 +299,9 @@ func scanSource(filename string, src []byte) ([]hit, error) {
 				switch {
 				case p == "github.com/jackc/pgx/v5" && (name == "BeginFunc" || name == "BeginTxFunc"):
 					add(checkTx, call.Pos())
+				case p == "github.com/pirishiki/raisechat/server/internal/db" && (name == "CommitOrStop" || name == "ExecOrStop"):
+					// やめてよいは、使う所ごとに理由を書く決まり（DB 設計書 5.1）。書く操作に使っていないかを一覧で見る。
+					add(checkStop, call.Pos())
 				case p == "context" && name == "WithoutCancel":
 					add(checkTx, call.Pos())
 				case p == "context" && name == "Cause":
@@ -381,6 +406,7 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 	seenTx := map[string]int{}
 	seenCtx := map[string]int{}
 	seenSlog := map[string]int{}
+	seenStop := map[string]int{}
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -422,6 +448,10 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 				if !inReqctx {
 					seenCtx[key]++
 				}
+			case checkStop:
+				if !inDB {
+					seenStop[key]++
+				}
 			case checkSlogE:
 				if !inReqctx {
 					seenSlog[key]++
@@ -437,6 +467,7 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 	found = append(found, checkList("① 確定の入り口（server/internal/db）の外", directTxAllowed, seenTx)...)
 	found = append(found, checkList("② 打ち切りの判定の入り口（server/internal/reqctx）の外", ctxErrAllowed, seenCtx)...)
 	found = append(found, checkList("③ 記録の入り口（server/internal/reqctx の LogFailure）の外", slogAllowed, seenSlog)...)
+	found = append(found, checkList("④ やめてよい確定・1 文を使う所", stopAllowed, seenStop)...)
 	for _, s := range found {
 		t.Error(s)
 	}
@@ -467,6 +498,9 @@ func TestNoDirectCommitChecksCatches(t *testing.T) {
 		{"s.pool.Exec の UPDATE", "func (s *S) f() { _, _ = s.pool.Exec(ctx, `UPDATE a SET x = 1`) }", checkPool},
 		{"pool.QueryRow の DELETE … RETURNING", "func f() { _ = pool.QueryRow(ctx, `DELETE FROM a WHERE id = $1 RETURNING id`, 1) }", checkPool},
 		{"pool.Query の INSERT … RETURNING", "func f() { _, _ = pool.Query(ctx, `INSERT INTO a DEFAULT VALUES RETURNING id`) }", checkPool},
+		// ④ やめてよい（一覧で数える）
+		{"db.CommitOrStop", "import d \"github.com/pirishiki/raisechat/server/internal/db\"\nfunc f() { _ = d.CommitOrStop(ctx, tx) }", checkStop},
+		{"db.ExecOrStop", "import \"github.com/pirishiki/raisechat/server/internal/db\"\nfunc f() { _, _ = db.ExecOrStop(ctx, pool, `SELECT 1`) }", checkStop},
 		{"WITH で書く", "func f() { _, _ = pool.Exec(ctx, `WITH x AS (SELECT 1) INSERT INTO a SELECT * FROM x`) }", checkPool},
 		// 表に別名を付けた UPDATE（PR 前の確かめで、片づけの 2 文がすり抜けていたのを見つけた）
 		{"別名つきの UPDATE", "func (s *S) f() { _, _ = s.pool.Exec(ctx, `UPDATE file_deletions f SET locked_until = NULL`) }", checkPool},

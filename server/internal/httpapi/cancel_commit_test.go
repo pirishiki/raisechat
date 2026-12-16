@@ -136,7 +136,8 @@ var cxOpsD12 = []cxOp{
 			body:   cxJSON(t, map[string]any{"user_id": q.id}),
 			okCode: http.StatusOK,
 			state:  cxCount(t, e, `SELECT count(*) FROM conversations WHERE workspace_id = $1 AND kind = 'dm'`, e.wid),
-			// 知らせの相手は、設計書が決めていない（DM を始めただけで、相手や本人のほかのタブに何を知らせるか）ので、確かめない（報告の「あいまいな所」）。
+			// DM を始めるのは、始めた人にだけ出る（Q-127）：知らせは本人のほかのタブにだけ届く（相手には届かない。TestCancelDMStartOnlyOwnTab）。
+			ownTab: true,
 		}
 	}},
 	{"チャンネルの削除", func(t *testing.T, e cxEnv) cxCase {

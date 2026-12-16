@@ -647,7 +647,7 @@ func TestAfterCommitDeadlineWithoutCommit(t *testing.T) {
 	})
 }
 
-// TestAfterCommitDeadlineFromCommitStart は、期限は「この呼び出しで最初に確定を始めた時刻から 15 秒」。
+// TestAfterCommitDeadlineFromCommitStart は、期限は「この呼び出しでいちばん新しく確定を始めた時刻から 15 秒」。
 // 確定を始めたあとに作った AfterCommit の期限は、始めていない呼び出しの AfterCommit の期限より前（同じ長さで、始めた時刻が前だから）。
 // Watch を通った札だけが、始めた時刻の入れ物を持つ。
 func TestAfterCommitDeadlineFromCommitStart(t *testing.T) {
@@ -690,7 +690,9 @@ func TestAfterCommitDeadlineFromCommitStart(t *testing.T) {
 }
 
 // TestAfterCommitDeadlineKeepsFirstStart は、「最初に」確定を始めた時刻：2 回目に確定・1 文を始めても、期限は動かない。
-func TestAfterCommitDeadlineKeepsFirstStart(t *testing.T) {
+// TestAfterCommitDeadlineFollowsLatestStart は、2 回目の書きこみのあとは、2 回目を始めた時刻から数え直す
+// （札の期限をのばす 1 文のあとに鍵を長く待った書く操作でも、確定のあとの調べに 15 秒が残る。PR 前のレビューの指摘）。
+func TestAfterCommitDeadlineFollowsLatestStart(t *testing.T) {
 	e := newEnv(t)
 	watched(t, context.Background(), func(ctx context.Context) {
 		if _, err := db.ExecToEnd(ctx, e.pool, e.insertSQL("ac2"), "first"); err != nil {
@@ -705,8 +707,8 @@ func TestAfterCommitDeadlineKeepsFirstStart(t *testing.T) {
 		defer cancelB()
 		da, _ := a.Deadline()
 		dbl, _ := b.Deadline()
-		if !da.Equal(dbl) {
-			t.Errorf("2 回目の書きこみのあとで、期限が動きました（最初に始めた時刻から数えるはず）")
+		if !dbl.After(da) {
+			t.Errorf("2 回目の書きこみのあとで、期限が延びていません（いちばん新しく始めた時刻から数えるはず）: 1 回目 %v・2 回目 %v", da, dbl)
 		}
 	})
 }

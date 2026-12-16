@@ -248,7 +248,8 @@ func (s *Service) Login(ctx context.Context, rawLoginID, rawPassword, oldToken s
 	holdCtx, cancelHold := context.WithTimeout(ctx, s.failures.turnHold)
 	defer cancelHold()
 	// tooSlow は、上の上限に当たって止まったのかを返す（相手がいなくなって止まったのとは分ける）。
-	tooSlow := func() bool { return holdCtx.Err() != nil && ctx.Err() == nil }
+	// 相手がいなくなったかは reqctx.ClientGone で見る（判定の入り口は 1 つ。機能定義書 2.5）。上限に当たったかは、自分の札の期限で見る。
+	tooSlow := func() bool { return errors.Is(holdCtx.Err(), context.DeadlineExceeded) && !reqctx.ClientGone(ctx) }
 
 	// パスワードの計算の順番を待つ。札を取ったあとに待つのは、同じ ID に同時にたくさん送られたときに、
 	// 札を待っている処理が計算の順番（4 つ）までふさいで、ほかの人のログイン・登録を待たせないようにするため

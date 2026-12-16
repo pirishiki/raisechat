@@ -1126,3 +1126,217 @@ func TestCancelD4SameKey(t *testing.T) {
 		}
 	})
 }
+
+// TestCancelDMStartOnlyOwnTab は、DM を始めたとき、本人のほかのタブにだけ知らせが届き、相手には届かない（Q-127）。
+func TestCancelDMStartOnlyOwnTab(t *testing.T) {
+	e := newCxEnv(t)
+	var op cxOp
+	for _, o := range cxOpsD12 {
+		if o.name == "DM を始める" {
+			op = o
+		}
+	}
+	en := e.fresh(t)
+	c := op.make(t, en)
+	var body struct {
+		UserID int64 `json:"user_id"`
+	}
+	if err := json.Unmarshal(c.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	peer := en.hub.Subscribe(body.UserID, "cx-dm-peer")
+	defer en.hub.Unsubscribe(peer)
+	res := en.exec(t, c, false, nil)
+	if res.rec.Code != c.okCode {
+		t.Fatalf("返事 = %d（%s）", res.rec.Code, res.rec.Body.String())
+	}
+	if len(res.events["own-tab"]) == 0 {
+		t.Error("本人のほかのタブに知らせが届いていません")
+	}
+	if got := cxDrain(peer); len(got) != 0 {
+		t.Errorf("相手に知らせが届きました: %v", got)
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// 確定のあとの期限は、いちばん新しく確定を始めた時刻から（AfterCommit）
+// ---------------------------------------------------------------------------------------------
+
+// cxLetWindowPass は、縮めた確定の期限（cxWindow）の 2 倍を眠って、期限を過ぎさせる（下限。合否には長さを使わない）。
+func cxLetWindowPass() { time.Sleep(2 * cxWindow) }
+
+// TestCancelAfterCommitDeadlineFromLatestStart は、書く操作の前に「札の期限をのばす 1 文」（時計を 10 日進めて、/api/me と同じ条件にする）が通り、
+// 書く操作が確定を始めるまでに期限（縮めて 30 ミリ秒）より長くかかっても、知らせる相手の調べの期限は、確定を始めた時刻から数えるので残り、
+// 知らせが届く（取り直しの知らせ resync や Error にならない）。
+func TestCancelAfterCommitDeadlineFromLatestStart(t *testing.T) {
+	clock := &testClock{now: time.Now().Truncate(time.Second)}
+	e := newCxEnvCfg(t, testServerConfig{now: clock.Now})
+	op := cxOpsD11[0] // メッセージの送信
+	en0 := e.fresh(t)
+	c0 := op.make(t, en0)
+	clock.Advance(10 * 24 * time.Hour)
+	sh := en0.dry(t, c0)
+	ext := -1
+	for i, q := range sh.seq {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(q)), "update") && i < sh.write() {
+			ext = i
+			break
+		}
+	}
+	if ext < 0 {
+		t.Fatalf("確定の前に、札の期限をのばす 1 文（UPDATE）が見えません:\n  %s", strings.Join(sh.seq, "\n  "))
+	}
+	en := e.fresh(t)
+	c := op.make(t, en)
+	clock.Advance(10 * 24 * time.Hour)
+	res := en.exec(t, c, false, func(p *cxProbe) {
+		p.shrink = true
+		// 確定の 1 つ前の文が終わったところで眠る（確定を始める前。確定の期限の中では眠らない）。
+		p.onEnd = func(i int, _ string) {
+			if i == sh.write()-1 {
+				cxLetWindowPass() // のばす 1 文の時刻から、期限はもう過ぎている
+			}
+		}
+	})
+	if res.rec.Code != c.okCode {
+		t.Fatalf("返事 = %d（%s）、ほしいのは %d", res.rec.Code, res.rec.Body.String(), c.okCode)
+	}
+	for name, evs := range res.events {
+		if len(evs) == 0 {
+			t.Errorf("「%s」に知らせが届いていません", name)
+		}
+		for _, ev := range evs {
+			if ev.Type == realtime.TypeResync {
+				t.Errorf("「%s」に取り直しの知らせ（resync）が届きました。確定を始めた時刻から数えるなら、調べは間に合うはず", name)
+			}
+		}
+	}
+	en.wantNoFailure(t, "確定のあとの期限")
+}
+
+// ---------------------------------------------------------------------------------------------
+// 誰が × 段階：ログインしていない人・やめた人・入っていない人
+// ---------------------------------------------------------------------------------------------
+
+// TestCancelWhoOutsiders は、D1 の「誰が × 段階」の最後の行：ログインしていない人・やめた人・キックされた人・入っていない人は、
+// 確定より前に断られる（401・403・404）。何も変わらない。呼び出しの前に去っていれば 499（Info だけ）。確定まで来ることはない。
+func TestCancelWhoOutsiders(t *testing.T) {
+	e := newCxEnv(t)
+	var ops []cxOp
+	ops = append(ops, cxOpsD11...)
+	ops = append(ops, cxOpsD11More...)
+	ops = append(ops, cxOpsD12...)
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			whos := []struct {
+				name string
+				mk   func(en cxEnv) memP
+			}{
+				{"ログインしていない人", func(cxEnv) memP { return memP{} }},
+				{"やめた人", func(en cxEnv) memP { return en.newPerson(t, "left") }},
+				{"キックされた人", func(en cxEnv) memP { return en.newPerson(t, "kicked") }},
+				{"入っていない人", func(en cxEnv) memP { return en.newPerson(t, "none") }},
+			}
+			for _, w := range whos {
+				t.Run(w.name, func(t *testing.T) {
+					if op.name == "プロフィールの保存" && w.name != "ログインしていない人" {
+						t.Skip("起きない：プロフィールはワークスペースに属さない（ログインしていれば保存できる）")
+					}
+					en := e.fresh(t)
+					c := op.make(t, en)
+					c.who = w.mk(en)
+					c.expectUser = false
+					c.others, c.ownTab = nil, false
+					before := c.state()
+					rec := c.serve(en.h, context.Background())
+					switch rec.Code {
+					case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+					default:
+						t.Errorf("返事 = %d（%s）、401・403・404 のはず", rec.Code, rec.Body.String())
+					}
+					if after := c.state(); after != before {
+						t.Errorf("断られたのに、結果が変わりました（%s → %s）", before, after)
+					}
+					en.log.Reset()
+					res := en.exec(t, c, true, nil)
+					if res.rec.Code != 499 {
+						t.Errorf("去っていたときの返事 = %d、ほしいのは 499", res.rec.Code)
+					}
+					en.wantGone(t, w.name)
+				})
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// アバター：同じ人の次のアップロードで、サーバーが前の呼び出しを打ち切る（Q-230）
+// ---------------------------------------------------------------------------------------------
+
+// TestCancelAvatarSupersededByNextUpload は、DB 設計書 5.1 D4 の下の決まり：同じ人の次のアップロードが来ると、サーバー自身が前のアップロードを打ち切る。
+// 相手は去っていないので、前の呼び出しは 409 avatar_upload_unavailable。行とファイルは片づく。Error・Warn も、打ち切りの Info も書かない。
+func TestCancelAvatarSupersededByNextUpload(t *testing.T) {
+	e := newCxEnv(t)
+	lockDeletionQueue(t, e.pool)
+	up := cxAvatarUp()
+	sh := cxUpShape(t, e, up)
+	en := e.fresh(t)
+	c1, p, _ := up.mk(t, en)
+	keysBefore := en.store.Keys()
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	done := make(chan cxResult, 1)
+	go func() {
+		done <- en.exec(t, c1, false, func(pr *cxProbe) {
+			pr.onStart = func(i int, _ string, _ context.Context, _ *pgx.Conn) {
+				if i != up.readyBegin(sh) {
+					return
+				}
+				once.Do(func() { close(reached) })
+				select {
+				case <-release:
+				case <-testwait.After(): // 見切り（合否ではない）
+				}
+			}
+		})
+	}()
+	select {
+	case <-reached:
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatal("1 回目のアップロードが、ready にする前まで来ません")
+	}
+	// 同じ人の 2 回目：最後まで通る。
+	c2 := c1
+	if rec := c2.serve(en.h, context.Background()); rec.Code != http.StatusCreated {
+		t.Fatalf("2 回目 = %d（%s）", rec.Code, rec.Body.String())
+	}
+	close(release)
+	var res cxResult
+	select {
+	case res = <-done:
+	case <-testwait.After(): // 見切り（合否ではない）
+		t.Fatal("1 回目のアップロードが終わりません")
+	}
+	if res.rec.Code != http.StatusConflict || !strings.Contains(res.rec.Body.String(), "avatar_upload_unavailable") {
+		t.Errorf("前の呼び出しの返事 = %d（%s）、ほしいのは 409 avatar_upload_unavailable", res.rec.Code, res.rec.Body.String())
+	}
+	if n := wsCount(t, en.pool, `SELECT count(*) FROM avatar_uploads WHERE user_id = $1`, p.id); n != 1 {
+		t.Errorf("行 = %d、2 回目の 1 つだけのはず", n)
+	}
+	var live string
+	_ = en.pool.QueryRow(context.Background(), `SELECT object_key FROM avatar_uploads WHERE user_id = $1`, p.id).Scan(&live)
+	for _, k := range cxNewKeys(keysBefore, en.store.Keys()) {
+		if k == live {
+			continue
+		}
+		if n := wsCount(t, en.pool, `SELECT count(*) FROM file_deletions WHERE object_key = $1`, k); n != 1 {
+			t.Errorf("前のアップロードのファイル %s が、置き場に残り、待ち行列にもありません", k)
+		}
+	}
+	en.wantNoFailure(t, "前のアップロードの打ち切り")
+	if got := en.log.Find(slog.LevelInfo, cxMsgCancelled); len(got) != 0 {
+		t.Errorf("相手は去っていないのに、打ち切りの Info が %d 件", len(got))
+	}
+}

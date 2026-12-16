@@ -43,7 +43,7 @@ type state struct {
 	req context.Context
 
 	mu sync.Mutex
-	// commitStart は、この呼び出しで最初に「最後までやる」確定を始めた時刻（DB 設計書 5.1）。
+	// commitStart は、この呼び出しでいちばん新しく「最後までやる」確定を始めた時刻（DB 設計書 5.1）。
 	// 確定のあとに続く動き（知らせる相手を調べる）は、この時刻から同じ期限の中で動く。
 	commitStart time.Time
 }
@@ -63,22 +63,23 @@ func ClientGone(ctx context.Context) bool {
 	return st.req.Err() != nil
 }
 
-// NoteCommitStart は、この呼び出しで最初に確定を始めた時刻を覚え、覚えている時刻を返す。
-// Watch を通っていない札では、何も覚えずに t を返す。DB の入り口（internal/db）だけが呼ぶ。
-func NoteCommitStart(ctx context.Context, t time.Time) time.Time {
+// NoteCommitStart は、この呼び出しで確定を始めた時刻を覚える（いちばん新しいもので上書きする）。
+// 最初のものを覚えると、ログインの確かめで札の期限をのばす 1 文（ほとんどの呼び出しで最初に通る）の時刻になり、
+// そのあと鍵を長く待った書く操作では、確定のあとの調べの期限がもう残っていなくなるため。
+// Watch を通っていない札では、何も覚えない。DB の入り口（internal/db）だけが呼ぶ。
+func NoteCommitStart(ctx context.Context, t time.Time) {
 	st := stateOf(ctx)
 	if st == nil {
-		return t
+		return
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.commitStart.IsZero() {
+	if t.After(st.commitStart) {
 		st.commitStart = t
 	}
-	return st.commitStart
 }
 
-// CommitStart は、この呼び出しで最初に確定を始めた時刻を返す。まだ始めていなければ ok が false。
+// CommitStart は、この呼び出しでいちばん新しく確定を始めた時刻を返す。まだ始めていなければ ok が false。
 func CommitStart(ctx context.Context) (t time.Time, ok bool) {
 	st := stateOf(ctx)
 	if st == nil {
@@ -130,8 +131,9 @@ func LogFailure(ctx context.Context, level slog.Level, msg string, err error, ar
 func Watch(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := &state{req: r.Context()}
-		ww := &watchWriter{w: w, req: r.Context()}
-		next.ServeHTTP(ww, r.WithContext(context.WithValue(r.Context(), stateKey, st)))
+		ctx := context.WithValue(r.Context(), stateKey, st)
+		ww := &watchWriter{w: w, req: r.Context(), ctx: ctx}
+		next.ServeHTTP(ww, r.WithContext(ctx))
 		ww.finish(r)
 	})
 }
@@ -142,6 +144,8 @@ func Watch(next http.Handler) http.Handler {
 type watchWriter struct {
 	w   http.ResponseWriter
 	req context.Context
+	// ctx は、受け口に渡した札（判定の入れ物つき）。流している途中の故障を LogFailure で書くときに使う。
+	ctx context.Context
 
 	wroteHeader bool
 	// status は、受け口が書こうとした元の番号（何も書かずに終わったときは 0）。
@@ -239,13 +243,37 @@ func (ww *watchWriter) ReadFrom(src io.Reader) (int64, error) {
 		// 499 にした返事には本文を書かない。受け口の動きを変えないよう、読み捨てて「書けた」と返す。
 		return io.Copy(io.Discard, src)
 	}
-	rf, ok := ww.w.(io.ReaderFrom)
-	if !ok {
-		return io.Copy(writerOnly{ww}, src)
+	// 読む側（置き場など）の失敗と、書く側（相手がいなくなった）の失敗を分けるため、読んだときの失敗を覚える。
+	rs := &readSide{r: src}
+	var n int64
+	var err error
+	if rf, ok := ww.w.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(rs)
+	} else {
+		n, err = io.Copy(writerOnly{ww}, rs)
 	}
-	n, err := rf.ReadFrom(src)
 	if err != nil {
-		ww.writeFailed = true
+		if rs.err != nil && errors.Is(err, rs.err) {
+			// 流している途中で、読む側が失敗した（置き場の故障など）。本当の故障なので Error を書く
+			// （相手がいなくなって読みが打ち切られたのなら、LogFailure が書かない）。
+			LogFailure(ww.ctx, slog.LevelError, "返事を流している途中で、元を読めなくなりました", err)
+		} else {
+			ww.writeFailed = true
+		}
+	}
+	return n, err
+}
+
+// readSide は、読んだときの失敗（終わりの io.EOF は除く）を覚える。
+type readSide struct {
+	r   io.Reader
+	err error
+}
+
+func (rs *readSide) Read(p []byte) (int, error) {
+	n, err := rs.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		rs.err = err
 	}
 	return n, err
 }

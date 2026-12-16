@@ -98,12 +98,22 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 	var doneKeys, failedKeys []string
 	var doneUntil, failedUntil []time.Time
 	for _, c := range claims {
+		// 止める合図のあとは、残りを消しに行かない（打ち切られて、取った数だけ Warn が並ぶのを防ぐ）。
+		// 取った行は「消せなかった」に入れ、下で期限を空に戻すので、次に起動したときの片づけがすぐ取り直す。
+		if ctx.Err() != nil {
+			failedKeys = append(failedKeys, c.Key)
+			failedUntil = append(failedUntil, c.Until)
+			continue
+		}
 		// 置き場が止まっているときに、1 つで長く待たないよう、1 つずつ時間を区切る。
 		rctx, cancel := context.WithTimeout(ctx, fileDeletionTimeout)
 		err := s.store.Remove(rctx, c.Key)
 		cancel()
 		if err != nil {
-			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
+			// 消している最中に止める合図が来たのなら、故障ではないので Warn を書かない。
+			if ctx.Err() == nil {
+				reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
+			}
 			failedKeys = append(failedKeys, c.Key)
 			failedUntil = append(failedUntil, c.Until)
 			continue
@@ -141,6 +151,26 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		return 0, len(claims), failedKeys, fmt.Errorf("消す待ち行列から外せません: %w", err)
 	}
 	return int(tag.RowsAffected()), len(claims), failedKeys, nil
+}
+
+// CleanupStuckUploads は、入れ終わらない（ready が false の）まま olderThan より長くたった、送っていない添付の行を、
+// 500 個まで消す。消した数を返す。ファイルは、DB の決まり（トリガー）で消す待ち行列に入る（Q-287）。
+// 送信・編集が鍵を持っている行は飛ばす（ready でない行は送信に付けられないので、ふつうは当たらない）。
+func (s *Service) CleanupStuckUploads(ctx context.Context, olderThan time.Duration) (int, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM attachments
+		  WHERE id IN (
+		        SELECT id FROM attachments
+		         WHERE message_id IS NULL AND NOT ready AND created_at < clock_timestamp() - $1::interval
+		         ORDER BY created_at
+		         LIMIT $2
+		           FOR UPDATE SKIP LOCKED)
+		    AND message_id IS NULL AND NOT ready`,
+		fmt.Sprintf("%d milliseconds", olderThan.Milliseconds()), unsentCleanupBatch)
+	if err != nil {
+		return 0, fmt.Errorf("入れ終わっていない添付を消せません: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // CleanupUnsent は、送らないまま olderThan より長くたった添付の行を、500 個まで消す。消した数を返す。
@@ -236,6 +266,17 @@ func (s *Service) runFileDeletions(ctx context.Context) {
 
 // runUnsentCleanup は、送らなかった添付を消しきるまで続け、取り消したアップロードの古い記録も消す。
 func (s *Service) runUnsentCleanup(ctx context.Context) {
+	// 入れ終わらないまま 1 時間たった行を、先に消す（「送っていない 30 個」の枠をふさがない。Q-287）。
+	for ctx.Err() == nil {
+		n, err := s.CleanupStuckUploads(ctx, StuckUploadLifetime)
+		if err != nil {
+			reqctx.LogFailure(ctx, slog.LevelWarn, "入れ終わっていない添付の片づけに失敗しました", err)
+			break
+		}
+		if n < unsentCleanupBatch {
+			break
+		}
+	}
 	for ctx.Err() == nil {
 		n, err := s.CleanupUnsent(ctx, UnsentLifetime)
 		if err != nil {

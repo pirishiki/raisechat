@@ -134,7 +134,7 @@ func ExecOrStop(ctx context.Context, q Execer, sql string, args ...any) (pgconn.
 }
 
 // AfterCommit は、確定のあとに続く動き（知らせる相手を調べる）の札。打ち切られない。
-// 期限は、この呼び出しで最初に確定を始めた時刻から CommitWindow（始めていなければ今から）。期限は 1 つ。
+// 期限は、この呼び出しでいちばん新しく確定を始めた時刻から CommitWindow（始めていなければ今から）。期限は 1 つ。
 func AfterCommit(ctx context.Context) (context.Context, context.CancelFunc) {
 	start, ok := reqctx.CommitStart(ctx)
 	if !ok {

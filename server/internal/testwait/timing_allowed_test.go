@@ -125,6 +125,8 @@ var timingAllowed = []timingAllow{
 		"待ちではない。KeepGoing の期限に、見切り（testwait.GiveUp）と同じ長さを渡す。合否は「元の札が打ち切られても切れない・値が残る」で決め、長さでは決めない"},
 	{"internal/httpapi/cancel_commit_harness_test.go", "cxShorten", "durpass", 1,
 		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、返事の番号・記録の水準・知らせで決め、かかった長さでは決めない（Q-268）"},
+	{"internal/httpapi/cancel_commit_more_test.go", "cxLetWindowPass", "sleep", 1,
+		"時刻の前後を作る Sleep：縮めた確定の期限（30 ミリ秒）の 2 倍を眠って、「札の期限をのばす 1 文を始めた時刻から、期限がもう過ぎている」状態を作る。眠りは短くならないので、遅い PC でも期限は必ず過ぎる（Q-268 の下限）。合否は、知らせが届いたかで決め、長さでは決めない"},
 	{"internal/reqctx/reqctx_test.go", "keepGoing", "durpass", 1,
 		"待ちではない。打ち切られない札（db.KeepGoing）を、見切り（testwait.GiveUp）と同じ長さで作る。合否は LogFailure・ClientGone の分かれ方で決め、長さでは決めない"},
 

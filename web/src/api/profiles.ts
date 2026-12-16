@@ -147,6 +147,34 @@ export function deleteAvatarUploadOnUnload(uploadId: number): void {
   }
 }
 
+// 保存前のアバターが、まだサーバーにあるかを確かめる（Q-286）。
+// 新しいアップロードがサーバーで終わる（前の保存前のアバターを消す）のと、画面が「やめる」・返事が届かないのが
+// 重なると、見本は前の画像のままなのに、その画像はもうない。画面はこれで早めに気づき、選び直してもらう。
+// 'present'＝ある、'gone'＝ない（404）、'unknown'＝分からない（通信の失敗・ほかの返事）。
+// 分からないときは画面は何もしない（保存のときに「使えなくなりました」で断られて戻る。Q-232）。
+// 中身は要らないので HEAD で聞く（サーバーは GET と同じ口で、中身を流さずに答える）。
+export async function checkAvatarUpload(uploadId: number): Promise<'present' | 'gone' | 'unknown'> {
+  const headers: Record<string, string> = {}
+  const user = expectedUser()
+  if (user !== null) {
+    headers[EXPECTED_USER_HEADER] = String(user)
+  }
+  try {
+    const res = await fetch(`/api/me/avatar-uploads/${uploadId}`, {
+      method: 'HEAD',
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      return 'present'
+    }
+    return res.status === 404 ? 'gone' : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 // 画像の場所に「この画面は誰のつもりか」を付ける（画像の部品はヘッダーを付けられないため。C-11）。
 export function withUser(url: string): string {
   const user = expectedUser()

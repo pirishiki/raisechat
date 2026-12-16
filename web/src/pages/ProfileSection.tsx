@@ -14,6 +14,7 @@ import { useBlocker } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
 import {
+  checkAvatarUpload,
   deleteAvatarUpload,
   deleteAvatarUploadOnUnload,
   getMyProfile,
@@ -428,6 +429,33 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
   }
 
   // ---- アバター ----
+  // 新しいアップロードをやめた・失敗したあとで、見本の「前に選んだ保存前の画像」がまだあるかを確かめる（Q-286）。
+  // サーバーで新しいほうが終わった（前の画像を消した）直後にやめた・返事が届かなかったときは、もうない。
+  // ないと分かったら、見本を保存済みの画像に戻して「選び直してください」と出す（保存のときに断られる前に知らせる）。
+  function recheckPreviousUpload() {
+    const prev = draftRef.current.avatar
+    if (prev.kind !== 'upload') {
+      return
+    }
+    void checkAvatarUpload(prev.id).then((state) => {
+      // 分からないときは何もしない（保存のときに断られて戻る。Q-232）。
+      if (state !== 'gone' || !aliveRef.current) {
+        return
+      }
+      // 確かめている間に、選び直した（次のアップロード）・保存を始めた・外した・別の画像になったら、そちらに任せる。
+      if (uploadRef.current !== null || savingRef.current || !sameAvatar(draftRef.current.avatar, prev)) {
+        return
+      }
+      draftUploadIdRef.current = null
+      setPicked(false)
+      setDraft((d) => (sameAvatar(d.avatar, prev) ? { ...d, avatar: { kind: 'keep' } } : d))
+      setAvatarError(TEXT.unavailable)
+      // 失敗の文が出ていると、その文が先に出て「使えなくなりました」が見えない。前の画像が消えたほうが大事なので、
+      // 失敗の文をこれに替える（「もう一度」は残す：新しい画像をもう一度送るのは、まだできるため）。
+      setUpload((u) => (u.status === 'failed' ? { ...u, message: TEXT.unavailable } : u))
+    })
+  }
+
   function startUpload(file: File) {
     setAvatarError(null)
     setPicked(false)
@@ -459,6 +487,8 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
         return
       }
       const err = res.error
+      // 失敗でも、サーバーでは終わっていて前の画像を消したかもしれない（返事だけ届かなかった）。
+      recheckPreviousUpload()
       if (err.kind === 'network') {
         setUpload({ status: 'failed', message: TEXT.upNetwork, retry: file })
       } else if (err.status >= 500) {
@@ -501,6 +531,8 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
       uploadRef.current?.abort()
       uploadRef.current = null
       setUpload({ status: 'idle' })
+      // サーバーで終わった直後にやめたなら、前の画像はもうない（Q-286）。
+      recheckPreviousUpload()
       return
     }
     fileRef.current?.click()

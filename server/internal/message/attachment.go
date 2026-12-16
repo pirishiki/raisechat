@@ -40,6 +40,12 @@ const MaxUnsentAttachments = 30
 // UnsentLifetime は、送らなかった添付を残しておく長さ（F-16「片づけ」）。
 const UnsentLifetime = 24 * time.Hour
 
+// StuckUploadLifetime は、入れ終わっていない（ready が false の）添付の行を残しておく長さ（Q-287）。
+// 行は本文を読み終えてから入れ、そのあとは置き場への書きこみだけなので、ふつうは数秒で ready になる。
+// これをこえて ready でない行は、途中で止まった（止めるときに 20 秒をこえて切られた・落ちた・確定の結果が
+// 分からなかった L-49）もの。「送っていない 30 個」の枠を 24 時間ふさがないよう、毎時の片づけで消す。
+const StuckUploadLifetime = time.Hour
+
 // Attachment は、メッセージに付いた（か、まだ送っていない）添付 1 つ。
 type Attachment struct {
 	ID          int64

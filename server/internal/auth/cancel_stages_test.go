@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -255,4 +256,37 @@ func TestLoginStageD(t *testing.T) {
 			t.Fatal("Login が終わりません")
 		}
 	})
+}
+
+// TestLoginHoldLimitAndCancelTogether は、D3 の最後の決まり：札を持って待てる上限（サーバーの期限 turnHold）に当たったのと、
+// 相手がいなくなったのが同時のとき、取り消し（context.Canceled。受け口で 499・Info）にする（503・Warn にしない）。
+// 相手がいて上限だけに当たったとき（ErrLoginUnavailable。503・Warn）は TestLoginGivesUpAfterHoldLimit が確かめている。
+// 選ぶ順番が運で決まらないよう、何回か繰り返す。
+func TestLoginHoldLimitAndCancelTogether(t *testing.T) {
+	svc, h, _ := newStageService(t)
+	id := newID(t)
+	mustSignup(t, svc, id)
+	svc.failures.turnHold = time.Nanosecond // 上限は、待ち始める前にもう過ぎている
+	free := fillSlots(svc)
+	defer free()
+	const rounds = 50
+	for i := range rounds {
+		ctx, cancel := context.WithCancel(context.Background())
+		// 記録を読んだ（計算の順番待ちへ進む）直前に、相手が去る。
+		h.onRead = cancel
+		done := make(chan error, 1)
+		go func() { done <- stageLogin(svc, id, true)(ctx) }()
+		var err error
+		select {
+		case err = <-done:
+		case <-testwait.After(): // 見切り（合否ではない）
+			cancel()
+			t.Fatalf("%d 回目：Login が終わりません", i+1)
+		}
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%d 回目：err = %v、ほしいのは取り消し（context.Canceled）", i+1, err)
+		}
+	}
+	h.onRead = nil
 }
