@@ -2,7 +2,8 @@
 //   esc     … Esc を押した（開いたボタン・入力欄へ戻す）
 //   outside … 部品の外を押した（押した場所がフォーカスを取らなかったときだけ戻す）
 //   blur    … Tab などでフォーカスが部品の外へ出た（移った先をそのまま使う）
-export type PickerCloseReason = 'esc' | 'outside' | 'blur'
+//   move    … 画面ごと移った（戻る・進む・通知・切り替え。U-05 ④）。移った先のフォーカスを取り上げないので、戻さない
+export type PickerCloseReason = 'esc' | 'outside' | 'blur' | 'move'
 
 // 部品の外を押して閉じたとき（reason が 'outside'）に呼ぶ。押す操作が終わったあとで、フォーカスがどこにもない
 // （押した場所がフォーカスを取らなかった）ときだけ、refocus で（画面を動かさずに）戻す。

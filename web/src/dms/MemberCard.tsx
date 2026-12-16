@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { Avatar } from '../components/Avatar.tsx'
@@ -23,6 +24,7 @@ export function MemberCard({
   person,
   anchorRef,
   onClose,
+  onMoved,
   onStarted,
   onWorkspaceStale,
 }: {
@@ -33,6 +35,8 @@ export function MemberCard({
   anchorRef: RefObject<HTMLElement | null>
   // 閉じる（Esc・札の外を押した）。呼ぶ側が、フォーカスを表示名へ戻す。
   onClose: () => void
+  // 画面ごと移った（U-05 ④）。呼ぶ側が札を閉じる。表示名へはフォーカスを戻さない（移った先から取り上げない）。
+  onMoved: () => void
   // DM を開けた。person は相手（この札の人）。呼ぶ側が、札を閉じて、その DM へ移る。
   onStarted: (conversationId: number, person: CardPerson) => void
   // 自分がワークスペースにいないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
@@ -52,6 +56,9 @@ export function MemberCard({
   useEffect(() => {
     ;(sendRef.current ?? cardRef.current)?.focus()
   }, [])
+
+  // 画面ごと移ったら閉じる（U-05 ④）。残すと、札の「メッセージを送る」が前の画面の操作になる。
+  useCloseOnMove(onMoved)
 
   // 札の外を押したら閉じる。onClose は毎回変わることがあるので、写しを読む。
   const closeRef = useRef(onClose)

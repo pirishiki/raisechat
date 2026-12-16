@@ -112,6 +112,18 @@ export async function browserBack(): Promise<void> {
   })
 }
 
+// アプリのボタンを通らずに、ほかの場所へ移る（履歴を足す。通知を押したのと同じ移り方）。
+// 同じ場所へ移っても、場所の札（location.key）は新しくなる＝画面ごと移った（U-05 ④）。
+export async function browserPush(path: string): Promise<void> {
+  const router = lastRouter
+  if (router === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  await act(async () => {
+    await router.navigate(path)
+  })
+}
+
 export function currentLocation(): string {
   return screen.getByTestId('location').textContent ?? ''
 }
@@ -148,3 +160,8 @@ export function simulateLogoutWhileAway(userId: number): void {
   const key = `raisechat:logged-out:${userId}`
   window.localStorage.setItem(key, String(Number(window.localStorage.getItem(key) ?? '0') + 1))
 }
+
+// ---- 後ろを暗くした窓（U-05 ⑥・Q-336） ----
+
+// 確かめの道具は、テストの間ずっと見張る部品と同じ所に置いた（test/inertWatch.ts）。ここからも使えるよう出す。
+export { inertLeft, reachableOutside } from './inertWatch.ts'

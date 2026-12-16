@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveWorkspace } from '../api/members.ts'
 import type { WorkspaceListItem } from '../api/workspaces.ts'
+import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { PersonName } from '../components/PersonName.tsx'
 import { ProfileSection } from './ProfileSection.tsx'
@@ -49,7 +50,7 @@ export function MePage({ user }: { user: User }) {
         </Link>
       </p>
       {/* 変えた欄があって確かめを出し、「残る」を押したら、移るのは取りやめ。「戻る」をまた押せるようにする。 */}
-      <ProfileSection user={user} onStay={once.release} />
+      <ProfileSection user={user} />
       <NotifySettings userId={user.id} />
       <section className="settings-section" aria-labelledby="me-other-heading">
         <h2 id="me-other-heading">そのほか</h2>
@@ -114,7 +115,6 @@ function LeaveList({ userId }: { userId: number }) {
   // ---- フォーカス（S-07 のメンバーのまとまりと同じ決まり。行が消えたら、小見出しへ） ----
   const sectionRef = useRef<HTMLDivElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const questionRef = useRef<HTMLParagraphElement | null>(null)
   const focusTargetRef = useRef<FocusTarget | null>(null)
   const focusRowRef = useRef<number | null>(null)
   // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
@@ -141,12 +141,6 @@ function LeaveList({ userId }: { userId: number }) {
     }
     headingRef.current?.focus()
   })
-  useEffect(() => {
-    if (confirmVisible) {
-      questionRef.current?.focus()
-    }
-  }, [confirmVisible, confirmId])
-
   function openConfirm(id: number) {
     if (busyRef.current !== null) {
       return
@@ -157,12 +151,9 @@ function LeaveList({ userId }: { userId: number }) {
     setConfirmId(id)
   }
 
-  function cancelConfirm(id: number) {
-    if (busyRef.current !== null) {
-      // 返事を待っている間は、やめられない（もう送っている）。
-      return
-    }
-    focusTargetRef.current = { kind: 'leave', id }
+  // 確かめを閉じる（キャンセル・Esc・画面ごと移った）。返事待ちの間のキャンセル・Esc は、ConfirmBox が止める。
+  // フォーカスを「やめる」へ戻すのは、ConfirmBox の returnFocus。
+  function closeConfirm() {
     setConfirmId(null)
   }
 
@@ -280,35 +271,30 @@ function LeaveList({ userId }: { userId: number }) {
                       設定へ
                     </Link>
                   </p>
-                ) : confirmId === w.id ? (
-                  <div className="invite-confirm">
-                    <p ref={questionRef} tabIndex={-1}>
-                      {w.name} をやめますか？ 入っていたチャンネルから外れます。また入るには、招待リンクが要ります。
-                    </p>
-                    <div className="invite-actions">
-                      {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-                      <button
-                        type="button"
-                        className="danger"
-                        aria-describedby={nameId}
-                        aria-disabled={busy}
-                        onClick={() => void handleLeave(w)}
-                      >
-                        {busy ? 'やめています…' : 'やめる'}
-                      </button>
-                      {/* ここだけ「キャンセル」（「やめる」が 2 つ並ばないように。Q-89）。 */}
-                      <button
-                        type="button"
-                        className="secondary"
-                        aria-describedby={busy ? `${nameId} me-busy-hint` : nameId}
-                        aria-disabled={busy}
-                        onClick={() => cancelConfirm(w.id)}
-                      >
-                        キャンセル
-                      </button>
-                    </div>
-                  </div>
                 ) : (
+                  <>
+                  {/* 確かめは、出さない間も置いておく（閉じたあとに「やめる」へフォーカスを戻すため。ConfirmBox）。 */}
+                  <ConfirmBox
+                    open={confirmId === w.id}
+                    question={`${w.name} をやめますか？ 入っていたチャンネルから外れます。また入るには、招待リンクが要ります。`}
+                    actLabel="やめる"
+                    busyLabel="やめています…"
+                    // ここだけ「キャンセル」（「やめる」が 2 つ並ばないように。Q-89）。
+                    cancelLabel="キャンセル"
+                    busy={busy}
+                    onAct={() => void handleLeave(w)}
+                    onClose={closeConfirm}
+                    returnFocus={() =>
+                      sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-leave-id="${w.id}"]`) ?? null
+                    }
+                    // 同じ画面のまま移って閉じ、行き場がなくなったら、開いたボタン（なければまとまりの見出し）へ（Q-335）。
+                    onMoveFocusLost={() =>
+                      (sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-leave-id="${w.id}"]`) ?? headingRef.current)?.focus()
+                    }
+                    actDescribedBy={nameId}
+                    cancelDescribedBy={busy ? `${nameId} me-busy-hint` : nameId}
+                  />
+                  {confirmId !== w.id && (
                   <div className="invite-actions">
                     {/* ほかの行の返事を待っている間は、押しても何も起きない。理由を結び付ける。 */}
                     <button
@@ -322,6 +308,8 @@ function LeaveList({ userId }: { userId: number }) {
                       やめる
                     </button>
                   </div>
+                  )}
+                  </>
                 )}
               </li>
             )

@@ -12,6 +12,9 @@ import {
 import { createPortal } from 'react-dom'
 
 import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
+import { useArmed } from '../lib/useArmed.ts'
+import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 縦横が分からない動画の形（Q-183）。
 const FALLBACK_RATIO = 16 / 9
@@ -103,43 +106,65 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
   const [openId, setOpenId] = useState<number | null>(null)
   const openerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
+  // 人が幕を閉じた（Esc・幕・「閉じる」）ら、開いた画像のボタンへ戻す印。
+  // 戻すのは、幕が画面から消えた書き直しのあと（幕がある間は後ろが inert で、focus() が効かない。U-05 ⑥・Q-336）。
+  // 画像が外された（編集）・開いたボタンがもうないときは、ここでは何もしない：幕の部品が消えるときの見張り（Lightbox の中）が、
+  // 行き場のなくなったフォーカスをメッセージの枠へ置く（画面設計書「画像を大きく見る」）。
+  const returnToOpenerRef = useRef(false)
+  useLayoutEffect(() => {
+    // 印は、閉じる処理（onClose）が立て、閉じた（openId が null になった）この書き直しで必ず読んで消す。
+    // 閉じる処理は幕が出ている間（openId がある間）にしか呼ばれないので、印が残ったまま次に開くことはない。
+    if (openId !== null || !returnToOpenerRef.current) {
+      return
+    }
+    returnToOpenerRef.current = false
+    const opener = openerRef.current
+    if (opener !== null && opener.isConnected) {
+      opener.focus()
+    }
+  }, [openId])
 
-  if (attachments.length === 0) {
-    return null
-  }
   const images = attachments.filter((a) => a.kind === 'image')
+  const lightbox = openId !== null && (
+    <Lightbox
+      images={images}
+      openId={openId}
+      onMove={setOpenId}
+      // 画面ごと移ったら閉じる（U-05 ④）。移った先のフォーカスを取り上げないので、開いたボタンへは戻さない。
+      // 同じ列が残ったまま移り、行き場がなくなったときは、幕が消えるときの見張り（Lightbox の中）が、
+      // 画像のあったメッセージの枠へ置く（メッセージごと消えたときと同じ仕組み。Q-335）。
+      onMoved={() => setOpenId(null)}
+      onClose={(vanished) => {
+        // フォーカスを戻すのは、幕が画面から消えた書き直しのあと（上の効果）。ここで focus() すると、
+        // 幕がまだ画面にあって後ろが inert なので、本物のブラウザーでは効かない（U-05 ⑥・Q-336）。
+        returnToOpenerRef.current = !vanished
+        setOpenId(null)
+      }}
+      listRef={listRef}
+    />
+  )
+  // 開いている間に添付が全部外された（編集）ときも、並びだけを消し、幕は同じ場所に残して「画像が外された」の流れ
+  // （onClose(true)）で閉じる。
+  // - 何も描かずに返すと、開いていた番号（openId）が残り、あとで同じメッセージに画像が足されたときに、
+  //   古い番号の幕が、頼んでいないのにまた開いてしまう（同じ画像が足し直されたとき）。
+  // - 並びと幕の並び順（場所）を変えると、React が幕を作り直し、閉じる流れを通らない（どちらも PR #40 の差分レビューの指摘）。
   return (
     <>
-      <ul className="msg-attachments" ref={listRef}>
-        {attachments.map((a) => (
-          <AttachmentItem
-            key={a.id}
-            attachment={a}
-            onOpen={(button) => {
-              openerRef.current = button
-              setOpenId(a.id)
-            }}
-          />
-        ))}
-      </ul>
-      {openId !== null && (
-        <Lightbox
-          images={images}
-          openId={openId}
-          onMove={setOpenId}
-          onClose={(vanished) => {
-            setOpenId(null)
-            const opener = openerRef.current
-            if (!vanished && opener !== null && opener.isConnected) {
-              opener.focus()
-              return
-            }
-            // 画像が外された（編集）：メッセージの枠へ（画面設計書「画像を大きく見る」）。
-            listRef.current?.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')?.focus()
-          }}
-          listRef={listRef}
-        />
+      {attachments.length > 0 && (
+        <ul className="msg-attachments" ref={listRef}>
+          {attachments.map((a) => (
+            <AttachmentItem
+              key={a.id}
+              attachment={a}
+              onOpen={(button) => {
+                openerRef.current = button
+                setOpenId(a.id)
+              }}
+            />
+          ))}
+        </ul>
       )}
+      {lightbox}
     </>
   )
 }
@@ -150,6 +175,7 @@ function Lightbox({
   openId,
   onMove,
   onClose,
+  onMoved,
   listRef,
 }: {
   images: Attachment[]
@@ -157,14 +183,26 @@ function Lightbox({
   onMove: (id: number) => void
   // vanished：開いていた画像がなくなって閉じた。
   onClose: (vanished: boolean) => void
+  // 画面ごと移った（U-05 ④）。
+  onMoved: () => void
   listRef: RefObject<HTMLUListElement | null>
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 読めなかった画像の番号。前・次で移ったら消す（移った先も、あとで戻ってきた画像も、読み直す）。
   const [failedId, setFailedId] = useState<number | null>(null)
+  // 開いてから 0.5 秒未満は、幕を押しても閉じない（U-05 ②・Q-316）。
+  // 画像を続けて 2 回押すと、2 回目が開いたばかりの幕に当たり、すぐ閉じてしまうため。
+  const { isArmed } = useArmed()
+  useCloseOnMove(onMoved)
   const index = images.findIndex((a) => a.id === openId)
   const current = index >= 0 ? images[index] : null
+  // 幕を出している間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
+  // 画像が外されて幕を出さなくなった（current が null）ときは、閉じる（onClose(true)。下の効果）のを待たず、その書き直しで外す
+  // （幕がないのに後ろが押せない間を、1 回の書き直しぶんも残さない）。
+  // inert は、このフックの後片づけ（useLayoutEffect）で外れる。幕が消えるときの見張り（下の useEffect の後片づけ）や、
+  // 閉じたあとの戻し（MessageAttachments の useLayoutEffect）の focus() より、必ず先に動く（書いた順ではなく、React の段の順）。
+  useInertOutside(dialogRef, current !== null)
 
   function move(id: number) {
     setFailedId(null)
@@ -259,9 +297,9 @@ function Lightbox({
       tabIndex={-1}
       ref={dialogRef}
       onKeyDown={onKeyDown}
-      // 幕（画像の外）を押したら閉じる。
+      // 幕（画像の外）を押したら閉じる（開いて 0.5 秒未満の押しは受けない）。
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (e.target === e.currentTarget && isArmed()) {
           onClose(false)
         }
       }}
@@ -284,7 +322,7 @@ function Lightbox({
       <div
         className="lightbox-stage"
         onClick={(e) => {
-          if (e.target === e.currentTarget) {
+          if (e.target === e.currentTarget && isArmed()) {
             onClose(false)
           }
         }}

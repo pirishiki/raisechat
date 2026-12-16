@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
+import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { fetchChannelMembers, joinChannel } from '../api/channels.ts'
@@ -62,7 +64,7 @@ import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useUnread } from '../unread/context.ts'
 import { MessageBody } from './MessageBody.tsx'
-import { DeleteDialog, EditBox } from './MessageEditParts.tsx'
+import { EditBox } from './MessageEditParts.tsx'
 import {
   deliver,
   ATTACHMENT_UNAVAILABLE_MESSAGE,
@@ -213,6 +215,7 @@ const REACT_NOT_JOINED = 'このチャンネルに入っていません'
 // 保存・削除が届かなかった・サーバーの中の失敗のときの文（F-13「画面に出す文」）。
 const SAVE_FAILED = '保存できませんでした。少ししてから、もう一度試してください。'
 const DELETE_FAILED = '削除できませんでした。少ししてから、もう一度試してください。'
+const DELETE_RETRY = '少ししてから、もう一度試してください。'
 
 // 編集・削除の断りを、出す文に直す。fallback は、届かない・サーバーの中の失敗のときの文。
 function changeErrorMessage(err: ApiError, fallback: string): string {
@@ -255,7 +258,11 @@ export function MessagePane({
   mentionScope,
   jumpTo = null,
   onJumpSettled,
+  onDeleteFailedAway,
 }: {
+  // 削除の返事を待つ間に画面ごと移り、窓が閉じた・この列が作り直されたあとに、消せなかったと分かったときに呼ぶ
+  // （外側が、ワークスペースの画面の知らせの枠に出す。U-02・Q-333）。messageId は消せなかったメッセージ、reason は理由の文。
+  onDeleteFailedAway: (messageId: number, reason: string) => void
   // 検索の結果から移ったときの、そのメッセージの通し番号（本流は場所の at、スレッドの列は thread_at）。
   // 渡すと、新しい 50 件ではなく、そのメッセージのまわりを出す（F-19「途中を出している会話の列」・Q-235）。
   // 呼ぶ側は、移る先が変わったら key を変えて作り直す（前の移る先のための返事を使わないため。Q-242）。
@@ -693,6 +700,8 @@ export function MessagePane({
   }, [threadMode, onFocusHeading])
   // 表示名を押して出した札。札を開いたメッセージが消された・名前の出ない行に変わったなどで、札ごと消えたら、メッセージの枠へ。
   const cardBoxRef = useVanishWatch(rescueFocusRef, 'list')
+  // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったときの行き先（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
+  const armMoveRescue = useFocusRescue(focusListOrNext)
   useLayoutEffect(() => {
     const target = rescueFocusRef.current
     if (target === null) {
@@ -1916,68 +1925,112 @@ export function MessagePane({
   }, [myLookup, editTargetShown, edit])
 
   // ---- 削除（F-13・A-01） ----
+  // 確かめの窓を開いているメッセージ。
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null)
-  const [deleteUi, setDeleteUi] = useState<{ deleting: boolean; error: string | null }>({ deleting: false, error: null })
-  const deletingRef = useRef(false)
+  const deleteTargetRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    deleteTargetRef.current = deleteTarget
+  })
+  // 返事を待っているメッセージ（メッセージごと。返事待ちのまま画面ごと移って窓が閉じたあと、別のメッセージの窓を開いても、
+  // その窓は押せる・閉じられる。同じメッセージの窓を開き直したら、返事待ちのまま見せる）。
+  const [deletingIds, setDeletingIds] = useState<number[]>([])
+  const deletingIdsRef = useRef(new Set<number>())
+  // 窓の中に出す失敗の文（どのメッセージの窓のものか）。
+  const [deleteError, setDeleteError] = useState<{ id: number; text: string } | null>(null)
+  const deleteBusy = deleteTarget !== null && deletingIds.includes(deleteTarget)
+
+  // 最後に開いた窓のメッセージ（閉じたあとに「削除」へ戻すため）。
+  const lastDeleteRef = useRef<number | null>(null)
 
   function openDelete(messageId: number) {
-    setDeleteUi({ deleting: false, error: null })
+    lastDeleteRef.current = messageId
+    setDeleteError(null)
     setDeleteTarget(messageId)
     setActiveId(null)
   }
 
-  function closeDelete() {
+  function closeDelete(reason: ConfirmCloseReason) {
     const id = deleteTarget
-    if (deletingRef.current) {
+    if (reason === 'move') {
+      // 画面ごと移った（返事を待つ間でも閉じる。U-05 ④）。開いたボタンへは戻さない（移った先から取り上げない）。
+      setDeleteTarget(null)
+      return
+    }
+    if (id === null || deletingIdsRef.current.has(id)) {
       return
     }
     setDeleteTarget(null)
-    if (id !== null) {
-      // 窓は消える。そのメッセージの「削除」へ戻す。
-      pendingFocusRef.current = { kind: 'deleteButton', id }
-    }
+    // 窓は消える。そのメッセージの「削除」へ戻す（ConfirmBox の戻し先が見つからないとき＝消されていたときの行き先も、ここで決める）。
+    pendingFocusRef.current = { kind: 'deleteButton', id }
+  }
+
+  // 削除の返事が来たときに、返事待ちの印を外す。
+  function endDeleting(id: number) {
+    deletingIdsRef.current.delete(id)
+    setDeletingIds((prev) => prev.filter((x) => x !== id))
   }
 
   async function confirmDelete() {
     const id = deleteTarget
-    if (id === null || deletingRef.current) {
+    if (id === null || deletingIdsRef.current.has(id)) {
       return
     }
-    deletingRef.current = true
-    setDeleteUi({ deleting: true, error: null })
+    deletingIdsRef.current.add(id)
+    setDeletingIds((prev) => [...prev, id])
+    setDeleteError(null)
     const gone = () => abortRef.current?.signal.aborted === true
+    // そのメッセージの窓が、今開いているか（移って閉じた・別のメッセージの窓に替わった、なら false）。
+    // 押した時の場所の札では決めない：画面ごと移ると窓は必ず閉じる（U-05 ④）ので、今そのメッセージの窓が開いていれば、
+    // それは人が移った先で開き直した窓で、人はそこにいる。札で決めると、開き直した窓が成功でも閉じず、失敗の文も出なかった。
+    const windowOpen = () => !gone() && deleteTargetRef.current === id
+    // 失敗を出す。窓がもう閉じていたら、ワークスペースの画面の知らせの枠に出す（U-02・Q-333。列が作り直されていても出る）。
+    const showFailure = (message: string) => {
+      if (!gone() && windowOpen()) {
+        setDeleteError({ id, text: message })
+      } else {
+        // 外側が「#〇〇 のメッセージを削除できませんでした。」に続けるので、理由の所だけを渡す。
+        onDeleteFailedAway(id, message === DELETE_FAILED ? DELETE_RETRY : message)
+      }
+    }
     try {
       const result = await deleteMessage(workspaceId, conversationId, id)
-      if (gone()) {
+      if (result.ok && gone()) {
+        // 消せたが、この列はもうない（移って作り直された）。読み直した列には、消えたものとして出る。
         return
       }
       if (result.ok) {
-        // 消せた（もう消えていたときも）。消える前の並びで、次（なければ前）のメッセージを、フォーカスの行き先に決める。
         const list = stateRef.current.status === 'ready' ? stateRef.current.messages : []
         const at = list.findIndex((m) => m.id === id)
+        // 消える前の並びで、次（なければ前）のメッセージを、フォーカスの行き先に決める。
         const next = at === -1 ? null : (list[at + 1]?.id ?? list[at - 1]?.id ?? null)
         const removed = at === -1 ? null : rememberDeletedByMe(list[at])
         // もう 1 つの列にも伝える（本流で消した親がスレッドの列の親に・返信を消したら本流の「返信 〇〇 件」に、すぐ出る）。
         tellOtherPane(removed === null ? [] : [removed])
-        deletingRef.current = false
-        setDeleteTarget(null)
-        setDeleteUi({ deleting: false, error: null })
-        pendingFocusRef.current = { kind: 'message', id: next }
+        endDeleting(id)
+        if (windowOpen()) {
+          // 消せた（もう消えていたときも）。窓を閉じ、次のメッセージへ。
+          setDeleteTarget(null)
+          pendingFocusRef.current = { kind: 'message', id: next }
+        }
+        // 窓がもう閉じている（人はもう移っている・別のメッセージの窓を開いている）ときは、一覧からは消すが、
+        // 窓もフォーカスも動かさない（U-02）。
         applyKnownToList()
         void refreshNew()
         return
       }
       const err = result.error
-      if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
+      if (!gone() && err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
         staleRef.current()
       }
-      setDeleteUi({ deleting: false, error: changeErrorMessage(err, DELETE_FAILED) })
-    } catch {
-      if (!gone()) {
-        setDeleteUi({ deleting: false, error: DELETE_FAILED })
+      showFailure(changeErrorMessage(err, DELETE_FAILED))
+    } catch (err: unknown) {
+      if (!isAbortError(err)) {
+        showFailure(DELETE_FAILED)
       }
     } finally {
-      deletingRef.current = false
+      if (!gone()) {
+        endDeleting(id)
+      }
     }
   }
 
@@ -2112,6 +2165,10 @@ export function MessagePane({
     const current = picker
     if (current === null) {
       return
+    }
+    if (reason === 'move') {
+      // 画面ごと移った。開いたボタンへは戻さない。行き場がなくなったときだけ、行き先へ。
+      armMoveRescue()
     }
     setPicker(null)
     const target = { kind: 'opener' as const, id: current.messageId, element: current.anchor }
@@ -2965,6 +3022,8 @@ export function MessagePane({
                 person={{ id: message.userId, displayName: message.userDisplayName, loginId: message.userLoginId }}
                 anchorRef={cardReturnRef}
                 onClose={closeCard}
+                // 札が消えて中のフォーカスの行き場がなくなったら、上の見張り（cardBoxRef）が行き先へ移す。
+                onMoved={() => setCardFor(null)}
                 onStarted={(id, person) => {
                   setCardFor(null)
                   onStartedDm(id, person)
@@ -3248,9 +3307,33 @@ export function MessagePane({
   return (
     <>
       {editNotices}
-      {deleteTarget !== null && (
-        <DeleteDialog deleting={deleteUi.deleting} error={deleteUi.error} onConfirm={() => void confirmDelete()} onClose={closeDelete} />
-      )}
+      {/* 削除の確かめの窓（U-05。共通の部品の窓の形）。「やめる」に最初のフォーカスを置く（Enter のうっかりで消さない）。 */}
+      <ConfirmBox
+        open={deleteTarget !== null}
+        form="dialog"
+        question="メッセージを削除しますか？"
+        detail="元に戻せません。"
+        actLabel="削除する"
+        busyLabel="削除しています…"
+        busy={deleteBusy}
+        initialFocus="cancel"
+        onAct={() => void confirmDelete()}
+        onClose={closeDelete}
+        // 閉じたあとの書き直しでは deleteTarget はもう null なので、最後に開いたメッセージ（lastDeleteRef）の「削除」を探す。
+        // 見つからない（操作の箱が閉じている・メッセージが消された）ときは、closeDelete が決めた行き先（pendingFocusRef）が移す。
+        returnFocus={() => {
+          const id = lastDeleteRef.current
+          return id === null ? null : (listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"] [data-action="delete"]`) ?? null)
+        }}
+        // 同じ列のまま画面ごと移って閉じ、フォーカスの行き先がなくなったとき（Q-335）。
+        onMoveFocusLost={focusListOrNext}
+      >
+        {deleteError !== null && deleteError.id === deleteTarget && (
+          <p role="alert" className="alert-box">
+            {deleteError.text}
+          </p>
+        )}
+      </ConfirmBox>
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
       {missingNotice}
@@ -3563,12 +3646,18 @@ function Composer({
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null)
   // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
   const caretRef = useRef<number | null>(null)
+  // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったとき（Q-335）。
+  const armComposerRescue = useFocusRescue(() => inputRef.current?.focus())
 
   // 選んだ（emoji）・閉じた（emoji は null。reason は閉じた理由）。
   function pickEmoji(emoji: string | null, reason: PickerCloseReason | null) {
     // 外を押して閉じたときは、押した場所がフォーカスを取らなかったときだけ、押す操作が終わったあとに戻す
     // （行き場をなくさない。指では click のあとに見るので、外を押した途中で画面のキーボードは出ない）。Tab で外へ出たときは、移った先のまま。
     const refocus = emoji !== null || reason === 'esc'
+    if (reason === 'move') {
+      // 画面ごと移った。すぐには入力欄へ戻さない。行き場がなくなったときだけ、開いた所（入力欄）へ（Q-335）。
+      armComposerRescue()
+    }
     setEmojiAnchor(null)
     const input = inputRef.current
     if (input === null) {
@@ -3634,14 +3723,8 @@ function Composer({
   })
 
   // @channel の確かめ（A-10・Q-171）を出しているか。
+  // 開いたときに「やめる」へフォーカスを置くのは、ConfirmBox（initialFocus="cancel"。Enter のうっかりで全員を呼ばない）。
   const [confirmChannel, setConfirmChannel] = useState(false)
-  const confirmCancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (confirmChannel) {
-      // 開いたら「やめる」にフォーカス（Enter のうっかりで全員を呼ばない）。
-      confirmCancelRef.current?.focus()
-    }
-  }, [confirmChannel])
   // 文が変わって @channel がなくなったら、確かめは閉じる（確かめた中身と送る中身を食いちがわせない）。
   // 書き直しの途中で閉じる（効果の中で閉じると、1 回だけ古い確かめを描いてしまう）。
   if (confirmChannel && !findMentions(body).channel) {
@@ -3659,9 +3742,9 @@ function Composer({
     onSend()
   }
 
+  // 確かめを閉じる（やめる・Esc・画面ごと移った）。やめる・Esc のあとに入力欄へ戻すのは、ConfirmBox の returnFocus。
   function closeConfirm() {
     setConfirmChannel(false)
-    inputRef.current?.focus()
   }
 
   function handleSubmit(event: FormEvent) {
@@ -3723,42 +3806,26 @@ function Composer({
         </p>
       )}
       {suggest.list}
-      {confirmChannel && mention.channel !== null && (
-        // @channel の確かめ（A-10）。入力欄のすぐ上に出す。
-        <div className="mention-confirm" role="group" aria-label="全員への通知の確かめ">
-          <p>
-            #{mention.channel.name} の {mention.channel.memberCount} 人全員に通知します。送りますか？
-          </p>
-          <div className="mention-confirm-actions">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                // 1 回だけ送る（2 回押しても、閉じたあとは押せない）。
-                setConfirmChannel(false)
-                onSend()
-                inputRef.current?.focus()
-              }}
-            >
-              送る
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              ref={confirmCancelRef}
-              onClick={closeConfirm}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  closeConfirm()
-                }
-              }}
-            >
-              やめる
-            </button>
-          </div>
-        </div>
-      )}
+      {/* @channel の確かめ（A-10）。入力欄のすぐ上に出す。出さない間も置いておく（閉じたあとに入力欄へ戻すため。ConfirmBox）。 */}
+      <ConfirmBox
+        open={confirmChannel && mention.channel !== null}
+        className="mention-confirm"
+        label="全員への通知の確かめ"
+        question={`#${mention.channel?.name ?? ''} の ${mention.channel?.memberCount ?? 0} 人全員に通知します。送りますか？`}
+        actLabel="送る"
+        actKind="primary"
+        initialFocus="cancel"
+        onAct={() => {
+          // 1 回だけ送る（2 回押しても、閉じたあとは押せない）。入力欄へは、閉じる前にその場で移す（入力欄はいつも画面にある）。
+          inputRef.current?.focus()
+          setConfirmChannel(false)
+          onSend()
+        }}
+        onClose={closeConfirm}
+        returnFocus={() => inputRef.current}
+        // 同じ会話のまま移って閉じ、行き場がなくなったら入力欄へ（確かめを開いた所。Q-335）。
+        onMoveFocusLost={() => inputRef.current?.focus()}
+      />
       <div className="composer-row">
         <textarea
           ref={inputRef}
