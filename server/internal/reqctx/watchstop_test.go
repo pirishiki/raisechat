@@ -42,13 +42,13 @@ func TestWatchStopLogFailure(t *testing.T) {
 			}
 		}
 	})
-	t.Run("止める合図のあと・DeadlineExceeded を含む err → 何も書かない", func(t *testing.T) {
+	t.Run("止める合図のあと・DeadlineExceeded を含む err → 書く（Q-288：時間切れは打ち切りに数えない）", func(t *testing.T) {
 		lg := testlog.Capture(t)
 		ctx, cancel := stopCtx(t)
 		cancel()
 		reqctx.LogFailure(ctx, slog.LevelWarn, "片づけに失敗", deadline)
-		if n := len(lg.Records()); n != 0 {
-			t.Errorf("%d 件書いた\n%s", n, lg.Dump())
+		if n := len(lg.Find(slog.LevelWarn, "片づけに失敗")); n != 1 {
+			t.Errorf("Warn = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
 		}
 	})
 	t.Run("止める合図のあと・Canceled を含まない err（置き場の故障）→ 書く", func(t *testing.T) {
@@ -156,4 +156,68 @@ func TestWatchStopLogFailure(t *testing.T) {
 			t.Error("合図のあとなのに false")
 		}
 	})
+}
+
+// TestLogFailureDeadlineQ288 は、Q-288（機能定義書 2.5 の名前の表の LogFailure の行）：
+// 「原因が打ち切り」として書かないのは、エラーに context.Canceled が含まれ、相手がいなくなった（定期的な処理では止める合図が来た）ときだけ。
+// context.DeadlineExceeded（サーバーが自分で決めた期限の時間切れ）は数えない。
+// 札は 2 種類（WatchStop の札・Watch の札）、合図の前後、エラーは 3 種類（Deadline だけ・Canceled だけ・両方を含む）の全マス。
+//
+//	合図の前（相手がいる）：どのエラーでも書く（まだ打ち切りが原因ではない）
+//	合図のあと：Deadline だけ → 書く／Canceled を含む（Canceled だけ・両方）→ 書かない
+func TestLogFailureDeadlineQ288(t *testing.T) {
+	// 札の作り方。どちらも「あとから合図（cancel）を出せる札」を返す。
+	kinds := []struct {
+		name string
+		mk   func(t *testing.T) (ctx context.Context, cancel context.CancelFunc)
+	}{
+		{"WatchStop の札", stopCtx},
+		{"Watch の札", func(t *testing.T) (context.Context, context.CancelFunc) {
+			parent, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			var inner context.Context
+			h := reqctx.Watch(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { inner = r.Context() }))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(parent, http.MethodGet, "/api/x", nil))
+			return inner, cancel
+		}},
+	}
+	errs := []struct {
+		name         string
+		err          error
+		writtenAfter bool // 合図（相手が去った）のあとに書くか
+	}{
+		{"DeadlineExceeded だけ", fmt.Errorf("頼みの期限: %w", context.DeadlineExceeded), true},
+		{"Canceled だけ", fmt.Errorf("頼み: %w", context.Canceled), false},
+		{"DeadlineExceeded と Canceled の両方（errors.Join）", errors.Join(context.DeadlineExceeded, context.Canceled), false},
+	}
+	for _, k := range kinds {
+		for _, e := range errs {
+			for _, lv := range []slog.Level{slog.LevelWarn, slog.LevelError} {
+				t.Run(k.name+"・合図のあと・"+e.name+"・"+lv.String(), func(t *testing.T) {
+					lg := testlog.Capture(t)
+					ctx, cancel := k.mk(t)
+					cancel()
+					if !reqctx.ClientGone(ctx) {
+						t.Fatal("前提：合図のあとなのに ClientGone が false")
+					}
+					reqctx.LogFailure(ctx, lv, "失敗", e.err)
+					want := 0
+					if e.writtenAfter {
+						want = 1
+					}
+					if n := len(lg.Find(lv, "失敗")); n != want {
+						t.Errorf("書いた数 = %d、ほしいのは %d\n%s", n, want, lg.Dump())
+					}
+				})
+				t.Run(k.name+"・合図の前・"+e.name+"・"+lv.String(), func(t *testing.T) {
+					lg := testlog.Capture(t)
+					ctx, _ := k.mk(t)
+					reqctx.LogFailure(ctx, lv, "失敗", e.err)
+					if n := len(lg.Find(lv, "失敗")); n != 1 {
+						t.Errorf("書いた数 = %d、ほしいのは 1（相手がいるので、原因は打ち切りではない）\n%s", n, lg.Dump())
+					}
+				})
+			}
+		}
+	}
 }

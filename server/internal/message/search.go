@@ -194,7 +194,12 @@ func (s *Service) Search(ctx context.Context, userID, workspaceID int64, in Sear
 	// 時間の枠だけが切れた（呼び出し元はまだ待っている）ときだけ、打ち切りとして返す。
 	// 呼び出し元が先にやめた（画面を閉じた・つながりが切れた）ときは、打ち切りとは見ない（判定は reqctx.ClientGone。機能定義書 2.5）
 	// （「時間がかかりすぎました」を、やめた人に返さない）。「見つかりません」などの断りは、そのまま返す。
-	if err != nil && !errors.Is(err, ErrNotFound) && !reqctx.ClientGone(ctx) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if err != nil && !errors.Is(err, ErrNotFound) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+		// 枠が切れたのと呼び出し元がやめたのが重なったら、やめた人には打ち切りとして返す（Q-278）。検索の枠の時間切れは
+		// 故障の印ではない（相手がいても記録しない）ので、時間切れのまま返して Error にせず、打ち切り（Canceled）にそろえる（Q-288）。
+		if reqctx.ClientGone(ctx) {
+			return SearchResult{}, ctx.Err()
+		}
 		return SearchResult{}, ErrSearchTimeout
 	}
 	return result, err

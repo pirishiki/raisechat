@@ -105,11 +105,36 @@ func TestWatchReadFromSource(t *testing.T) {
 					t.Errorf("Warn が %d 件\n%s", n, lg.Dump())
 				}
 			})
-			t.Run("相手が去って、元の失敗が context.DeadlineExceeded を含む → Info 1 つ・Error なし", func(t *testing.T) {
+			t.Run("相手が去って、元の失敗が context.DeadlineExceeded を含む（置き場自身の時間切れ）→ Error 1 つ・Info なし", func(t *testing.T) {
+				// D6 の表の 1 行目（Q-288）：置き場自身の時間切れは打ち切りに数えない＝故障。相手が去っていても Error を 1 つ書く。
 				lg := testlog.Capture(t)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				src := &failingSource{err: fmt.Errorf("置き場を読めません: %w", context.DeadlineExceeded), onFail: cancel}
+				run(t, k.mk(false), ctx, src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 1 {
+					t.Errorf("Error = %d 件、ほしいのは 1 件（時間切れは故障。相手が去っていても消さない）\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 0 {
+					t.Errorf("Info の総数 = %d 件、ほしいのは 0 件（記録は呼び出し 1 つにつき 1 つ）\n%s", n, lg.Dump())
+				}
+			})
+			t.Run("相手がいて、元の失敗が context.DeadlineExceeded を含む（置き場自身の時間切れ）→ Error 1 つ・Info なし", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				src := &failingSource{err: fmt.Errorf("置き場を読めません: %w", context.DeadlineExceeded)}
+				run(t, k.mk(false), context.Background(), src)
+				if n := len(lg.AtLevel(slog.LevelError)); n != 1 {
+					t.Errorf("Error = %d 件、ほしいのは 1 件\n%s", n, lg.Dump())
+				}
+				if n := len(lg.AtLevel(slog.LevelInfo)); n != 0 {
+					t.Errorf("Info が %d 件、ほしいのは 0 件\n%s", n, lg.Dump())
+				}
+			})
+			t.Run("相手が去って、元の失敗が DeadlineExceeded と Canceled の両方を含む（errors.Join）→ 打ち切りを含むので Error なし・Info 1 つ", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				src := &failingSource{err: errors.Join(context.DeadlineExceeded, context.Canceled), onFail: cancel}
 				run(t, k.mk(false), ctx, src)
 				if n := len(lg.AtLevel(slog.LevelError)); n != 0 {
 					t.Errorf("Error が %d 件\n%s", n, lg.Dump())

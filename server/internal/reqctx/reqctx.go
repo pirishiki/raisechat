@@ -116,16 +116,17 @@ func WatchStop(ctx context.Context) context.Context {
 // causedByCancel は、err の原因が呼び出しの札（定期的な処理では止める合図）の打ち切りかを返す。
 // 「打ち切りが原因か」の判定はここだけ（LogFailure と、返事を流す途中の読み取りの失敗が使う）。
 //
-//	原因が打ち切り ＝ 札が打ち切られない札でない ＆ 相手がいなくなった ＆ err が context.Canceled か DeadlineExceeded を含む
+//	原因が打ち切り ＝ 札が打ち切られない札でない ＆ 相手がいなくなった ＆ err が context.Canceled を含む
+//
+// context.DeadlineExceeded（時間切れ）は数えない（Q-288）。時間切れは、サーバーが自分で決めた期限
+// （Redis 5 秒・置き場 1 件ごとの期限・片づけの最後の 10 秒など）が切れた印で、DB・Redis・置き場が本当に固まっている。
+// 相手が去ったときに Go が入れるのは Canceled なので、時間切れまで数えると、相手が去るのと重なった故障の記録が黙って消える。
 func causedByCancel(ctx context.Context, err error) bool {
-	return err != nil && !isDetached(ctx) && ClientGone(ctx) &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	return err != nil && !isDetached(ctx) && ClientGone(ctx) && errors.Is(err, context.Canceled)
 }
 
 // LogFailure は、Error・Warn を書くただ 1 つの口。
-// 書かないのは、エラーの原因が呼び出しの札の打ち切りのときだけ（見張りの Info に任せる）。
-//
-//	原因が打ち切り ＝ 札が打ち切られない札でない ＆ 相手がいなくなった ＆ err が context.Canceled か DeadlineExceeded を含む
+// 書かないのは、エラーの原因が呼び出しの札の打ち切りのときだけ（見張りの Info に任せる。判定は causedByCancel）。
 //
 // 打ち切られない札は相手が去っても切れないので、その札で切れたならサーバーの期限が原因（書く）。
 // 確定の本当の失敗・Redis の故障など、原因がほかにあるときは、相手がいなくても書く（故障を隠さない）。

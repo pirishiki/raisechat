@@ -530,18 +530,24 @@ func TestWhichContextExpired(t *testing.T) {
 	type tc struct {
 		name string
 		// handler の中で、期限が切れたあとの動き（記録と番号）を再現する。ctx は、呼び出しの札（切れた列では、もう打ち切られている）。
-		act func(ctx context.Context, w http.ResponseWriter)
+		// err は、頼みが失敗したときに書く側が受け取るエラー。生きている・サーバーの期限が先に切れた列では期限の時間切れ（DeadlineExceeded）、
+		// 相手が先に去った列では打ち切り（Canceled）を渡す（相手が去ったとき Go が頼みに入れるのは Canceled）。
+		act func(ctx context.Context, w http.ResponseWriter, err error)
 		// 札が生きているときの番号と、記録（水準。空は記録なし）
 		aliveCode  int
 		aliveLevel slog.Level
 		aliveLog   bool
 		// 札が切れたときの番号と、記録（499 の Info のほかに Error が要るか）
 		goneErrorToo bool
+		// 相手が去ったあとで、サーバーの期限が先に切れていた列（Q-288）の、Info のほかに要る記録の水準（hasLate が false なら、その列はない）
+		hasLate   bool
+		lateLevel slog.Level
+		lateLog   bool
 	}
 	cases := []tc{
 		{
 			name: "期限なし",
-			act: func(ctx context.Context, w http.ResponseWriter) {
+			act: func(ctx context.Context, w http.ResponseWriter, _ error) {
 				// 札が切れていれば、DB の頼みが打ち切りで失敗して 500 を書く形（切れていなければ、ふつうに 200）。
 				if ctx.Err() != nil {
 					w.WriteHeader(http.StatusInternalServerError)
@@ -550,27 +556,32 @@ func TestWhichContextExpired(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			},
 			// 生きている：ふつう（200）。切れた：499・Info。
+			// 「サーバーの期限が先に切れていた」列は、期限がないので起こりえない（表の「—」）。
 			aliveCode: 200,
 		},
 		{
 			name: "検索 5 秒",
-			act: func(_ context.Context, w http.ResponseWriter) {
+			act: func(_ context.Context, w http.ResponseWriter, _ error) {
 				// 検索の 5 秒は、書く側が 503 `search_timeout` を書く。記録なし。
 				w.WriteHeader(http.StatusServiceUnavailable)
 			},
 			aliveCode: 503,
+			// 期限が先に切れていて相手も去った：検索が打ち切りとして返す → 499・Info。Warn・Error は書かない（Q-278・Q-288）。
+			hasLate: true,
 		},
 		{
 			name: "Redis 5 秒",
-			act: func(ctx context.Context, w http.ResponseWriter) {
-				reqctx.LogFailure(ctx, slog.LevelWarn, "Redis の期限が切れました", context.DeadlineExceeded)
+			act: func(ctx context.Context, w http.ResponseWriter, err error) {
+				reqctx.LogFailure(ctx, slog.LevelWarn, "Redis の期限が切れました", err)
 				w.WriteHeader(http.StatusServiceUnavailable)
 			},
 			aliveCode: 503, aliveLevel: slog.LevelWarn, aliveLog: true,
+			// 期限が先に切れていて相手も去った：499・Warn（Redis が 5 秒答えなかった故障を消さない。Q-288）。
+			hasLate: true, lateLevel: slog.LevelWarn, lateLog: true,
 		},
 		{
 			name: "確定 15 秒",
-			act: func(ctx context.Context, w http.ResponseWriter) {
+			act: func(ctx context.Context, w http.ResponseWriter, _ error) {
 				// 確定の期限は、打ち切りではない（db.ErrCommitWindow）。打ち切られない札の中で起きたエラーとして書く。
 				kctx, cancel := keepGoing(ctx)
 				defer cancel()
@@ -578,21 +589,25 @@ func TestWhichContextExpired(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 			},
 			aliveCode: 500, aliveLevel: slog.LevelError, aliveLog: true, goneErrorToo: true,
+			// 期限が先に切れていて相手も去った：499 と Error（確定の失敗は打ち切りが原因ではない）。
+			hasLate: true, lateLevel: slog.LevelError, lateLog: true,
 		},
 		{
 			name: "DB の確かめ",
-			act: func(ctx context.Context, w http.ResponseWriter) {
+			act: func(ctx context.Context, w http.ResponseWriter, err error) {
 				// /api/health：DB が本当に落ちている → 503・Error（今のまま）。入り口が待ちきれずに去った → 499・Info（記録は見張りの Info だけ）。
-				reqctx.LogFailure(ctx, slog.LevelError, "DB の確かめに失敗しました", fmt.Errorf("ping: %w", context.DeadlineExceeded))
+				// DB が答えなかった（時間切れ）のに相手も去った → 499・Error（Q-288）。
+				reqctx.LogFailure(ctx, slog.LevelError, "DB の確かめに失敗しました", fmt.Errorf("ping: %w", err))
 				w.WriteHeader(http.StatusServiceUnavailable)
 			},
 			aliveCode: 503, aliveLevel: slog.LevelError, aliveLog: true,
+			hasLate: true, lateLevel: slog.LevelError, lateLog: true,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name+"・相手の札が生きている", func(t *testing.T) {
 			lg := testlog.Capture(t)
-			rec := serve(reqctx.Watch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.act(r.Context(), w) })), context.Background(), http.MethodPost, "/api/x")
+			rec := serve(reqctx.Watch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.act(r.Context(), w, context.DeadlineExceeded) })), context.Background(), http.MethodPost, "/api/x")
 			if rec.Code != c.aliveCode {
 				t.Errorf("返事 = %d、ほしいのは %d", rec.Code, c.aliveCode)
 			}
@@ -606,12 +621,13 @@ func TestWhichContextExpired(t *testing.T) {
 				t.Errorf("生きている札なのに打ち切りの Info\n%s", lg.Dump())
 			}
 		})
-		t.Run(c.name+"・相手の札が切れた", func(t *testing.T) {
+		// 相手の札が、サーバーの期限より先に切れた（相手が先に去った）。頼みは Canceled で失敗する。
+		t.Run(c.name+"・相手の札が切れた（サーバーの期限より先）", func(t *testing.T) {
 			lg := testlog.Capture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			cancel()
-			rec := serve(reqctx.Watch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.act(r.Context(), w) })), ctx, http.MethodPost, "/api/x")
+			rec := serve(reqctx.Watch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.act(r.Context(), w, context.Canceled) })), ctx, http.MethodPost, "/api/x")
 			if rec.Code != 499 {
 				t.Errorf("返事 = %d、ほしいのは 499", rec.Code)
 			}
@@ -626,6 +642,30 @@ func TestWhichContextExpired(t *testing.T) {
 				t.Errorf("切れた相手には Warn・Error を書かない\n%s", lg.Dump())
 			}
 		})
+		// 機能定義書 2.5「どの札が切れたか」の 3 行目（Q-288）：サーバーの期限が先に切れていて、そのあとに相手も去った。
+		// 頼みは DeadlineExceeded で失敗する（相手の札は、頼みが失敗するときにはもう切れている形で作る）。
+		if c.hasLate {
+			t.Run(c.name+"・相手の札が切れた（サーバーの期限が先に切れていた。Q-288）", func(t *testing.T) {
+				lg := testlog.Capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				cancel()
+				rec := serve(reqctx.Watch(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.act(r.Context(), w, context.DeadlineExceeded) })), ctx, http.MethodPost, "/api/x")
+				if rec.Code != 499 {
+					t.Errorf("返事 = %d、ほしいのは 499", rec.Code)
+				}
+				if len(lg.Find(slog.LevelInfo, msgCancelled)) != 1 {
+					t.Errorf("Info が 1 件ほしい\n%s", lg.Dump())
+				}
+				if c.lateLog {
+					if got := len(lg.AtLevel(c.lateLevel)); got != 1 {
+						t.Errorf("水準 %v の記録 = %d 件、ほしいのは 1 件（期限の故障を消さない）\n%s", c.lateLevel, got, lg.Dump())
+					}
+				} else if n := len(lg.AtLevel(slog.LevelError)) + len(lg.AtLevel(slog.LevelWarn)); n != 0 {
+					t.Errorf("検索の枠の時間切れは故障ではないので、Warn・Error を書かない（%d 件）\n%s", n, lg.Dump())
+				}
+			})
+		}
 	}
 }
 
@@ -739,7 +779,7 @@ func TestClientGone(t *testing.T) {
 // LogFailure
 // ---------------------------------------------------------------------------------------------
 
-// TestLogFailure は、「書かないのは、ctx が打ち切られない札でなく、ClientGone(ctx) で、err が Canceled か DeadlineExceeded を含むときだけ」。
+// TestLogFailure は、「書かないのは、ctx が打ち切られない札でなく、ClientGone(ctx) で、err が Canceled を含むときだけ（DeadlineExceeded だけなら書く。Q-288）」。
 // 3 つの条件（打ち切られない札か・ClientGone か・err が打ち切りを含むか）の全部の組み合わせ（8 通り）と、水準（Warn・Error）を確かめる。
 func TestLogFailure(t *testing.T) {
 	plain := errors.New("本当の失敗")
@@ -755,7 +795,9 @@ func TestLogFailure(t *testing.T) {
 		{"生きている・DeadlineExceeded を含む", false, false, context.DeadlineExceeded, true},
 		{"打ち切られた・打ち切りでないエラー", false, true, plain, true},
 		{"打ち切られた・Canceled", false, true, context.Canceled, false},
-		{"打ち切られた・DeadlineExceeded", false, true, context.DeadlineExceeded, false},
+		// Q-288：時間切れ（サーバーが決めた期限）は打ち切りに数えない。相手が去っていても書く。
+		{"打ち切られた・DeadlineExceeded（Q-288：書く）", false, true, context.DeadlineExceeded, true},
+		{"打ち切られた・DeadlineExceeded と Canceled の両方（errors.Join。Canceled を含むので書かない）", false, true, errors.Join(context.DeadlineExceeded, context.Canceled), false},
 		{"打ち切られた・Canceled を %w で包んだもの", false, true, fmt.Errorf("確定: %w", context.Canceled), false},
 		{"打ち切られた・errors.Join の中に Canceled", false, true, errors.Join(plain, context.Canceled), false},
 		{"打ち切られない札・生きている・Canceled", true, false, context.Canceled, true},
