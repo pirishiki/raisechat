@@ -609,6 +609,26 @@ GET /api/me などログインの札を確かめる呼び出しは、札の期�
 | わざと途中で切る | 書く操作だけ最後までやる。読むだけは接続を持たない | Error を増やせない（Info） | — | — | — |
 | 止める | 15 秒＜20 秒 | 止める間も同じ決まり | 止めても呼び出しの札は打ち切られない | — | — |
 
+### 作るときの名前（テストから呼ぶ形）
+
+確定の入り口は `server/internal/db` に置く。見張り・判定・重い記録の口は `server/internal/reqctx` に置く（機能定義書 2.5）。
+
+| 名前 | 何をするか |
+| --- | --- |
+| `db.CommitWindow`（15 秒）・`db.RollbackWindow`（5 秒） | 期限の値 |
+| `db.CommitToEnd(ctx, tx) error` | 最後までやる確定。打ち切られない札で、始めてから 15 秒まで。始めた時刻を呼び出しに覚えさせる（`AfterCommit` が使う） |
+| `db.CommitOrStop(ctx, tx) error` | やめてよい確定。使う所に理由を書く |
+| `db.Rollback(ctx, tx)` | 巻き戻し。打ち切られない札で 5 秒まで。もう確定・巻き戻し済みなら何もしない。`defer db.Rollback(ctx, tx)` で使う |
+| `db.ExecToEnd(ctx, q, sql, args...) (pgconn.CommandTag, error)` | 最後までやる 1 文。送る前に `ctx` が打ち切られていたら送らずに `ctx.Err()` を返す。送るなら打ち切られない札で 15 秒まで（始めた時刻を覚えさせる） |
+| `db.ScanToEnd(ctx, q, sql, args, dest...) error` | 最後までやる 1 文で、1 行を読み取る（`INSERT … RETURNING`）。送る前の決まりは `ExecToEnd` と同じ |
+| `db.ExecOrStop(ctx, q, sql, args...) (pgconn.CommandTag, error)` | やめてよい 1 文。使う所に理由を書く |
+| `db.AfterCommit(ctx) (context.Context, context.CancelFunc)` | 確定のあとに続く動き（知らせる相手を調べる）の札。打ち切られない。期限は、この呼び出しで最初に確定を始めた時刻から 15 秒（始めていなければ今から 15 秒） |
+| `db.KeepGoing(ctx, d) (context.Context, context.CancelFunc)` | 打ち切られない札を、期限 `d` で作る（失敗のあとの片づけ・置き場から消す 等）。`context.WithoutCancel` は、ここと上の名前の中だけで使う |
+| `db.ErrCommitWindow` | 確定・1 文が 15 秒で終わらなかったときのエラー。打ち切り（`context.Canceled`・`context.DeadlineExceeded`）を含まない（相手がいなくても Error を書くため） |
+| `db.WithCommitWindowForTests(ctx, d) context.Context` | テストのときだけ、15 秒を `d` に縮める。本番では呼ばない |
+
+`AfterCommit`・`KeepGoing` で作った札には「打ち切られない札」の印が付く。`reqctx.LogFailure` は、この印のある札で起きたエラーは、相手がいなくても書く（印のある札は、相手が去っても切れないので、切れたならサーバーの期限が原因）。
+
 ## 6. 作るときに確かめること
 
 | 番号 | 確かめること |

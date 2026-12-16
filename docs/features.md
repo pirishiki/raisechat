@@ -172,6 +172,17 @@ C-01〜C-12 はサーバーとデータの決まり。こちらは、どの画�
 - ログイン：Redis・DB の頼みの途中で去った → 499・Info（今までは 503・Warn と 500 が混じっていた）。Redis が本当に止まっている → 503・Warn（F-02）。
 - アップロード：本文を読んでいる途中・置き場に入れている途中で去った・「×」 → 499・Info（今までは 500 と「何も書かない」が混じっていた）。
 
+作るときの名前（`server/internal/reqctx`。テストから呼ぶ形）：
+
+| 名前 | 何をするか |
+| --- | --- |
+| `reqctx.StatusClientClosed`（499） | 打ち切りのときの番号 |
+| `reqctx.Watch(next) http.Handler` | 見張り。受け口の一番外側に 1 つだけ置く。呼び出しの札と「確定を始めた時刻」の入れ物を札に入れ、上の表のとおりに番号を決める。返事を包むものは、乗っ取り（`http.Hijacker`）・流し出し（`http.Flusher`）・`io.ReaderFrom`・`Unwrap()` を元のまま通す |
+| `reqctx.ClientGone(ctx) bool` | `Watch` が入れた呼び出しの札が打ち切られたか。`ctx` から作った子の札（検索 5 秒など）や打ち切られない札を渡しても、元の呼び出しの札を見る。`Watch` を通っていない札（定期的な片づけ）は false |
+| `reqctx.LogFailure(ctx, level, msg, err, args...)` | Error・Warn を書く唯一の口。書かないのは、`ctx` が打ち切られない札でなく、`ClientGone(ctx)` で、`err` が `context.Canceled` か `context.DeadlineExceeded` を含むときだけ |
+
+記録の文：見張りの Info は「呼び出しが途中で打ち切られました」（`method`・`path`・元の番号 `status`。何も書かずに終わったときは 0）。本文を書けなかった Info は「返事を書き終える前に相手がいなくなりました」。
+
 ## 3. 認証・ユーザー管理
 
 ### F-01 新規登録
