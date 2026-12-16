@@ -7,7 +7,9 @@ import (
 	"net/http"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 返事に入れる、エラーの種類（チャンネルで足したもの）。
@@ -321,14 +323,15 @@ func (h *channelHandlers) invite(w http.ResponseWriter, r *http.Request) {
 // DB に確定したあとで呼ぶ（知らせを受けた画面が読み直したときに、必ず新しい一覧が読めるように）。
 func (h *realtimeHandlers) channelsChanged(ctx context.Context, workspaceID, conversationID int64, extra ...int64) {
 	// 押した人が、返事を待たずに画面を閉じても（呼び出しがやめられても）、ほかの人への知らせは出す。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsQueryTimeout)
+	// 期限は、確定を始めてから 15 秒（DB 設計書 5.1。Q-284）。
+	ctx, cancel := db.AfterCommit(ctx)
 	defer cancel()
 
 	audience, err := h.channels.Audience(ctx, workspaceID, conversationID)
 	if err != nil {
 		// 知らせる相手が分からない。知らせを黙って捨てると、相手の画面は古いままになる。
 		// 番号を入れない「取り直して」を、つながっている全員に送る（message の知らせと同じ流儀）。
-		slog.ErrorContext(ctx, "知らせる相手を調べられませんでした。全員に取り直しを頼みます", "error", err)
+		reqctx.LogFailure(ctx, slog.LevelError, "知らせる相手を調べられませんでした。全員に取り直しを頼みます", err)
 		h.hub.Broadcast(realtime.Event{Type: realtime.TypeResync})
 		return
 	}

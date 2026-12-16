@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -565,6 +566,10 @@ func lkwCancelWhileWaiting(t *testing.T, e memEnv, op lkwOp, lock func(ctx conte
 	}
 	if rec.Code >= 200 && rec.Code < 300 {
 		t.Errorf("「%s」が、打ち切られたのに成功（%d）を返しました: %s", op.name, rec.Code, rec.Body.String())
+	}
+	// 機能定義書 2.5：鍵を待っている間に去った → 499（中身なし）。
+	if rec.Code != reqctx.StatusClientClosed {
+		t.Errorf("打ち切られた「%s」の返事 = %d、ほしいのは %d", op.name, rec.Code, reqctx.StatusClientClosed)
 	}
 	t.Logf("打ち切られた「%s」の返事 = %d", op.name, rec.Code)
 	if after := e.snap(t); !reflect.DeepEqual(before, after) {

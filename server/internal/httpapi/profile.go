@@ -15,6 +15,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/profile"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // プロフィール（機能定義書の F-03）の受け口。
@@ -185,7 +186,7 @@ func (h *profileHandlers) update(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case updated.Changed && updated.AudienceFailed:
 		// 知らせる相手を調べられなかった：つながっている全員に resync（黙って捨てない。機能定義書 2.1）。
-		slog.WarnContext(r.Context(), "プロフィールの知らせる相手を調べられませんでした。全員に取り直しを頼みます", "user_id", user.ID)
+		reqctx.LogFailure(r.Context(), slog.LevelWarn, "プロフィールの知らせる相手を調べられませんでした。全員に取り直しを頼みます", nil, "user_id", user.ID)
 		h.realtime.hub.Broadcast(realtime.Event{Type: realtime.TypeResync})
 	case updated.Changed:
 		// DB に確定したあとで知らせる（受けた画面が読み直したときに、必ず新しいものが読める）。
@@ -235,6 +236,10 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, profile.ErrAvatarTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, errorResponse{Code: codeAvatarTooLarge, Message: msgAvatarTooLarge})
 		return
+	case errors.Is(err, profile.ErrBadBody):
+		// 本文を読み切れなかった。相手が去っていれば、見張りが 499 にする（機能定義書 2.5）。
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
 	case errors.Is(err, media.ErrUnsupported):
 		writeError(w, http.StatusUnsupportedMediaType, errorResponse{Code: codeAvatarUnsupported, Message: msgAvatarUnsupported})
 		return
@@ -249,10 +254,7 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, errorResponse{Code: codeAvatarUploadUnavailable, Message: msgAvatarUploadUnavailable})
 		return
 	case err != nil:
-		if r.Context().Err() != nil {
-			// 画面がやめた。返事は届かない。
-			return
-		}
+		// 画面がやめた・相手がいなくなったときは、記録を書かず、見張りが 499 にする（機能定義書 2.5。Q-283）。
 		writeInternalError(w, r, "画像をアップロードできませんでした", err)
 		return
 	}

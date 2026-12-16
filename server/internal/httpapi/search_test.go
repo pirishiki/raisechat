@@ -20,6 +20,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -1544,6 +1545,10 @@ func testSearchS49CanceledCallerAt(t *testing.T, why error, at int) {
 	e.h.ServeHTTP(rec, req)
 	if rec.Code == http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "search_timeout") {
 		t.Errorf("やめた人に打ち切りを返しています：%d %s", rec.Code, rec.Body.String())
+	}
+	// 機能定義書 2.5・DB 設計書 5.1 の D5（5 秒と去ったのが同時 → 499・Info）：やめた人には 499 を返す。
+	if rec.Code != reqctx.StatusClientClosed {
+		t.Errorf("やめた人への返事 = %d、ほしいのは %d", rec.Code, reqctx.StatusClientClosed)
 	}
 	if got := p.stepsSeen(); len(got) != at || got[len(got)-1] != at {
 		t.Fatalf("呼ばれた段 = %v、ほしいのは段 %d で終わる（その段の手前で終わらせられていない）", got, at)

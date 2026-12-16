@@ -14,7 +14,7 @@ func TestShutdownDurations(t *testing.T) {
 		name      string
 		got, want time.Duration
 	}{
-		{"処理中の呼び出しを待つ", shutdownWait, 10 * time.Second},
+		{"処理中の呼び出しを待つ（Q-284。確定の期限 15 秒より長い）", shutdownWait, 20 * time.Second},
 		{"札の返し直しを待つ", turnReleaseWait, 5 * time.Second},
 		{"閉じる番号を書き終えるのを待つ", closeWriteWait, 5 * time.Second},
 		{"添付の片づけを待つ", cleanupWait, 25 * time.Second},

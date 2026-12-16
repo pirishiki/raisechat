@@ -13,6 +13,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // ログインの札を入れる Cookie（クッキー）の名前。
@@ -186,7 +187,8 @@ func (a *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		// 間違いの数を確かめられない・書けない（Redis に届かない）。パスワードが合っていたかどうかは、答えない
 		// （確かめる前に届かなかったときも、確かめたあとで書けなかったときも、同じ返事にする）。
 		// 元の理由（つながらない・返事が遅い、など）は、画面には出さず、ログにだけ残す。
-		slog.Warn("間違いの数を確かめられないので、ログインを止めました", "error", err)
+		// 相手がいなくなったのが原因なら書かない（返事は見張りが 499 にする。Q-283）。Redis が本当に止まっていれば Warn（F-02）。
+		reqctx.LogFailure(r.Context(), slog.LevelWarn, "間違いの数を確かめられないので、ログインを止めました", err)
 		writeError(w, http.StatusServiceUnavailable, errorResponse{
 			Code:    codeLoginUnavailable,
 			Message: "今はログインできません。少ししてから、もう一度「ログイン」を押してください。",
@@ -356,13 +358,9 @@ func writeUnauthenticated(w http.ResponseWriter) {
 
 // writeInternalError は、サーバーの中の失敗を記録して 500 を返す。
 // 詳しい理由は記録にだけ書き、画面には出さない（中の仕組みを教えない）。
+// 相手が先にいなくなったのが原因なら、記録は見張り（reqctx.Watch）の Info 1 つに任せ、番号も見張りが 499 にする（機能定義書 2.5）。
 func writeInternalError(w http.ResponseWriter, r *http.Request, what string, err error) {
-	// 相手が先にいなくなった（画面を閉じた）だけなら、エラーとして記録しない。
-	if r.Context().Err() != nil {
-		slog.InfoContext(r.Context(), what+"（相手がいなくなりました）", "error", err)
-	} else {
-		slog.ErrorContext(r.Context(), what, "error", err)
-	}
+	reqctx.LogFailure(r.Context(), slog.LevelError, what, err)
 	writeError(w, http.StatusInternalServerError, errorResponse{Code: codeInternal, Message: "サーバーでエラーが起きました。少ししてから、もう一度試してください"})
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"slices"
@@ -18,10 +19,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/membership"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
 
@@ -35,6 +39,12 @@ const MaxUnsentAttachments = 30
 
 // UnsentLifetime は、送らなかった添付を残しておく長さ（F-16「片づけ」）。
 const UnsentLifetime = 24 * time.Hour
+
+// StuckUploadLifetime は、入れ終わっていない（ready が false の）添付の行を残しておく長さ（Q-287）。
+// 行は本文を読み終えてから入れ、そのあとは置き場への書きこみだけなので、ふつうは数秒で ready になる。
+// これをこえて ready でない行は、途中で止まった（止めるときに 20 秒をこえて切られた・落ちた・確定の結果が
+// 分からなかった L-49）もの。「送っていない 30 個」の枠を 24 時間ふさがないよう、毎時の片づけで消す。
+const StuckUploadLifetime = time.Hour
 
 // Attachment は、メッセージに付いた（か、まだ送っていない）添付 1 つ。
 type Attachment struct {
@@ -61,6 +71,18 @@ var ErrTooManyAttachments = errors.New("添付は 1 つのメッセージに 10 
 
 // ErrBadAttachmentInput は、画面のプログラムの間違い（縦横が範囲の外・番号の重なりなど）。入力した人には直せない。
 var ErrBadAttachmentInput = errors.New("添付の送り方が違います")
+
+// clientBody は、送られた本文を読み、読み取りの失敗を ErrBadAttachmentInput で包む（元の失敗も %w で残す。
+// 大きすぎる体の http.MaxBytesError は、受け口が先に見分けて 413 にする）。終わり（io.EOF）は包まない。
+type clientBody struct{ r io.Reader }
+
+func (b clientBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("%w: %w", ErrBadAttachmentInput, err)
+	}
+	return n, err
+}
 
 // ErrAttachmentNotFound は、見られない・ない添付（あることを教えない。C-02）。
 var ErrAttachmentNotFound = errors.New("添付が見つかりません")
@@ -184,7 +206,9 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 
 	// 頭を読んで、種類を中身で決める（拡張子は見ない）。
-	br := bufio.NewReaderSize(in.Body, media.SniffLen)
+	// 送られた本文の読み取りの失敗（相手が途中で去った・壊れた送り方）は、送り方の誤り（400）にする。
+	// サーバーの失敗（500・Error）にすると、わざと途中で切るだけで Error を増やせてしまう（機能定義書 2.5）。
+	br := bufio.NewReaderSize(clientBody{in.Body}, media.SniffLen)
 	head, err := br.Peek(media.SniffLen)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
 		return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
@@ -254,11 +278,11 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 
 	// ここから先で失敗したら、行を消す（DB の決まりで、置き場の名前は消す待ち行列に入る。Q-186）。
-	// 呼び出しが切られていても消せるよう、切られない ctx で消す。
+	// 呼び出しが切られていても消せるよう、切られない札（db.KeepGoing）で、最後までやる 1 文で消す。
 	fail := func(cause error) (Attachment, error) {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadFailCleanupTimeout)
+		cleanupCtx, cancel := db.KeepGoing(ctx, uploadFailCleanupTimeout)
 		defer cancel()
-		_, _ = s.pool.Exec(cleanupCtx, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
+		_, _ = db.ExecToEnd(cleanupCtx, s.pool, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
 		return Attachment{}, cause
 	}
 	if err := s.store.Put(ctx, key, putBody, a.SizeBytes, contentType); err != nil {
@@ -269,23 +293,28 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 
 	// 入れ終わった。行がまだあれば ready にする。
-	tag, err := s.pool.Exec(ctx, `UPDATE attachments SET ready = true WHERE id = $1 AND NOT ready`, a.ID)
+	// やめてよい 1 文（DB 設計書 5.1）：打ち切りは「やめて」（画面の「×」）か「去った」。どちらも、行を消して終わるのが正しい。
+	tag, err := db.ExecOrStop(ctx, s.pool, `UPDATE attachments SET ready = true WHERE id = $1 AND NOT ready`, a.ID)
 	if err != nil {
 		return fail(fmt.Errorf("添付を確定できません: %w", err))
 	}
 	if tag.RowsAffected() == 0 {
 		// 置き場に入れている間に、行が消えた（会話が消された、など）。行が消えたときに待ち行列に入った名前は、
 		// 入れ終わる前に片づけが処理したかもしれない（まだファイルがないのに消して、行を外す）。
-		// 待ち行列に頼らず、ここで置き場から消す。消せなかったときだけ、待ち行列に入れ直す。
+		// 先に待ち行列（file_deletions）へ入れ直してから、置き場から消す（DB 設計書 5.1）。
+		// 逆の順番だと、置き場から消す途中でサーバーが止められたとき、名前がどこにも残らず、ファイルが残り続ける。
 		// 入れ直しは DO UPDATE で、処理中の期限（locked_until）を空に戻す：片づけが同じ名前を処理している途中でも、
 		// 片づけは「自分が付けた期限のままの行」だけを消すので、この行は残り、次の回に消される
 		// （DO NOTHING だと「もうある」で何もせず、そのあと片づけが行を消し、入れ終わったファイルが残り続ける）。
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadDiscardTimeout)
+		// 置き場から消せたあとも、待ち行列の名前は残る。次の片づけが、もうない名前を消して（消すのは何度でも同じ結果）行を外す。
+		cleanupCtx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
-		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil {
-			_, _ = s.pool.Exec(cleanupCtx,
-				`INSERT INTO file_deletions (object_key) VALUES ($1)
-				 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
+		_, qErr := db.ExecToEnd(cleanupCtx, s.pool,
+			`INSERT INTO file_deletions (object_key) VALUES ($1)
+			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
+		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil && qErr != nil {
+			// 待ち行列にも入らず、置き場からも消せなかった。ファイルが残り続けるので、黙らずに記録する。
+			reqctx.LogFailure(cleanupCtx, slog.LevelError, "入れ終わる前に行が消えた添付のファイルを、消せず、待ち行列にも入れられませんでした", qErr, "key", key, "remove_error", rmErr)
 		}
 		if err := canWrite(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
 			return Attachment{}, err
@@ -309,7 +338,7 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 	if err != nil {
 		return fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
@@ -370,9 +399,15 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id`,
 		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height, uploadKeyArg).Scan(&a.ID); err != nil {
+		// 同じ人の同じ合言葉の 2 回目（画面は 1 回ごとに新しい合言葉を作るので、画面のプログラムの間違い）は、
+		// 送り方の誤り（400）にする。サーバーの失敗（500・Error）にすると、送り直すだけで Error を増やせてしまう（Q-285）。
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "attachments_upload_key_idx" {
+			return fmt.Errorf("%w: 同じ合言葉のアップロードがもうあります", ErrBadAttachmentInput)
+		}
 		return fmt.Errorf("添付の行を入れられません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return fmt.Errorf("添付の行を確定できません: %w", err)
 	}
 	return nil
@@ -381,7 +416,8 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 // RemoveUnsent は、自分の、まだ送っていない添付を消す（送る前の「×」・編集の「キャンセル」など。Q-189）。
 // もう送った（付いた）添付・ない添付・ほかの人の添付には、何もしない（2 回押し・送信と同時でも、失敗にしない）。
 func (s *Service) RemoveUnsent(ctx context.Context, userID, attachmentID int64) error {
-	if _, err := s.pool.Exec(ctx,
+	// 最後までやる 1 文（DB 設計書 5.1）：本人が消すと決めたもの。
+	if _, err := db.ExecToEnd(ctx, s.pool,
 		`DELETE FROM attachments WHERE id = $1 AND uploader_id = $2 AND message_id IS NULL`,
 		attachmentID, userID); err != nil {
 		return fmt.Errorf("添付を消せません: %w", err)
@@ -407,7 +443,7 @@ func (s *Service) CancelUpload(ctx context.Context, userID int64, uploadKey stri
 	if err != nil {
 		return fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
@@ -422,7 +458,7 @@ func (s *Service) CancelUpload(ctx context.Context, userID int64, uploadKey stri
 		userID, uploadKey); err != nil {
 		return fmt.Errorf("添付を消せません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return fmt.Errorf("取り消しを確定できません: %w", err)
 	}
 	return nil
@@ -447,7 +483,7 @@ func (s *Service) OpenAttachment(ctx context.Context, userID, attachmentID int64
 	if err != nil {
 		return AttachmentFile{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	var f AttachmentFile
 	var key string
@@ -478,7 +514,8 @@ func (s *Service) OpenAttachment(ctx context.Context, userID, attachmentID int64
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return AttachmentFile{}, ErrAttachmentNotFound
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return AttachmentFile{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 

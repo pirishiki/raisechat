@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 添付の片づけ（機能定義書の F-16「片づけ」、DB 設計書の file_deletions）。
@@ -36,7 +39,8 @@ const (
 	unsentCleanupInterval = time.Hour
 	// uploadFailCleanupTimeout は、アップロードが途中で失敗したときに、行を消す長さ。
 	uploadFailCleanupTimeout = 10 * time.Second
-	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、置き場から消す（消せなければ入れ直す）長さ。
+	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、待ち行列に入れ直して置き場から消す長さ。
+	// 止めるときの待ち（20 秒）より長いが、待ち行列に先に入れるので、途中で止められても名前は残る（DB 設計書 5.1）。
 	uploadDiscardTimeout = 30 * time.Second
 )
 
@@ -63,6 +67,8 @@ func (s *Service) ProcessFileDeletions(ctx context.Context) (int, error) {
 // 消せない名前が 100 個以上あっても、そのうしろの名前に順番が回るように）。
 // 返すのは、消せた数・取った数・消せなかった名前。
 func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int, int, []string, error) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
 	if s.store == nil {
 		return 0, 0, nil, ErrStorage
 	}
@@ -94,12 +100,20 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 	var doneKeys, failedKeys []string
 	var doneUntil, failedUntil []time.Time
 	for _, c := range claims {
+		// 止める合図のあとは、残りを消しに行かない（打ち切られて、取った数だけ Warn が並ぶのを防ぐ）。
+		// 取った行は「消せなかった」に入れ、下で期限を空に戻すので、次に起動したときの片づけがすぐ取り直す。
+		if ctx.Err() != nil {
+			failedKeys = append(failedKeys, c.Key)
+			failedUntil = append(failedUntil, c.Until)
+			continue
+		}
 		// 置き場が止まっているときに、1 つで長く待たないよう、1 つずつ時間を区切る。
 		rctx, cancel := context.WithTimeout(ctx, fileDeletionTimeout)
 		err := s.store.Remove(rctx, c.Key)
 		cancel()
 		if err != nil {
-			slog.Warn("置き場からファイルを消せませんでした。次の回にもう一度試します", "key", c.Key, "error", err)
+			// 消している最中に止める合図が来て打ち切られたのなら、LogFailure が書かない（置き場の故障なら、合図と重なっても書く）。
+			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
 			failedKeys = append(failedKeys, c.Key)
 			failedUntil = append(failedUntil, c.Until)
 			continue
@@ -110,7 +124,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 	// 終わりの 2 つの文は、ctx が切れても（サーバーを止めた など）動かす。動かさないと、消せた行・消せなかった行が
 	// 期限（1 時間）の間、誰にも取られずに止まる。持ち時間は、文ごとに 10 秒。
 	endCtx := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), fileDeletionEndTimeout)
+		return db.KeepGoing(ctx, fileDeletionEndTimeout)
 	}
 	if len(failedKeys) > 0 {
 		// 期限を空に戻せなくても、期限が切れれば次の回に取れるので、失敗にはしない。
@@ -121,7 +135,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 			  WHERE f.object_key = c.k AND f.locked_until = c.u`, failedKeys, failedUntil)
 		ucancel()
 		if err != nil {
-			slog.Warn("消せなかった名前の期限を戻せませんでした。期限のあとに、もう一度試します", "error", err)
+			reqctx.LogFailure(uctx, slog.LevelWarn, "消せなかった名前の期限を戻せませんでした。期限のあとに、もう一度試します", err)
 		}
 	}
 	if len(doneKeys) == 0 {
@@ -137,6 +151,26 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		return 0, len(claims), failedKeys, fmt.Errorf("消す待ち行列から外せません: %w", err)
 	}
 	return int(tag.RowsAffected()), len(claims), failedKeys, nil
+}
+
+// CleanupStuckUploads は、入れ終わらない（ready が false の）まま olderThan より長くたった、送っていない添付の行を、
+// 500 個まで消す。消した数を返す。ファイルは、DB の決まり（トリガー）で消す待ち行列に入る（Q-287）。
+// 送信・編集が鍵を持っている行は飛ばす（ready でない行は送信に付けられないので、ふつうは当たらない）。
+func (s *Service) CleanupStuckUploads(ctx context.Context, olderThan time.Duration) (int, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM attachments
+		  WHERE id IN (
+		        SELECT id FROM attachments
+		         WHERE message_id IS NULL AND NOT ready AND created_at < clock_timestamp() - $1::interval
+		         ORDER BY created_at
+		         LIMIT $2
+		           FOR UPDATE SKIP LOCKED)
+		    AND message_id IS NULL AND NOT ready`,
+		fmt.Sprintf("%d milliseconds", olderThan.Milliseconds()), unsentCleanupBatch)
+	if err != nil {
+		return 0, fmt.Errorf("入れ終わっていない添付を消せません: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // CleanupUnsent は、送らないまま olderThan より長くたった添付の行を、500 個まで消す。消した数を返す。
@@ -216,11 +250,13 @@ func cleanupLoop(ctx context.Context, startTicks func() (fileC, unsentC <-chan t
 // この回で消せなかった名前は、続きでは取らない（消せない名前が先頭にたまっても、うしろの名前を消せるように。
 // 消せなかった名前は、次の回（1 分後）にもう一度試す）。
 func (s *Service) runFileDeletions(ctx context.Context) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
 	var failed []string
 	for ctx.Err() == nil {
 		_, claimed, f, err := s.processFileDeletions(ctx, failed)
 		if err != nil {
-			slog.Warn("置き場の片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場の片づけに失敗しました", err)
 			return
 		}
 		failed = append(failed, f...)
@@ -232,10 +268,23 @@ func (s *Service) runFileDeletions(ctx context.Context) {
 
 // runUnsentCleanup は、送らなかった添付を消しきるまで続け、取り消したアップロードの古い記録も消す。
 func (s *Service) runUnsentCleanup(ctx context.Context) {
+	// 止める合図で打ち切られた失敗は Warn を書かない（止める合図を呼び出しの札とみなす。機能定義書 2.5）。
+	ctx = reqctx.WatchStop(ctx)
+	// 入れ終わらないまま 1 時間たった行を、先に消す（「送っていない 30 個」の枠をふさがない。Q-287）。
+	for ctx.Err() == nil {
+		n, err := s.CleanupStuckUploads(ctx, StuckUploadLifetime)
+		if err != nil {
+			reqctx.LogFailure(ctx, slog.LevelWarn, "入れ終わっていない添付の片づけに失敗しました", err)
+			break
+		}
+		if n < unsentCleanupBatch {
+			break
+		}
+	}
 	for ctx.Err() == nil {
 		n, err := s.CleanupUnsent(ctx, UnsentLifetime)
 		if err != nil {
-			slog.Warn("送らなかった添付の片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "送らなかった添付の片づけに失敗しました", err)
 			break
 		}
 		if n < unsentCleanupBatch {
@@ -246,12 +295,12 @@ func (s *Service) runUnsentCleanup(ctx context.Context) {
 		return
 	}
 	if _, err := s.CleanupUploadCancels(ctx, UnsentLifetime); err != nil {
-		slog.Warn("取り消したアップロードの記録の片づけに失敗しました", "error", err)
+		reqctx.LogFailure(ctx, slog.LevelWarn, "取り消したアップロードの記録の片づけに失敗しました", err)
 	}
 	for ctx.Err() == nil {
 		n, err := s.CleanupAvatarUploads(ctx, UnsentLifetime)
 		if err != nil {
-			slog.Warn("保存しなかったアバターの片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "保存しなかったアバターの片づけに失敗しました", err)
 			break
 		}
 		if n < unsentCleanupBatch {

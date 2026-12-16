@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/db"
 )
 
 // 絵文字リアクション（機能定義書の F-17、要件定義書の Q-139〜Q-151）。
@@ -177,7 +179,7 @@ func (s *Service) react(ctx context.Context, userID, workspaceID, conversationID
 	if err != nil {
 		return Reacted{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ② メンバーの行 → ③ 会話の行の変わった回数 → ④ 読めるか → ⑤ メッセージの行、の順に鍵を取る。
 	t, err := lockTarget(ctx, tx, userID, workspaceID, conversationID, messageID)
@@ -224,7 +226,7 @@ func (s *Service) react(ctx context.Context, userID, workspaceID, conversationID
 	if err != nil {
 		return Reacted{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Reacted{}, fmt.Errorf("リアクションを確定できません: %w", err)
 	}
 	return Reacted{Message: after, Changed: true, Change: t.change}, nil

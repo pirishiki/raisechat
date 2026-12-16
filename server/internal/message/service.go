@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 	"github.com/pirishiki/raisechat/server/internal/storage"
@@ -332,7 +333,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return Sent{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// 先に、ワークスペースのメンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、
 	// 今もメンバー（やめていない・キックされていない）かを確かめる（Q-34）。
@@ -374,7 +375,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		if !exists {
 			return Sent{}, ErrPartnerGone
 		}
-		if err := tx.Rollback(ctx); err != nil {
+		if err := db.Rollback(ctx, tx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
 		return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
@@ -428,7 +429,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 			if !used {
 				return Sent{}, err
 			}
-			if rerr := tx.Rollback(ctx); rerr != nil {
+			if rerr := db.Rollback(ctx, tx); rerr != nil {
 				return Sent{}, fmt.Errorf("送信を取り消せません: %w", rerr)
 			}
 			return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
@@ -454,7 +455,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID), attIDs, mentionsChannel).Scan(&msg.ID, &msg.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
-		if err := tx.Rollback(ctx); err != nil {
+		if err := db.Rollback(ctx, tx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
 		return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
@@ -510,7 +511,7 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		return Sent{}, err
 	}
 	msg = one[0]
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
 	sent := Sent{Message: msg, Change: change, Notify: notify}
@@ -610,7 +611,7 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	if err != nil {
 		return Sent{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	sent := Sent{Replayed: true}
 	var prevConversationID int64
@@ -653,7 +654,8 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 			return Sent{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return Sent{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return sent, nil
@@ -938,7 +940,7 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 	if err != nil {
 		return Page{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Page{}, err
@@ -1001,7 +1003,8 @@ func (s *Service) readIn(ctx context.Context, userID, workspaceID, conversationI
 		}
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return Page{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 

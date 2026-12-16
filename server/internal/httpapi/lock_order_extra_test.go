@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -320,7 +321,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				state: func() string {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM messages WHERE conversation_id = $1 AND user_id = $2`, e.cid, p.id)))
 				},
-				retry: http.StatusCreated, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusCreated, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルへの参加（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -331,7 +332,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  own(e, p),
 				state: func() string { return itoa(int64(e.rows(t, pub2, p.id))) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"添付のアップロード（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -343,7 +344,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  own(e, p),
 				state: func() string { return itoa(int64(lkmAttachRows(t, e, e.cid))) },
-				retry: http.StatusCreated, want: lkxWant{http.StatusOK, ""},
+				retry: http.StatusCreated, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"編集（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -352,7 +353,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "edit", map[string]any{"body": "打ち切りの編集", "base": 0}),
 				lock:  own(e, p),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"メッセージの削除（workspaces の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -361,7 +362,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "delete", nil),
 				lock:  memLockWorkspace(e.wid),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"編集（会話の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -371,7 +372,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "edit", map[string]any{"body": "打ち切りの編集", "base": 0}),
 				lock:  memLockConv(e.pub),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"編集（メッセージの行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -381,7 +382,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "edit", map[string]any{"body": "打ち切りの編集", "base": 0}),
 				lock:  lkxMsgLock(mid),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"メッセージの削除（会話の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -390,7 +391,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "delete", nil),
 				lock:  memLockConv(e.pub),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"メッセージの削除（メッセージの行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -399,7 +400,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "delete", nil),
 				lock:  lkxMsgLock(mid),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルを作る（workspaces の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -413,7 +414,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				state: func() string {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM conversations WHERE workspace_id = $1`, e.wid)))
 				},
-				retry: http.StatusCreated, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusCreated, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"DM の送信（相手の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -428,7 +429,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				state: func() string {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM messages WHERE conversation_id = $1`, conv)))
 				},
-				retry: http.StatusCreated, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusCreated, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"メッセージの削除（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -437,7 +438,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   msgCall(t, e, mid, p, "delete", nil),
 				lock:  own(e, p),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"リアクションを付ける（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -446,7 +447,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   rxCall(t, e, mid, p, "add"),
 				lock:  own(e, p),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"リアクションを取り消す（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -456,7 +457,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				run:   rxCall(t, e, mid, p, "remove"),
 				lock:  own(e, p),
 				state: func() string { return lkxMsgState(t, e, e.pub, mid) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルへの招待（相手の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -468,7 +469,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  own(e, p),
 				state: func() string { return itoa(int64(e.rows(t, priv2, p.id))) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルへの招待（招待する人の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -480,7 +481,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  own(e, e.ownerP()),
 				state: func() string { return itoa(int64(e.rows(t, priv2, p.id))) },
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"DM を始める（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -504,7 +505,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 					}
 					return s
 				},
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"招待リンクで入る（招待の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -518,7 +519,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				state: func() string {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, e.wid, r.id)))
 				},
-				retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルを抜ける（自分の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -528,7 +529,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  own(e, p),
 				state: func() string { return itoa(int64(e.rows(t, e.pub, p.id))) },
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"チャンネルを削除する（workspaces の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -541,7 +542,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM conversations WHERE id = $1 AND deleted_at IS NULL`, e.pub))) + "|" +
 						itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM conversation_members WHERE conversation_id = $1`, e.pub)))
 				},
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"招待リンクを作る（workspaces の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -552,7 +553,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				},
 				lock:  memLockWorkspace(e.wid),
 				state: func() string { return itoa(int64(lkwInviteCount(t, e))) },
-				retry: http.StatusCreated, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusCreated, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 		{"招待リンクを無効にする（workspaces の行）", func(t *testing.T, e memEnv, p, q memP) lkxCancelCase {
@@ -565,7 +566,7 @@ func TestLkxCancelWhileWaitingOnMemberRow(t *testing.T) {
 				state: func() string {
 					return itoa(int64(wsCount(t, e.pool, `SELECT count(*) FROM invites WHERE id = $1 AND revoked_at IS NOT NULL`, iid)))
 				},
-				retry: http.StatusNoContent, want: lkxWant{http.StatusInternalServerError, "internal"},
+				retry: http.StatusNoContent, want: lkxWant{reqctx.StatusClientClosed, ""},
 			}
 		}},
 	}
@@ -671,7 +672,7 @@ func lkxDMCase(t *testing.T, e memEnv, p, q memP, lock func(ctx context.Context,
 		},
 		lock:  lock,
 		state: func() string { return itoa(int64(dmtDMCount(t, e))) },
-		retry: http.StatusOK, want: lkxWant{http.StatusInternalServerError, "internal"},
+		retry: http.StatusOK, want: lkxWant{reqctx.StatusClientClosed, ""},
 	}
 }
 

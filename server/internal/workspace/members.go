@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
@@ -296,7 +297,7 @@ func (s *Service) Kick(ctx context.Context, ownerID, workspaceID, targetID int64
 	if err != nil {
 		return Changed{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ① workspaces の行に FOR SHARE。オーナーを譲る処理（FOR NO KEY UPDATE）と順に並ぶ。
 	// 別の人を同時にキックする処理どうしは、同じ鍵を同時に持てるので、待たない。
@@ -364,7 +365,7 @@ func (s *Service) Kick(ctx context.Context, ownerID, workspaceID, targetID int64
 		}
 		return Changed{Audience: append(audience, targetID), Replayed: true}, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Changed{}, fmt.Errorf("キックを確定できません: %w", err)
 	}
 	return Changed{Audience: append(audience, targetID), Replayed: replayed}, nil
@@ -383,7 +384,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID int64, clientKe
 	if err != nil {
 		return Changed{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ① workspaces の行に FOR SHARE。自分へのオーナーの譲り（FOR NO KEY UPDATE）と順に並ぶ
 	// （譲りが先なら、ここで読むオーナーは自分になっていて、断る）。
@@ -436,7 +437,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID int64, clientKe
 		}
 		return Changed{Audience: append(audience, userID), Replayed: true}, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Changed{}, fmt.Errorf("やめるのを確定できません: %w", err)
 	}
 	return Changed{Audience: append(audience, userID), Replayed: replayed}, nil
@@ -458,7 +459,7 @@ func (s *Service) TransferOwner(ctx context.Context, callerID, workspaceID, targ
 	if err != nil {
 		return Changed{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ① workspaces の行に FOR NO KEY UPDATE。キック・やめる・チャンネルの削除・招待リンクの無効（FOR SHARE）とも、
 	// 招待リンク・チャンネルを作る（FOR NO KEY UPDATE）とも、順に並ぶ。
@@ -517,7 +518,7 @@ func (s *Service) TransferOwner(ctx context.Context, callerID, workspaceID, targ
 		}
 		return Changed{Audience: audience, Replayed: true}, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Changed{}, fmt.Errorf("オーナーを譲るのを確定できません: %w", err)
 	}
 	return Changed{Audience: audience, Replayed: replayed}, nil
@@ -531,7 +532,7 @@ func (s *Service) Members(ctx context.Context, callerID, workspaceID int64) ([]M
 	if err != nil {
 		return nil, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	status, err := membership.Status(ctx, tx, workspaceID, callerID, membership.NoLock)
 	if err != nil {
@@ -569,7 +570,8 @@ func (s *Service) Members(ctx context.Context, callerID, workspaceID int64) ([]M
 	if err != nil {
 		return nil, fmt.Errorf("メンバーの一覧を読めません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return nil, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return list, nil

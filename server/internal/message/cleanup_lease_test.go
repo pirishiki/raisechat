@@ -171,6 +171,7 @@ func TestCleanupLoopDefaultIntervals(t *testing.T) {
 		{"置き場から消す刻み（定数）", fileCleanupInterval, time.Minute},
 		{"送らなかった添付を消す刻み（定数）", unsentCleanupInterval, time.Hour},
 		{"送らなかった添付を残す長さ", UnsentLifetime, 24 * time.Hour},
+		{"入れ終わっていない添付を残す長さ（Q-287）", StuckUploadLifetime, time.Hour},
 		{"置き場で 1 つ消すのを待つ長さ", fileDeletionTimeout, 30 * time.Second},
 		{"取った行の処理中の期限", fileDeletionLease, time.Hour},
 		{"終わりの文の持ち時間", fileDeletionEndTimeout, 10 * time.Second},

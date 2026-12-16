@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/db"
 )
 
 // UnreadCountLimit は、会話ごとに未読を数える上限（Q-158）。これに届いたら数えるのをやめる（画面は「99+」と出す）。
@@ -42,7 +44,7 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 	if err != nil {
 		return nil, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// 入っているワークスペース（やめた・キックされたものは入れない。Q-161）。
 	rows, err := tx.Query(ctx,
@@ -141,7 +143,8 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 			result[i].Conversations = append(result[i].Conversations, v.conv)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return nil, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return result, nil
@@ -166,7 +169,7 @@ func (s *Service) Read(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return ReadResult{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return ReadResult{}, err
 	}
@@ -196,7 +199,7 @@ func (s *Service) Read(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return ReadResult{}, fmt.Errorf("既読にできません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return ReadResult{}, fmt.Errorf("既読にできません: %w", err)
 	}
 	return ReadResult{Joined: true, ReadSeq: after, Changed: after != before}, nil

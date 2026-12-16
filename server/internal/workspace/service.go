@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 )
@@ -168,7 +169,7 @@ func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey s
 	if err != nil {
 		return Created{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	created := Created{Workspace: Workspace{Name: name}}
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
@@ -220,7 +221,7 @@ func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey s
 		return Created{}, err
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Created{}, fmt.Errorf("ワークスペースを確定できません: %w", err)
 	}
 	return created, nil
@@ -281,7 +282,7 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 	if err != nil {
 		return Detail{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// まず、今のメンバーかを部品で読む（Q-270。このパッケージで、1 人分を確かめる SQL を書かない）。
 	// キックされた・やめたワークスペースなら、そのことを返す（Q-85。画面が「退出になりました」と出す）。
@@ -346,7 +347,8 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 		return Detail{}, err
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return Detail{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return detail, nil
