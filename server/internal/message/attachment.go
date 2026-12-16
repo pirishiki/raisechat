@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
@@ -392,6 +393,12 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id`,
 		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height, uploadKeyArg).Scan(&a.ID); err != nil {
+		// 同じ人の同じ合言葉の 2 回目（画面は 1 回ごとに新しい合言葉を作るので、画面のプログラムの間違い）は、
+		// 送り方の誤り（400）にする。サーバーの失敗（500・Error）にすると、送り直すだけで Error を増やせてしまう（Q-285）。
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "attachments_upload_key_idx" {
+			return fmt.Errorf("%w: 同じ合言葉のアップロードがもうあります", ErrBadAttachmentInput)
+		}
 		return fmt.Errorf("添付の行を入れられません: %w", err)
 	}
 	if err := db.CommitToEnd(ctx, tx); err != nil {

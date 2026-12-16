@@ -996,3 +996,133 @@ func TestCancelD4Shutdown(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------------------------
+// Q-285：同じ人が同じ合言葉で添付をもう一度アップロードしたとき
+// ---------------------------------------------------------------------------------------------
+
+// TestCancelD4SameKey は、DB 設計書 5.1 D4 の e の段落：同じ合言葉の 2 回目は、400「送られた内容を読めません」（bad_request）。Error は書かない。
+func TestCancelD4SameKey(t *testing.T) {
+	e := newCxEnv(t)
+	lockDeletionQueue(t, e.pool)
+	sh := cxUpShape(t, e, cxAttachUp())
+
+	t.Run("1 回目が成功したあとの 2 回目 → 400・行は 1 つ・2 回目のファイルは残らない", func(t *testing.T) {
+		en := e.fresh(t)
+		c, key, p := cxUploadCase(t, en)
+		if rec := c.serve(en.h, context.Background()); rec.Code != http.StatusCreated {
+			t.Fatalf("1 回目 = %d（%s）", rec.Code, rec.Body.String())
+		}
+		keysBefore := en.store.Keys()
+		en.log.Reset()
+		rec := c.serve(en.h, context.Background())
+		atxWantCode(t, "同じ合言葉の 2 回目 "+key, rec, http.StatusBadRequest, codeBadRequest)
+		if !strings.Contains(rec.Body.String(), "送られた内容を読めません") {
+			t.Errorf("返事に「送られた内容を読めません」がありません: %s", rec.Body.String())
+		}
+		if n := en.attachRows(t, p.id); n != 1 {
+			t.Errorf("添付の行 = %d、1 のまま のはず", n)
+		}
+		for _, k := range cxNewKeys(keysBefore, en.store.Keys()) {
+			if n := wsCount(t, en.pool, `SELECT count(*) FROM file_deletions WHERE object_key = $1`, k); n != 1 {
+				t.Errorf("2 回目のファイル %s が置き場に残り、待ち行列にもありません", k)
+			}
+		}
+		en.wantNoFailure(t, "同じ合言葉の 2 回目")
+		if len(en.log.Find(slog.LevelInfo, cxMsgCancelled)) != 0 {
+			t.Error("相手は去っていないのに、打ち切りの Info が出ています")
+		}
+	})
+
+	t.Run("2 回目の途中で去った → 499・Info・Error なし", func(t *testing.T) {
+		variants := []struct {
+			name string
+			run  func(t *testing.T, en cxEnv, c cxCase) *httptest.ResponseRecorder
+		}{
+			{"呼び出しの前に去った", func(t *testing.T, en cxEnv, c cxCase) *httptest.ResponseRecorder {
+				return en.exec(t, c, true, nil).rec
+			}},
+			{"本文を読んでいる途中で去った", func(t *testing.T, en cxEnv, c cxCase) *httptest.ResponseRecorder {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				req := c.request(ctx)
+				req.Body = newCancelReader(func() { cancel() })
+				req.ContentLength = -1
+				en.log.Reset()
+				rec := httptest.NewRecorder()
+				en.h.ServeHTTP(rec, req)
+				return rec
+			}},
+			{"行を入れる確定を送る瞬間に去った", func(t *testing.T, en cxEnv, c cxCase) *httptest.ResponseRecorder {
+				return en.exec(t, c, false, cxCancelAtStart(sh.commits[0])).rec
+			}},
+		}
+		for _, v := range variants {
+			t.Run(v.name, func(t *testing.T) {
+				en := e.fresh(t)
+				c, _, p := cxUploadCase(t, en)
+				if rec := c.serve(en.h, context.Background()); rec.Code != http.StatusCreated {
+					t.Fatalf("1 回目 = %d", rec.Code)
+				}
+				rec := v.run(t, en, c)
+				if rec.Code != 499 {
+					t.Errorf("返事 = %d（%s）、ほしいのは 499", rec.Code, rec.Body.String())
+				}
+				if n := en.attachRows(t, p.id); n != 1 {
+					t.Errorf("添付の行 = %d、1 のまま のはず", n)
+				}
+				en.wantGone(t, v.name)
+			})
+		}
+	})
+
+	t.Run("同じ合言葉を同時に 2 本 → 片方 201・片方 400・行は 1 つ・Error なし", func(t *testing.T) {
+		en := e.fresh(t)
+		c, _, p := cxUploadCase(t, en)
+		en.log.Reset()
+		codes := make([]int, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range codes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				codes[i] = c.serve(en.h, context.Background()).Code
+			}()
+		}
+		close(start)
+		wg.Wait()
+		n201, n400 := 0, 0
+		for _, code := range codes {
+			switch code {
+			case http.StatusCreated:
+				n201++
+			case http.StatusBadRequest:
+				n400++
+			}
+		}
+		if n201 != 1 || n400 != 1 {
+			t.Errorf("返事 = %v、201 が 1 つと 400 が 1 つのはず", codes)
+		}
+		if n := en.attachRows(t, p.id); n != 1 {
+			t.Errorf("添付の行 = %d、1 のはず", n)
+		}
+		en.wantNoFailure(t, "同時の同じ合言葉")
+	})
+
+	t.Run("ちがう人が同じ合言葉 → どちらも 201", func(t *testing.T) {
+		en := e.fresh(t)
+		c1, key, p1 := cxUploadCase(t, en)
+		c2, key2, p2 := cxUploadCase(t, en)
+		c2.path = strings.Replace(c2.path, key2, key, 1)
+		for i, c := range []cxCase{c1, c2} {
+			if rec := c.serve(en.h, context.Background()); rec.Code != http.StatusCreated {
+				t.Errorf("%d 人目 = %d（%s）", i+1, rec.Code, rec.Body.String())
+			}
+		}
+		if en.attachRows(t, p1.id) != 1 || en.attachRows(t, p2.id) != 1 {
+			t.Error("それぞれの添付の行が 1 つずつではありません")
+		}
+	})
+}
