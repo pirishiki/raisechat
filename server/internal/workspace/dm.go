@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
@@ -44,7 +45,7 @@ func (s *Service) People(ctx context.Context, callerID, workspaceID int64) ([]Pe
 	if err != nil {
 		return nil, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	status, err := membership.Status(ctx, tx, workspaceID, callerID, membership.NoLock)
 	if err != nil {
@@ -71,7 +72,8 @@ func (s *Service) People(ctx context.Context, callerID, workspaceID int64) ([]Pe
 	if err != nil {
 		return nil, fmt.Errorf("メンバーの一覧を読めません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return nil, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return list, nil
@@ -97,7 +99,7 @@ func (s *Service) StartDM(ctx context.Context, userID, workspaceID, targetID int
 	if err != nil {
 		return StartedDM{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// 2 人のメンバーの行に、人の番号の小さい順で「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、状態を読む
 	// （DB 設計書の「5. 同時に起きたときの決まり」の「DM を始めると、相手のキック・やめるが同時」）。
@@ -167,7 +169,7 @@ func (s *Service) StartDM(ctx context.Context, userID, workspaceID, targetID int
 		conversationID, userID, targetID); err != nil {
 		return StartedDM{}, fmt.Errorf("DM に入れません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return StartedDM{}, fmt.Errorf("DM を確定できません: %w", err)
 	}
 	return StartedDM{ConversationID: conversationID}, nil

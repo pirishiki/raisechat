@@ -1,0 +1,604 @@
+package db_test
+
+// 機械の検査（L-47・Q-282・Q-283）：呼び出しが途中で打ち切られたときの決まりを、書いてある Go のソースで守らせる。
+// 作りは、membership/no_direct_sql_test.go と testwait/timing_rules_test.go と同じ（go/parser で server/ の下の、
+// テストでない .go ファイルを読む。型の情報は読まないので、見つけるのは「名前の形」。すり抜ける書き方は、下の「見張りの限り」に書く）。
+//
+// 3 つの検査（DB 設計書 5.1「確定の入り口」・機能定義書 2.5「判定の入り口は 1 つ」「記録の入り口は 1 つ」）：
+//
+//	① server/internal/db の外で、確定・巻き戻し・打ち切られない札を直接作らない。
+//	   tx.Commit(・tx.Rollback(・pgx.BeginFunc(・pgx.BeginTxFunc(・context.WithoutCancel( を書いたら落ちる。
+//	   プール（名前に pool を含むもの・db）へ、直接 Exec・QueryRow・Query で INSERT・UPDATE・DELETE を送ったら落ちる
+//	   （1 文の書きこみは db.ExecToEnd・db.ExecOrStop などを通す）。
+//	② server/internal/reqctx の外で、呼び出しの札が打ち切られたかを直接見ない。
+//	   ctx.Err()・r.Context().Err()・ctx.Done()・context.Cause(・errors.Is(…, context.Canceled)・errors.Is(…, context.DeadlineExceeded) を書いたら落ちる
+//	   （判定は reqctx.ClientGone。作業をやめるための判定は、理由つきの除外の一覧）。
+//	③ server/internal/reqctx の外で、slog の Error・Warn を書かない
+//	   （slog.Error・Warn・ErrorContext・WarnContext、ロガーの値の .Error・.Warn・…Context、Log・LogAttrs で水準が slog.LevelError・LevelWarn のもの。書く口は reqctx.LogFailure）。
+//
+// 3 つとも、理由つきの除外の一覧（下の directTxAllowed・ctxErrAllowed・slogAllowed。ファイル・関数・当たった数・理由）を持つ。
+// 一覧にない当たり・数がちがう行・理由が空の行・もう当たらない行は、どれも落ちる。
+// 一覧の中身は、いまは空。製品のコードを直す人が、当たったものに理由をつけて足す（理由は、読む人が納得できる 1 文）。
+//
+// 見張りの限り：型を読まないので、(a) プールを別の名前の変数に入れて Exec する形（名前に pool も db も含まない）、(b) 札を別の名前
+// （ctx で終わらない名前）に入れて Err() を呼ぶ形、(c) 別名をつけた logger の変数名が log を含まない形は、見つからない。
+// import の別名（context を c として読むなど）は、import の文を見て同じものとして扱う。
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// exempt は、除外の一覧の 1 行。File は server/ からの道（internal/...）、Func は宣言の名前（メソッドは「型.名前」）。
+// Count は、その関数の中で当たる所の数（足した・減らしたときに気づくため）。Why は、読む人が納得できる理由。
+type exempt struct {
+	File, Func string
+	Count      int
+	Why        string
+}
+
+// 3 つの検査の、理由つきの除外の一覧。
+var (
+	// ① 確定の入り口の外で、プールに直接書く所。どれも定期的な片づけ（呼び出しではない。DB 設計書 5.1 の表の「除外」）。
+	// 止めるときに止まるのが正しく、途中で切られても、期限のあとに次の片づけが取り直す。
+	directTxAllowed = []exempt{
+		{"internal/auth/service.go", "Service.Cleanup", 1, "期限の切れた札を消す定期的な片づけ。呼び出しではなく、切られても次の回に消す"},
+		{"internal/message/cleanup.go", "Service.CleanupAvatarUploads", 1, "保存しなかったアバターの定期的な片づけ。切られても次の回に消す"},
+		{"internal/message/cleanup.go", "Service.CleanupUnsent", 1, "送らなかった添付の定期的な片づけ。切られても次の回に消す"},
+		{"internal/message/cleanup.go", "Service.CleanupUploadCancels", 1, "取り消しの記録の定期的な片づけ。切られても次の回に消す"},
+		{"internal/message/cleanup.go", "Service.processFileDeletions", 3, "消す待ち行列の定期的な片づけ（取る UPDATE … RETURNING・期限を戻す UPDATE・消せた行の DELETE）。取った行は期限（1 時間）のあとに取り直され、終わりの 2 文は止めている途中でも db.KeepGoing の札で動く"},
+	}
+	// ② 呼び出しの札を直接見る所のうち、「相手がいなくなったか」の判定ではなく、作業をやめるための流れの判定・
+	// 呼び出しでない処理（起動・止める・片づけ）・サーバーが自分で決めた期限を見る所。
+	ctxErrAllowed = []exempt{
+		{"cmd/server/main.go", "run", 1, "起動と止める合図。呼び出しの札ではない"},
+		{"internal/auth/failures.go", "FailureStore.Shutdown", 1, "止めるときの待ちの期限。呼び出しではない"},
+		{"internal/auth/failures.go", "FailureStore.begin", 1, "札を取る前から終わっていたら頼まずに返す流れの判定（返すエラーで 499 か 503 を決めるのは reqctx）"},
+		{"internal/auth/failures.go", "FailureStore.waitRetry", 4, "札を取り直すまで待つ間に、止める合図・タイマー・札の終わりのどれが来たかで流れを分ける"},
+		{"internal/auth/service.go", "Service.Login", 2, "札を持って待てる上限（サーバーの期限）に当たったかを見る。相手の判定ではない"},
+		{"internal/auth/service.go", "Service.acquireSlot", 3, "パスワードの計算の順番を待つ間に終わったら順番を取らない流れの判定"},
+		{"internal/auth/service.go", "runLoop", 1, "定期的な片づけを止める合図"},
+		{"internal/auth/service.go", "sleepCtx", 2, "定期的な片づけの待ち"},
+		{"internal/db/tx.go", "ExecToEnd", 1, "確定の入り口：送る前に打ち切られていたら送らない（DB 設計書 5.1）"},
+		{"internal/db/tx.go", "ScanToEnd", 1, "確定の入り口：送る前に打ち切られていたら送らない（DB 設計書 5.1）"},
+		{"internal/db/tx.go", "windowErr", 2, "確定の入り口：自分の 15 秒の期限が切れたかを見る（相手の判定ではない）"},
+		{"internal/httpapi/realtime.go", "realtimeHandlers.serve", 3, "乗っ取ったあとの線の見張り：線が閉じると切れる札を見る（呼び出しの札は乗っ取ったあとは切れない。機能定義書 2.5）"},
+		{"internal/message/attachment.go", "Service.Upload", 2, "置き場に入れる途中で切られたら、打ち切りのエラーのまま行を消して返す流れの判定"},
+		{"internal/message/cleanup.go", "Service.runFileDeletions", 1, "定期的な片づけを止める合図"},
+		{"internal/message/cleanup.go", "Service.runUnsentCleanup", 3, "定期的な片づけを止める合図"},
+		{"internal/message/cleanup.go", "cleanupLoop", 3, "定期的な片づけを止める合図"},
+		{"internal/message/search.go", "Service.Search", 2, "検索の 5 秒（サーバーの期限）が切れたかを見る。相手がいなくなったかは reqctx.ClientGone で見ている"},
+		{"internal/message/search_refresh.go", "Service.RefreshSearch", 2, "検索の 5 秒（サーバーの期限）が切れたかを見る。相手がいなくなったかは reqctx.ClientGone で見ている"},
+		{"internal/profile/profile.go", "Service.Upload", 1, "同じ人の次のアップロードで打ち切られた（context.Cause）かを見る流れの判定"},
+		{"internal/profile/profile.go", "Service.takeAvatarTurn", 3, "アバターを作る順番を待つ間に終わったら順番を取らない流れの判定"},
+		{"internal/profile/profile.go", "Service.upload", 5, "置き場に入れる途中・ready の確定の前後で切られたら、行を消して返す流れの判定（DB 設計書 5.1 の D4）"},
+		{"internal/realtime/hub.go", "Hub.Wait", 1, "止めるときに線の終わりを待つ期限。呼び出しではない"},
+	}
+	// ③ Error・Warn を reqctx.LogFailure の外で書く所：なし。
+	slogAllowed []exempt
+)
+
+// 検査の名前。
+const (
+	checkTx    = "確定・巻き戻し・打ち切られない札を直接作る"
+	checkPool  = "プールへ直接、書きこみの SQL を送る"
+	checkCtx   = "呼び出しの札が打ち切られたかを直接見る"
+	checkSlogE = "slog の Error・Warn を直接書く"
+)
+
+// hit は、当たった所 1 つ。
+type hit struct {
+	check string
+	fn    string
+	line  int
+}
+
+// UPDATE は、表に別名を付けた形（UPDATE file_deletions f SET・UPDATE ONLY t AS x SET）も見つける。
+var reWriteSQL = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+(only\s+)?[\w."]+(\s+(as\s+)?\w+)?\s+set|delete\s+from|merge\s+into|truncate)\b`)
+
+// importNames は、ファイルの import を「ファイルの中の名前 → 道」にする（別名つきも。ドット・空白の import は入れない）。
+func importNames(f *ast.File) map[string]string {
+	m := map[string]string{}
+	for _, imp := range f.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := ""
+		if imp.Name != nil {
+			name = imp.Name.Name
+		} else {
+			parts := strings.Split(p, "/")
+			name = parts[len(parts)-1]
+			// github.com/jackc/pgx/v5 のように、末尾が版の番号なら、その前の名前を使う。
+			if regexp.MustCompile(`^v\d+$`).MatchString(name) && len(parts) >= 2 {
+				name = parts[len(parts)-2]
+			}
+		}
+		if name == "." || name == "_" {
+			continue
+		}
+		m[name] = p
+	}
+	return m
+}
+
+// pkgCall は、n が「パッケージ.関数」の呼び出し（または参照）なら、パッケージの道と関数名を返す（別名は import を見て直す）。
+func pkgSel(n ast.Node, imports map[string]string) (path, name string, ok bool) {
+	sel, isSel := n.(*ast.SelectorExpr)
+	if !isSel {
+		return "", "", false
+	}
+	id, isID := sel.X.(*ast.Ident)
+	if !isID {
+		return "", "", false
+	}
+	p, found := imports[id.Name]
+	if !found {
+		return "", "", false
+	}
+	return p, sel.Sel.Name, true
+}
+
+// lastName は、式の「いちばん後ろの名前」を小文字で返す（s.pool → pool、r.Context() → context()、ctx → ctx）。
+func lastName(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return strings.ToLower(x.Name)
+	case *ast.SelectorExpr:
+		return strings.ToLower(x.Sel.Name)
+	case *ast.CallExpr:
+		if s := lastName(x.Fun); s != "" {
+			return s + "()"
+		}
+	case *ast.ParenExpr:
+		return lastName(x.X)
+	case *ast.StarExpr:
+		return lastName(x.X)
+	}
+	return ""
+}
+
+// stringsOf は、式の中の文字列（つなぎ・同じファイルの定数の名前も）を集める。SQL を見るため。
+func stringsOf(e ast.Expr, consts map[string]string) string {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			if s, err := strconv.Unquote(x.Value); err == nil {
+				return s
+			}
+			return x.Value
+		}
+	case *ast.BinaryExpr:
+		return stringsOf(x.X, consts) + stringsOf(x.Y, consts)
+	case *ast.ParenExpr:
+		return stringsOf(x.X, consts)
+	case *ast.Ident:
+		return consts[x.Name]
+	}
+	return ""
+}
+
+// fileConsts は、ファイルの、文字列の定数・変数（const x = "…"）を集める。
+func fileConsts(f *ast.File) map[string]string {
+	m := map[string]string{}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			vs, ok := sp.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, n := range vs.Names {
+				if i < len(vs.Values) {
+					m[n.Name] = stringsOf(vs.Values[i], m)
+				}
+			}
+		}
+	}
+	return m
+}
+
+// declName は、トップレベルの宣言の名前（メソッドは「型.名前」。定数・変数はまとめて「名前,名前」）。
+func declName(decl ast.Decl) string {
+	switch d := decl.(type) {
+	case *ast.FuncDecl:
+		if d.Recv != nil && len(d.Recv.List) > 0 {
+			t := d.Recv.List[0].Type
+			if s, ok := t.(*ast.StarExpr); ok {
+				t = s.X
+			}
+			if id, ok := t.(*ast.Ident); ok {
+				return id.Name + "." + d.Name.Name
+			}
+		}
+		return d.Name.Name
+	case *ast.GenDecl:
+		var names []string
+		for _, spec := range d.Specs {
+			switch s := spec.(type) {
+			case *ast.ValueSpec:
+				for _, n := range s.Names {
+					names = append(names, n.Name)
+				}
+			case *ast.TypeSpec:
+				names = append(names, s.Name.Name)
+			}
+		}
+		if len(names) == 0 {
+			return "(import)"
+		}
+		return strings.Join(names, ",")
+	}
+	return "(?)"
+}
+
+// isLevelErrOrWarn は、式が slog.LevelError・slog.LevelWarn（import の別名も）かを返す。
+func isLevelErrOrWarn(e ast.Expr, imports map[string]string) bool {
+	p, name, ok := pkgSel(e, imports)
+	return ok && p == "log/slog" && (name == "LevelError" || name == "LevelWarn")
+}
+
+// scanSource は、1 つの .go ファイルの中身を読み、4 つの検査に当たる所を返す。
+func scanSource(filename string, src []byte) ([]hit, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	imports := importNames(f)
+	consts := fileConsts(f)
+	var hits []hit
+	for _, decl := range f.Decls {
+		fn := declName(decl)
+		add := func(check string, pos token.Pos) {
+			hits = append(hits, hit{check, fn, fset.Position(pos).Line})
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			// --- 「パッケージ.関数」の形 ---
+			if p, name, ok := pkgSel(call.Fun, imports); ok {
+				switch {
+				case p == "github.com/jackc/pgx/v5" && (name == "BeginFunc" || name == "BeginTxFunc"):
+					add(checkTx, call.Pos())
+				case p == "context" && name == "WithoutCancel":
+					add(checkTx, call.Pos())
+				case p == "context" && name == "Cause":
+					add(checkCtx, call.Pos())
+				case p == "errors" && name == "Is" && len(call.Args) == 2:
+					if q, nm, ok2 := pkgSel(call.Args[1], imports); ok2 && q == "context" && (nm == "Canceled" || nm == "DeadlineExceeded") {
+						add(checkCtx, call.Pos())
+					}
+				case p == "log/slog":
+					switch name {
+					case "Error", "Warn", "ErrorContext", "WarnContext":
+						add(checkSlogE, call.Pos())
+					case "Log", "LogAttrs":
+						// slog.Log(ctx, level, …)・slog.LogAttrs(ctx, level, …)：水準が Error・Warn のものだけ。
+						if len(call.Args) >= 2 && isLevelErrOrWarn(call.Args[1], imports) {
+							add(checkSlogE, call.Pos())
+						}
+					}
+				}
+				return true
+			}
+			// --- 「値.メソッド」の形 ---
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			recv := lastName(sel.X)
+			switch sel.Sel.Name {
+			case "Commit", "Rollback":
+				if strings.HasSuffix(recv, "tx") || recv == "transaction" {
+					add(checkTx, call.Pos())
+				}
+			case "Exec", "QueryRow", "Query":
+				if strings.Contains(recv, "pool") || recv == "db" {
+					var all strings.Builder
+					for _, a := range call.Args {
+						all.WriteString(stringsOf(a, consts))
+						all.WriteString(" ")
+					}
+					if reWriteSQL.MatchString(all.String()) {
+						add(checkPool, call.Pos())
+					}
+				}
+			case "Err", "Done":
+				if len(call.Args) == 0 && (strings.HasSuffix(recv, "ctx") || recv == "context" || recv == "context()") {
+					add(checkCtx, call.Pos())
+				}
+			case "Error", "Warn", "ErrorContext", "WarnContext":
+				if strings.Contains(recv, "log") {
+					add(checkSlogE, call.Pos())
+				}
+			case "Log", "LogAttrs":
+				if strings.Contains(recv, "log") && len(call.Args) >= 2 && isLevelErrOrWarn(call.Args[1], imports) {
+					add(checkSlogE, call.Pos())
+				}
+			}
+			return true
+		})
+	}
+	return hits, nil
+}
+
+// checkList は、歩いて見つけた当たり（"ファイル:関数" → 数）と一覧を突き合わせ、落とす理由を全部返す。
+//   - 一覧にない当たり
+//   - 一覧の数と実際の数がちがう
+//   - 理由が空
+//   - 一覧にあるのに、もう当たらない
+func checkList(label string, list []exempt, seen map[string]int) []string {
+	var out []string
+	allowed := map[string]exempt{}
+	for _, e := range list {
+		key := e.File + ":" + e.Func
+		if _, dup := allowed[key]; dup {
+			out = append(out, label+": 一覧に同じ行が 2 つあります: "+key)
+		}
+		allowed[key] = e
+	}
+	for key, n := range seen {
+		e, ok := allowed[key]
+		switch {
+		case !ok:
+			out = append(out, fmt.Sprintf("%s: %s に %d か所当たりました（直すか、理由と数を一覧に足すこと）", label, key, n))
+		case e.Count != n:
+			out = append(out, fmt.Sprintf("%s: %s は一覧の数 %d なのに、当たりは %d か所です（足した・減らしたなら、理由を見直して数を直すこと）", label, key, e.Count, n))
+		}
+	}
+	for key, e := range allowed {
+		if strings.TrimSpace(e.Why) == "" {
+			out = append(out, label+": 一覧の "+key+" に理由が書いてありません")
+		}
+		if _, ok := seen[key]; !ok {
+			out = append(out, label+": 一覧の "+key+" は、もう当たりません（一覧から消すこと）")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestNoDirectCommitOrCancelChecks は、server/ の下の、テストでない .go を全部読んで、3 つの検査をかける。
+func TestNoDirectCommitOrCancelChecks(t *testing.T) {
+	root := filepath.Join("..", "..") // テストは internal/db で動くので、../.. が server/
+	seenTx := map[string]int{}
+	seenCtx := map[string]int{}
+	seenSlog := map[string]int{}
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "node_modules" {
+				return filepath.SkipDir // Go ではない
+			}
+			return nil
+		}
+		// 製品のコードだけを見る（テストのファイルは対象外）。
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		hits, err := scanSource(path, src)
+		if err != nil {
+			return err
+		}
+		inDB := strings.HasPrefix(rel, "internal/db/")
+		inReqctx := strings.HasPrefix(rel, "internal/reqctx/")
+		for _, h := range hits {
+			key := rel + ":" + h.fn
+			switch h.check {
+			case checkTx, checkPool:
+				if !inDB {
+					seenTx[key]++
+				}
+			case checkCtx:
+				if !inReqctx {
+					seenCtx[key]++
+				}
+			case checkSlogE:
+				if !inReqctx {
+					seenSlog[key]++
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	found = append(found, checkList("① 確定の入り口（server/internal/db）の外", directTxAllowed, seenTx)...)
+	found = append(found, checkList("② 打ち切りの判定の入り口（server/internal/reqctx）の外", ctxErrAllowed, seenCtx)...)
+	found = append(found, checkList("③ 記録の入り口（server/internal/reqctx の LogFailure）の外", slogAllowed, seenSlog)...)
+	for _, s := range found {
+		t.Error(s)
+	}
+}
+
+// catchHeader は、見本のソースの頭に付ける import（実物のファイルと同じ名前で読んでいる形）。
+const catchHeader = "import (\n\t\"context\"\n\t\"errors\"\n\t\"log/slog\"\n\t\"github.com/jackc/pgx/v5\"\n)\n"
+
+// TestNoDirectCommitChecksCatches は、検査そのものが、すり抜けやすい書き方も見つけ、関係のないものを落とさないことを確かめる
+// （小さな文字列のソースを読ませる）。
+func TestNoDirectCommitChecksCatches(t *testing.T) {
+	bad := []struct {
+		name, body, check string
+	}{
+		// ① 確定・巻き戻し・打ち切られない札
+		{"tx.Commit", `func f(tx pgx.Tx) { _ = tx.Commit(ctx) }`, checkTx},
+		{"tx.Rollback", `func f(tx pgx.Tx) { _ = tx.Rollback(ctx) }`, checkTx},
+		{"defer tx.Rollback", `func f(tx pgx.Tx) { defer tx.Rollback(ctx) }`, checkTx},
+		{"構造体の中の tx", `func (s *S) f() { _ = s.tx.Commit(ctx) }`, checkTx},
+		{"名前が tx で終わる値", `func f(myTx pgx.Tx) { _ = myTx.Commit(ctx) }`, checkTx},
+		{"pgx.BeginFunc", `func f() { _ = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return nil }) }`, checkTx},
+		{"pgx.BeginTxFunc", `func f() { _ = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return nil }) }`, checkTx},
+		{"context.WithoutCancel", `func f() { c := context.WithoutCancel(ctx); _ = c }`, checkTx},
+		{"context を別名で読む", "import c \"context\"\nfunc f() { x := c.WithoutCancel(ctx); _ = x }", checkTx},
+		{"pgx を別名で読む", "import p \"github.com/jackc/pgx/v5\"\nfunc f() { _ = p.BeginFunc(ctx, pool, nil) }", checkTx},
+		// ① プールへの直接の書きこみ
+		{"pool.Exec の INSERT", "func f() { _, _ = pool.Exec(ctx, `INSERT INTO a (x) VALUES ($1)`, 1) }", checkPool},
+		{"s.pool.Exec の UPDATE", "func (s *S) f() { _, _ = s.pool.Exec(ctx, `UPDATE a SET x = 1`) }", checkPool},
+		{"pool.QueryRow の DELETE … RETURNING", "func f() { _ = pool.QueryRow(ctx, `DELETE FROM a WHERE id = $1 RETURNING id`, 1) }", checkPool},
+		{"pool.Query の INSERT … RETURNING", "func f() { _, _ = pool.Query(ctx, `INSERT INTO a DEFAULT VALUES RETURNING id`) }", checkPool},
+		{"WITH で書く", "func f() { _, _ = pool.Exec(ctx, `WITH x AS (SELECT 1) INSERT INTO a SELECT * FROM x`) }", checkPool},
+		// 表に別名を付けた UPDATE（PR 前の確かめで、片づけの 2 文がすり抜けていたのを見つけた）
+		{"別名つきの UPDATE", "func (s *S) f() { _, _ = s.pool.Exec(ctx, `UPDATE file_deletions f SET locked_until = NULL`) }", checkPool},
+		{"AS つきの UPDATE", "func f() { _, _ = pool.Exec(ctx, `UPDATE ONLY a AS x SET y = 1`) }", checkPool},
+		{"MERGE", "func f() { _, _ = pool.Exec(ctx, `MERGE INTO a USING b ON a.id = b.id WHEN MATCHED THEN DELETE`) }", checkPool},
+		{"TRUNCATE", "func f() { _, _ = pool.Exec(ctx, `TRUNCATE a`) }", checkPool},
+		{"定数に入れた SQL", "const q = `DELETE FROM a`\nfunc f() { _, _ = pool.Exec(ctx, q) }", checkPool},
+		{"文字列をつないだ SQL", "func f() { _, _ = pool.Exec(ctx, \"UPDATE a \"+\"SET x = 1\") }", checkPool},
+		{"db という名前のプール", "func f() { _, _ = db.Exec(ctx, `delete from a`) }", checkPool},
+		// ② 札が打ち切られたかを直接見る
+		{"ctx.Err", `func f() { if ctx.Err() != nil { return } }`, checkCtx},
+		{"r.Context().Err", `func f(r *http.Request) { _ = r.Context().Err() }`, checkCtx},
+		{"名前が ctx で終わる札", `func f(reqCtx context.Context) { _ = reqCtx.Err() }`, checkCtx},
+		{"構造体の中の ctx", `func (s *S) f() { _ = s.ctx.Err() }`, checkCtx},
+		{"ctx.Done", `func f() { select { case <-ctx.Done(): } }`, checkCtx},
+		{"r.Context().Done", `func f(r *http.Request) { <-r.Context().Done() }`, checkCtx},
+		{"context.Cause", `func f() { _ = context.Cause(ctx) }`, checkCtx},
+		{"errors.Is Canceled", `func f(err error) bool { return errors.Is(err, context.Canceled) }`, checkCtx},
+		{"errors.Is DeadlineExceeded", `func f(err error) bool { return errors.Is(err, context.DeadlineExceeded) }`, checkCtx},
+		{"errors.Is（context を別名で）", "import c \"context\"\nfunc f(err error) bool { return errors.Is(err, c.Canceled) }", checkCtx},
+		// ③ slog の Error・Warn
+		{"slog.Error", `func f() { slog.Error("x") }`, checkSlogE},
+		{"slog.Warn", `func f() { slog.Warn("x") }`, checkSlogE},
+		{"slog.ErrorContext", `func f() { slog.ErrorContext(ctx, "x") }`, checkSlogE},
+		{"slog.WarnContext", `func f() { slog.WarnContext(ctx, "x") }`, checkSlogE},
+		{"slog を別名で", "import l \"log/slog\"\nfunc f() { l.Error(\"x\") }", checkSlogE},
+		{"logger.Error", `func f() { logger.Error("x") }`, checkSlogE},
+		{"s.logger.Warn", `func (s *S) f() { s.logger.Warn("x") }`, checkSlogE},
+		{"slog.Log で Error", `func f() { slog.Log(ctx, slog.LevelError, "x") }`, checkSlogE},
+		{"slog.Log で Warn", `func f() { slog.Log(ctx, slog.LevelWarn, "x") }`, checkSlogE},
+		{"slog.LogAttrs で Error", `func f() { slog.LogAttrs(ctx, slog.LevelError, "x") }`, checkSlogE},
+		{"logger.Log で Error", `func f() { logger.Log(ctx, slog.LevelError, "x") }`, checkSlogE},
+		{"slog.Log を別名の水準で", "import l \"log/slog\"\nfunc f() { l.Log(ctx, l.LevelError, \"x\") }", checkSlogE},
+	}
+	for _, c := range bad {
+		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"))
+		if err != nil {
+			t.Fatalf("%s: 読めない: %v", c.name, err)
+		}
+		found := false
+		for _, h := range hits {
+			if h.check == c.check {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: 見つけられない（%s）: %s", c.name, c.check, c.body)
+		}
+	}
+
+	good := []struct{ name, body string }{
+		{"db の入り口を使う", `func f(tx pgx.Tx) { _ = db.CommitToEnd(ctx, tx); defer db.Rollback(ctx, tx) }`},
+		{"1 文の入り口", "func f() { _, _ = db.ExecToEnd(ctx, pool, `INSERT INTO a DEFAULT VALUES`) }"},
+		{"プールで読むだけ", "func f() { _ = pool.QueryRow(ctx, `SELECT 1`) }"},
+		{"プールで FOR UPDATE の SELECT", "func f() { _ = pool.QueryRow(ctx, `SELECT id FROM a FOR UPDATE`) }"},
+		{"tx の中の書きこみ（Exec）", "func f(tx pgx.Tx) { _, _ = tx.Exec(ctx, `INSERT INTO a DEFAULT VALUES`) }"},
+		{"tx の中の ON CONFLICT DO UPDATE", "func f(tx pgx.Tx) { _, _ = tx.Exec(ctx, `INSERT INTO a (x) VALUES (1) ON CONFLICT (x) DO UPDATE SET y = 1`) }"},
+		{"tx でない値の Commit", `func f(b *Batch) { _ = b.Commit() }`},
+		{"reqctx.ClientGone", `func f() { if reqctx.ClientGone(ctx) { return } }`},
+		{"札を渡すだけ", `func f() { g(ctx) }`},
+		{"札以外の Err", `func f(rows pgx.Rows) { _ = rows.Err() }`},
+		{"札以外の Done", `func f(wg *sync.WaitGroup) { wg.Wait() }`},
+		{"errors.Is の別のエラー", `func f(err error) bool { return errors.Is(err, io.EOF) }`},
+		{"slog.Info", `func f() { slog.Info("x") }`},
+		{"slog.Debug", `func f() { slog.Debug("x") }`},
+		{"slog.Log で Info", `func f() { slog.Log(ctx, slog.LevelInfo, "x") }`},
+		{"reqctx.LogFailure", `func f() { reqctx.LogFailure(ctx, slog.LevelError, "x", err) }`},
+		{"testing の t.Error", `func f(t *testing.T) { t.Error("x"); t.Fatal("y") }`},
+		{"文字列の中の語", "func f() { _ = \"tx.Commit( slog.Error( ctx.Err() INSERT INTO\" }"},
+		{"コメントの中の語", "// tx.Commit(ctx) slog.Error(\"x\") ctx.Err()\nfunc f() {}"},
+	}
+	for _, c := range good {
+		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"))
+		if err != nil {
+			t.Fatalf("%s: 読めない: %v", c.name, err)
+		}
+		if len(hits) != 0 {
+			t.Errorf("%s: 関係のないものを落としている（%v）: %s", c.name, hits, c.body)
+		}
+	}
+}
+
+// TestNoDirectCommitChecksNameAndCount は、宣言の名前（メソッドは「型.名前」）と、数え方を確かめる。
+func TestNoDirectCommitChecksNameAndCount(t *testing.T) {
+	src := "package x\n" + catchHeader +
+		"func (s *Svc) Get() { _ = s.tx.Commit(ctx); _ = s.tx.Rollback(ctx) }\n" +
+		"func f() { slog.Error(\"a\"); slog.Warn(\"b\") }\n"
+	hits, err := scanSource("x.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, h := range hits {
+		count[h.check+"/"+h.fn]++
+	}
+	want := map[string]int{checkTx + "/Svc.Get": 2, checkSlogE + "/f": 2}
+	if fmt.Sprint(count) != fmt.Sprint(want) {
+		t.Errorf("数 = %v、ほしいのは %v", count, want)
+	}
+}
+
+// TestCheckListCatches は、一覧との突き合わせ（checkList）そのものを確かめる。
+func TestCheckListCatches(t *testing.T) {
+	list := []exempt{
+		{"internal/a/a.go", "Ok", 1, "理由"},
+		{"internal/a/a.go", "Count", 1, "理由"},
+		{"internal/a/a.go", "NoWhy", 1, "  "},
+		{"internal/a/a.go", "Unused", 1, "理由"},
+		{"internal/a/a.go", "Dup", 1, "理由"},
+		{"internal/a/a.go", "Dup", 1, "理由"},
+	}
+	seen := map[string]int{
+		"internal/a/a.go:Ok": 1, "internal/a/a.go:Count": 2, "internal/a/a.go:NoWhy": 1,
+		"internal/a/a.go:New": 1, "internal/a/a.go:Dup": 1,
+	}
+	got := strings.Join(checkList("検査", list, seen), "\n")
+	for _, want := range []string{
+		"internal/a/a.go:Count は一覧の数 1 なのに、当たりは 2 か所",
+		"internal/a/a.go:NoWhy に理由が書いてありません",
+		"internal/a/a.go:Unused は、もう当たりません",
+		"internal/a/a.go:New に 1 か所当たりました",
+		"同じ行が 2 つあります: internal/a/a.go:Dup",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("「%s」で落とさない。出たもの:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "a.go:Ok") {
+		t.Errorf("正しい行を落としている:\n%s", got)
+	}
+	// 一覧が空で、当たりもなければ、何も落とさない。
+	if out := checkList("検査", nil, map[string]int{}); len(out) != 0 {
+		t.Errorf("空の一覧と当たりなしで落ちた: %v", out)
+	}
+}

@@ -16,6 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 時間と回数の決まり（機能定義書の F-02）。
@@ -178,7 +181,7 @@ func (s *Service) Signup(ctx context.Context, in SignupInput) (User, Session, er
 	if err != nil {
 		return User{}, Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	user := User{LoginID: clean.LoginID, DisplayName: clean.DisplayName}
 	err = tx.QueryRow(ctx,
@@ -198,7 +201,7 @@ func (s *Service) Signup(ctx context.Context, in SignupInput) (User, Session, er
 	if err != nil {
 		return User{}, Session{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return User{}, Session{}, fmt.Errorf("登録を確定できません: %w", err)
 	}
 	return user, session, nil
@@ -349,7 +352,7 @@ func (s *Service) replaceSession(ctx context.Context, userID int64, oldToken str
 	if err != nil {
 		return Session{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	if oldToken != "" {
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(oldToken)); err != nil {
@@ -360,7 +363,7 @@ func (s *Service) replaceSession(ctx context.Context, userID int64, oldToken str
 	if err != nil {
 		return Session{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Session{}, fmt.Errorf("ログインを確定できません: %w", err)
 	}
 	return session, nil
@@ -372,7 +375,8 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(token)); err != nil {
+	// 最後までやる 1 文（DB 設計書 5.1）：確定のあとに、その札の線（ほかのタブ）を閉じるため。
+	if _, err := db.ExecToEnd(ctx, s.pool, `DELETE FROM sessions WHERE token_hash = $1`, hashToken(token)); err != nil {
 		return fmt.Errorf("札を消せません: %w", err)
 	}
 	return nil
@@ -423,7 +427,8 @@ func (s *Service) Authenticate(ctx context.Context, token string) (user User, re
 	if newExpiresAt.Sub(expiresAt) >= sessionRenewAfter {
 		// 読んでからここまでの間にログアウトされていたら、行はもうない。そのときは何も変わらず、のばさない。
 		// 期限は、のびる向きにだけ書く（同時に来た別の呼び出しが、先にもっと先までのばしていても戻さない）。
-		tag, err := s.pool.Exec(ctx,
+		// 最後までやる 1 文（DB 設計書 5.1）：のびても害がない。書きこみは最後まで、にそろえる。
+		tag, err := db.ExecToEnd(ctx, s.pool,
 			`UPDATE sessions SET expires_at = $2 WHERE token_hash = $1 AND expires_at < $2`,
 			tokenHash, newExpiresAt)
 		if err != nil {
@@ -469,7 +474,7 @@ func runLoop(ctx context.Context, work func(context.Context) error, interval, re
 				// 止める合図で途中になっただけ。
 				return
 			}
-			slog.Error("片づけに失敗しました。あとでもう一度試します", "error", err, "retry_after", retry.String())
+			reqctx.LogFailure(ctx, slog.LevelError, "片づけに失敗しました。あとでもう一度試します", err, "retry_after", retry.String())
 			next = retry
 		}
 

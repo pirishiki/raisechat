@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
@@ -14,6 +15,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
@@ -36,6 +38,26 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// newTracedTestPool は、QueryTracer つきで、テスト用の DB につなぐ（打ち切りのテストが、送る SQL の文を見て、狙った瞬間に打ち切るため）。
+// つなぎは pgxpool.ParseConfig → Tracer → sqlwatch.Attach（先に付いた Tracer を残す）→ pgxpool.NewWithConfig の順で作る。
+func newTracedTestPool(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = tracer
+	sqlwatch.Attach(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 // testServer は、組み立てた受け口と、テストが直接さわる部品。
 type testServer struct {
 	h     http.Handler
@@ -51,13 +73,20 @@ type testServerConfig struct {
 	now func() time.Time
 	// failures は、ログインの失敗を数える場所。nil なら、テスト用の Redis（newFailureStore）。
 	failures *auth.FailureStore
+	// tracer は、DB へ送る SQL を見る QueryTracer。nil なら付けない（L-47 の打ち切りのテストが使う）。
+	tracer pgx.QueryTracer
 }
 
 // newTestServer は、テスト用の DB・置き場（メモリー）・Hub をつないだ受け口を作る。
 // Hub の後片づけ（Shutdown）は、順番に意味がある場所があるので、呼ぶ側で登録する。
 func newTestServer(t *testing.T, cfg testServerConfig) testServer {
 	t.Helper()
-	pool := newTestPool(t)
+	var pool *pgxpool.Pool
+	if cfg.tracer != nil {
+		pool = newTracedTestPool(t, cfg.tracer)
+	} else {
+		pool = newTestPool(t)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 	if err := db.Migrate(ctx, pool); err != nil {

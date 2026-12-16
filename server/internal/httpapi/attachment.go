@@ -11,6 +11,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 画像・動画の添付の呼び出し（機能定義書の F-16。Q-178〜Q-190）。
@@ -135,7 +136,8 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	})
 	var tooLarge *message.AttachmentTooLargeError
 	var maxBytes *http.MaxBytesError
-	if err != nil && r.Context().Err() == nil && !errors.As(err, &maxBytes) {
+	// 相手がいなくなっていたら、読み捨てない（読む相手がいない。判定は reqctx.ClientGone。機能定義書 2.5）。
+	if err != nil && !reqctx.ClientGone(r.Context()) && !errors.As(err, &maxBytes) {
 		// 断る前に、送られてくる残りのファイルを読み捨てる（Q-195）。
 		// 読み切らないまま返すと、Go のサーバーは残りが 256KB をこえるとつなぎを切り、ブラウザは返事を読めずに
 		// 「通信の失敗」になる（入っていない・削除された・30 個・種類の断りが、「通信を確かめて」に化ける）。
@@ -167,9 +169,9 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined})
 	case errors.Is(err, message.ErrPartnerGone):
 		writeError(w, http.StatusConflict, errorResponse{Code: codeDMPartnerGone, Message: msgDMPartnerGoneSend})
-	case errors.Is(err, r.Context().Err()) && r.Context().Err() != nil:
-		// 画面が送るのをやめた（「×」）。返事は届かないので、何も書かない。
 	default:
+		// 画面が送るのをやめた（「×」）・相手がいなくなったときも、ここを通る。原因が打ち切りなら記録は書かず、
+		// 番号は見張りが 499 にする（機能定義書 2.5。Q-283）。
 		writeInternalError(w, r, msgUploadFailed, err)
 	}
 }

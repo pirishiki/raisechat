@@ -1,0 +1,280 @@
+// Package reqctx は、呼び出しが途中で打ち切られたとき（相手のブラウザがいなくなったとき）の、
+// 判定・返事・重い記録の、それぞれ 1 つの入り口を受け持つ（機能定義書の「2.5 呼び出しが途中で打ち切られたとき」）。
+//
+//   - 判定：ClientGone（呼び出しの札だけを見る。サーバーが自分で決めた期限は数えない）
+//   - 返事：Watch（受け口の一番外側の見張り。打ち切りのときの番号は 499）
+//   - 重い記録：LogFailure（Error・Warn を書くただ 1 つの口。原因が打ち切りのときだけ書かない）
+//
+// 同じ結果になる場合は、同じ入り口を通す。ほかの所に同じ判定・記録を書くと、機械の検査が落ちる。
+package reqctx
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// StatusClientClosed は、打ち切りのときの番号（相手が先に閉じた。中身なし）。
+const StatusClientClosed = 499
+
+// 記録の文（機能定義書 2.5 の「記録の文」）。
+const (
+	msgCancelled   = "呼び出しが途中で打ち切られました"
+	msgWriteFailed = "返事を書き終える前に相手がいなくなりました"
+)
+
+type ctxKey int
+
+const (
+	stateKey ctxKey = iota
+	detachedKey
+)
+
+// state は、呼び出し 1 つにつき Watch が 1 つ作り、札に入れておくもの。
+type state struct {
+	// req は、Watch が受け取った呼び出しの札（相手がいなくなると Go が打ち切る）。
+	// 子の札（検索 5 秒など）や打ち切られない札から ClientGone を呼んでも、ここを見る。
+	req context.Context
+
+	mu sync.Mutex
+	// commitStart は、この呼び出しで最初に「最後までやる」確定を始めた時刻（DB 設計書 5.1）。
+	// 確定のあとに続く動き（知らせる相手を調べる）は、この時刻から同じ期限の中で動く。
+	commitStart time.Time
+}
+
+func stateOf(ctx context.Context) *state {
+	st, _ := ctx.Value(stateKey).(*state)
+	return st
+}
+
+// ClientGone は、Watch が入れた呼び出しの札が打ち切られたか（相手がいなくなったか）を返す。
+// Watch を通っていない札（定期的な片づけ・サーバーの起動）は、いつも false。
+func ClientGone(ctx context.Context) bool {
+	st := stateOf(ctx)
+	if st == nil {
+		return false
+	}
+	return st.req.Err() != nil
+}
+
+// NoteCommitStart は、この呼び出しで最初に確定を始めた時刻を覚え、覚えている時刻を返す。
+// Watch を通っていない札では、何も覚えずに t を返す。DB の入り口（internal/db）だけが呼ぶ。
+func NoteCommitStart(ctx context.Context, t time.Time) time.Time {
+	st := stateOf(ctx)
+	if st == nil {
+		return t
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.commitStart.IsZero() {
+		st.commitStart = t
+	}
+	return st.commitStart
+}
+
+// CommitStart は、この呼び出しで最初に確定を始めた時刻を返す。まだ始めていなければ ok が false。
+func CommitStart(ctx context.Context) (t time.Time, ok bool) {
+	st := stateOf(ctx)
+	if st == nil {
+		return time.Time{}, false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.commitStart, !st.commitStart.IsZero()
+}
+
+// WithDetachedMark は、札に「打ち切られない札」の印を付ける。
+// 打ち切られない札は internal/db の入り口だけが作り（context.WithoutCancel）、そこで印を付ける。
+func WithDetachedMark(ctx context.Context) context.Context {
+	return context.WithValue(ctx, detachedKey, true)
+}
+
+// isDetached は、札に「打ち切られない札」の印が付いているかを返す。
+func isDetached(ctx context.Context) bool {
+	v, _ := ctx.Value(detachedKey).(bool)
+	return v
+}
+
+// LogFailure は、Error・Warn を書くただ 1 つの口。
+// 書かないのは、エラーの原因が呼び出しの札の打ち切りのときだけ（見張りの Info に任せる）。
+//
+//	原因が打ち切り ＝ 札が打ち切られない札でない ＆ 相手がいなくなった ＆ err が context.Canceled か DeadlineExceeded を含む
+//
+// 打ち切られない札は相手が去っても切れないので、その札で切れたならサーバーの期限が原因（書く）。
+// 確定の本当の失敗・Redis の故障など、原因がほかにあるときは、相手がいなくても書く（故障を隠さない）。
+func LogFailure(ctx context.Context, level slog.Level, msg string, err error, args ...any) {
+	if err != nil && !isDetached(ctx) && ClientGone(ctx) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return
+	}
+	if err != nil {
+		args = append([]any{"error", err}, args...)
+	}
+	slog.Log(ctx, level, msg, args...)
+}
+
+// Watch は、受け口の一番外側に 1 つだけ置く見張り。返事を包み、打ち切りのときの番号を決める（機能定義書 2.5 の表）。
+//
+//	成功（2xx・206・304 など 400 未満）         … 打ち切られていても変えない
+//	断り・失敗（400 以上）を書く前に打ち切られた … 499（中身なし）・Info
+//	断り（400〜499）を書いたあとに打ち切られた  … そのまま・Info
+//	何も書かずに終わった・打ち切られていた      … 499・Info
+//	乗っ取った（WebSocket）                    … 何もしない
+//	本文を書けなかった                         … Info
+func Watch(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st := &state{req: r.Context()}
+		ww := &watchWriter{w: w, req: r.Context()}
+		next.ServeHTTP(ww, r.WithContext(context.WithValue(r.Context(), stateKey, st)))
+		ww.finish(r)
+	})
+}
+
+// watchWriter は、返事を包み、書く瞬間の札の状態で番号を決める。
+// 乗っ取り（Hijack）・流し出し（Flush）・io.ReaderFrom・Unwrap は元のまま通す
+// （WebSocket の受け口と http.ResponseController が、包んだ中を使えるように）。
+type watchWriter struct {
+	w   http.ResponseWriter
+	req context.Context
+
+	wroteHeader bool
+	// status は、受け口が書こうとした元の番号（何も書かずに終わったときは 0）。
+	status int
+	// replaced は、元の番号を 499 に替えたか。替えたら、本文は捨てる。
+	replaced    bool
+	hijacked    bool
+	writeFailed bool
+}
+
+func (ww *watchWriter) Header() http.Header { return ww.w.Header() }
+
+func (ww *watchWriter) WriteHeader(code int) {
+	if ww.hijacked || ww.wroteHeader {
+		// 2 回目は元の ResponseWriter と同じく何もしない（Go が「superfluous」と記録する所を通さない）。
+		return
+	}
+	// 1xx（103 Early Hints など）は返事の番号ではないので、そのまま通して、まだ書いていない扱いにする。
+	if code >= 100 && code < 200 {
+		ww.w.WriteHeader(code)
+		return
+	}
+	ww.wroteHeader = true
+	ww.status = code
+	// 書く瞬間に札が打ち切られていて、断り・失敗なら 499 に替える（成功は変えない）。
+	if code >= 400 && ww.req.Err() != nil {
+		ww.replaced = true
+		h := ww.w.Header()
+		// 本文は書かないので、本文の長さ・種類の見出しを消す（中身なしの返事にそろえる）。
+		h.Del("Content-Length")
+		h.Del("Content-Type")
+		ww.w.WriteHeader(StatusClientClosed)
+		return
+	}
+	ww.w.WriteHeader(code)
+}
+
+func (ww *watchWriter) Write(b []byte) (int, error) {
+	if ww.hijacked {
+		return 0, http.ErrHijacked
+	}
+	if !ww.wroteHeader {
+		ww.WriteHeader(http.StatusOK)
+	}
+	if ww.replaced {
+		// 499 にした返事には本文を書かない。受け口には「書けた」と返す（受け口の動きを変えない）。
+		return len(b), nil
+	}
+	n, err := ww.w.Write(b)
+	if err != nil {
+		ww.writeFailed = true
+	}
+	return n, err
+}
+
+// Flush は、流し出しを元へ通す。
+func (ww *watchWriter) Flush() {
+	if ww.hijacked {
+		return
+	}
+	if !ww.wroteHeader {
+		ww.WriteHeader(http.StatusOK)
+	}
+	if ww.replaced {
+		return
+	}
+	if f, ok := ww.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Hijack は、乗っ取りを元へ通す。乗っ取ったあとは、見張りは何もしない。
+func (ww *watchWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := ww.w.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	conn, brw, err := h.Hijack()
+	if err == nil {
+		ww.hijacked = true
+	}
+	return conn, brw, err
+}
+
+// ReadFrom は、io.Copy などの流しこみを、元の返事の ReadFrom へそのまま通す（元が持っていなければ Write で写す）。
+// 失敗は、書けなかった印にする（読む側の失敗と書く側の失敗は、元の ReadFrom の中で分けられないため）。
+func (ww *watchWriter) ReadFrom(src io.Reader) (int64, error) {
+	if ww.hijacked {
+		return 0, http.ErrHijacked
+	}
+	if !ww.wroteHeader {
+		ww.WriteHeader(http.StatusOK)
+	}
+	if ww.replaced {
+		// 499 にした返事には本文を書かない。受け口の動きを変えないよう、読み捨てて「書けた」と返す。
+		return io.Copy(io.Discard, src)
+	}
+	rf, ok := ww.w.(io.ReaderFrom)
+	if !ok {
+		return io.Copy(writerOnly{ww}, src)
+	}
+	n, err := rf.ReadFrom(src)
+	if err != nil {
+		ww.writeFailed = true
+	}
+	return n, err
+}
+
+// Unwrap は、包んだ中の ResponseWriter を返す（http.ResponseController が使う）。
+func (ww *watchWriter) Unwrap() http.ResponseWriter { return ww.w }
+
+// writerOnly は、ReadFrom を隠して Write だけを見せる（io.Copy が ReadFrom を呼び返して止まらなくなるのを防ぐ）。
+type writerOnly struct{ io.Writer }
+
+// finish は、受け口が終わったあとに、番号と Info の記録を決める。記録は 1 つの呼び出しで 1 つだけ。
+func (ww *watchWriter) finish(r *http.Request) {
+	if ww.hijacked {
+		return
+	}
+	gone := ww.req.Err() != nil
+	if !ww.wroteHeader && gone {
+		// 何も書かずに終わり、打ち切られていた。Go の決まり（200）にせず 499 にする。
+		ww.replaced = true
+		ww.wroteHeader = true
+		ww.w.WriteHeader(StatusClientClosed)
+	}
+	switch {
+	case ww.writeFailed:
+		slog.Info(msgWriteFailed, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+	case ww.replaced:
+		slog.Info(msgCancelled, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+	case gone && ww.status >= 400 && ww.status < 500:
+		// 断りを書いたあとに打ち切られた（番号はそのまま）。断りには重い記録がないので、打ち切りを Info で残す。
+		slog.Info(msgCancelled, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+	}
+}

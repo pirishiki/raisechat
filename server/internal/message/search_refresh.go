@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // SearchRefreshMax は、検索の結果の読み直しで、1 回に送れるメッセージの番号の数（F-19「結果の読み直し」・Q-252）。
@@ -36,7 +38,7 @@ func (s *Service) RefreshSearch(ctx context.Context, userID, workspaceID int64, 
 	sctx, cancel := context.WithTimeout(ctx, in.Timeout)
 	defer cancel()
 	hits, err := s.refreshSearch(sctx, userID, workspaceID, in)
-	if err != nil && !errors.Is(err, ErrNotFound) && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !reqctx.ClientGone(ctx) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
 		return nil, ErrSearchTimeout
 	}
 	return hits, err
@@ -50,7 +52,7 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	if err != nil {
 		return nil, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.NoLock)
 	if err != nil {
@@ -109,7 +111,8 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	if err := pauseForTest(ctx, in.PauseForTest, 3); err != nil {
 		return nil, searchError(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return nil, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	if hits == nil {

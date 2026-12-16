@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -221,11 +222,19 @@ type rtEnv struct {
 	hub     *realtime.Hub
 	srv     *httptest.Server
 	loginID string
+	store   *storage.Memory // 置き場（メモリー）。添付・アバターの打ち切りのテストが、残ったファイルを見る
 }
 
 func newRTEnv(t *testing.T, opts Options) rtEnv {
 	t.Helper()
-	h, pool, hub := newHandlerPoolHub(t, opts, time.Now)
+	return newRTEnvWith(t, testServerConfig{opts: opts})
+}
+
+// newRTEnvWith は、組み立ての違い（QueryTracer など）を渡せる newRTEnv（L-47 の打ち切りのテストが使う）。
+func newRTEnvWith(t *testing.T, cfg testServerConfig) rtEnv {
+	t.Helper()
+	s := newTestServer(t, cfg)
+	h, pool, hub := s.h, s.pool, s.hub
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	// 後に登録したものが先に動く：Hub を先に止めて、つながっている線を閉じてからサーバーを閉じる。
@@ -239,6 +248,7 @@ func newRTEnv(t *testing.T, opts Options) rtEnv {
 		hub:     hub,
 		srv:     srv,
 		loginID: id,
+		store:   s.store,
 	}
 }
 

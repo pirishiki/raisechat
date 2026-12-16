@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
@@ -190,7 +191,7 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return Edited{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	t, err := lockTarget(ctx, tx, userID, workspaceID, conversationID, messageID)
 	if err != nil {
@@ -296,7 +297,7 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return Edited{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Edited{}, fmt.Errorf("編集を確定できません: %w", err)
 	}
 	return Edited{Message: edited, Changed: true, Change: t.change, Notify: notify}, nil
@@ -355,7 +356,7 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if err != nil {
 		return Deleted{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ① workspaces の行に FOR SHARE をかけて、オーナーの番号を読む。オーナーを譲る処理（FOR NO KEY UPDATE）と順に並ぶので、
 	// 譲ったあとの前のオーナーが、オーナーとして消すことはない。
@@ -404,7 +405,7 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 			return Deleted{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
 	}
 	return Deleted{Changed: true, Change: t.change}, nil
@@ -442,7 +443,7 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID, conversationID, 
 	if err != nil {
 		return Message{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return Message{}, err
 	}
@@ -450,7 +451,8 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID, conversationID, 
 	if err != nil {
 		return Message{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return Message{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return m, nil
@@ -463,7 +465,7 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return ChangePage{}, err
 	}
@@ -491,7 +493,8 @@ func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversation
 		Scan(&lastChange, &lastSeq); err != nil {
 		return ChangePage{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return ChangePage{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 

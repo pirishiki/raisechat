@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 )
@@ -333,7 +334,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, rawName
 	if err != nil {
 		return Created{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ワークスペースの行に鍵をかける。同じワークスペースの「作る」は、ここで 1 つずつ順に進む。だから、
 	//   - 同じ合言葉が同時に 2 つ届いても、あとのほうは、先のものが入り終わってから「もうある」と読める。
@@ -418,7 +419,7 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, rawName
 		created.Channel.ID, userID); err != nil {
 		return Created{}, fmt.Errorf("作ったチャンネルに入れません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Created{}, fmt.Errorf("チャンネルを確定できません: %w", err)
 	}
 	return created, nil
@@ -441,7 +442,7 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if err != nil {
 		return Deleted{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ワークスペースの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、オーナーかを確かめる。
 	// オーナーを譲る処理は、この行を書き換えるので、削除が終わるまで待つ（譲ったあとの前のオーナーが消すことはない）。
@@ -487,7 +488,7 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if _, err := tx.Exec(ctx, `DELETE FROM attachments WHERE conversation_id = $1`, conversationID); err != nil {
 		return Deleted{}, fmt.Errorf("チャンネルの添付を消せません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
 	}
 	return Deleted{Audience: audience}, nil
@@ -513,7 +514,7 @@ func (s *Service) Join(ctx context.Context, userID, workspaceID, conversationID 
 	if err != nil {
 		return false, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// メンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、今もメンバーかを確かめる。
 	// キック・やめる処理は、この行を書き換えるので、参加が終わるまで待つ。キックが先に確定していれば、ここで断れる。
@@ -539,7 +540,7 @@ func (s *Service) Join(ctx context.Context, userID, workspaceID, conversationID 
 	if err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return false, fmt.Errorf("参加を確定できません: %w", err)
 	}
 	return !inserted, nil
@@ -600,7 +601,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID, conversationID
 	if err != nil {
 		return false, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	if active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.ForShare); err != nil {
 		return false, err
@@ -627,7 +628,7 @@ func (s *Service) Leave(ctx context.Context, userID, workspaceID, conversationID
 	if err != nil {
 		return false, fmt.Errorf("会話から抜けられません: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return false, fmt.Errorf("抜けるのを確定できません: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
@@ -657,7 +658,7 @@ func (s *Service) Invite(ctx context.Context, inviterID, workspaceID, conversati
 	if err != nil {
 		return false, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// 招待する人と相手の、メンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかける。
 	// キック・やめる処理は、この行を書き換えるので、招待が終わるまで待つ。だから、
@@ -700,7 +701,7 @@ func (s *Service) Invite(ctx context.Context, inviterID, workspaceID, conversati
 	if err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return false, fmt.Errorf("招待を確定できません: %w", err)
 	}
 	return !inserted, nil
@@ -715,7 +716,7 @@ func (s *Service) Members(ctx context.Context, userID, workspaceID, conversation
 	if err != nil {
 		return MemberList{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	access, err := AccessOf(ctx, tx, userID, workspaceID, conversationID)
 	if err != nil {
@@ -762,7 +763,8 @@ func (s *Service) Members(ctx context.Context, userID, workspaceID, conversation
 		}
 	}
 	// 読むだけなので、確定するものはない。まとまりを閉じる。
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return MemberList{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return list, nil

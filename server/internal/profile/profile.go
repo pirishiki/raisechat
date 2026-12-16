@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/names"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
 
@@ -40,11 +43,11 @@ const (
 
 // 呼び出しが切られても続ける後始末の持ち時間（durations_test.go が数を確かめる。要件定義書の Q-274）。
 const (
-	// 保存したあとで、知らせる相手を調べる長さ。
-	audienceTimeout = 10 * time.Second
+	// 保存したあとで知らせる相手を調べる長さは、確定と同じ期限（db.AfterCommit。確定を始めてから 15 秒。Q-284）。
 	// アップロードが途中で失敗したときに、行を消す長さ。
 	uploadFailCleanupTimeout = 10 * time.Second
-	// 入れ終わる前に行が消えていたときに、置き場から消す（消せなければ待ち行列に入れ直す）長さ。
+	// 入れ終わる前に行が消えていたときに、待ち行列に入れ直して置き場から消す長さ。
+	// 止めるときの待ち（20 秒）より長いが、待ち行列に先に入れるので、途中で止められても名前は残る（DB 設計書 5.1）。
 	uploadDiscardTimeout = 30 * time.Second
 )
 
@@ -64,6 +67,8 @@ var (
 	ErrAvatarTooLarge = errors.New("画像が大きすぎます")
 	// ErrUploadBusy は、受け付けているアップロードがいっぱい（Q-233）。本文は読んでいない。
 	ErrUploadBusy = errors.New("アップロードが混み合っています")
+	// ErrBadBody は、送られた画像の本文を読み切れなかった（相手が途中で去った・壊れた送り方）。送り方の誤り（400）。
+	ErrBadBody = errors.New("送られた画像を読めません")
 )
 
 // errSuperseded は、同じ人の新しいアップロードが来たので、前のアップロードを打ち切った印（Q-233）。
@@ -272,7 +277,7 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	if err != nil {
 		return Updated{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ② 今の値を、鍵をかけて読む。
 	var cur struct {
@@ -370,7 +375,7 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	if err != nil {
 		return Updated{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Updated{}, err
 	}
 	// ⑤ 知らせる相手は、確定したあとで調べる（トランザクションの中で調べて失敗すると、保存ごと取り消されてしまう。
@@ -378,7 +383,8 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	// （知らせを黙って捨てない。機能定義書 2.1「知らせる相手を調べられなかったとき」）。
 	out := Updated{Profile: p, Changed: changed}
 	if changed {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), audienceTimeout)
+		// 確定のあとに続く動き：打ち切られない札で、確定を始めてから 15 秒の期限の中（DB 設計書 5.1。Q-284）。
+		actx, cancel := db.AfterCommit(ctx)
 		defer cancel()
 		audience, aerr := audienceOf(actx, s.pool, userID)
 		if aerr != nil {
@@ -462,7 +468,8 @@ func (s *Service) Upload(ctx context.Context, userID int64, body io.Reader) (Ava
 func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (AvatarUpload, error) {
 	data, err := io.ReadAll(io.LimitReader(body, media.MaxAvatarBytes+1))
 	if err != nil {
-		return AvatarUpload{}, err
+		// 送られた本文を読めない（相手が途中で去った・壊れた送り方）。サーバーの失敗にしない（機能定義書 2.5）。
+		return AvatarUpload{}, fmt.Errorf("%w: %w", ErrBadBody, err)
 	}
 	if len(data) > media.MaxAvatarBytes {
 		return AvatarUpload{}, ErrAvatarTooLarge
@@ -487,18 +494,20 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 
 	// ①
 	var id int64
-	err = s.pool.QueryRow(ctx,
+	// 最後までやる 1 文（DB 設計書 5.1）：やめると、結果が分からないときに行だけが残る。
+	// 最後までやれば、次の置き場への書きこみで打ち切りに気づき、行を消す。
+	err = db.ScanToEnd(ctx, s.pool,
 		`INSERT INTO avatar_uploads (user_id, object_key, content_type) VALUES ($1, $2, $3) RETURNING id`,
-		userID, key, contentType).Scan(&id)
+		[]any{userID, key, contentType}, &id)
 	if err != nil {
 		return AvatarUpload{}, fmt.Errorf("保存前のアバターを入れられません: %w", err)
 	}
 
 	// ここから先で失敗したら、行を消す（置き場の名前は、トリガーで消す待ち行列に入る）。
 	fail := func(cause error) (AvatarUpload, error) {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadFailCleanupTimeout)
+		cctx, cancel := db.KeepGoing(ctx, uploadFailCleanupTimeout)
 		defer cancel()
-		_, _ = s.pool.Exec(cctx, `DELETE FROM avatar_uploads WHERE id = $1`, id)
+		_, _ = db.ExecToEnd(cctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id)
 		return AvatarUpload{}, cause
 	}
 	// ②
@@ -512,7 +521,12 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	// users の行の鍵で、同じ人の ③ と保存（Save）を 1 つずつにする（ready の行が 2 つにならない。Q-207）。
 	// 呼び出しが切られていたら確定しない（画面はもう返事を待っていないので、前の画像を消さない）。
 	gone, superseded := false, false
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = func() error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Rollback(ctx, tx) }()
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 			return err
 		}
@@ -523,7 +537,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 			return err
 		}
 		if superseded {
-			return nil
+			return db.CommitOrStop(ctx, tx)
 		}
 		// 自分の行がまだあるかを先に確かめる（ないのに、ほかの行＝前の保存前のアバターを消さない）。
 		var mine bool
@@ -533,7 +547,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		}
 		if !mine {
 			gone = true
-			return nil
+			return db.CommitOrStop(ctx, tx)
 		}
 		// ほかの行を先に消してから ready にする（ready の行は 1 人 1 つの決まり avatar_uploads_one_ready があるため）。
 		// 消すのは自分より前の行だけ（前の保存前のアバター・前に始めた入れかけ）。自分のあとに入った行（あとから選び直した）は
@@ -541,22 +555,28 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		if _, err := tx.Exec(ctx, `DELETE FROM avatar_uploads WHERE user_id = $1 AND id < $2`, userID, id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE avatar_uploads SET ready = true WHERE id = $1`, id)
-		return err
-	})
+		if _, err := tx.Exec(ctx, `UPDATE avatar_uploads SET ready = true WHERE id = $1`, id); err != nil {
+			return err
+		}
+		// やめてよい確定（DB 設計書 5.1）：呼び出しが切られていたら確定しない（前の保存前のアバターを消さない。Q-207）。
+		return db.CommitOrStop(ctx, tx)
+	}()
 	// 置き場に入れたあとで、使わずに終える（③ の失敗・呼び出しが切られた・新しいほうに負けた・行が消えていた）。
 	// 行が消えたときにトリガーが待ち行列へ入れた名前は、入れ終わる前に片づけが処理したかもしれない
 	// （まだファイルがないのに消して、行を外す）。行がまだあれば消したうえで、ここで置き場から消し、
 	// 消せなければ待ち行列に入れ直す（添付の Upload と同じ。DO UPDATE で処理中の期限を空に戻し、
 	// 片づけの途中でも次の回に消させる）。この名前は一度も ready になっていないので、使っている画像ではない。
+	// 待ち行列へは、置き場から消す前に入れ直す（DB 設計書 5.1。逆だと、消す途中で止められたとき名前がどこにも残らない）。
 	discard := func(cause error) (AvatarUpload, error) {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadDiscardTimeout)
+		cctx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
-		_, _ = s.pool.Exec(cctx, `DELETE FROM avatar_uploads WHERE id = $1`, id)
-		if rmErr := s.store.Remove(cctx, key); rmErr != nil {
-			_, _ = s.pool.Exec(cctx,
-				`INSERT INTO file_deletions (object_key) VALUES ($1)
-				 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
+		_, _ = db.ExecToEnd(cctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id)
+		_, qErr := db.ExecToEnd(cctx, s.pool,
+			`INSERT INTO file_deletions (object_key) VALUES ($1)
+			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
+		if rmErr := s.store.Remove(cctx, key); rmErr != nil && qErr != nil {
+			// 待ち行列にも入らず、置き場からも消せなかった。ファイルが残り続けるので、黙らずに記録する。
+			reqctx.LogFailure(cctx, slog.LevelError, "使わなかったアバターのファイルを、消せず、待ち行列にも入れられませんでした", qErr, "key", key, "remove_error", rmErr)
 		}
 		return AvatarUpload{}, cause
 	}
@@ -568,6 +588,10 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	}
 	if superseded || gone {
 		return discard(ErrUploadUnavailable)
+	}
+	// 確定してから呼び出しが切られていたと分かった：画面はもう待っていないので、すぐ行を消す（DB 設計書 5.1 の D4）。
+	if err := ctx.Err(); err != nil {
+		return discard(err)
 	}
 	return AvatarUpload{ID: id}, nil
 }
@@ -605,7 +629,8 @@ func (s *Service) makeAvatarHeld(data []byte) (out []byte, contentType string, e
 
 // RemoveUpload は、本人の保存前のアバターを消す（「画像を外す」・保存しないで離れた。もうない・ほかの人のものは何もしない）。
 func (s *Service) RemoveUpload(ctx context.Context, userID, uploadID int64) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM avatar_uploads WHERE id = $1 AND user_id = $2`, uploadID, userID)
+	// 最後までやる 1 文（DB 設計書 5.1）：本人が消すと決めたもの。
+	_, err := db.ExecToEnd(ctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1 AND user_id = $2`, uploadID, userID)
 	return err
 }
 

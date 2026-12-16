@@ -13,8 +13,10 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // つなぎっぱなしの通信（WebSocket）の入り口（機能定義書の「2.1 すぐ届く仕組み」）。
@@ -77,6 +79,14 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// 新しい期限の Cookie が一緒に付く（切り替えたあとは、もう Cookie を書けない）。
 	token := h.auth.sessionToken(r)
 	user, loggedIn, authErr := h.auth.currentUser(w, r)
+	if authErr != nil {
+		// 札の確かめの失敗。原因が打ち切りなら書かない（機能定義書 2.5 の WebSocket）。
+		reqctx.LogFailure(r.Context(), slog.LevelError, "線の札を確かめられませんでした", authErr)
+	}
+	// 乗っ取る前に相手がいなくなったら、乗っ取らずに終わる（見張りが 499・Info にする）。
+	if reqctx.ClientGone(r.Context()) {
+		return
+	}
 
 	// つなぎっぱなしに切り替える（HTTP の返事 101）。
 	// ここで、どのサイトのページからの頼みか（Origin）を確かめる。宛先（Host）と違えば、403 で断る。
@@ -96,11 +106,7 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// つなぐ前に HTTP の番号（401 など）で断ると、ブラウザの画面のプログラムには、理由が見えない。
 	switch {
 	case authErr != nil:
-		if r.Context().Err() != nil {
-			// 相手が先に切れたので、DB の呼び出しがやめられただけ。本当の障害と間違えないように、記録しない。
-			return
-		}
-		slog.ErrorContext(r.Context(), "線の札を確かめられませんでした", "error", authErr)
+		// 記録は、乗っ取る前に書いた。
 		_ = conn.Close(websocket.StatusInternalError, "internal")
 		return
 	case !loggedIn:
@@ -184,11 +190,13 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 		alive, err := h.auth.service.SessionAlive(cctx, token)
 		cancel()
 		if err != nil {
+			// 乗っ取ったあとは、呼び出しの札ではなく、線が閉じると切れる札（ctx）で相手を見る
+			// （機械の検査の、理由つきの除外）。
 			if ctx.Err() != nil {
 				// 相手が先に切れたので、DB の呼び出しがやめられただけ。記録せずに終わる。
 				return
 			}
-			slog.ErrorContext(ctx, "線の札を確かめられませんでした", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelError, "線の札を確かめられませんでした", err)
 			closeWith(websocket.StatusInternalError, "internal")
 			return
 		}
@@ -248,8 +256,9 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 			cancel()
 			if err != nil {
 				// 確かめられなかっただけ。閉じずに、次の回でもう一度確かめる。
+				// 乗っ取ったあとは、線が閉じると切れる札（ctx）で相手を見る（機械の検査の、理由つきの除外）。
 				if ctx.Err() == nil {
-					slog.WarnContext(ctx, "線の札を確かめ直せませんでした", "error", err)
+					reqctx.LogFailure(ctx, slog.LevelWarn, "線の札を確かめ直せませんでした", err)
 				}
 				continue
 			}
@@ -291,11 +300,12 @@ func (h *realtimeHandlers) notify(ctx context.Context, workspaceID, conversation
 	if len(n.Targets) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsQueryTimeout)
+	// 確定のあとに続く動き：打ち切られない札で、確定を始めてから 15 秒の期限の中（DB 設計書 5.1。Q-284）。
+	ctx, cancel := db.AfterCommit(ctx)
 	defer cancel()
 	readers, err := h.messages.Readers(ctx, conversationID)
 	if err != nil {
-		slog.ErrorContext(ctx, "通知の相手を調べられませんでした。通知を送りません", "error", err)
+		reqctx.LogFailure(ctx, slog.LevelError, "通知の相手を調べられませんでした。通知を送りません", err)
 		return
 	}
 	canRead := make(map[int64]bool, len(readers))
@@ -333,8 +343,8 @@ func (h *realtimeHandlers) notify(ctx context.Context, workspaceID, conversation
 // publishToReaders は、知らせを、その会話を読める人に送る。
 func (h *realtimeHandlers) publishToReaders(ctx context.Context, conversationID int64, ev realtime.Event) {
 	// 送った人が、返事を待たずに画面を閉じても（呼び出しがやめられても）、ほかの人への知らせは出す。
-	// メッセージは、もう確定している。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsQueryTimeout)
+	// メッセージは、もう確定している。期限は、確定を始めてから 15 秒（DB 設計書 5.1。Q-284）。
+	ctx, cancel := db.AfterCommit(ctx)
 	defer cancel()
 
 	readers, err := h.messages.Readers(ctx, conversationID)
@@ -342,7 +352,7 @@ func (h *realtimeHandlers) publishToReaders(ctx context.Context, conversationID 
 		// 知らせる相手が分からない。知らせを黙って捨てると、相手の画面には出ないままになる。
 		// 会話の番号を入れない「取り直して」を、つながっている全員に送る
 		// （読めない人に、会話があることを教えない。C-02）。
-		slog.ErrorContext(ctx, "知らせる相手を調べられませんでした。全員に取り直しを頼みます", "error", err)
+		reqctx.LogFailure(ctx, slog.LevelError, "知らせる相手を調べられませんでした。全員に取り直しを頼みます", err)
 		h.hub.Broadcast(realtime.Event{Type: realtime.TypeResync})
 		return
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 検索の決まりの数（機能定義書の F-19「言葉の長さ」「結果」）。
@@ -191,9 +192,9 @@ func (s *Service) Search(ctx context.Context, userID, workspaceID int64, in Sear
 	defer cancel()
 	result, err := s.search(sctx, userID, workspaceID, in)
 	// 時間の枠だけが切れた（呼び出し元はまだ待っている）ときだけ、打ち切りとして返す。
-	// 呼び出し元が先にやめた（画面を閉じた・つながりが切れた）ときは ctx も終わっているので、打ち切りとは見ない
+	// 呼び出し元が先にやめた（画面を閉じた・つながりが切れた）ときは、打ち切りとは見ない（判定は reqctx.ClientGone。機能定義書 2.5）
 	// （「時間がかかりすぎました」を、やめた人に返さない）。「見つかりません」などの断りは、そのまま返す。
-	if err != nil && !errors.Is(err, ErrNotFound) && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !reqctx.ClientGone(ctx) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
 		return SearchResult{}, ErrSearchTimeout
 	}
 	return result, err
@@ -206,7 +207,7 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("トランザクションを始められません: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.NoLock)
 	if err != nil {
@@ -271,7 +272,8 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	if err := pauseForTest(ctx, in.PauseForTest, 3); err != nil {
 		return SearchResult{}, searchError(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
+	if err := db.CommitOrStop(ctx, tx); err != nil {
 		return SearchResult{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	if hits == nil {

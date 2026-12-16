@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // ログインを間違えた記録を、Redis（レディス）に置く部分。
@@ -61,7 +63,8 @@ var ErrLoginUnavailable = errors.New("今はログインを確かめられませ
 
 // unavailable は、Redis の失敗を ErrLoginUnavailable に包む（元の理由は、ログに残せるように付けておく）。
 func unavailable(what string, err error) error {
-	return fmt.Errorf("%w（%s）: %v", ErrLoginUnavailable, what, err)
+	// 元の理由も %w で包む（打ち切りが原因かを、reqctx.LogFailure が errors.Is で見分けるため。機能定義書 2.5）。
+	return fmt.Errorf("%w（%s）: %w", ErrLoginUnavailable, what, err)
 }
 
 // Redis の中で、まとめて 1 回で動かす小さな台本（Lua：ルア）。
@@ -213,7 +216,7 @@ func (l *logLimiter) flush() {
 	l.flushed = true
 	l.mu.Unlock()
 	if skipped > 0 {
-		slog.Warn(l.msg+"（止める前の 1 分に省いた数）", "skipped", skipped)
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, l.msg+"（止める前の 1 分に省いた数）", nil, "skipped", skipped)
 	}
 }
 
@@ -234,7 +237,8 @@ func (l *logLimiter) warn(args ...any) {
 	if skipped > 0 {
 		args = append(args, "skipped", skipped)
 	}
-	slog.Warn(msg, args...)
+	// 呼び出しの外（裏の返し直し）から呼ばれるので、呼び出しの札は持たない。
+	reqctx.LogFailure(context.Background(), slog.LevelWarn, msg, nil, args...)
 }
 
 // releaseRetries は、裏で動いている返し直しの見張り。
@@ -582,7 +586,7 @@ func (t *loginTurn) release() {
 	// 「その ID のログインが、しばらく待たされた」原因を、あとで追えるように残す。ID そのものは書かない。
 	retries := f.retries
 	if !retries.begin() {
-		slog.Warn("順番の札を返せませんでした。サーバーを止めている途中なので返し直しません。札は期限で消えます", "error", err)
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "順番の札を返せませんでした。サーバーを止めている途中なので返し直しません。札は期限で消えます", err)
 		return
 	}
 	slots := f.retrySlots

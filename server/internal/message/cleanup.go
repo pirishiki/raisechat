@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 )
 
 // 添付の片づけ（機能定義書の F-16「片づけ」、DB 設計書の file_deletions）。
@@ -36,7 +39,8 @@ const (
 	unsentCleanupInterval = time.Hour
 	// uploadFailCleanupTimeout は、アップロードが途中で失敗したときに、行を消す長さ。
 	uploadFailCleanupTimeout = 10 * time.Second
-	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、置き場から消す（消せなければ入れ直す）長さ。
+	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、待ち行列に入れ直して置き場から消す長さ。
+	// 止めるときの待ち（20 秒）より長いが、待ち行列に先に入れるので、途中で止められても名前は残る（DB 設計書 5.1）。
 	uploadDiscardTimeout = 30 * time.Second
 )
 
@@ -99,7 +103,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		err := s.store.Remove(rctx, c.Key)
 		cancel()
 		if err != nil {
-			slog.Warn("置き場からファイルを消せませんでした。次の回にもう一度試します", "key", c.Key, "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場からファイルを消せませんでした。次の回にもう一度試します", err, "key", c.Key)
 			failedKeys = append(failedKeys, c.Key)
 			failedUntil = append(failedUntil, c.Until)
 			continue
@@ -110,7 +114,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 	// 終わりの 2 つの文は、ctx が切れても（サーバーを止めた など）動かす。動かさないと、消せた行・消せなかった行が
 	// 期限（1 時間）の間、誰にも取られずに止まる。持ち時間は、文ごとに 10 秒。
 	endCtx := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), fileDeletionEndTimeout)
+		return db.KeepGoing(ctx, fileDeletionEndTimeout)
 	}
 	if len(failedKeys) > 0 {
 		// 期限を空に戻せなくても、期限が切れれば次の回に取れるので、失敗にはしない。
@@ -121,7 +125,7 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 			  WHERE f.object_key = c.k AND f.locked_until = c.u`, failedKeys, failedUntil)
 		ucancel()
 		if err != nil {
-			slog.Warn("消せなかった名前の期限を戻せませんでした。期限のあとに、もう一度試します", "error", err)
+			reqctx.LogFailure(uctx, slog.LevelWarn, "消せなかった名前の期限を戻せませんでした。期限のあとに、もう一度試します", err)
 		}
 	}
 	if len(doneKeys) == 0 {
@@ -220,7 +224,7 @@ func (s *Service) runFileDeletions(ctx context.Context) {
 	for ctx.Err() == nil {
 		_, claimed, f, err := s.processFileDeletions(ctx, failed)
 		if err != nil {
-			slog.Warn("置き場の片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "置き場の片づけに失敗しました", err)
 			return
 		}
 		failed = append(failed, f...)
@@ -235,7 +239,7 @@ func (s *Service) runUnsentCleanup(ctx context.Context) {
 	for ctx.Err() == nil {
 		n, err := s.CleanupUnsent(ctx, UnsentLifetime)
 		if err != nil {
-			slog.Warn("送らなかった添付の片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "送らなかった添付の片づけに失敗しました", err)
 			break
 		}
 		if n < unsentCleanupBatch {
@@ -246,12 +250,12 @@ func (s *Service) runUnsentCleanup(ctx context.Context) {
 		return
 	}
 	if _, err := s.CleanupUploadCancels(ctx, UnsentLifetime); err != nil {
-		slog.Warn("取り消したアップロードの記録の片づけに失敗しました", "error", err)
+		reqctx.LogFailure(ctx, slog.LevelWarn, "取り消したアップロードの記録の片づけに失敗しました", err)
 	}
 	for ctx.Err() == nil {
 		n, err := s.CleanupAvatarUploads(ctx, UnsentLifetime)
 		if err != nil {
-			slog.Warn("保存しなかったアバターの片づけに失敗しました", "error", err)
+			reqctx.LogFailure(ctx, slog.LevelWarn, "保存しなかったアバターの片づけに失敗しました", err)
 			break
 		}
 		if n < unsentCleanupBatch {

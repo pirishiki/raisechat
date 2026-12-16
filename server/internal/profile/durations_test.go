@@ -12,7 +12,6 @@ func TestProfileDurations(t *testing.T) {
 		name      string
 		got, want time.Duration
 	}{
-		{"知らせる相手を調べる長さ", audienceTimeout, 10 * time.Second},
 		{"アップロードの失敗で行を消す長さ", uploadFailCleanupTimeout, 10 * time.Second},
 		{"入れ終わる前に消えた行の名前を消す長さ", uploadDiscardTimeout, 30 * time.Second},
 	} {

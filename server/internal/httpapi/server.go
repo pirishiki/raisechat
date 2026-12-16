@@ -13,6 +13,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -147,7 +148,9 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 		writeError(w, http.StatusForbidden, errorResponse{Code: codeCrossOrigin, Message: "この呼び出しは受け付けられません"})
 	}))
 
-	return noStore(protection.Handler(mux))
+	// 見張り（reqctx.Watch）は一番外側に 1 つだけ置く。ルーター自身の 404・405 と、よそのサイトを断る 403 も、
+	// 打ち切りのときは同じ決まり（499）にそろえるため（機能定義書 2.5）。
+	return reqctx.Watch(noStore(protection.Handler(mux)))
 }
 
 // noStore は、返事をブラウザやあいだの仕組みにためさせない。
@@ -173,7 +176,8 @@ func healthHandler(db Pinger) http.HandlerFunc {
 		defer cancel()
 
 		if err := db.Ping(ctx); err != nil {
-			slog.Error("DB の確かめに失敗しました", "error", err)
+			// 入り口の仕組みが待ちきれずに去ったなら書かない（返事は見張りが 499 にする）。DB が本当に落ちていれば Error。
+			reqctx.LogFailure(r.Context(), slog.LevelError, "DB の確かめに失敗しました", err)
 			writeJSON(w, http.StatusServiceUnavailable, healthResponse{Status: "db_down"})
 			return
 		}
@@ -182,11 +186,19 @@ func healthHandler(db Pinger) http.HandlerFunc {
 }
 
 // writeJSON は、JSON の返事を書く。
+// 先に JSON にしてから書く。JSON にできないのは作りの誤りなので Error と 500。
+// 書けなかった（相手がいなくなった）ことは、見張り（reqctx.Watch）が Info で残す。
 func writeJSON(w http.ResponseWriter, status int, body any) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		reqctx.LogFailure(context.Background(), slog.LevelError, "返事を JSON にできませんでした", err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code":"internal","message":"サーバーでエラーが起きました。少ししてから、もう一度試してください"}` + "\n"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		// 返事を書いている途中で相手がいなくなった場合など。もう返せないので、記録だけする。
-		slog.Error("返事を書けませんでした", "error", err)
-	}
+	// json.Encoder と同じく、最後に改行を付ける（今までの返事の形を変えない）。
+	_, _ = w.Write(append(b, '\n'))
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
+	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
@@ -27,8 +28,9 @@ import (
 // サーバーを止めるときに待つ長さ（DB 設計書「3.1 Redis に置くもの」の「サーバーを止めるときの順番」・
 // 「添付の片づけ」、機能定義書の 2.1「サーバーを止めるとき」）。main_test.go が、決まりの数と同じかを確かめる。
 const (
-	// 処理中の呼び出しが終わるのを待つ長さ。
-	shutdownWait = 10 * time.Second
+	// 処理中の呼び出しが終わるのを待つ長さ（Q-284）。最後までやる確定（db.CommitWindow の 15 秒）より長くし、
+	// 止めている途中に確定しても、知らせを出し終えてから止まる。線を閉じる 5 秒と合わせて 25 秒で、Render の 30 秒に収まる。
+	shutdownWait = 20 * time.Second
 	// ログインの札の返し直しを起こして、最後に 1 回返し終えるのを待つ長さ。
 	turnReleaseWait = 5 * time.Second
 	// つなぎっぱなしの線が、閉じる番号（1001）を書き終えるのを待つ長さ。
@@ -49,7 +51,7 @@ const (
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("サーバーを止めます", "error", err)
+		reqctx.LogFailure(context.Background(), slog.LevelError, "サーバーを止めます", err)
 		os.Exit(1)
 	}
 }
@@ -86,7 +88,7 @@ func run() error {
 	// 止めてしまうと、Redis が落ちている間はサーバーも立ち上がらず、ログイン済みの人まで使えなくなる。
 	pingCtx, cancelPing := context.WithTimeout(ctx, redisPingWait)
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		slog.Warn("Redis に届きません。届くようになるまで、新しいログインはできません", "error", err)
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "Redis に届きません。届くようになるまで、新しいログインはできません", err)
 	}
 	cancelPing()
 
@@ -110,7 +112,7 @@ func run() error {
 	// 入れ物（バケット）がなければ作る。置き場が止まっていても起動は続ける（アップロードと見るだけが失敗する。Redis と同じ考え方）。
 	bucketCtx, cancelBucket := context.WithTimeout(ctx, bucketCheckWait)
 	if err := store.EnsureBucket(bucketCtx); err != nil {
-		slog.Warn("置き場に届きません。届くようになるまで、アップロードと添付の表示はできません", "error", err)
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "置き場に届きません。届くようになるまで、アップロードと添付の表示はできません", err)
 	}
 	cancelBucket()
 	messageService := message.NewService(pool)
@@ -172,7 +174,7 @@ func run() error {
 		releaseCtx, cancelRelease := context.WithTimeout(context.Background(), turnReleaseWait)
 		defer cancelRelease()
 		if !failures.Shutdown(releaseCtx) {
-			slog.Warn("ログインの順番の札の返し直しが終わりません。待たずに止めます")
+			reqctx.LogFailure(context.Background(), slog.LevelWarn, "ログインの順番の札の返し直しが終わりません。待たずに止めます", nil)
 		}
 	}()
 
@@ -183,7 +185,7 @@ func run() error {
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), closeWriteWait)
 	defer cancelWait()
 	if !hub.Wait(waitCtx) {
-		slog.Warn("閉じ終わらない線が残っています。待たずに止めます")
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "閉じ終わらない線が残っています。待たずに止めます", nil)
 	}
 	// 札の返し直しの待ちが終わってから先へ進む（このあと Redis を閉じる。「サーバーを止めるときの順番」の 4）。
 	<-releaseDone
@@ -191,7 +193,7 @@ func run() error {
 	// 添付の片づけが終わるのを、最大 25 秒待つ（置き場の呼び出しは止める合図で切れる。そのあとの後始末の文は、
 	// 1 つ 10 秒まで）。待ちきれなくても、取った行は期限（1 時間）のあとに、次の起動の片づけが取り直す。
 	if !waitDone(cleanupDone, cleanupWait) {
-		slog.Warn("添付の片づけが終わりません。待たずに止めます")
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "添付の片づけが終わりません。待たずに止めます", nil)
 	}
 
 	if shutdownErr != nil {

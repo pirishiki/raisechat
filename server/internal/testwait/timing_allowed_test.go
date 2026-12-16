@@ -116,6 +116,18 @@ var timingAllowed = []timingAllow{
 	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "sleep", 1, reasonJitter},
 	{"internal/message/thread_test.go", "thrOrdered", "sleep", 1, reasonPollGap},
 
+	// --- db・httpapi・reqctx（L-47：呼び出しが途中で打ち切られたときの確定。Q-282・Q-284） ---
+	{"internal/db/commit_entry_test.go", "deadlineIsNowPlus", "add", 2,
+		reasonDateValue + "。AfterCommit・KeepGoing の期限が「作る前の時刻＋長さ」以上・「作ったあとの時刻＋長さ」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。Q-268 の TestRunLoop と同じ形）"},
+	{"internal/db/commit_entry_test.go", "shorten", "durpass", 1,
+		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、縮めた期限が切れたときのエラーの種類（ErrCommitWindow で、打ち切りを含まない）で決め、かかった長さでは決めない（Q-268）"},
+	{"internal/db/commit_entry_test.go", "keepFor", "durpass", 1,
+		"待ちではない。KeepGoing の期限に、見切り（testwait.GiveUp）と同じ長さを渡す。合否は「元の札が打ち切られても切れない・値が残る」で決め、長さでは決めない"},
+	{"internal/httpapi/cancel_commit_harness_test.go", "cxShorten", "durpass", 1,
+		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、返事の番号・記録の水準・知らせで決め、かかった長さでは決めない（Q-268）"},
+	{"internal/reqctx/reqctx_test.go", "keepGoing", "durpass", 1,
+		"待ちではない。打ち切られない札（db.KeepGoing）を、見切り（testwait.GiveUp）と同じ長さで作る。合否は LogFailure・ClientGone の分かれ方で決め、長さでは決めない"},
+
 	// --- realtime ---
 	{"internal/realtime/hub_wait_test.go", "waitIdleMade", "sleep", 1, reasonPollGap + "（Wait が待ちの口を作るまで）"},
 
