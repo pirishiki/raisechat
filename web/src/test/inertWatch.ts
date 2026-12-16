@@ -77,6 +77,11 @@ export function inertLeft(): number {
 // ---- テストの間ずっと見張る（test/setup.ts から使う） ----
 
 let problems: string[] = []
+// わざと決まりを外すテストの理由（allowInertBreak）。あれば、そのテストでは記録を落とす理由にしない。
+let allowedReason: string | null = null
+// 窓が画面に出た順の番号（一番あとに出た窓＝いちばん上の窓を見分ける）。
+const shownOrder = new WeakMap<Element, number>()
+let shownCount = 0
 
 function note(problem: string): void {
   if (!problems.includes(problem)) {
@@ -91,6 +96,21 @@ function checkNow(): void {
   if (active !== null && active !== document.body && active.closest('[inert]') !== null) {
     // 本物のブラウザーは、inert になった所からフォーカスを外して body に落とす（迷子）。
     note(`フォーカスが inert の中に残った：<${active.tagName.toLowerCase()}> ${active.getAttribute('aria-label') ?? active.textContent?.trim().slice(0, 20) ?? ''}`)
+  }
+  // いちばん上の窓（一番あとに出た窓）は、inert であってはいけない（中が押せない）。
+  // 下の窓が inert なのは正しい（上の窓の後ろ）。窓が 2 つあると「窓がないのに inert」では見つからないので、別に見る。
+  let top: HTMLElement | null = null
+  for (const dialog of document.querySelectorAll<HTMLElement>('[aria-modal="true"]')) {
+    if (!shownOrder.has(dialog)) {
+      shownCount += 1
+      shownOrder.set(dialog, shownCount)
+    }
+    if (top === null || (shownOrder.get(dialog) ?? 0) > (shownOrder.get(top) ?? 0)) {
+      top = dialog
+    }
+  }
+  if (top !== null && top.closest('[inert]') !== null) {
+    note('いちばん上の窓（一番あとに出た窓）が inert（窓の中が押せない）')
   }
   if (open.length === 0) {
     if (document.querySelector('[inert]') !== null) {
@@ -113,8 +133,40 @@ const watcher = typeof MutationObserver === 'undefined' ? null : new MutationObs
 
 const plainFocus = HTMLElement.prototype.focus
 const plainSvgFocus = SVGElement.prototype.focus
-// 本物のブラウザーで、inert の中の要素に届かない出来事（押す・指で触る）。
-const BLOCKED_EVENTS = ['click', 'dblclick', 'auxclick', 'contextmenu', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend']
+// 本物のブラウザーで、inert の中の要素に届かない出来事（押す・乗せる・指で触る・転がす・引きずる・打つ・貼る）。
+// 打つ・貼るは、ふつうはフォーカスが置けないので届かない（fireEvent で直接送ったときも、本物と同じく届かない形にする）。
+const BLOCKED_EVENTS = [
+  'click',
+  'dblclick',
+  'auxclick',
+  'contextmenu',
+  'mousedown',
+  'mouseup',
+  'mouseover',
+  'mouseout',
+  'mouseenter',
+  'mouseleave',
+  'mousemove',
+  'pointerdown',
+  'pointerup',
+  'pointerover',
+  'pointerout',
+  'pointerenter',
+  'pointerleave',
+  'pointermove',
+  'touchstart',
+  'touchend',
+  'touchmove',
+  'wheel',
+  'dragstart',
+  'drop',
+  'keydown',
+  'keyup',
+  'keypress',
+  'beforeinput',
+  'input',
+  'paste',
+]
 
 function blockInsideInert(event: Event): void {
   const target = event.target
@@ -145,9 +197,16 @@ export function installInertRules(): void {
   }
 }
 
+// わざと決まりを外すテスト（本物のブラウザーで、決まりを破って正しい場面）で、理由を書いて呼ぶ。そのテストだけ、記録で落とさない。
+// 呼んだら、理由をテストの名前か表（focusScenes.test.tsx と同じく）に書く。
+export function allowInertBreak(reason: string): void {
+  allowedReason = reason
+}
+
 export function startInertWatch(): void {
   problems = []
-  watcher?.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['inert', 'aria-modal'] })
+  allowedReason = null
+  watcher?.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['inert', 'aria-modal', 'role', 'aria-label', 'aria-labelledby', 'aria-live', 'tabindex', 'contenteditable', 'href', 'alt', 'controls'] })
 }
 
 // テストの終わりに、最後の画面も見てから、見張りを止める。決まりを破ったことがあれば、その一覧を返す（なければ null）。
@@ -156,5 +215,7 @@ export function finishInertWatch(): string | null {
   watcher?.disconnect()
   const found = problems
   problems = []
-  return found.length === 0 ? null : found.join('\n')
+  const allowed = allowedReason
+  allowedReason = null
+  return found.length === 0 || allowed !== null ? null : found.join('\n')
 }

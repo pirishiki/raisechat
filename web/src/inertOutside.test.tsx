@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { useInertOutside } from './lib/useInertOutside.ts'
-import { finishInertWatch, inertLeft, reachableOutside, startInertWatch } from './test/inertWatch.ts'
+import userEvent from '@testing-library/user-event'
+import { allowInertBreak, finishInertWatch, inertLeft, reachableOutside, startInertWatch } from './test/inertWatch.ts'
 
 // 後ろを暗くした窓を開いている間、窓のほかの画面を inert にする部品 useInertOutside のテスト（U-05 ⑥・Q-336）。
 // 4 つの窓（削除の窓・メンバーの窓・「DM を始める」の窓・画像を大きく見る幕）の画面のテストは、それぞれのファイルにある。
@@ -210,6 +211,61 @@ describe('窓の後ろを止める決まりの見張り（test/inertWatch.ts）'
     )
     fireEvent.click(screen.getByRole('button', { name: '後ろ' }))
     expect(pressed).toBe(0)
+  })
+
+  it('inert の中の要素は、user-event で押しても・乗せても・打っても届かない（本物と同じ）', async () => {
+    const user = userEvent.setup()
+    const got: string[] = []
+    render(
+      <main>
+        <button type="button" onClick={() => got.push('click')} onMouseEnter={() => got.push('enter')} onPointerMove={() => got.push('move')}>
+          後ろ
+        </button>
+        <input aria-label="後ろの欄" onKeyDown={() => got.push('key')} onInput={() => got.push('input')} />
+        <Dialog name="窓" />
+      </main>,
+    )
+    await user.click(screen.getByRole('button', { name: '後ろ' }))
+    await user.hover(screen.getByRole('button', { name: '後ろ' }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '後ろの欄' }), { key: 'a' })
+    fireEvent.input(screen.getByRole('textbox', { name: '後ろの欄' }), { target: { value: 'a' } })
+    expect(got).toEqual([])
+  })
+
+  it('窓が 2 つあって、いちばん上の窓（あとに出た窓）が inert なら、記録される', async () => {
+    render(
+      <main>
+        <div role="dialog" aria-modal="true" aria-label="下の窓">
+          下
+        </div>
+      </main>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    // あとから出た窓が、誤って inert になった（下の窓は inert でないので「窓がないのに inert」では見つからない）。
+    const top = document.createElement('div')
+    top.setAttribute('role', 'dialog')
+    top.setAttribute('aria-modal', 'true')
+    top.setAttribute('inert', '')
+    top.textContent = '上'
+    await act(async () => {
+      document.body.append(top)
+      await Promise.resolve()
+    })
+    expect(takeProblems()).toContain('いちばん上の窓')
+    top.remove()
+    cleanup()
+  })
+
+  it('わざと外す理由（allowInertBreak）を書いたテストでは、記録があっても落とさない', () => {
+    finishInertWatch()
+    startInertWatch()
+    allowInertBreak('見張りの道を確かめるため')
+    render(<main><p inert>残った</p></main>)
+    expect(finishInertWatch()).toBeNull()
+    startInertWatch()
+    cleanup()
   })
 
   it('窓がないのに inert が残ると、記録される', async () => {

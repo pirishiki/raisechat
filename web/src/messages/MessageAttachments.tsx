@@ -106,30 +106,21 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
   const [openId, setOpenId] = useState<number | null>(null)
   const openerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
-  // 画像のあったメッセージの枠（開いたときに覚える）。添付が全部外されると並び（listRef）ごと消えるので、開いたときに覚えておく。
-  const frameRef = useRef<HTMLElement | null>(null)
-  // 幕を閉じたあとに戻す先（'opener'＝開いた画像のボタン、'message'＝画像が外されたのでメッセージの枠）。
-  // 幕が画面から消えた書き直しのあとに戻す（幕がある間は後ろが inert で、focus() が効かない。U-05 ⑥・Q-336）。
-  const returnAfterCloseRef = useRef<'opener' | 'message' | null>(null)
+  // 人が幕を閉じた（Esc・幕・「閉じる」）ら、開いた画像のボタンへ戻す印。
+  // 戻すのは、幕が画面から消えた書き直しのあと（幕がある間は後ろが inert で、focus() が効かない。U-05 ⑥・Q-336）。
+  // 画像が外された（編集）・開いたボタンがもうないときは、ここでは何もしない：幕の部品が消えるときの見張り（Lightbox の中）が、
+  // 行き場のなくなったフォーカスをメッセージの枠へ置く（画面設計書「画像を大きく見る」）。
+  const returnToOpenerRef = useRef(false)
   useLayoutEffect(() => {
     // 印は、閉じる処理（onClose）が立て、閉じた（openId が null になった）この書き直しで必ず読んで消す。
     // 閉じる処理は幕が出ている間（openId がある間）にしか呼ばれないので、印が残ったまま次に開くことはない。
-    if (openId !== null) {
+    if (openId !== null || !returnToOpenerRef.current) {
       return
     }
-    const target = returnAfterCloseRef.current
-    returnAfterCloseRef.current = null
+    returnToOpenerRef.current = false
     const opener = openerRef.current
-    if (target === 'opener' && opener !== null && opener.isConnected) {
+    if (opener !== null && opener.isConnected) {
       opener.focus()
-      return
-    }
-    if (target !== null) {
-      // 画像が外された（編集）・開いたボタンがもうない：メッセージの枠へ（画面設計書「画像を大きく見る」）。
-      const frame = frameRef.current
-      if (frame !== null && frame.isConnected) {
-        frame.focus()
-      }
     }
   }, [openId])
 
@@ -146,33 +137,33 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
       onClose={(vanished) => {
         // フォーカスを戻すのは、幕が画面から消えた書き直しのあと（上の効果）。ここで focus() すると、
         // 幕がまだ画面にあって後ろが inert なので、本物のブラウザーでは効かない（U-05 ⑥・Q-336）。
-        returnAfterCloseRef.current = vanished ? 'message' : 'opener'
+        returnToOpenerRef.current = !vanished
         setOpenId(null)
       }}
       listRef={listRef}
     />
   )
-  if (attachments.length === 0) {
-    // 開いている間に添付が全部外された（編集）ときも、幕は「画像が外された」の流れ（onClose(true)）で閉じる。
-    // ここで何も描かずに返すと、開いていた番号（openId）が残り、あとで同じメッセージに画像が足されたときに、
-    // 古い番号のまま幕が出て閉じ、入力中のフォーカスをメッセージの枠へ取り上げてしまう（PR #40 の差分レビューの指摘）。
-    return <>{lightbox}</>
-  }
+  // 開いている間に添付が全部外された（編集）ときも、並びだけを消し、幕は同じ場所に残して「画像が外された」の流れ
+  // （onClose(true)）で閉じる。
+  // - 何も描かずに返すと、開いていた番号（openId）が残り、あとで同じメッセージに画像が足されたときに、
+  //   古い番号の幕が、頼んでいないのにまた開いてしまう（同じ画像が足し直されたとき）。
+  // - 並びと幕の並び順（場所）を変えると、React が幕を作り直し、閉じる流れを通らない（どちらも PR #40 の差分レビューの指摘）。
   return (
     <>
-      <ul className="msg-attachments" ref={listRef}>
-        {attachments.map((a) => (
-          <AttachmentItem
-            key={a.id}
-            attachment={a}
-            onOpen={(button) => {
-              openerRef.current = button
-              frameRef.current = button.closest<HTMLElement>('[data-msg-id], [data-parent-msg-id]')
-              setOpenId(a.id)
-            }}
-          />
-        ))}
-      </ul>
+      {attachments.length > 0 && (
+        <ul className="msg-attachments" ref={listRef}>
+          {attachments.map((a) => (
+            <AttachmentItem
+              key={a.id}
+              attachment={a}
+              onOpen={(button) => {
+                openerRef.current = button
+                setOpenId(a.id)
+              }}
+            />
+          ))}
+        </ul>
+      )}
       {lightbox}
     </>
   )

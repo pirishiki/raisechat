@@ -791,6 +791,36 @@ describe('窓の後ろは押せないまま（Q-336）', () => {
       expect(ov.isOpen()).toBe(true)
       await closeAndExpectNoInert(ov, s)
     })
+
+    // 窓が部品ごと画面から消える閉じ方（人が閉じない）でも、inert は残らない（残ると、移った先の画面が黙って押せない）。
+    // 開いたままの古い画面で長く置いたときは、ログインが切れる（下のログイン切れの列と同じ）。
+    it(`${ov.row} × 退出になった：退出の画面に inert は残らない`, async () => {
+      const s = await openOv(ov, { narrow })
+      await connect()
+      s.mw.kickAndNotify(3)
+      // 広い幅（「DM を始める」の窓）でも同じに確かめるよう、退出の画面は見出しで見る（expectExitScreen はスマホの幅の画面の形を見る）。
+      await screen.findByRole('heading', { name: /退出になりました/ })
+      expect(ov.isOpen()).toBe(false)
+      expect(inertLeft()).toBe(0)
+    })
+
+    it(`${ov.row} × ログイン切れ：ログインの画面に inert は残らない`, async () => {
+      const s = await openOv(ov, { narrow })
+      await connect()
+      expireAndNotice(s)
+      await expectLoginScreen()
+      expect(ov.isOpen()).toBe(false)
+      expect(inertLeft()).toBe(0)
+    })
+
+    it(`${ov.row} × ほかのタブでログアウト：ログインの画面に inert は残らない`, async () => {
+      await openOv(ov, { narrow })
+      await connect()
+      simulateLogoutInOtherTab(1)
+      await expectLoginScreen()
+      expect(ov.isOpen()).toBe(false)
+      expect(inertLeft()).toBe(0)
+    })
   }
 })
 

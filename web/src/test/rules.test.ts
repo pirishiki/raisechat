@@ -1034,8 +1034,9 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   // 窓を足したときに付け忘れないよう、次を見る。どれもコメントを除いたコードで見る。
   //   ① aria-modal を書いたファイル（.tsx も .ts も。値は問わない）は、窓の数だけ useInertOutside を呼ぶ。
   //   ② useInertOutside に渡す ref は、そのファイルで ref={…} として要素に付けている（別の ref を渡して数だけ合わせない）。
-  //      2 つ目の引数（窓の形のときだけ、など）は、値の決まった式（false・(false)・!true・0 など、名前を 1 つも含まない式）にしない
-  //      （いつも効かない形にしない）。
+  //      2 つ目の引数（窓の形のときだけ、など）は、いつも偽になる式（false・(false)・!true・open && 0・open ? false : false・
+  //      同じファイルの const NEVER = false を渡す、など）にしない（いつも効かない形にしない）。
+  //      useInertOutside は呼ぶだけにする（別の名前に入れて呼ぶと、数えられない）。
   //   ③ 窓（role="dialog"・"alertdialog"。JSX の属性も、{ role: 'dialog' } の書き方も、<dialog>・showModal() も）を出すのに
   //      aria-modal がないファイル（.tsx も .ts も）は、後ろを止めない窓（重なりの小さい部品）として、理由を下の一覧に書く。
   // ref を付けた要素が本当にその窓か（窓が 2 つあるファイル・別の部品の中の呼び出し）は、ファイルを読む検査では決めきれない。
@@ -1046,24 +1047,58 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     eager: true,
   })
   const allSources: Record<string, string> = { ...sources, ...tsSources }
-  // aria-modal の書き方：aria-modal="true"・aria-modal={open}・値なしの aria-modal・{ 'aria-modal': true } の展開・setAttribute('aria-modal', …)。
-  const MODAL = /(?<![\w-])aria-modal(?![\w-])/g
-  const DIALOG =
-    /(?<!\[)\brole['"]?\s*[=:]\s*(?:\{[^}\n]*)?["'`](?:dialog|alertdialog)["'`]|\brole\s*=\s*\{\s*[A-Za-z_$][\w$.]*\s*\}|<dialog\b|\.showModal\s*\(/
+  // aria-modal の書き方：aria-modal="true"・aria-modal={open}・値なしの aria-modal・{ 'aria-modal': true } の展開・setAttribute('aria-modal', …)・
+  // DOM の el.ariaModal = …。
+  const MODAL = /(?<![\w-])aria-modal(?![\w-])|\bariaModal\b/g
+  // 窓の書き方：JSX の属性・{ role: 'dialog' }・el.role = 'dialog'・role={変数}・role={'dia' + 'log'}（つなげた文字）・
+  // setAttribute('role', 'dialog')・<dialog>・createElement('dialog')・showModal()。CSS の選び方（[role="dialog"]）は拾わない。
+  const DIALOG = new RegExp(
+    [
+      String.raw`(?<!\[)\brole['"]?\s*[=:]\s*(?:\{[^}\n]*)?["'\`](?:dialog|alertdialog)["'\`]`,
+      String.raw`\brole\s*=\s*\{\s*[A-Za-z_$][\w$.]*\s*\}`,
+      String.raw`\brole\s*=\s*\{[^}\n]*\+`,
+      String.raw`setAttribute\(\s*["'\`]role["'\`]\s*,\s*["'\`](?:alert)?dialog["'\`]`,
+      String.raw`createElement\(\s*["'\`]dialog["'\`]`,
+      String.raw`<dialog\b`,
+      String.raw`\.showModal\s*\(`,
+    ].join('|'),
+  )
   const nonModal: Record<string, string> = {
     '../emoji/EmojiPicker.tsx': '絵文字を選ぶ小さい部品（開いたボタンのそばに出す重なり）。後ろを暗くしない。外を押すと閉じる（画面設計書 S-05）',
   }
   // コメントを除いたコード（import の行も残す。import の行に aria-modal・useInertOutside( は出てこない）。
   const code = (text: string) => codeOnly(text)
-  // useInertOutside( の引数を、かっこの入れ子を数えて取り出す（(false) や、2 行にまたがる呼び出しも読む）。
+  // 呼び出しの書き方：型引数つき（useInertOutside<HTMLDivElement>(…)）も呼び出しとして数える。
+  const CALL = /\buseInertOutside\s*(?:<[^<>()]*>)?\s*\(/g
+  // 文字列（'…'・"…"・`…`）の終わりの位置（start は開きの引用符の位置）。
+  const stringEnd = (text: string, start: number): number => {
+    const quote = text[start]
+    for (let i = start + 1; i < text.length; i++) {
+      if (text[i] === '\\') {
+        i++
+        continue
+      }
+      if (text[i] === quote) {
+        return i
+      }
+    }
+    return text.length
+  }
+  // useInertOutside( の引数を、かっこの入れ子と文字列の中を見分けて取り出す（(false)・2 行にまたがる呼び出し・x === ")" も読む）。
   const inertCalls = (text: string): string[][] => {
     const calls: string[][] = []
-    for (const m of text.matchAll(/\buseInertOutside\(/g)) {
+    for (const m of text.matchAll(CALL)) {
       const args: string[] = []
       let depth = 0
       let current = ''
       for (let i = (m.index ?? 0) + m[0].length; i < text.length; i++) {
         const ch = text[i]
+        if (ch === "'" || ch === '"' || ch === '`') {
+          const end = stringEnd(text, i)
+          current += text.slice(i, end + 1)
+          i = end
+          continue
+        }
         if (depth === 0 && (ch === ')' || ch === ',')) {
           args.push(current.trim())
           current = ''
@@ -1080,11 +1115,65 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     }
     return calls
   }
-  // 値の決まった式：名前（変数・プロパティ）を 1 つも含まない（false・(false)・!true・0 > 1・false as boolean など）。
-  const LITERAL_WORDS = new Set(['true', 'false', 'null', 'undefined', 'as', 'boolean', 'void', 'NaN', 'Infinity'])
-  // 「… && false」「false && …」も、いつも false なので拾う。
-  const isFixed = (arg: string) =>
-    (arg.match(/[A-Za-z_$][\w$]*/g) ?? []).every((word) => LITERAL_WORDS.has(word)) || /&&\s*\(?\s*false\b|\bfalse\s*\)?\s*&&/.test(arg)
+  // 2 つ目の引数が、いつも偽になる式か。名前（変数・プロパティ）を、いろいろな値（true・false・null・0・1・空の文字・式の中の文字）に
+  // 置きかえて実際に計算し、どの組み合わせでも偽なら「いつも偽」。
+  // 名前が同じファイルの const 名前 = 式 なら、その式に置きかえてから計算する（const NEVER = false を渡す、を拾う）。
+  // 知らない関数を呼ぶ式・名前が 4 つより多い式は、計算しない（いつも偽とは言えない）。
+  const KEEP_WORDS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'void', 'typeof', 'Boolean', 'Number', 'String'])
+  const isFixed = (arg: string, fileCode = ''): boolean => {
+    // 型の書き足し（as boolean）を外す。
+    let expr = arg.replace(/\bas\s+[A-Za-z_$][\w$.<>[\]]*/g, '')
+    // 同じファイルの const 名前 = 式 を、1 回だけ置きかえる。
+    expr = expr.replace(/\b[A-Za-z_$][\w$]*\b/g, (name) => {
+      const found = new RegExp(String.raw`\bconst\s+${name}\s*(?::[^=]+)?=\s*([^;\n]+)`).exec(fileCode)
+      return found === null || KEEP_WORDS.has(name) ? name : `(${found[1].trim()})`
+    })
+    // 文字列と、そのほかに分ける。
+    const parts: { text: string; isString: boolean }[] = []
+    for (let i = 0; i < expr.length; i++) {
+      const ch = expr[i]
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const end = stringEnd(expr, i)
+        parts.push({ text: expr.slice(i, end + 1), isString: true })
+        i = end
+        continue
+      }
+      const last = parts.at(-1)
+      if (last !== undefined && !last.isString) {
+        last.text += ch
+      } else {
+        parts.push({ text: ch, isString: false })
+      }
+    }
+    const NAME = /(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*/g
+    const names = new Set<string>()
+    for (const part of parts.filter((p) => !p.isString)) {
+      for (const m of part.text.matchAll(NAME)) {
+        const name = m[0].replace(/\s+/g, '')
+        if (KEEP_WORDS.has(name)) continue
+        // 知らない関数を呼んでいる：計算できない。
+        if (/^\s*\(/.test(part.text.slice((m.index ?? 0) + m[0].length))) return false
+        names.add(name)
+      }
+    }
+    if (names.size > 4) return false
+    const values = ['true', 'false', 'null', '0', '1', "''", ...parts.filter((p) => p.isString).map((p) => p.text)]
+    const list = [...names]
+    const combos = (n: number): string[][] => (n === 0 ? [[]] : combos(n - 1).flatMap((rest) => values.map((v) => [...rest, v])))
+    for (const combo of combos(list.length)) {
+      const filled = parts
+        .map((p) => (p.isString ? p.text : p.text.replace(NAME, (m) => { const at = list.indexOf(m.replace(/\s+/g, '')); return at < 0 ? m : combo[at] })))
+        .join('')
+      try {
+        // eslint-disable-next-line no-new-func -- 自分たちのコードの短い式を、検査のために計算するだけ。
+        if (new Function(`return (${filled})`)()) return false
+      } catch {
+        // 計算できない（書き方が読めない）：いつも偽とは言えない。
+        return false
+      }
+    }
+    return true
+  }
   const modalFiles = Object.entries(allSources).filter(
     ([path, text]) => path !== '../lib/useInertOutside.ts' && (code(text).match(MODAL) ?? []).length > 0,
   )
@@ -1096,7 +1185,7 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
 
   it('① aria-modal を書いたファイルは、窓の数だけ useInertOutside を呼ぶ', () => {
     const short = modalFiles
-      .filter(([, text]) => (code(text).match(/\buseInertOutside\(/g) ?? []).length < (code(text).match(MODAL) ?? []).length)
+      .filter(([, text]) => (code(text).match(CALL) ?? []).length < (code(text).match(MODAL) ?? []).length)
       .map(([path]) => path)
     expect(short, 'useInertOutside(窓の ref) を呼ぶ').toEqual([])
   })
@@ -1108,12 +1197,37 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
         if (!/^[\w$.]+$/.test(ref) || !new RegExp(String.raw`\bref=\{\s*${ref.replaceAll('.', String.raw`\.`)}\s*\}`).test(code(text))) {
           problems.push(`${path}：${ref} を ref={…} で要素に付けていない`)
         }
-        if (enabled !== undefined && isFixed(enabled)) {
+        if (enabled !== undefined && isFixed(enabled, code(text))) {
           problems.push(`${path}：2 つ目の引数が値の決まった式（${enabled}）`)
         }
       }
     }
     expect(problems).toEqual([])
+  })
+
+  it('useInertOutside は呼ぶだけにする（別の名前に入れて呼ぶと、①② で数えられない）', () => {
+    const aliased = Object.entries(allSources)
+      .filter(([path]) => path !== '../lib/useInertOutside.ts')
+      .filter(([, text]) => {
+        // import の行のファイルの名前（'../lib/useInertOutside.ts'）は数えない。
+        const all = (code(text).match(/\buseInertOutside\b(?!\.ts)/g) ?? []).length
+        const imports = (code(text).match(/\bimport\s*(?:type\s*)?\{[^}]*\buseInertOutside\b/g) ?? []).length
+        return all - imports - (code(text).match(CALL) ?? []).length !== 0
+      })
+      .map(([path]) => path)
+    expect(aliased).toEqual([])
+  })
+
+  it('閉じたあとにフォーカスを戻す印は、窓の閉じる処理（onClose）だけが立てる（印が残ったまま次に開かない）', () => {
+    // 印を捨てる行はない（通る道がない）。その前提を、ここで守る：印を立てる所を増やさない・閉じる処理をほかから呼ばない。
+    const ws = code(allSources['../pages/WorkspacePage.tsx'] ?? '')
+    expect(ws.match(/\bcloseStartDm\b/g)?.length, 'closeStartDm は、定義と StartDmDialog の onClose だけ').toBe(2)
+    expect(ws).toMatch(/onClose=\{closeStartDm\}/)
+    expect(ws.match(/\bstartDmReturnRef\.current\s*=\s*true\b/g)?.length).toBe(1)
+    expect(ws).toMatch(/const closeStartDm = useCallback\(\(\) => \{\s*startDmReturnRef\.current = true/)
+    const ma = code(allSources['../messages/MessageAttachments.tsx'] ?? '')
+    expect(ma.match(/\breturnToOpenerRef\.current\s*=(?!=)\s*(?!\s|false\b)/g)?.length).toBe(1)
+    expect(ma).toMatch(/onClose=\{\(vanished\) => \{\s*returnToOpenerRef\.current = !vanished/)
   })
 
   it('③ 窓を出すのに aria-modal がないファイルは、後ろを止めない窓として理由が一覧にある。一覧は古くない', () => {
@@ -1134,17 +1248,55 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
   })
 
   it('②・③ の読み方は、いろいろな書き方を拾い、拾ってはいけないものは拾わない（検査の検査）', () => {
-    // 2 つ目の引数：値の決まった式は拾う。名前を含む式は拾わない。
-    const fixed = ['useInertOutside(a, false)', 'useInertOutside(a, (false))', 'useInertOutside(a,\n  false,\n)', 'useInertOutside(a, !true)', 'useInertOutside(a, 0 > 1)', 'useInertOutside(a, false as boolean)', 'useInertOutside(a, enabled && false)']
-    expect(fixed.filter((call) => !isFixed(inertCalls(call)[0][1] ?? 'x'))).toEqual([])
-    const live = ['useInertOutside(a, open)', "useInertOutside(a, form === 'dialog')", 'useInertOutside(a, current !== null)', 'useInertOutside(a, open && !busy)']
-    expect(live.filter((call) => isFixed(inertCalls(call)[0][1]))).toEqual([])
+    // 2 つ目の引数：いつも偽になる式は拾う。名前を含んで値が変わる式・いつも真の式（いつも効く＝正しい）は拾わない。
+    const fixed = [
+      'useInertOutside(a, false)',
+      'useInertOutside(a, (false))',
+      'useInertOutside(a,\n  false,\n)',
+      'useInertOutside(a, !true)',
+      'useInertOutside(a, 0 > 1)',
+      'useInertOutside(a, false as boolean)',
+      'useInertOutside(a, enabled && false)',
+      'useInertOutside(a, open && ((false)))',
+      'useInertOutside(a, open ? false : false)',
+      'useInertOutside(a, open && 0)',
+      'useInertOutside(a, Boolean(false))',
+      'useInertOutside(a, NEVER)',
+    ]
+    const fileWithConst = 'const NEVER = false\n'
+    expect(fixed.filter((call) => !isFixed(inertCalls(call)[0][1] ?? 'x', fileWithConst))).toEqual([])
+    const live = [
+      'useInertOutside(a, open)',
+      "useInertOutside(a, form === 'dialog')",
+      'useInertOutside(a, current !== null)',
+      'useInertOutside(a, open && !busy)',
+      'useInertOutside(a, cond && false || y)',
+      "useInertOutside(a, 'false')",
+      'useInertOutside(a, true)',
+      'useInertOutside(a, props.open)',
+      'useInertOutside(a, isOpen(x))',
+    ]
+    expect(live.filter((call) => isFixed(inertCalls(call)[0][1], fileWithConst))).toEqual([])
     expect(inertCalls('useInertOutside(dialogRef)')).toEqual([['dialogRef']])
     expect(inertCalls('useInertOutside(importantRef, f(x, y))')).toEqual([['importantRef', 'f(x, y)']])
-    // 窓の書き方：JSX の属性・オブジェクトの書き方・変数・<dialog>・showModal() を拾い、CSS の選び方は拾わない。
-    const dialogs = ['role="dialog"', "role='alertdialog'", "{ role: 'dialog' }", "{ 'role': 'dialog' }", 'role={ROLE}', '<dialog open>', 'el.showModal()']
+    expect(inertCalls('useInertOutside<HTMLDivElement>(ref, x === ")")')).toEqual([['ref', 'x === ")"']])
+    // 窓の書き方：拾うものと、拾ってはいけないもの。
+    const dialogs = [
+      'role="dialog"',
+      "role='alertdialog'",
+      "{ role: 'dialog' }",
+      "{ 'role': 'dialog' }",
+      "el.role = 'dialog'",
+      'role={ROLE}',
+      "role={'dia' + 'log'}",
+      "el.setAttribute('role', 'dialog')",
+      "document.createElement('dialog')",
+      '<dialog open>',
+      'el.showModal()',
+    ]
     expect(dialogs.filter((line) => !DIALOG.test(line))).toEqual([])
-    expect(['[role="dialog"]', "closest('[role=\"dialog\"]')", 'roles = "dialog"'].filter((line) => DIALOG.test(line))).toEqual([])
+    expect(['[role="dialog"]', "closest('[role=\"dialog\"]')", 'roles = "dialog"', "role={open ? 'img' : undefined}"].filter((line) => DIALOG.test(line))).toEqual([])
+    expect(['el.ariaModal = "true"'].filter((line) => (line.match(MODAL) ?? []).length === 0)).toEqual([])
   })
 })
 
