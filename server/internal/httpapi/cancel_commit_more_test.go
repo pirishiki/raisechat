@@ -763,28 +763,45 @@ func TestCancelD4RowGone(t *testing.T) {
 // ---------------------------------------------------------------------------------------------
 
 // cxEvalHook は、台本（EVAL・EVALSHA）の頼みを数えて、n 番目の直前に act を呼ぶ redis.Hook（auth の cancel_stages_test.go と同じ作り）。
+// script.Run は、Redis が台本を覚えていない（EVALSHA が NOSCRIPT で断られた）ときだけ EVAL で頼み直す。
+// その頼み直しは同じ段階なので数えず、act も呼ばない（先に動いたテストが台本を覚えさせたかどうかで、段階がずれないように）。
 type cxEvalHook struct {
-	mu  sync.Mutex
-	n   int
-	act func(i int) error
+	mu    sync.Mutex
+	n     int
+	retry bool // 直前の EVALSHA が NOSCRIPT で断られた（次の EVAL はその頼み直し）
+	act   func(i int) error
 }
 
 func (h *cxEvalHook) DialHook(next redis.DialHook) redis.DialHook { return next }
 func (h *cxEvalHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if name := cmd.Name(); name == "eval" || name == "evalsha" {
+		name := cmd.Name()
+		if name == "eval" || name == "evalsha" {
 			h.mu.Lock()
-			i := h.n
-			h.n++
-			act := h.act
-			h.mu.Unlock()
-			if act != nil {
-				if err := act(i); err != nil {
-					return err
+			if name == "eval" && h.retry {
+				// NOSCRIPT のあとの頼み直し：同じ段階なので数えない。
+				h.retry = false
+				h.mu.Unlock()
+			} else {
+				h.retry = false
+				i := h.n
+				h.n++
+				act := h.act
+				h.mu.Unlock()
+				if act != nil {
+					if err := act(i); err != nil {
+						return err
+					}
 				}
 			}
 		}
-		return next(ctx, cmd)
+		err := next(ctx, cmd)
+		if name == "evalsha" && redis.HasErrorPrefix(err, "NOSCRIPT") {
+			h.mu.Lock()
+			h.retry = true
+			h.mu.Unlock()
+		}
+		return err
 	}
 }
 func (h *cxEvalHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {

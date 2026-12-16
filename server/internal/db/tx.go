@@ -61,7 +61,15 @@ func commitWindow(ctx context.Context) time.Duration {
 
 // detachedUntil は、打ち切られない札を、期限 deadline で作り、「打ち切られない札」の印を付ける。
 // context.WithoutCancel は、製品のコードではここだけで使う（値はそのまま残るので、テストの見張りも届く）。
+//
+// 外の札がもう「打ち切られない札」（KeepGoing・AfterCommit などで作ったもの）なら、その期限より先には伸ばさない。
+// WithoutCancel は外の期限も捨てるので、そのままだと KeepGoing で決めた短い期限の中で ExecToEnd を呼ぶたびに
+// CommitWindow（15 秒）に伸び、続けて呼ぶと止めるときの待ち（20 秒）をこえてしまう（期限は 1 つ：Q-284）。
+// 外がふつうの呼び出しの札のときは、その期限を引き継がない（呼び出し側の期限で確定を切らない：Q-282）。
 func detachedUntil(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	if outer, ok := ctx.Deadline(); ok && reqctx.IsDetached(ctx) && outer.Before(deadline) {
+		deadline = outer
+	}
 	c, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	return reqctx.WithDetachedMark(c), cancel
 }

@@ -96,6 +96,9 @@ func WithDetachedMark(ctx context.Context) context.Context {
 	return context.WithValue(ctx, detachedKey, true)
 }
 
+// IsDetached は、札に「打ち切られない札」の印が付いているかを返す（db が、外の札の期限を引き継ぐかを決めるのに使う）。
+func IsDetached(ctx context.Context) bool { return isDetached(ctx) }
+
 // isDetached は、札に「打ち切られない札」の印が付いているかを返す。
 func isDetached(ctx context.Context) bool {
 	v, _ := ctx.Value(detachedKey).(bool)

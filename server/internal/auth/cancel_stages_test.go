@@ -24,9 +24,14 @@ import (
 
 // stageHook は、台本の頼みを数えて、n 番目（0 から）の頼みの直前に act を呼ぶ redis.Hook。
 // act がエラーを返したら、その頼みは Redis に届かずにそのエラーで失敗する。
+//
+// 台本は script.Run で呼ばれる：まず EVALSHA（短い名前）で頼み、Redis がその台本をまだ覚えていない
+// （NOSCRIPT で断られた）ときだけ、EVAL（中身ごと）で頼み直す。まっさらな Redis（CI）では初めての台本が
+// 2 回の頼みになるので、頼み直しの EVAL は同じ段階として数えず、act も呼ばない（Redis の覚え具合で段階がずれないように）。
 type stageHook struct {
 	mu     sync.Mutex
 	n      int
+	retry  bool // 直前の EVALSHA が NOSCRIPT で断られた（次の EVAL はその頼み直し）
 	act    func(i int) error
 	onRead func() // 記録を読んだ（HGETALL が成功した）直後
 }
@@ -38,17 +43,29 @@ func (h *stageHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		name := cmd.Name()
 		if name == "eval" || name == "evalsha" {
 			h.mu.Lock()
-			i := h.n
-			h.n++
-			act := h.act
-			h.mu.Unlock()
-			if act != nil {
-				if err := act(i); err != nil {
-					return err
+			if name == "eval" && h.retry {
+				// NOSCRIPT のあとの頼み直し：同じ段階なので数えない。
+				h.retry = false
+				h.mu.Unlock()
+			} else {
+				h.retry = false
+				i := h.n
+				h.n++
+				act := h.act
+				h.mu.Unlock()
+				if act != nil {
+					if err := act(i); err != nil {
+						return err
+					}
 				}
 			}
 		}
 		err := next(ctx, cmd)
+		if name == "evalsha" && redis.HasErrorPrefix(err, "NOSCRIPT") {
+			h.mu.Lock()
+			h.retry = true
+			h.mu.Unlock()
+		}
 		if err == nil && name == "hgetall" && h.onRead != nil {
 			h.onRead()
 		}
