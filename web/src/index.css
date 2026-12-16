@@ -1280,28 +1280,19 @@ button.secondary {
   color: var(--text-sub);
 }
 
-/* @channel の確かめ（A-10）。 */
-.mention-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+/* @channel の確かめ（A-10）。共通の確かめの部品（.invite-confirm）に、色だけ足す。
+   元に戻せない操作（赤い枠）ではなく「全員に知らせる」なので、アクセントの色の枠と薄い地にする。
+   .invite-confirm より後ろに書いた規則に負けないよう、2 つのクラスを重ねて書く。 */
+.invite-confirm.mention-confirm {
   background: rgba(242, 163, 58, 0.12);
-  border: 1px solid var(--accent);
-  border-radius: 6px;
+  border-color: var(--accent);
 }
 
-.mention-confirm p {
+.invite-confirm.mention-confirm p {
   margin: 0;
 }
 
-.mention-confirm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.mention-confirm-actions button {
+.invite-confirm.mention-confirm .invite-actions button {
   white-space: nowrap;
 }
 

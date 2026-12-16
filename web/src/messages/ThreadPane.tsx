@@ -22,7 +22,10 @@ export function ThreadPane({
   onJumpSettled,
   narrow = false,
   notices = null,
+  onDeleteFailedAway,
 }: {
+  // 返信の削除の返事を待つ間に移り、あとから消せなかったと分かったとき（MessagePane と同じ。U-02・Q-333）。
+  onDeleteFailedAway: (messageId: number, reason: string) => void
   // スマホの幅か。上の行の「閉じる」の代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.1）。
   narrow?: boolean
   // スマホの幅で、この列の一番上に出す知らせの枠（会話の列は隠れているため。4.4・L-23）。
@@ -118,6 +121,7 @@ export function ThreadPane({
         onStartedDm={onStartedDm}
         jumpTo={jumpTo}
         onJumpSettled={onJumpSettled}
+        onDeleteFailedAway={onDeleteFailedAway}
       />
     </aside>
   )

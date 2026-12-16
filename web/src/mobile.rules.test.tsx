@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, pending } from './test/helpers.tsx'
+import { jumpTo } from './test/LocationProbe.tsx'
 import { lastSocket } from './test/fakeWebSocket.ts'
 import {
   backToConv,
@@ -445,6 +446,54 @@ describe('4.3 ワークスペースの切り替え', () => {
     act(() => (wsItem('ワークスペースを作る') as HTMLElement).focus())
     await s.user.tab()
     await waitFor(() => expect(wsItem('ワークスペースを作る')).toBeNull())
+  })
+
+  // 同じ一覧の画面のまま移った（同じワークスペースへの通知・戻る）。一覧の画面は作り直されないので、部品が自分で閉じる（U-05 ④）。
+  it('開いたまま、同じ一覧の画面のまま移った（通知）ら閉じ、一覧の中にあったフォーカスは名前のボタンへ（Q-335）', async () => {
+    const s = begin('/w/3')
+    await waitKind('list')
+    await openWsList(s)
+    act(() => (wsItem('ワークスペースを作る') as HTMLElement).focus())
+    await pushTo('/w/3')
+    await waitFor(() => expect(wsItem('ワークスペースを作る')).toBeNull())
+    expect(switchButton()).toHaveFocus()
+    expect(switchButton()).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('開いたまま、同じ一覧の画面のまま「戻る」で移ったら閉じる（フォーカスが名前のボタンにあれば、そのまま）', async () => {
+    const s = begin(['/w/3', '/w/3'], { index: 1 })
+    await waitKind('list')
+    await openWsList(s)
+    act(() => (switchButton() as HTMLElement).focus())
+    await browserBack()
+    await waitFor(() => expect(wsItem('ワークスペースを作る')).toBeNull())
+    expect(switchButton()).toHaveFocus()
+  })
+
+  // 履歴を置きかえるだけの移り方（幅が変わって URL を直す・印を付け直す、など）は、人が移ったのではないので閉じない（useCloseOnMove）。
+  it('開いたまま、履歴を置きかえるだけの移り方（REPLACE）が起きても、閉じない', async () => {
+    const s = begin('/w/3')
+    await waitKind('list')
+    await openWsList(s)
+    act(() => (wsItem('ワークスペースを作る') as HTMLElement).focus())
+    await act(async () => {
+      jumpTo('/w/3', undefined, true)
+    })
+    await settleFor()
+    expect(wsItem('ワークスペースを作る')).not.toBeNull()
+    expect(wsItem('ワークスペースを作る')).toHaveFocus()
+  })
+
+  it('ほかのワークスペースを選んだら、閉じて移る。フォーカスは body に落ちない（Q-335）', async () => {
+    const s = begin('/w/3')
+    await waitKind('list')
+    await openWsList(s)
+    await s.user.click(wsItem(/^デザイン/) as HTMLElement)
+    await loc('/w/4')
+    await waitKind('list')
+    expect(wsItem('ワークスペースを作る')).toBeNull()
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body))
+    expect(document.activeElement?.isConnected).toBe(true)
   })
 
   it('開いている間に、ワークスペースの一覧が変わった（ほかのタブで入った）ら、その場で直す', async () => {

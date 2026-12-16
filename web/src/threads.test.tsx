@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { at, ch, connect, hangUntilAbort, networkDown, push, server500, stubNarrowScreen } from './test/editWorld.tsx'
-import { currentLocation, json, renderApp } from './test/helpers.tsx'
+import { browserBack, currentLocation, json, pending, renderApp } from './test/helpers.tsx'
 import { pressBack } from './test/LocationProbe.tsx'
 import {
   DELETE,
@@ -1484,5 +1484,52 @@ describe('CH：チャンネルが削除されたとき、スレッドの列も�
     // 列は、一覧からチャンネルが消えた時点で消える。全員のチャンネルへ移る（場所が変わる）のは、そのあと。
     // 列が消えた直後に場所を待たずに見ると、PC が重いときに間に合わず落ちた（2026-12-11、列 1 の全体のテスト）。
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+  })
+})
+
+describe('返信の削除の返事を待つ間に、スレッドの列が閉じた（U-02・Q-333）', () => {
+  // スレッドの列（MessagePane）は「戻る」で消える。返事はもう列のない所に届くので、ワークスペースの画面の知らせの枠に出す。
+  const mine = () => [...trange(1, 3), rep(1001, 2, { user: taroUser }), rep(1002, 2, { user: jiroUser })]
+
+  async function deleteThenBack(user: User) {
+    const w = await open({ messages: mine() })
+    await openOf(user)
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=2'))
+    await findReplyRowWith('返信1001')
+    const waiting = pending()
+    w.on('POST /api/workspaces/3/conversations/7/messages/1001/delete', waiting.handler)
+    await user.click(await actionButton(user, replyRowWith('返信1001'), '削除'))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '削除する' }))
+    await waitFor(() => expect(w.callsTo(DELETE)).toHaveLength(1))
+    await browserBack()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    return waiting
+  }
+
+  it('失敗：ワークスペースの画面の知らせの枠に「#general のメッセージを削除できませんでした。…」と「閉じる」を出す', async () => {
+    const user = userEvent.setup()
+    const waiting = await deleteThenBack(user)
+    const focused = document.activeElement
+
+    waiting.resolve(json(500, { code: 'internal', message: '' }))
+    const text = '#general のメッセージを削除できませんでした。少ししてから、もう一度試してください。'
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    // 移った先から、フォーカスを取り上げない。
+    expect(document.activeElement).toBe(focused)
+    await user.click(screen.getByRole('button', { name: '閉じる' }))
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+  })
+
+  it('成功：知らせは出さない。画面もフォーカスも動かさない', async () => {
+    const user = userEvent.setup()
+    const waiting = await deleteThenBack(user)
+    const focused = document.activeElement
+
+    waiting.resolve(new Response(null, { status: 204 }))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(screen.queryByText(/のメッセージを削除できませんでした/)).not.toBeInTheDocument()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    expect(document.activeElement).toBe(focused)
   })
 })

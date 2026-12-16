@@ -5,8 +5,10 @@ import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import {
   currentLocation,
   json,
+  inertLeft,
   loggedIn,
   pending,
+  reachableOutside,
   renderApp,
   stubServer,
   taro,
@@ -450,6 +452,57 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     expect(screen.getByText(JOIN_NOTICE)).toBeInTheDocument()
     // 押したボタンが消えるので、フォーカスは会話の名前へ（画面設計書。focusScenes.test.tsx の表）。
     await waitFor(() => expect(screen.getByRole('heading', { name: '# random' })).toHaveFocus())
+  })
+
+  it('返事を待つ間に別の会話へ移ったあと、抜けられなかったと分かったら、移った先に「#〇〇 から抜けられませんでした。…」と「閉じる」を出す。フォーカスは動かさない（U-02・Q-333）', async () => {
+    const user = userEvent.setup()
+    const world = makeWorld([general(), random({ member_count: 2 })])
+    const reply = pending()
+    const server = open('/w/3/c/8', world, { [LEAVE(8)]: reply.handler })
+
+    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await waitFor(() => expect(server.count(LEAVE(8))).toBe(1))
+    // 返事の前に、一覧から全員のチャンネルへ移る。
+    const generalLink = await findSideLink('general')
+    await user.click(generalLink)
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    const focused = document.activeElement
+
+    await act(async () => {
+      reply.resolve(json(500, { code: 'internal', message: '' }))
+    })
+    const text = '#random から抜けられませんでした。少ししてから、もう一度試してください。'
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    // 移った先から、連れ戻さない。フォーカスも動かさない。
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    expect(document.activeElement).toBe(focused)
+
+    await user.click(screen.getByRole('button', { name: '閉じる' }))
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+    // 押した「閉じる」は消える。フォーカスは今の画面の見出しへ（画面設計書 4.4）。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '# general' })).toHaveFocus())
+  })
+
+  it('返事を待つ間に別の会話へ移ったあと、抜けられたら、移った先は動かさず、一覧の表示にだけ出す（U-02）', async () => {
+    const user = userEvent.setup()
+    const world = makeWorld([general(), random({ member_count: 2 })])
+    const reply = pending()
+    const server = open('/w/3/c/8', world, { [LEAVE(8)]: reply.handler })
+
+    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await waitFor(() => expect(server.count(LEAVE(8))).toBe(1))
+    await user.click(await findSideLink('general'))
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    const focused = document.activeElement
+
+    await act(async () => {
+      reply.resolve(json(200, {}))
+    })
+    await settle()
+    expect(screen.queryByText(/から抜けられませんでした/)).not.toBeInTheDocument()
+    expect(screen.queryByText('チャンネルから抜けました。')).not.toBeInTheDocument()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+    expect(document.activeElement).toBe(focused)
   })
 
   it('プライベートは「#〇〇 から抜けますか？ …」を出す。「やめる」で閉じ、leave は呼ばれない（場面 8）', async () => {
@@ -1408,5 +1461,25 @@ describe('直しの再レビューで足した', () => {
     await settle()
     expect(document.activeElement?.textContent ?? '').toContain('general')
     expect(screen.getByText('#random は削除されました')).not.toHaveFocus()
+  })
+})
+
+// 後ろを暗くした窓を開いている間、後ろの画面は読み上げ・Tab・押しで届かない（inert）。閉じたら inert は残さない（U-05 ⑥・Q-336）。
+describe('メンバーの窓を開いている間、後ろの画面は inert（U-05 ⑥・Q-336）', () => {
+  it('窓の外の文字と押せるもの（見出しの行・メッセージ・一覧）は、全部 inert の中。Esc で閉じたら inert は残らず、「メンバー 〇 人」へ戻る', async () => {
+    const user = userEvent.setup()
+    const world = makeWorld([general(), design()])
+    world.members.set(9, { members: [taro, jiro], candidates: [saburo] })
+    open('/w/3/c/9', world)
+
+    await user.click(await screen.findByRole('button', { name: memberText(2) }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/佐藤 三郎/)
+    expect(reachableOutside(dialog)).toEqual([])
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(inertLeft()).toBe(0)
+    expect(screen.getByRole('button', { name: memberText(2) })).toHaveFocus()
   })
 })

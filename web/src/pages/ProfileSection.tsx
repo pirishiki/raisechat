@@ -9,7 +9,7 @@
 // 保存前のアップロードは 1 人 1 つで、新しいアップロードが終わるとサーバーが前のものを消す（Q-207）。
 // 保存しないで離れるとき・「画像を外す」のときは、使わなくなったアップロードを消すよう頼む。
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useBlocker } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
@@ -24,12 +24,15 @@ import {
   type ProfileChanges,
 } from '../api/profiles.ts'
 import { Avatar } from '../components/Avatar.tsx'
+import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRoster } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFilePicker } from '../lib/useFilePicker.ts'
+import { releaseAllPlaceClaims } from '../lib/useOncePerPlace.ts'
 import { useRealtime } from '../realtime/context.ts'
 
 // 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
@@ -142,10 +145,7 @@ function sameAvatar(a: AvatarDraft, b: AvatarDraft): boolean {
   return a.kind !== 'upload' || (b.kind === 'upload' && a.id === b.id)
 }
 
-
-// onStay：保存していない変更の確かめで「残る」を押した（移るのを取りやめた）ときに呼ぶ。
-// 押したリンクの 2 回押しの見張り（U-01）を空にして、また押せるようにするため。
-export function ProfileSection({ user, onStay }: { user: User; onStay?: () => void }) {
+export function ProfileSection({ user }: { user: User }) {
   const roster = useRoster()
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
@@ -184,9 +184,8 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
   const nameRef = useRef<HTMLInputElement | null>(null)
   const textRef = useRef<HTMLInputElement | null>(null)
   const emojiRef = useRef<HTMLButtonElement | null>(null)
-  const fileRef = useRef<HTMLInputElement | null>(null)
+  const picker = useFilePicker()
   const fileButtonRef = useRef<HTMLButtonElement | null>(null)
-  const leaveTextRef = useRef<HTMLParagraphElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
   const ids = useId()
 
@@ -366,19 +365,13 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
     }
   }, [blocker, saving, dirty])
 
-  // 確かめを開いたら、フォーカスを確かめの文へ。
-  useEffect(() => {
-    if (leaving) {
-      leaveTextRef.current?.focus()
-    }
-  }, [leaving])
-
   function closeLeave() {
     if (blocker.state !== 'blocked') {
       return
     }
     blocker.reset()
-    onStay?.()
+    // 止めた移動を始めた部品（戻るのリンクなど）の「押した」の覚えを、全部消す（また押せるように。U-01）。
+    releaseAllPlaceClaims()
     const target = leaveFromRef.current
     leaveFromRef.current = null
     // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。
@@ -399,10 +392,10 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
     blocker.proceed()
   }
 
-  function onLeaveKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-      e.preventDefault()
-      e.stopPropagation()
+  // 確かめを閉じる。「残る」・Esc は closeLeave（止めた移動を取りやめ、押したものへフォーカスを戻す）。
+  // 画面ごと移った（'move'）ときは、もう止めた移動が済んでいて、確かめは画面から消える。何もしない。
+  function onLeaveClose(reason: ConfirmCloseReason) {
+    if (reason !== 'move') {
       closeLeave()
     }
   }
@@ -471,13 +464,10 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
     })
   }
 
-  function onFileChange() {
-    const input = fileRef.current
-    const file = input?.files?.[0]
-    if (input !== null) {
-      // 同じファイルをもう一度選んでも、変わったと分かるよう空にする。
-      input.value = ''
-    }
+  function onFileChange(input: HTMLInputElement) {
+    const file = input.files?.[0]
+    // 同じファイルをもう一度選んでも、変わったと分かるよう空にする。
+    input.value = ''
     if (file === undefined) {
       return
     }
@@ -503,7 +493,8 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
       setUpload({ status: 'idle' })
       return
     }
-    fileRef.current?.click()
+    // ファイルを選ぶ窓。開いている間の 2 回目の押しは何もしない（U-05 ②・Q-316）。
+    picker.open()
   }
 
   function removeImage() {
@@ -710,12 +701,12 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
             )}
           </div>
           <input
-            ref={fileRef}
+            ref={picker.inputRef}
             type="file"
             accept="image/jpeg,image/png,image/webp"
             hidden
             tabIndex={-1}
-            onChange={onFileChange}
+            onChange={(e) => onFileChange(e.currentTarget)}
           />
           {saving && (
             <p id={avatarWaitId} className="sub">
@@ -845,21 +836,19 @@ export function ProfileSection({ user, onStay }: { user: User; onStay?: () => vo
       )}
 
       {/* 保存しないで離れるときの確かめ（「保存する」の上。S-08） */}
-      {leaving && (
-        <div className="invite-confirm" onKeyDown={onLeaveKeyDown}>
-          <p ref={leaveTextRef} tabIndex={-1}>
-            {TEXT.leaveConfirm}
-          </p>
-          <div className="invite-actions">
-            <button type="button" className="danger" onClick={confirmLeave}>
-              移る
-            </button>
-            <button type="button" className="secondary" onClick={closeLeave}>
-              残る
-            </button>
-          </div>
-        </div>
-      )}
+      <ConfirmBox
+        open={leaving}
+        question={TEXT.leaveConfirm}
+        actLabel="移る"
+        cancelLabel="残る"
+        onAct={confirmLeave}
+        onClose={onLeaveClose}
+        // 戻し先は closeLeave が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
+        // ここは、それが済まなかったときの見出し。
+        returnFocus={() => headingRef.current}
+        // 同じ画面のまま移って閉じ、行き場がなくなったら「プロフィール」の見出しへ（Q-335）。
+        onMoveFocusLost={() => headingRef.current?.focus()}
+      />
 
       {/* 5. 保存する */}
       {saveError !== null && (
