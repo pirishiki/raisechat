@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -1817,6 +1818,16 @@ function WorkspaceView({
     )
   } else if (state.status === 'loading') {
     // スマホの幅では、上に「ワークスペースを選ぶ」（読めなかったときと同じ名前 pick で置き、ボタンを作り直さない。4.1）。
+    // スマホの幅では、一覧の場所に薄い仮の行（L-24）。PC の幅は文のまま（一覧の列はまだ出さない。Q-349）。
+    const workspaceLoadingMessage = narrow ? (
+      <div className="ws-loading-list">
+        <LoadingSkeleton kind="list" />
+      </div>
+    ) : (
+      <p role="status" className="sub">
+        読み込んでいます…
+      </p>
+    )
     content = retrying ? (
       // 「もう一度試す」を押したあと。下の「読めなかった」と同じ形（文 message とボタン retry）にして、
       // React が同じボタンをそのまま使うようにする（フォーカスがボタンに残る）。
@@ -1824,9 +1835,7 @@ function WorkspaceView({
         <Fragment key="pick">{pickWorkspace}</Fragment>
         <Fragment key="main">
           <section className="ws-main ws-notice">
-            <p key="message" role="status" className="sub">
-              読み込んでいます…
-            </p>
+            <Fragment key="message">{workspaceLoadingMessage}</Fragment>
             <button key="retry" type="button" className="secondary" onClick={retry} aria-disabled="true">
               読み込んでいます…
             </button>
@@ -1838,9 +1847,7 @@ function WorkspaceView({
         <Fragment key="pick">{pickWorkspace}</Fragment>
         <Fragment key="main">
           <section className="ws-main ws-notice">
-            <p key="message" role="status" className="sub">
-              読み込んでいます…
-            </p>
+            <Fragment key="message">{workspaceLoadingMessage}</Fragment>
           </section>
         </Fragment>
       </Slots>
@@ -2152,14 +2159,14 @@ function WorkspaceView({
         </section>
       )
     } else {
-      // サーバーに確かめている途中。
+      // サーバーに確かめている途中。会話の列の読み込み中と同じ薄い仮の行を出す（確かめのあとの読み込みとの間に、文をはさまない。Q-349）。
       main = (
         <section className="ws-main ws-notice" ref={mainRef} tabIndex={-1}>
           <Fragment key="notices">{mainNotices}</Fragment>
           <Fragment key="back">{backRow}</Fragment>
-          <p key="message" role="status" className="sub">
-            読み込んでいます…
-          </p>
+          <Fragment key="message">
+            <LoadingSkeleton kind="conversation" />
+          </Fragment>
         </section>
       )
     }
