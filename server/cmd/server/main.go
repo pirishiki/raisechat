@@ -133,6 +133,8 @@ func run() error {
 		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), messageService, invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: readHeaderWait,
+		// net/http が自分で書く記録（パニック・接続の失敗）から、相手の IP アドレスを伏せる（Q-375）。
+		ErrorLog: reqctx.NewServerErrorLog(),
 	}
 
 	// 待ち受けは別の流れで動かし、こちらは「止める合図」と「待ち受けの失敗」のどちらかを待つ。

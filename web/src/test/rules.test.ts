@@ -357,7 +357,9 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
 
 // 画面のコード（.ts・.tsx。テストを除く）と、設計書・サーバーのコードを、文字のまま全部読む。
 const screenSources = import.meta.glob<string>(
-  ['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**'],
+  // policy/policyDoc.ts は外す：本文の読み取りの間違いの知らせ（本文を直す人向け。テストが落ちたときに出る）だけで、画面には出さない
+  // （機能定義書の「2.2 画面に出す文」の「ポリシー・規約の本文」の行）。
+  ['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../policy/policyDoc.ts'],
   { query: '?raw', import: 'default', eager: true },
 )
 const designDocs = import.meta.glob<string>(
@@ -558,10 +560,30 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
     expect(server.size).toBeGreaterThanOrEqual(62)
   })
 
+  // 文の切れ端（リンクにはさまれて切れた文など）は、短くてどこにでも出るので、決まったファイルの中だけで許す。
+  // ほかのファイルに同じ切れ端が出たら、許さない（「と」だけの文を、どの画面でも素通りさせないため）。
+  const allowedFragments: Record<string, { file: string; why: string }> = {
+    '登録すると、': {
+      file: 'components/PolicyLinks.tsx',
+      why: '同意の一文の頭。間の「利用規約」「プライバシーポリシー」がリンクなので、文が切れて拾われる（一文全体は画面設計書 S-01・機能定義書 A-20 にそのまま書いてある）',
+    },
+    'と': { file: 'components/PolicyLinks.tsx', why: '同じく、同意の一文の、2 つのリンクの間の字' },
+  }
+  const fragmentFiles = (text: string) =>
+    Object.entries(screenSources)
+      .filter(([, code]) => screenTexts(code, '').includes(text))
+      .map(([path]) => path.replace(/^(\.\.\/)+/, ''))
+
+  it('文の切れ端は、許したファイルの中だけにある', () => {
+    for (const [text, { file }] of Object.entries(allowedFragments)) {
+      expect(fragmentFiles(text), `「${text}」を出すファイル`).toEqual([file])
+    }
+  })
+
   it('画面の文とサーバーの文は、全部、設計書にある（ないものは、設計書に書くか、上の一覧に理由を書く）', () => {
     const missing: string[] = []
     for (const [text, path] of [...screen, ...server]) {
-      if (allowed[text] === undefined && !inDocs(text)) {
+      if (allowed[text] === undefined && allowedFragments[text] === undefined && !inDocs(text)) {
         missing.push(`${path.replace(/^(\.\.\/)+/, '')}: ${text}`)
       }
     }

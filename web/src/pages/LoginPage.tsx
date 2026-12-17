@@ -8,6 +8,7 @@ import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, markAutoJoin } from '../lib/invite.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
+import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -171,6 +172,7 @@ export function LoginPage() {
           新規登録
         </Link>
       </p>
+      <PolicyLinks />
     </main>
   )
 }

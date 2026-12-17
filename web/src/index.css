@@ -1862,6 +1862,21 @@ button.danger-text {
     padding-block: calc((44px - 1em) / 2);
   }
 
+  /* ポリシー・規約の本文の中のリンクも、本文の中のリンクと同じ決まりにする（箱にすると、長い段落の行の高さが崩れる。S-09・S-10）。
+     出口の行と目次のリンクは、上の「段落の中のリンク」の決まり（箱・44px）のまま。 */
+  .policy-page > p:not(.policy-exits) a,
+  .policy-page li:not(.policy-toc li) a,
+  .policy-page td a {
+    display: inline;
+    padding: calc((44px - 1em) / 2) 0;
+  }
+
+  /* 目次のリンクも、押せる高さを 44px 以上にする（段落の中のリンクと同じ決まり。目次は箇条書きなので、上の決まりに入らない）。 */
+  .policy-toc a {
+    display: inline-block;
+    padding: 12px 4px;
+  }
+
   /* 1 画面に 1 つずつ出す（画面設計書 4.1）。一覧の画面では、一覧の列を横いっぱいに使う。
      ほかの画面では、一覧の列は hidden で隠れている（下の .ws-list[hidden]）。 */
   /* スマホの幅の一覧の画面（4.1）：列全体を 1 つにまとめてスクロールし、チャンネルの一覧は伸ばさない
@@ -2772,4 +2787,84 @@ mark.search-hit {
   :root :is(input, textarea, select):not([type='checkbox']):not([type='radio']) {
     font-size: 16px;
   }
+}
+
+/* プライバシーポリシー・利用規約（S-09・S-10）。本文は最大 720px で真ん中。スマホの幅では左右に 16px（Q-357）。 */
+.policy-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  /* 長い英字（メールアドレスなど）も、入りきらなければ折り返す（ページを横に広げない）。 */
+  overflow-wrap: anywhere;
+}
+
+.policy-page h1 {
+  font-size: 22px;
+  margin: 16px 0 8px;
+}
+
+.policy-page h2 {
+  font-size: 18px;
+  margin: 32px 0 8px;
+}
+
+.policy-page h3 {
+  font-size: 15px;
+  margin: 24px 0 8px;
+}
+
+.policy-page p,
+.policy-page ul,
+.policy-page ol {
+  margin: 8px 0;
+}
+
+.policy-page code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+}
+
+.policy-exits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.policy-toc {
+  margin: 16px 0;
+  padding: 8px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.policy-toc ul {
+  padding-left: 20px;
+}
+
+/* 表は、入りきらなければ表だけを横に動かす。 */
+.policy-table {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.policy-table table {
+  border-collapse: collapse;
+  min-width: 100%;
+}
+
+.policy-table th,
+.policy-table td {
+  border: 1px solid var(--line-strong);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  /* 表のます目の中は、ふつうに折り返す（anywhere だと 1 文字ずつの細い列になるため）。 */
+  overflow-wrap: normal;
+  min-width: 6em;
+}
+
+/* ログインの画面・自分の設定の、2 つのリンクの間を少し空ける（1 つのリンクに見えないように）。 */
+.policy-links a + a {
+  margin-left: 8px;
 }

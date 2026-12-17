@@ -498,7 +498,11 @@ func TestWatchInfoRecordShape(t *testing.T) {
 			lg := testlog.Capture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			rec := serve(reqctx.Watch(writerOf(beforeWrite, c.status, cancel, nil)), ctx, c.method, c.path)
+			// 本物と同じく行き先の表（ServeMux）を通す（記録の道は、表が入れる呼び出しの形で合言葉を伏せるため。Q-367）。
+			// 形は道そのもの（変わる値がない）なので、道はそのまま記録に出る。
+			mux := http.NewServeMux()
+			mux.Handle(c.method+" "+c.path, writerOf(beforeWrite, c.status, cancel, nil))
+			rec := serve(reqctx.Watch(mux), ctx, c.method, c.path)
 			if rec.Code != 499 {
 				t.Fatalf("返事 = %d", rec.Code)
 			}

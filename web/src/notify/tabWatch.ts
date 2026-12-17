@@ -31,6 +31,32 @@ export function thisTabWatched(): boolean {
 const others = new Map<string, number>()
 let running = 0
 let stopBoard: (() => void) | null = null
+// 心拍を休ませている数（ポリシー・規約のページ。Q-352）と、休みが変わったときに送り直す関数。
+let paused = 0
+let recheck: ((always: boolean) => void) | null = null
+
+// このタブが見られていても、ほかのタブに「見られている」と送らない（ポリシー・規約のページ。Q-352）。
+// そのページは通知を出さないので、ほかのタブの通知を止めると、メンションが届いても誰も知らせない。
+// 返る関数で元に戻す。何度呼んでも、最後の 1 つが戻したときに送り直す。
+export function pauseTabWatch(): () => void {
+  paused += 1
+  // 見られているかに関わらず、すぐ「見られていない」を送る（ほかのタブが前に受け取った心拍を、期限を待たずに忘れさせる）。
+  recheck?.(true)
+  let resumed = false
+  return () => {
+    if (resumed) {
+      return
+    }
+    resumed = true
+    paused -= 1
+    recheck?.(false)
+  }
+}
+
+// ほかのタブに「見られている」と送ってよい状態か（見られていて、休ませていない）。
+function sendWatched(): boolean {
+  return paused === 0 && thisTabWatched()
+}
 
 // 知らせ合いを始める。返る関数で止める。何度呼んでも線は 1 本（最後の 1 つが止めたときに閉じる）。
 export function startTabWatch(): () => void {
@@ -71,7 +97,7 @@ function openBoard(): () => void {
 
   // 見られているかが変わったら、すぐ送る。見られている間は、心拍も送る。
   function check() {
-    const now = thisTabWatched()
+    const now = sendWatched()
     if (now !== last || now) {
       post(now)
     }
@@ -98,7 +124,7 @@ function openBoard(): () => void {
   window.addEventListener('blur', onChange)
   window.addEventListener('pagehide', onLeave)
   const timer = setInterval(() => {
-    if (thisTabWatched()) {
+    if (sendWatched()) {
       post(true)
       last = true
     } else if (last) {
@@ -107,9 +133,20 @@ function openBoard(): () => void {
       last = false
     }
   }, WATCH_HEARTBEAT_MS)
-  check()
+  recheck = (always) => {
+    if (always) {
+      last = sendWatched()
+      post(last)
+      return
+    }
+    check()
+  }
+  // 休ませている部品（ポリシーのページ）は、子の部品なので、知らせ合いを始める（App）より先に休ませることがある。
+  // そのときも、開いてすぐ「見られていない」を送る。
+  recheck(paused > 0)
 
   return () => {
+    recheck = null
     clearInterval(timer)
     document.removeEventListener('visibilitychange', onChange)
     window.removeEventListener('focus', onChange)
