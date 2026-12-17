@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint --deny-warnings",
     "test": "vitest run",
+    "check:release": "node scripts/check-release.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

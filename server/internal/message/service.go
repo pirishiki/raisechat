@@ -635,13 +635,17 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	// 返信先だけが違う送信も、別の送信として断る（前の返信を返すと、今送った文が黙って捨てられる。Q-122）。
 	// 添付の組も、今の組ではなく、最初に送ったときの組と比べる（編集で足し外ししたあとでも同じ送信と分かる。Q-188）。
 	// どちらも小さい順に並べてある。
+	// もう消されている。消したときに本文の指紋も消した（Q-370）ので、本文・添付は比べられない。
+	// 会話・返信先が同じなら、同じ送信が消されたものとして扱う（送れたことにしない・入れ直しもしない）。
+	if sent.Message.Deleted {
+		if prevConversationID != conversationID || sent.Message.ParentID != parentID {
+			return Sent{}, ErrClientKeyMismatch
+		}
+		return Sent{}, ErrMessageDeleted
+	}
 	if prevConversationID != conversationID || sent.Message.ParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) ||
 		!slices.Equal(sentAttachments, attachmentIDs) {
 		return Sent{}, ErrClientKeyMismatch
-	}
-	// 同じ送信だが、もう消されている。消したものを、送れたことにしない（入れ直しもしない）。
-	if sent.Message.Deleted {
-		return Sent{}, ErrMessageDeleted
 	}
 	// 2 回目の送信の返事でも、今のリアクションを返す（返事の形で行を置き換える画面が、付いたものを消さないように。F-17）。
 	one := []Message{sent.Message}

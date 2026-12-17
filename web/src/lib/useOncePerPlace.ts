@@ -47,3 +47,10 @@ export function useOncePerPlace() {
 export function isPlainLeftClick(event: MouseEvent<HTMLElement>) {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 }
+
+// ダブルクリックの 2 回目か（ブラウザが数える、続けて押した回数。キーボードの Enter は 0）。
+// 1 回目で移った先が、同じ場所に同じ部品（リンク）を出すと、2 回目は新しい場所での 1 回目に見え、claim() では止まらない
+// （ポリシーのページの目次・もう片方のページのリンク。S-09・S-10）。そういう部品は、2 回目を何もしないで捨てる。
+export function isRepeatedClick(event: MouseEvent<HTMLElement>) {
+  return event.detail > 1
+}

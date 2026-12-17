@@ -11,6 +11,7 @@ import { InvitePage } from './pages/InvitePage.tsx'
 import { LoginPage } from './pages/LoginPage.tsx'
 import { MePage } from './pages/MePage.tsx'
 import { NewWorkspacePage } from './pages/NewWorkspacePage.tsx'
+import { PolicyLayout, PolicyPage } from './pages/PolicyPage.tsx'
 import { SignupPage } from './pages/SignupPage.tsx'
 import { WorkspacePage } from './pages/WorkspacePage.tsx'
 import { WorkspaceSettingsPage } from './pages/WorkspaceSettingsPage.tsx'
@@ -182,6 +183,12 @@ function WorkspaceSettingsRoute() {
 export function AppRoutes() {
   return (
     <Routes>
+      {/* プライバシーポリシー（S-09）・利用規約（S-10）。誰でも開け、ログインの確かめを見ない（Q-289）。
+          ログインしている人も移さないので、「ログインしていない人だけ」「ログインが要る」のどちらの枠にも入れない。 */}
+      <Route element={<PolicyLayout />}>
+        <Route path="/privacy" element={<PolicyPage key="privacy" page="privacy" />} />
+        <Route path="/terms" element={<PolicyPage key="terms" page="terms" />} />
+      </Route>
       <Route
         path="/login"
         element={
