@@ -379,8 +379,9 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if t.authorID != userID && !(ownerID == userID && t.kind == "channel") {
 		return Deleted{}, ErrNotAllowed
 	}
+	// 最初に送った本文の指紋も消す（短い本文は指紋から当てられるため。Q-370。DB の決まりが消し忘れを断る）。
 	if _, err := tx.Exec(ctx,
-		`UPDATE messages SET body = '', deleted_at = clock_timestamp(), change_seq = $2, mentions_channel = false WHERE id = $1`,
+		`UPDATE messages SET body = '', sent_body_sha256 = NULL, deleted_at = clock_timestamp(), change_seq = $2, mentions_channel = false WHERE id = $1`,
 		messageID, t.change); err != nil {
 		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}

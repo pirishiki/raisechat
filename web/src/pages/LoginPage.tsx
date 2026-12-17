@@ -12,6 +12,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
+import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -201,6 +202,7 @@ export function LoginPage() {
           新規登録
         </OnceLink>
       </p>
+      <PolicyLinks />
     </main>
   )
 }

@@ -19,6 +19,7 @@ import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
+import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
 // ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は一番上に足した。
@@ -65,6 +66,8 @@ export function MePage({ user }: { user: User }) {
           <LogoutButton />
         </div>
         <LeaveList userId={user.id} />
+        {/* 新しいタブで開くので、このタブの URL は変わらず、保存しないで移るときの確かめも出ない（Q-353）。 */}
+        <PolicyLinks />
       </section>
     </main>
   )

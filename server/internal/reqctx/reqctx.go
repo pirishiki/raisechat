@@ -156,8 +156,11 @@ func Watch(next http.Handler) http.Handler {
 		st := &state{req: r.Context()}
 		ctx := context.WithValue(r.Context(), stateKey, st)
 		ww := &watchWriter{w: w, req: r.Context(), ctx: ctx}
-		next.ServeHTTP(ww, r.WithContext(ctx))
-		ww.finish(r)
+		// 行き先の表（ServeMux）は、渡された呼び出しに形（Pattern）を書きこむ。記録で合言葉を伏せるのに使うので、
+		// 渡したほうの呼び出しで finish する（元の r には形が入らない）。
+		inner := r.WithContext(ctx)
+		next.ServeHTTP(ww, inner)
+		ww.finish(inner)
 	})
 }
 
@@ -322,11 +325,11 @@ func (ww *watchWriter) finish(r *http.Request) {
 	}
 	switch {
 	case ww.writeFailed:
-		slog.Info(msgWriteFailed, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+		slog.Info(msgWriteFailed, "method", r.Method, "path", LogPath(r), "status", ww.status)
 	case ww.replaced:
-		slog.Info(msgCancelled, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+		slog.Info(msgCancelled, "method", r.Method, "path", LogPath(r), "status", ww.status)
 	case gone && ww.status >= 400 && ww.status < 500:
 		// 断りを書いたあとに打ち切られた（番号はそのまま）。断りには重い記録がないので、打ち切りを Info で残す。
-		slog.Info(msgCancelled, "method", r.Method, "path", r.URL.Path, "status", ww.status)
+		slog.Info(msgCancelled, "method", r.Method, "path", LogPath(r), "status", ww.status)
 	}
 }

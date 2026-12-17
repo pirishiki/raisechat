@@ -11,6 +11,7 @@ import { carryNext, destinationAfterLogin } from '../lib/next.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { PolicyConsent } from '../components/PolicyLinks.tsx'
 
 // サーバーが返す、入力の名前。
 type FieldName = 'login_id' | 'display_name' | 'password'
@@ -231,6 +232,8 @@ export function SignupPage() {
           </p>
         </div>
 
+        {/* 同意の一文（Q-350）。リンクは新しいタブで開くので、送っている間も押せ、登録はそのまま続く。 */}
+        <PolicyConsent />
         {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
             フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
         <button type="submit" className="primary" aria-disabled={submitting}>
