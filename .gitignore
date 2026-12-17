@@ -16,3 +16,6 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 速さを測った結果（DB 設計書の 7.5。手元の PC の数字なので入れない。まとめは 7.6 に書く）
+server/bench-results/
