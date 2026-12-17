@@ -6,6 +6,8 @@ import { countLabel, useUnread } from '../unread/context.ts'
 import { otherWorkspaceSummary, summarySuffix } from './badges.ts'
 import { useWorkspaces } from './context.ts'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
+import { OnceLink } from '../components/OnceLink.tsx'
+import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 
@@ -222,9 +224,10 @@ export function WorkspaceSwitcher({
               })}
             </ul>
           )}
-          <Link to="/workspaces/new" className="ws-switcher-new">
+          {/* 印（fromWorkspace）を付ける。S-04 の「戻る」が、履歴を 1 つ戻れば、ここへ帰れると分かるように（Q-304）。 */}
+          <OnceLink to="/workspaces/new" state={FROM_WORKSPACE_STATE} className="ws-switcher-new">
             ワークスペースを作る
-          </Link>
+          </OnceLink>
         </div>
       )}
     </div>

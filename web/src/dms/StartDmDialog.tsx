@@ -6,6 +6,9 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
@@ -47,6 +50,11 @@ export function StartDmDialog({
   const startingRef = useRef(false)
 
   const aliveRef = useAliveRef()
+  // 返事を待つ間に画面ごと移ったか（窓は閉じる）を見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
   const currentRef = useRef<AbortController | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -127,20 +135,37 @@ export function StartDmDialog({
     startingRef.current = true
     setStartingId(person.id)
     setError(null)
+    const stillHere = takeTicket()
+    // 窓が閉じた・画面ごと移ったか（どちらも、窓の中には出せない）。
+    const away = () => !aliveRef.current || !stillHere()
+    const awayKey = `start-dm:${workspaceId}:${person.id}`
+    const awayLead = `${person.displayName}さんとの DM を始められませんでした。`
     try {
       const result = await startDm(workspaceId, person.id)
-      if (!aliveRef.current) {
-        return
-      }
       if (result.ok) {
+        doneAway(awayKey)
+        if (away()) {
+          // 離れたあとに始められた：移さず、一覧に足すだけ（ワークスペースを読み直す。U-02・4.8 操作の表）。
+          onWorkspaceStale()
+          return
+        }
         onStarted(result.data, person)
         return
       }
       const err = result.error
       // not_found：自分が、このワークスペースのメンバーでない（相手がいないときは、どの場合も target_not_member。Q-136）。
+      // 読み直し（後始末）は、離れたあとでも必ず動かす（4.8「返事の結果ごとの決まり」）。
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
         onWorkspaceStale()
+        if (away()) {
+          failAway(awayKey, awayLead, err)
+          return
+        }
         onClose()
+        return
+      }
+      if (away()) {
+        failAway(awayKey, awayLead, err)
         return
       }
       if (err.kind === 'http' && err.code === 'target_not_member') {
@@ -150,7 +175,9 @@ export function StartDmDialog({
       }
       setError(actionErrorMessage(err, START_FAILED))
     } catch {
-      if (aliveRef.current) {
+      if (away()) {
+        failAway(awayKey, awayLead, null)
+      } else {
         setError(START_FAILED)
       }
     } finally {

@@ -5,6 +5,9 @@ import { useAuth } from '../auth/context.ts'
 import { DRAFTS_CHANGED_EVENT, hasUnsentMessages } from '../lib/messageDrafts.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { announceLogout, forgetUserInTab } from '../lib/tabMemory.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 
 const FAILED_MESSAGE = 'ログアウトできませんでした。通信を確かめて、もう一度押してください。'
 
@@ -22,6 +25,11 @@ export function LogoutButton() {
   const logoutButtonRef = useRef<HTMLButtonElement>(null)
   // 確かめを閉じたあと、フォーカスを「ログアウト」へ戻すかどうか（閉じた結果が画面に出てから移す）。
   const returnFocusRef = useRef(false)
+  // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（失敗ならログインしたままなので、
+  // 移った先の画面の共通の枠に出る。画面設計書 4.8「離れたあとの知らせの枠」）。
+  const aliveRef = useAliveRef()
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
 
   // 開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
   // ここで見るのは、送れていなかった分がなくなって、こちらから閉じたときの戻し先だけ。
@@ -100,6 +108,8 @@ export function LogoutButton() {
     setError(null)
     // 送っている間の印。返事より先に、確かめ直しが「ログインしていない」と気づいたときに使う（AuthProvider）。
     setLoggingOut(userId, true)
+    const stillHere = takeTicket()
+    const away = () => !aliveRef.current || !stillHere()
     try {
       const result = await logout()
       // 「ログインしていない」と返ってきたときも、ログアウトできたのと同じ（ほかのタブで先にログアウトしていた）。
@@ -118,13 +128,25 @@ export function LogoutButton() {
       if (!result.ok && result.error.kind === 'http' && result.error.code === 'user_changed') {
         // ほかのタブで、別の人がログインしていた。サーバーは、その人をログアウトさせていない。
         // このあと、外側が確かめ直して、新しい人の画面に作り直す。消さない（ログアウトしていない）。
-        setError(USER_CHANGED_MESSAGE)
+        if (away()) {
+          failAway('logout', 'ログアウトできませんでした。', result.error)
+        } else {
+          setError(USER_CHANGED_MESSAGE)
+        }
         return
       }
       // 失敗したのに「ログアウトしました」と見せない。サーバーには、まだ使える札が残っている。消さない。
-      setError(FAILED_MESSAGE)
+      if (away()) {
+        failAway('logout', 'ログアウトできませんでした。', result.ok ? null : result.error)
+      } else {
+        setError(FAILED_MESSAGE)
+      }
     } catch {
-      setError(FAILED_MESSAGE)
+      if (away()) {
+        failAway('logout', 'ログアウトできませんでした。', null)
+      } else {
+        setError(FAILED_MESSAGE)
+      }
     } finally {
       setLoggingOut(userId, false)
       submittingRef.current = false

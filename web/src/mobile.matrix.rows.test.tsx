@@ -673,16 +673,17 @@ describe('4.8 表 1：ワークスペースの設定（S-07）', () => {
 
   // 注：12-16 に設計書は「新しいオーナーにキックされたら退出の画面」（Q-311・U-09）に変わった。
   // このテストは今の作り（Q-87 の文）を確かめている。作りをそろえる次の PR（要件定義書 L-50）で、退出の画面を確かめる形に直す。
-  it('ワークスペースの設定（S-07） × 退出になった：「オーナーではなくなったため…」と「ワークスペースへ戻る」（S-07 の決まり。Q-87）', async () => {
+  // 2026-12-17 に Q-311 に合わせて直した（前は「オーナーではなくなった」。退出になった人には退出の画面）。
+  it('ワークスペースの設定（S-07） × 退出になった：退出の画面（Q-311）', async () => {
     const s = begin(SETTINGS, { world: { owner: true } })
     await settingsHeading()
     await connect()
     // 本物のサーバーは、メンバーでなくなった人には、メンバーの一覧の読み込みも断る（偽物は 200 で返すので、ここで合わせる）。
     s.mw.w.overrides['GET /api/workspaces/3/members'] = () => json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' })
     s.mw.kickAndNotify(3)
-    expect(await screen.findByText('オーナーではなくなったため、この画面は使えません。')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'ワークスペースへ戻る' })).toBeInTheDocument()
-    // 上の「〇〇 の設定」の見出しは残る（S-07）。設定の中身（チャンネルを作る欄）は消える。
+    expect(await screen.findByRole('heading', { name: /退出になりました/ })).toBeInTheDocument()
+    expect(screen.queryByText('オーナーではなくなったため、この画面は使えません。')).toBeNull()
+    // 設定の中身（チャンネルを作る欄）は消える。
     expect(screen.queryByLabelText(/^名前（1〜50 文字/)).toBeNull()
   })
 

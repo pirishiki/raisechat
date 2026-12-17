@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useSearchParams } from 'react-router'
 import type { User } from './api/auth.ts'
 import { AuthProvider } from './auth/AuthProvider.tsx'
+import { AwayNoticeFrame, AwayNoticeProvider } from './awayNotice/AwayNoticeProvider.tsx'
 import { useAuth } from './auth/context.ts'
 import { Loading, NotFound, Unreachable } from './components/StatusPages.tsx'
 import { readLastPlace } from './lib/lastPlace.ts'
+import { noteScreenTeardown } from './lib/screenTop.ts'
+import { useTrackCurrentPath } from './lib/currentPath.ts'
 import { destinationAfterLogin, loginPathWithNext, safeNext } from './lib/next.ts'
 import { forgetReturnState, readReturnState, saveReturnState } from './lib/returnState.ts'
 import { InvitePage } from './pages/InvitePage.tsx'
@@ -43,7 +46,7 @@ function GuestOnly({ children }: { children: ReactNode }) {
         />
       )
     case 'anonymous':
-      return children
+      return <SignedOutShell>{children}</SignedOutShell>
   }
 }
 
@@ -101,38 +104,93 @@ function RequireAuth({ children }: { children: (user: User) => ReactNode }) {
   }
 }
 
+// ログインしている人の画面の中身が片づけられる（ほかのタブで別の人がログインし、「読み込んでいます…」をはさんで作り直す、など）とき、
+// フォーカスのあった所（前の人の画面の見出しなど）も消える。片づける直前にフォーカスが画面の中にあったら、
+// 次に出た画面の見出しへ移す（フォーカスを迷子にしない。U-06・Q-347）。何も選んでいなかったときは動かさない。
+// 片づけの順は「中の部品の後始末 → 画面の部品を外す」なので、後始末の時点では、フォーカスはまだ元の所にある。
+function BeforeRebuild() {
+  useLayoutEffect(() => () => noteScreenTeardown(), [])
+  return null
+}
+
+// ログインしている人の画面の、共通の外側（線・名簿・ワークスペースの一覧・未読・接続の帯・知らせの枠）。
+// ログインが要る画面（SignedInLayout）と、ログインしている人が開いた招待リンクの画面（S-03。Q-337）が使う。
+function SignedInShell({ user, children }: { user: User; children: ReactNode }) {
+  return (
+    // key に人の番号を渡す。ほかのタブで別の人にログインし直したら、一覧も中の画面も作り直す
+    // （前の人のワークスペース・作りかけの名前を、出したままにしない。F-21）。
+    // RealtimeProvider は、つなぎっぱなしの線（WebSocket）を 1 本張る。これも key が人の番号なので、
+    // 人が変わったら、前の人の線を閉じて、新しい人の線を張り直す（機能定義書の 2.1）。
+    <RealtimeProvider key={user.id} userId={user.id}>
+      {/* 名簿（F-03。Q-199）。名前・アバター・ステータスを出す場所は、どこもここから出す。人が変わったら作り直す。 */}
+      {/* 中を片づける直前のフォーカスを見て、迷子にしない（BeforeRebuild の説明）。 */}
+      <BeforeRebuild />
+      <RosterProvider>
+      <WorkspacesProvider>
+        {/* 未読（F-41）。ワークスペースの印・一覧・タブのタイトル・会話の列が、同じ中身を使う。 */}
+        <UnreadProvider>
+        <div className="signed-in">
+          {/* 線が切れている間だけ出る帯（C-06）。 */}
+          <ConnectionBanner />
+          {/* 返事を待つ間に画面ごと移ったあとに届いた失敗（画面設計書 4.8「離れたあとの知らせの枠」。Q-338）。 */}
+          <AwayNoticeFrame />
+          {/* 本人宛てのメンション・DM のブラウザの通知（F-42）。画面には何も出さない。 */}
+          <BrowserNotifier userId={user.id} />
+          <div className="signed-in-body">{children}</div>
+        </div>
+        </UnreadProvider>
+      </WorkspacesProvider>
+      </RosterProvider>
+    </RealtimeProvider>
+  )
+}
+
 // ログインしたあとの画面の、共通の外側。
 // ログインを確かめ、入っているワークスペースの一覧を読んで、中の画面に配る。
 function SignedInLayout() {
   return (
     <RequireAuth>
       {(user) => (
-        // key に人の番号を渡す。ほかのタブで別の人にログインし直したら、一覧も中の画面も作り直す
-        // （前の人のワークスペース・作りかけの名前を、出したままにしない。F-21）。
-        // RealtimeProvider は、つなぎっぱなしの線（WebSocket）を 1 本張る。これも key が人の番号なので、
-        // 人が変わったら、前の人の線を閉じて、新しい人の線を張り直す（機能定義書の 2.1）。
-        <RealtimeProvider key={user.id} userId={user.id}>
-          {/* 名簿（F-03。Q-199）。名前・アバター・ステータスを出す場所は、どこもここから出す。人が変わったら作り直す。 */}
-          <RosterProvider>
-          <WorkspacesProvider>
-            {/* 未読（F-41）。ワークスペースの印・一覧・タブのタイトル・会話の列が、同じ中身を使う。 */}
-            <UnreadProvider>
-            <div className="signed-in">
-              {/* 線が切れている間だけ出る帯（C-06）。 */}
-              <ConnectionBanner />
-              {/* 本人宛てのメンション・DM のブラウザの通知（F-42）。画面には何も出さない。 */}
-              <BrowserNotifier userId={user.id} />
-              <div className="signed-in-body">
-                <Outlet context={user} />
-              </div>
-            </div>
-            </UnreadProvider>
-          </WorkspacesProvider>
-          </RosterProvider>
-        </RealtimeProvider>
+        <SignedInShell user={user}>
+          <Outlet context={user} />
+        </SignedInShell>
       )}
     </RequireAuth>
   )
+}
+
+// ログイン前の画面（S-01・S-02・ログインしていない人の S-03）の外側。知らせの枠だけを置く（Q-341）。
+function SignedOutShell({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <AwayNoticeFrame />
+      {children}
+    </>
+  )
+}
+
+// 招待リンクを開いた画面（S-03）。ログインしていない人も開けるので、ログインが要る画面の外に置く。
+// ログインしている人には、ほかの画面と同じ外側を付けて、線をつなぐ（通知・接続の帯・知らせの枠。Q-337）。
+// ログインの状態が替わったら（ほかのタブでログイン・ログアウト・ログイン切れ）、外側を付ける・外すも合わせる
+// （中の画面は作り直す。画面設計書 4.8「S-03 の外側の表」）。
+function InviteRoute() {
+  const { state } = useAuth()
+  if (state.status === 'authenticated') {
+    return (
+      <SignedInShell user={state.user}>
+        <InvitePage />
+      </SignedInShell>
+    )
+  }
+  if (state.status === 'anonymous') {
+    return (
+      <SignedOutShell>
+        <InvitePage />
+      </SignedOutShell>
+    )
+  }
+  // 確かめ中・聞けなかったときは、中の画面が「読み込んでいます」「サーバーに届きません」を出す（外側なし）。
+  return <InvitePage />
 }
 
 // SignedInLayout の中の画面で、ログインしている人を受け取る。
@@ -181,6 +239,8 @@ function WorkspaceSettingsRoute() {
 
 // 画面の行き先の表。
 export function AppRoutes() {
+  // 今の場所を覚える（画面の片づけのあとで、移ったのか作り直されただけかを見分けるため。lib/currentPath.ts）。
+  useTrackCurrentPath()
   return (
     <Routes>
       {/* プライバシーポリシー（S-09）・利用規約（S-10）。誰でも開け、ログインの確かめを見ない（Q-289）。
@@ -206,7 +266,7 @@ export function AppRoutes() {
         }
       />
       {/* 招待リンクを開いた画面（S-03）。ログインしていない人も開けるので、下の「ログインが要る画面」の外に置く。 */}
-      <Route path="/invite/:token" element={<InvitePage />} />
+      <Route path="/invite/:token" element={<InviteRoute />} />
       <Route element={<SignedInLayout />}>
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/workspaces/new" element={<NewWorkspaceRoute />} />
@@ -235,7 +295,10 @@ function App() {
   useEffect(() => startTabWatch(), [])
   return (
     <AuthProvider>
-      <AppRoutes />
+      {/* 離れたあとの知らせ（Q-338・Q-341）。ログイン前の画面どうしを移っても消えないように、行き先の表の外に置く。 */}
+      <AwayNoticeProvider>
+        <AppRoutes />
+      </AwayNoticeProvider>
     </AuthProvider>
   )
 }

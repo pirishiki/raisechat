@@ -1,12 +1,16 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useLocation, useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
+import { OnceLink } from '../components/OnceLink.tsx'
 import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
-import { invitePath, inviteTokenFromNext, markAutoJoin } from '../lib/invite.ts'
+import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
+import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
@@ -46,6 +50,11 @@ export function LoginPage() {
   // submitting（画面の表示用）は、書き換えが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
   const submittingRef = useRef(false)
   const passwordRef = useRef<HTMLInputElement>(null)
+  // 返事を待つ間に、ほかの画面（登録の画面など）へ移ったかを見る札と、そのときの失敗の出し先
+  // （ログイン前の画面の共通の枠。画面設計書 4.8「離れたあとの知らせの枠」・Q-341）。
+  const aliveRef = useAliveRef()
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
 
   // 登録の画面へのリンクにも、戻り先を持ちこす。
   const next = searchParams.get('next')
@@ -53,7 +62,10 @@ export function LoginPage() {
   // 戻り先が、本当に使われるものか（このアプリの中の場所か）。外のサイトなどは無視されるので、知らせも出さない。
   const hasNext = next !== null && safeNext(next) !== HOME_PATH
   // 戻り先が招待リンクなら、そのリンクの文字（招待リンクから来た人）。
-  const inviteToken = inviteTokenFromNext(next)
+  // S-03 でログインが切れて来た人（Q-308・Q-327）は、「招待リンクから来た」の入り方ではないので、招待の扱いをしない
+  // （「そのまま参加する」の印を置かず、「ログインが必要です。…」の知らせを出す。戻り先の招待リンクは、そのまま使う）。
+  const nextToken = inviteTokenFromNext(next)
+  const inviteToken = isInviteRelogin(location.state, nextToken) ? null : nextToken
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -68,6 +80,10 @@ export function LoginPage() {
     flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
     setError(null)
+    const stillHere = takeTicket()
+    const away = () => !aliveRef.current || !stillHere()
+    // 枠の文にパスワードは入れない（サーバーの理由だけ）。
+    const failedAway = (error: Parameters<typeof failAway>[2]) => failAway('login', 'ログインできませんでした。', error)
     try {
       const result = await login(loginId, password)
       if (result.ok) {
@@ -75,7 +91,9 @@ export function LoginPage() {
         // 招待の画面に移る前に、その印を置く。
         // 置くのは、このあと本当に招待の画面へ移るときだけ（「誰の戻り先か」が別の人のものだと、
         // 最初の画面へ移る。そのときに印だけが残ると、あとで同じリンクを開いたときに効いてしまう）。
+        // 離れたあとにログインできたときは、置かない（知らないうちに参加させない。Q-343）。
         if (
+          !away() &&
           inviteToken !== null &&
           destinationAfterLogin(next, searchParams.get('for'), result.data.id) === invitePath(inviteToken)
         ) {
@@ -90,8 +108,16 @@ export function LoginPage() {
         // 確かめている間に状態がまた変わった（ログアウトされた）・確かめられなかったときは、
         // 入力を残したまま、もう一度押してもらう。
         if ((await recheck()) !== 'authenticated') {
-          setError('ログインの状態を確かめられませんでした。もう一度「ログイン」を押してください。')
+          if (away()) {
+            failedAway(null)
+          } else {
+            setError('ログインの状態を確かめられませんでした。もう一度「ログイン」を押してください。')
+          }
         }
+        return
+      }
+      if (away()) {
+        failedAway(result.error)
         return
       }
       setError(errorMessage(result.error))
@@ -102,7 +128,11 @@ export function LoginPage() {
         passwordRef.current?.focus()
       }
     } catch {
-      setError('ログインできませんでした。少ししてから、もう一度試してください。')
+      if (away()) {
+        failedAway(null)
+      } else {
+        setError('ログインできませんでした。少ししてから、もう一度試してください。')
+      }
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -168,9 +198,9 @@ export function LoginPage() {
       <p className="switch">
         {/* state は、招待リンクから来たときの覚え書き（ワークスペースの名前）。登録の画面にも持ちこす。 */}
         はじめての人は{' '}
-        <Link to={signupPath} state={location.state}>
+        <OnceLink to={signupPath} state={location.state}>
           新規登録
-        </Link>
+        </OnceLink>
       </p>
       <PolicyLinks />
     </main>

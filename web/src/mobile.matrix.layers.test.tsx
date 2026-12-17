@@ -1,4 +1,3 @@
-import { nextPrIt } from './test/nextPr.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -39,8 +38,6 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-// 2 つ目の PR で直すまで飛ばす名前の一覧（test/nextPr.ts）を、このファイルの分で使う。
-const itOrNext = nextPrIt('mobile.matrix.layers')
 
 const loc = (path: string) => waitFor(() => expect(currentLocation()).toBe(path))
 
@@ -515,7 +512,7 @@ for (const ov of ALL) {
     // ---- 前の 6 列（ほかのファイルにあるものは、同じ行・同じ列を作らない） ----
     const inOverlays = ['メンバーの窓', '「チャンネルから抜ける」の確かめ', '画像を大きく見る', '絵文字を選ぶ部品（本流の入力欄）'].includes(ov.row)
     if (!inOverlays && ov.row !== '削除などの確かめの窓（メッセージの削除）' && ov.row !== 'ワークスペースの一覧（4.3）' && ov.row !== '「DM を始める」の窓') {
-      itOrNext(`${ov.row} × 広げる：確かめは残す`, async () => {
+      it(`${ov.row} × 広げる：確かめは残す`, async () => {
         await openOv(ov, { narrow: true }).then(async (s) => {
           await s.vp.setNarrow(false)
           // 設定の画面（S-07・S-08）にはワークスペースの列がないので、幅の印は見ない。
@@ -523,21 +520,21 @@ for (const ov of ALL) {
         })
       })
 
-      itOrNext(`${ov.row} × 狭める：確かめは残す（Q-319）`, async () => {
+      it(`${ov.row} × 狭める：確かめは残す（Q-319）`, async () => {
         const s = await openOv(ov, { narrow: false })
         await s.vp.setNarrow(true)
         await waitFor(() => expect(ov.isOpen()).toBe(true))
         await waitFor(() => expect(focusIsInside()).toBe(true))
       })
 
-      itOrNext(`${ov.row} × ブラウザの「戻る」：画面ごと戻り、閉じる`, async () => {
+      it(`${ov.row} × ブラウザの「戻る」：画面ごと戻り、閉じる`, async () => {
         await openOv(ov, { from: '/w/3/c/7' })
         await browserBack()
         await loc('/w/3/c/7')
         await waitFor(() => expect(ov.isOpen()).toBe(false))
       })
 
-      itOrNext(`${ov.row} × ブラウザの「進む」：画面ごと進み、閉じる`, async () => {
+      it(`${ov.row} × ブラウザの「進む」：画面ごと進み、閉じる`, async () => {
         await openOv(ov, { from: '/w/3/c/7' })
         await browserBack()
         await loc('/w/3/c/7')
@@ -547,7 +544,7 @@ for (const ov of ALL) {
         expect(ov.isOpen()).toBe(false)
       })
 
-      itOrNext(`${ov.row} × 退出になった：${ov.outside === true ? '確かめも閉じる（一覧を読み直し、その行が消える）' : '閉じて退出の画面'}`, async () => {
+      it(`${ov.row} × 退出になった：${ov.outside === true ? '確かめも閉じる（一覧を読み直し、その行が消える）' : '閉じて退出の画面'}`, async () => {
         const s = await openOv(ov)
         await connect()
         if (ov.outside === true) {
@@ -561,7 +558,7 @@ for (const ov of ALL) {
         }
       })
 
-      itOrNext(`${ov.row} × ログイン切れ：閉じてログインの画面`, async () => {
+      it(`${ov.row} × ログイン切れ：閉じてログインの画面`, async () => {
         const s = await openOv(ov)
         await connect()
         expireAndNotice(s)
@@ -571,7 +568,7 @@ for (const ov of ALL) {
     }
 
     // ---- 新しい 7 列 ----
-    itOrNext(`${ov.row} × 通知を押した：閉じて会話（ほかから）（4.6。Q-315）`, async () => {
+    it(`${ov.row} × 通知を押した：閉じて会話（ほかから）（4.6。Q-315）`, async () => {
       await openOv(ov)
       await connect()
       await pressNotification({ conversation_id: 9 })
@@ -579,14 +576,14 @@ for (const ov of ALL) {
       await waitFor(() => expect(ov.isOpen()).toBe(false))
     })
 
-    itOrNext(`${ov.row} × つながり直し：開いたまま残る（確かめ・窓・部品は閉じない）`, async () => {
+    it(`${ov.row} × つながり直し：開いたまま残る（確かめ・窓・部品は閉じない）`, async () => {
       await openOv(ov)
       const before = await cutLine()
       await restoreLine(before)
       expect(ov.isOpen()).toBe(true)
     })
 
-    itOrNext(`${ov.row} × ほかのタブでログアウト：閉じてログインの画面（Q-69。戻り先なし）`, async () => {
+    it(`${ov.row} × ほかのタブでログアウト：閉じてログインの画面（Q-69。戻り先なし）`, async () => {
       await openOv(ov)
       await connect()
       simulateLogoutInOtherTab(1)
@@ -594,7 +591,7 @@ for (const ov of ALL) {
       expect(ov.isOpen()).toBe(false)
     })
 
-    itOrNext(`${ov.row} × ほかのタブで別の人がログイン（C-11）：閉じて、新しい人の画面に作り直す`, async () => {
+    it(`${ov.row} × ほかのタブで別の人がログイン（C-11）：閉じて、新しい人の画面に作り直す`, async () => {
       await openOv(ov)
       const sw = userSwitch()
       sw.switchToJiro()
@@ -607,7 +604,7 @@ for (const ov of ALL) {
     if (ov.cancel !== undefined || ov.row === '削除などの確かめの窓（メッセージの削除）') {
       // 確かめ：Esc は「やめる」と同じに閉じ、開いたボタンへフォーカスを戻す（Q-317）。
     }
-    itOrNext(`${ov.row} × Esc：閉じて、開いたボタンへフォーカスを戻す（Q-317・U-05 ①）`, async () => {
+    it(`${ov.row} × Esc：閉じて、開いたボタンへフォーカスを戻す（Q-317・U-05 ①）`, async () => {
       const s = await openOv(ov)
       await s.user.keyboard('{Escape}')
       await waitFor(() => expect(ov.isOpen()).toBe(false))
@@ -617,7 +614,7 @@ for (const ov of ALL) {
     })
 
     if (ov.asyncConfirm === true && ov.act !== undefined && ov.sent !== undefined) {
-      itOrNext(`${ov.row} × Esc（返事を待つ間）：効かない。確かめは開いたまま（Q-317）`, async () => {
+      it(`${ov.row} × Esc（返事を待つ間）：効かない。確かめは開いたまま（Q-317）`, async () => {
         const s = await openOv(ov)
         const g = gate()
         if (api === null) {
@@ -631,7 +628,7 @@ for (const ov of ALL) {
         g.open()
       })
 
-      itOrNext(`${ov.row} × 2 回押し（確かめのボタン）：送るのは 1 回だけ`, async () => {
+      it(`${ov.row} × 2 回押し（確かめのボタン）：送るのは 1 回だけ`, async () => {
         const s = await openOv(ov)
         api!.hold = gate()
         const button = ov.act!()
@@ -647,7 +644,7 @@ for (const ov of ALL) {
     }
 
     if (ov.openButton !== undefined) {
-      itOrNext(`${ov.row} × 2 回押し（開くボタン）：開くのは 1 回だけ（Q-316）`, async () => {
+      it(`${ov.row} × 2 回押し（開くボタン）：開くのは 1 回だけ（Q-316）`, async () => {
         const s = begin(ov.path, { prepare: prepareWith(ov), world: { owner: ov.path === '/w/3/settings' } })
         await ov.ready()
         const button = ov.openButton!()
@@ -677,7 +674,7 @@ for (const ov of ALL.filter((o) => o.act !== undefined && o.sent !== undefined))
   describe(`2 章 Q-316（0.5 秒の決まり）：${ov.row}`, () => {
     // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
     realArmTime()
-    itOrNext(`${ov.row} × 2 回押し（開いてから 0.5 秒の少し前）：元に戻せないボタンの押しを受けない`, async () => {
+    it(`${ov.row} × 2 回押し（開いてから 0.5 秒の少し前）：元に戻せないボタンの押しを受けない`, async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       await openOv(ov)
       await vi.advanceTimersByTimeAsync(300)
@@ -687,7 +684,7 @@ for (const ov of ALL.filter((o) => o.act !== undefined && o.sent !== undefined))
       expect(ov.isOpen() || screen.queryByRole('button', { name: /しています…/ }) === null).toBe(true)
     })
 
-    itOrNext(`${ov.row} × 2 回押し（開いてから 0.5 秒ちょうど）：元に戻せないボタンの押しを受ける`, async () => {
+    it(`${ov.row} × 2 回押し（開いてから 0.5 秒ちょうど）：元に戻せないボタンの押しを受ける`, async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       await openOv(ov)
       await vi.advanceTimersByTimeAsync(500)
@@ -885,7 +882,7 @@ describe('窓の後ろは押せないまま（Q-336）', () => {
 
 for (const ov of ALL.filter((o) => o.asyncConfirm === true && o.act !== undefined && o.sent !== undefined)) {
   describe(`返事待ちの間（2 章・4.6）：${ov.row}`, () => {
-    itOrNext(`${ov.row} × 返事を待つ間の「やめる」：効かない。確かめは開いたまま（2 章）`, async () => {
+    it(`${ov.row} × 返事を待つ間の「やめる」：効かない。確かめは開いたまま（2 章）`, async () => {
       const s = await openOv(ov)
       api!.hold = gate()
       await s.user.click(ov.act!())
@@ -899,7 +896,7 @@ for (const ov of ALL.filter((o) => o.asyncConfirm === true && o.act !== undefine
       api!.hold.open()
     })
 
-    itOrNext(`${ov.row} × 返事を待つ間に通知を押した：画面は移り、確かめは閉じる。あとから届いた返事で、移った先を動かさない（4.6）`, async () => {
+    it(`${ov.row} × 返事を待つ間に通知を押した：画面は移り、確かめは閉じる。あとから届いた返事で、移った先を動かさない（4.6）`, async () => {
       const s = await openOv(ov)
       await connect()
       api!.hold = gate()

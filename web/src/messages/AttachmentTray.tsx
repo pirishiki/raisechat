@@ -3,9 +3,10 @@
 // 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
 // 会話を移っても店のほうは残るので、戻ったときに同じ見本が出る（F-16「アップロード中にほかの会話へ移る」）。
 
-import type { RefObject } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 
 import { attachmentUrl, type Attachment } from '../api/attachments.ts'
+import { expectedUser } from '../api/client.ts'
 import {
   addFiles,
   dismissInterrupted,
@@ -16,6 +17,8 @@ import {
   type UploadTarget,
 } from '../lib/attachmentUploads.ts'
 import { filesOf } from './attachHooks.ts'
+import { isWorkspaceGone } from '../lib/goneWorkspaces.ts'
+import { isClosed } from '../lib/tabGuard.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 
 // ファイルを選ぶ窓で選べる種類（F-16「種類」）。
@@ -36,6 +39,47 @@ export function AttachButton({
 }) {
   // ファイルを選ぶ窓。開いている間の 2 回目の押しは何もしない（U-05 ②・Q-316）。
   const picker = useFilePicker()
+  // 選ばれたファイルを受け取る先。窓を開いた会話のもの（今の値。画面から外れたら、外れたときの値のまま）。
+  const latestRef = useRef({ target, slot, reserved })
+  useEffect(() => {
+    latestRef.current = { target, slot, reserved }
+  })
+  // 選ばれたファイルの受け取り。React の onChange ではなく、input に直接付ける。
+  // OS の窓が開いている間に通知などで画面が移ると、input は画面から外れ、React の onChange は届かない。
+  // それでも、選ばれたものは捨てずに、窓を開いた会話の書きかけに入れる（U-02・Q-329）。
+  // ただし、その人がもうログインしていない・ログアウトした・人が変わった・そのワークスペースから外された
+  // （退出の画面）ときは、入れない（送れないものを書きかけに残さない。requirements L-19・Q-69）。
+  // 窓を開いたときの受け取り先（開いている間に、同じ部品のまま別の会話へ替わっても、開いた会話へ入れる）。
+  const openedForRef = useRef<{ target: UploadTarget | null; slot: string; reserved: number } | null>(null)
+  const attachedRef = useRef(new WeakSet<HTMLInputElement>())
+  const pickerRef = picker.inputRef
+  const inputRef = useCallback(
+    (input: HTMLInputElement | null) => {
+      pickerRef(input)
+      if (input === null || attachedRef.current.has(input)) {
+        return
+      }
+      attachedRef.current.add(input)
+      input.addEventListener('change', () => {
+        const files = filesOf(input.files)
+        // 同じファイルをもう一度選べるように、選んだものを空にしておく。
+        input.value = ''
+        const now = openedForRef.current ?? latestRef.current
+        openedForRef.current = null
+        if (files.length === 0 || now.target === null) {
+          return
+        }
+        if (!input.isConnected) {
+          const t = now.target
+          if (expectedUser() !== t.userId || isClosed(t.userId) || isWorkspaceGone(t.userId, t.workspaceId)) {
+            return
+          }
+        }
+        addFiles(now.target, now.slot, files, now.reserved)
+      })
+    },
+    [pickerRef],
+  )
   if (target === null) {
     return null
   }
@@ -49,6 +93,7 @@ export function AttachButton({
         aria-disabled={blocked || undefined}
         onClick={() => {
           if (!blocked) {
+            openedForRef.current = { target, slot, reserved }
             picker.open()
           }
         }}
@@ -56,20 +101,12 @@ export function AttachButton({
         <span aria-hidden="true">📎</span>
       </button>
       <input
-        ref={picker.inputRef}
+        ref={inputRef}
         type="file"
         accept={ACCEPT}
         multiple
         hidden
         tabIndex={-1}
-        onChange={(e) => {
-          const files = filesOf(e.target.files)
-          // 同じファイルをもう一度選べるように、選んだものを空にしておく。
-          e.target.value = ''
-          if (files.length > 0) {
-            addFiles(target, slot, files, reserved)
-          }
-        }}
       />
     </>
   )

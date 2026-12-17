@@ -2,7 +2,6 @@ import { parseAst } from 'rolldown/parseAst'
 import { describe, expect, it } from 'vitest'
 import { NOT_USER_KEY_KINDS, USER_KEY_KINDS } from '../lib/tabMemory.ts'
 import { inertBreaks } from './inertBreaks.ts'
-import { NEXT_PR_TITLES } from './nextPr.ts'
 
 // 画面のコードの書き方の決まりを、機械で確かめるテスト。
 // レビューで同じ形の指摘が 2 回続いたものを、ここに足していく（文章の決まりだけだと、次に書くときにまた漏れる）。
@@ -326,6 +325,8 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
     const allowed: Record<string, string> = {
       'invite.ts:markAutoJoin': 'ログイン・登録に成功した直後に、その人の印を置く（ログアウトした人の古い画面からは呼ばれない）',
       'invite.ts:canRememberCreateKey': '書けるかを試すだけ（その場で消す）',
+      'invite.ts:noteInviteExpired':
+        'ログインしていない人の S-03 の出し方の覚え（誰のものでもない。中身はリンクの文字と切れ方だけ。tabMemory.ts の NOT_USER_KEY_KINDS「invite-expired」）',
       'tabGuard.ts:writeWritten': '書いたときの回数の表。書く部品が、止める確かめを通って書けたあとにだけ呼ぶ（noteWritten）',
       'messageDrafts.ts:storeEntries': 'writeMessageDraft（isClosed で止めている）と forgetMessageDrafts（消すだけ）の中から呼ぶ',
       'attachmentUploads.ts:forgetAttachmentDrafts': '消すだけ（古い入れ物を除いた残りを書き直す。新しく足すことはない）',
@@ -493,6 +494,8 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
     '途中でないのに endPage で hasNewer を渡した。呼ぶ前に flags.middle を確かめる': '同じく、作る人向けの間違いの知らせ。画面には出ない',
     'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）':
       'lib/tabMemory.ts の「ログアウトで消さない種類」の一覧に書いた理由（コードの中の説明）。画面には出ない',
+    'S-03 でログインが切れたことの覚え（lib/invite.ts・Q-308・Q-327）。ログインしていない人の画面の出し方で、誰のものでもない（中身はリンクの文字と切れ方だけ）。ログインし直したら S-03 が消す':
+      '同じく、コードの中の説明',
     '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す': '同じく、コードの中の説明',
     'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す': '同じく、コードの中の説明',
     'この仕組み自身が使う、ログアウトした回数（localStorage）': '同じく、コードの中の説明',
@@ -1397,7 +1400,10 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
   // 「#### 確かめの部品の表」から次の見出しまでの表を、全部読む。
   function tableCells(): string[] {
     const start = screenDesign.indexOf('#### 確かめの部品の表')
-    const end = screenDesign.indexOf('\n### ', start)
+    // 次の見出し（### か ####）まで。すぐ後ろの「離れたあとの知らせの枠」の表は、別の部品の表なので読まない。
+    const nextSection = screenDesign.indexOf('\n### ', start)
+    const nextSub = screenDesign.indexOf('\n#### ', start + 1)
+    const end = nextSub !== -1 && nextSub < nextSection ? nextSub : nextSection
     const section = screenDesign.slice(start, end)
     const cells: string[] = []
     let header: string[] | null = null
@@ -1428,9 +1434,9 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
     }
     return cells
   }
-  // it・it.each(…)・itOrNext・itNextPr・test の名前を、' でも ` でも " でも拾う（書き方を変えて、表の検査をすり抜けない）。
+  // it・it.each(…)・test の名前を、' でも ` でも " でも拾う（書き方を変えて、表の検査をすり抜けない）。
   const testNames = [
-    ...codeOnly(componentTest).matchAll(/\b(?:it|test|itOrNext|itNextPr)(?:\.each\([^)]*\))?\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g),
+    ...codeOnly(componentTest).matchAll(/\b(?:it|test)(?:\.each\([^)]*\))?\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g),
   ].map((m) => m[2])
 
   it('部品のテストに、同じ名前のテストが 2 つない（片方を直しても、もう片方が残って表と合わなくなる）', () => {
@@ -1481,9 +1487,8 @@ describe('移る前の確かめ（useBlocker）で「残る」を押したら、
   })
 })
 
-describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は、要件定義書の L-50 と同じ', () => {
-  // なぜ：飛ばす印（itNextPr・itOrNext の名前の一覧）は、黙って増やすと、落ちるテストを隠す道になる。
-  // 増やす・減らすときは、要件定義書の L-50 の本数も直す（2 つ目の PR で 0 本にする）。
+describe('テストを飛ばさない（L-50 の 2 つ目の PR で、飛ばしていた 55 本を全部通るようにした）', () => {
+  // なぜ：飛ばす印は、黙って増やすと、落ちるテストを隠す道になる。L-50 の 2 つ目の PR で 0 本にしたので、どこでも使わない。
   const testSources = import.meta.glob<string>(['../**/*.test.tsx'], { query: '?raw', import: 'default', eager: true })
   const requirements = Object.entries(designDocs).find(([path]) => path.endsWith('requirements.md'))?.[1] ?? ''
 
@@ -1493,9 +1498,9 @@ describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は
     ...import.meta.glob<string>(['../**/*.test.ts'], { query: '?raw', import: 'default', eager: true }),
   }
 
-  // テストの手伝いのファイル（test/ の .ts・.tsx。nextPr.ts は飛ばす印の置き場なので除く）も見る。
+  // テストの手伝いのファイル（test/ の .ts・.tsx）も見る。
   // 手伝いの中で it.skip を包むと、テストのファイルだけ見る検査をすり抜けるため。
-  const helperSources = import.meta.glob<string>(['./*.ts', './*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./nextPr.ts'], {
+  const helperSources = import.meta.glob<string>(['./*.ts', './*.tsx', '!./*.test.ts', '!./*.test.tsx'], {
     query: '?raw',
     import: 'default',
     eager: true,
@@ -1528,8 +1533,8 @@ describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は
   const skipFound = (text: string): number[] =>
     [...codeOnly(text).matchAll(SKIP_PATTERN)].map((m) => codeOnly(text).slice(0, m.index).split('\n').length)
 
-  it('テストを飛ばす・絞る書き方（skip・only など）は、nextPr.ts の外で使わない', () => {
-    // なぜ：nextPr.ts の外で飛ばすと、下の本数の数えに入らず、落ちるテストを黙って隠せる。
+  it('テストを飛ばす・絞る書き方（skip・only など）を使わない', () => {
+    // なぜ：飛ばすと、落ちるテストを黙って隠せる。
     const found: string[] = []
     for (const [path, text] of Object.entries({ ...allTests, ...helperSources })) {
       for (const line of skipFound(text)) {
@@ -1537,7 +1542,7 @@ describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は
       }
     }
     expect(Object.keys(helperSources).length, '手伝いのファイルを読めている').toBeGreaterThan(5)
-    expect(found, '2 つ目の PR で直すものは itNextPr・itOrNext（test/nextPr.ts）で飛ばし、L-50 の本数も直す').toEqual([])
+    expect(found, '飛ばさずに、通るように直す（どうしても今直せないものは、ユーザーに聞く）').toEqual([])
   })
 
   it('飛ばす・絞る書き方の検査は、すり抜けやすい形も拾い、ふつうのコードは拾わない（検査の検査）', () => {
@@ -1568,32 +1573,338 @@ describe('2 つ目の PR で直すまで飛ばすテスト（L-50）の本数は
     expect(passed.filter((text) => skipFound(text).length > 0)).toEqual([])
   })
 
-  it('NEXT_PR_TITLES のファイルの名前は、そのファイルだけが nextPrIt で使う・名前の重なりがない', () => {
-    // 名前が全部使われたかは、そのファイルのテストの終わりに nextPrIt が確かめる（使われない名前があると落ちる）。
-    // ここでは、一覧の「ファイルの名前」が本物のファイルと 1 対 1 か（別のファイルが借りて使わないか）を見る。
-    const problems: string[] = []
-    for (const key of Object.keys(NEXT_PR_TITLES)) {
-      const users = Object.entries(allTests).filter(([, text]) =>
-        new RegExp(String.raw`\bnextPrIt\(\s*(['"\`])${key.replaceAll('.', String.raw`\.`)}\1\s*\)`).test(codeOnly(text)),
-      )
-      const paths = users.map(([path]) => path)
-      if (paths.length !== 1 || !paths[0].endsWith(`/${key}.test.tsx`)) {
-        problems.push(`${key}：${paths.join('、') || '使うファイルがない'}`)
+  it('飛ばす印（itNextPr・itOrNext・nextPrIt）を、どのテストも使っていない。L-50 の本数は 0 本', () => {
+    const used = Object.entries(allTests)
+      .filter(([, text]) => /\b(?:itNextPr|itOrNext|nextPrIt|NEXT_PR_TITLES)\b/.test(codeOnly(text)))
+      .map(([path]) => path)
+    expect(used).toEqual([])
+    expect(requirements).toContain('飛ばす印をなくした（0 本')
+  })
+})
+
+describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8「離れたあとの知らせの枠」の機械の検査。Q-339）', () => {
+  // なぜ：返事を待つ間に画面ごと移ったあとに届いた失敗を、「部品がもうない」「打ち切った」「札が外れた」を理由に
+  // 何もせず捨てると、押した操作が黙って使われない（U-02・Q-333）。共通の枠（useAwayFailure）に出す。
+  // 見るのは、サーバーに書く操作（下の WRITE_CALLS）を待つ関数の中だけ。読む処理（打ち切って捨ててよい）は見ない。
+  const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  // サーバーに書く呼び出し（api/ の関数）。
+  const WRITE_CALLS = [
+    'signup', 'login', 'logout', 'createChannel', 'deleteChannel', 'joinChannel', 'leaveChannel', 'inviteToChannel',
+    'startDm', 'createInvite', 'revokeInvite', 'joinInvite', 'kickMember', 'leaveWorkspace', 'transferOwner',
+    'editMessage', 'reactToMessage', 'deleteMessage', 'saveProfile', 'createWorkspace',
+  ]
+  // わざと捨てるもの（画面設計書 4.8「わざと捨てるもの」の一覧と同じ。ここに足すときは、設計書にも理由を書く）。
+  // 送信（sendMessage）・添付・アバター・既読は、上の WRITE_CALLS に入れていない（結果を下書きに書いて戻す・人の操作ではない）。
+  const ALLOWED: Record<string, string> = {}
+  // 成功の分岐（と、枠に出さないと決めた断り）でだけ、離れたあとに何もせず戻る関数。
+  // 成功なら、画面もフォーカスも動かさないのが決まり（U-02）なので、戻ってよい。失敗は、同じ関数の中で useAwayFailure に出す。
+  // 免除するのは、戻る形が「成功の分岐の中」にあるときだけ（下の inSuccessBranch）。同じ関数の失敗の分岐に戻る形を足したら拾う。
+  // 「ファイル:関数」→ 理由と、成功のほかに抜けてよい分岐の条件（設計書 4.8 の操作の表に書いた例外だけ）。
+  const SUCCESS_ONLY: Record<string, { reason: string; also?: RegExp }> = {
+    'channels/ChannelSettings.tsx:handleDelete': { reason: '削除できた：一覧は直したので、画面を動かさない' },
+    'messages/MessagePane.tsx:saveEdit': { reason: '保存できた：列が作り直されたあとは、今の画面を動かさない（知らせで取り直す）' },
+    'messages/MessagePane.tsx:handleJoin': {
+      reason: '入れた・「見つかりません」「削除されました」：一覧を直すだけ（4.8 操作の表「チャンネルに入る」）',
+      also: /'not_found'[^{}]*'channel_deleted'/,
+    },
+    'pages/MePage.tsx:handleLeave': { reason: 'やめられた：一覧を読み直したので、画面を動かさない' },
+    'pages/WorkspaceSettingsPage.tsx:handleCreate': { reason: '招待リンクを作れた：次に開いたときの一覧に出る' },
+    'members/MemberSection.tsx:run': { reason: '退出させられた：画面を動かさない（譲れたときは、一覧の印を直す）' },
+  }
+
+  // 捨てる形：書く呼び出しを待ったあとに、「部品がない・打ち切った・札が外れた」だけを見て、何もせずに戻る。
+  //   if (!aliveRef.current) { return }・if (!aliveRef.current) return・if (gone()) { return }・if (cancelled) return など。
+  const DROP = String.raw`if \(\s*(?:!aliveRef\.current|!alive\(\)|!stillHere\(\)|gone\(\)|away\(\)|cancelled|[\w.]*signal\.aborted)\s*\)\s*(?:\{\s*return;?\s*\}|return\b)`
+  // 失敗を「まだ部品があれば」だけで出す形：catch の中の if (aliveRef.current) { setX(…) } で、else がない。
+  const CATCH_ALIVE_ONLY = String.raw`catch\s*(?:\([^)]*\))?\s*\{\s*if \(\s*aliveRef\.current\s*\)\s*\{[^{}]*\}\s*\}`
+  // 返事のあとに、部品があるかだけを見て移る形（札で「まだ同じ場所にいるか」を見る。Q-343）。
+  const NAVIGATE_ALIVE_ONLY = String.raw`if \(\s*aliveRef\.current\s*\)\s*\{\s*navigate\(`
+  // 失敗を何もせずに飲みこむ形：空の catch（catch {}・catch (e) {}・.catch(() => {})）。コメントだけの catch も空とみなす。
+  const EMPTY_CATCH = String.raw`(?:catch\s*(?:\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(?:\([^)]*\)|\w+)?\s*=>\s*(?:\{\s*\}|undefined|void 0)\s*\))`
+
+  // 書く呼び出しのあとの部分（関数ごと）。関数の切れ目は「(async) function 名前(」か「const 名前 = (useCallback()(async) (」。
+  // 書く呼び出しは、await で待つ形も、.then で受ける形（招待から参加の joinInvite(token).then(…)）も拾う。
+  // 前が「.」や英数字のもの（auth.login( など）は、ほかの関数なので拾わない。
+  function writeTails(text: string): { name: string; tail: string }[] {
+    const code = codeOnly(text)
+    const starts = [...code.matchAll(/(?:(?:async )?function (\w+)\(|const (\w+) = (?:useCallback\((?:async )?\(|async \())/g)]
+    const out: { name: string; tail: string }[] = []
+    starts.forEach((start, i) => {
+      const body = code.slice(start.index, starts[i + 1]?.index ?? code.length)
+      const call = new RegExp(String.raw`(?<![\w.])(?:await )?(?:${WRITE_CALLS.join('|')})\(`).exec(body)
+      if (call !== null) {
+        out.push({ name: start[1] ?? start[2], tail: body.slice(call.index) })
+      }
+    })
+    return out
+  }
+  // at の位置が、成功の分岐の中か（外側の「{」のどれかが if (result.ok …) / if (res.ok …) で開いている、
+  // または、同じ段の前で if (!result.ok) { … return } と失敗を先に返している）。also は、表に書いた例外の分岐の条件。
+  function inSuccessBranch(tail: string, at: number, also?: RegExp): boolean {
+    let depth = 0
+    for (let i = at - 1; i >= 0; i--) {
+      const ch = tail[i]
+      if (ch === '}') {
+        depth++
+      } else if (ch === '{') {
+        if (depth > 0) {
+          depth--
+          continue
+        }
+        // 開いている「{」。その前の条件を見る。
+        const head = tail.slice(Math.max(0, i - 160), i)
+        const cond = /if \(([^{}]*)\)\s*$/.exec(head)?.[1] ?? null
+        if (cond !== null && /(?<!!)\b(?:result|res)\.ok\b/.test(cond)) {
+          return true
+        }
+        if (cond !== null && also !== undefined && also.test(cond)) {
+          return true
+        }
+        // 同じ段の前で、失敗を先に返している。
+        const before = tail.slice(i, at)
+        if (/if \(!(?:result|res)\.ok\)\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\breturn\b[^{}]*\}/.test(before)) {
+          return true
+        }
       }
     }
-    // nextPrIt を、一覧の名前の文字で呼ばずに（変数などで）呼んでいないか。
-    const allCalls = Object.values(allTests).reduce((n, text) => n + (codeOnly(text).match(/\bnextPrIt\(/g) ?? []).length, 0)
-    expect(problems).toEqual([])
-    expect(allCalls).toBe(Object.keys(NEXT_PR_TITLES).length)
-    const titles = Object.values(NEXT_PR_TITLES).flat()
-    expect(new Set(titles).size).toBe(titles.length)
+    // 書く呼び出しと同じ段（try の中など、開いた「{」が呼び出しより前にある）：呼び出しから at までに、失敗を先に返しているか。
+    return /if \(!(?:result|res)\.ok\)\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\breturn\b[^{}]*\}/.test(tail.slice(0, at))
+  }
+  // 見つけた形を「関数：種類」で返す。successOnly に入っている関数では、成功の分岐の中の「捨てる」だけを除く。
+  function findDrops(text: string, successOnly: (name: string) => { reason: string; also?: RegExp } | undefined = () => undefined): string[] {
+    const found: string[] = []
+    for (const { name, tail } of writeTails(text)) {
+      const kinds: [string, string][] = [
+        ['捨てる', DROP],
+        ['catch で部品があるときだけ', CATCH_ALIVE_ONLY],
+        ['部品があるかだけで移る', NAVIGATE_ALIVE_ONLY],
+        ['空の catch', EMPTY_CATCH],
+      ]
+      for (const [kind, pattern] of kinds) {
+        const hits = [...tail.matchAll(new RegExp(pattern, 'g'))]
+        const exempt = successOnly(name)
+        const left = hits.filter((m) => !(kind === '捨てる' && exempt !== undefined && inSuccessBranch(tail, m.index, exempt.also)))
+        if (left.length > 0) {
+          found.push(`${name}：${kind}`)
+        }
+      }
+    }
+    return found
+  }
+
+  it('書く操作の返事のあとに、部品・打ち切り・札だけを見て失敗を捨てていない（わざと捨てるものの一覧の外で）', () => {
+    const found: string[] = []
+    let scanned = 0
+    for (const [path, text] of Object.entries(appSources)) {
+      const file = path.replace(/^(\.\.\/)+/, '')
+      scanned += writeTails(text).length
+      for (const hit of findDrops(text, (name) => SUCCESS_ONLY[`${file}:${name}`])) {
+        const key = `${file}:${hit.split('：')[0]}`
+        if (ALLOWED[key] === undefined) {
+          found.push(`${file}:${hit}`)
+        }
+      }
+    }
+    // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように（書く操作を待つ関数は 15 より多い）。
+    expect(scanned).toBeGreaterThan(15)
+    expect(found.join('\n'), '離れたあとは useAwayFailure で共通の枠に出す。わざと捨てるなら、設計書 4.8 と ALLOWED に理由を書く').toBe('')
   })
 
-  it('飛ばすテストの本数が、L-50 に書いた本数と同じ', () => {
-    const marked = Object.values(testSources).reduce((n, text) => n + (codeOnly(text).match(/\bitNextPr\(/g) ?? []).length, 0)
-    const listed = Object.values(NEXT_PR_TITLES).flat().length
-    const written = /にしておく（(\d+) 本。2 つ目の PR で 0 本にする）/.exec(requirements)
-    expect(written, '要件定義書の L-50 に「にしておく（〇〇 本。2 つ目の PR で 0 本にする）」がある').not.toBeNull()
-    expect(marked + listed).toBe(Number(written?.[1]))
+  it('成功の分岐だけの一覧（SUCCESS_ONLY）の関数は、今もある（消した・名前を変えた関数の免除が残らない）', () => {
+    const names = new Set(
+      Object.entries(appSources).flatMap(([path, text]) => writeTails(text).map((w) => `${path.replace(/^(\.\.\/)+/, '')}:${w.name}`)),
+    )
+    expect(Object.keys(SUCCESS_ONLY).filter((key) => !names.has(key)).join('\n')).toBe('')
+  })
+
+  it('検査の検査：成功の分岐だけの免除は、同じ関数の失敗の分岐の「捨てる」を見逃さない', () => {
+    const exempt = () => ({ reason: 'ためし' })
+    const success = 'async function f() {\n  const result = await deleteChannel(1, 2)\n  if (result.ok) {\n    if (away()) {\n      return\n    }\n  }\n  failAway(k, l, result.error)\n}'
+    const afterFailReturn = 'async function f() {\n  const result = await kickMember(1, 2)\n  if (!result.ok) {\n    failAway(k, l, result.error)\n    return\n  }\n  if (away()) {\n    return\n  }\n}'
+    const failure = 'async function f() {\n  const result = await deleteChannel(1, 2)\n  if (!result.ok) {\n    if (away()) {\n      return\n    }\n  }\n}'
+    const caughtFail = 'async function f() {\n  try {\n    const result = await deleteChannel(1, 2)\n  } catch {\n    if (away()) return\n  }\n}'
+    expect(findDrops(success, exempt)).toEqual([])
+    expect(findDrops(afterFailReturn, exempt)).toEqual([])
+    expect(findDrops(failure, exempt)).toEqual(['f：捨てる'])
+    expect(findDrops(caughtFail, exempt)).toEqual(['f：捨てる'])
+  })
+
+  it('検査の検査：捨てる形・catch の中の「まだあれば」・部品だけを見て移る形を拾い、枠に出す形は拾わない', () => {
+    const wrap = (inner: string) => `async function f() {\n  const result = await deleteChannel(1, 2)\n${inner}\n}`
+    const caught = [
+      wrap('  if (!aliveRef.current) {\n    return\n  }'),
+      wrap('  if (!aliveRef.current) return'),
+      wrap('  if (controller.signal.aborted) {\n    return\n  }'),
+      wrap('  if (gone()) {\n    return\n  }'),
+      wrap('  if (!stillHere()) return'),
+      wrap("  try {\n  } catch {\n    if (aliveRef.current) {\n      setError('x')\n    }\n  }"),
+      wrap('  if (aliveRef.current) {\n    navigate(`/w/1`)\n  }'),
+      // 空の catch（失敗を飲みこむ）。
+      wrap('  try {\n  } catch {\n  }'),
+      wrap('  try {\n  } catch (e) {}'),
+      // .then で受ける形も、書く呼び出しとして見る。
+      'function j() {\n  joinInvite(t)\n    .then((r) => {\n      if (!stillHere()) return\n    })\n    .catch(() => {})\n}',
+    ]
+    const passed = [
+      wrap('  if (away()) {\n    failAway(key, lead, err)\n    return\n  }'),
+      wrap("  try {\n  } catch {\n    if (away()) {\n      failAway(key, lead, null)\n    } else {\n      setError('x')\n    }\n  }"),
+      wrap('  if (!away()) {\n    navigate(`/w/1`)\n  }'),
+      // 読むだけの関数は見ない。
+      'async function g() {\n  const r = await fetchMessages(1)\n  if (!aliveRef.current) {\n    return\n  }\n}',
+    ]
+    expect(caught.filter((text) => findDrops(text).length === 0)).toEqual([])
+    expect(passed.filter((text) => findDrops(text).length > 0)).toEqual([])
+  })
+})
+
+describe('離れたあとの知らせの枠の表（画面設計書 4.8）のマスと、枠のテストは 1 対 1', () => {
+  // なぜ：表に行を足してもテストを足し忘れる、を防ぐ（D の決まり：1 マス 1 本）。2026-12-17 に「表に足りない行」を 7 つ足したときに作った。
+  // 見る表：「共通の枠の表」「列だけ作り直されたときの表」「S-03 の外側の表」。テストの名前は「<表の名前>：<行> × <列>…」。
+  // 行・列の名前の後ろの（…）は、名前では省いてよい。「（起きない…）」のマスは、テストを作らない（理由は表に書いてある）。
+  const screenDesign = Object.entries(designDocs).find(([path]) => path.endsWith('screen-design.md'))?.[1] ?? ''
+  const frameTest =
+    Object.entries(
+      import.meta.glob<string>(['../awayNotice.matrix.test.tsx'], { query: '?raw', import: 'default', eager: true }),
+    )[0]?.[1] ?? ''
+  const TABLES = ['共通の枠の表', '列だけ作り直されたときの表', 'S-03 の外側の表']
+  const strip = (name: string) => name.replace(/（[^）]*）$/, '')
+
+  // 表の名前の行（「<表の名前>（…）：」）のすぐ後ろの表を読み、マスごとに「表：行 × 列」の候補（そのまま・（…）を省いた形）を返す。
+  function tableCells(table: string, doc: string = screenDesign): { cell: string; needles: string[] }[] {
+    const start = doc.indexOf(`\n${table}（`)
+    if (start === -1) {
+      return []
+    }
+    const lines = doc.slice(start + 1).split('\n').slice(1)
+    const cells: { cell: string; needles: string[] }[] = []
+    let header: string[] | null = null
+    let seenTable = false
+    for (const line of lines) {
+      if (!line.startsWith('|')) {
+        if (seenTable) {
+          break
+        }
+        continue
+      }
+      seenTable = true
+      const parts = line.split('|').slice(1, -1).map((c) => c.trim())
+      if (header === null) {
+        header = parts
+        continue
+      }
+      if (parts.every((c) => /^-+$/.test(c))) {
+        continue
+      }
+      parts.slice(1).forEach((value, i) => {
+        if (value.startsWith('（起きない')) {
+          return
+        }
+        const row = parts[0] as string
+        const column = header![i + 1] as string
+        const needles: string[] = []
+        for (const r of new Set([row, strip(row)])) {
+          for (const c of new Set([column, strip(column)])) {
+            needles.push(`${table}：${r} × ${c}`)
+          }
+        }
+        cells.push({ cell: `${table}：${row} × ${column}`, needles })
+      })
+    }
+    // （…）を省いた名前が、2 つ以上のマスで同じになる（「失敗が届く（新しい鍵）」「失敗が届く（同じ鍵）」など）ときは、
+    // 省いた名前では突き合わせない（1 本のテストで、いくつものマスを満たせないように。1 マス 1 本）。
+    const owners = new Map<string, number>()
+    for (const c of cells) {
+      for (const n of c.needles) {
+        owners.set(n, (owners.get(n) ?? 0) + 1)
+      }
+    }
+    // ただし、省かない名前そのもの（行と列を表のとおりに書いた名前）は、そのマスのものとして残す
+    // （「「閉じる」を押す」と「「閉じる」を押す（見出しのない状態：…）」のように、省いた名前が別の行と同じになっても、元の行は突き合わせられる）。
+    return cells.map((c) => ({ ...c, needles: c.needles.filter((n) => n === c.cell || owners.get(n) === 1) }))
+  }
+
+  // it・it.each(…)・test の名前を、' でも ` でも " でも拾う（コメントの中の字では通さない）。
+  const testNames = [
+    ...codeOnly(frameTest).matchAll(/\b(?:it|test)(?:\.each\([^)]*\))?\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g),
+  ].map((m) => m[2] as string)
+
+  it('表とテストを読めている（表が見つからない・読み方が壊れた、を見逃さない）', () => {
+    for (const table of TABLES) {
+      expect(tableCells(table).length, `${table} を読めていない`).toBeGreaterThan(5)
+    }
+    expect(testNames.length).toBeGreaterThan(100)
+  })
+
+  it('1 本のテストが、2 つ以上のマスに当たらない（1 マス 1 本）', () => {
+    const cells = TABLES.flatMap((table) => tableCells(table))
+    const many = testNames.filter((name) => cells.filter(({ needles }) => needles.some((needle) => name.startsWith(needle))).length > 1)
+    expect(many).toEqual([])
+  })
+
+  it('表のマスごとに、テストがある', () => {
+    const missing = TABLES.flatMap((table) => tableCells(table))
+      .filter(({ needles }) => !testNames.some((name) => needles.some((needle) => name.startsWith(needle))))
+      .map(({ cell }) => cell)
+    expect(missing, 'awayNotice.matrix.test.tsx に「<表の名前>：<行> × <列>：…」の it を足す').toEqual([])
+  })
+
+  it('「<表の名前>：<行> × <列>」の名前のテストは、表のどこかのマスのもの（表から消した行のテストが残らない）', () => {
+    const needles = TABLES.flatMap((table) => tableCells(table)).flatMap((c) => c.needles)
+    const stray = testNames.filter(
+      (name) => TABLES.some((table) => name.startsWith(`${table}：`)) && name.includes(' × ') && !needles.some((needle) => name.startsWith(needle)),
+    )
+    expect(stray, '表にマスを足すか、テストの名前を直す').toEqual([])
+  })
+
+  it('検査の検査：表に行を足してテストがないと、拾える。起きないマスは数えない', () => {
+    const fake = '\n共通の枠の表（いまの枠 × 起きたこと）：\n\n| 起きたこと | 空 | 1 件（説明） |\n| --- | --- | --- |\n| ためしの行（説明） | 何もしない | （起きない：ためし） |\n| 読み込み直す | 何もしない | 消える |\n\nつぎの文\n'
+    const cells = tableCells('共通の枠の表', fake)
+    expect(cells.map((c) => c.cell)).toEqual(['共通の枠の表：ためしの行（説明） × 空', '共通の枠の表：読み込み直す × 空', '共通の枠の表：読み込み直す × 1 件（説明）'])
+    const missing = cells.filter(({ needles }) => !testNames.some((name) => needles.some((needle) => name.startsWith(needle)))).map((c) => c.cell)
+    // ためしの行はテストがないので拾う。「読み込み直す」は（…）を省いた列の名前「1 件」でテストと合う。
+    expect(missing).toEqual(['共通の枠の表：ためしの行（説明） × 空'])
+  })
+
+  it('検査の検査：（…）を省くと別の行と同じ名前になっても、元の行は表のとおりの名前で突き合わせられ、（…）のある行は省いた名前では合わない', () => {
+    const fake = '\n共通の枠の表（いまの枠 × 起きたこと）：\n\n| 起きたこと | 空 |\n| --- | --- |\n| 閉じる | 何もしない |\n| 閉じる（見出しなし） | 何もしない |\n\nつぎの文\n'
+    const cells = tableCells('共通の枠の表', fake)
+    expect(cells.map((c) => c.needles)).toEqual([['共通の枠の表：閉じる × 空'], ['共通の枠の表：閉じる（見出しなし） × 空']])
+  })
+})
+
+describe('枠へ失敗を出す操作は、成功したら同じ鍵の古い知らせを消す（画面設計書 4.8 共通の枠の表。Q-345 の 4）', () => {
+  // なぜ：同じ操作をやり直して成功したのに、枠に「〜できませんでした。」が残ると、まちがった知らせになる。
+  // 枠へ出す関数（useAwayFailure）を使うファイルは、成功を知らせる関数（useAwayDone）も使う。
+  const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../awayNotice/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  // 成功で消さなくてよいもの（成功すると、枠の持ち主が替わって、中身ごと捨てられる）。
+  const NO_DONE: Record<string, string> = {
+    'pages/LoginPage.tsx': 'ログインできた：ログイン前の枠は捨てる（共通の枠の表「ログイン前の画面の枠に知らせがあるまま、ログインできた」）',
+    'pages/SignupPage.tsx': '登録できた：同上',
+    'components/LogoutButton.tsx': 'ログアウトできた：枠は消える（共通の枠の表「自分でログアウト」）',
+  }
+
+  it('useAwayFailure を使うファイルは、useAwayDone も使う（一覧の外で）', () => {
+    const users = Object.entries(appSources)
+      .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
+      .filter(([, code]) => /\buseAwayFailure\(\)/.test(code))
+    expect(users.length).toBeGreaterThan(10)
+    const missing = users.filter(([path, code]) => NO_DONE[path] === undefined && !/\bdoneAway\(/.test(code)).map(([path]) => path)
+    expect(missing, '成功の分岐で doneAway(鍵) を呼ぶ（鍵は failAway と同じ形）').toEqual([])
+  })
+
+  it('成功で消さなくてよいものの一覧は、今も useAwayFailure を使っている', () => {
+    const stale = Object.keys(NO_DONE).filter((path) => {
+      const entry = Object.entries(appSources).find(([p]) => p.endsWith(path))
+      return entry === undefined || !/\buseAwayFailure\(\)/.test(codeOnly(entry[1]))
+    })
+    expect(stale).toEqual([])
   })
 })

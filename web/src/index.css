@@ -1569,6 +1569,29 @@ button.danger {
   outline: none;
 }
 
+/* 離れたあとの知らせの枠（画面設計書 4.8。Q-338）。接続の帯の下、画面の中身の上。
+   たくさん届いても画面を押しのけすぎないよう、見えている高さの 30% までにして、中を縦に動かす。 */
+.away-notices {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: calc(var(--app-height, 100vh) * 0.3);
+  overflow-y: auto;
+  padding: 8px 16px;
+}
+
+.away-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.away-notice p {
+  margin: 0;
+}
+
 /* 会話の列の上の知らせ（削除された・抜けた）。 */
 .channel-notices {
   display: flex;

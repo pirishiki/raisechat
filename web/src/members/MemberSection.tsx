@@ -11,6 +11,10 @@ import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/mess
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-07 ワークスペースの設定の「メンバー」のまとまり（機能定義書の F-32 キック・A-02 オーナーを譲る、画面設計書の S-07）。
 //
@@ -40,10 +44,13 @@ function lostOwnership(code: string): boolean {
 
 export function MemberSection({
   workspaceId,
+  workspaceName,
   onLostOwnership,
   onTransferred,
 }: {
   workspaceId: number
+  // 離れたあとの知らせの文に使う名前（画面設計書 4.8 操作の表）。
+  workspaceName: string
   // オーナーでなくなっていたと分かったときに呼ぶ（外側が、ワークスペースを読み直す）。
   onLostOwnership: () => void
   // この画面で譲れたときに呼ぶ（外側が、「譲りました」の画面に変える）。name は、譲った相手の表示名。
@@ -63,6 +70,13 @@ export function MemberSection({
   const busyRef = useRef<number | null>(null)
 
   const aliveRef = useAliveRef()
+  // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
+  // 離れたあとに譲れたとき、ワークスペースの一覧の「オーナー」の印を直すため。
+  const { refresh: refreshWorkspaces } = useWorkspaces()
 
   // フォーカスの行き先に使う部品と印。
   const sectionRef = useRef<HTMLElement | null>(null)
@@ -189,7 +203,12 @@ export function MemberSection({
   }
 
   // 失敗の返事を、画面に出す。相手がもういない・自分がオーナーでなくなっていたときは、読み直す。
-  function showFailure(err: Parameters<typeof actionErrorMessage>[0], fallback: string) {
+  // away は、返事を待つ間に画面ごと移ったか。そのときは、後始末（読み直し）だけして、文は共通の枠へ（awayLead の続きに理由）。
+  function showFailure(
+    err: Parameters<typeof actionErrorMessage>[0],
+    fallback: string,
+    away?: { key: string; lead: string },
+  ) {
     if (err.kind === 'http' && err.code === 'client_key_mismatch') {
       // 合言葉が取り違えになっていた（ふだんは起きない）。同じ合言葉で押し続けても通らないので、作り直す。
       setConfirm((prev) => (prev === null ? prev : { ...prev, key: newClientKey() }))
@@ -199,7 +218,9 @@ export function MemberSection({
     } else if (err.kind === 'http' && lostOwnership(err.code)) {
       onLostOwnership()
     }
-    if (aliveRef.current) {
+    if (away !== undefined) {
+      failAway(away.key, away.lead, err)
+    } else if (aliveRef.current) {
       setError(actionErrorMessage(err, fallback))
     }
   }
@@ -216,21 +237,39 @@ export function MemberSection({
       kind === 'kick'
         ? '退出させられませんでした。少ししてから、もう一度試してください。'
         : 'オーナーを譲れませんでした。少ししてから、もう一度試してください。'
+    const stillHere = takeTicket()
+    const away = () => !aliveRef.current || !stillHere()
+    // 文の名前は、押したときの名簿の名前。
+    const who = nameOf(member.id, member.displayName)
+    const awayInfo = {
+      key: `${kind}:${workspaceId}:${member.id}`,
+      lead:
+        kind === 'kick'
+          ? `『${workspaceName}』から ${who}さん を退出させられませんでした。`
+          : `『${workspaceName}』のオーナーを ${who}さん に譲れませんでした。`,
+    }
     try {
       const result =
         kind === 'kick'
           ? await kickMember(workspaceId, member.id, key)
           : await transferOwner(workspaceId, member.id, key)
       if (!result.ok) {
-        showFailure(result.error, fallback)
+        showFailure(result.error, fallback, away() ? awayInfo : undefined)
         return
       }
+      doneAway(awayInfo.key)
       if (kind === 'transfer') {
+        // 一覧の「オーナー」の印を直す（設定の画面がもうなくても。4.8 操作の表）。
+        refreshWorkspaces()
+        // 外側（設定の画面）が「譲りました」に変える。返事より先に届いた members の知らせで読み直して、
+        // 設定の画面が「オーナーではなくなった」に替わり、この部品が片づけられていても、外側はまだ同じ場所にある（Q-87）。
+        // 離れていたら、外側（設定の画面）ももうないので、何も変わらない（画面もフォーカスも動かさない。U-02）。
         // 外側が、画面ごと「譲りました」に変える（フォーカスも、外側が移す）。
         onTransferred(nameOf(member.id, member.displayName))
         return
       }
-      if (!aliveRef.current) {
+      if (away()) {
+        // 離れたあとに退出させられた：画面もフォーカスも動かさない（一覧は、次に開いたときに読む）。
         return
       }
       // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所へ自分で移っていた人のフォーカスは、動かさない。
@@ -246,7 +285,9 @@ export function MemberSection({
       setNotice(`${nameOf(member.id, member.displayName)}さんを退出させました。`)
       load()
     } catch {
-      if (aliveRef.current) {
+      if (away()) {
+        failAway(awayInfo.key, awayInfo.lead, null)
+      } else {
         setError(fallback)
       }
     } finally {

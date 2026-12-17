@@ -1,4 +1,4 @@
-import { Link } from 'react-router'
+import { OnceLink } from './OnceLink.tsx'
 import { loadFailureMessage, type LoadFailure } from '../lib/messages.ts'
 
 // 画面の中身の代わりに出す、短い知らせの画面。
@@ -20,15 +20,35 @@ export function Loading() {
 // サーバーに聞けなかったときの表示。
 // 聞けなかっただけなので、「ログインしていない」「見つからない」「0 個」のどれとも決めつけず、もう一度試せるようにする。
 // failure は、読めなかった理由。人が変わっている（C-11）・ログインが切れているときは、通信のせいにしない文を出す。
-export function Unreachable({ onRetry, failure }: { onRetry: () => void; failure?: LoadFailure }) {
+// retrying は、「もう一度試す」で確かめている途中か。途中は、同じボタンのまま名前を「読み込んでいます…」に変え、
+// 押せない見た目にする（フォーカスはボタンに残す。2 回押しても 1 回だけ確かめる。S-03・Q-305）。
+// 渡さない画面は、今までどおり（押すと、使う側が「読み込んでいます」の画面に替える）。
+export function Unreachable({
+  onRetry,
+  failure,
+  retrying = false,
+}: {
+  onRetry: () => void
+  failure?: LoadFailure
+  retrying?: boolean
+}) {
   return (
     <main className="auth-page" data-page="unreachable">
       <h1>RaiseChat</h1>
       <p role="alert" className="alert-box">
         {loadFailureMessage(failure)}
       </p>
-      <button type="button" className="secondary" onClick={onRetry}>
-        もう一度試す
+      <button
+        type="button"
+        className="secondary"
+        aria-disabled={retrying}
+        onClick={() => {
+          if (!retrying) {
+            onRetry()
+          }
+        }}
+      >
+        {retrying ? '読み込んでいます…' : 'もう一度試す'}
       </button>
     </main>
   )
@@ -41,7 +61,7 @@ export function NotFound() {
       <h1>RaiseChat</h1>
       <p>見つかりません。</p>
       <p>
-        <Link to="/">最初の画面へ</Link>
+        <OnceLink to="/">最初の画面へ</OnceLink>
       </p>
     </main>
   )

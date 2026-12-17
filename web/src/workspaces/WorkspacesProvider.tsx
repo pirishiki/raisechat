@@ -4,6 +4,7 @@ import { loadFailureOf } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { WorkspacesContext, type WorkspacesContextValue, type WorkspacesState } from './context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { isForCurrentUser, WORKSPACES_CHANGED_EVENT } from './changedEvent.ts'
 
 // ログインしている人が入っているワークスペースの一覧を持ち、中の画面に配る。
 //
@@ -92,6 +93,17 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
       }
     })
   }, [subscribe, load])
+
+  // ほかの外側（ログインしている人の S-03）で参加できた、という知らせでも読み直す（changedEvent.ts。Q-306）。
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      if (isForCurrentUser(event)) {
+        load()
+      }
+    }
+    window.addEventListener(WORKSPACES_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(WORKSPACES_CHANGED_EVENT, onChanged)
+  }, [load])
 
   // 聞き直す。「読み込んでいます」に切り替えてから聞く。
   const reload = useCallback(() => {

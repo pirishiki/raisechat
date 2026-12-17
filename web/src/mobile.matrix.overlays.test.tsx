@@ -683,10 +683,10 @@ describe('4.8 立場 × 会話・設定', () => {
     expect(await screen.findByRole('link', { name: '戻る' })).toBeInTheDocument()
   })
 
-  it('やめた・キックされた人 × ワークスペースの設定：「見つかりません」', async () => {
+  // 2026-12-17 に Q-311 に合わせて直した（前は「見つかりません」。画面設計書 4.8「やめた・キックされた人」の行は退出の画面）。
+  it('やめた・キックされた人 × ワークスペースの設定：退出の画面（Q-311）', async () => {
     begin('/w/3/settings', { world: { owner: true }, prepare: (mw) => mw.kick(3) })
-    expect((await screen.findAllByText(/見つかりません/)).length).toBeGreaterThan(0)
-    expect(screen.queryByRole('heading', { name: /退出になりました/ })).toBeNull()
+    expect(await screen.findByRole('heading', { name: /退出になりました/ })).toBeInTheDocument()
   })
 })
 

@@ -1,13 +1,18 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
+import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { focusDefaultScreenTop, useScreenTopFocus } from '../lib/screenTop.ts'
+import { OnceLink } from '../components/OnceLink.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import { Slots } from '../components/Slots.tsx'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { Link, Navigate, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
-import { isAbortError } from '../api/client.ts'
+import { isAbortError, type ApiError } from '../api/client.ts'
 import type { Person } from '../api/dms.ts'
 import { fetchMessages } from '../api/messages.ts'
 import { fetchWorkspace, type Conversation, type DmItem, type DmPartner, type WorkspaceDetail } from '../api/workspaces.ts'
@@ -147,15 +152,6 @@ export function WorkspacePage({ user }: { user: User }) {
   const conversationId = parseId(params.conversationId)
   // 検索の結果（S-06。/w/3/search）を開いているか。
   const searching = useMatch('/w/:workspaceId/search') !== null
-  // 中（WorkspaceView）が今「見つかりません」を出しているか（中が知らせる）。
-  const [viewNotFound, setViewNotFound] = useState(false)
-  // ワークスペースを切り替えたら、前の「見つかりません」を忘れる（中は作り直されて、もう一度サーバーに聞く）。
-  // 画面を出す計算の中で直す（React の「前の値と比べて状態を直す」書き方。effect で直すと、古い表示が一瞬出る）。
-  const [shownId, setShownId] = useState(workspaceId)
-  if (shownId !== workspaceId) {
-    setShownId(workspaceId)
-    setViewNotFound(false)
-  }
   // スマホの幅では、ワークスペースの列を出さない（切り替えは一覧の上の名前のボタンから。画面設計書 4.3）。
   const narrow = useNarrowScreen()
 
@@ -190,27 +186,35 @@ export function WorkspacePage({ user }: { user: User }) {
   }, [workspaceId])
 
   // 番号の形が違う場所は、サーバーに聞くまでもなく「見つかりません」。
-  if (workspaceId === null || (hasConversation && conversationId === null)) {
+  if (workspaceId === null) {
     return <NotFound />
+  }
+  // 会話の番号の形だけが違う：ない番号の会話と同じく、PC の幅ではワークスペースの列を出す（画面設計書 1 章・4.8 表 1）。
+  if (hasConversation && conversationId === null) {
+    return (
+      <div className="ws-layout">
+        {!narrow && <WorkspaceRail currentId={workspaceId} />}
+        <NotFound />
+      </div>
+    )
   }
   // 中（WorkspaceView）には key にワークスペースの番号を渡して、切り替えたら中の状態を作り直す
   // （前のワークスペースのチャンネルの一覧を、次のワークスペースの名前の下に出さないため）。
   // 左はしのワークスペースの列は、作り直しの外に置く。中といっしょに作り直すと、切り替えるために押した印が
   // 消えて、フォーカスの行き場がなくなる（Q-71 の見張りで見つかった）。
-  // 中が「見つかりません」を出している間は、左はしの列を出さない（列を外に出す前と同じ見た目）。
-  // 中は外さない（見つからなかった会話が、招待などで見えるようになったら、そのまま切り替わるように）。
+  // 中が「見つかりません」を出している間も、PC の幅では左はしの列を出す（4.8 表 1「PC の形（ワークスペースの列を出す）」。
+  // 列から、ほかのワークスペースへ移れるようにする）。
   // 列と中は、決まった名前（key）で見分ける（列を出さない間も、中を作り直さない。Q-296）。
   return (
-    <div className={viewNotFound ? undefined : 'ws-layout'}>
+    <div className="ws-layout">
       <Slots>
-        <Fragment key="rail">{!viewNotFound && !narrow && <WorkspaceRail currentId={workspaceId} />}</Fragment>
+        <Fragment key="rail">{!narrow && <WorkspaceRail currentId={workspaceId} />}</Fragment>
         <WorkspaceView
           key={workspaceId}
           user={user}
           workspaceId={workspaceId}
           conversationId={conversationId}
           searching={searching}
-          onNotFoundChange={setViewNotFound}
           focusAfterSwitchRef={focusAfterSwitchRef}
         />
       </Slots>
@@ -269,7 +273,6 @@ function WorkspaceView({
   workspaceId,
   conversationId,
   searching,
-  onNotFoundChange,
   focusAfterSwitchRef,
 }: {
   user: User
@@ -277,8 +280,6 @@ function WorkspaceView({
   conversationId: number | null
   // 検索の結果（S-06）を、会話の列の場所に出すか。
   searching: boolean
-  // 「見つかりません」を出し始めた・やめたときに呼ぶ。外側が、左はしの列を出し入れする。
-  onNotFoundChange: (notFound: boolean) => void
   // 外側が付ける印：ワークスペースが替わって作り直されたとき、フォーカスが行き場をなくした。画面を出したら見出しへ移す。
   focusAfterSwitchRef: { current: boolean }
 }) {
@@ -358,6 +359,8 @@ function WorkspaceView({
           movedDmsRef.current = []
           const detail = moved === result.data.dms ? result.data : { ...result.data, dms: moved }
           beforeShowRef.current(detail)
+          // まだメンバー：退出の印があれば外す（入り直した。ファイルを選ぶ窓の遅れた答えを、また受ける。Q-329）。
+          clearWorkspaceGone(user.id, workspaceId)
           setState({ status: 'ready', detail })
           setStamp((n) => n + 1)
         } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
@@ -371,6 +374,8 @@ function WorkspaceView({
           // 自分がキックされた・やめた（Q-85）。退出の画面に変える。覚えた場所から消し、左の一覧を読み直すのは、上と同じ理由。
           // 左の一覧は「読み込んでいます」にしない（後ろで読み直す。退出の画面の「〇〇へ移る」を、読めるまで消さないため）。
           const prev = stateRef.current
+          // 外された印（あとから閉じたファイルを選ぶ窓の答えを、このワークスペースの書きかけに入れない。Q-329・L-19）。
+          markWorkspaceGone(user.id, workspaceId)
           setState({
             status: 'gone',
             reason: result.error.code,
@@ -426,13 +431,21 @@ function WorkspaceView({
   // この間は、同じボタンのまま名前を「読み込んでいます…」に変える（ボタンを消すと、押した人のフォーカスの行き場がなくなる。
   // 古いメッセージを読むボタンと同じ決まり。機能定義書の F-11「押したものが消えるとき」）。
   const [retrying, setRetrying] = useState(false)
+  // 同じことを、画面の書き換えを待たずに見る写し（すばやい 2 回押しの 2 回目は、まだ retrying が false のまま届く。S-05・Q-305）。
+  const retryingRef = useRef(false)
+  useEffect(() => {
+    if (!retrying) {
+      retryingRef.current = false
+    }
+  }, [retrying])
   // 読めたときにフォーカスを移す先（ワークスペースの名前の見出し）。
   const workspaceHeadingRef = useRef<HTMLHeadingElement>(null)
 
   function retry() {
-    if (retrying) {
+    if (retrying || retryingRef.current) {
       return
     }
+    retryingRef.current = true
     setRetrying(true)
     setState({ status: 'loading' })
     load()
@@ -641,23 +654,18 @@ function WorkspaceView({
   const [notices, setNotices] = useState<ChannelNotice[]>(() => readChannelNotices(user.id, workspaceId))
   // 返事を待つ間に画面ごと移ったあと（会話の列・見出しが作り直された・もうない）に届いた失敗（U-02・Q-333。黙って捨てない）。
   // 「チャンネルから抜けられなかった」「メッセージを削除できなかった」。key は「何の・どれの」（同じものの 2 回目は、その場で差しかえる）。
-  // 画面を読み込み直すまでの知らせなので、覚えておかない（読み込み直せば、今の様子が一覧・会話に出る）。
-  const [awayFailures, setAwayFailures] = useState<{ key: string; text: string }[]>([])
-  const addAwayFailure = useCallback((key: string, text: string) => {
-    setAwayFailures((prev) =>
-      // 同じものがもう出ていたら、並びを変えずに文だけ差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。
-      prev.some((m) => m.key === key) ? prev.map((m) => (m.key === key ? { key, text } : m)) : [...prev, { key, text }],
-    )
-  }, [])
+  // 出す先は、どの画面にも 1 つある共通の枠（画面設計書 4.8「離れたあとの知らせの枠」。Q-338）。
+  // 別のワークスペース・設定・自分の画面へ移っても、枠は付いてくる。
   // 削除の失敗を、どの会話のものか分かる文にして出す。place は「#〇〇」か「〇〇さんとの DM」（F-12）。
   // reason は、サーバーの理由か「少ししてから、もう一度試してください。」（MessagePane が決める）。
+  const failAway = useAwayFailure()
   const deleteFailedAway = useCallback(
-    (conversationId: number, place: string) => (messageId: number, reason: string) => {
+    (conversationId: number, place: string) => (messageId: number, error: ApiError | null) => {
       // 見分けはメッセージごと（同じ会話で 2 つ失敗しても、先の理由を差しかえて消さない）。
       // 同じメッセージの失敗がもう出ていたら、その知らせの文だけを差しかえる。
-      addAwayFailure(`delete:${conversationId}:${messageId}`, `${place} のメッセージを削除できませんでした。${reason}`)
+      failAway(`delete:${conversationId}:${messageId}`, `${place} のメッセージを削除できませんでした。`, error)
     },
-    [addAwayFailure],
+    [failAway],
   )
   // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
   const noticesRef = useRef(notices)
@@ -774,7 +782,7 @@ function WorkspaceView({
   // スマホの幅のスレッドの画面：スレッドの見出し。スマホの幅の一覧の画面：ワークスペースの名前の見出し。
   function focusScreenTop() {
     const main = mainRef.current
-    if (main !== null && !main.hidden) {
+    if (main !== null && main.isConnected && !main.hidden) {
       ;(mainHeadingRef.current ?? main).focus()
       return
     }
@@ -783,8 +791,16 @@ function WorkspaceView({
       threadHeading.focus()
       return
     }
-    workspaceHeadingRef.current?.focus()
+    const wsHeading = workspaceHeadingRef.current
+    if (wsHeading !== null && wsHeading.isConnected) {
+      wsHeading.focus()
+      return
+    }
+    // 3 つともない（ワークスペースの中の「見つかりません」・退出の画面・読み込み中）：ふつうの決め方（見えている h1、なければ main）。
+    focusDefaultScreenTop()
   }
+  // 共通の知らせの枠の「閉じる」も、この画面ではここへ移す（見出しは幅・開いている列で変わるため。lib/screenTop.ts）。
+  useScreenTopFocus(focusScreenTop)
 
   // 同じ会話のまま画面ごと移って、会話の上の確かめ（「チャンネルから抜ける」）が閉じ、行き場がなくなったときの行き先（Q-335）。
   // 会話の画面の順：メッセージの枠（Tab で止まる枠があるとき）→ 入力欄 → 会話の名前（今出ている画面の見出し）。
@@ -894,21 +910,20 @@ function WorkspaceView({
   // スマホの幅で、一覧の行（会話）を押して移るときだけ、「一覧から来た」の印を付ける（その会話の画面の「←」は履歴を 1 つ戻る）。
   // 続けて 2 回押しても、履歴に積むのは 1 つだけ（2 つ積むと、「←」で同じ会話に戻る）。
   // 共通の部品 useOncePerPlace で見張る（U-01。「←」で一覧に戻ってきたら、また押せる）。
+  // PC の幅の一覧の列の行も、同じく 2 回押しで 2 つ積まない（印は付けない）。
   const listOnce = useOncePerPlace()
-  const listLinkProps = narrow
-    ? {
-        state: { fromList: true },
-        onClick: (event: MouseEvent<HTMLAnchorElement>) => {
-          // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、この画面は移らないので、覚えない（ブラウザに任せる）。
-          if (!isPlainLeftClick(event)) {
-            return
-          }
-          if (!listOnce.claim()) {
-            event.preventDefault()
-          }
-        },
+  const listLinkProps = {
+    ...(narrow ? { state: { fromList: true } } : {}),
+    onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+      // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、この画面は移らないので、覚えない（ブラウザに任せる）。
+      if (!isPlainLeftClick(event)) {
+        return
       }
-    : {}
+      if (!listOnce.claim()) {
+        event.preventDefault()
+      }
+    },
+  }
 
   // ---- 検索の結果から移る場所（F-19・Q-239） ----
   const atParam = parseJumpParam(searchParams, 'at')
@@ -1563,7 +1578,11 @@ function WorkspaceView({
         }
         const known = knownRef.current.get(missingId)
         const wasOpen = shownRef.current === missingId && known !== undefined
-        if (code === 'channel_deleted' && wasOpen) {
+        // 開いていた全員に見えるチャンネル（パブリック）が一覧から消え、「見つかりません」と返った：
+        // メンバーにとってパブリックが読めなくなるのは削除だけ（ワークスペースから外されたときは、先に退出の画面になる）。
+        // 一覧にあるのに読み込みが「見つかりません」だった会話も、場所がそのチャンネルなので、削除と同じに扱う（Q-325）。
+        const openPublicGone = code === 'not_found' && wasOpen && !known.isPrivate && known.dm !== true
+        if ((code === 'channel_deleted' && wasOpen) || openPublicGone) {
           // 開いていたチャンネルが削除された。全員のチャンネルに移して、知らせを出す（F-33）。
           const notice: ChannelNotice = { kind: 'deleted', conversationId: missingId, name: known.name }
           addNotice(notice)
@@ -1601,7 +1620,6 @@ function WorkspaceView({
   // 「見つかりません」の画面にする場所か。3 つある：
   //   ワークスペースが見つからない／会話のない場所（/w/3）で、開ける会話が 1 つもない／
   //   会話がこのワークスペースのものではない（サーバーに確かめて、見つからなかった）。
-  // そのことを外側（WorkspacePage）に知らせる。外側は、その間、左はしの列を出さない（列を外に出す前と同じ見た目）。
   const currentProbeForNotFound = probe !== null && probe.id === conversationId ? probe : null
   // 今開いている DM。一覧にあればそれ、なければ確かめで分かったもの。
   const dm: DmItem | null =
@@ -1626,10 +1644,6 @@ function WorkspaceView({
       conversation === null &&
       dm === null &&
       currentProbeForNotFound?.status === 'notFound')
-  // 画面に出すのと同じタイミング（useLayoutEffect）で知らせる。あとから知らせると、列が一瞬、横に出る。
-  useLayoutEffect(() => {
-    onNotFoundChange(notFound)
-  }, [notFound, onNotFoundChange])
   // 「もう一度試す」のあと、読めたが「見つかりません」になった：見出しは出ないので、待つのをやめる
   // （ページごと「見つかりません」の画面に変わる。フォーカスは、ページが変わったときと同じ扱い）。
   // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
@@ -1658,7 +1672,7 @@ function WorkspaceView({
   }
 
   const noticeBoxes =
-    notices.length === 0 && shownLeftDrafts.length === 0 && awayFailures.length === 0 ? null : (
+    notices.length === 0 && shownLeftDrafts.length === 0 ? null : (
       <div className="channel-notices">
         {notices.map((notice) => (
           <NoticeBox
@@ -1680,23 +1694,6 @@ function WorkspaceView({
               focusScreenTop()
             }}
           />
-        ))}
-        {awayFailures.map((miss) => (
-          // 返事を待つ間に画面ごと移り、そのあとに届いた失敗（U-02。押した所はもう消えているので、ここに出す）。
-          <div className="alert-box channel-notice" key={`away:${miss.key}`}>
-            <p role="alert">{miss.text}</p>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                setAwayFailures((prev) => prev.filter((m) => m.key !== miss.key))
-                // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す（画面設計書 4.4）。
-                focusScreenTop()
-              }}
-            >
-              閉じる
-            </button>
-          </div>
         ))}
       </div>
     )
@@ -1957,6 +1954,7 @@ function WorkspaceView({
           // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
           key={`thread-${conversation.id}-${threadId}-${threadJumpToken}`}
           onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
+          awayPlace={`#${conversation.name}`}
           jumpTo={threadJumpAt}
           onJumpSettled={settleThreadJump}
           user={user}
@@ -1976,6 +1974,7 @@ function WorkspaceView({
         <ThreadPane
           key={`thread-${dm.id}-${threadId}-${threadJumpToken}`}
           onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
+          awayPlace={`${dm.partner.displayName}さんとの DM`}
           jumpTo={threadJumpAt}
           onJumpSettled={settleThreadJump}
           user={user}
@@ -2045,7 +2044,7 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
-            onLeaveFailedAway={(conversationId, text) => addAwayFailure(`leave:${conversationId}`, text)}
+            onLeaveFailedAway={(c, error) => failAway(`leave:${c.id}`, `#${c.name} から抜けられませんでした。`, error)}
             onMoveFocusLost={focusConversationInOrder}
             back={backButton}
           />
@@ -2053,6 +2052,7 @@ function WorkspaceView({
           <MessagePane
             key={`messages-${conversation.id}-${mainJumpToken}`}
             onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
+            awayPlace={`#${conversation.name}`}
             jumpTo={jumpAt}
             onJumpSettled={settleMainJump}
             user={user}
@@ -2084,6 +2084,7 @@ function WorkspaceView({
           <MessagePane
             key={`messages-${dm.id}-${mainJumpToken}`}
             onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
+            awayPlace={`${dm.partner.displayName}さんとの DM`}
             jumpTo={jumpAt}
             onJumpSettled={settleMainJump}
             user={user}
@@ -2121,7 +2122,7 @@ function WorkspaceView({
           <Fragment key="general">
             {general !== null && (
               <p>
-                <Link to={`/w/${workspaceId}/c/${general.id}`}>#{general.name} へ</Link>
+                <OnceLink to={`/w/${workspaceId}/c/${general.id}`}>#{general.name} へ</OnceLink>
               </p>
             )}
           </Fragment>
@@ -2183,9 +2184,9 @@ function WorkspaceView({
             {/* 設定への入り口は、オーナーにだけ出す（S-07。本当の守りは、サーバーと設定の画面の側にある）。 */}
             {current.isOwner && (
               // 「ワークスペースから来た」の印：設定の画面の「戻る」が、履歴を 1 つ戻る（Q-300）。
-              <Link to={`/w/${workspaceId}/settings`} state={FROM_WORKSPACE_STATE} className="ws-settings-link">
+              <OnceLink to={`/w/${workspaceId}/settings`} state={FROM_WORKSPACE_STATE} className="ws-settings-link">
                 設定
-              </Link>
+              </OnceLink>
             )}
           </div>
           <SearchEntry key="search-entry" workspaceId={workspaceId} fromList={narrow} />
@@ -2194,7 +2195,7 @@ function WorkspaceView({
               <h2 tabIndex={-1}>チャンネル</h2>
               {/* 「+」は、オーナーにだけ出す。上限のときも出したままにする（押すと設定の画面に移り、理由が分かる）。 */}
               {current.isOwner && (
-                <Link
+                <OnceLink
                   to={`/w/${workspaceId}/settings#new-channel`}
                   state={FROM_WORKSPACE_STATE}
                   className="ws-channel-add"
@@ -2202,7 +2203,7 @@ function WorkspaceView({
                   title="チャンネルを作る"
                 >
                   <span aria-hidden="true">+</span>
-                </Link>
+                </OnceLink>
               )}
             </div>
             <ul>{joinedChannels.map(channelLink)}</ul>
@@ -2380,7 +2381,7 @@ function SelfLink({ user }: { user: User }) {
   const me = usePerson(user.id, { displayName: user.displayName, loginId: user.loginId })
   const status = [me.statusEmoji, me.statusText].filter((s) => s !== '').join(' ')
   return (
-    <Link to="/me" className="ws-me-name" aria-label={`自分の設定（${me.displayName}）`}>
+    <OnceLink to="/me" className="ws-me-name" aria-label={`自分の設定（${me.displayName}）`}>
       <Avatar userId={me.id} displayName={me.displayName} avatarUrl={me.avatarUrl} size={24} />
       <span className="ws-me-text">
         {/* 1 行に入らないと「…」で省くので、マウスを乗せると全部見えるようにする（F-03「長い名前」）。 */}
@@ -2393,7 +2394,7 @@ function SelfLink({ user }: { user: User }) {
           </span>
         )}
       </span>
-    </Link>
+    </OnceLink>
   )
 }
 
@@ -2415,8 +2416,6 @@ function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<
   )
 }
 
-// チャンネルから抜けられなかったとき（届かない・サーバーの中の失敗）の文。
-const LEAVE_FAILED_RETRY = '少ししてから、もう一度試してください。'
 const LEAVE_FAILED = 'チャンネルから抜けられませんでした。少ししてから、もう一度試してください。'
 
 function ConversationHeader({
@@ -2437,7 +2436,8 @@ function ConversationHeader({
   // プライベートチャンネルから抜けたときに呼ぶ（外側が、全員のチャンネルに移して、知らせを出す）。
   onLeftPrivate: (left: Conversation) => void
   // 返事を待つ間に別の会話へ移ったあとに、抜けられなかったと分かったときに呼ぶ（外側が、移った先の画面に知らせを出す）。
-  onLeaveFailedAway: (conversationId: number, text: string) => void
+  // 返事を待つ間に画面ごと移ったあとの失敗。error はサーバーの断り（なければ null）。文と理由は外側が決める（4.8）。
+  onLeaveFailedAway: (conversation: Conversation, error: ApiError | null) => void
   // 同じ会話のまま画面ごと移って確かめ・メンバーの窓が閉じ、行き場がなくなったときに、会話の画面の順に移す（外側が持つ。Q-335）。
   onMoveFocusLost: () => void
   // スマホの幅の「←」（PC の幅では null）。
@@ -2455,6 +2455,8 @@ function ConversationHeader({
   const aliveRef = useAliveRef()
   // 「押した時と同じ場所に、まだいるか」の札（U-02。返事を待つ間に通知などで移ったら、返事で画面を動かさない）。
   const takeTicket = usePlaceTicket()
+  // 抜けられたら、枠の古い「抜けられませんでした」を消す（鍵は外側の onLeaveFailedAway と同じ形。Q-345 の 4）。
+  const doneAway = useAwayDone()
 
   const leaveButtonRef = useRef<HTMLButtonElement>(null)
   const membersButtonRef = useRef<HTMLButtonElement>(null)
@@ -2506,17 +2508,17 @@ function ConversationHeader({
     // 押した時の場所の札。返事を待つ間に、人が自分でほかへ移ったかを、返事のあとに見る。
     const stillHere = takeTicket()
     // 失敗を出す。もう移っていたら、見出しの下ではなく、移った先の画面に、どのチャンネルかを添えて出す（U-02。黙って捨てない）。
-    const showLeaveFailure = (message: string) => {
+    const showLeaveFailure = (message: string, error: ApiError | null) => {
       if (stillHere()) {
         setError(message)
         return
       }
-      const reason = message === LEAVE_FAILED ? LEAVE_FAILED_RETRY : message
-      onLeaveFailedAway(conversation.id, `#${conversation.name} から抜けられませんでした。${reason}`)
+      onLeaveFailedAway(conversation, error)
     }
     try {
       const result = await leaveChannel(workspaceId, conversation.id)
       if (result.ok) {
+        doneAway(`leave:${conversation.id}`)
         if (!stillHere()) {
           // 返事を待つ間に、ほかの画面へ移っていた。移った先は動かさない（U-02）。
           // 抜けたことは、外側が一覧を読み直して、一覧の表示にだけ出す。
@@ -2543,9 +2545,9 @@ function ConversationHeader({
         // 削除されていた・ワークスペースから外れていた。外側が読み直して、今の様子に合わせる。
         onChanged()
       }
-      showLeaveFailure(actionErrorMessage(err, LEAVE_FAILED))
+      showLeaveFailure(actionErrorMessage(err, LEAVE_FAILED), err)
     } catch {
-      showLeaveFailure(LEAVE_FAILED)
+      showLeaveFailure(LEAVE_FAILED, null)
     } finally {
       leavingRef.current = false
       if (aliveRef.current) {
@@ -2696,7 +2698,7 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
             return (
               <li key={w.id} className="ws-rail-item">
                 {/* 見える文字は最初の 1 文字だけなので、読み上げ・マウスを乗せたとき用に、名前を別に付ける。 */}
-                <Link
+                <OnceLink
                   to={`/w/${w.id}`}
                   className="ws-badge"
                   aria-label={label}
@@ -2704,7 +2706,7 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
                   aria-current={w.id === currentId ? 'page' : undefined}
                 >
                   <span aria-hidden="true">{firstChar(w.name)}</span>
-                </Link>
+                </OnceLink>
                 {/* 印の右上の点・数字。印（overflow: hidden）の外に置いて、角で切れないようにする。 */}
                 {summary.badgeCount > 0 ? (
                   <span className="ws-badge-mark unread-count" aria-hidden="true">
@@ -2737,9 +2739,16 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
           <span aria-hidden="true">↻</span>
         </button>
       )}
-      <Link to="/workspaces/new" className="ws-badge ws-badge-add" aria-label="ワークスペースを作る" title="ワークスペースを作る">
+      {/* 印（fromWorkspace）を付ける。S-04 の「戻る」が、履歴を 1 つ戻れば、ここへ帰れると分かるように（Q-304）。 */}
+      <OnceLink
+        to="/workspaces/new"
+        state={FROM_WORKSPACE_STATE}
+        className="ws-badge ws-badge-add"
+        aria-label="ワークスペースを作る"
+        title="ワークスペースを作る"
+      >
         <span aria-hidden="true">+</span>
-      </Link>
+      </OnceLink>
     </nav>
   )
 }
