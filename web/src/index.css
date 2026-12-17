@@ -12,6 +12,8 @@
   --danger: #ffb3b3;
   /* 検索の結果から移った先を目立たせる地（F-19。上の文字の色は、どれも 4.5 以上。テストで測る）。 */
   --jump-bg: #1d3247;
+  /* 読み込み中の薄い仮の行の、流れる光（Q-402。地の --line より少しだけ明るい）。 */
+  --skeleton-shine: #2c3d4d;
 
   color-scheme: dark;
   font-family: 'Noto Sans JP', system-ui, sans-serif;
@@ -935,6 +937,115 @@ button.secondary {
   white-space: nowrap;
   /* 本文をコピーしたときに、読み上げだけの文（「（新しいタブで開きます）」など）が入らないようにする。 */
   user-select: none;
+}
+
+/* ---- 読み込み中の薄い仮の行（L-24。画面設計書「2. 見た目の決まり」の「読み込み中の薄い仮の行」「動き」） ---- */
+/* 高さは em で決め、文字を大きくすると棒も大きくなる。入れ物からはみ出さない（入力欄を押し出さない）。 */
+.skeleton {
+  display: grid;
+  gap: 1.1em;
+  padding: 10px 0;
+  overflow: hidden;
+  /* 入れ物の高さが足りないとき（キーボードが開いた・とても低い画面）は、仮の行の方を縮める。 */
+  min-height: 0;
+  flex-shrink: 1;
+}
+
+.skeleton-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+/* 棒（.skeleton-bar）の高さより強くするため、入れ物の名前を前に付ける（棒の決まりはこのあとに書いてある）。 */
+.skeleton .skeleton-avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.skeleton-lines {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 0.55em;
+  padding-top: 0.2em;
+}
+
+.skeleton-bar {
+  height: 0.85em;
+  border-radius: 0.45em;
+}
+
+.skeleton-name {
+  width: 28%;
+}
+
+.skeleton-divider {
+  border-top: 1px solid var(--line);
+}
+
+.skeleton-list {
+  gap: 0.9em;
+  padding: 12px 0;
+}
+
+/* スマホの幅で読み込み中のワークスペースの、一覧の場所（.ws-notice の中で、横いっぱいに広げる）。 */
+.ws-loading-list {
+  align-self: stretch;
+}
+
+/* 会話の確かめの途中・会話の列で、仮の行を横いっぱいに広げる。 */
+.ws-notice > .skeleton {
+  align-self: stretch;
+}
+
+.skeleton-list-bar {
+  height: 1em;
+}
+
+.skeleton .w90 { width: 90%; }
+.skeleton .w70 { width: 70%; }
+.skeleton .w62 { width: 62%; }
+.skeleton .w55 { width: 55%; }
+.skeleton .w48 { width: 48%; }
+.skeleton .w40 { width: 40%; }
+.skeleton .w35 { width: 35%; }
+
+/* 光が左から右へ流れる（Q-402）。地は線の色、光は少しだけ明るい色。 */
+@keyframes skeleton-shine {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+.skeleton-bar {
+  background: linear-gradient(90deg, var(--line) 0%, var(--line) 35%, var(--skeleton-shine) 50%, var(--line) 65%, var(--line) 100%);
+  background-size: 250% 100%;
+  animation: skeleton-shine 1.4s linear infinite;
+}
+
+/* 「動きを減らす」の設定の人には止め、止まった薄い色にする（Q-402。画面で動かすものは、どれもここで止める）。 */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar {
+    animation: none;
+    background: var(--line);
+  }
+}
+
+/* Windows のハイコントラスト（色を強制する設定）では地の色が消されるので、棒を枠線で描く。 */
+@media (forced-colors: active) {
+  [data-skeleton] .skeleton-bar {
+    border: 1px solid CanvasText;
+  }
+
+  [data-skeleton] .skeleton-divider {
+    border-top-color: CanvasText;
+  }
 }
 
 /* ``` のあとに書いた文字（Q-108）。コードの枠のすぐ上に、小さめの薄い文字で出す。 */

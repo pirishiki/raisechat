@@ -98,6 +98,7 @@ import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { REFRESH_RETRY_STEPS_MS, useListState, useMiddleLoads } from './useMiddleView.ts'
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
@@ -707,10 +708,10 @@ export function MessagePane({
   }, [threadMode, flags])
   // メッセージの枠へ移す決まりのときの行き先。枠が Tab の止まり場所でない（0 件・画面が替わった）なら、
   // 入力欄 → （本流で入力欄がないとき）見つからない・参加する・相手がいないの知らせ → 会話の名前（スレッドなら見出し）の順。
-  // 0 件の枠には tabindex がなく、focus() が効かずに body に落ちるため（F-19「メッセージの枠へ移す決まりのとき」）。
+  // 0 件の枠・読み込み中の枠は Tab の止まり場所でなく（tabindex がないか -1）、移すと行き場のない所に落ちるため（F-19「メッセージの枠へ移す決まりのとき」）。
   const focusListOrNext = useCallback(() => {
     const list = listRef.current
-    if (list !== null && list.hasAttribute('tabindex')) {
+    if (list !== null && list.tabIndex >= 0) {
       list.focus()
       return
     }
@@ -2304,9 +2305,9 @@ export function MessagePane({
     const list = listRef.current
     const item = (id: number | null) => (id === null ? null : list?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`))
     // 行き先の行もないとき（ほかで消されて 0 件になった、など）。メッセージの枠 → 入力欄 → 会話の名前の順。
-    // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、focus() が効かず body に落ちる。そのときは入力欄へ。
+    // 0 件・読み込み中のメッセージの枠は Tab の止まり場所でない（tabindex がないか -1）ので、そこへは移さない。そのときは入力欄へ。
     const focusFallback = () => {
-      if (list?.hasAttribute('tabindex') === true) {
+      if (list !== null && list.tabIndex >= 0) {
         list.focus()
       } else if (inputRef.current !== null) {
         inputRef.current.focus()
@@ -2427,7 +2428,7 @@ export function MessagePane({
       return
     }
     const list = listRef.current
-    if (list?.hasAttribute('tabindex') === true) {
+    if (list !== null && list.tabIndex >= 0) {
       list.focus()
     } else if (inputRef.current !== null) {
       inputRef.current.focus()
@@ -2704,9 +2705,12 @@ export function MessagePane({
   )
 
   // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
+  // 読み込み中（仮の行の下）・読めなかった・読めた、のどの形でも、同じ名前（key）の一覧と行にして、
+  // 形が変わっても作り直さない（「もう一度送る」にあるフォーカスを、読み込みが終わったときに失わないため）。
   const outboxItem =
     shownOutbox === null ? null : (
       <li
+        key="outbox"
         className="msg msg-head msg-pending"
         aria-label={shownOutbox.status === 'sending' ? '送信中のメッセージ' : '送れなかったメッセージ'}
       >
@@ -3160,10 +3164,17 @@ export function MessagePane({
 
   let content
   if (state.status === 'loading') {
+    // 読み込み中の薄い仮の行（L-24）。送っている・送れなかったメッセージは、読み込み中も隠さず仮の行の下に出す
+    // （隠すと、入力欄の下の「送れなかったメッセージがあります。「もう一度送る」か…」が指すボタンがなくなる。F-11「送っている間」）。
     content = (
-      <p role="status" className="sub">
-        読み込んでいます…
-      </p>
+      <>
+        <LoadingSkeleton kind={threadMode ? 'thread' : 'conversation'} />
+        {outboxItem !== null && (
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
+            {outboxItem}
+          </ol>
+        )}
+      </>
     )
   } else if (state.status === 'notFound') {
     content = (
@@ -3192,7 +3203,7 @@ export function MessagePane({
         </div>
         {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
         {outboxItem !== null && (
-          <ol aria-label={listLabel} className="msg-list">
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
             {outboxItem}
           </ol>
         )}
@@ -3204,7 +3215,7 @@ export function MessagePane({
         {parentBlock}
         {olderBox}
         {(rows.length > 0 || outboxItem !== null || newerBox !== null) && (
-          <ol aria-label={listLabel} className="msg-list">
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
             {rows.map((row) => renderRow(row))}
             {newerBox}
             {outboxItem}
@@ -3224,7 +3235,7 @@ export function MessagePane({
     content = (
       <>
         {olderBox}
-        <ol aria-label={listLabel} className="msg-list">
+        <ol key="msg-list" aria-label={listLabel} className="msg-list">
           {rows.map((row) => renderRow(row))}
           {newerBox}
           {outboxItem}
@@ -3234,7 +3245,8 @@ export function MessagePane({
   }
 
   // 読み進めるもの（メッセージ・薄いメッセージ）が出ているか。
-  const hasMessages = (state.status === 'ready' && state.messages.length > 0) || (state.status !== 'loading' && outboxItem !== null)
+  // 薄いメッセージは、読み込み中も仮の行の下に出すので数える。
+  const hasMessages = (state.status === 'ready' && state.messages.length > 0) || outboxItem !== null
 
   // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
   const gone = state.status === 'notFound' || state.status === 'deleted'
@@ -3417,8 +3429,9 @@ export function MessagePane({
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
-        付けるのは、メッセージが出ているときだけ（読み込み中・エラー・0 件・見つかりませんのときは、
-        読み進めるものがないので、何もできない Tab の止まり場所を作らない）。
+        付けるのは、メッセージか薄いメッセージが出ているときだけ（読み込み中でも、薄いメッセージがあれば付ける。
+        読めなかったときと同じにする。Q-403）。仮の行だけ・エラー・0 件・見つかりませんのときは、
+        読み進めるものがないので、何もできない Tab の止まり場所を作らない。
       */}
       <div
         className="ws-messages"
@@ -3439,9 +3452,15 @@ export function MessagePane({
             focusedInListRef.current = null
           }
         }}
+        // 読み込み中で読むものがない（仮の行だけ）ときは、tabIndex を -1 にして Tab で止めない。
+        // 何も付けないと、仮の行が枠からあふれたとき（低い画面・キーボードが開いた）に、ブラウザが
+        // 「あふれたスクロールの枠」を名前のない Tab の止まり場所にしてしまうため（Chrome の決まり）。
+        // 枠が Tab の止まり場所かは、tabindex があるかではなく tabIndex >= 0 で見る（上の focusListOrNext など）。
         {...(hasMessages && !gone
           ? { tabIndex: 0, role: 'region', 'aria-label': threadMode ? 'スレッドのメッセージ' : '会話のメッセージ' }
-          : {})}
+          : state.status === 'loading'
+            ? { tabIndex: -1 }
+            : {})}
       >
         {content}
       </div>
