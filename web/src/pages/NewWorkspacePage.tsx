@@ -1,10 +1,15 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
+import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace } from '../api/workspaces.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { clearDraft, draftKeyName, newClientKey, readDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
+import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-04 ワークスペースを作る（F-21）。
@@ -25,6 +30,10 @@ export function NewWorkspacePage({ user }: { user: User }) {
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const submittingRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
 
   // 作りかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
   // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「返事が来ないうちに読み込み直してやり直す」と
@@ -60,23 +69,43 @@ export function NewWorkspacePage({ user }: { user: User }) {
       saveDraft(name)
     }
 
+    // 押した時と同じ場所に、まだいるか（U-02・Q-306。離れたあとに届いた返事で、画面を動かさない）。
+    const stillHere = takeTicket()
+    // 枠に出す文の頭（押した時の名前。操作の表）。
+    const lead = `『${name}』を作れませんでした。`
     try {
       const result = await createWorkspace(name, clientKey)
       if (result.ok) {
         clearDraft(user.id)
-        // 左の印に、読み込み直しを待たずに出す。
+        doneAway(`create-workspace:${keyName}`)
+        // 左の印に、読み込み直しを待たずに出す（離れていても出す。サーバーでは済んでいる。U-02）。
         // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
         // 作ったのは前の人のワークスペースなので、新しい人の画面を、そこへ移さない。
         // 作った人は、そのワークスペースのオーナー（F-21）。
         if (!add({ ...result.data.workspace, isOwner: true })) {
+          // 足せなかった：この画面の外側がもう片づけられている（別の人に替わった・外側のちがう画面〔ログインしている人の S-03〕へ移った）。
+          // 今の外側に、一覧の読み直しを頼む（同じ人のときだけ効く。別の人なら、受け取る側が捨てる。Q-340）。
+          announceWorkspacesChanged(user.id)
           return
         }
-        // 全員のチャンネルを開く。
-        navigate(`/w/${result.data.workspace.id}/c/${result.data.generalConversationId}`)
+        // 全員のチャンネルを開く。離れていたら移さない（一覧に足すだけ。画面設計書 4.8 の操作の表）。
+        if (stillHere()) {
+          navigate(`/w/${result.data.workspace.id}/c/${result.data.generalConversationId}`)
+        }
         return
       }
 
       const err = result.error
+      if (!stillHere()) {
+        // 離れたあとに届いた失敗は、共通の枠へ（Q-338）。名前の決まりの理由は、入力ごとの理由の文を使う。
+        if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request')) {
+          keysRef.current.delete(keyName)
+          saveDraft(name)
+        }
+        const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
+        failAway(`create-workspace:${keyName}`, lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
+        return
+      }
       if (err.kind === 'network') {
         // 送れなかっただけなので、名前は残す。合言葉も残すので、もう一度押しても 2 つできない。
         setError('送れませんでした。通信を確かめて、もう一度「作る」を押してください。')
@@ -107,6 +136,10 @@ export function NewWorkspacePage({ user }: { user: User }) {
       }
       setError(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
     } catch {
+      if (!stillHere()) {
+        failAway(`create-workspace:${keyName}`, lead, null)
+        return
+      }
       setError('作れませんでした。少ししてから、もう一度試してください。')
     } finally {
       submittingRef.current = false
@@ -170,7 +203,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
       )}
       {list.status === 'ready' && list.workspaces.length > 0 && (
         <p>
-          <Link to="/">戻る</Link>
+          {/* ワークスペースの画面の「+」から来たら 1 つ戻り、ほかから来たら最後に開いていた場所に置き換える（Q-304。「/」が行き先を決める）。 */}
+          <FromWorkspaceBackLink to="/">戻る</FromWorkspaceBackLink>
         </p>
       )}
 

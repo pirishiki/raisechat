@@ -35,6 +35,9 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 import { releaseAllPlaceClaims } from '../lib/useOncePerPlace.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { clearProfileDraft, readProfileDraft, writeProfileDraft, type ProfileDraftFields } from '../lib/profileDraft.ts'
 
 // 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
 const TEXT = {
@@ -91,6 +94,14 @@ type UploadState =
   | { status: 'failed'; message: string; retry: File | null }
 
 type LoadState = { status: 'loading' } | { status: 'error'; failure: LoadFailure } | { status: 'ready' }
+
+// 覚えていた欄を、読んだ値の上に当てる（覚えていなければ、そのまま）。
+function withRememberedFields(d: Draft, r: ProfileDraftFields | null): Draft {
+  if (r === null) {
+    return d
+  }
+  return { ...d, name: r.displayName ?? d.name, emoji: r.statusEmoji ?? d.emoji, text: r.statusText ?? d.text }
+}
 
 function draftOf(p: Profile): Draft {
   return { name: p.displayName, emoji: p.statusEmoji, text: p.statusText, avatar: { kind: 'keep' } }
@@ -150,6 +161,10 @@ export function ProfileSection({ user }: { user: User }) {
   const roster = useRoster()
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
+  // 返事を待つ間に画面が消えたときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   const [base, setBase] = useState<Profile | null>(null)
   const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' } })
@@ -215,7 +230,8 @@ export function ProfileSection({ user }: { user: User }) {
           roster?.apply(res.data)
           baseRef.current = res.data
           setBase(res.data)
-          setDraft(draftOf(res.data))
+          // ログインが切れて移る前に変えていた欄があれば、戻す（同じ人がログインし直した。Q-320）。
+          setDraft(withRememberedFields(draftOf(res.data), readProfileDraft(user.id)))
           setLoad({ status: 'ready' })
         })
         .catch((err: unknown) => {
@@ -226,7 +242,7 @@ export function ProfileSection({ user }: { user: User }) {
     }
     attempt()
     return () => controller.abort()
-  }, [reloadCount, roster])
+  }, [reloadCount, roster, user.id])
 
   // ほかのタブで変わった（自分の profile の知らせ）・つなぎ直した（resync）：読み直して、変えていない欄だけ替える。
   // 読み直しに失敗したら、少し待って 3 回まで読み直す（そのままにすると、次の知らせまで古い値のままになるため）。
@@ -299,6 +315,20 @@ export function ProfileSection({ user }: { user: User }) {
   // 変えた欄がある（アップロードの途中も、選んだ画像を捨てることになるので、変えたものとして扱う）。
   const dirty = Object.keys(changes).length > 0 || uploading
   const dirtyRef = useRef(dirty)
+  // 変えた欄（画像のほか）を、変えた欄がある間はタブに覚える。なくなったら消す（Q-320。lib/profileDraft.ts）。
+  // 読み終わる前（base がない）は、覚えたものを読む前なので、触らない。
+  const rememberKey = base === null ? null : JSON.stringify({ n: changes.displayName, e: changes.statusEmoji, t: changes.statusText })
+  useEffect(() => {
+    if (rememberKey === null) {
+      return
+    }
+    const c = JSON.parse(rememberKey) as { n?: string; e?: string; t?: string }
+    if (c.n === undefined && c.e === undefined && c.t === undefined) {
+      clearProfileDraft(user.id)
+      return
+    }
+    writeProfileDraft(user.id, { displayName: c.n, statusEmoji: c.e, statusText: c.t })
+  }, [rememberKey, user.id])
   useLayoutEffect(() => {
     dirtyRef.current = dirty
   })
@@ -327,7 +357,13 @@ export function ProfileSection({ user }: { user: User }) {
         e.returnValue = ''
       }
     }
-    function onPageHide() {
+    function onPageHide(event: PageTransitionEvent) {
+      // タブを閉じる・読み込み直す：変えた欄は捨てる決まり（ブラウザの確かめで「離れる」を選んだ）。覚えたものも消す。
+      // ただし、ブラウザの一時保存（bfcache）に入るだけのとき（persisted）は、戻ってくると同じ画面が続くので、覚えは残す
+      // （戻ったあとにログインが切れても、変えた欄を戻せるように。Q-320）。
+      if (!event.persisted) {
+        clearProfileDraft(user.id)
+      }
       const id = draftUploadIdRef.current
       if (id !== null) {
         deleteAvatarUploadOnUnload(id)
@@ -339,7 +375,7 @@ export function ProfileSection({ user }: { user: User }) {
       window.removeEventListener('beforeunload', onBeforeUnload)
       window.removeEventListener('pagehide', onPageHide)
     }
-  }, [])
+  }, [user.id])
 
   // アプリの中の移動（「戻る」「設定へ」などのリンク・ブラウザの「戻る」・プログラムからの移動）は、
   // 変えた欄があれば、移る前に止めて確かめる（F-03「アプリの中の移動」・Q-226）。
@@ -388,8 +424,9 @@ export function ProfileSection({ user }: { user: User }) {
       return
     }
     leaveFromRef.current = null
-    // 変えた欄を捨てる。保存前のアップロードは消すよう頼み、途中のものはやめる。
+    // 変えた欄を捨てる。保存前のアップロードは消すよう頼み、途中のものはやめる。タブに覚えた欄も消す（Q-320）。
     discardUpload()
+    clearProfileDraft(user.id)
     blocker.proceed()
   }
 
@@ -565,7 +602,30 @@ export function ProfileSection({ user }: { user: User }) {
       res = { ok: false as const, error: { kind: 'network' as const } }
     }
     savingRef.current = false
+    if (res.ok) {
+      doneAway('profile-save')
+    }
     if (!aliveRef.current) {
+      // 画面が消えた（ログイン切れ・別の人。アプリの中の移動は、保存が終わるまで待つ）あとに届いた返事（4.8 操作の表）。
+      if (res.ok) {
+        // 保存できた：名簿の自分の名前だけ直す。
+        roster?.apply(res.data)
+        // タブに覚えた変えた欄が、送ったものと同じなら消す（保存済みの値を、次に「保存していない」として戻さない）。
+        // 送ったあとにさらに変えた欄があれば（保存していない変更）、残す。
+        const remembered = readProfileDraft(user.id)
+        if (
+          remembered !== null &&
+          remembered.displayName === sent.displayName &&
+          remembered.statusEmoji === sent.statusEmoji &&
+          remembered.statusText === sent.statusText
+        ) {
+          clearProfileDraft(user.id)
+        }
+      } else {
+        // 保存できなかった：共通の枠に出す（ログイン切れ・別の人は、確かめ直しのあとで枠が決める）。
+        // 入力の断り（validation）の理由も、サーバーの文で出す。
+        failAway('profile-save', 'プロフィールを保存できませんでした。', res.error)
+      }
       return
     }
     setSaving(false)

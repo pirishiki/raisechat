@@ -1,4 +1,3 @@
-import { itNextPr } from './test/nextPr.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -328,7 +327,7 @@ describe('4.8 重なりの表の続き：ファイルを選ぶ窓（ブラウザ
     await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
   })
 
-  itNextPr('ファイルを選ぶ窓 × 通知を押した：画面ごと会話（ほかから）へ移る。窓のあとに選ばれたファイルは、捨てず、窓を開いた会話 8 の書きかけに入れ、今の画面（会話 9）は動かさない（U-02・Q-329）', async () => {
+  it('ファイルを選ぶ窓 × 通知を押した：画面ごと会話（ほかから）へ移る。窓のあとに選ばれたファイルは、捨てず、窓を開いた会話 8 の書きかけに入れ、今の画面（会話 9）は動かさない（U-02・Q-329）', async () => {
     const s = begin('/w/3/c/8', { prepare: stubs })
     const { input } = await openFileWindow(s)
     await connect()
@@ -784,7 +783,7 @@ describe('4.8 重なりの表の続き：S-08「保存していない変更が�
 
   // 起きない：S-08 確かめ × 退出になった：S-08 はワークスペースの中の画面ではない（表のとおり）。
 
-  itNextPr('S-08 確かめ × ログイン切れ：確かめを閉じ、確かめを出さずにログインの画面へ。変えた欄はタブに覚え、同じ人がログインし直したら戻す（F-03。Q-320）', async () => {
+  it('S-08 確かめ × ログイン切れ：確かめを閉じ、確かめを出さずにログインの画面へ。変えた欄はタブに覚え、同じ人がログインし直したら戻す（F-03。Q-320）', async () => {
     const { s } = await openDirty()
     expireAndNotice(s)
     await expectLoginScreen()
@@ -792,6 +791,22 @@ describe('4.8 重なりの表の続き：S-08「保存していない変更が�
     await loginAgain(s)
     await loc('/me')
     await waitFor(async () => expect(await screen.findByLabelText(/^表示名/)).toHaveValue('山田 太郎直し'))
+  })
+
+  it('S-08 変えた欄があるまま × ブラウザの一時保存（bfcache）に入って戻った：タブの覚えは残す（戻ったあとにログインが切れても戻せる。Q-320）', async () => {
+    const s = begin('/me', { prepare: withProfile })
+    await dirtyName(s)
+    await waitFor(() => expect(sessionStorage.getItem('raisechat:profile-draft:1')).not.toBeNull())
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    expect(sessionStorage.getItem('raisechat:profile-draft:1')).not.toBeNull()
+  })
+
+  it('S-08 変えた欄があるまま × タブを閉じる・読み込み直す（pagehide。一時保存に入らない）：タブの覚えも消す（変えた欄は捨てる決まり。Q-320）', async () => {
+    const s = begin('/me', { prepare: withProfile })
+    await dirtyName(s)
+    await waitFor(() => expect(sessionStorage.getItem('raisechat:profile-draft:1')).not.toBeNull())
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))
+    expect(sessionStorage.getItem('raisechat:profile-draft:1')).toBeNull()
   })
 
   it('S-08 確かめ × 通知を押した：確かめは 1 つのまま、行き先を通知の会話に替える。「移る」で移る（Q-321）', async () => {

@@ -11,6 +11,8 @@ import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 import { finishInertWatch, installInertRules, startInertWatch } from './inertWatch.ts'
+import { resetGoneWorkspaces } from '../lib/goneWorkspaces.ts'
+import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
 
 // 本物のブラウザーと同じく、inert の中の要素は focus() しても何も起きず、押しても届かない（U-05 ⑥・Q-336）。
 // テストの環境（jsdom）は inert を扱わないので、置き換えないと、窓がまだ画面にある間に後ろのボタンへ focus() する誤り
@@ -38,6 +40,8 @@ afterEach(() => {
   const focusLost = finishFocusWatch()
   const inertBroken = finishInertWatch()
   cleanup()
+  // 片づけで付いた、フォーカスを見出しへ移す見張り（App.tsx の BeforeRebuild）を、次のテストに持ちこさない。
+  cancelScreenTopRescueForTest()
   // sessionStorage に書けなかったときにページの中に覚えた書きかけを、次のテストに持ちこさない。
   resetMessageDraftMemory()
   // 返事が来ないまま終わったテストの「返事を待っている送信」も、持ちこさない。
@@ -46,6 +50,8 @@ afterEach(() => {
   resetAttachmentUploadsForTest()
   // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。
   resetTabGuard()
+  // 退出の画面を出したワークスペースの印（ファイルを選ぶ窓の遅れた答えを止める。Q-329）も、持ちこさない。
+  resetGoneWorkspaces()
   // 検索の結果の覚え（S-06「戻ったとき」）も、次のテストは「新しいページ」として、前のテストの覚えを使わない。
   startNewPageForTest()
   for (const storage of [window.localStorage, window.sessionStorage]) {

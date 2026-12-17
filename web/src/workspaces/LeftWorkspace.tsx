@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { OnceLink } from '../components/OnceLink.tsx'
 import { fetchWorkspace } from '../api/workspaces.ts'
 import type { KnownChannel } from '../lib/channelNotices.ts'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
@@ -7,6 +7,7 @@ import { collectLeftovers, discardLeftovers, type Leftover } from '../lib/leftDr
 import { OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { useWorkspaces } from './context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { clearChannelDraft } from '../lib/newChannelDraft.ts'
 
 // キックされた・やめたワークスペースの画面（機能定義書の F-32「退出の画面」、画面設計書の S-05「自分がキックされた・やめた」）、
 // と、もう入っていないワークスペースの書きかけの知らせの枠（Q-88）。
@@ -145,6 +146,7 @@ export function LeftWorkspaceView({
   name,
   knownChannels,
   onStillMember,
+  channelDraftText,
 }: {
   userId: number
   workspaceId: number
@@ -156,10 +158,14 @@ export function LeftWorkspaceView({
   knownChannels: ReadonlyMap<number, KnownChannel>
   // 「閉じる」の確かめで、今は入っていると分かったとき（入り直していた）。外側が読み直して、ふだんの画面に戻す。
   onStillMember: () => void
+  // 設定の画面（S-07）から退出の画面になったときの、「チャンネルを作る」に入れてあった文（Q-311）。空なら出さない。
+  channelDraftText?: string
 }) {
   const { state, refresh } = useWorkspaces()
   const { leftovers, close, closing, closeError } = useLeftovers(userId, workspaceId, knownChannels)
   const headingRef = useRef<HTMLHeadingElement>(null)
+  // 「チャンネルを作る」の書きかけ。チャンネルの書きかけと同じ「閉じる」で捨てる（捨てたら出さない）。
+  const [channelDraft, setChannelDraft] = useState(channelDraftText ?? '')
 
   // 画面が切り替わったら、フォーカスを見出しへ移す（フォーカスのあった入力欄・ボタンは、会話の列ごと消えるため）。
   useLayoutEffect(() => {
@@ -190,28 +196,47 @@ export function LeftWorkspaceView({
         {others !== null &&
           (others.length > 0 ? (
             <p>
-              <Link to={`/w/${others[0].id}`}>「{others[0].name}」へ移る</Link>
+              <OnceLink to={`/w/${others[0].id}`}>「{others[0].name}」へ移る</OnceLink>
             </p>
           ) : (
             <p>
-              <Link to="/workspaces/new">新しいワークスペースを作る</Link>
+              <OnceLink to="/workspaces/new">新しいワークスペースを作る</OnceLink>
             </p>
           ))}
       </Fragment>
       <Fragment key="leftovers">
-        {leftovers.length > 0 && (
+        {(leftovers.length > 0 || channelDraft !== '') && (
           <div className="info-box">
-            <LeftoverList
-              leftovers={leftovers}
-              hintId={`left-ws-hint-${workspaceId}`}
-              hint="書きかけの文がありました。もう送れないため、要るときは、コピーしてください。"
-            />
+            {leftovers.length > 0 && (
+              <LeftoverList
+                leftovers={leftovers}
+                hintId={`left-ws-hint-${workspaceId}`}
+                hint="書きかけの文がありました。もう送れないため、要るときは、コピーしてください。"
+              />
+            )}
+            {channelDraft !== '' && (
+              // 設定の画面の A-02 と同じ文と形（Q-311）。
+              <div className="leftover">
+                <p id={`left-ws-channel-draft-${workspaceId}`}>「チャンネルを作る」に入れてあった文です。要るときは、コピーしてください。</p>
+                <textarea
+                  readOnly
+                  aria-label="チャンネルを作るの書きかけ"
+                  aria-describedby={`left-ws-channel-draft-${workspaceId}`}
+                  rows={Math.min(Math.max(channelDraft.split('\n').length, 2), 6)}
+                  value={channelDraft}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </div>
+            )}
             <CloseButton
               closing={closing}
               closeError={closeError}
               onClick={() => {
                 void close().then((outcome) => {
                   if (outcome === 'discarded') {
+                    // 「チャンネルを作る」の書きかけも、同じく捨てる（もう作れない）。
+                    clearChannelDraft(userId, workspaceId)
+                    setChannelDraft('')
                     // 押したボタンは消える。フォーカスを、見出しへ。
                     headingRef.current?.focus()
                   } else if (outcome === 'member') {

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchMe, type User } from '../api/auth.ts'
 import { isAbortError, setExpectedUser, UNAUTHENTICATED_EVENT } from '../api/client.ts'
+import { clearInviteExpired } from '../lib/invite.ts'
+import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
 import { markLoggingOut, reopenUser } from '../lib/tabGuard.ts'
 import { consumeLogoutMark, receiveLogout, sweepLogoutMarks, userIdFromLogoutMark } from '../lib/tabMemory.ts'
 import { AuthContext, type AuthContextValue, type AuthState, type RecheckResult } from './context.ts'
@@ -28,6 +30,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [reloadCount, setReloadCount] = useState(0)
   // 後ろで動いている「確かめ直し」の呼び出し。やめるときに使う。
   const recheckRef = useRef<AbortController | null>(null)
+
+  // S-03 でログインが切れた覚え（lib/invite.ts の noteInviteExpired。Q-308・Q-327）を、要らなくなったら消す：
+  //   - ログインできた（どの入口からでも。招待リンクを通らずに /login からログインし直したときも）
+  //   - 自分でログアウトした（このタブ・ほかのタブ）：ログインが切れたのではないので、Q-307 の出し方（リンクを確かめて S-01 へ）にする
+  // 消さないと、あとでこのタブで同じリンクを開いた人に、まちがって「ログインが切れています。…」が出る。
+  useEffect(() => {
+    if (state.status === 'authenticated' || (state.status === 'anonymous' && state.loggedOut === true)) {
+      clearInviteExpired()
+    }
+    // 人が替わったら、前の人の「保存していない変えた欄」の覚え（Q-320）を捨てる（同じ人がログインし直したときは残る）。
+    if (state.status === 'authenticated') {
+      clearOtherProfileDrafts(state.user.id)
+    }
+  }, [state])
 
   // 後ろの確かめ直しをやめる。
   // この画面でログイン・ログアウトをしたら、その前に出した確かめ直しの答えは古い。
@@ -95,9 +111,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // 確かめ直し：画面はそのままで（入力中の文を消さずに）、後ろでサーバーに聞き、変わっていたら状態を直す。
   // 「ログインしていない」と言われただけで、すぐログインしていない状態にはしない。
   // ログインし直す前に出した古い呼び出しの答えかもしれないので、今の本当の状態を聞いてから決める。
-  const recheck = useCallback((): Promise<RecheckResult> => {
+  // signal を渡した呼び出しは、その画面が消えたら（離れたら）答えを使わない（U-02・Q-306。離れたあとに届いた答えで画面を動かさない）。
+  const recheck = useCallback((signal?: AbortSignal): Promise<RecheckResult> => {
     cancelRecheck()
     const controller = new AbortController()
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        controller.abort()
+      } else {
+        signal.addEventListener('abort', () => controller.abort(), { once: true })
+      }
+    }
     recheckRef.current = controller
     return fetchMe(controller.signal)
       .then((result): RecheckResult => {

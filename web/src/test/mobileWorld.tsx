@@ -165,6 +165,8 @@ export async function pushTo(path: string, state?: unknown): Promise<void> {
 
 // 読み込み直し：画面を片づけて、同じ履歴と同じ場所の印で出し直す（sessionStorage・localStorage はそのまま）。
 export function reloadWith(entries: Entry[], index?: number) {
+  // 本物のブラウザと同じく、ページを離れる前に pagehide を出す（一時保存〔bfcache〕には入らない読み込み直し）。
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))
   cleanup()
   return renderMobile(entries, index)
 }

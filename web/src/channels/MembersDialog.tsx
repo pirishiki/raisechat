@@ -8,6 +8,9 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
@@ -50,6 +53,11 @@ export function MembersDialog({
   const invitingRef = useRef(new Set<number>())
 
   const aliveRef = useAliveRef()
+  // 返事を待つ間に画面ごと移ったか（窓は閉じる）を見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
   useCloseOnMove(onMoved)
   // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
   const currentRef = useRef<AbortController | null>(null)
@@ -142,9 +150,19 @@ export function MembersDialog({
     setInvitingIds((prev) => [...prev, person.id])
     setError(null)
     setNotice('')
+    const stillHere = takeTicket()
+    const away = () => !aliveRef.current || !stillHere()
+    // 文の名前は、押したときの名簿の名前。鍵はチャンネルと人ごと（4.8 操作の表）。
+    const awayKey = `invite-channel:${conversationId}:${person.id}`
+    const awayLead = `#${channelName} に ${nameOf(person.id, person.displayName)}さん を招待できませんでした。`
     try {
       const result = await inviteToChannel(workspaceId, conversationId, person.id)
-      if (!aliveRef.current) {
+      if (result.ok) {
+        doneAway(awayKey)
+      }
+      if (result.ok && away()) {
+        // 離れたあとに招待できた：画面もフォーカスも動かさず、一覧だけ直す（U-02）。
+        onChanged()
         return
       }
       if (result.ok) {
@@ -173,6 +191,14 @@ export function MembersDialog({
         return
       }
       const err = result.error
+      if (away()) {
+        // 後始末（一覧の読み直し）は、離れたあとでも動かす。
+        if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
+          onChanged()
+        }
+        failAway(awayKey, awayLead, err)
+        return
+      }
       if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
         // 自分が、もう招待できない（抜けた・削除された）。窓を閉じる。
         onChanged()
@@ -185,7 +211,9 @@ export function MembersDialog({
       }
       setError(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。'))
     } catch {
-      if (aliveRef.current) {
+      if (away()) {
+        failAway(awayKey, awayLead, null)
+      } else {
         setError('招待できませんでした。少ししてから、もう一度試してください。')
       }
     } finally {

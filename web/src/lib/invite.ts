@@ -69,6 +69,74 @@ export function nameFromHint(hint: unknown, token: string): string | null {
     : null
 }
 
+// ---- S-03 でログインが切れて、ログインし直しに行くとき（Q-308・Q-327） ----
+//
+// 招待リンクの画面でログインが切れたら、ログインの画面へ移す（戻り先はその招待リンク。誰のものでもない入口なので、
+// 「誰の戻り先か」は付けない。U-03）。このときのログイン・登録は、S-02 の「招待リンクから来た」の入り方ではないので、
+// 「そのまま参加する」の印（Q-45）を置かず、「そのまま参加します」の知らせも出さない（戻ったら「参加しますか？」をもう一度）。
+// 見分けは、行き先に付ける state の印（ログインと登録の画面を行き来しても、リンクが state を持ちこす）。
+export type InviteReloginState = { inviteRelogin: string }
+
+export function inviteReloginState(token: string): InviteReloginState {
+  return { inviteRelogin: token }
+}
+
+export function isInviteRelogin(state: unknown, token: string | null): boolean {
+  return (
+    token !== null &&
+    typeof state === 'object' &&
+    state !== null &&
+    (state as Record<string, unknown>).inviteRelogin === token
+  )
+}
+
+// S-03 の呼び出し（リンクの確かめ・「参加する」）が「ログインしていない」と断られたリンク（このタブの中だけ。読み込み直したら忘れる）。
+// 断られた部品は、ログインしていない人の画面に作り直されて消えるので、作り直された側が、これを見て出し方を決める：
+//   join：「参加する」を押して切れていた → ログインの画面へ移す（Q-308）
+//   check：リンクを確かめている間に切れていた → 「ログインが切れています。…」と「ログイン」のリンク（Q-327）
+//   なし：S-03 の呼び出しの外で気づいた（タブに戻ったときの確かめ直し・ほかのタブでのログアウト）
+//         → ログインしていない人と同じく、リンクを確かめて S-01 へ（Q-307）
+// 読み込み直しても同じ出し方にする（画面設計書 4.8 の S-03「ログインが切れています」 × 読み込み直し）ため、タブの中（sessionStorage）に置く。
+// 誰のものでもない（ログインしていない人の画面の出し方）ので、人ごとには分けない。ログインし直したら消す。
+export type InviteExpiry = 'join' | 'check'
+const INVITE_EXPIRED_KEY = 'raisechat:invite-expired'
+
+export function noteInviteExpired(token: string, how: InviteExpiry): void {
+  try {
+    window.sessionStorage.setItem(INVITE_EXPIRED_KEY, JSON.stringify({ token, how }))
+  } catch {
+    // 置けないときは、ログインしていない人と同じ出し方（リンクを確かめて S-01 へ）になる。招待リンクは捨てない。
+  }
+}
+
+export function inviteExpiryOf(token: string): InviteExpiry | null {
+  try {
+    const raw = window.sessionStorage.getItem(INVITE_EXPIRED_KEY)
+    if (raw === null) {
+      return null
+    }
+    const data: unknown = JSON.parse(raw)
+    if (typeof data !== 'object' || data === null) {
+      return null
+    }
+    const record = data as Record<string, unknown>
+    if (record.token !== token) {
+      return null
+    }
+    return record.how === 'join' || record.how === 'check' ? record.how : null
+  } catch {
+    return null
+  }
+}
+
+export function clearInviteExpired(): void {
+  try {
+    window.sessionStorage.removeItem(INVITE_EXPIRED_KEY)
+  } catch {
+    // 消せなくても、動きは変えない。
+  }
+}
+
 // ---- 「そのまま参加する」の印（Q-45） ----
 //
 // 招待リンクから登録・ログインの画面に移り、その画面で自分で登録・ログインした人は、確かめなしで参加する。

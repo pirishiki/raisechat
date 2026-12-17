@@ -35,18 +35,24 @@ export const USER_KEY_KINDS = [
   'search-results',
   // ログインが切れたときの、元の場所の印（lib/returnState.ts・Q-299）。
   'return-state',
+  // 設定の画面の「オーナーではなくなった」の印（lib/settingsDemoted.ts・Q-312）。
+  'settings-demoted',
+  // 自分の設定（S-08）の、保存していない変えた欄（ログインが切れたときに覚え、ログインし直したら戻す。lib/profileDraft.ts・Q-320）。
+  'profile-draft',
 ] as const
 
 // 人ごとに分けて覚えないもの・この仕組み自身が使うもの（消す一覧に入れない理由つき）。rules.test.ts が、この一覧も使う。
 export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'last-place': 'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）',
   'invite-auto-join': '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す',
+  'invite-expired': 'S-03 でログインが切れたことの覚え（lib/invite.ts・Q-308・Q-327）。ログインしていない人の画面の出し方で、誰のものでもない（中身はリンクの文字と切れ方だけ）。ログインし直したら S-03 が消す',
   written: 'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す',
   'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',
   'upload-cancels':
     'localStorage に置く、送れなかったアップロードの取り消しの合言葉（lib/uploadCancels.ts）。書いた中身ではなく、同じ人が入り直したときに送り直すので、ログアウトでは消さない',
   'invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'workspaces-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
 }
 
 const AUTO_JOIN_KEY = 'raisechat:invite-auto-join'

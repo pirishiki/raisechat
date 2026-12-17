@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
+import { OnceLink } from '../components/OnceLink.tsx'
 import type { User } from '../api/auth.ts'
 import { leaveWorkspace } from '../api/members.ts'
 import type { WorkspaceListItem } from '../api/workspaces.ts'
@@ -14,6 +15,9 @@ import { loadFailureMessage } from '../lib/messages.ts'
 import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
@@ -102,6 +106,11 @@ function LeaveList({ userId }: { userId: number }) {
   const leaveKeyRef = useRef<string>('')
 
   const aliveRef = useAliveRef()
+  // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
+  const takeTicket = usePlaceTicket()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
 
   const workspaces: WorkspaceListItem[] =
     state.status === 'ready' ? state.workspaces.filter((w) => !leftIds.includes(w.id)) : []
@@ -166,13 +175,19 @@ function LeaveList({ userId }: { userId: number }) {
     setError(null)
     setNotice('')
     const fallback = 'やめられませんでした。少ししてから、もう一度試してください。'
+    const stillHere = takeTicket()
+    const away = () => !aliveRef.current || !stillHere()
+    const awayKey = `leave-workspace:${workspace.id}`
+    const awayLead = `『${workspace.name}』をやめられませんでした。`
     try {
       const result = await leaveWorkspace(workspace.id, leaveKeyRef.current)
       if (result.ok) {
         // 覚えた場所から消す（次にログインしたとき、やめたワークスペースへ送らない）。
         forgetWorkspace(userId, workspace.id)
         clearLeftAfterRef.current = refresh()
-        if (!aliveRef.current) {
+        doneAway(awayKey)
+        if (away()) {
+          // 離れたあと：画面もフォーカスも動かさない（一覧は上で読み直した。U-02）。
           return
         }
         const active = document.activeElement
@@ -197,11 +212,15 @@ function LeaveList({ userId }: { userId: number }) {
         // 古い一覧だった（ほかのタブでオーナーを譲られた・キックされた）。一覧を読み直して、今の様子に合わせる。
         refresh()
       }
-      if (aliveRef.current) {
+      if (away()) {
+        failAway(awayKey, awayLead, err)
+      } else {
         setError(actionErrorMessage(err, fallback))
       }
     } catch {
-      if (aliveRef.current) {
+      if (away()) {
+        failAway(awayKey, awayLead, null)
+      } else {
         setError(fallback)
       }
     } finally {
@@ -267,9 +286,9 @@ function LeaveList({ userId }: { userId: number }) {
                 {w.isOwner ? (
                   <p className="sub">
                     オーナーをしているため、やめられません。先に、ワークスペースの設定でオーナーを譲ってください。{' '}
-                    <Link to={`/w/${w.id}/settings`} aria-describedby={nameId}>
+                    <OnceLink to={`/w/${w.id}/settings`} aria-describedby={nameId}>
                       設定へ
-                    </Link>
+                    </OnceLink>
                   </p>
                 ) : (
                   <>

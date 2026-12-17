@@ -1,4 +1,3 @@
-import { itNextPr } from './test/nextPr.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, returnToTab } from './test/helpers.tsx'
@@ -317,7 +316,7 @@ const createdOk = () => json(201, { workspace: { id: 5, name: '営業チーム' 
 // =====================================================================
 
 describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
-  itNextPr('検索の結果 × 2回押し：「さらに 20 件を表示」を 2 回：読み込み中にもう一度押しても、二重に読まない（S-06）', async () => {
+  it('検索の結果 × 2回押し：「さらに 20 件を表示」を 2 回：読み込み中にもう一度押しても、二重に読まない（S-06）', async () => {
     const page2 = gate()
     const msg = (n: number) => ({
       ...mk(n, jiro),
@@ -373,7 +372,7 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     await waitKind('list')
   })
 
-  itNextPr('消されたチャンネルの場所 × 2回押し：「#general へ」を 2 回：移るのは 1 回（2 章。Q-316）', async () => {
+  it('消されたチャンネルの場所 × 2回押し：「#general へ」を 2 回：移るのは 1 回（2 章。Q-316）', async () => {
     begin([E0, '/w/3/c/11'], {
       index: 1,
       prepare: (mw) => {
@@ -412,7 +411,7 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     g.open()
   })
 
-  itNextPr('退出の画面 × 2回押し：「〇〇へ移る」を 2 回：移るのは 1 回（2 章。Q-316）', async () => {
+  it('退出の画面 × 2回押し：「〇〇へ移る」を 2 回：移るのは 1 回（2 章。Q-316）', async () => {
     begin([E0, '/w/3'], { index: 1, prepare: (mw) => mw.kick(3) })
     await waitKind('exit')
     const link = await screen.findByRole('link', { name: '「デザイン」へ移る' })
@@ -438,7 +437,7 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     expect(s.mw.w.count(/^GET \/api\/workspaces\/3$/) - before).toBe(1)
   })
 
-  itNextPr('ワークスペースを読み込めなかった × 2回押し：「もう一度試す」を 2 回：読み直すのは 1 回（S-05）', async () => {
+  it('ワークスペースを読み込めなかった × 2回押し：「もう一度試す」を 2 回：読み直すのは 1 回（S-05）', async () => {
     const g = gate()
     const s = begin([E0, '/w/3'], {
       index: 1,
@@ -479,7 +478,7 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     hold.open()
   })
 
-  itNextPr('ワークスペースの設定（S-07「見つかりません」） × 2回押し：「最初の画面へ」を 2 回：移るのは 1 回（1 章・2 章。Q-326・Q-316）', async () => {
+  it('ワークスペースの設定（S-07「見つかりません」） × 2回押し：「最初の画面へ」を 2 回：移るのは 1 回（1 章・2 章。Q-326・Q-316）', async () => {
     begin([E0, '/w/3/settings'], { index: 1 })
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     const go = await screen.findByRole('link', { name: '最初の画面へ' })
@@ -598,7 +597,7 @@ describe('4.8 表 3：2 回押し（S-03・S-04）', () => {
     g.open()
   })
 
-  itNextPr('S-03 使えない（ログインしている人） × 2回押し：「最初の画面へ」を 2 回：移るのは 1 回（Q-305）', async () => {
+  it('S-03 使えない（ログインしている人） × 2回押し：「最初の画面へ」を 2 回：移るのは 1 回（Q-305）', async () => {
     beginInvite({ get: unusable })
     await screen.findByText(UNUSABLE)
     const link = await screen.findByRole('link', { name: '最初の画面へ' })
@@ -610,7 +609,7 @@ describe('4.8 表 3：2 回押し（S-03・S-04）', () => {
     expect(nav.log.filter((l) => /^PUSH \/$/.test(l))).toHaveLength(1)
   })
 
-  itNextPr('S-03 使えない（ログインしていない人） × 2回押し：「ログイン」を 2 回：移るのは 1 回（Q-305）', async () => {
+  it('S-03 使えない（ログインしていない人） × 2回押し：「ログイン」を 2 回：移るのは 1 回（Q-305）', async () => {
     beginInvite({ get: unusable, loggedIn: false })
     await screen.findByText(UNUSABLE)
     const link = await screen.findByRole('link', { name: 'ログイン' })
@@ -644,7 +643,7 @@ describe('4.8 表 3：2 回押し（S-03・S-04）', () => {
     g.open()
   })
 
-  itNextPr('S-03「ログインが切れています」 × 2回押し：「ログイン」を 2 回：移るのは 1 回（Q-327・Q-305）', async () => {
+  it('S-03「ログインが切れています」 × 2回押し：「ログイン」を 2 回：移るのは 1 回（Q-327・Q-305）', async () => {
     // ログインが切れていて（確かめも、ログインの確かめ直しも 401）、確かめられなかった。
     beginInvite({ get: unauthenticated, loggedIn: false })
     await screen.findByText(LOGGED_OUT)
@@ -713,7 +712,7 @@ describe('4.8 表 3：2 回押し（S-03・S-04）', () => {
     g.open()
   })
 
-  itNextPr('S-04（0 個・1 個以上） × 2回押し：「戻る」を 2 回：動くのは 1 回（一覧の「ワークスペースを作る」から来たとき。Q-304）', async () => {
+  it('S-04（0 個・1 個以上） × 2回押し：「戻る」を 2 回：動くのは 1 回（一覧の「ワークスペースを作る」から来たとき。Q-304）', async () => {
     const s = begin([E0, '/w/3'], { index: 1 })
     await waitKind('list')
     // 最後に開いていた会話を、「random」にしておく（「戻る」が置き換えなら、そちらへ行ってしまうので見分けられる）。
@@ -1011,7 +1010,7 @@ describe('4.8 表 3：返事が遅れて届く（足りなかったマス）', (
     await loc(E0)
   })
 
-  itNextPr('S-03 確かめ直せなかった × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（Q-306）', async () => {
+  it('S-03 確かめ直せなかった × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（Q-306）', async () => {
     const g = gate()
     let meCalls = 0
     const taroMe = () => json(200, { user: { id: 1, login_id: 'taro', display_name: '山田 太郎' } })
@@ -1050,7 +1049,7 @@ describe('4.8 表 3：返事が遅れて届く（足りなかったマス）', (
     await waitFor(() => expect(currentLocation()).toBe(here))
   })
 
-  itNextPr('S-04「作っています…」 × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（作ったワークスペースへ移さない。Q-306）', async () => {
+  it('S-04「作っています…」 × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（作ったワークスペースへ移さない。Q-306）', async () => {
     const g = gate()
     const { s } = await beginNewWorkspace({
       count: 0,
@@ -1330,13 +1329,13 @@ describe('4.8 時間で変わるもの（足りなかったマス）', () => {
     return { s, mw: mwRef as unknown as MobileWorld, joinGate }
   }
 
-  itNextPr('時間（登録・ログインから 5 分の 1 つ前に S-03 を開いた。Q-45）：入る（確かめを出さずに、そのまま参加を続ける）', async () => {
+  it('時間（登録・ログインから 5 分の 1 つ前に S-03 を開いた。Q-45）：入る（確かめを出さずに、そのまま参加を続ける）', async () => {
     await signUpFromInviteThenReload(5 * 60_000 - 1)
     expect(await screen.findByText('参加しています…')).toBeInTheDocument()
     expect(screen.queryByText(ASK_JOIN)).toBeNull()
   })
 
-  itNextPr('時間（登録・ログインから 5 分ちょうどに S-03 を開いた。Q-45・Q-322）：入る（「以内」。確かめを出さない）', async () => {
+  it('時間（登録・ログインから 5 分ちょうどに S-03 を開いた。Q-45・Q-322）：入る（「以内」。確かめを出さない）', async () => {
     await signUpFromInviteThenReload(5 * 60_000)
     expect(await screen.findByText('参加しています…')).toBeInTheDocument()
     expect(screen.queryByText(ASK_JOIN)).toBeNull()
@@ -1348,7 +1347,7 @@ describe('4.8 時間で変わるもの（足りなかったマス）', () => {
     expect(screen.queryByText('参加しています…')).toBeNull()
   })
 
-  itNextPr('時間（S-03「参加しています…」の途中で読み込み直した。Q-45・Q-323）：印は残り、5 分以内なら、そのまま参加を続ける。確かめを出さない', async () => {
+  it('時間（S-03「参加しています…」の途中で読み込み直した。Q-45・Q-323）：印は残り、5 分以内なら、そのまま参加を続ける。確かめを出さない', async () => {
     await signUpFromInviteThenReload(60_000, true)
     expect(await screen.findByText('参加しています…')).toBeInTheDocument()
     expect(screen.queryByText(ASK_JOIN)).toBeNull()
@@ -1446,7 +1445,7 @@ describe('4.8 時間で変わるもの（足りなかったマス）', () => {
     expect(await screen.findByLabelText('ワークスペースの名前')).toHaveValue('営業チーム')
   })
 
-  itNextPr('時間（ログインの期限ちょうどに S-03 の「参加する」を押した）：ログインの画面へ。戻り先は招待リンク。ログインし直したあとは「参加しますか？」をもう一度出す（Q-308）', async () => {
+  it('時間（ログインの期限ちょうどに S-03 の「参加する」を押した）：ログインの画面へ。戻り先は招待リンク。ログインし直したあとは「参加しますか？」をもう一度出す（Q-308）', async () => {
     const joined = { n: 0 }
     const { s } = beginInvite({
       get: joinable,

@@ -130,6 +130,13 @@ export function SearchPane({
 
   const [result, setResult] = useState<ResultState>({ status: 'idle' })
   const [more, setMore] = useState<MoreState>({ status: 'idle' })
+  // 続きを読んでいる途中か（画面の書き換えを待たずに見る写し。2 回押しを止める）。読み終わったら（loading でなくなったら）外す。
+  const moreLoadingRef = useRef(false)
+  useEffect(() => {
+    if (more.status !== 'loading') {
+      moreLoadingRef.current = false
+    }
+  }, [more.status])
   const [qInput, setQInput] = useState(conditions.q)
   const [convInput, setConvInput] = useState(conditions.conversation === null ? '' : String(conditions.conversation))
   const [userInput, setUserInput] = useState(conditions.user === null ? '' : String(conditions.user))
@@ -718,9 +725,11 @@ export function SearchPane({
 
   // ---- 続き（S-06「続き」） ----
   const loadMore = () => {
-    if (result.status !== 'ready' || !result.hasMore || more.status === 'loading') {
+    // すばやい 2 回押しの 2 回目は、画面の書き換え（more の loading）より先に届くので、写し（moreLoadingRef）でも止める（S-06）。
+    if (result.status !== 'ready' || !result.hasMore || more.status === 'loading' || moreLoadingRef.current) {
       return
     }
+    moreLoadingRef.current = true
     const run = runRef.current
     const controller = new AbortController()
     moreAbortRef.current = controller

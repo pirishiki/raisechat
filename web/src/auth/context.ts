@@ -30,7 +30,8 @@ export type AuthContextValue = {
   // 「サーバーに届きません」の画面の「もう一度試す」で使う。
   reload: () => void
   // 画面はそのままで、後ろでサーバーに聞き、変わっていたら状態を直す。入力中の文を消さない。
-  recheck: () => Promise<RecheckResult>
+  // signal を渡すと、それが止まったら（呼んだ画面が消えたら）答えを使わない（状態を変えず unknown を返す）。
+  recheck: (signal?: AbortSignal) => Promise<RecheckResult>
 }
 
 // 確かめ直しの結果。unknown は、確かめられなかった（通信が切れている・途中でやめた）とき。

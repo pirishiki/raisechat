@@ -460,8 +460,8 @@ describe('見つからないとき（C-02）', () => {
 
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
-    // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
-    expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
+    // PC の幅の「見つかりません。」の画面にも、ワークスペースの列（レール）を出す（ほかのワークスペースへ移れる。画面設計書 4.8 表 1「PC の形（ワークスペースの列を出す）」。2026-12-17 に直した）。
+    expect(screen.getByRole('navigation', { name: 'ワークスペース' })).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -490,8 +490,8 @@ describe('見つからないとき（C-02）', () => {
 
       expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
       expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
-      // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
-      expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
+      // PC の幅の「見つかりません。」の画面にも、ワークスペースの列（レール）を出す（ほかのワークスペースへ移れる。画面設計書 4.8 表 1「PC の形（ワークスペースの列を出す）」。2026-12-17 に直した）。
+      expect(screen.getByRole('navigation', { name: 'ワークスペース' })).toBeInTheDocument()
     },
   )
 })
@@ -511,8 +511,8 @@ describe('会話の番号が違うとき（C-02）', () => {
     expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toHaveAttribute('href', '/')
     expect(screen.queryByRole('heading', { name: '# general' })).not.toBeInTheDocument()
-    // 「見つかりません。」の画面には、ワークスペースの列（レール）を出さない（ページの種類が変わったことが、見た目でも分かる）。
-    expect(screen.queryByRole('navigation', { name: 'ワークスペース' })).not.toBeInTheDocument()
+    // PC の幅の「見つかりません。」の画面にも、ワークスペースの列（レール）を出す（ほかのワークスペースへ移れる。画面設計書 4.8 表 1「PC の形（ワークスペースの列を出す）」。2026-12-17 に直した）。
+    expect(screen.getByRole('navigation', { name: 'ワークスペース' })).toBeInTheDocument()
   })
 })
 

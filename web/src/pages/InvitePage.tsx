@@ -1,18 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate, useParams } from 'react-router'
+import { Navigate, useNavigate, useParams } from 'react-router'
+import { OnceLink } from '../components/OnceLink.tsx'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
 import { fetchInvitePreview, INVITE_TOKEN_PATTERN, joinInvite, type InvitePreview } from '../api/invites.ts'
 import { useAuth } from '../auth/context.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { Loading, Unreachable } from '../components/StatusPages.tsx'
-import { clearAutoJoin, hasAutoJoin, INVITE_UNUSABLE_MESSAGE, inviteNoticeHint, invitePath } from '../lib/invite.ts'
+import {
+  clearAutoJoin,
+  clearInviteExpired,
+  hasAutoJoin,
+  inviteExpiryOf,
+  INVITE_UNUSABLE_MESSAGE,
+  inviteNoticeHint,
+  invitePath,
+  inviteReloginState,
+  noteInviteExpired,
+} from '../lib/invite.ts'
+import { loginPathWithNext } from '../lib/next.ts'
+import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useWorkspaces } from '../workspaces/context.ts'
+import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
+import { useRealtime } from '../realtime/context.ts'
 import { LOGGED_OUT_MESSAGE, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 
 // S-03 招待リンクを開いた画面（F-24・F-31）。場所は /invite/（リンクの文字）。
-// ログインしていない人も開けるので、ログインが要る画面の外側（SignedInLayout）には入れない。
+// ログインしていない人も開けるので、ログインが要る画面の外側（SignedInLayout）には入れない（ログインしている人には、App の InviteRoute が同じ外側を付ける。Q-337）。
 export function InvitePage() {
   const { token } = useParams()
   const { state, reload } = useAuth()
@@ -26,6 +44,13 @@ export function InvitePage() {
       // 形の違うリンクは、サーバーに聞くまでもなく使えない。
       if (token === undefined || !INVITE_TOKEN_PATTERN.test(token)) {
         return <InviteUnusable loggedIn={false} />
+      }
+      // この画面の呼び出し（リンクの確かめ・「参加する」）が、ログインが切れていて断られた。
+      // 登録の画面へは移さず、ログインし直してもらう（Q-308・Q-327。lib/invite.ts の noteInviteExpired）。
+      // 自分でログアウトした（このタブ・ほかのタブ）ときは、覚えを使わない（ログインが切れたのではない。Q-307。
+      // 覚えそのものは、AuthProvider が消す。ログアウトの知らせより先に「参加する」の 401 が届いて、覚えが置かれていても）。
+      if (state.loggedOut !== true && inviteExpiryOf(token) !== null) {
+        return <InviteExpired key={token} token={token} />
       }
       return <GuestInvite key={token} token={token} />
     case 'authenticated':
@@ -46,7 +71,39 @@ function InviteUnusable({ loggedIn }: { loggedIn: boolean }) {
       <p role="alert" className="alert-box">
         {INVITE_UNUSABLE_MESSAGE}
       </p>
-      <p>{loggedIn ? <Link to="/">最初の画面へ</Link> : <Link to="/login">ログイン</Link>}</p>
+      <p>{loggedIn ? <OnceLink to="/">最初の画面へ</OnceLink> : <OnceLink to="/login">ログイン</OnceLink>}</p>
+    </main>
+  )
+}
+
+// 開いている間にログインが切れたとき（Q-308・Q-327）。戻り先はこの招待リンク（誰のものでもない入口なので、誰の戻り先かは付けない）。
+// 「参加する」を押して切れていたと分かったときは、そのままログインの画面へ移す。
+// それ以外（リンクを確かめている間・開いたまま切れた）は、知らせと「ログイン」のリンクを出す（押す所がないまま止めない）。
+function InviteExpired({ token }: { token: string }) {
+  // 読むのは描くとき（消さない）。「参加する」で切れたときは、移ったら覚えを消す（StrictMode で 2 回描いても、同じ答えになる）。
+  // 確かめている間に切れたときは、読み込み直しても同じ画面にするため、ログインし直すまで残す。
+  const [fromJoin] = useState(() => inviteExpiryOf(token) === 'join')
+  useEffect(() => {
+    if (fromJoin) {
+      clearInviteExpired()
+    }
+  }, [fromJoin])
+  const to = loginPathWithNext(invitePath(token))
+  const relogin = inviteReloginState(token)
+  if (fromJoin) {
+    return <Navigate to={to} replace state={relogin} />
+  }
+  return (
+    <main className="auth-page">
+      <h1>RaiseChat</h1>
+      <p role="alert" className="alert-box">
+        {LOGGED_OUT_MESSAGE}
+      </p>
+      <p>
+        <OnceLink to={to} state={relogin}>
+          ログイン
+        </OnceLink>
+      </p>
     </main>
   )
 }
@@ -58,12 +115,15 @@ type PreviewState =
   | { status: 'loading' }
   | { status: 'ready'; preview: InvitePreview }
   | { status: 'unusable' }
-  | { status: 'error'; failure: LoadFailure }
+  // retrying は、「もう一度試す」で確かめ直している途中（ボタンは「読み込んでいます…」のまま。Q-305）。
+  | { status: 'error'; failure: LoadFailure; retrying?: boolean }
 
 // リンクをサーバーに確かめる。「もう一度試す」で聞き直せる。
 function usePreview(token: string): { state: PreviewState; retry: () => void; setUnusable: () => void } {
   const [state, setState] = useState<PreviewState>({ status: 'loading' })
   const [reloadCount, setReloadCount] = useState(0)
+  // 確かめ直しの途中か。画面の書き換えを待たずに、2 回目の「もう一度試す」を止める（Q-305）。
+  const retryingRef = useRef(false)
 
   useEffect(() => {
     // 画面が消えたあと・聞き直したあとに、古い答えが返ってきても、状態を書き換えないようにする。
@@ -73,6 +133,7 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; se
         if (controller.signal.aborted) {
           return
         }
+        retryingRef.current = false
         if (result.ok) {
           setState({ status: 'ready', preview: result.data })
         } else if (result.error.kind === 'http' && result.error.code === 'invite_unusable') {
@@ -81,20 +142,31 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; se
           // 届かない・サーバーの中の失敗・ログインが切れていた・人が変わっていた。
           // あとの 2 つは、外側がログインの状態を確かめ直して、この画面を作り直す。
           // 作り直されなかったときのために、理由を分けて持つ（通信のせいにしない）。
-          setState({ status: 'error', failure: loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined) })
+          const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+          if (failure === 'loggedOut') {
+            // 作り直された画面（ログインしていない人の S-03）が、知らせと「ログイン」のリンクを出す（Q-327）。
+            noteInviteExpired(token, 'check')
+          }
+          setState({ status: 'error', failure })
         }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
+        retryingRef.current = false
         setState({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
   }, [token, reloadCount])
 
+  // 確かめ直す。「聞けなかった」の画面からは、画面をそのままにしてボタンだけ「読み込んでいます…」にする（Q-305）。
   const retry = useCallback(() => {
-    setState({ status: 'loading' })
+    if (retryingRef.current) {
+      return
+    }
+    retryingRef.current = true
+    setState((prev) => (prev.status === 'error' ? { ...prev, retrying: true } : { status: 'loading' }))
     setReloadCount((n) => n + 1)
   }, [])
   const setUnusable = useCallback(() => setState({ status: 'unusable' }), [])
@@ -123,23 +195,27 @@ function GuestInvite({ token }: { token: string }) {
     if (!isMember) {
       return
     }
-    let cancelled = false
-    void recheck().then((result) => {
-      if (!cancelled && result !== 'authenticated') {
+    // この画面を離れたら、確かめ直しの答えは使わない（離れた先の画面を、答えで動かさない。Q-306）。
+    // 離れたあとに失敗しても、出していた「もう一度試す」がもうないだけで、何も済んでいないので、知らせない。
+    const controller = new AbortController()
+    void recheck(controller.signal).then((result) => {
+      if (!controller.signal.aborted && result !== 'authenticated') {
         // 「ログインしていない」と分かったとき（その間に札が切れた）は、通信のせいにしない。
         setRecheckFailure(result === 'anonymous' ? 'loggedOut' : 'network')
       }
     })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [isMember, recheck])
 
   switch (state.status) {
     case 'loading':
       return <Loading />
     case 'error':
-      return <Unreachable onRetry={retry} failure={state.failure} />
+      // ログインが切れていて確かめられなかった（Q-327）。「もう一度試す」ではなく、知らせと「ログイン」のリンク。
+      if (state.failure === 'loggedOut') {
+        return <InviteExpired token={token} />
+      }
+      return <Unreachable onRetry={retry} failure={state.failure} retrying={state.retrying === true} />
     case 'unusable':
       // 登録・ログインをさせる前に、使えないことを出す。
       return <InviteUnusable loggedIn={false} />
@@ -178,18 +254,47 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   // 招待リンクから移った登録・ログインの画面で、この人が自分で登録・ログインした直後か（Q-45）。
   // そのときは、確かめを出さずに、そのまま参加する。
   const [autoJoin, setAutoJoin] = useState(() => hasAutoJoin(token, user.id))
-  // 印は、読んだらすぐ消す（この画面を開いた 1 回だけに効かせる。残すと、あとで同じリンクを開いたときに、
-  // 確かめなしで参加してしまう）。読むのは上の useState、消すのはここ（画面に出たあと）。
-  // React が開発中に最初の計算を 2 回動かしても、2 回とも、消す前に読める。
+  // 印は、参加の返事が来るまで残す（「参加しています…」の途中で読み込み直しても、5 分以内なら続ける。Q-323）。
+  // 返事が来たら（成功でも失敗でも）消す。参加を送らないと分かったとき（もうメンバー・使えないリンク）も消す。
+  // どちらでもないまま残った印は、5 分で効かなくなる（AUTO_JOIN_TTL_MS）。
   useEffect(() => {
-    clearAutoJoin(token, user.id)
-  }, [token, user.id])
+    // ログインし直した。前にこの画面でログインが切れた覚え（Q-327）は、もう要らない。
+    clearInviteExpired()
+  }, [])
+  const settledWithoutJoin = state.status === 'unusable' || (state.status === 'ready' && state.preview.status === 'member')
+  useEffect(() => {
+    if (settledWithoutJoin) {
+      clearAutoJoin(token, user.id)
+    }
+  }, [settledWithoutJoin, token, user.id])
   const [joinError, setJoinError] = useState<string | null>(null)
   const [joining, setJoining] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const joiningRef = useRef(false)
-  // この部品が、まだ画面にあるか。人が変わって片づけられたあとに届いた返事で、動かないようにする。
+  // この部品が、まだ画面にあるか（finally で、消えた部品の表示を書き換えないため）。
   const aliveRef = useAliveRef()
+  // 押した時と同じ場所に、まだいるか（U-02。部品が残ったまま移ることもあるので、札で見る。Q-343）。
+  const takeTicket = usePlaceTicket()
+  const { add } = useWorkspaces()
+  const failAway = useAwayFailure()
+  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
+  const doneAway = useAwayDone()
+  // 「サーバーに届きません」のまま止まっているときは、線（/ws）がつながり直したときにも、押さなくても確かめ直す（Q-309）。
+  // ほかの答え（参加しますか？・使えない・見つからない）は、つながり直しで聞き直さない（Q-313）。
+  const { subscribe } = useRealtime()
+  const unreachable = state.status === 'error' && state.failure === 'network'
+  useEffect(() => {
+    if (!unreachable) {
+      return
+    }
+    return subscribe((event) => {
+      if (event.type === 'resync') {
+        retry()
+      }
+    })
+  }, [unreachable, subscribe, retry])
+  // 枠に出す文に使う、ワークスペースの名前（押した時のもの。参加を送るのは、名前を読めたあとだけ）。
+  const workspaceName = state.status === 'ready' && state.preview.status === 'joinable' ? state.preview.workspaceName : null
 
   // 参加を送る。「送っています」の表示の切り替え（setJoining）は、ボタンの側（下の handleClick）で行う。
   // そのまま参加するとき（下の useEffect）は、画面が「参加しています…」だけなので、切り替えが要らない。
@@ -198,16 +303,28 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       return
     }
     joiningRef.current = true
+    const stillHere = takeTicket()
+    const name = workspaceName
     // 状態の書き換えは、どれも返事が来たあと（then・catch・finally の中）で行う。
     joinInvite(token)
       .then((result) => {
-        // 返事を待っている間に、別の人の画面に切り替わっていたら、ここでやめる。
-        // 参加したのは前の人なので、新しい人の画面を、そのワークスペースへ移さない（C-11）。
-        if (!aliveRef.current) {
+        if (result.ok) {
+          doneAway(`join:${token}`)
+          // 外側のワークスペースの一覧に足す（外側は作り直されないので、足さないと列・4.3 の一覧に出ない。Q-343）。
+          // 離れていても足す（サーバーでは済んでいる。U-02）。別の人の画面に切り替わっていたら、足せない（false）。
+          const added = add({ ...result.data.workspace, isOwner: false })
+          // 移すのは、まだ同じ場所にいるときだけ（離れた先・新しい人の画面を動かさない。Q-306・C-11）。
+          if (added && stillHere()) {
+            navigate(`/w/${result.data.workspace.id}/c/${result.data.generalConversationId}`, { replace: true })
+          } else {
+            // 離れていた：移った先の画面は、別の外側の一覧を持つ。読み直してもらい、一覧にだけ出す（U-02）。
+            announceWorkspacesChanged(user.id)
+          }
           return
         }
-        if (result.ok) {
-          navigate(`/w/${result.data.workspace.id}/c/${result.data.generalConversationId}`, { replace: true })
+        if (!stillHere()) {
+          // 離れたあとに届いた失敗は、共通の枠へ（Q-338。別の人に替わっていたら、枠の側が捨てる）。
+          failAway(`join:${token}`, `${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, result.error)
           return
         }
         // 失敗した。「そのまま参加する」はやめて、確かめの画面に理由を出す。
@@ -219,7 +336,10 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
           // 開いている間に、無効・期限切れになった（C-05）。
           setUnusable()
         } else if (err.code === 'unauthenticated') {
-          // ほかのタブでログアウトしていた。このあと、外側が、ログインしていない人の画面に作り直す。
+          // ログインが切れていた・ほかのタブでログアウトしていた。このあと、外側が確かめ直して、
+          // ログインしていない人の画面に作り直す。切れていたなら、作り直された画面がログインの画面へ移す（Q-308）。
+          // ほかのタブで自分でログアウトしていたなら、登録の画面へ（Q-307。覚えは使わず、AuthProvider が消す）。
+          noteInviteExpired(token, 'join')
           setJoinError(LOGGED_OUT_MESSAGE)
         } else if (err.code === 'user_changed') {
           // ほかのタブで、別の人がログインしていた。サーバーは参加させていない。
@@ -230,18 +350,22 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
         }
       })
       .catch(() => {
-        if (aliveRef.current) {
-          setAutoJoin(false)
-          setJoinError('参加できませんでした。少ししてから、もう一度試してください。')
+        if (!stillHere()) {
+          failAway(`join:${token}`, `${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, null)
+          return
         }
+        setAutoJoin(false)
+        setJoinError('参加できませんでした。少ししてから、もう一度試してください。')
       })
       .finally(() => {
         joiningRef.current = false
+        // 返事が来た。「そのまま参加する」の印は、もう要らない（Q-323。離れていても消す）。
+        clearAutoJoin(token, user.id)
         if (aliveRef.current) {
           setJoining(false)
         }
       })
-  }, [token, navigate, setUnusable, aliveRef])
+  }, [token, user.id, navigate, setUnusable, aliveRef, takeTicket, add, failAway, doneAway, workspaceName])
 
   function handleClick() {
     if (joiningRef.current) {
@@ -265,7 +389,11 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
     case 'loading':
       return <Loading />
     case 'error':
-      return <Unreachable onRetry={retry} failure={state.failure} />
+      // ログインが切れていて確かめられなかった（Q-327）。「もう一度試す」ではなく、知らせと「ログイン」のリンク。
+      if (state.failure === 'loggedOut') {
+        return <InviteExpired token={token} />
+      }
+      return <Unreachable onRetry={retry} failure={state.failure} retrying={state.retrying === true} />
     case 'unusable':
       return <InviteUnusable loggedIn />
     case 'ready':

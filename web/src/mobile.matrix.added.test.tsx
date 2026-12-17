@@ -1,4 +1,3 @@
-import { itNextPr, nextPrIt } from './test/nextPr.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -46,8 +45,6 @@ import type { ApiMsg } from './test/unreadWorld.tsx'
 
 setupMobileSuite()
 
-// 2 つ目の PR で直すまで飛ばす名前の一覧（test/nextPr.ts）を、このファイルの分で使う。
-const itOrNext = nextPrIt('mobile.matrix.added')
 
 const loc = (path: string) => waitFor(() => expect(currentLocation()).toBe(path))
 const locMatch = (re: RegExp) => waitFor(() => expect(currentLocation()).toMatch(re))
@@ -260,6 +257,18 @@ async function otherPersonElsewhere() {
   expect(currentLocation()).not.toMatch(/^\/login/)
 }
 
+// タブに覚えた「オーナーではなくなった」の印（Q-312。lib/settingsDemoted.ts）の鍵。
+function demotedMarks(): string[] {
+  const keys: string[] = []
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const key = sessionStorage.key(i)
+    if (key !== null && key.startsWith('raisechat:settings-demoted:')) {
+      keys.push(key)
+    }
+  }
+  return keys
+}
+
 async function loginAgain(s: Scene) {
   const id = await screen.findByLabelText('ユーザー ID')
   await locMatch(/^\/login/)
@@ -284,7 +293,9 @@ async function forwardGoesToNext(s: Scene) {
 
 const expectNoNoticeFrame = () => expect(screen.queryByRole('button', { name: '閉じる' })).toBeNull()
 const fetchCount = (re: RegExp) => vi.mocked(globalThis.fetch).mock.calls.filter((c) => re.test(`${(c[1] as RequestInit | undefined)?.method ?? 'GET'} ${String(c[0])}`)).length
-const noSocket = () => expect(FakeWebSocket.instances).toHaveLength(0)
+// 線（/ws）がつながっていない。ログインしている間に開いた S-03 は線をつなぐ（Q-337）ので、
+// ログインが切れたあとは、開いた線が全部閉じていることを見る（線を 1 本も作らない、ではない）。
+const noSocket = () => expect(FakeWebSocket.instances.filter((ws) => !ws.closedByPage)).toHaveLength(0)
 
 // 画面の上に「ワークスペースを選ぶ」も名前のボタンも「←」もない。
 function expectNoNavButtons() {
@@ -339,13 +350,13 @@ const toSignup = async (s: Built) => {
 
 function registerCells(row: Spec) {
   const n = row.name
-  itOrNext(`${n} × 「←」：${row.backNote}`, async () => {
+  it(`${n} × 「←」：${row.backNote}`, async () => {
     const s = row.build()
     await row.ok(s)
     expectNoNavButtons()
   })
 
-  itOrNext(`${n} × ブラウザの「戻る」：前の場所${row.gated === true ? '。返事があとから届いても、移った先の画面を動かさない（Q-306）' : ''}`, async () => {
+  it(`${n} × ブラウザの「戻る」：前の場所${row.gated === true ? '。返事があとから届いても、移った先の画面を動かさない（Q-306）' : ''}`, async () => {
     const s = row.build()
     await row.ok(s)
     await browserBack()
@@ -360,7 +371,7 @@ function registerCells(row: Spec) {
     }
   })
 
-  itOrNext(`${n} × 広げる：同じ画面（並びだけ変わる）`, async () => {
+  it(`${n} × 広げる：同じ画面（並びだけ変わる）`, async () => {
     const s = row.build()
     await row.ok(s)
     await s.vp.setNarrow(false)
@@ -370,7 +381,7 @@ function registerCells(row: Spec) {
     expect(channelNav()).toBeNull()
   })
 
-  itOrNext(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く（並びだけ変わる）`, async () => {
+  it(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く（並びだけ変わる）`, async () => {
     const s = row.build(false)
     await row.ok(s)
     await s.vp.setNarrow(true)
@@ -386,7 +397,7 @@ function registerCells(row: Spec) {
   if (row.skipNotify === true) {
     // 起きない：入っているワークスペースがないので、メンションも DM も届かない（表のとおり）
   } else if (row.loggedIn) {
-    itOrNext(`${n} × 通知を押した：会話（ほかから）${row.gated === true ? '。返事があとから届いても、画面を動かさない（Q-306）' : ''}`, async () => {
+    it(`${n} × 通知を押した：会話（ほかから）${row.gated === true ? '。返事があとから届いても、画面を動かさない（Q-306）' : ''}`, async () => {
       const s = row.build()
       await row.ok(s)
       await connect()
@@ -401,7 +412,7 @@ function registerCells(row: Spec) {
       await expectBackReplaces(s)
     })
   } else {
-    itOrNext(`${n} × 通知を押した：（起きない）${row.notifyNote}。線（/ws）がつながらず、通知のもとが届かない`, async () => {
+    it(`${n} × 通知を押した：（起きない）${row.notifyNote}。線（/ws）がつながらず、通知のもとが届かない`, async () => {
       const s = row.build()
       await row.ok(s)
       await settleFor(120)
@@ -410,7 +421,7 @@ function registerCells(row: Spec) {
     })
   }
 
-  itOrNext(`${n} × 読み込み直し：${row.reloadNote}`, async () => {
+  it(`${n} × 読み込み直し：${row.reloadNote}`, async () => {
     const s = row.build()
     await row.ok(s)
     s.release()
@@ -419,14 +430,14 @@ function registerCells(row: Spec) {
     await (row.reloaded ?? row.ok)(s)
   })
 
-  itOrNext(`${n} × ワークスペースを切り替える：（なし）名前のボタンも「ワークスペースを選ぶ」もない`, async () => {
+  it(`${n} × ワークスペースを切り替える：（なし）名前のボタンも「ワークスペースを選ぶ」もない`, async () => {
     const s = row.build()
     await row.ok(s)
     expect(switchButton()).toBeNull()
     expect(pickButton()).toBeNull()
   })
 
-  itOrNext(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
+  it(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
     const s = row.build()
     await row.ok(s)
     if (row.loggedIn) {
@@ -442,7 +453,7 @@ function registerCells(row: Spec) {
     }
   })
 
-  itOrNext(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
+  it(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
     const s = row.build()
     await row.ok(s)
     // 線がつながる画面（ログインしている人）には、チャンネルが消された知らせを届ける。つながらない画面には、届く元がない。
@@ -456,13 +467,13 @@ function registerCells(row: Spec) {
     await loc(row.path)
   })
 
-  itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（${row.logoutNote}）`, async () => {
+  it(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（${row.logoutNote}）`, async () => {
     const s = row.build()
     await row.ok(s)
     await row.logout(s)
   })
 
-  itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（${row.otherNote}）`, async () => {
+  it(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（${row.otherNote}）`, async () => {
     const s = row.build()
     await row.ok(s)
     await (row.other ?? (async () => otherPersonElsewhere()))(s)
@@ -801,7 +812,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(screen.queryByRole('link')).toBeNull()
   })
 
-  itNextPr('S-03 リンクを確かめている途中 × ログイン切れ：「ログインが切れています。ログインし直してください。」と、下に「ログイン」（Q-327）', async () => {
+  it('S-03 リンクを確かめている途中 × ログイン切れ：「ログインが切れています。ログインし直してください。」と、下に「ログイン」（Q-327）', async () => {
     const s = open(INVITE, {
       setup: (L, mw) => {
         L.invite = held(L, () => () => {
@@ -816,7 +827,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(screen.getByRole('link', { name: 'ログイン' })).toBeInTheDocument()
   })
 
-  itNextPr('S-03 リンクを確かめている途中 × つながり直し：（変えない：確かめの途中）確かめ直さない', async () => {
+  it('S-03 リンクを確かめている途中 × つながり直し：（変えない：確かめの途中）確かめ直さない', async () => {
     const s = rowChecking.build()
     await rowChecking.ok(s)
     const before = await cutLine()
@@ -827,7 +838,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     s.release()
   })
 
-  itNextPr('S-03 リンクを確かめている途中 × 返事が遅れて届く：「←」・通知などで離れたあとに届いても、画面を動かさない（Q-306）', async () => {
+  it('S-03 リンクを確かめている途中 × 返事が遅れて届く：「←」・通知などで離れたあとに届いても、画面を動かさない（Q-306）', async () => {
     const s = rowChecking.build()
     await rowChecking.ok(s)
     await connect()
@@ -856,7 +867,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(await screen.findByText('『開発チーム』に招待されています。登録すると、そのまま参加します。')).toBeInTheDocument()
   })
 
-  itNextPr('S-03「参加しますか？」 × ログイン切れ：「参加する」を押して切れていたら、ログインの画面（戻り先は招待リンク）。ログインし直すと「参加しますか？」をもう一度（Q-308）', async () => {
+  it('S-03「参加しますか？」 × ログイン切れ：「参加する」を押して切れていたら、ログインの画面（戻り先は招待リンク）。ログインし直すと「参加しますか？」をもう一度（Q-308）', async () => {
     const s = open(INVITE, {
       setup: (L, mw) => {
         L.join = () => {
@@ -873,7 +884,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(await screen.findByText(ASK)).toBeInTheDocument()
   })
 
-  itNextPr('S-03「参加しますか？」 × つながり直し：（変えない）確かめ直さない', async () => {
+  it('S-03「参加しますか？」 × つながり直し：（変えない）確かめ直さない', async () => {
     const s = rowAsk.build()
     await rowAsk.ok(s)
     const before = await cutLine()
@@ -909,7 +920,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     s.release()
   })
 
-  itNextPr('S-03「参加しています…」 × ログイン切れ：ログインの画面へ。戻り先は招待リンク。ログインし直すと「参加しますか？」（Q-308）', async () => {
+  it('S-03「参加しています…」 × ログイン切れ：ログインの画面へ。戻り先は招待リンク。ログインし直すと「参加しますか？」（Q-308）', async () => {
     const s = open(INVITE, {
       setup: (L, mw) => {
         L.join = held(L, () => () => {
@@ -928,7 +939,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(await screen.findByText(ASK)).toBeInTheDocument()
   })
 
-  itNextPr('S-03「参加しています…」 × つながり直し：（変えない）確かめ直さず、参加しているまま', async () => {
+  it('S-03「参加しています…」 × つながり直し：（変えない）確かめ直さず、参加しているまま', async () => {
     const s = rowJoining.build()
     await rowJoining.ok(s)
     const before = await cutLine()
@@ -967,7 +978,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     await loc(INVITE)
   })
 
-  itNextPr('S-03 使えない（ログインしている人） × 2 回押し：「最初の画面へ」2 回：移るのは 1 回（Q-305）', async () => {
+  it('S-03 使えない（ログインしている人） × 2 回押し：「最初の画面へ」2 回：移るのは 1 回（Q-305）', async () => {
     const s = rowUnusableIn.build()
     await rowUnusableIn.ok(s)
     const link = screen.getByRole('link', { name: '最初の画面へ' })
@@ -984,7 +995,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
   // 起きない：S-03 使えない（ログインしている人） × ログイン切れ：押す操作がサーバーを呼ばない（表のとおり）
   // 起きない：S-03 使えない（ログインしている人） × 返事が遅れて届く：待っている返事がない（表のとおり）
 
-  itNextPr('S-03 使えない（ログインしている人） × つながり直し：（変えない）', async () => {
+  it('S-03 使えない（ログインしている人） × つながり直し：（変えない）', async () => {
     const s = rowUnusableIn.build()
     await rowUnusableIn.ok(s)
     const before = await cutLine()
@@ -1003,7 +1014,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(s.vp.narrow).toBe(true)
   })
 
-  itNextPr('S-03 使えない（ログインしていない人） × 2 回押し：「ログイン」2 回：移るのは 1 回（Q-305）', async () => {
+  it('S-03 使えない（ログインしていない人） × 2 回押し：「ログイン」2 回：移るのは 1 回（Q-305）', async () => {
     const s = rowUnusableOut.build()
     await rowUnusableOut.ok(s)
     const link = screen.getByRole('link', { name: 'ログイン' })
@@ -1020,7 +1031,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
   // 起きない：S-03 使えない（ログインしていない人） × つながり直し：ログインしていないので /ws がつながらない（features 2.3）
   // 起きない：S-03 使えない（ログインしていない人） × 返事が遅れて届く：待っている返事がない
 
-  itNextPr('S-03「サーバーに届きません」 × 中へ進む操作：「もう一度試す」 → 確かめている途中（ボタンは「読み込んでいます…」。押せない見た目）', async () => {
+  it('S-03「サーバーに届きません」 × 中へ進む操作：「もう一度試す」 → 確かめている途中（ボタンは「読み込んでいます…」。押せない見た目）', async () => {
     const s = open(INVITE, {
       setup: (L) => {
         let n = 0
@@ -1067,7 +1078,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(await screen.findByText(EXPIRED)).toBeInTheDocument()
   })
 
-  itNextPr('S-03「サーバーに届きません」 × つながり直し：ログインしている人：確かめ直す（Q-309）', async () => {
+  it('S-03「サーバーに届きません」 × つながり直し：ログインしている人：確かめ直す（Q-309）', async () => {
     const s = rowDown.build()
     await rowDown.ok(s)
     s.L.invite = joinable
@@ -1076,7 +1087,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(await screen.findByText(ASK)).toBeInTheDocument()
   })
 
-  itNextPr('S-03「サーバーに届きません」 × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（Q-306）', async () => {
+  it('S-03「サーバーに届きません」 × 返事が遅れて届く：離れたあとに届いても、画面を動かさない（Q-306）', async () => {
     const s = open(INVITE, {
       setup: (L) => {
         let n = 0
@@ -1092,7 +1103,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     await loc('/w/3/c/9')
   })
 
-  itNextPr('S-03「ログインが切れています」 × 中へ進む操作：「ログイン」 → S-02（戻り先は招待リンク）。2 回押しても 1 回（Q-327・Q-305）', async () => {
+  it('S-03「ログインが切れています」 × 中へ進む操作：「ログイン」 → S-02（戻り先は招待リンク）。2 回押しても 1 回（Q-327・Q-305）', async () => {
     const s = rowExpired.build()
     await rowExpired.ok(s)
     const link = screen.getByRole('link', { name: 'ログイン' })
@@ -1107,7 +1118,7 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     await loc(INVITE)
   })
 
-  itNextPr('S-03「ログインが切れています」 × 中へ進む操作：ログインし直したあと、まだメンバーでなければ「参加しますか？」（Q-308）', async () => {
+  it('S-03「ログインが切れています」 × 中へ進む操作：ログインし直したあと、まだメンバーでなければ「参加しますか？」（Q-308）', async () => {
     const s = rowExpired.build()
     await rowExpired.ok(s)
     s.L.invite = joinable
@@ -1236,7 +1247,7 @@ describe('4.8 表 1 の続き：S-04 の中へ進む操作・ログイン切れ�
 
   // 起きない：S-04（0 個） × 返事が遅れて届く：待っている返事がない（表のとおり）
 
-  itNextPr('S-04（1 個以上） × 中へ進む操作：「戻る」 → ワークスペースの画面の「+」から来たら 1 つ戻る', async () => {
+  it('S-04（1 個以上） × 中へ進む操作：「戻る」 → ワークスペースの画面の「+」から来たら 1 つ戻る', async () => {
     const s = begin('/w/3')
     await waitKind('list')
     // 印（fromWorkspace）つきで来る形：4.3 の一覧の「ワークスペースを作る」を押す。
@@ -1340,7 +1351,7 @@ describe('4.8 表 1 の続き：S-04 の中へ進む操作・ログイン切れ�
     s.release()
   })
 
-  itNextPr('S-04「作っています…」 × 返事が遅れて届く：離れたあと（通知）に届いても、画面を動かさない（Q-306）', async () => {
+  it('S-04「作っています…」 × 返事が遅れて届く：離れたあと（通知）に届いても、画面を動かさない（Q-306）', async () => {
     const s = rowCreating.build()
     await rowCreating.ok(s)
     await connect()
@@ -1389,7 +1400,7 @@ for (const from of ['list', 'other'] as const) {
   const popOrReplace = from === 'list' ? expectBackPops : expectBackReplaces
 
   describe(`4.8 表 1 と続き：${name}`, () => {
-    itOrNext(`${name} × 「←」：${from === 'list' ? '一覧へ。フォーカスは行（履歴を 1 つ戻る）' : '一覧に置き換え'}`, async () => {
+    it(`${name} × 「←」：${from === 'list' ? '一覧へ。フォーカスは行（履歴を 1 つ戻る）' : '一覧に置き換え'}`, async () => {
       const s = await publicRow(from)
       await popOrReplace(s)
       await waitKind('list')
@@ -1398,13 +1409,13 @@ for (const from of ['list', 'other'] as const) {
       }
     })
 
-    itOrNext(`${name} × ブラウザの「戻る」：${from === 'list' ? '「←」と同じ' : '前の場所'}`, async () => {
+    it(`${name} × ブラウザの「戻る」：${from === 'list' ? '「←」と同じ' : '前の場所'}`, async () => {
       await publicRow(from)
       await browserBack()
       await loc(from === 'list' ? '/w/3' : E0)
     })
 
-    itOrNext(`${name} × 広げる：PC の形・同じ会話（「参加する」のまま）`, async () => {
+    it(`${name} × 広げる：PC の形・同じ会話（「参加する」のまま）`, async () => {
       const s = await publicRow(from)
       await s.vp.setNarrow(false)
       await waitFor(() => expect(isPc()).toBe(true))
@@ -1413,7 +1424,7 @@ for (const from of ['list', 'other'] as const) {
       expect(screen.getByRole('button', { name: '参加する' })).toBeInTheDocument()
     })
 
-    itOrNext(`${name} × 狭める（PC の幅の同じ場所から）：${from === 'list' ? '（PC の幅に印はない）会話（ほかから）になる' : 'ここに着く'}`, async () => {
+    it(`${name} × 狭める（PC の幅の同じ場所から）：${from === 'list' ? '（PC の幅に印はない）会話（ほかから）になる' : 'ここに着く'}`, async () => {
       const L = newLayer()
       const s = begin(L10, { narrow: false, prepare: (mw) => { withReplies10(mw); L.install(mw) } })
       await screen.findByText(JOIN_NOTICE)
@@ -1423,7 +1434,7 @@ for (const from of ['list', 'other'] as const) {
       await expectBackReplaces(s)
     })
 
-    itOrNext(`${name} × 開いている会話が消えた・抜けた：消えた：全員のチャンネル＋知らせ${from === 'list' ? '。印を引きつぐ' : ''}`, async () => {
+    it(`${name} × 開いている会話が消えた・抜けた：消えた：全員のチャンネル＋知らせ${from === 'list' ? '。印を引きつぐ' : ''}`, async () => {
       const s = await publicRow(from)
       await connect()
       s.mw.deleteChannelAndNotify(10)
@@ -1438,14 +1449,14 @@ for (const from of ['list', 'other'] as const) {
 
     // 起きない：${name} × 開いている会話が消えた・抜けた：抜けた：入っていないので抜けられない（表のとおり）
 
-    itOrNext(`${name} × 退出になった：退出の画面`, async () => {
+    it(`${name} × 退出になった：退出の画面`, async () => {
       const s = await publicRow(from)
       await connect()
       s.mw.kickAndNotify(3)
       await waitKind('exit')
     })
 
-    itOrNext(`${name} × 通知を押した：会話（ほかから）`, async () => {
+    it(`${name} × 通知を押した：会話（ほかから）`, async () => {
       const s = await publicRow(from)
       await connect()
       await pressNotification({ conversation_id: 9 })
@@ -1454,7 +1465,7 @@ for (const from of ['list', 'other'] as const) {
       await expectBackReplaces(s)
     })
 
-    itOrNext(`${name} × 読み込み直し：同じ画面（「参加する」のまま${from === 'list' ? '。印も残る' : ''}）`, async () => {
+    it(`${name} × 読み込み直し：同じ画面（「参加する」のまま${from === 'list' ? '。印も残る' : ''}）`, async () => {
       const s = await publicRow(from)
       reloadWith([from === 'list' ? { pathname: '/w/3' } : { pathname: E0 }, nowEntry()], 1)
       expect(await screen.findByText(JOIN_NOTICE)).toBeInTheDocument()
@@ -1464,24 +1475,24 @@ for (const from of ['list', 'other'] as const) {
       }
     })
 
-    itOrNext(`${name} × ワークスペースを切り替える：（名前のボタンがない）`, async () => {
+    it(`${name} × ワークスペースを切り替える：（名前のボタンがない）`, async () => {
       await publicRow(from)
       expect(switchButton()).toBeNull()
     })
 
-    itOrNext(`${name} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
+    it(`${name} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
       const s = await publicRow(from)
       await forwardGoesToNext(s)
     })
 
-    itOrNext(`${name} × 中へ進む操作：「参加する」 → 入った状態になり、入力欄が出る。フォーカスは入力欄（Q-324）`, async () => {
+    it(`${name} × 中へ進む操作：「参加する」 → 入った状態になり、入力欄が出る。フォーカスは入力欄（Q-324）`, async () => {
       const s = await publicRow(from)
       await s.user.click(screen.getByRole('button', { name: '参加する' }))
       const box = await screen.findByRole('textbox', { name: 'メッセージ' })
       await waitFor(() => expect(box).toHaveFocus())
     })
 
-    itOrNext(`${name} × 中へ進む操作：「返信 〇〇 件」 → スレッド（会話から開いた）。スレッドにも「参加する」`, async () => {
+    it(`${name} × 中へ進む操作：「返信 〇〇 件」 → スレッド（会話から開いた）。スレッドにも「参加する」`, async () => {
       const s = await publicRow(from)
       await s.user.click(await screen.findByRole('button', { name: /^返信 2 件/ }))
       await loc(`${L10}?thread=2`)
@@ -1490,7 +1501,7 @@ for (const from of ['list', 'other'] as const) {
       expect(screen.queryByRole('textbox', { name: /返信/ })).toBeNull()
     })
 
-    itOrNext(`${name} × 知らせの「閉じる」：枠が消え、フォーカスは会話の名前`, async () => {
+    it(`${name} × 知らせの「閉じる」：枠が消え、フォーカスは会話の名前`, async () => {
       const s = await publicRow(from)
       await connect()
       // 開いているチャンネル（lounge）が消されると、全員のチャンネルへ移って知らせが出る。「閉じる」で、フォーカスは会話の名前へ。
@@ -1500,7 +1511,7 @@ for (const from of ['list', 'other'] as const) {
       await waitFor(() => expect(screen.getByRole('heading', { name: '# general' })).toHaveFocus())
     })
 
-    itOrNext(`${name} × ログイン切れ：ログインのあと、同じ場所${from === 'list' ? '・同じ印で戻る（Q-299）' : ''}`, async () => {
+    it(`${name} × ログイン切れ：ログインのあと、同じ場所${from === 'list' ? '・同じ印で戻る（Q-299）' : ''}`, async () => {
       const s = await publicRow(from)
       const here = currentLocation()
       await connect()
@@ -1514,7 +1525,7 @@ for (const from of ['list', 'other'] as const) {
       }
     })
 
-    itOrNext(`${name} × つながり直し：その場で取り直す（C-06）。ほかのタブで参加していたら、入力欄に変わる`, async () => {
+    it(`${name} × つながり直し：その場で取り直す（C-06）。ほかのタブで参加していたら、入力欄に変わる`, async () => {
       const s = await publicRow(from)
       const before = await cutLine()
       s.mw.w.channels = s.mw.w.channels.map((c) => (c.id === 10 ? { ...c, joined: true } : c))
@@ -1522,19 +1533,19 @@ for (const from of ['list', 'other'] as const) {
       expect(await screen.findByRole('textbox', { name: 'メッセージ' })).toBeInTheDocument()
     })
 
-    itOrNext(`${name} × ほかのタブで、ログアウト・別の人がログイン：ログアウト → ログインの画面へ`, async () => {
+    it(`${name} × ほかのタブで、ログアウト・別の人がログイン：ログアウト → ログインの画面へ`, async () => {
       const s = await publicRow(from)
       s.mw.expireLogin()
       await returnToTab()
       await locMatch(/^\/login/)
     })
 
-    itOrNext(`${name} × ほかのタブで、ログアウト・別の人がログイン：別の人 → その人の画面に作り直す（C-11）`, async () => {
+    it(`${name} × ほかのタブで、ログアウト・別の人がログイン：別の人 → その人の画面に作り直す（C-11）`, async () => {
       await publicRow(from)
       await otherPersonElsewhere()
     })
 
-    itOrNext(`${name} × 2 回押し：「←」を続けて 2 回：${from === 'list' ? '戻るのは 1 回' : '置き換えは 1 回'}`, async () => {
+    it(`${name} × 2 回押し：「←」を続けて 2 回：${from === 'list' ? '戻るのは 1 回' : '置き換えは 1 回'}`, async () => {
       await publicRow(from)
       const back = mustBackToList()
       act(() => {
@@ -1546,7 +1557,7 @@ for (const from of ['list', 'other'] as const) {
       await loc('/w/3')
     })
 
-    itOrNext(`${name} × 2 回押し：「参加する」を続けて 2 回：入るのは 1 回（C-04）`, async () => {
+    it(`${name} × 2 回押し：「参加する」を続けて 2 回：入るのは 1 回（C-04）`, async () => {
       const s = await publicRow(from)
       const button = screen.getByRole('button', { name: '参加する' })
       act(() => {
@@ -1557,7 +1568,7 @@ for (const from of ['list', 'other'] as const) {
       expect(s.L.count(/^POST .*conversations\/10\/join$/)).toBe(1)
     })
 
-    itOrNext(`${name} × 返事が遅れて届く：「参加する」の返事が、「←」で離れたあとに届いても、画面を変えない（Q-306）`, async () => {
+    it(`${name} × 返事が遅れて届く：「参加する」の返事が、「←」で離れたあとに届いても、画面を変えない（Q-306）`, async () => {
       const L = newLayer()
       const s = begin(from === 'list' ? '/w/3' : [E0, L10], {
         index: from === 'list' ? undefined : 1,
@@ -1636,19 +1647,19 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
   ]
   for (const r of rows) {
     const n = r.name
-    itOrNext(`${n} × 「←」：（なし）「←」も名前のボタンもない。「ワークスペースへ戻る」がある`, async () => {
+    it(`${n} × 「←」：（なし）「←」も名前のボタンもない。「ワークスペースへ戻る」がある`, async () => {
       await r.build()
       await r.ok()
       expectNoNavButtons()
       expect(screen.getByRole('link', { name: 'ワークスペースへ戻る' })).toBeInTheDocument()
     })
-    itOrNext(`${n} × 「ワークスペースへ戻る」：ほかから来たら一覧に置き換える（Q-300）`, async () => {
+    it(`${n} × 「ワークスペースへ戻る」：ほかから来たら一覧に置き換える（Q-300）`, async () => {
       const s = await r.build()
       await s.user.click(screen.getByRole('link', { name: 'ワークスペースへ戻る' }))
       await loc('/w/3')
       expect(lastAction()).toBe('REPLACE')
     })
-    itOrNext(`${n} × 「ワークスペースへ戻る」：ワークスペースの画面から来たら 1 つ戻る（Q-300）`, async () => {
+    it(`${n} × 「ワークスペースへ戻る」：ワークスペースの画面から来たら 1 つ戻る（Q-300）`, async () => {
       // ワークスペースの画面の「設定」から来る（場所に印が付く）。
       const s = open('/w/3', { entries: ['/w/3'], index: 0, world: { owner: true } })
       await waitKind('list')
@@ -1670,7 +1681,7 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
       await loc('/w/3')
       expect(lastAction()).toBe('POP')
     })
-    itOrNext(`${n} × 「ワークスペースへ戻る」2 回押し：1 回だけ（Q-300）`, async () => {
+    it(`${n} × 「ワークスペースへ戻る」2 回押し：1 回だけ（Q-300）`, async () => {
       await r.build()
       const link = screen.getByRole('link', { name: 'ワークスペースへ戻る' })
       act(() => {
@@ -1681,19 +1692,19 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
       await settleFor(100)
       await loc('/w/3')
     })
-    itOrNext(`${n} × ブラウザの「戻る」：前の場所`, async () => {
+    it(`${n} × ブラウザの「戻る」：前の場所`, async () => {
       await r.build()
       await browserBack()
       await loc(E0)
     })
-    itOrNext(`${n} × 広げる：同じ画面`, async () => {
+    it(`${n} × 広げる：同じ画面`, async () => {
       const s = await r.build()
       await s.vp.setNarrow(false)
       await settleFor(60)
       await loc(SETTINGS)
       await r.ok()
     })
-    itOrNext(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
+    it(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
       const s = await r.build(false)
       await s.vp.setNarrow(true)
       await settleFor(60)
@@ -1701,13 +1712,13 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
       await r.ok()
     })
     // 起きない：${n} × 開いている会話が消えた・抜けた：開いている会話がない
-    itOrNext(`${n} × 退出になった：新しいオーナーにキックされたとき：退出の画面（F-32。Q-311）`, async () => {
+    it(`${n} × 退出になった：新しいオーナーにキックされたとき：退出の画面（F-32。Q-311）`, async () => {
       const s = await r.build()
       await connect()
       s.mw.kickAndNotify(3)
       await waitKind('exit')
     })
-    itOrNext(`${n} × 通知を押した：会話（ほかから）`, async () => {
+    it(`${n} × 通知を押した：会話（ほかから）`, async () => {
       const s = await r.build()
       await connect()
       await pressNotification({ conversation_id: 9 })
@@ -1715,39 +1726,69 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
       await waitKind('conversation')
       await expectBackReplaces(s)
     })
-    itOrNext(`${n} × 読み込み直し：「オーナーではなくなったため、この画面は使えません。」と「ワークスペースへ戻る」（Q-312）`, async () => {
+    it(`${n} × 読み込み直し：「オーナーではなくなったため、この画面は使えません。」と「ワークスペースへ戻る」（Q-312）`, async () => {
       await r.build()
       reloadWith([{ pathname: E0 }, nowEntry()], 1)
       await loc(SETTINGS)
       await r.reloaded()
       expect(await screen.findByRole('link', { name: 'ワークスペースへ戻る' })).toBeInTheDocument()
     })
-    itOrNext(`${n} × ワークスペースを切り替える：（名前のボタンがない）`, async () => {
+    it(`${n} × アプリの中で離れてから開き直す：印は消える（URL で開き直すと「見つかりません」。Q-312）`, async () => {
+      const s = await r.build()
+      await waitFor(() => expect(demotedMarks()).toHaveLength(1))
+      await s.user.click(screen.getByRole('link', { name: 'ワークスペースへ戻る' }))
+      await loc('/w/3')
+      await waitFor(() => expect(demotedMarks()).toHaveLength(0))
+      await pushTo(SETTINGS)
+      expect(await screen.findByText('見つかりません。')).toBeInTheDocument()
+      expect(screen.queryByText('オーナーではなくなったため、この画面は使えません。')).toBeNull()
+    })
+    it(`${n} × 設定の印の表：一時保存（bfcache）に入って戻った：印を残す（同じ画面が続く）。そのあとアプリの中で離れたら消す`, async () => {
+      const s = await r.build()
+      await waitFor(() => expect(demotedMarks()).toHaveLength(1))
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      await settleFor(40)
+      expect(demotedMarks()).toHaveLength(1)
+      await s.user.click(screen.getByRole('link', { name: 'ワークスペースへ戻る' }))
+      await loc('/w/3')
+      await waitFor(() => expect(demotedMarks()).toHaveLength(0))
+    })
+    it(`${n} × 設定の印の表：オーナーとして読めた（譲り返された）：印を消して、設定の画面に戻す`, async () => {
+      const s = await r.build()
+      await waitFor(() => expect(demotedMarks()).toHaveLength(1))
+      const before = await cutLine()
+      s.mw.owner = true
+      await restoreLine(before)
+      expect(await screen.findByLabelText(/^名前（1〜50 文字/)).toBeInTheDocument()
+      await waitFor(() => expect(demotedMarks()).toHaveLength(0))
+    })
+    it(`${n} × ワークスペースを切り替える：（名前のボタンがない）`, async () => {
       await r.build()
       expect(switchButton()).toBeNull()
     })
-    itOrNext(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
+    it(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
       const s = await r.build()
       await forwardGoesToNext(s)
     })
-    itOrNext(`${n} × 中へ進む操作：「ワークスペースへ戻る」 → 一覧（Q-300 の決まりで、戻るか置き換え）`, async () => {
+    it(`${n} × 中へ進む操作：「ワークスペースへ戻る」 → 一覧（Q-300 の決まりで、戻るか置き換え）`, async () => {
       const s = await r.build()
       await s.user.click(screen.getByRole('link', { name: 'ワークスペースへ戻る' }))
       await loc('/w/3')
       await waitKind('list')
     })
-    itOrNext(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
+    it(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
       const s = await r.build()
       await connect()
       s.mw.deleteChannelAndNotify(8)
       await settleFor(120)
       expectNoNoticeFrame()
     })
-    itOrNext(`${n} × ログイン切れ：（同じ）ログインの画面へ`, async () => {
+    it(`${n} × ログイン切れ：（同じ）ログインの画面へ`, async () => {
       const s = await r.build()
       await loginRedirect(s)
     })
-    itOrNext(`${n} × つながり直し：その場で読み直す。譲り返されていたら、設定の画面に戻す（A-02 Q-87）`, async () => {
+    it(`${n} × つながり直し：その場で読み直す。譲り返されていたら、設定の画面に戻す（A-02 Q-87）`, async () => {
       const s = await r.build()
       const before = await cutLine()
       s.mw.owner = true
@@ -1755,11 +1796,11 @@ describe('4.8 表 1 と続き：S-07 の新しい行', () => {
       expect(await screen.findByRole('heading', { name: /開発チーム.*の設定/ })).toBeInTheDocument()
       expect(await screen.findByLabelText(/^名前（1〜50 文字/)).toBeInTheDocument()
     })
-    itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（同じ）`, async () => {
+    it(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（同じ）`, async () => {
       const s = await r.build()
       await loginRedirect(s)
     })
-    itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（同じ。C-11）`, async () => {
+    it(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（同じ。C-11）`, async () => {
       await r.build()
       await otherPersonElsewhere()
     })
@@ -1809,13 +1850,13 @@ const rowNotFoundM = {
 
 describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー）', () => {
   const n = 'S-07「見つかりません」（メンバー）'
-  itOrNext(`${n} × ブラウザの「戻る」：前の場所`, async () => {
+  it(`${n} × ブラウザの「戻る」：前の場所`, async () => {
     rowNotFoundM.build()
     await rowNotFoundM.ok()
     await browserBack()
     await loc(E0)
   })
-  itOrNext(`${n} × 広げる：PC の形の「見つかりません」`, async () => {
+  it(`${n} × 広げる：PC の形の「見つかりません」`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await s.vp.setNarrow(false)
@@ -1823,7 +1864,7 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     await rowNotFoundM.ok()
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toBeInTheDocument()
   })
-  itOrNext(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
+  it(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
     const s = rowNotFoundM.build(false)
     await rowNotFoundM.ok()
     await s.vp.setNarrow(true)
@@ -1832,14 +1873,14 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     expect(screen.getByRole('link', { name: '最初の画面へ' })).toBeInTheDocument()
   })
   // 起きない：S-07「見つかりません」（メンバー） × 開いている会話が消えた・抜けた：開いている会話がない
-  itOrNext(`${n} × 退出になった：退出の画面`, async () => {
+  it(`${n} × 退出になった：退出の画面`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await connect()
     s.mw.kickAndNotify(3)
     await waitKind('exit')
   })
-  itOrNext(`${n} × 通知を押した：会話（ほかから）`, async () => {
+  it(`${n} × 通知を押した：会話（ほかから）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await connect()
@@ -1848,32 +1889,32 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     await waitKind('conversation')
     await expectBackReplaces(s)
   })
-  itOrNext(`${n} × 読み込み直し：同じ画面（ほかのタブで譲られていれば、読み込み直しで設定の画面になる）`, async () => {
+  it(`${n} × 読み込み直し：同じ画面（ほかのタブで譲られていれば、読み込み直しで設定の画面になる）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     s.mw.owner = true
     reloadWith([{ pathname: E0 }, nowEntry()], 1)
     expect(await screen.findByRole('heading', { name: /開発チーム.*の設定/ })).toBeInTheDocument()
   })
-  itOrNext(`${n} × ワークスペースを切り替える：（なし）`, async () => {
+  it(`${n} × ワークスペースを切り替える：（なし）`, async () => {
     rowNotFoundM.build()
     await rowNotFoundM.ok()
     expect(switchButton()).toBeNull()
     expect(pickButton()).toBeNull()
   })
-  itOrNext(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
+  it(`${n} × ブラウザの「進む」：（同じ）次の 1 件の画面`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await forwardGoesToNext(s)
   })
-  itOrNext(`${n} × 中へ進む操作：「最初の画面へ」 → 「/」（1 章。Q-326）`, async () => {
+  it(`${n} × 中へ進む操作：「最初の画面へ」 → 「/」（1 章。Q-326）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await s.user.click(screen.getByRole('link', { name: '最初の画面へ' }))
     await waitFor(() => expect(currentLocation()).not.toBe(SETTINGS))
     await waitKind('list')
   })
-  itOrNext(`${n} × 中へ進む操作の 2 回押し：「最初の画面へ」2 回：移るのは 1 回（1 章・2 章。Q-326・Q-316）`, async () => {
+  it(`${n} × 中へ進む操作の 2 回押し：「最初の画面へ」2 回：移るのは 1 回（1 章・2 章。Q-326・Q-316）`, async () => {
     rowNotFoundM.build()
     await rowNotFoundM.ok()
     const link = screen.getByRole('link', { name: '最初の画面へ' })
@@ -1885,7 +1926,7 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     await browserBack()
     await loc(SETTINGS)
   })
-  itOrNext(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
+  it(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await connect()
@@ -1893,12 +1934,12 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     await settleFor(120)
     expectNoNoticeFrame()
   })
-  itOrNext(`${n} × ログイン切れ：（同じ）ログインの画面へ`, async () => {
+  it(`${n} × ログイン切れ：（同じ）ログインの画面へ`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await loginRedirect(s)
   })
-  itOrNext(`${n} × つながり直し：変えない（「見つかりません」は聞き直さない。Q-313・Q-314）`, async () => {
+  it(`${n} × つながり直し：変えない（「見つかりません」は聞き直さない。Q-313・Q-314）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     const before = await cutLine()
@@ -1907,12 +1948,12 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
     await settleFor(80)
     expect(screen.getByText(NOT_FOUND_TEXT)).toBeInTheDocument()
   })
-  itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（同じ）`, async () => {
+  it(`${n} × ほかのタブで、ログアウト・別の人がログイン：ログアウト（同じ）`, async () => {
     const s = rowNotFoundM.build()
     await rowNotFoundM.ok()
     await loginRedirect(s)
   })
-  itOrNext(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（同じ。C-11）`, async () => {
+  it(`${n} × ほかのタブで、ログアウト・別の人がログイン：別の人（同じ。C-11）`, async () => {
     rowNotFoundM.build()
     await rowNotFoundM.ok()
     await otherPersonElsewhere()
@@ -1925,7 +1966,7 @@ describe('4.8 表 1 と続き：S-07「見つかりません」（メンバー�
 // =====================================================================
 
 describe('4.8 表 1：12-16 に直されたマス', () => {
-  itNextPr('ワークスペースの設定（S-07） × 退出になった：（直し）新しいオーナーにキックされたとき：退出の画面（features F-32。Q-311）', async () => {
+  it('ワークスペースの設定（S-07） × 退出になった：（直し）新しいオーナーにキックされたとき：退出の画面（features F-32。Q-311）', async () => {
     const s = open(SETTINGS, { world: { owner: true } })
     await screen.findByRole('heading', { name: /開発チーム.*の設定/ })
     await connect()
@@ -2019,14 +2060,14 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
     const make = (o: { narrow?: boolean } = {}) =>
       begin(o.narrow === false ? r.path : [E0, r.path], { narrow: o.narrow, index: o.narrow === false ? undefined : 1, prepare: r.prepare })
 
-    itOrNext(`${n} × ブラウザの「戻る」：前の場所`, async () => {
+    it(`${n} × ブラウザの「戻る」：前の場所`, async () => {
       make()
       await r.ok()
       await browserBack()
       await loc(E0)
     })
 
-    itOrNext(`${n} × 広げる：PC の形`, async () => {
+    it(`${n} × 広げる：PC の形`, async () => {
       const s = make()
       await r.ok()
       await s.vp.setNarrow(false)
@@ -2034,7 +2075,7 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
       await r.ok()
     })
 
-    itOrNext(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
+    it(`${n} × 狭める（PC の幅の同じ場所から）：ここに着く`, async () => {
       const s = make({ narrow: false })
       await r.ok()
       await s.vp.setNarrow(true)
@@ -2054,7 +2095,7 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
       // 起きない：見つからないワークスペース × 退出になった：行のない人には、はじめから「見つかりません」。退出の知らせが来る人は「見つかりません」にならない（表のとおり）
     }
     if (r.path !== '/w/99') {
-      itOrNext(`${n} × 退出になった：退出の画面${r.path === '/w/3' ? '（次に読み込んだとき）' : ''}`, async () => {
+      it(`${n} × 退出になった：退出の画面${r.path === '/w/3' ? '（次に読み込んだとき）' : ''}`, async () => {
         const s = make()
         await r.ok()
         if (r.path === '/w/3') {
@@ -2068,7 +2109,7 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
       })
     }
 
-    itOrNext(`${n} × 通知を押した：会話（ほかから）`, async () => {
+    it(`${n} × 通知を押した：会話（ほかから）`, async () => {
       make()
       await r.ok()
       await connect()
@@ -2076,7 +2117,7 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
       await loc('/w/3/c/9')
     })
 
-    itOrNext(`${n} × 読み込み直し：${r.path === '/w/3' ? '同じ場所を読み直す（読めたらふだんの画面）' : '同じ画面'}`, async () => {
+    it(`${n} × 読み込み直し：${r.path === '/w/3' ? '同じ場所を読み直す（読めたらふだんの画面）' : '同じ画面'}`, async () => {
       const s = make()
       await r.ok()
       reloadWith([{ pathname: E0 }, nowEntry()], 1)
@@ -2089,7 +2130,7 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
       }
     })
 
-    itOrNext(`${n} × ワークスペースを切り替える：${r.switchList ? '選んだワークスペースの一覧' : '（名前のボタンがない）'}`, async () => {
+    it(`${n} × ワークスペースを切り替える：${r.switchList ? '選んだワークスペースの一覧' : '（名前のボタンがない）'}`, async () => {
       const s = make()
       await r.ok()
       if (r.switchList) {
@@ -2104,14 +2145,15 @@ describe('4.8 表 1：分けた行（ない番号・消された場所・読み�
   }
 
   // 見つからない会話（一覧にあるのに「見つかりません」）の、まとめた行のテストにないマス。
-  itNextPr('見つからない会話（一覧にあるのに、読み込みが「見つかりません」） × 開いている会話が消えた・抜けた：消えた：全員のチャンネル＋知らせ（Q-325）', async () => {
+  it('見つからない会話（一覧にあるのに、読み込みが「見つかりません」） × 開いている会話が消えた・抜けた：消えた：全員のチャンネル＋知らせ（Q-325）', async () => {
     const s = begin([E0, '/w/3/c/9'], {
       index: 1,
       prepare: (mw) => {
         mw.w.overrides['GET /api/workspaces/3/conversations/9/messages'] = () => json(404, { code: 'not_found', message: '見つかりません' })
       },
     })
-    await screen.findAllByText(NOT_FOUND_TEXT)
+    // 画面設計書 4.8 表 2 のこの行の文は「この会話は見つかりません。」（会話の列の中の文。NOT_FOUND_TEXT は画面全体の文）。
+    await screen.findAllByText('この会話は見つかりません。')
     await connect()
     s.mw.w.channels = s.mw.w.channels.filter((c) => c.id !== 9)
     push({ type: 'channels', workspace_id: 3 })
