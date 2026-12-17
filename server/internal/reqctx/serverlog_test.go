@@ -18,6 +18,9 @@ func TestMaskAddresses(t *testing.T) {
 		{"from [::1]:8080", "from ***"},
 		{"from 10.0.0.1 and 192.168.1.20:80", "from *** and ***"},
 		{"no address here 2026-12-17", "no address here 2026-12-17"},
+		// 角かっこのない IPv6 は伏せない（net/http の住所はいつも角かっこつき。時刻を伏せないため。serverlog.go の前提）。
+		// 角かっこのない IPv6 を書く記録を足すときは、ここが変わるように直す。
+		{"at 12:34:56 from 2001:db8::1", "at 12:34:56 from 2001:db8::1"},
 	}
 	for _, c := range cases {
 		if got := reqctx.MaskAddresses(c.in); got != c.want {

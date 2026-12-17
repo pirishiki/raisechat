@@ -15,6 +15,9 @@ import (
 
 var (
 	// IPv4（1.2.3.4、ポートつきも）と、角かっこの IPv6（[::1]:8080 など）。
+	// IPv6 は角かっこつきだけを伏せる。net/http が書く相手の住所は、いつも「住所:ポート」の形（RemoteAddr）で、
+	// IPv6 ならかならず角かっこが付くため。角かっこのない IPv6 まで探すと、時刻（12:34:56）なども伏せてしまう。
+	// 角かっこのない IPv6 を書く記録を足すときは、ここも直す。
 	ipv4Pattern = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b`)
 	ipv6Pattern = regexp.MustCompile(`\[[0-9A-Fa-f:.%a-zA-Z]*:[0-9A-Fa-f:.%a-zA-Z]*\](?::\d+)?`)
 )
