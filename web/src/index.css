@@ -626,6 +626,14 @@ button.secondary {
   display: flex;
   gap: 10px;
   align-items: flex-start;
+  /* 操作の箱（.msg-actions）の置き場の基準。広い幅で右上に出す箱が、上の日付の線・「ここから未読」の線の文字に
+     重ならないように、線を含む行（li）ではなく、メッセージの部分を基準にする（2026-12-18 実物の画面で見つけた）。 */
+  position: relative;
+}
+
+/* 広い幅のスレッドの列は、箱を行（li）のすぐ上に出す決まり（Q-244）なので、基準を行のままにする。 */
+.ws-thread .msg-row {
+  position: static;
 }
 
 /* ---- スレッド（F-14・S-05「スレッドの列の細かいところ」） ---- */
@@ -1065,10 +1073,22 @@ button.secondary {
   outline: none;
 }
 
-.msg:hover,
-.msg:focus-within,
+/* 行の色：長押しで操作を出した行（.msg-active）と、キーボードで入った行（:focus-visible）は、どの画面でも。
+   マウスのある画面では、今までどおり、乗せた・中にフォーカスがある行も。
+   指の画面（hover: none）では、押した指でつく :hover・押して入ったフォーカスでは色を変えない
+   （短く押しただけでは出さない。画面設計書「4.10 長押し」。Q-292・Q-407）。
+   マウスもある画面（タッチの画面のノート PC など）でも、最後に使ったのが指のとき（:root[data-input='touch']。lib/longPress.ts）は同じ（Q-414）。 */
+.msg:focus-visible,
+.msg:has(:focus-visible),
 .msg-active {
   background: var(--panel);
+}
+
+@media (hover: hover) {
+  :root:not([data-input='touch']) .msg:hover,
+  :root:not([data-input='touch']) .msg:focus-within {
+    background: var(--panel);
+  }
 }
 
 /* 自分宛てのメンションを含むメッセージ（F-18「見え方」）。薄いオレンジの背景と、左の細い線
@@ -1078,10 +1098,17 @@ button.secondary {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.msg-mention-me:hover,
-.msg-mention-me:focus-within,
+.msg-mention-me:focus-visible,
+.msg-mention-me:has(:focus-visible),
 .msg-mention-me.msg-active {
   background: rgba(242, 163, 58, 0.2);
+}
+
+@media (hover: hover) {
+  :root:not([data-input='touch']) .msg-mention-me:hover,
+  :root:not([data-input='touch']) .msg-mention-me:focus-within {
+    background: rgba(242, 163, 58, 0.2);
+  }
 }
 
 /* 日付の線・「ここから未読」の線は、会話の区切りで、そのメッセージのものではない。
@@ -1136,22 +1163,87 @@ button.secondary {
   opacity: 0;
 }
 
-.msg:hover .msg-actions,
-.msg:focus-within .msg-actions,
+/* 操作を出す：長押しで出した行・キーボードで入った行は、どの画面でも。マウスのある画面では、乗せた・中にフォーカスがある行も。
+   指の画面では、押した指でつく :hover・押して入ったフォーカスでは出さない（画面設計書「4.10 長押し」。Q-292・Q-407）。 */
+.msg:focus-visible .msg-actions,
+.msg:has(:focus-visible) .msg-actions,
 .msg-active .msg-actions {
   opacity: 1;
 }
 
-/* マウスのない画面（スマホ）では、見えていない操作を、うっかり押さないようにする。押して出してから使う（Q-97）。 */
+@media (hover: hover) {
+  :root:not([data-input='touch']) .msg:hover .msg-actions,
+  :root:not([data-input='touch']) .msg:focus-within .msg-actions {
+    opacity: 1;
+  }
+}
+
+/* マウスのない画面（指の画面）では、見えていない操作を、うっかり押さないようにする。長押しで出してから使う（Q-407）。 */
 @media (hover: none) {
   .msg-actions {
     pointer-events: none;
   }
 
-  .msg:focus-within .msg-actions,
+  .msg:focus-visible .msg-actions,
+  .msg:has(:focus-visible) .msg-actions,
   .msg-active .msg-actions {
     pointer-events: auto;
   }
+
+  /* 指の画面では、行の上で文字を選ばせず、長押しのメニュー（iPhone の見本など）も出さない。本文は「本文をコピー」で（Q-408）。
+     リンク・画像・動画・編集の欄はブラウザに任せる（Q-409）。 */
+  .msg,
+  .msg-thread-parent {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
+/* マウスもある画面でも、最後に使ったのが指のとき（data-input='touch'。Q-414）は、見えていない操作の箱が、
+   下の本文のリンク・名前・リアクションへの指の押しを横取りしないようにする（上の hover: none と同じ形）。
+   マウスから指へ切りかわった最初の 1 回は、当たり判定が前のままなので、lib/longPress.ts がその click を捨てる。 */
+@media (hover: hover) {
+  :root[data-input='touch'] .msg-actions {
+    pointer-events: none;
+  }
+
+  :root[data-input='touch'] .msg:focus-visible .msg-actions,
+  :root[data-input='touch'] .msg:has(:focus-visible) .msg-actions,
+  :root[data-input='touch'] .msg-active .msg-actions {
+    pointer-events: auto;
+  }
+}
+
+/* マウスもある画面（タッチの画面のノート PC など）でも、指で押している間だけは、同じく文字を選ばせない（lib/longPress.ts の data-touching）。 */
+.ws-messages[data-touching] .msg,
+.ws-messages[data-touching] .msg-thread-parent {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.msg a[href],
+.msg img,
+.msg video,
+.msg-thread-parent a[href],
+.msg-thread-parent img,
+.msg-thread-parent video {
+  -webkit-touch-callout: default;
+}
+
+.msg .msg-edit,
+.msg .msg-edit textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* 「本文をコピー」の知らせ（A-11）。本文の左の端にそろえる（アバターの幅 36px ＋ 間 10px。.ws-messages p の margin: 0 より強くする）。 */
+.ws-messages .msg-copy-note {
+  margin: 4px 0 0 46px;
+  font-size: 13px;
+  color: var(--text-sub);
 }
 
 /* 広い幅のスレッドの列は細く、右上に重ねると短い返信の本文が全部隠れる。箱を行のすぐ上（箱の下の端が行の上の端）に出して、
@@ -1173,11 +1265,36 @@ button.secondary {
   white-space: nowrap;
 }
 
+/* 指の長押しで出した操作（.msg-active）は、どの幅・どの列でも、重ねずに本文の下に場所を取って出す（画面設計書「4.10 長押し」。2026-12-18 ユーザーが決めた）。
+   重ねると、箱の後ろで名前・本文の字が半分だけ隠れて、つぶれて見えるため。マウス・キーボードで出すときは、今までどおり重ねる。 */
+.msg-active > .msg-row {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.msg-active .msg-actions {
+  flex-basis: 100%;
+  position: static;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding: 0;
+  border-width: 0;
+  background: transparent;
+}
+
 /* スマホの幅では、会話の列が細いので、右上に重ねると名前・本文を隠す。
    重ねずに、本文の下に場所を取って出す。見えない間は高さ 0 にして、場所を取らない。
    （display: none にすると、キーボードの Tab で入れなくなるので、高さと overflow で隠す）。 */
 @media (max-width: 767px) {
+  /* 箱を本文の下に回す（.msg-row の中の最後に置いてあるので、折り返して横いっぱいの 1 行にする）。 */
+  .msg-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
   .msg-actions {
+    flex-basis: 100%;
     position: static;
     justify-content: flex-end;
     /* ボタンが 3 つ（スレッドで返信・編集・削除）並びきらないときは、ボタンの言葉を折らずに次の行へ送る。 */
@@ -1189,11 +1306,21 @@ button.secondary {
     background: transparent;
   }
 
-  .msg:focus-within .msg-actions,
+  /* 出す条件は、上の「操作を出す」と同じ（指の画面では、長押しかキーボードで入ったときだけ。4.10）。 */
+  .msg:focus-visible .msg-actions,
+  .msg:has(:focus-visible) .msg-actions,
   .msg-active .msg-actions {
     max-height: none;
     overflow: visible;
     margin-top: 4px;
+  }
+
+  @media (hover: hover) {
+    :root:not([data-input='touch']) .msg:focus-within .msg-actions {
+      max-height: none;
+      overflow: visible;
+      margin-top: 4px;
+    }
   }
 
   /* 編集の欄と確かめの窓のボタン。とても細いときも、文字をボタンの枠の外に出さず、ボタンの中で折り返す。
@@ -1363,6 +1490,10 @@ button.secondary {
 .mention-option {
   display: flex;
   align-items: center;
+  /* 候補の長押しは何もしない（文字を選ばせず、iPhone の長押しの見本も出さない）。選ぶのは短く押したときだけ（Q-420） */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   gap: 8px;
   min-height: 36px;
   padding: 8px 10px;
@@ -2241,9 +2372,18 @@ button.danger-text {
   pointer-events: none;
 }
 
-.reaction-wrap:hover .reaction-tip,
-.reaction-wrap:focus-within .reaction-tip {
+/* 誰が付けたかの札：キーボードで止まった（:focus-visible）・指で長押しした（data-tip-open）ときは、どの画面でも。
+   マウスのある画面では、乗せた・押して中にフォーカスがあるときも（今まで）。指で短く押したときは出さない（Q-410）。 */
+.reaction-wrap:has(:focus-visible) .reaction-tip,
+.reaction-wrap[data-tip-open] .reaction-tip {
   display: block;
+}
+
+@media (hover: hover) {
+  :root:not([data-input='touch']) .reaction-wrap:hover .reaction-tip,
+  :root:not([data-input='touch']) .reaction-wrap:focus-within .reaction-tip {
+    display: block;
+  }
 }
 
 /* 返事を待つ間は札を出さない（「返事を待っています…」と同じ所に出て、隠すため。ReactionBar）。 */

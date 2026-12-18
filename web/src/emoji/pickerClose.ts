@@ -37,6 +37,7 @@ export function refocusAfterOutsidePress(refocus: () => void): void {
     stop()
     window.setTimeout(check, 0)
   }
+  // 外を押して閉じる処理ではない：閉じたあと、押す操作の終わりを待ってフォーカスを戻すだけ（閉じるのは共通の部品 lib/outsidePress.ts）
   document.addEventListener('pointerup', onPointerUp, true)
   document.addEventListener('click', onClick, true)
   document.addEventListener('pointercancel', stop, true)

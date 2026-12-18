@@ -534,6 +534,7 @@ export function SearchPane({
     const stop = () => {
       restoreRef.current = null
     }
+    // 外を押して閉じる処理ではない：人がスクロールしたら、場所を保つのをやめるだけ（閉じる部品はない）
     list.addEventListener('wheel', stop, { passive: true })
     list.addEventListener('touchstart', stop, { passive: true })
     list.addEventListener('keydown', stop)

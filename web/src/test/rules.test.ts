@@ -1908,3 +1908,191 @@ describe('枠へ失敗を出す操作は、成功したら同じ鍵の古い知�
     expect(stale).toEqual([])
   })
 })
+
+describe('外を押したら閉じる部品は、共通の部品 useClosesOnOutside（lib/outsidePress.ts）で閉じる（画面設計書「4.10 長押し」の状態 5・Q-418）', () => {
+  // なぜ：部品ごとに閉じる合図（mousedown・blur など）がばらばらだと、指の長押し（mousedown も click も来ない）で閉じない部品ができ、
+  // 長押しも効かず、押しても何も起きない形になった（PR 前の再レビュー）。部品の名前・DOM の印を並べる形では、新しい部品で漏れ、
+  // いつも出ている要素に印を付け間違えると、全部の長押しが黙って止まる。共通の部品は、開いている間だけ名簿に載り、
+  // 押した瞬間に開いていたかを長押しへ渡す。ここで、ほかの所に「外の押しを聞く処理」を新しく書いていないかを機械で見る。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const all = { ...sources, ...tsSources }
+  // 押し・離し・フォーカスの出入りの合図。どの受け手（document・window・要素）で聞いても、外を押して閉じる処理を書ける。
+  const PRESS_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'focusin', 'focusout', 'blur', 'focus']
+  // addEventListener の 1 つめ（合図の名前）。
+  // 受け手の名前と、合図の名前。`a?.addEventListener(`・`a .addEventListener (` の書き方も拾う。
+  const LISTEN = /([\w$]+)?\s*\??\.\s*addEventListener\s*\(\s*([^,)]+)/g
+  // window の focus・blur は、タブ（窓）に戻った・離れたの合図で、ページの中の押しとは関係ない。
+  const TAB_EVENTS = ['focus', 'blur']
+  // 合図の名前を変数で渡してよいのは、このアプリの自前の合図（大文字の名前で、_EVENT で終わる）だけ。
+  const OWN_EVENT = /^[A-Z][A-Z0-9_]*_EVENT$/
+  // 理由の書き方：聞く行のすぐ上のコメントに「外を押して閉じる処理ではない：理由」。
+  // 続けて並べて聞く所（addEventListener が続く行）は、並びのすぐ上に 1 つ書けばよい。
+  const OK_NOTE = /外を押して閉じる処理ではない：\S/
+  const HOME = '../lib/outsidePress.ts'
+
+  // 直す必要のある、聞いている場所の一覧（ファイル:行 と書き方）。
+  function listeners(): Array<{ where: string; text: string; noted: boolean }> {
+    const found: Array<{ where: string; text: string; noted: boolean }> = []
+    for (const [path, text] of Object.entries(all)) {
+      if (path === HOME) {
+        continue
+      }
+      const code = codeOnly(text)
+      const lines = text.split('\n')
+      for (const m of code.matchAll(LISTEN)) {
+        const receiver = m[1]
+        const name = m[2].trim()
+        const literal = /^['"`]([^'"`]*)['"`]$/.exec(name)
+        const risky =
+          literal !== null
+            ? PRESS_EVENTS.includes(literal[1]) && !(receiver === 'window' && TAB_EVENTS.includes(literal[1]))
+            : !OWN_EVENT.test(name)
+        if (!risky) {
+          continue
+        }
+        const line = code.slice(0, m.index).split('\n').length
+        // すぐ上から、聞く行（addEventListener）とコメントの行が続く間をさかのぼって、理由を探す。
+        let noted = false
+        for (let i = line - 2; i >= 0; i--) {
+          const above = lines[i].trim()
+          if (OK_NOTE.test(above)) {
+            noted = true
+            break
+          }
+          if (!above.startsWith('//') && !/\.\s*addEventListener\s*\(/.test(above)) {
+            break
+          }
+        }
+        found.push({ where: `${path}:${line}`, text: name, noted })
+      }
+    }
+    return found
+  }
+
+  it('押し・フォーカスの出入りを聞く所を拾えている（検査の検査：長押し・画面の先頭・ファイルを選ぶ窓・メッセージの欄）', () => {
+    const where = listeners().map((l) => l.where.replace(/:\d+$/, ''))
+    for (const p of ['../lib/longPress.ts', '../lib/screenTop.ts', '../lib/useFilePicker.ts', '../messages/MessagePane.tsx', '../pages/WorkspacePage.tsx', '../emoji/pickerClose.ts']) {
+      expect(where).toContain(p)
+    }
+  })
+
+  it('共通の部品のほかで押し・フォーカスの出入りを聞くときは、すぐ上の行に「外を押して閉じる処理ではない：理由」を書く', () => {
+    const missing = listeners()
+      .filter((l) => !l.noted)
+      .map((l) => `${l.where} ${l.text}`)
+    expect(missing).toEqual([])
+  })
+
+  it('addEventListener を使わずに押しを聞く書き方（文字で呼ぶ・bind・on〇〇 への代入）にも、すぐ上の行に理由を書く', () => {
+    const OTHER_WAYS = /\[\s*['"`]addEventListener['"`]\s*\]|addEventListener\s*\.\s*(?:bind|call|apply)\b|\.\s*on(?:pointer|mouse|touch|click|blur|focus)\w*\s*=(?!=)/g
+    const missing: string[] = []
+    for (const [path, text] of Object.entries(all)) {
+      if (path === HOME) {
+        continue
+      }
+      const code = codeOnly(text)
+      const lines = text.split('\n')
+      for (const m of code.matchAll(OTHER_WAYS)) {
+        const line = code.slice(0, m.index).split('\n').length
+        if (!OK_NOTE.test(lines[line - 2] ?? '')) {
+          missing.push(`${path}:${line} ${m[0]}`)
+        }
+      }
+    }
+    expect(missing).toEqual([])
+  })
+
+  it('検査の検査：抜け道の書き方を、どれも拾える', () => {
+    const samples = [
+      "a?.addEventListener('pointerdown', f)",
+      "document .addEventListener ( 'mousedown', f)",
+      "window.addEventListener(name, f)",
+    ]
+    for (const sample of samples) {
+      const m = [...sample.matchAll(LISTEN)]
+      expect(m, sample).toHaveLength(1)
+    }
+    const OTHER_WAYS = /\[\s*['"`]addEventListener['"`]\s*\]|addEventListener\s*\.\s*(?:bind|call|apply)\b|\.\s*on(?:pointer|mouse|touch|click|blur|focus)\w*\s*=(?!=)/
+    for (const sample of ["document['addEventListener']('pointerdown', f)", 'const add = document.addEventListener.bind(document)', 'document.onpointerdown = f', 'el.onmousedown = f']) {
+      expect(OTHER_WAYS.test(sample), sample).toBe(true)
+    }
+    expect(OTHER_WAYS.test('if (a.onclick == null) {}')).toBe(false)
+  })
+
+  it('React の書き方で document 全体の押しを聞かない（onPointerDownCapture などを、外の押しのために使わない）', () => {
+    // 要素の onPointerDown は、その要素の中の押ししか来ないので、外を押して閉じる処理にはならない。
+    // ただ、ページ全体を包む要素に付けると、外の押しを聞けてしまう。その形（App・ページの一番外）を見る。
+    const outer = Object.entries(all).filter(([path, text]) => /^\.\.\/(?:App|main)\.tsx$/.test(path) && /\bon(?:Pointer|Mouse|Touch)(?:Down|Up|Start|End)(?:Capture)?=/.test(codeOnly(text)))
+    expect(outer.map(([p]) => p)).toEqual([])
+  })
+
+  // 浮かぶ部品（一覧・メニュー・窓・説明）の手がかり。窓の形（useInertOutside で後ろを止める）は、外の指が届かないので要らない。
+  // 役目（role。文字どおりでも、条件つきの書き方でも）・aria-haspopup・popover・<details>・浮かぶ部品の名前のクラス（〇〇-menu など）。
+  const FLOATING_ROLE = /\srole=(?:"(?:listbox|menu|dialog|alertdialog|tooltip)"|\{[^}]*['"`](?:listbox|menu|dialog|alertdialog|tooltip)['"`][^}]*\})|\saria-haspopup=|\spopover\b|<details\b/g
+  const FLOATING_CLASS = /className=[^>]*?[\w-]+-(?:menu|card|suggest|picker|popover|dropdown)(?=["'\s`])/g
+  const FLOATING = new RegExp(`${FLOATING_ROLE.source}|${FLOATING_CLASS.source}`)
+  // ファイルの中の浮かぶ部品の数（同じ要素に役目とクラスの両方があるので、多いほう）と、閉じ方を決めた数。
+  const floatingCount = (code: string) => Math.max([...code.matchAll(FLOATING_ROLE)].length, [...code.matchAll(FLOATING_CLASS)].length)
+  const closerCount = (code: string) => [...code.matchAll(/\b(?:useClosesOnOutside|useInertOutside)\(/g)].length
+  // 浮かぶ部品だが、外を押して閉じる部品ではないもの（理由つき）。
+  const NOT_PARTS: Record<string, string> = {
+    '../messages/ReactionBar.tsx': 'リアクションの説明（role="tooltip"）は、長押し・マウスで出す。閉じるのは長押しの見張り（lib/longPress.ts の「ほかを押した」）',
+  }
+
+  it('浮かぶ部品は、共通の部品で閉じる。1 つのファイルに 2 つあれば 2 回呼ぶ（窓の形・理由を書いたものを除く）', () => {
+    const missing = Object.entries(all)
+      .filter(([path, text]) => {
+        const code = codeOnly(text)
+        return NOT_PARTS[path] === undefined && floatingCount(code) > closerCount(code)
+      })
+      .map(([path, text]) => `${path}（部品 ${floatingCount(codeOnly(text))}・閉じ方 ${closerCount(codeOnly(text))}）`)
+    expect(missing).toEqual([])
+  })
+
+  it('検査の検査：浮かぶ部品の手がかりを拾える（4 つの部品・条件つきの役目・popover）', () => {
+    for (const p of ['../emoji/EmojiPicker.tsx', '../dms/MemberCard.tsx', '../workspaces/WorkspaceSwitcher.tsx', '../messages/MentionSuggest.tsx']) {
+      expect(floatingCount(codeOnly(all[p] ?? '')), p).toBeGreaterThan(0)
+    }
+    expect(floatingCount(` role={open ? 'menu' : undefined}`)).toBe(1)
+    expect(floatingCount(' <div popover>')).toBe(1)
+    expect(floatingCount('<ul className="x-menu"></ul><ul className="y-menu"></ul>')).toBe(2)
+  })
+
+  it('いつも開いている（true）と渡すときは、すぐ上の行に「開いている間だけ描かれる：」と描く条件の場所を書く', () => {
+    // いつも描かれる部品が true を渡すと、名簿に残り続け、外を押すたびに閉じる処理が動き、全部の長押しが黙って止まる。
+    const missing: string[] = []
+    for (const [path, text] of Object.entries(all)) {
+      const code = codeOnly(text)
+      const lines = text.split('\n')
+      for (const m of code.matchAll(/\buseClosesOnOutside\(\s*true\b/g)) {
+        const line = code.slice(0, m.index).split('\n').length
+        if (!/開いている間だけ描かれる：\S/.test(lines[line - 2] ?? '')) {
+          missing.push(`${path}:${line}`)
+        }
+      }
+    }
+    expect(missing).toEqual([])
+  })
+
+  it('絵文字を選ぶ部品・名前の札・ワークスペースの一覧・メンションの候補は、共通の部品を使う（前は mousedown・blur でばらばらだった）', () => {
+    for (const p of ['../emoji/EmojiPicker.tsx', '../dms/MemberCard.tsx', '../workspaces/WorkspaceSwitcher.tsx', '../messages/MentionSuggest.tsx']) {
+      expect(codeOnly(all[p] ?? ''), p).toMatch(/\buseClosesOnOutside\(/)
+    }
+  })
+
+  it('一覧に書いたものは、まだ浮かぶ部品の手がかりがある（古い例外を残さない）', () => {
+    const stale = Object.keys(NOT_PARTS).filter((p) => all[p] === undefined || !FLOATING.test(codeOnly(all[p] ?? '')))
+    expect(stale).toEqual([])
+  })
+
+  it('DOM の印 data-closes-on-outside は、もう使わない（開いているかは共通の部品の名簿だけが知る）', () => {
+    const left = Object.entries(all)
+      .filter(([, text]) => /data-closes-on-outside|closesOnOutside\b/.test(codeOnly(text)))
+      .map(([p]) => p)
+    expect(left).toEqual([])
+  })
+})

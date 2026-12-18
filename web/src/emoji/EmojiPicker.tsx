@@ -15,6 +15,7 @@ import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useClosesOnOutside } from '../lib/outsidePress.ts'
 
 // 絵文字を選ぶ部品（画面設計書の「小さい部品」の「絵文字を選ぶ部品」、要件定義書の Q-139）。
 //
@@ -148,20 +149,10 @@ export function EmojiPicker({
     return () => window.removeEventListener('resize', onResize)
   }, [anchor])
 
-  // 窓の外を押したら閉じる。開いたボタンそのものは、ボタンの側で閉じる（ここで閉じると、押したあとに開き直してしまう）。
-  useEffect(() => {
-    const onPointerDown = (e: PointerEvent) => {
-      if (!(e.target instanceof Node)) {
-        return
-      }
-      if (boxRef.current?.contains(e.target) === true || anchor.contains(e.target)) {
-        return
-      }
-      onCloseRef.current('outside')
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [anchor])
+  // 窓の外を押したら閉じる（共通の部品。lib/outsidePress.ts）。開いたボタンそのものは「中」に入れ、ボタンの側で閉じる
+  // （ここで閉じると、押したあとに開き直してしまう）。
+  // 開いている間だけ描かれる：呼ぶ側は開いているときだけ描く（MessagePane の picker・emojiAnchor、ProfileSection の pickerAnchor）。
+  useClosesOnOutside(true, () => [boxRef.current, anchor], () => onCloseRef.current('outside'))
 
   // フォーカスが窓と開いたボタンの外へ出たら閉じる（Tab で外へ出た窓が、開いたまま重なって残らないように）。
   // どこにもない（null）ときは、窓の中のボタンが消えただけ（探すたびに並びが変わる）なので、閉じない。

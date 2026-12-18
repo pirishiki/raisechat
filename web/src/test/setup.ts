@@ -13,6 +13,8 @@ import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 import { finishInertWatch, installInertRules, startInertWatch } from './inertWatch.ts'
 import { resetGoneWorkspaces } from '../lib/goneWorkspaces.ts'
 import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
+import { resetLongPressForTest } from '../lib/longPress.ts'
+import { forgetOpenPartsForTest, openPartCount } from '../lib/outsidePress.ts'
 
 // 本物のブラウザーと同じく、inert の中の要素は focus() しても何も起きず、押しても届かない（U-05 ⑥・Q-336）。
 // テストの環境（jsdom）は inert を扱わないので、置き換えないと、窓がまだ画面にある間に後ろのボタンへ focus() する誤り
@@ -54,6 +56,12 @@ afterEach(() => {
   resetGoneWorkspaces()
   // 検索の結果の覚え（S-06「戻ったとき」）も、次のテストは「新しいページ」として、前のテストの覚えを使わない。
   startNewPageForTest()
+  // 長押しの覚え（最後の入力の種類・マウスの場所・捨てる押し・<html> の data-input）も、持ちこさない（4.10）。
+  resetLongPressForTest()
+  // 画面を片づけたら、「外を押したら閉じる部品」の名簿は空のはず（閉じた・消えた部品が名簿に残ると、そのあと全部の長押しが
+  // 黙って止まる。Q-418）。数えるのはここ（画面を片づけた直後）、落とすのは下（片づけを全部終えたあと）。
+  const partsLeft = openPartCount()
+  forgetOpenPartsForTest()
   for (const storage of [window.localStorage, window.sessionStorage]) {
     for (const name of Object.keys(storage)) {
       if (name.startsWith('raisechat:logged-out:') || name.startsWith('raisechat:written:')) {
@@ -66,6 +74,9 @@ afterEach(() => {
     throw new Error(`フォーカスの迷子（画面設計書「フォーカスの迷子を、機械で見張る」）：
 ${focusLost}
 行き先を決めて移すか、わざとなら allowFocusLoss(理由) を呼び、focusScenes.test.tsx の表に書く`)
+  }
+  if (partsLeft !== 0) {
+    throw new Error(`画面を片づけたのに、外を押したら閉じる部品が名簿に ${partsLeft} 個残っている（lib/outsidePress.ts）`)
   }
   if (inertBroken !== null) {
     throw new Error(`窓の後ろを止める決まり（U-05 ⑥・Q-336。test/inertWatch.ts）を破った：

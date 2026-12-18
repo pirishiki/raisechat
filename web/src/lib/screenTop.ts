@@ -71,6 +71,7 @@ export function armScreenTopRescue(): void {
     }
   }
   stopRescue = stop
+  // 外を押して閉じる処理ではない：フォーカスの立て直しを、人が押したら止めるだけ（閉じる部品はない）
   window.addEventListener('pointerdown', onPress, true)
   window.addEventListener('keydown', onPress, true)
   const step = () => {

@@ -53,6 +53,7 @@ export function useFilePicker() {
     window.addEventListener('focus', reset)
     document.addEventListener('visibilitychange', onVisible)
     // 押しの受け手より先に聞く（capture）。押した先のボタンが open() を呼ぶ前に、閉じた印を付けておく。
+    // 外を押して閉じる処理ではない：ファイルを選ぶ窓（ブラウザのもの）が閉じたかを知るだけ
     document.addEventListener('pointerdown', onPageAction, true)
     document.addEventListener('keydown', onPageAction, true)
     return () => {

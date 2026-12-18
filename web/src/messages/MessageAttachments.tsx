@@ -37,16 +37,36 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
   const [retry, setRetry] = useState(0)
   const src = attachmentUrl(attachment.id) + (retry > 0 ? `&r=${retry}` : '')
   const label = `${attachment.kind === 'image' ? '画像' : '動画'}：${attachment.fileName}`
+  // 「もう一度」にフォーカスがあったまま押したか。押すと「もう一度」は消えるので、同じ場所の画像のボタン（動画は再生の部品）へ
+  // フォーカスを移す（F-16「読み込めなかったとき」）。移さないと、押した人のフォーカスが行き場をなくす
+  // （前は、行を押した処理で会話の列が描き直され、列の見張りが拾っていた。長押しにして、その描き直しがなくなった）。
+  // もう一度読んで、また読めなかったとき（画像のボタンが消えて「もう一度」に変わる）も、フォーカスがこの添付の中にあれば、
+  // 「もう一度」へ移す（同じ形。F-16）。
+  const refocusRef = useRef(false)
+  const itemRef = useRef<HTMLLIElement>(null)
+  useLayoutEffect(() => {
+    if (!refocusRef.current) {
+      return
+    }
+    refocusRef.current = false
+    itemRef.current?.querySelector<HTMLElement>('button, video')?.focus()
+  }, [state, retry])
+  // 読めなかった：フォーカスがこの添付の中にあったかを、描き直す前に覚える。
+  const failed = () => {
+    refocusRef.current = itemRef.current?.contains(document.activeElement) === true
+    setState('error')
+  }
 
   if (state === 'error') {
     return (
-      <li className="msg-attachment msg-attachment-failed" style={boxStyle(attachment)}>
+      <li ref={itemRef} className="msg-attachment msg-attachment-failed" style={boxStyle(attachment)}>
         <p>読み込めませんでした</p>
         <p className="visually-hidden">{label}</p>
         <button
           type="button"
           className="secondary"
-          onClick={() => {
+          onClick={(e) => {
+            refocusRef.current = document.activeElement === e.currentTarget
             setState('loading')
             setRetry((n) => n + 1)
           }}
@@ -57,7 +77,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
     )
   }
   return (
-    <li className={`msg-attachment${state === 'loading' ? ' msg-attachment-loading' : ''}`} style={boxStyle(attachment)}>
+    <li ref={itemRef} className={`msg-attachment${state === 'loading' ? ' msg-attachment-loading' : ''}`} style={boxStyle(attachment)}>
       {attachment.kind === 'image' ? (
         <button
           type="button"
@@ -74,7 +94,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
             decoding="async"
             onLoad={() => setState('ready')}
             onError={() => {
-              setState('error')
+              failed()
               // 理由を聞き直す（ログインが切れた・人が変わったなら、画面全体が確かめ直す）。
               void probeAttachment(attachment.id)
             }}
@@ -91,7 +111,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
           playsInline
           onLoadedMetadata={() => setState('ready')}
           onError={() => {
-            setState('error')
+            failed()
             void probeAttachment(attachment.id)
           }}
         />

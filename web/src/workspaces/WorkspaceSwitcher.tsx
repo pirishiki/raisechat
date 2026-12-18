@@ -9,6 +9,7 @@ import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 
 // スマホの幅のワークスペースの切り替え（画面設計書 4.3）。
@@ -72,20 +73,11 @@ export function WorkspaceSwitcher({
     }
   })
 
-  // 外を押したら閉じる（フォーカスは、押した所のまま）。
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target) !== true) {
-        setOpenState(false)
-        onOpenChangeRef.current?.(false)
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [open])
+  // 外を押したら閉じる（共通の部品。lib/outsidePress.ts。フォーカスは、押した所のまま）。
+  useClosesOnOutside(open, () => [rootRef.current], () => {
+    setOpenState(false)
+    onOpenChangeRef.current?.(false)
+  })
 
   const close = (returnFocus: boolean) => {
     setOpen(false)

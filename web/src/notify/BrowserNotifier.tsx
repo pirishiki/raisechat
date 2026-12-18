@@ -45,6 +45,7 @@ export function BrowserNotifier({ userId }: { userId: number }) {
         shown.add(n)
         n.onclose = () => shown.delete(n)
         // 押したら、このタブを前に出して、その会話を開く（返信なら、スレッドも開く）。
+        // 外を押して閉じる処理ではない：ブラウザの通知（OS の知らせ）を押したときの処理
         n.onclick = (e) => {
           e.preventDefault()
           n.close()

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { Avatar } from '../components/Avatar.tsx'
@@ -37,7 +38,8 @@ export function MemberCard({
   // 札を開いた表示名のボタン。ここを押したときは「札の外」と見ない（押したボタンの側で閉じる。閉じた直後に開き直さないように）。
   anchorRef: RefObject<HTMLElement | null>
   // 閉じる（Esc・札の外を押した）。呼ぶ側が、フォーカスを表示名へ戻す。
-  onClose: () => void
+  // 閉じる。外を押して閉じたときは 'outside'（戻すフォーカスで画面を動かさない）。
+  onClose: (reason?: 'outside') => void
   // 画面ごと移った（U-05 ④）。呼ぶ側が札を閉じる。表示名へはフォーカスを戻さない（移った先から取り上げない）。
   onMoved: () => void
   // DM を開けた。person は相手（この札の人）。呼ぶ側が、札を閉じて、その DM へ移る。
@@ -68,25 +70,11 @@ export function MemberCard({
   // 画面ごと移ったら閉じる（U-05 ④）。残すと、札の「メッセージを送る」が前の画面の操作になる。
   useCloseOnMove(onMoved)
 
-  // 札の外を押したら閉じる。onClose は毎回変わることがあるので、写しを読む。
-  const closeRef = useRef(onClose)
-  useEffect(() => {
-    closeRef.current = onClose
-  }, [onClose])
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (
-        cardRef.current !== null &&
-        e.target instanceof Node &&
-        !cardRef.current.contains(e.target) &&
-        anchorRef.current?.contains(e.target) !== true
-      ) {
-        closeRef.current()
-      }
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [anchorRef])
+  // 札の外を押したら閉じる（共通の部品。lib/outsidePress.ts。指・ペン・マウスのどれでも閉じる。前は mousedown で閉じていて、
+  // 指の長押し（mousedown が来ない）では閉じなかった）。開いた名前のボタンは「中」に入れる。
+  // 札は流れの中に場所を取るので、閉じるのは押し終わり（押した物が動いてから。閉じて下の行がずれ、別の物に当たらないように。Q-419）。
+  // 開いている間だけ描かれる：MessagePane は札を開いた行（cardFor）にだけ描く。
+  useClosesOnOutside(true, () => [cardRef.current, anchorRef.current], () => onClose('outside'), 'release')
 
   async function handleSend() {
     if (startingRef.current) {

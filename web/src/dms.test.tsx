@@ -778,15 +778,55 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     await open(w)
     const card = await openCard(user)
 
-    // 札の中（表示名の文字）を押しても閉じない。
+    // 札の中（表示名の文字）を押しても閉じない。押しは本物のブラウザと同じ順（pointerdown → mousedown）で送る。
+    fireEvent.pointerDown(within(card).getByText('@jiro'), { pointerType: 'mouse' })
     fireEvent.mouseDown(within(card).getByText('@jiro'))
     expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
 
-    // 札の外（ページのどこか）を押す。
+    // 札の外（ページのどこか）を押す。閉じるのは押し終わり（click のあと。札は流れの中に場所を取るので、
+    // 置いた瞬間に閉じると下の行がずれ、押した物と別の物に当たるため。Q-419）。
+    const nameButton = screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })
+    const focusSpy = vi.spyOn(nameButton, 'focus')
+    fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
     fireEvent.mouseDown(document.body)
+    // 押している間は、まだ閉じない。
+    expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
+    fireEvent.pointerUp(document.body, { pointerType: 'mouse' })
+    fireEvent.mouseUp(document.body)
+    fireEvent.click(document.body)
 
     await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })).toHaveFocus()
+    expect(nameButton).toHaveFocus()
+    // 外の押しで閉じたときは、戻すフォーカスで一覧を動かさない（指のスクロールの途中で引き戻さない）。
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
+  })
+
+  it('C3b 札の外の入力欄を押して閉じたときは、フォーカスを入力欄に残す（表示名のボタンへ取り上げない。Q-419）', async () => {
+    const user = userEvent.setup()
+    const w = worldWithMessages()
+    await open(w)
+    await openCard(user)
+    const box = screen.getAllByRole('textbox', { name: /メッセージ/ })[0] as HTMLElement
+
+    await user.click(box)
+    await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
+    expect(box).toHaveFocus()
+  })
+
+  it('C3c 指で札の外に置いてスクロールになったら（pointercancel）、すぐ閉じる。表示名のボタンへ戻すフォーカスで一覧を動かさない', async () => {
+    const user = userEvent.setup()
+    const w = worldWithMessages()
+    await open(w)
+    await openCard(user)
+    const nameButton = screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })
+    const focusSpy = vi.spyOn(nameButton, 'focus')
+
+    fireEvent.pointerDown(document.body, { pointerType: 'touch', pointerId: 7, isPrimary: true })
+    expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
+    fireEvent.pointerCancel(document.body, { pointerType: 'touch', pointerId: 7, isPrimary: true })
+
+    await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
   })
 
   it('C4 「メッセージを送る」を押すと、返事を待つ間は「開いています…」（フォーカスは残る）。2 回押しても 1 回だけ。開けたら札が消えて DM へ移り、入力欄にフォーカス', async () => {
