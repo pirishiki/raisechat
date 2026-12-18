@@ -276,8 +276,12 @@ func TestFileDeletionRemovesOldestFirst(t *testing.T) {
 			got = append(got, key)
 		}
 	}
-	_, _ = svc.ProcessFileDeletions(context.Background())
+	_, perr := svc.ProcessFileDeletions(context.Background())
 	e.store.BeforeRemove = nil
+	if perr != nil {
+		// 止める合図も置き場の失敗もないので、失敗は DB につながらないなど。原因の文を出して止める（並びの話にしない）。
+		t.Fatalf("片づけが失敗した: %v", perr)
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("消しに行った順が古い順でない\n得た: %v\nほしい: %v", got, want)
 	}
