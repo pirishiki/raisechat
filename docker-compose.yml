@@ -82,7 +82,46 @@ services:
       timeout: 5s
       retries: 10
 
+  # ---- 速さを測る専用の入れ物（DB 設計書の「7. 速さの測り方」・要件定義書の Q-380） ----
+  # ふだん・テストの入れ物と分けて、測る間に列 1・列 2 のテストと CPU・ディスクを取り合わないようにする。
+  # profiles: [bench] があるので、ふつうの docker compose up では立たない。
+  # 立てるとき：docker compose --profile bench up -d db-bench redis-bench
+  db-bench:
+    profiles: [bench]
+    build: ./db
+    environment:
+      # 測る道具は、名前が _bench で終わる DB にしかつながない（Q-381）
+      POSTGRES_DB: raisechat_bench
+      POSTGRES_USER: raisechat
+      POSTGRES_PASSWORD: raisechat-local
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - db-bench-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U raisechat -d raisechat_bench"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis-bench:
+    profiles: [bench]
+    image: redis:8.12.2
+    # 設定はふだんの redis と同じ（本番に寄せる。Q-53）
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6381:6379"
+    volumes:
+      - redis-bench-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   db-data-pg18:
   redis-data:
   storage-data:
+  db-bench-data:
+  redis-bench-data:

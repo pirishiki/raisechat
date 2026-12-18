@@ -437,15 +437,18 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 		}
 		inDB := strings.HasPrefix(rel, "internal/db/")
 		inReqctx := strings.HasPrefix(rel, "internal/reqctx/")
+		// 測る道具（cmd/bench・internal/bench）は本番に入らないので、①②だけ外す（③④は道具にもかける）。
+		// 外す範囲が本番に漏れないことは、testwait の TestProductDoesNotImportBench で見る（Q-381）。
+		inBench := isBenchToolPath(rel)
 		for _, h := range hits {
 			key := rel + ":" + h.fn
 			switch h.check {
 			case checkTx, checkPool:
-				if !inDB {
+				if !inDB && !inBench {
 					seenTx[key]++
 				}
 			case checkCtx:
-				if !inReqctx {
+				if !inReqctx && !inBench {
 					seenCtx[key]++
 				}
 			case checkStop:
@@ -634,5 +637,23 @@ func TestCheckListCatches(t *testing.T) {
 	// 一覧が空で、当たりもなければ、何も落とさない。
 	if out := checkList("検査", nil, map[string]int{}); len(out) != 0 {
 		t.Errorf("空の一覧と当たりなしで落ちた: %v", out)
+	}
+}
+
+// isBenchToolPath は、server/ からの道 rel が、測る道具のフォルダー（cmd/bench・internal/bench）の中か。
+// testwait の benchToolDirs と同じ 2 つ（パッケージが別なので、ここにも書く。似た名前のフォルダーは外さない）。
+func isBenchToolPath(rel string) bool {
+	return strings.HasPrefix(rel, "cmd/bench/") || strings.HasPrefix(rel, "internal/bench/")
+}
+
+// TestIsBenchToolPath は、外すのが道具のフォルダーちょうどだけかを確かめる。
+func TestIsBenchToolPath(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"cmd/bench/main.go": true, "internal/bench/seed.go": true,
+		"cmd/benchx/main.go": false, "internal/benchmark/a.go": false, "internal/db/tx.go": false,
+	} {
+		if got := isBenchToolPath(rel); got != want {
+			t.Errorf("isBenchToolPath(%q) = %v、ほしいのは %v", rel, got, want)
+		}
 	}
 }
