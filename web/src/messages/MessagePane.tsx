@@ -1358,9 +1358,12 @@ export function MessagePane({
   // 一覧の中に、薄いメッセージと同じ合言葉のものがあれば、その送信はもう届いている
   // （返事より先に取り直しで届いた・読み込み直したら、じつは届いていたと分かった）。
   // 薄いメッセージは出さず（同じ文を 2 つ並べない）、その送信を「送れた」ものとして忘れる。
+  // 忘れるのは、画面に描くのと同じ瞬間（useLayoutEffect）。useEffect だと、薄いメッセージが消えた画面が見えてから
+  // 忘れるまでの間（PC が重いと長くなる）、入力欄が書けないまま・「送信」を押しても送らない（前の送信がまだあると見る）
+  // ままになる（全体のテストの 1 回目で、まれに落ちていた。2026-12-19 に PC を重くして再現した）。
   const outboxKey = outbox?.clientKey ?? null
   const delivered = outboxKey !== null && messages !== null && messages.some((m) => m.clientKey === outboxKey)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (delivered && outboxKey !== null) {
       forgetSentMessage(user.id, place, outboxKey)
       if (outboxRef.current?.clientKey === outboxKey) {
