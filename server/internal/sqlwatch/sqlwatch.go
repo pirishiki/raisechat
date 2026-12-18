@@ -80,16 +80,17 @@ var Allowed = map[string]Allow{
 	"message/service.go:Service.Readers":  {1, "新しいメッセージを知らせる相手（会話を読める今のメンバー全員）", nil, nil},
 	"message/mention.go:resolveMentions":  {1, "@名前 を、会話に入っている今のメンバーの中から選ぶ（何人かの名前を 1 回で引く。宛先の選び方は F-42）", nil, nil},
 	"message/mention.go:channelMemberIDs": {1, "@channel の宛先（会話に入っている今のメンバー全員）", nil, nil},
-	"message/mention.go:attachMentions":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）", nil, nil},
+	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, nil},
 
 	// ---- ワークスペースをまたいで、その人のものを選んで並べる読み込み（範囲外。Q-270・DB 設計書の 5） ----
 	"profile/profile.go:visibleSQL":     {1, "プロフィールを見られるか＝同じワークスペースに今いる人か（Q-206）。ほかの問い合わせの WHERE に入れる条件なので、部品の関数には分けられない", []string{"profile/profile.go:Service.List", "profile/profile.go:Service.OpenAvatar"}, nil},
 	"profile/profile.go:audienceOf":     {1, "プロフィールの変化を知らせる相手（その人が入っている・入っていた、全部のワークスペースの今のメンバー）", nil, nil},
-	"message/unread.go:Service.Unread":  {2, "入っている全部のワークスペースの未読を、同じ瞬間の中身で数える（分けると、ワークスペースの印・一覧が食いちがう。Q-155）。最初の 1 文は入っているワークスペースの一覧、未読を数える文の JOIN は、入っている会話だけを数える条件（会話・メッセージと同じ瞬間に読む）", nil, nil},
+	"message/unread.go:Service.Unread":  {1, "入っている全部のワークスペースの未読を、同じ瞬間の中身で数える（分けると、ワークスペースの印・一覧が食いちがう。Q-155）。1 つの文の中で、入っているワークスペースの一覧（ws）と、それを使って入っている会話だけを数える条件の 2 か所（1 つの文なので、会話・メッセージと同じ瞬間に読む。L-65 の ②）", nil, nil},
 	"workspace/service.go:Service.List": {1, "入っているワークスペースを、入った順に並べる一覧（オーナーかの印も一緒に読む。F-02）", nil, nil},
 
 	// ---- 1 人分を、ほかの表と同じ瞬間に 1 つの問い合わせで決めるもの（部品に分けると、その良さが崩れる） ----
 	"channel/service.go:AccessOf":         {1, "会話を読めるかの決まりの本体（削除・パブリック・入っているか・今のメンバーかを 1 つの問い合わせで決める。message もこれで見る）", nil, nil},
+	"message/lockfree.go:entryCheck":      {1, "編集・削除・リアクションの入り口の確かめ。会話を読めるか（AccessOf と同じ決まり）と、メッセージの今の状態を 1 つの問い合わせで同じ瞬間に読み、何も変えない操作を会話の行の鍵を取らずに済ませる（分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）", nil, nil},
 	"invite/service.go:Service.Preview":   {1, "招待リンクとメンバーの状態とワークスペースの名前を、1 つの問い合わせで同じ瞬間に読んで判定する（鍵は要らない。書きかえないため）", nil, nil},
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
 
@@ -209,8 +210,32 @@ var (
 
 // TraceQueryStart は、SQL を送る前に呼ばれる。
 func (Tracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if Count(data.SQL) == 0 {
-		return ctx
+	check(data.SQL)
+	return ctx
+}
+
+// 見張りが Batch の文も見ることを、組み立ての時点で確かめる（BatchTracer でなくなると、Batch の SQL が黙ってすり抜けるため）。
+var _ pgx.BatchTracer = Tracer{}
+
+// TraceBatchStart は、何もしない（Batch の中の文は、TraceBatchQuery で 1 つずつ見る）。
+func (Tracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+// TraceBatchQuery は、Batch（いくつかの文を 1 回で送る。L-65）の中の文ごとに、結果を読むときに呼ばれる。
+// 1 文ずつ送る SQL と同じ決まりで見る（Batch にすると見張りをすり抜ける、をなくす）。
+// 呼ばれるのは、Batch の結果を読む関数の中（その関数が、送った関数として確かめられる）。
+func (Tracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	check(data.SQL)
+}
+
+// TraceBatchEnd は、何もしない。
+func (Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// check は、送る SQL が見張りに当たるなら、送った関数が一覧にあるかを確かめる。
+func check(sql string) {
+	if Count(sql) == 0 {
+		return
 	}
 	pcs := make([]uintptr, 64)
 	n := runtime.Callers(2, pcs)
@@ -225,9 +250,9 @@ func (Tracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQu
 	}
 	keys, ok := CallerKeys(frames)
 	if !ok || Permitted(keys) {
-		return ctx
+		return
 	}
-	msg := fmt.Sprintf("sqlwatch: %s が、一覧（sqlwatch.Allowed）にないのに、workspace_members・owner_id・workspaces を使う SQL を送りました（membership を使うか、理由を一覧に書くこと。Q-273）。呼び出し: %s\n%s\n", keys[0], strings.Join(keys, " ← "), data.SQL)
+	msg := fmt.Sprintf("sqlwatch: %s が、一覧（sqlwatch.Allowed）にないのに、workspace_members・owner_id・workspaces を使う SQL を送りました（membership を使うか、理由を一覧に書くこと。Q-273）。呼び出し: %s\n%s\n", keys[0], strings.Join(keys, " ← "), sql)
 	if path := os.Getenv("RAISECHAT_SQLWATCH_LOG"); path != "" {
 		logMu.Lock()
 		defer logMu.Unlock()
@@ -235,12 +260,11 @@ func (Tracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQu
 			_, _ = f.WriteString(msg)
 			_ = f.Close()
 		}
-		return ctx
+		return
 	}
 	// t を持たない所で呼ばれるので、テストのプログラムごと止める（go test はそのパッケージを FAIL にする）。
 	_, _ = fmt.Fprint(os.Stderr, msg)
 	os.Exit(97)
-	return ctx
 }
 
 // TraceQueryEnd は、何もしない。

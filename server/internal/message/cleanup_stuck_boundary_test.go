@@ -28,6 +28,15 @@ func (e atcEnv) stuckAt(t *testing.T, ageSQL string) int64 {
 	return a.ID
 }
 
+// dropAfter は、テストが終わったら、その添付の行を消す（境目の近くに作った行が、時間がたって片づけの対象になり、
+// あとのテストの数に紛れこまないため）。
+func (e atcEnv) dropAfter(t *testing.T, id int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `DELETE FROM attachments WHERE id = $1`, id)
+	})
+}
+
 // readyAt は、入れ終わった（ready）送っていない行を 1 つ作り、created_at を ageSQL だけ前にする。
 func (e atcEnv) readyAt(t *testing.T, ageSQL string) int64 {
 	t.Helper()
@@ -60,6 +69,8 @@ func TestStuckBoundaryOneHour(t *testing.T) {
 	e.lockQueue(t)
 	just := e.stuckAt(t, "1 hour 1 millisecond")
 	under := e.stuckAt(t, "59 minutes 58 seconds")
+	// 2 秒後には 1 時間より古くなり、あとのテスト（TestStuckBoundaryBatch の数）に紛れこむので、終わったら消す。
+	e.dropAfter(t, under)
 	if _, err := e.svc.CleanupStuckUploads(context.Background(), StuckUploadLifetime); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +88,8 @@ func TestStuckBoundaryOneHourViaLoop(t *testing.T) {
 	e.lockQueue(t)
 	just := e.stuckAt(t, "1 hour 1 millisecond")
 	under := e.stuckAt(t, "59 minutes 58 seconds")
+	// 2 秒後には 1 時間より古くなり、あとのテスト（TestStuckBoundaryBatch の数）に紛れこむので、終わったら消す。
+	e.dropAfter(t, under)
 	e.svc.runUnsentCleanup(context.Background())
 	if e.exists(t, just) {
 		t.Error("1 時間 + 1 ミリ秒の行が、毎時の片づけで残っている")

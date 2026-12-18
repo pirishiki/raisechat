@@ -243,24 +243,30 @@ type mentionMarks struct {
 // 通知の相手は、前に行がなかった人だけ（F-18「編集で足したとき」）。理由は、名前で呼ばれたら mention、そのほかは channel。
 // 書いた本人は、名前で呼んでも通知しない（行は、色をつけるために入れる）。
 // namedChanged は、名前で呼ばれた人の顔ぶれが変わったか（返信の親の読み直しに使う。Q-167）。
+//
+// fresh は、今入れたばかりの新しいメッセージか（送るとき）。新しいメッセージには行がまだないので、
+// 今ある行を読まない（会話の行の鍵を持っている間の往復を 1 つ減らす。Q-390）。編集は false で、今までどおり読む。
 func applyMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conversationID, messageID int64,
-	named []MentionUser, oldChannel, newChannel bool) (targets []NotifyTarget, namedChanged bool, err error) {
-	// 今ある行（送るときは、まだない）。
-	rows, err := tx.Query(ctx, `SELECT user_id, by_name, by_channel FROM mentions WHERE message_id = $1`, messageID)
-	if err != nil {
-		return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
-	}
+	named []MentionUser, oldChannel, newChannel, fresh bool) (targets []NotifyTarget, namedChanged bool, err error) {
 	type oldRow struct {
 		userID int64
 		marks  mentionMarks
 	}
-	oldList, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (oldRow, error) {
-		var v oldRow
-		err := r.Scan(&v.userID, &v.marks.byName, &v.marks.byChannel)
-		return v, err
-	})
-	if err != nil {
-		return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
+	var oldList []oldRow
+	if !fresh {
+		// 今ある行（編集のとき）。
+		rows, err := tx.Query(ctx, `SELECT user_id, by_name, by_channel FROM mentions WHERE message_id = $1`, messageID)
+		if err != nil {
+			return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
+		}
+		oldList, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (oldRow, error) {
+			var v oldRow
+			err := r.Scan(&v.userID, &v.marks.byName, &v.marks.byChannel)
+			return v, err
+		})
+		if err != nil {
+			return nil, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
+		}
 	}
 	old := make(map[int64]mentionMarks, len(oldList))
 	for _, v := range oldList {
@@ -439,15 +445,30 @@ func attachmentNotifyText(as []Attachment) string {
 	return "（" + strings.Join(parts, "・") + "）"
 }
 
-// attachMentions は、メッセージの並びに、宛先（Mentions）と、返信に自分宛てのメンションがあるか（ReplyMentionsMe）を付ける。
-// viewerID は、見ている人。メッセージを読んだのと同じまとまり（同じ瞬間の DB の中身）で呼ぶ。
-func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []Message) error {
-	if len(msgs) == 0 {
-		return nil
-	}
-	ids := make([]int64, 0, len(msgs))
-	rootIDs := make([]int64, 0, len(msgs))
-	index := make(map[int64]int, len(msgs))
+// mentionRowsSQL は、メッセージ（$1 の番号の並び）の宛先と、その人が今ワークスペースのメンバーかを読む
+// （いなくなった人への @ は、ただの文字に戻す）。attachMentions と、まとめて送る readOne が使う。
+const mentionRowsSQL = `SELECT mn.message_id, u.id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false)
+   FROM mentions mn
+   JOIN users u ON u.id = mn.user_id
+   JOIN messages m ON m.id = mn.message_id
+   JOIN conversations c ON c.id = m.conversation_id
+   LEFT JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
+  WHERE mn.message_id = ANY($1) AND mn.by_name
+  ORDER BY mn.message_id, u.id`
+
+// replyMentionsSQL は、消されていない返信（見ている人＝$2 が書いたものは除く）に、見ている人宛てのメンションがある
+// スレッドの親（$1 の番号の並びのうち）を読む（Q-167）。
+const replyMentionsSQL = `SELECT DISTINCT r.parent_id
+   FROM messages r
+   JOIN mentions mn ON mn.message_id = r.id AND mn.user_id = $2
+  WHERE r.parent_id = ANY($1) AND r.deleted_at IS NULL AND r.user_id <> $2`
+
+// prepareMentions は、メンションを付ける前に、並びの全部を「宛先なし・返信のメンションなし」にし、
+// 番号 → 並びの位置の地図と、返信のメンションを調べる親（本流で返信があるもの）の番号を返す。
+func prepareMentions(msgs []Message) (ids, rootIDs []int64, index map[int64]int) {
+	ids = make([]int64, 0, len(msgs))
+	rootIDs = make([]int64, 0, len(msgs))
+	index = make(map[int64]int, len(msgs))
 	for i := range msgs {
 		ids = append(ids, msgs[i].ID)
 		index[msgs[i].ID] = i
@@ -457,20 +478,11 @@ func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []M
 			rootIDs = append(rootIDs, msgs[i].ID)
 		}
 	}
-	// 宛先と、その人が今ワークスペースのメンバーか（いなくなった人への @ は、ただの文字に戻す）。
-	rows, err := q.Query(ctx,
-		`SELECT mn.message_id, u.id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false)
-		   FROM mentions mn
-		   JOIN users u ON u.id = mn.user_id
-		   JOIN messages m ON m.id = mn.message_id
-		   JOIN conversations c ON c.id = m.conversation_id
-		   LEFT JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
-		  WHERE mn.message_id = ANY($1) AND mn.by_name
-		  ORDER BY mn.message_id, u.id`,
-		ids)
-	if err != nil {
-		return fmt.Errorf("メンションを読めません: %w", err)
-	}
+	return ids, rootIDs, index
+}
+
+// applyMentionRows は、mentionRowsSQL の答えを並びに入れる。
+func applyMentionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error {
 	type row struct {
 		messageID int64
 		user      MentionUser
@@ -488,29 +500,46 @@ func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []M
 			msgs[i].Mentions = append(msgs[i].Mentions, v.user)
 		}
 	}
-	if len(rootIDs) == 0 {
-		return nil
-	}
-	// 消されていない返信（見ている人が書いたものは除く）に、見ている人宛てのメンションがあるスレッドの親（Q-167）。
-	rows, err = q.Query(ctx,
-		`SELECT DISTINCT r.parent_id
-		   FROM messages r
-		   JOIN mentions mn ON mn.message_id = r.id AND mn.user_id = $2
-		  WHERE r.parent_id = ANY($1) AND r.deleted_at IS NULL AND r.user_id <> $2`,
-		rootIDs, viewerID)
-	if err != nil {
-		return fmt.Errorf("返信のメンションを読めません: %w", err)
-	}
+	return nil
+}
+
+// applyReplyMentionRows は、replyMentionsSQL の答えを並びに入れる。
+// 返信のメンションを調べてよい親（rootIDs にあるもの）だけに付ける（まとめて送るときは、調べる要らない番号も聞くため）。
+func applyReplyMentionRows(rows pgx.Rows, msgs []Message, index map[int64]int, rootIDs []int64) error {
 	parents, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return fmt.Errorf("返信のメンションを読めません: %w", err)
 	}
 	for _, id := range parents {
-		if i, ok := index[id]; ok {
+		if i, ok := index[id]; ok && slices.Contains(rootIDs, id) {
 			msgs[i].ReplyMentionsMe = true
 		}
 	}
 	return nil
+}
+
+// attachMentions は、メッセージの並びに、宛先（Mentions）と、返信に自分宛てのメンションがあるか（ReplyMentionsMe）を付ける。
+// viewerID は、見ている人。メッセージを読んだのと同じまとまり（同じ瞬間の DB の中身）で呼ぶ。
+func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	ids, rootIDs, index := prepareMentions(msgs)
+	rows, err := q.Query(ctx, mentionRowsSQL, ids)
+	if err != nil {
+		return fmt.Errorf("メンションを読めません: %w", err)
+	}
+	if err := applyMentionRows(rows, msgs, index); err != nil {
+		return err
+	}
+	if len(rootIDs) == 0 {
+		return nil
+	}
+	rows, err = q.Query(ctx, replyMentionsSQL, rootIDs, viewerID)
+	if err != nil {
+		return fmt.Errorf("返信のメンションを読めません: %w", err)
+	}
+	return applyReplyMentionRows(rows, msgs, index, rootIDs)
 }
 
 // attachDetails は、メッセージの並びに、リアクション・メンション・添付を付ける（読む処理は、どれもこれを通す）。

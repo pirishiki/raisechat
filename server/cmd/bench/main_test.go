@@ -11,7 +11,7 @@ func good() options {
 	return options{
 		dbURL: "postgres://raisechat:raisechat-local@127.0.0.1:5435/raisechat_bench?sslmode=disable", redisURL: "redis://127.0.0.1:6381/0",
 		do: "seed,s1,s2,s3,s4", scale: "normal", senders: "1,10,50", tabs: "1,3", wsCounts: "50,200,600",
-		conns: 4, procs: 1, delay: 0, duration: 30 * time.Second, hold: 30 * time.Second,
+		conns: 10, procs: 1, reacts: 10, delay: 0, duration: 30 * time.Second, hold: 30 * time.Second,
 		listen: "127.0.0.1:8095",
 	}
 }
@@ -19,13 +19,14 @@ func good() options {
 // TestValidate_Accepts は、正しい指定が通ること（前は通った書き方を断らない）。
 func TestValidate_Accepts(t *testing.T) {
 	cases := map[string]func(*options){
-		"既定":      func(*options) {},
-		"空白つきの手順": func(o *options) { o.do = "s1, s2" },
-		"手順 1 つ":  func(o *options) { o.do = "seed" },
-		"max":     func(o *options) { o.scale = "max" },
-		"遅れあり":    func(o *options) { o.delay = 5 * time.Millisecond },
-		"送る人 100": func(o *options) { o.senders = "1,10,50,100" },
-		"空白つきの数":  func(o *options) { o.tabs = " 1 , 3 " },
+		"既定":          func(*options) {},
+		"空白つきの手順":     func(o *options) { o.do = "s1, s2" },
+		"手順 1 つ":      func(o *options) { o.do = "seed" },
+		"返信とリアクションの回": func(o *options) { o.do = "s5,s6" },
+		"max":         func(o *options) { o.scale = "max" },
+		"遅れあり":        func(o *options) { o.delay = 5 * time.Millisecond },
+		"送る人 100":     func(o *options) { o.senders = "1,10,50,100" },
+		"空白つきの数":      func(o *options) { o.tabs = " 1 , 3 " },
 		"長さが下限ちょうどより長い":   func(o *options) { o.duration = 8*time.Second + time.Millisecond },
 		"-only が当たる":      func(o *options) { o.only = "login" },
 		"待ち受けが localhost": func(o *options) { o.listen = "localhost:8095" },
@@ -48,7 +49,8 @@ func TestValidate_Accepts(t *testing.T) {
 func TestValidate_Rejects(t *testing.T) {
 	cases := map[string]func(*options){
 		"大文字の手順":      func(o *options) { o.do = "S1" },
-		"知らない手順":      func(o *options) { o.do = "s5" },
+		"知らない手順":      func(o *options) { o.do = "s7" },
+		"リアクション 0":    func(o *options) { o.reacts = 0 },
 		"手順が空":        func(o *options) { o.do = "" },
 		"scale のまちがい": func(o *options) { o.scale = "large" },
 		"送る人が文字":      func(o *options) { o.senders = "abc" },
@@ -98,5 +100,20 @@ func TestAdminURL(t *testing.T) {
 	got := adminURL("postgres://u:p@127.0.0.1:5435/raisechat_bench?sslmode=disable")
 	if !strings.Contains(got, "127.0.0.1:5435/postgres?sslmode=disable") {
 		t.Errorf("adminURL = %q", got)
+	}
+}
+
+// TestNeedsMeasure は、種まきだけのときは測らず、seed 以外の手順が 1 つでもあれば測ること（-do s5,s6 が黙って種まきだけで終わらない）。
+func TestNeedsMeasure(t *testing.T) {
+	if needsMeasure(map[string]bool{"seed": true}) || needsMeasure(map[string]bool{}) {
+		t.Error("種まきだけ・空のときは測らないはず")
+	}
+	for s := range knownSteps {
+		if s == "seed" {
+			continue
+		}
+		if !needsMeasure(map[string]bool{"seed": true, s: true}) || !needsMeasure(map[string]bool{s: true}) {
+			t.Errorf("-do %s は測るはず", s)
+		}
 	}
 }
