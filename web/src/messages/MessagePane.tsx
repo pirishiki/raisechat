@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
-import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, RefObject } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { fetchChannelMembers, joinChannel } from '../api/channels.ts'
 import { isAbortError, type ApiResult } from '../api/client.ts'
@@ -30,6 +30,7 @@ import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
+import { useLongPress } from '../lib/longPress.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -1214,9 +1215,19 @@ export function MessagePane({
   // 表示名を押して出す札（F-12・Q-126）。開いているメッセージの番号と、閉じたときにフォーカスを戻す表示名のボタン。
   const [cardFor, setCardFor] = useState<number | null>(null)
   const cardReturnRef = useRef<HTMLButtonElement | null>(null)
-  const closeCard = useCallback(() => {
+  // 外を押して閉じたとき（押し終わりに閉じる。指のスクロールの始まりもふくむ。Q-419）：
+  // - フォーカスは、押した所が取らなかった（どこにもない・札の中に残っている）ときだけ、表示名のボタンへ戻す
+  //   （押した入力欄・ボタンからフォーカスを取り上げない。絵文字を選ぶ部品の「外を押した」と同じ）。
+  // - 戻すときも、一覧を動かさない（スクロールの途中で、表示名のボタンまで引き戻さない）。
+  // Esc・ボタンで閉じたときは、今までどおり表示名のボタンへ戻し、見える所まで動かす。
+  const closeCard = useCallback((reason?: 'outside') => {
+    const active = document.activeElement
+    const card = listRef.current?.querySelector('.member-card')
+    const lost = active === null || active === document.body || card?.contains(active) === true
     setCardFor(null)
-    cardReturnRef.current?.focus()
+    if (reason !== 'outside' || lost) {
+      cardReturnRef.current?.focus({ preventScroll: reason === 'outside' })
+    }
   }, [])
   // 札を開いたメッセージが、消された・名前の出ない行に変わった（古い分を読み足して前の行とまとまった）などで、
   // 札が画面から消えたら、「開いている」の覚えも消す。残すと、その行が名前つきに戻ったときに、札がひとりでに開き直り、
@@ -1485,8 +1496,21 @@ export function MessagePane({
   const editInputRef = useRef<HTMLTextAreaElement>(null)
   // 画面を書き換えた直後に、フォーカスを移す先。
   const pendingFocusRef = useRef<PendingFocus | null>(null)
-  // スマホの幅で、押して操作を出しているメッセージ（Q-97）。
+  // 指の長押しで、操作を出しているメッセージ（出せるのは 1 行だけ。画面設計書「4.10 長押し」。Q-407）。
   const [activeId, setActiveId] = useState<number | null>(null)
+  // 長押しで出した直後に、操作の箱が見えるところまで一覧を動かすための印（Q-411）。
+  const revealActionsRef = useRef(false)
+  // 長押しで出した札が一覧の下の端で切れるとき、札が見えるところまで一覧を動かすための印（4.10「誰が付けたかの札」）。
+  const revealTipRef = useRef(false)
+  // 指の長押しで出している「誰が付けたか」の札（出せるのは 1 つだけ。Q-410）。
+  const [tip, setTip] = useState<{ messageId: number; emoji: string } | null>(null)
+  // 「本文をコピー」の知らせ（出せるのは 1 つだけ。A-11・Q-408）。
+  // n は知らせを出した回数。同じ行で 2 回コピーしても、知らせを作り直して、読み上げの道具に読み直させる（key に使う）。
+  const [copyNote, setCopyNote] = useState<{ messageId: number; ok: boolean; n: number } | null>(null)
+  // コピーの返事を待つ間に、別の押しがあったら、古い返事の知らせを出さないための番号。
+  const copyTokenRef = useRef(0)
+  // 長押しが効いた回数。同じ行・同じ絵文字をもう一度長押ししたときも、見えるところまで動かす（Q-411）。
+  const [pressCount, setPressCount] = useState(0)
 
   // 編集中の文を変えて、覚える（null は、編集をやめる）。
   const setEdit = useCallback(
@@ -2406,6 +2430,129 @@ export function MessagePane({
   // （返信 0 件の親が消された、など）。行き場をなくしたら、上と同じ順（メッセージの枠 → 入力欄 → 会話の名前）で移す。
   // 自分の操作のあとの行き先（上の pendingFocus）が先に動くので、そちらで移したときは、ここは何もしない。
   const focusedInListRef = useRef<EventTarget | null>(null)
+
+  // ---- 指の長押し（画面設計書「4.10 長押し」） ----
+  // 出したもの（操作・札・コピーの知らせ）を全部閉じる。待っているコピーの返事の知らせも、あとから出さない。
+  const closeShown = () => {
+    copyTokenRef.current += 1
+    setActiveId(null)
+    setTip(null)
+    setCopyNote(null)
+  }
+  useLongPress(
+    listRef,
+    (target) => {
+      // 何も出さない長押しは、本当に何もしない（出しているもの・コピーの知らせも、そのまま。どの列でも同じ。4.10）。
+      // 出る操作が 1 つもない行（色も変えない）と、返事を待っている絵文字（F-17。「返事を待っています…」が同じ所に出ているため）。
+      if (target.kind === 'row' ? target.element.querySelector('.msg-actions') === null : target.element.getAttribute('aria-disabled') === 'true') {
+        return false
+      }
+      // 長押しで出すのも「ほかの所を押した」ので、コピーの知らせは消す（待っている返事の知らせも出さない）。
+      copyTokenRef.current += 1
+      setCopyNote(null)
+      revealActionsRef.current = target.kind === 'row'
+      revealTipRef.current = target.kind === 'reaction'
+      setPressCount((n) => n + 1)
+      if (target.kind === 'row') {
+        setTip(null)
+        setActiveId(target.messageId)
+      } else {
+        setActiveId(null)
+        setTip({ messageId: target.messageId, emoji: target.emoji })
+      }
+      return true
+    },
+    (clicked) => {
+      // ほかの所を短く押した（4.10「閉じるとき」）。出した操作のボタン（とコピー）を押したときは、それぞれのボタンが閉じる。
+      // 「この一覧の中か」まで見る（もう一方の列の同じボタンは、こちらにとっては「ほかの所」）。
+      const inside = (selector: string) =>
+        clicked instanceof Element && listRef.current?.contains(clicked) === true && clicked.closest(selector) !== null
+      setActiveId((id) => (id !== null && inside(`[data-msg-id="${id}"] .msg-actions`) ? id : null))
+      setTip(null)
+      if (!inside('[data-action="copy"]')) {
+        // 返事を待っているコピーの知らせも、あとから出さない。
+        copyTokenRef.current += 1
+        setCopyNote(null)
+      }
+    },
+    // もう一方の一覧で、長押しが効いた（出せるのは全部で 1 つ。4.10）。もう一方の列のボタンの押しは、上の「ほかの所」で閉じる。
+    closeShown,
+  )
+  // ブラウザの「戻る」「進む」で場所が変わったら、出したものを閉じる（別の会話・スレッドへ移る。4.10）。
+  // 同じ会話のままスレッドを開く・閉じるときは、この列は作り直されないので、待っているコピーの返事も捨てる。
+  useEffect(() => {
+    const onPopState = () => {
+      copyTokenRef.current += 1
+      setActiveId(null)
+      setTip(null)
+      setCopyNote(null)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+  // 出していた行・絵文字が一覧から消えたら、出したものを捨てる（その行・絵文字が戻っても、ひとりでに出し直さない）。
+  // 描いている間に直す（effect で直すと、消えたものを 1 回描いてから直すことになるため。React の「描く間に state を合わせる」形）。
+  if (messages !== null && (activeId !== null || tip !== null || copyNote !== null)) {
+    const find = (id: number) => (threadParent !== null && threadParent.id === id ? threadParent : messages.find((m) => m.id === id))
+    const alive = (id: number) => {
+      const m = find(id)
+      return m !== undefined && !isTombstone(m)
+    }
+    if (activeId !== null && find(activeId) === undefined) {
+      setActiveId(null)
+    }
+    if (tip !== null && (!alive(tip.messageId) || find(tip.messageId)?.reactions.some((r) => r.emoji === tip.emoji) !== true)) {
+      setTip(null)
+    }
+    if (copyNote !== null && !alive(copyNote.messageId)) {
+      setCopyNote(null)
+    }
+  }
+  // 長押しで出した操作が画面の外になる（画面より長いメッセージ）ときは、見えるところまで一覧を少し動かす（Q-411）。
+  useLayoutEffect(() => {
+    if (!revealActionsRef.current || activeId === null) {
+      return
+    }
+    revealActionsRef.current = false
+    const box = listRef.current?.querySelector(`[data-msg-id="${activeId}"] .msg-actions`)
+    if (box instanceof HTMLElement && typeof box.scrollIntoView === 'function') {
+      box.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeId, pressCount])
+  useLayoutEffect(() => {
+    if (!revealTipRef.current || tip === null) {
+      return
+    }
+    revealTipRef.current = false
+    const tipBox = listRef.current?.querySelector('.reaction-wrap[data-tip-open] .reaction-tip')
+    if (tipBox instanceof HTMLElement && typeof tipBox.scrollIntoView === 'function') {
+      tipBox.scrollIntoView({ block: 'nearest' })
+    }
+  }, [tip, pressCount])
+
+  // 「本文をコピー」を押した（A-11・Q-408）。コピーするのは、書いたとおりの本文（押した時点の画面の本文）。
+  async function copyBody(message: Message) {
+    setActiveId(null)
+    copyTokenRef.current += 1
+    const token = copyTokenRef.current
+    // クリップボードの仕組みがないブラウザ（http の画面など）も、断られたときと同じ扱い。
+    let ok = false
+    if (navigator.clipboard !== undefined) {
+      try {
+        await navigator.clipboard.writeText(message.body)
+        ok = true
+      } catch {
+        ok = false
+      }
+    }
+    // 待つ間に、もう一度押した（新しい番号）ときは、新しいほうの知らせだけを出す（知らせは 1 つ）。
+    // 行が消えた・別の会話へ移った（部品が外れた）ときは、上の「捨てる」見張りと React が、知らせを出さない。
+    if (token !== copyTokenRef.current) {
+      return
+    }
+    // 待つ間に、その行が一覧から消えた（ほかの人が消した）ときは、上の「描く間に合わせる」所が、知らせを捨てる。
+    setCopyNote((prev) => ({ messageId: message.id, ok, n: (prev?.n ?? 0) + 1 }))
+  }
   // 一覧の外を押した（何もない所を押してフォーカスが body に落ちた、もふくむ）ら、覚えを捨てる。
   // 捨てないと、そのあとで行が消えたときに、人が一覧を離れたのに、フォーカスを一覧へ取り戻してしまう。
   useEffect(() => {
@@ -2414,6 +2561,7 @@ export function MessagePane({
         focusedInListRef.current = null
       }
     }
+    // 外を押して閉じる処理ではない：一覧の外を押したら、フォーカスの覚えを捨てるだけ（閉じる部品はない）
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [])
@@ -2782,6 +2930,7 @@ export function MessagePane({
         pickerOpen={picker !== null && picker.messageId === message.id && picker.anchor.dataset.reactionAdd !== undefined}
         onToggle={(emoji, add, button) => void react(message, emoji, add, button)}
         onOpenPicker={(button) => openPicker(message.id, button)}
+        tipEmoji={tip !== null && tip.messageId === message.id ? tip.emoji : null}
       />
     )
   }
@@ -2945,6 +3094,8 @@ export function MessagePane({
     const canDelete = (mine || canDeleteOthers) && !editingThis && !tombstone
     // リアクションを付けられるのは、会話に入っている人（F-17。消されたメッセージには付けられない）。
     const canReact = joined && !tombstone
+    // 本文をコピーは、本文を見られる人全員に出す。本文が空（添付だけ）・消されたメッセージには出さない（A-11・Q-408）。
+    const canCopy = !tombstone && message.body !== ''
     const edited = message.editedAt !== null && (
       <span className="msg-edited">（編集済み）</span>
     )
@@ -2961,8 +3112,8 @@ export function MessagePane({
       .filter((c) => c !== null)
       .join(' ')
     const actions =
-      canReact || canThread || canEdit || canDelete ? (
-        // マウスを乗せる・キーボードで中に入る・（スマホの幅で）押すと、右上に出る。
+      canReact || canThread || canCopy || canEdit || canDelete ? (
+        // マウスを乗せる・キーボードで中に入る・指で長押しすると出る（置き場は画面設計書の S-05「メッセージの操作」。4.10）。
         <div className="msg-actions" role="group" aria-label="メッセージの操作">
           {canReact && (
             <button
@@ -2988,6 +3139,11 @@ export function MessagePane({
               スレッドで返信
             </button>
           )}
+          {canCopy && (
+            <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message)}>
+              本文をコピー
+            </button>
+          )}
           {canEdit && (
             <button type="button" className="secondary" data-action="edit" onClick={() => startEdit(message)}>
               編集
@@ -3000,18 +3156,6 @@ export function MessagePane({
           )}
         </div>
       ) : null
-    // スマホの幅では、押すと操作が出る（長押しはかたまり 18。Q-97）。
-    // 操作のボタン・編集の欄・「返信 〇〇 件」・表示名のボタンと札の中を押したときは、ここまで上がってきても何もしない
-    // （ボタンの側で消した「押して出した操作」を、ここで出し直さないため）。
-    const onRowClick = (e: MouseEvent) => {
-      if (
-        e.target instanceof Element &&
-        e.target.closest('.msg-actions, .msg-edit, .msg-replies, .msg-name-button, .member-card, .reactions-box') !== null
-      ) {
-        return
-      }
-      setActiveId(message.id)
-    }
     if (tombstone) {
       return (
         <li
@@ -3020,7 +3164,6 @@ export function MessagePane({
           data-msg-id={message.id}
           data-highlight={highlightId === message.id ? 'true' : undefined}
           tabIndex={-1}
-          onClick={onRowClick}
         >
           <div className="msg-row">
             <span className="msg-avatar-space" aria-hidden="true" />
@@ -3028,8 +3171,8 @@ export function MessagePane({
               <p className="msg-deleted">このメッセージは削除されました</p>
               {replySummary(message)}
             </div>
+            {actions}
           </div>
-          {actions}
         </li>
       )
     }
@@ -3041,7 +3184,6 @@ export function MessagePane({
       data-highlight={highlightId === message.id ? 'true' : undefined}
       // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先・検索の結果から移った先）。
       tabIndex={-1}
-      onClick={onRowClick}
     >
       {dateLine !== null && (
         <div role="separator" className="msg-date">
@@ -3156,8 +3298,22 @@ export function MessagePane({
           {reactionBar(message, canReact)}
           {replySummary(message)}
         </div>
+        {/* 操作の箱は、日付の線・「ここから未読」の線の下の、メッセージの部分（.msg-row）に置く
+            （広い幅で右上に出すとき、線の文字に重ならないように。CSS の .msg-row）。 */}
+        {actions}
       </div>
-      {actions}
+      {/* 「本文をコピー」の知らせ（A-11・Q-408）。ほかの所を押す・行が消える・別の会話へ移ると消す。
+          本文の左の端（アバターの右）にそろえる（CSS の .msg-copy-note）。 */}
+      {copyNote !== null && copyNote.messageId === message.id &&
+        (copyNote.ok ? (
+          <p key={copyNote.n} role="status" className="msg-copy-note">
+            本文をコピーしました。
+          </p>
+        ) : (
+          <p key={copyNote.n} role="alert" className="field-error msg-copy-note">
+            コピーできませんでした。
+          </p>
+        ))}
     </li>
     )
   }

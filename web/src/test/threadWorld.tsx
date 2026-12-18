@@ -103,7 +103,16 @@ export const MAIN_LIST = /^GET \/api\/workspaces\/3\/conversations\/7\/messages(
 // 偽物のサーバー（と、その中身）を作って、fetch に入れる。cid の会話だけが、メッセージを持つ。ほかの会話は 0 件。
 // legacy：サーバーの返事に、かたまり 8 の 3 つの項目（parent_id・reply_count・last_reply_at）を付けない（かたまり 8 より前の形）。
 export function makeThreadWorld(
-  opts: { messages?: TMsg[]; cid?: number; isOwner?: boolean; channels?: Ch[]; me?: typeof taro | null; legacy?: boolean } = {},
+  opts: {
+    messages?: TMsg[]
+    cid?: number
+    isOwner?: boolean
+    channels?: Ch[]
+    me?: typeof taro | null
+    legacy?: boolean
+    // DM（ワークスペースの返事の dms に入る。会話の番号を channels と重ねない）。
+    dms?: { id: number; partner: { id: number; login_id: string; display_name: string; active: boolean } }[]
+  } = {},
 ) {
   const w = {
     cid: opts.cid ?? 7,
@@ -398,7 +407,7 @@ export function makeThreadWorld(
       return json(200, { workspaces: [team] })
     }
     if (key === 'GET /api/workspaces/3') {
-      return json(200, { workspace: team, conversations: w.channels, is_owner: w.isOwner })
+      return json(200, { workspace: team, conversations: w.channels, is_owner: w.isOwner, ...(opts.dms !== undefined ? { dms: opts.dms } : {}) })
     }
     if (key === 'GET /api/workspaces/3/members') {
       return json(200, { members: [] })

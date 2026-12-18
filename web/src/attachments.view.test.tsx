@@ -189,6 +189,32 @@ describe('読み込めなかったとき（F-16「読み込めなかったとき
     imgLoaded(img)
     expect(within(row()).queryByText(T.UNREADABLE)).not.toBeInTheDocument()
     expect(bigButton('a.png')).toBeInTheDocument()
+    // 押した「もう一度」は消えるので、フォーカスは同じ場所の画像のボタンへ（F-16「読み込めなかったとき」）。
+    expect(bigButton('a.png')).toHaveFocus()
+  })
+
+  it('[V11b] 「もう一度」のあと、また読めなかったときは、フォーカスを新しく出た「もう一度」へ移す（迷子にしない。F-16）', async () => {
+    const user = userEvent.setup()
+    await open([amk(1, [A])])
+    imgFailed(within(row()).getByRole('img', { name: '画像：a.png' }))
+    await user.click(await within(row()).findByRole('button', { name: /もう一度/ }))
+    await waitFor(() => expect(bigButton('a.png')).toHaveFocus())
+
+    imgFailed(within(row()).getByRole('img', { name: '画像：a.png' }))
+
+    const again = await within(row()).findByRole('button', { name: /もう一度/ })
+    expect(again).toHaveFocus()
+  })
+
+  it('[V11c] フォーカスが添付の外にあるときに読めなかったときは、フォーカスを動かさない', async () => {
+    await open([amk(1, [A])])
+    const outside = screen.getAllByRole('textbox', { name: /メッセージ/ })[0] as HTMLElement
+    outside.focus()
+
+    imgFailed(within(row()).getByRole('img', { name: '画像：a.png' }))
+
+    await within(row()).findByRole('button', { name: /もう一度/ })
+    expect(outside).toHaveFocus()
   })
 
   it('[V12] 動画が読めなかったときも、その場所に「読み込めませんでした」と「もう一度」が出る', async () => {
