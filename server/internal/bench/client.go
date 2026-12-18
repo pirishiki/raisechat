@@ -32,6 +32,8 @@ func NewClient(base string) *Client {
 	tr.MaxIdleConns = 2000
 	tr.MaxIdleConnsPerHost = 2000
 	tr.MaxConnsPerHost = 0
+	// シェルの HTTP_PROXY などを使わない（測る相手は手元の子なので、間に何も挟まない）。
+	tr.Proxy = nil
 	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: tr}}
 }
 

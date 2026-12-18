@@ -59,6 +59,10 @@ func main() {
 	flag.DurationVar(&o.hold, "hold", 30*time.Second, "S4 で線を保つ長さ")
 	flag.StringVar(&o.listen, "listen", "127.0.0.1:8095", "子のサーバーの待ち受け")
 	flag.Parse()
+	// 道具自身の DB の接続が、シェルの PG… で黙って変わらないよう、最初に消す（DB 設計書の 7.2）。
+	if gone := bench.UnsetPGEnv(); len(gone) > 0 {
+		fmt.Fprintln(os.Stderr, "シェルの次の値は使いません:", strings.Join(gone, " "))
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -290,7 +294,7 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	if err != nil {
 		return err
 	}
-	exe, err := bench.BuildServer(ctx, serverDir, o.bin)
+	exe, buildNote, err := bench.BuildServer(ctx, serverDir, o.bin)
 	if err != nil {
 		return err
 	}
@@ -320,12 +324,6 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	child, err := bench.StartServer(ctx, bench.ServerOptions{
 		Exe: exe, DatabaseURL: swapHost(o.dbURL, dbProxy.Addr()), RedisURL: swapHost(o.redisURL, redisProxy.Addr()),
 		Listen: o.listen, PoolConns: o.conns, Procs: o.procs, LogPath: logPath,
-		ExtraEnv: []string{
-			"STORAGE_ENDPOINT=" + envOr("STORAGE_ENDPOINT", "http://127.0.0.1:8334"),
-			"STORAGE_ACCESS_KEY=" + envOr("STORAGE_ACCESS_KEY", "raisechat-local"),
-			"STORAGE_SECRET_KEY=" + envOr("STORAGE_SECRET_KEY", "raisechat-local-secret"),
-			"STORAGE_BUCKET=" + envOr("STORAGE_BUCKET", "raisechat-files-bench"),
-		},
 	})
 	if err != nil {
 		return err
@@ -345,8 +343,8 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 		"規模": sf.Scale, "種の数": strconv.FormatInt(sf.Seed, 10), "種の人数": strconv.Itoa(len(sf.Seeded.People)),
 		"DB の接続": strconv.Itoa(o.conns), "GOMAXPROCS": strconv.Itoa(o.procs),
 		"片道の遅れ": o.delay.String(), "Go の版": runtime.Version(), "この PC の CPU": strconv.Itoa(runtime.NumCPU()),
-		"コミット": commitID(ctx),
-		"片づけ":  "添付の片づけ（1 分ごと）は、どの回とも重なる（本番と同じ）。ほかの片づけは子の起動の直後に 1 回",
+		"コミット": commitID(ctx), "サーバーの作り": buildNote,
+		"片づけ": "添付の片づけ（1 分ごと）は、どの回とも重なる（本番と同じ）。ほかの片づけは子の起動の直後に 1 回",
 	}
 	// do は、1 回を測って書く。測る前に、大きいチャンネルの人数と通し番号を読んで条件に足す
 	// （前の回が人やメッセージを足していくので、くらべる回どうしの中身のちがいが分かるように）。
@@ -490,13 +488,6 @@ func swapHost(raw, hostport string) string {
 	}
 	u.Host = hostport
 	return u.String()
-}
-
-func envOr(name, def string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
-	}
-	return def
 }
 
 // ints は、カンマでつないだ 1 以上の数を読む。読めないもの・0 以下があればエラー（黙って飛ばさない）。
