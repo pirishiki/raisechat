@@ -2,10 +2,18 @@ package message
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
+	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -205,6 +213,110 @@ func TestFileDeletionCtxCancelledMidway(t *testing.T) {
 	if n := tCount(t, e.pool, `SELECT count(*) FROM file_deletions WHERE object_key = $1 AND locked_until IS NULL`, bad); n != 1 {
 		t.Error("消せなかった名前の期限が、ctx が切れたせいで空に戻らない")
 	}
+}
+
+// 取った行は、古い順（created_at、同じなら名前の順）に消しに行く。UPDATE の RETURNING は返す順が決まって
+// いないので、並べ直さないと、止める合図で打ち切ったときに古い名前が残る（2026-12-19、上のテストが CI で揺れて見つけた）。
+//
+// 返す順は、DB が選ぶ結合のやり方で変わる。入れ子の結合なら、たまたま picked の順（古い順）になり、並べ直さなくても通る。
+// そこで、このテストの片づけは「入れ子・並べて合わせる結合を使わない」設定のつなぎで動かし、ハッシュ結合にする。
+// ハッシュ結合では、表を頭から読んだ順（表の中に置かれた順）に返りやすい。行を 1 つの文で、新しい行から先に入れて、
+// 置かれた順を日付の順と逆にする。名前の順も日付の順と逆にする（名前だけで並べても、置かれた順のままでも、通らない）。
+// 置かれた順は DB 次第なので、送った文の形も見る（下）。
+func TestFileDeletionRemovesOldestFirst(t *testing.T) {
+	e := atcNew(t, false)
+	e.lockQueue(t)
+	const n = 30
+	prefix := "atc-order-" + tKey() + "-"
+	// 古い順にほしい名前。i が小さいほど古く、名前は古いほど大きい番号。最後に、同じ日付の 2 つ（名前の順）。
+	want := make([]string, 0, n+2)
+	for i := 0; i < n; i++ {
+		want = append(want, fmt.Sprintf("%s%02d", prefix, n-i))
+	}
+	want = append(want, prefix+"same-a", prefix+"same-b")
+	// 入れる順は、ほしい順の逆（新しい行・名前の大きい行から先）。1 つの文なので、たいてい表の中に続けて置かれる。
+	keys := make([]string, 0, len(want))
+	days := make([]int32, 0, len(want))
+	for i := len(want) - 1; i >= 0; i-- {
+		keys = append(keys, want[i])
+		days = append(days, int32(min(i, n)))
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `DELETE FROM file_deletions WHERE starts_with(object_key, $1)`, prefix)
+	})
+	if _, err := e.pool.Exec(context.Background(),
+		`INSERT INTO file_deletions (object_key, created_at)
+		 SELECT k, timestamptz '1970-01-01' + make_interval(days => d)
+		   FROM unnest($1::text[], $2::int[]) WITH ORDINALITY AS x(k, d, o)
+		  ORDER BY o`, keys, days); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["enable_nestloop"] = "off"
+	cfg.ConnConfig.RuntimeParams["enable_mergejoin"] = "off"
+	// 表の中の置き場所は、消した行の空きに入ることがあり、いつも逆順になるとは限らない（直す前のコードで 10 回中 7 回落ちた）。
+	// そこで、送った取る文そのものも見る：最後が「古い順・同じなら名前の順」で並べる形か（並べ直しを消す・名前の順を
+	// 消す、どちらの直し忘れも毎回見つける）。
+	tr := &claimSQLTracer{}
+	cfg.ConnConfig.Tracer = tr
+	sqlwatch.Attach(cfg) // ほかのテストのつなぎと同じく、見張りも付ける（先に付けた tr は残る）
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	svc := NewService(pool)
+	svc.SetStore(e.store)
+	var got []string
+	e.store.BeforeRemove = func(key string) {
+		if strings.HasPrefix(key, prefix) {
+			got = append(got, key)
+		}
+	}
+	_, perr := svc.ProcessFileDeletions(context.Background())
+	e.store.BeforeRemove = nil
+	if perr != nil {
+		// 止める合図も置き場の失敗もないので、失敗は DB につながらないなど。原因の文を出して止める（並びの話にしない）。
+		t.Fatalf("片づけが失敗した: %v", perr)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("消しに行った順が古い順でない\n得た: %v\nほしい: %v", got, want)
+	}
+	claim := tr.claimSQL()
+	if claim == "" {
+		t.Fatal("取る文（WITH picked AS MATERIALIZED）が送られていない（確かめになっていない）")
+	}
+	// 空白・改行をそろえてから、文の最後を見る。
+	tail := strings.Join(strings.Fields(claim), " ")
+	if !strings.HasSuffix(tail, "FROM claimed ORDER BY created_at, object_key") {
+		t.Errorf("取る文の最後で、古い順・同じなら名前の順に並べていない:\n%s", tail)
+	}
+}
+
+// claimSQLTracer は、片づけが送った取る文（WITH picked AS MATERIALIZED）を覚える。
+type claimSQLTracer struct {
+	mu  sync.Mutex
+	sql string
+}
+
+func (c *claimSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "WITH picked AS MATERIALIZED") {
+		c.mu.Lock()
+		c.sql = data.SQL
+		c.mu.Unlock()
+	}
+	return ctx
+}
+
+func (c *claimSQLTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *claimSQLTracer) claimSQL() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sql
 }
 
 // 消せない名前が 1 回に取る数（100）以上たまっても、同じ回の片づけで、うしろの名前に順番が回る。
