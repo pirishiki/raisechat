@@ -57,7 +57,7 @@ var (
 		{"internal/message/cleanup.go", "Service.CleanupStuckUploads", 1, "入れ終わらないまま 1 時間たった添付の定期的な片づけ（Q-287）。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUnsent", 1, "送らなかった添付の定期的な片づけ。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUploadCancels", 1, "取り消しの記録の定期的な片づけ。切られても次の回に消す"},
-		{"internal/message/cleanup.go", "Service.processFileDeletions", 3, "消す待ち行列の定期的な片づけ（取る UPDATE … RETURNING・期限を戻す UPDATE・消せた行の DELETE）。取った行は期限（1 時間）のあとに取り直され、終わりの 2 文は止めている途中でも db.KeepGoing の札で動く"},
+		{"internal/message/cleanup.go", "Service.processFileDeletions", 3, "消す待ち行列の定期的な片づけ（取る UPDATE … RETURNING（WITH の中に入れ、外の SELECT で古い順に並べる 1 文）・期限を戻す UPDATE・消せた行の DELETE）。取った行は期限（1 時間）のあとに取り直され、終わりの 2 文は止めている途中でも db.KeepGoing の札で動く"},
 	}
 	// ② 呼び出しの札を直接見る所のうち、「相手がいなくなったか」の判定ではなく、作業をやめるための流れの判定・
 	// 呼び出しでない処理（起動・止める・片づけ）・サーバーが自分で決めた期限を見る所。

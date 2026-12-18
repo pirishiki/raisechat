@@ -76,6 +76,9 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		skip = []string{}
 	}
 	// 取る行は、MATERIALIZED で 1 回だけ選ぶ（選ぶ文が何度も評価されて、100 個をこえて取らないように）。
+	// 消しに行く順も古い順にする。UPDATE の RETURNING は、返す順が決まっていない（picked の ORDER BY は、
+	// どの行を取るかを決めるだけ）。並べないと、止める合図で途中で打ち切ったとき、新しい名前を消して古い名前が
+	// 残ることがある（2026-12-19、CI で TestFileDeletionCtxCancelledMidway が落ちて見つけた。手元では 300 回に数回）。
 	rows, err := s.pool.Query(ctx,
 		`WITH picked AS MATERIALIZED (
 		        SELECT object_key FROM file_deletions
@@ -83,12 +86,14 @@ func (s *Service) processFileDeletions(ctx context.Context, skip []string) (int,
 		           AND object_key <> ALL($3::text[])
 		         ORDER BY created_at, object_key
 		         LIMIT $1
-		           FOR UPDATE SKIP LOCKED)
-		 UPDATE file_deletions f
-		    SET locked_until = clock_timestamp() + $2::interval
-		   FROM picked
-		  WHERE f.object_key = picked.object_key
-		 RETURNING f.object_key, f.locked_until`,
+		           FOR UPDATE SKIP LOCKED),
+		      claimed AS (
+		        UPDATE file_deletions f
+		           SET locked_until = clock_timestamp() + $2::interval
+		          FROM picked
+		         WHERE f.object_key = picked.object_key
+		        RETURNING f.object_key, f.locked_until, f.created_at)
+		 SELECT object_key, locked_until FROM claimed ORDER BY created_at, object_key`,
 		fileDeletionBatch, fmt.Sprintf("%d milliseconds", fileDeletionLease.Milliseconds()), skip)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("消す待ち行列を読めません: %w", err)
