@@ -1,0 +1,119 @@
+package bench
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Line は、結果の表の 1 行（受け口 1 つ・測るもの 1 つ）。
+type Line struct {
+	Name    string
+	Summary Summary
+	Note    string
+}
+
+// Result は、1 回の測りの結果（DB 設計書の 7.5）。
+type Result struct {
+	Name       string
+	Partial    bool // 途中で止めた（Ctrl+C・サーバーが落ちた・DB が切れた）
+	Conditions map[string]string
+	Lines      []Line
+	Locks      *LockStats
+	Extra      map[string]any
+	Started    time.Time
+	Finished   time.Time
+}
+
+type jsonLine struct {
+	Name   string      `json:"name"`
+	OK     int         `json:"ok"`
+	P50ms  float64     `json:"p50_ms"`
+	P95ms  float64     `json:"p95_ms"`
+	MaxMs  float64     `json:"max_ms"`
+	Others map[int]int `json:"others,omitempty"`
+	Failed int         `json:"failed,omitempty"`
+	Note   string      `json:"note,omitempty"`
+}
+
+// Write は、dir に result.json と summary.md を書く。
+func (r Result) Write(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	lines := make([]jsonLine, 0, len(r.Lines))
+	for _, l := range r.Lines {
+		lines = append(lines, jsonLine{Name: l.Name, OK: l.Summary.OK, P50ms: millis(l.Summary.P50), P95ms: millis(l.Summary.P95),
+			MaxMs: millis(l.Summary.Max), Others: l.Summary.Others, Failed: l.Summary.Failed, Note: l.Note})
+	}
+	b, err := json.MarshalIndent(map[string]any{
+		"name": r.Name, "partial": r.Partial, "conditions": r.Conditions, "lines": lines, "locks": r.Locks, "extra": r.Extra,
+		"started": r.Started.Format(time.RFC3339), "finished": r.Finished.Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "result.json"), b, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "summary.md"), []byte(r.Markdown()), 0o644)
+}
+
+// Markdown は、人が読む形の結果（DB 設計書の 7.6 に写す表）。
+func (r Result) Markdown() string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# %s\n\n", r.Name)
+	if r.Partial {
+		sb.WriteString("**途中で止めた回（数字は途中まで）**\n\n")
+	}
+	keys := make([]string, 0, len(r.Conditions))
+	for k := range r.Conditions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&sb, "- %s：%s\n", k, r.Conditions[k])
+	}
+	sb.WriteString("\n| 測るもの | 成功 | 50% | 95% | 最大 | 期待しない返事 | つながらない | メモ |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, l := range r.Lines {
+		fmt.Fprintf(&sb, "| %s | %d | %.1f | %.1f | %.1f | %s | %d | %s |\n", l.Name, l.Summary.OK,
+			millis(l.Summary.P50), millis(l.Summary.P95), millis(l.Summary.Max), othersText(l.Summary.Others), l.Summary.Failed, l.Note)
+	}
+	if r.Locks != nil {
+		fmt.Fprintf(&sb, "\nDB の鍵の待ち：見た回数 %d・待ちがあった回数 %d・一度に最大 %d・平均 %.2f・動いていたつなぎの最大 %d\n",
+			r.Locks.Samples, r.Locks.WithWaiting, r.Locks.MaxWaiting, r.Locks.MeanWaiting, r.Locks.MaxActive)
+	}
+	if len(r.Extra) > 0 {
+		ek := make([]string, 0, len(r.Extra))
+		for k := range r.Extra {
+			ek = append(ek, k)
+		}
+		sort.Strings(ek)
+		sb.WriteString("\n")
+		for _, k := range ek {
+			fmt.Fprintf(&sb, "- %s：%v\n", k, r.Extra[k])
+		}
+	}
+	return sb.String()
+}
+
+// othersText は、期待しない返事の数を「429×3, 500×1」の形にする。目立たせるため、あれば太字。
+func othersText(m map[int]int) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%d×%d", k, m[k]))
+	}
+	return "**" + strings.Join(parts, ", ") + "**"
+}

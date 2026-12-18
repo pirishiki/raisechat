@@ -698,7 +698,8 @@ func productDurationIssues(files []checkedFile) []string {
 	}
 	var issues []string
 	for _, cf := range files {
-		if reportTiming(cf) {
+		// 測る道具の製品のファイルは、本番に入らないので外す（bench_tool_test.go の benchToolDirs・Q-381）。
+		if reportTiming(cf) || isBenchTool(cf.rel) {
 			continue
 		}
 		dir := path.Dir(cf.rel)
