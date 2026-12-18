@@ -112,7 +112,10 @@ var timingAllowed = []timingAllow{
 	{"internal/message/service_review_test.go", "TestSendWaitingForLockIsRejectedAfterRemoval", "sleep", 1, reasonPollGap},
 	{"internal/message/service_review_test.go", "TestSendWaitsForKickAndIsRejected", "sleep", 1, reasonPollGap},
 	{"internal/message/service_review_test.go", "rvwNoWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
-	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "durconv", 1, reasonJitter + "。外す始めを 1〜6 ミリ秒ずらす"},
+	{"internal/message/q397_test.go", "TestQ397RX03BatchCutOrFails", "sleep", 1, reasonPollGap + "。仕掛けが動いた印（連番）が見えるまで見直す"},
+	{"internal/message/q397_test.go", "TestQ397RX03BatchCutOrFails", "sqlwait", 1,
+		"打ち切りを起こすための、仕掛け（トリガー）の中の SQL の眠り。印が見えたら呼び出しの札を打ち切るので、眠りは途中で終わる。長さは合否に使わない（20 秒は、打ち切りより先に眠りが終わらないための余り）"},
+	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "durconv", 1, reasonJitter + "。外す始めを 0〜3 ミリ秒ずらす（1 通目が送れた目印のあと）"},
 	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "sleep", 1, reasonJitter},
 	{"internal/message/thread_test.go", "thrOrdered", "sleep", 1, reasonPollGap},
 

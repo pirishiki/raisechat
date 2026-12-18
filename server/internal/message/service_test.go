@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -1107,6 +1108,9 @@ func TestSendWhileBeingRemoved(t *testing.T) {
 		var mu sync.Mutex
 		var okSeqs []int64
 		var wg sync.WaitGroup
+		// first は、どれかの送信が 1 通送れたら閉じる（外す前に、送信が続いている最中であることを目印で待つ）。
+		first := make(chan struct{})
+		var firstOnce sync.Once
 		for range senders {
 			wg.Add(1)
 			go func() {
@@ -1124,12 +1128,20 @@ func TestSendWhileBeingRemoved(t *testing.T) {
 					mu.Lock()
 					okSeqs = append(okSeqs, sent.Message.Seq)
 					mu.Unlock()
+					firstOnce.Do(func() { close(first) })
 				}
 			}()
 		}
 
-		// 送信がはじまったころに外す（毎回すこしずつ時間をずらす）。
-		time.Sleep(time.Duration(1+round%6) * time.Millisecond)
+		// 決まった時間だけ待ってから外す作りだと、PC が混んでいて 1 通目が遅れた回は、送信と外す処理が重ならない
+		// （12-19 に、どの回も 0 通で落ちた）。だから、1 通目が送れた目印を待ってから外す。見切りは止まらないためだけのもの。
+		select {
+		case <-first:
+		case <-testwait.After():
+			t.Fatalf("round %d: 1 通目が送れない（見切り。合否ではない）", round)
+		}
+		// 送信がはじまったあと、外す始めを毎回すこしずつずらす。
+		time.Sleep(time.Duration(round%4) * time.Millisecond)
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -1143,6 +1155,9 @@ func TestSendWhileBeingRemoved(t *testing.T) {
 			_ = tx.Rollback(ctx)
 			t.Fatal(err)
 		}
+		// 確定の前に、続けて送っている送信が、この会話の行の鍵を待つ形になったのを見てから確定する
+		// （送信が鍵を待つ間に外すが確定する重なりを、毎回必ず作る。時間ではなく pg_blocking_pids で見る。差分の再レビューで見つかった）。
+		dmsWaitFor(t, pool, dmsPid(t, tx), 1, fmt.Sprintf("round %d: 送信が外す処理の鍵を待つ", round))
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}

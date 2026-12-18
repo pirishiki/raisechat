@@ -3,6 +3,7 @@ package message
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/membership"
@@ -327,12 +329,16 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 // insertUnsent は、鍵を決まった順に取って確かめ、ready が false の行を入れて確定する（DB 設計書「添付のアップロード」）。
 //
 //	① 自分の users の行に FOR NO KEY UPDATE（同じ人のアップロードどうしを 1 つずつ並べる。30 個を同時にこえない）
+//	①' 送っていない自分の行を数える（① の鍵の中。会話の行の鍵の前に出して、鍵を持つ間の往復を減らす。Q-396）
 //	② 自分の workspace_members の行（DM は相手も。番号の小さい順）に FOR SHARE（キック・やめると順に並ぶ）
-//	③ 会話の行に FOR SHARE（チャンネルの削除・抜けると順に並ぶ）。そのあとで、送信と同じ確かめ
-//	④ 送っていない自分の行を数える
+//	③ 会話の行に FOR SHARE（チャンネルの削除・抜けると順に並ぶ）。そのあとで、送信と同じ確かめを、行を入れる文の条件で行う
 //
 // 合言葉（uploadKey）が取り消し済みなら、行を入れずに ErrUploadCancelled（画面はもうあきらめている）。
 // 取り消し（CancelUpload）も ① の鍵を先に取るので、「取り消しを確かめた」と「行を入れた」の間に取り消しが割りこまない。
+//
+// 会話の行の鍵を持つ間は、同じ会話の送信が待つ（送信の FOR NO KEY UPDATE は FOR SHARE とぶつかる）。
+// そのため、鍵の中は「入っているときだけ入れる INSERT」と確定の 2 往復にする（前は確かめ・数える・INSERT・確定の 4 往復。Q-396）。
+// 断る順は前と同じ：書けない → DM の相手がいない → 送っていない数が 30 個。
 func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, conversationID int64, key, uploadKey string, a *Attachment) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -343,16 +349,20 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 		return fmt.Errorf("人の行に鍵をかけられません: %w", err)
 	}
-	if uploadKey != "" {
-		var cancelled bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM upload_cancels WHERE uploader_id = $1 AND upload_key = $2)`,
-			userID, uploadKey).Scan(&cancelled); err != nil {
-			return fmt.Errorf("取り消しを確かめられません: %w", err)
-		}
-		if cancelled {
-			return ErrUploadCancelled
-		}
+	// 取り消し済みかと、送っていない数を、1 つの文で読む（どちらも ① の鍵が守る。会話の行の鍵は要らない）。
+	// 送っていない数は、同じ人のアップロードが ① で 1 つずつ並ぶので、数えてから入れるまでに増えない
+	// （送信で付く・自分で消すと減るだけ。減るほうは、数えすぎて断るだけで、30 個をこえることはない。前と同じ）。
+	var cancelled bool
+	var unsent int
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM upload_cancels WHERE uploader_id = $1 AND upload_key = $2),
+		        (SELECT count(*) FROM attachments WHERE uploader_id = $1 AND message_id IS NULL)`,
+		userID, uploadKey).Scan(&cancelled, &unsent); err != nil {
+		return fmt.Errorf("取り消しと送っていない添付を確かめられません: %w", err)
+	}
+	// 合言葉がないとき（空）は、取り消しの行に当たらない（取り消しは形の決まった合言葉だけを覚える）。
+	if uploadKey != "" && cancelled {
+		return ErrUploadCancelled
 	}
 	partnerID, err := dmPartner(ctx, tx, userID, workspaceID, conversationID)
 	if err != nil {
@@ -374,19 +384,26 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 		`SELECT 1 FROM conversations WHERE id = $1 AND workspace_id = $2 FOR SHARE`, conversationID, workspaceID); err != nil {
 		return fmt.Errorf("会話の行に鍵をかけられません: %w", err)
 	}
-	if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
-		return err
+	// DM の相手がもういない・送っていない数が 30 個のときは、断る前に、書けるかを見る（書けないが先。前と同じ順）。
+	// どちらでもないときは、書けるかを、下の行を入れる文の条件で見る（もう 1 往復しない）。
+	partnerGone := partnerID != 0 && !slices.Contains(activeIDs, partnerID)
+	if !partnerGone && unsent >= MaxUnsentAttachments {
+		// 30 個で断る前に、会話の行の鍵のあとで数え直す（鍵を待つ間に、本人が「×」で消した・送信で付いた分を数に入れる。
+		// 前と同じく「鍵のあとの数」で決める。数が増えるのは ① の鍵で並ぶ同じ人のアップロードだけなので、
+		// 30 個より少ないときは数え直さなくても、こえることはない）。断るかもしれないときだけの 1 往復。
+		if err := tx.QueryRow(ctx,
+			`SELECT count(*) FROM attachments WHERE uploader_id = $1 AND message_id IS NULL`, userID).Scan(&unsent); err != nil {
+			return fmt.Errorf("送っていない添付を数えられません: %w", err)
+		}
 	}
-	// DM の相手がもういないときは、送れないので、アップロードもさせない（F-16「キック・やめたあと」）。
-	if partnerID != 0 && !slices.Contains(activeIDs, partnerID) {
-		return ErrPartnerGone
-	}
-	var unsent int
-	if err := tx.QueryRow(ctx,
-		`SELECT count(*) FROM attachments WHERE uploader_id = $1 AND message_id IS NULL`, userID).Scan(&unsent); err != nil {
-		return fmt.Errorf("送っていない添付を数えられません: %w", err)
-	}
-	if unsent >= MaxUnsentAttachments {
+	if partnerGone || unsent >= MaxUnsentAttachments {
+		if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
+			return err
+		}
+		// DM の相手がもういないときは、送れないので、アップロードもさせない（F-16「キック・やめたあと」）。
+		if partnerGone {
+			return ErrPartnerGone
+		}
 		return ErrTooManyUnsent
 	}
 	// 合言葉がないときは NULL（空の文字にしない。形の決まりと、同じ人の中で 1 つの決まりを、空で破らない）。
@@ -394,11 +411,25 @@ func (s *Service) insertUnsent(ctx context.Context, userID, workspaceID, convers
 	if uploadKey != "" {
 		uploadKeyArg = &uploadKey
 	}
-	if err := tx.QueryRow(ctx,
+	// 会話が消されていない・その人が会話に入っているときだけ入れる（canWrite と同じ決まり。今のメンバーであることは ② の鍵が守る）。
+	// この文は、会話の行の鍵を取ったあとに始める別の文なので、鍵を待つ間に確定した「抜ける・外す・削除」のあとの中身を読む
+	// （送信の「入っているときだけ入れる INSERT」と同じ。DB 設計書の「送信と、チャンネルから抜ける・外すが同時」）。
+	err = tx.QueryRow(ctx,
 		`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height, upload_key)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		 SELECT c.id, $2, $3, $4, $5, $6, $7, $8, $9, $10
+		   FROM conversations c
+		  WHERE c.id = $1 AND c.workspace_id = $11 AND c.deleted_at IS NULL AND `+channel.JoinedSQL("c", "$2")+`
 		 RETURNING id`,
-		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height, uploadKeyArg).Scan(&a.ID); err != nil {
+		conversationID, userID, a.Kind, a.ContentType, a.SizeBytes, key, a.FileName, a.Width, a.Height, uploadKeyArg, workspaceID).Scan(&a.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 入らなかった＝書けない。どの理由か（消された・入っていない・見えない）を、前と同じ答えに分ける。
+		if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
+			return err
+		}
+		// 確かめでは書ける（ありえない食いちがい）。黙って成功にせず、失敗として返す。
+		return fmt.Errorf("添付の行を入れられません: 書けるのに入りませんでした（会話 %d）", conversationID)
+	}
+	if err != nil {
 		// 同じ人の同じ合言葉の 2 回目（画面は 1 回ごとに新しい合言葉を作るので、画面のプログラムの間違い）は、
 		// 送り方の誤り（400）にする。サーバーの失敗（500・Error）にすると、送り直すだけで Error を増やせてしまう（Q-285）。
 		var pgErr *pgconn.PgError
@@ -534,23 +565,23 @@ func attachmentDest(a *Attachment) []any {
 	return []any{&a.ID, &a.Kind, &a.ContentType, &a.SizeBytes, &a.FileName, &a.Width, &a.Height}
 }
 
-// attachAttachments は、メッセージの並びに、付いた添付（付けた順＝position の順）を入れる。ないときは空の並び。
-func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) error {
-	if len(list) == 0 {
-		return nil
-	}
+// attachmentRowsSQL は、メッセージ（$1 の番号の並び）に付いた添付を、付けた順（position の順）に読む。
+const attachmentRowsSQL = `SELECT a.message_id, ` + attachmentColumns + `
+   FROM attachments a
+  WHERE a.message_id = ANY($1)
+  ORDER BY a.message_id, a.position, a.id`
+
+// messageIDs は、並びのメッセージの番号を返す。
+func messageIDs(list []Message) []int64 {
 	ids := make([]int64, 0, len(list))
 	for _, m := range list {
 		ids = append(ids, m.ID)
 	}
-	rows, err := tx.Query(ctx,
-		`SELECT a.message_id, `+attachmentColumns+`
-		   FROM attachments a
-		  WHERE a.message_id = ANY($1)
-		  ORDER BY a.message_id, a.position, a.id`, ids)
-	if err != nil {
-		return fmt.Errorf("添付を読めません: %w", err)
-	}
+	return ids
+}
+
+// applyAttachmentRows は、attachmentRowsSQL の答えを並びに入れる。添付のないメッセージは空の並び。
+func applyAttachmentRows(rows pgx.Rows, list []Message) error {
 	byMessage := map[int64][]Attachment{}
 	for rows.Next() {
 		var mid int64
@@ -572,6 +603,18 @@ func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) erro
 		}
 	}
 	return nil
+}
+
+// attachAttachments は、メッセージの並びに、付いた添付（付けた順＝position の順）を入れる。ないときは空の並び。
+func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) error {
+	if len(list) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, attachmentRowsSQL, messageIDs(list))
+	if err != nil {
+		return fmt.Errorf("添付を読めません: %w", err)
+	}
+	return applyAttachmentRows(rows, list)
 }
 
 // normalizeAttachmentIDs は、送られた添付の番号を確かめて、小さい順に並べ直す。
@@ -597,9 +640,11 @@ func normalizeAttachmentIDs(ids []int64) ([]int64, error) {
 // 鍵は、番号の小さい順に取る。使えないものが 1 つでもあれば、*AttachmentsUnavailableError を返す（呼ぶ側がまとまりごと取り消す）。
 // 使えるのは「自分がこの会話にアップロードした・置き場に入れ終わった・まだ付いていない」添付だけ。
 // order は、送られたままの順（画面で付けた順）。付けると同時に、その中で何番目か（position）を書く。
-func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, messageID int64, ids, order []int64) error {
+//
+// 返すのは、付けた添付（付けた順＝position の順）。送信は、これを返事に使う（もう一度読まない。Q-390）。
+func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, messageID int64, ids, order []int64) ([]Attachment, error) {
 	if len(ids) == 0 {
-		return nil
+		return []Attachment{}, nil
 	}
 	rows, err := tx.Query(ctx,
 		`SELECT id FROM attachments
@@ -608,11 +653,11 @@ func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, me
 		    FOR UPDATE`,
 		ids, userID, conversationID)
 	if err != nil {
-		return fmt.Errorf("添付を確かめられません: %w", err)
+		return nil, fmt.Errorf("添付を確かめられません: %w", err)
 	}
 	ok, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return fmt.Errorf("添付を確かめられません: %w", err)
+		return nil, fmt.Errorf("添付を確かめられません: %w", err)
 	}
 	if len(ok) != len(ids) {
 		var bad []int64
@@ -621,13 +666,40 @@ func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, me
 				bad = append(bad, id)
 			}
 		}
-		return &AttachmentsUnavailableError{IDs: bad}
+		return nil, &AttachmentsUnavailableError{IDs: bad}
 	}
 	// message_id と position は同じ文で入れる（「付いているときだけ position がある」の決まりを、途中でも破らない）。
-	if _, err := tx.Exec(ctx,
-		`UPDATE attachments SET message_id = $1, position = array_position($3::bigint[], id) WHERE id = ANY($2)`,
-		messageID, ids, order); err != nil {
-		return fmt.Errorf("添付を付けられません: %w", err)
+	// 付けた行を、同じ文で返す（返事のために、もう一度読みに行かない）。
+	rows, err = tx.Query(ctx,
+		`UPDATE attachments a SET message_id = $1, position = array_position($3::bigint[], a.id)
+		  WHERE a.id = ANY($2)
+		  RETURNING a.position, `+attachmentColumns,
+		messageID, ids, order)
+	if err != nil {
+		return nil, fmt.Errorf("添付を付けられません: %w", err)
 	}
-	return nil
+	type placed struct {
+		pos int
+		a   Attachment
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (placed, error) {
+		var v placed
+		err := r.Scan(append([]any{&v.pos}, attachmentDest(&v.a)...)...)
+		return v, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("添付を付けられません: %w", err)
+	}
+	// RETURNING の行の順は決まっていないので、読むときと同じ順（position → id）に並べる（attachAttachments と同じ）。
+	slices.SortFunc(list, func(x, y placed) int {
+		if c := cmp.Compare(x.pos, y.pos); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.a.ID, y.a.ID)
+	})
+	out := make([]Attachment, 0, len(list))
+	for _, v := range list {
+		out = append(out, v.a)
+	}
+	return out, nil
 }

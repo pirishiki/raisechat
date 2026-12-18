@@ -34,7 +34,7 @@ import (
 type options struct {
 	dbURL, redisURL, out, bin, scale, do, senders, tabs, wsCounts, only string
 	seed                                                                int64
-	conns, procs                                                        int
+	conns, procs, reacts                                                int
 	delay, duration, hold                                               time.Duration
 	listen                                                              string
 }
@@ -47,15 +47,16 @@ func main() {
 	flag.StringVar(&o.bin, "bin", filepath.Join(os.TempDir(), "raisechat-bench"), "組み立てたサーバーの exe を置くフォルダー")
 	flag.StringVar(&o.scale, "scale", "normal", "種データの規模（normal＝50 人・max＝200 人）")
 	flag.Int64Var(&o.seed, "seed", 1, "種データの形を決める数（同じなら同じ形）")
-	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1・s2・s3・s4 をカンマでつなぐ）")
+	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1・s2・s3・s4・s5・s6 をカンマでつなぐ。s5＝返信の送信・s6＝リアクションが続く中の送信。既定には入れない）")
+	flag.IntVar(&o.reacts, "reacts", 10, "S6 の、全体で 1 秒に打つリアクションの回数")
 	flag.StringVar(&o.senders, "senders", "1,10,50", "S1 の送る人の数")
 	flag.StringVar(&o.tabs, "tabs", "1,3", "S2 の 1 人のタブの数")
 	flag.StringVar(&o.wsCounts, "ws", "50,200,600", "S4 の /ws の本数")
 	flag.StringVar(&o.only, "only", "", "S3 で、名前にこの文字を含む受け口だけを測る")
-	flag.IntVar(&o.conns, "conns", 4, "サーバーの DB の接続の数（本番に寄せるなら 4）")
+	flag.IntVar(&o.conns, "conns", db.DefaultMaxConns, "サーバーの DB の接続の数（既定はサーバーの既定と同じ。Q-389・Q-398）")
 	flag.IntVar(&o.procs, "procs", 1, "サーバーの GOMAXPROCS（本番に寄せるなら 1）")
 	flag.DurationVar(&o.delay, "delay", 0, "DB・Redis までの片道の遅れ（例：1ms・5ms）")
-	flag.DurationVar(&o.duration, "duration", 30*time.Second, "S1・S2 の長さ")
+	flag.DurationVar(&o.duration, "duration", 30*time.Second, "S1・S2・S5・S6 の長さ")
 	flag.DurationVar(&o.hold, "hold", 30*time.Second, "S4 で線を保つ長さ")
 	flag.StringVar(&o.listen, "listen", "127.0.0.1:8095", "子のサーバーの待ち受け")
 	flag.Parse()
@@ -73,7 +74,7 @@ func main() {
 }
 
 // knownSteps は、-do に書ける手順の名前。
-var knownSteps = map[string]bool{"seed": true, "s1": true, "s2": true, "s3": true, "s4": true}
+var knownSteps = map[string]bool{"seed": true, "s1": true, "s2": true, "s3": true, "s4": true, "s5": true, "s6": true}
 
 // seedFile は、種まきの結果のファイル（seed.json）の中身。条件をそろえて比べるため、規模と種の数も書く。
 type seedFile struct {
@@ -95,7 +96,7 @@ func validate(o options) (map[string]bool, error) {
 	for _, s := range strings.Split(o.do, ",") {
 		s = strings.TrimSpace(s)
 		if !knownSteps[s] {
-			return nil, fmt.Errorf("-do に知らない手順 %q があります（seed・s1・s2・s3・s4 をカンマでつなぐ）", s)
+			return nil, fmt.Errorf("-do に知らない手順 %q があります（seed・s1・s2・s3・s4・s5・s6 をカンマでつなぐ）", s)
 		}
 		steps[s] = true
 	}
@@ -109,6 +110,10 @@ func validate(o options) (map[string]bool, error) {
 	}
 	if o.conns <= 0 || o.procs <= 0 {
 		return nil, errors.New("-conns と -procs は 1 以上にしてください")
+	}
+	// S6 の打つ回数は、S6 を測らないときも確かめる（打ちまちがいを、あとで s6 を足したときに初めて知ることがないように）。
+	if o.reacts <= 0 {
+		return nil, errors.New("-reacts は 1 以上にしてください")
 	}
 	if o.delay < 0 || o.duration <= bench.MinDuration || o.hold <= 0 {
 		return nil, fmt.Errorf("-delay は 0 以上、-duration は %v より長く、-hold は 0 より長くしてください（短いと、全部が温まりになり 0 件の結果になる）", bench.MinDuration)
@@ -143,7 +148,7 @@ func run(ctx context.Context, o options) error {
 			return err
 		}
 	}
-	if !steps["s1"] && !steps["s2"] && !steps["s3"] && !steps["s4"] {
+	if !needsMeasure(steps) {
 		return nil
 	}
 	b, err := os.ReadFile(seedPath)
@@ -158,7 +163,8 @@ func run(ctx context.Context, o options) error {
 	if err := checkSeedMatches(ctx, o.dbURL, sf.Seeded); err != nil {
 		return err
 	}
-	if steps["s1"] {
+	// 送る人の数を使う手順（S1・S5・S6）は、種の人数より多くは選べない（測る前に断る。L-65 で S5・S6 を足した）。
+	if steps["s1"] || steps["s5"] || steps["s6"] {
 		senders, _ := ints(o.senders)
 		for _, k := range senders {
 			if k > len(sf.Seeded.People) {
@@ -420,6 +426,16 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 			list = append(list, step{fmt.Sprintf("s2-tabs%d", t), func(c context.Context) (bench.Result, error) { return bench.S2(c, env, t, o.duration) }})
 		}
 	}
+	if steps["s5"] {
+		for _, k := range senders {
+			list = append(list, step{fmt.Sprintf("s5-reply-senders%d", k), func(c context.Context) (bench.Result, error) { return bench.S5(c, env, k, o.duration) }})
+		}
+	}
+	if steps["s6"] {
+		for _, k := range senders {
+			list = append(list, step{fmt.Sprintf("s6-react%d-senders%d", o.reacts, k), func(c context.Context) (bench.Result, error) { return bench.S6(c, env, k, o.reacts, o.duration) }})
+		}
+	}
 	if steps["s3"] {
 		list = append(list, step{"s3-endpoints", func(c context.Context) (bench.Result, error) { return bench.S3(c, env, o.only) }})
 	}
@@ -501,4 +517,16 @@ func ints(s string) ([]int, error) {
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// needsMeasure は、種まきのほかに、子のサーバーを起動して測る手順が入っているか。
+// knownSteps の seed 以外の全部を見る（手順を足したときに、ここを直し忘れて「測らずに黙って終わる」ことがないように。
+// 前は s1〜s4 だけを見ていて、-do s5,s6 が種まきだけで終わった。L-65）。
+func needsMeasure(steps map[string]bool) bool {
+	for s := range knownSteps {
+		if s != "seed" && steps[s] {
+			return true
+		}
+	}
+	return false
 }

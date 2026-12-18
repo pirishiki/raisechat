@@ -25,7 +25,7 @@ type ServerOptions struct {
 	DatabaseURL string // DB のつなぎ先（中継を挟むなら中継の所）
 	RedisURL    string
 	Listen      string // 例：127.0.0.1:8095
-	PoolConns   int    // DB の接続の数（本番に寄せるなら 4）
+	PoolConns   int    // DB の接続の数（測る道具の既定は、サーバーの既定と同じ 10。Q-398）
 	Procs       int    // GOMAXPROCS（本番に寄せるなら 1）
 	LogPath     string // サーバーの記録の書き先
 }

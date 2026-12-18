@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,25 @@ func (cxTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuery
 	if fn != nil {
 		fn(idx, sql)
 	}
+}
+
+// pgx の Batch（いくつかの文を 1 回で送る。L-65）も、1 つの文として数える（BatchTracer）。
+// 始まり（TraceBatchStart）を「送ろうとしている」、終わり（TraceBatchEnd＝答えを全部読み終えて閉じた瞬間）を「終わった」とする。
+// 数えないと、Batch のあとに確定が来る処理で「確定の前の最後の文」を取りちがえ、打ち切りの瞬間がずれる。
+var _ pgx.BatchTracer = cxTracer{}
+
+func (t cxTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	label := fmt.Sprintf("BATCH(%d)", data.Batch.Len())
+	if data.Batch.Len() > 0 {
+		label += ": " + data.Batch.QueuedQueries[0].SQL
+	}
+	return t.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: label})
+}
+
+func (cxTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (t cxTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	t.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: data.Err})
 }
 
 // ---------------------------------------------------------------------------------------------

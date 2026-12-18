@@ -335,6 +335,16 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	}
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
+	// 会話の行の鍵を取る前に、鍵が守っていないものを読んでおく（鍵を持つ間の往復を減らす。DB 設計書の「鍵を持つ間の往復」・Q-390）。
+	//   - 書いた人の名前・ID（返事に入れる）。名前の変更は会話の行の鍵を取らないので、鍵の中で読んでも守りは同じ。
+	//     送っている間に名前が変わると、返事の名前は古い（profile の知らせで直る）
+	//   - DM の 2 人（dm_user_a・dm_user_b）。作ったあと変わらないので、鍵なしで読んでよい
+	var msgName, msgLoginID string
+	partnerID, err := senderAndPartner(ctx, tx, userID, workspaceID, conversationID, &msgName, &msgLoginID)
+	if err != nil {
+		return Sent{}, err
+	}
+
 	// 先に、ワークスペースのメンバーの行に「読んでいる間は変えさせない」鍵（FOR SHARE）をかけて、
 	// 今もメンバー（やめていない・キックされていない）かを確かめる（Q-34）。
 	// キック・やめる処理は、この行の status を書き換える。鍵があるので、その処理は、この送信が終わるまで待つ。
@@ -347,11 +357,6 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	// DM では、相手の行にも同じ鍵をかけて、相手も今メンバーかを確かめる（F-12・Q-131）。
 	// 相手のキック・やめるも、相手の行を書き換えるので、この送信と順に並ぶ（キックのあとの DM が入らない）。
 	// 2 行の鍵は、人の番号の小さい順に取る（同じ 2 人が同時に送り合っても、取る順が同じなので待ち合わない）。
-	// DM の 2 人（dm_user_a・dm_user_b）は、作ったあと変わらないので、鍵なしで読んでよい。
-	partnerID, err := dmPartner(ctx, tx, userID, workspaceID, conversationID)
-	if err != nil {
-		return Sent{}, err
-	}
 	ids := []int64{userID}
 	if partnerID != 0 {
 		ids = append(ids, partnerID)
@@ -388,14 +393,24 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	// 途中で断るとき・2 回目の送信だったときは、まとまりごと取り消すので、番号は進まない。
 	// 削除されたチャンネルの番号は、進めない（deleted_at IS NULL）。削除の処理も同じ行に鍵をかけるので、
 	// 削除が先に確定していれば、ここで 1 行も当たらない（待ったあとで、条件をもう一度確かめる）。
-	var seq int64
+	// 返信なら、親の「返信 n 件」が変わるので、会話の「変わった回数」も同じ文で 1 進める（Q-114。前は別の文だった）。
+	//
+	// 注意：この文の条件に「会話に入っているか」を足してはいけない（DB 設計書の「送信と、チャンネルから抜ける・外すが同時」）。
+	// DB（READ COMMITTED）は、1 つの文の中のほかの表を、その文を始めた瞬間の中身で読む。この文が鍵を待つ間に
+	// 抜けるが確定しても、待つ前の「まだ入っている」を読んでしまい、抜けた人の発言が入る。
+	// 確かめは、鍵を取ったあとに始める別の文（下の INSERT）に入れる。
+	changeStep := 0
+	if parentID != 0 {
+		changeStep = 1
+	}
+	var seq, change int64
 	var kind string
 	var channelName *string
 	err = tx.QueryRow(ctx,
-		`UPDATE conversations SET last_seq = last_seq + 1
+		`UPDATE conversations SET last_seq = last_seq + 1, last_change = last_change + $3
 		  WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
-		  RETURNING last_seq, kind, name`,
-		conversationID, workspaceID).Scan(&seq, &kind, &channelName)
+		  RETURNING last_seq, last_change, kind, name`,
+		conversationID, workspaceID, changeStep).Scan(&seq, &change, &kind, &channelName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// ない番号か、削除されたチャンネル。どちらかは、下の確かめが決める
 		// （削除されたチャンネルなら「削除されました」、そのほかは「見つかりません」）。
@@ -407,16 +422,65 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return Sent{}, fmt.Errorf("会話の通し番号を進められません: %w", err)
 	}
+	if parentID == 0 {
+		// 本流のメッセージでは、変わった回数は進めていない（返事・知らせに付けない）。
+		change = 0
+	}
 
-	// 鍵を取ったあとの、正しい確かめ（抜ける・削除の処理も、同じ会話の行に鍵をかける）。
-	if err := canWrite(ctx, tx, userID, workspaceID, conversationID); err != nil {
+	// 宛先を決める（Q-168）。会話の行の鍵の中なので、抜ける・招待と順に並ぶ（確かめたあとに抜けた人を宛先にしない）。
+	// 名前で呼んだ人がいないときは、DB に聞かない。
+	mentionUsers, mentionsChannel, err := resolveMentions(ctx, tx, workspaceID, conversationID, kind, parentID, body, mentions)
+	if err != nil {
 		return Sent{}, err
 	}
 
-	// 返信なら、返信先を確かめる。会話の行の鍵を持っているので、親の削除・返信の削除（どちらも同じ鍵を取る）とは
+	// メッセージを入れる。入れるのは「今、会話に入っている」ときだけ（鍵を取ったあとの正しい確かめ。C-08・Q-390）。
+	// この文は鍵を取ったあとに始めるので、鍵を待つ間に確定した「抜ける・外す」のあとの中身を読む。
+	// メンバーの行（キック・やめる）は上で鍵をかけて確かめ、削除は上の UPDATE の条件で確かめてある。
+	//
+	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。
+	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
+	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
+	// どちらの理由でも 1 行も返らないので、そのときは下で分ける。
+	//
+	// 返信なら、返信先の確かめ（F-14）と、親の版を進める（Q-114）のも、同じ 1 つの文で行う（L-65・Q-397。前は 3 つの文で、
+	// 会話の行の鍵を持ったまま DB と 3 往復していた）。会話の行の鍵を持っているので、親の削除・返信の削除（どちらも同じ鍵を取る）とは
 	// 1 つずつ順に決まる（DB 設計書の「返信と親の削除が同時」）。確かめたあとに親が消されて、返信が迷子になることはない。
-	if parentID != 0 {
-		if err := checkParent(ctx, tx, conversationID, parentID); err != nil {
+	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID,
+		UserDisplayName: msgName, UserLoginID: msgLoginID,
+		Reactions: []Reaction{}, Mentions: mentionUsers, MentionsChannel: mentionsChannel}
+	var parentErr error
+	if parentID == 0 {
+		err = tx.QueryRow(ctx,
+			`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids, mentions_channel)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+			  WHERE EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = $1 AND cm.user_id = $3)
+			 ON CONFLICT (user_id, client_key) DO NOTHING
+			 RETURNING id, created_at`,
+			conversationID, seq, userID, body, clientKey, bodyDigest(body), nil, attIDs, mentionsChannel).Scan(&msg.ID, &msg.CreatedAt)
+	} else {
+		var id *int64
+		var createdAt *time.Time
+		var isRoot, parentDeleted, hasLiveReply *bool
+		err = tx.QueryRow(ctx, replyInsertSQL,
+			conversationID, seq, userID, body, clientKey, bodyDigest(body), parentID, attIDs, mentionsChannel, change).
+			Scan(&id, &createdAt, &isRoot, &parentDeleted, &hasLiveReply)
+		if err == nil && id == nil {
+			// 入らなかった。返信先が使えないなら、その断り（下で、書けるか・2 回目かを先に見る）。
+			parentErr = parentCheckErr(isRoot, parentDeleted, hasLiveReply)
+			err = pgx.ErrNoRows
+		} else if err == nil {
+			msg.ID, msg.CreatedAt = *id, *createdAt
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 入らなかった。「書けない」（抜けた・外された）か「返信先が使えない」か「同じ合言葉の 2 回目」か。
+		// 書けないかを先に見る（前は、鍵のあとの確かめが INSERT・返信先の確かめより先だったので、書けないが先。順を変えない）。
+		// ここで読む間に、入る・抜けるが割りこむことはない（どちらも、持っている会話の行の鍵を待つ）。
+		if werr := canWrite(ctx, tx, userID, workspaceID, conversationID); werr != nil {
+			return Sent{}, werr
+		}
+		if parentErr != nil {
 			// 返信先で断る前に、同じ合言葉の 2 回目の送信かを見る。2 回目なら、2 回目の決まり（前の返信を返す・
 			// 合言葉の食いちがい・送った返信がもう消されていた＝Q-98）を先に当てる。返信先の断りにすると、
 			// 1 回目が届いていたのに、届かなかったように見せてしまう（前の返信は残っている）。
@@ -427,34 +491,10 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 				return Sent{}, fmt.Errorf("合言葉を確かめられません: %w", qerr)
 			}
 			if !used {
-				return Sent{}, err
+				return Sent{}, parentErr
 			}
-			if rerr := db.Rollback(ctx, tx); rerr != nil {
-				return Sent{}, fmt.Errorf("送信を取り消せません: %w", rerr)
-			}
-			return s.replay(ctx, userID, conversationID, parentID, body, clientKey, attIDs)
 		}
-	}
-
-	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
-	// 先に「あるか」を調べる作りにすると、同じ送信が別々の会話宛てに同時に届いたときに、2 つとも「ない」と見てしまう。
-	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ。
-	// 宛先を決める（Q-168）。会話の行の鍵の中なので、抜ける・招待と順に並ぶ（確かめたあとに抜けた人を宛先にしない）。
-	mentionUsers, mentionsChannel, err := resolveMentions(ctx, tx, workspaceID, conversationID, kind, parentID, body, mentions)
-	if err != nil {
-		return Sent{}, err
-	}
-
-	msg := Message{Seq: seq, UserID: userID, Body: body, ClientKey: clientKey, ParentID: parentID,
-		Reactions: []Reaction{}, Mentions: mentionUsers, MentionsChannel: mentionsChannel}
-	err = tx.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids, mentions_channel)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		 ON CONFLICT (user_id, client_key) DO NOTHING
-		 RETURNING id, created_at`,
-		conversationID, seq, userID, body, clientKey, bodyDigest(body), nullableID(parentID), attIDs, mentionsChannel).Scan(&msg.ID, &msg.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// 前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
+		// 書けるのに入らなかった＝前に届いた送信で、もう入っている。進めた通し番号を取り消してから、前のものを読む。
 		if err := db.Rollback(ctx, tx); err != nil {
 			return Sent{}, fmt.Errorf("送信を取り消せません: %w", err)
 		}
@@ -464,7 +504,8 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		return Sent{}, fmt.Errorf("メッセージを入れられません: %w", err)
 	}
 	// 宛先の行を入れ、ブラウザの通知の相手を決める（F-18「通知する人」・F-42）。
-	targets, _, err := applyMentions(ctx, tx, userID, workspaceID, conversationID, msg.ID, mentionUsers, false, mentionsChannel)
+	// 新しいメッセージなので、今ある行は読まない（fresh）。宛先がなければ DB に聞かない。
+	targets, _, err := applyMentions(ctx, tx, userID, workspaceID, conversationID, msg.ID, mentionUsers, false, mentionsChannel, true)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -483,34 +524,13 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		}
 	}
 
-	var change int64
-	if parentID != 0 {
-		// 親の「返信 n 件」が変わったので、会話の「変わった回数」を 1 進め、親の版をその数にする（Q-114）。
-		// 会話の行の鍵は、上の通し番号のところで取ってある。
-		if err := tx.QueryRow(ctx,
-			`UPDATE conversations SET last_change = last_change + 1 WHERE id = $1 RETURNING last_change`,
-			conversationID).Scan(&change); err != nil {
-			return Sent{}, fmt.Errorf("会話の変わった回数を進められません: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE messages SET change_seq = $2 WHERE id = $1`, parentID, change); err != nil {
-			return Sent{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
-		}
-	}
-
 	// 添付を付ける（行に鍵をかけて確かめる。使えないものがあれば、まとまりごと取り消す。F-16・Q-186）。
-	if err := claimAttachments(ctx, tx, userID, conversationID, msg.ID, attIDs, attachmentIDs); err != nil {
+	// 付けた添付は、返事にそのまま入れる（画面は、返事のメッセージで薄いメッセージを置き換える）。添付がなければ空の並び。
+	attached, err := claimAttachments(ctx, tx, userID, conversationID, msg.ID, attIDs, attachmentIDs)
+	if err != nil {
 		return Sent{}, err
 	}
-
-	if err := tx.QueryRow(ctx, `SELECT display_name, login_id FROM users WHERE id = $1`, userID).Scan(&msg.UserDisplayName, &msg.UserLoginID); err != nil {
-		return Sent{}, fmt.Errorf("書いた人の名前を読めません: %w", err)
-	}
-	// 返事にも、付けた添付を入れる（画面は、返事のメッセージで薄いメッセージを置き換える）。
-	one := []Message{msg}
-	if err := attachAttachments(ctx, tx, one); err != nil {
-		return Sent{}, err
-	}
-	msg = one[0]
+	msg.Attachments = attached
 	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Sent{}, fmt.Errorf("メッセージを確定できません: %w", err)
 	}
@@ -529,26 +549,46 @@ func nullableID(id int64) *int64 {
 	return &id
 }
 
-// checkParent は、返信先（親）が、返信を付けられるメッセージかを確かめる（F-14）。会話の行の鍵の中で呼ぶ。
-func checkParent(ctx context.Context, q querier, conversationID, parentID int64) error {
-	var isRoot, deleted, hasLiveReply bool
-	err := q.QueryRow(ctx,
-		`SELECT p.parent_id IS NULL, p.deleted_at IS NOT NULL,
-		        EXISTS (SELECT 1 FROM messages r WHERE r.parent_id = p.id AND r.deleted_at IS NULL)
-		   FROM messages p
-		  WHERE p.id = $1 AND p.conversation_id = $2`,
-		parentID, conversationID).Scan(&isRoot, &deleted, &hasLiveReply)
-	if errors.Is(err, pgx.ErrNoRows) {
+// replyInsertSQL は、返信を入れる 1 つの文（L-65・Q-397）。会話の行の鍵の中で呼ぶ。引数は本流の INSERT と同じ $1〜$9 に、
+// $10（親の版にする、会話の「変わった回数」）を足したもの。$7 は親の番号。
+//
+//	p   ：返信先（親）を読む（F-14）。返信を付けられるのは、本流のメッセージで、消されていないか、消されていても消されていない返信が残っているもの（Q-116）
+//	ins ：「今、会話に入っている」かつ「親が使える」ときだけ入れる。同じ合言葉がもうあれば何も入れない（本流と同じ）
+//	up  ：入ったときだけ、親の版を進める（親の「返信 n 件」が変わったので。Q-114）
+//
+// 答えは 1 行。入れば id・created_at が入る。入らなければ id は空で、p の 3 つ（親がなければ空）を返す（parentCheckErr で断りを決める）。
+// p は文の始めの中身を読むので、入れる返信そのものは「消されていない返信」に入らない（前の、入れる前の確かめと同じ）。
+const replyInsertSQL = `WITH p AS (
+   SELECT p.parent_id IS NULL AS is_root, p.deleted_at IS NOT NULL AS deleted,
+          EXISTS (SELECT 1 FROM messages r WHERE r.parent_id = p.id AND r.deleted_at IS NULL) AS live
+     FROM messages p
+    WHERE p.id = $7 AND p.conversation_id = $1
+ ), ins AS (
+   INSERT INTO messages (conversation_id, seq, user_id, body, client_key, sent_body_sha256, parent_id, sent_attachment_ids, mentions_channel)
+   SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+    WHERE EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = $1 AND cm.user_id = $3)
+      AND EXISTS (SELECT 1 FROM p WHERE p.is_root AND (NOT p.deleted OR p.live))
+   ON CONFLICT (user_id, client_key) DO NOTHING
+   RETURNING id, created_at
+ ), up AS (
+   UPDATE messages SET change_seq = $10 WHERE id = $7 AND EXISTS (SELECT 1 FROM ins)
+ )
+ SELECT ins.id, ins.created_at, p.is_root, p.deleted, p.live
+   FROM (SELECT 1) one
+   LEFT JOIN ins ON true
+   LEFT JOIN p ON true`
+
+// parentCheckErr は、replyInsertSQL の p の答えから、返信先の断りを決める（F-14）。返信を付けられるなら nil。
+// isRoot が空なら、親がその会話にない。
+func parentCheckErr(isRoot, deleted, hasLiveReply *bool) error {
+	if isRoot == nil {
 		return ErrParentNotFound
 	}
-	if err != nil {
-		return fmt.Errorf("返信先のメッセージを読めません: %w", err)
-	}
-	if !isRoot {
+	if !*isRoot {
 		return ErrParentIsReply
 	}
 	// 消されていても、消されていない返信が残っていれば、スレッドは続けられる（Q-116）。
-	if deleted && !hasLiveReply {
+	if *deleted && !*hasLiveReply {
 		return ErrParentDeleted
 	}
 	return nil
@@ -589,6 +629,29 @@ func dmPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversation
 	}
 	if err != nil {
 		return 0, fmt.Errorf("DM の相手を読めません: %w", err)
+	}
+	switch {
+	case a != nil && b != nil && *a == userID:
+		return *b, nil
+	case a != nil && b != nil && *b == userID:
+		return *a, nil
+	default:
+		return 0, nil
+	}
+}
+
+// senderAndPartner は、送る人の名前・ID と、DM の相手（dmPartner と同じ決まり）を、1 つの文で読む（Q-390）。
+// 会話の行の鍵の前に読むもの（DB 設計書の「鍵を持つ間の往復」）。
+func senderAndPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID int64, name, loginID *string) (int64, error) {
+	var a, b *int64
+	err := tx.QueryRow(ctx,
+		`SELECT u.display_name, u.login_id, c.dm_user_a, c.dm_user_b
+		   FROM users u
+		   LEFT JOIN conversations c ON c.id = $2 AND c.workspace_id = $3 AND c.kind = 'dm'
+		  WHERE u.id = $1`,
+		userID, conversationID, workspaceID).Scan(name, loginID, &a, &b)
+	if err != nil {
+		return 0, fmt.Errorf("書いた人の名前と DM の相手を読めません: %w", err)
 	}
 	switch {
 	case a != nil && b != nil && *a == userID:
@@ -681,6 +744,12 @@ func canWrite(ctx context.Context, q querier, userID, workspaceID, conversationI
 	if err != nil {
 		return err
 	}
+	return accessWriteErr(access)
+}
+
+// accessWriteErr は、会話に何をできるか（channel.Access）を、書けないときのエラーに直す（canWrite の決まり）。
+// 入り口の確かめ（entryCheck）も、これで同じ答えにする。
+func accessWriteErr(access channel.Access) error {
 	switch access {
 	case channel.AccessMember:
 		return nil

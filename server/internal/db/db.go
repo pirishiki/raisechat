@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
@@ -21,11 +22,33 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// DefaultMaxConns は、つなぎ先に pool_max_conns がないときの、DB の接続の数（DB 設計書の 5.2・Q-389）。
+// pgx の既定（CPU の数か 4 の大きいほう）に任せると、公開先の機械の CPU の数しだいで本数が変わるため、はっきり決める。
+const DefaultMaxConns = 10
+
+// HasPoolMaxConns は、つなぎ先に pool_max_conns が「名前として」書いてあるかを返す（DB 設計書の 5.2）。
+// 読んだあとの MaxConns では、書いた 4 と CPU から決まった 4 を見分けられないので、つなぎ先そのものを見る。
+// 文字を自分で探さず、pgx 自身の読み取り（pgconn.ParseConfig）に任せる。pgxpool も同じ読み取りの結果
+// （サーバーへ渡す設定 RuntimeParams）から pool_max_conns を見つけるので、引用・逃がし・空白の扱いが食いちがわない。
+// 読めないつなぎ先は false（本当のエラーは、続く pgxpool.ParseConfig が返す）。
+func HasPoolMaxConns(databaseURL string) bool {
+	cfg, err := pgconn.ParseConfig(databaseURL)
+	if err != nil {
+		return false
+	}
+	_, ok := cfg.RuntimeParams["pool_max_conns"]
+	return ok
+}
+
 // Open は DB につなぎ、本当につながるかを 1 回確かめてから返す。
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+	}
+	// 書いていなければ、既定の本数にする（書いてあれば、0・負・文字は上の ParseConfig がもう断っている）。
+	if !HasPoolMaxConns(databaseURL) {
+		cfg.MaxConns = DefaultMaxConns
 	}
 	// テストのときだけ、メンバーの行・オーナーを部品の外で読み書きする SQL を見張る（Q-273 の②。本番では何も付けない）。
 	sqlwatch.Attach(cfg)
