@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 )
@@ -76,6 +77,13 @@ type lockedTarget struct {
 	changeSeq int64
 	deleted   bool
 	parentID  int64
+	// joined は、会話に入っているか（リアクションの「書けるか」。入っていないパブリックは読めるが書けない。Q-148）。
+	joined bool
+	// mentionsChannel・seq は、メッセージの @channel の印と通し番号、channelName はチャンネルの名前（DM は nil）。
+	// 編集で宛先を入れ替えるときに使う（もう一度読みに行かない。Q-391）。
+	mentionsChannel bool
+	seq             int64
+	channelName     *string
 }
 
 // lockTarget は、編集・削除の鍵を、決まった順に取る（DB 設計書の「5. 同時に起きたときの決まり」）。
@@ -87,6 +95,18 @@ type lockedTarget struct {
 //
 // ①（workspaces の行。削除でオーナーかを見るとき）は、呼ぶ側が先に取る。
 func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID, messageID int64) (lockedTarget, error) {
+	t, err := lockConversation(ctx, tx, userID, workspaceID, conversationID)
+	if err != nil {
+		return t, err
+	}
+	err = scanTarget(tx.QueryRow(ctx, targetSQL, messageID, conversationID, userID), &t)
+	return t, err
+}
+
+// lockConversation は、lockTarget の ②・③（メンバーの行の FOR SHARE と、会話の行の鍵）だけを行う。
+// ④・⑤（targetSQL）は、呼ぶ側が続けて送る。リアクションは、targetSQL を、付ける・取り消すの文や読み込みと
+// まとめて 1 回で送る（鍵を持つ間の往復を減らす。L-65・Q-397）。
+func lockConversation(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversationID int64) (lockedTarget, error) {
 	var t lockedTarget
 	active, err := membership.IsActive(ctx, tx, workspaceID, userID, membership.ForShare)
 	if err != nil {
@@ -112,24 +132,51 @@ func lockTarget(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversatio
 	if err != nil {
 		return t, fmt.Errorf("会話の変わった回数を進められません: %w", err)
 	}
-	// 鍵を取ったあとの、正しい確かめ。読める間は、抜けたパブリックチャンネルの自分のメッセージも直せる（Q-96）。
-	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
-		return t, err
-	}
-
-	err = tx.QueryRow(ctx,
-		`SELECT user_id, body, body_change_seq, change_seq, deleted_at IS NOT NULL, COALESCE(parent_id, 0)
-		   FROM messages
-		  WHERE id = $1 AND conversation_id = $2
-		    FOR NO KEY UPDATE`,
-		messageID, conversationID).Scan(&t.authorID, &t.body, &t.bodyChangeSeq, &t.changeSeq, &t.deleted, &t.parentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return t, ErrMessageNotFound
-	}
-	if err != nil {
-		return t, fmt.Errorf("メッセージを読めません: %w", err)
-	}
 	return t, nil
+}
+
+// targetSQL は、lockTarget の ④・⑤：鍵を取ったあとの、正しい確かめ（④）と、メッセージの行の鍵（⑤）を、1 つの文で行う
+// （Q-391。前は 2 つの文）。$1 はメッセージ、$2 は会話、$3 は人。
+// この文は、会話の行の鍵を取ったあとに始めるので、鍵を待つ間に確定した「抜ける・外す」のあとの中身を読む
+// （確かめを上の UPDATE の条件に入れると、待つ前の中身を読んでしまう。DB 設計書の「送信と、チャンネルから抜ける・外すが同時」）。
+// まとめて送るとき（pgx の Batch）も、文は 1 つずつ順に始まるので、鍵の UPDATE が終わってから始まる（同じ決まりが守られる）。
+// 削除されていないことは上の UPDATE が、今のメンバーであることは ② の鍵が確かめてあるので、
+// ここで見るのは「パブリックか・入っているか」だけ（canRead・canWrite と同じ決まり：channel.AccessOf）。
+// メッセージがなくても読めるかは決めたいので、会話の行にメッセージを外側でつなぐ（LEFT JOIN）。
+var targetSQL = `WITH m AS (
+   SELECT user_id, body, body_change_seq, change_seq, deleted_at IS NOT NULL AS deleted,
+          COALESCE(parent_id, 0) AS parent_id, mentions_channel, seq
+     FROM messages
+    WHERE id = $1 AND conversation_id = $2
+      FOR NO KEY UPDATE
+ )
+ SELECT ` + channel.PublicChannelSQL("c") + `, ` + channel.JoinedSQL("c", "$3") + `, c.name,
+        m.user_id, m.body, m.body_change_seq, m.change_seq, m.deleted, m.parent_id, m.mentions_channel, m.seq
+   FROM conversations c
+   LEFT JOIN m ON true
+  WHERE c.id = $2`
+
+// scanTarget は、targetSQL の答えを t に入れ、読めない・メッセージがないを断る。
+func scanTarget(row pgx.Row, t *lockedTarget) error {
+	var public bool
+	var authorID, bodyChangeSeq, changeSeq, parentID, seq *int64
+	var body *string
+	var deleted, mentionsChannel *bool
+	err := row.Scan(&public, &t.joined, &t.channelName,
+		&authorID, &body, &bodyChangeSeq, &changeSeq, &deleted, &parentID, &mentionsChannel, &seq)
+	if err != nil {
+		return fmt.Errorf("メッセージを読めません: %w", err)
+	}
+	// 読める間は、抜けたパブリックチャンネルの自分のメッセージも直せる（Q-96）。読めなければ「見つかりません」（canRead と同じ）。
+	if !public && !t.joined {
+		return ErrNotFound
+	}
+	if authorID == nil {
+		return ErrMessageNotFound
+	}
+	t.authorID, t.body, t.bodyChangeSeq, t.changeSeq = *authorID, *body, *bodyChangeSeq, *changeSeq
+	t.deleted, t.parentID, t.mentionsChannel, t.seq = *deleted, *parentID, *mentionsChannel, *seq
+	return nil
 }
 
 // Edit は、自分のメッセージの本文を直す（F-13）。
@@ -182,9 +229,26 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 		return Edited{}, &ValidationError{Fields: map[string]string{FieldBody: msg}}
 	}
 
-	// 入り口の軽い確かめ（鍵なし）。読めない人の呼び出しで、会話の行に鍵をかけない。正しい確かめは、鍵のあと。
-	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+	// 入り口の軽い確かめ（鍵なし・1 つの文）。読めない人の呼び出しで、会話の行に鍵をかけない。正しい確かめは、鍵のあと。
+	// 同じ文で、メッセージの今の状態（書いた人・本文・添付の組）も読む（Q-391）。
+	st, err := entryCheck(ctx, s.pool, userID, workspaceID, conversationID, messageID, "")
+	if err != nil {
 		return Edited{}, err
+	}
+	if err := st.readErr(); err != nil {
+		return Edited{}, err
+	}
+	// 本文も添付の組も今と同じ（何も変えない）と見えたら、鍵を取らずに済ませる（「保存」の 2 回押し・押し直し。C-04・Q-99）。
+	// 同じ瞬間の中身でもう一度確かめて、まだ同じときだけ（間に直されていたら、鍵の道で版を見て決める）。
+	if st.editIsNoop(userID, body, want) {
+		m, ok, err := s.readIfStillNoop(ctx, userID, workspaceID, conversationID, messageID, "",
+			func(st entryState) bool { return st.editIsNoop(userID, body, want) })
+		if err != nil {
+			return Edited{}, err
+		}
+		if ok {
+			return Edited{Message: m}, nil
+		}
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -251,7 +315,7 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 	}
 
 	// 足す添付を確かめて付ける（使えないものが 1 つでもあれば、まとまりごと取り消す）。
-	if err := claimAttachments(ctx, tx, userID, conversationID, messageID, added, attachmentIDs); err != nil {
+	if _, err := claimAttachments(ctx, tx, userID, conversationID, messageID, added, attachmentIDs); err != nil {
 		return Edited{}, err
 	}
 	// 外す添付の行を消す。置き場のファイルは、DB の決まり（トリガー）で消す待ち行列に入る（F-13「外した添付」）。
@@ -273,7 +337,7 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 	if err != nil {
 		return Edited{}, err
 	}
-	notify, mentionsChanged, err := replaceMentions(ctx, tx, userID, workspaceID, conversationID, messageID, t.parentID, t.kind, newUsers, newChannel)
+	notify, mentionsChanged, err := replaceMentions(ctx, tx, userID, workspaceID, conversationID, messageID, t, newUsers, newChannel)
 	if err != nil {
 		return Edited{}, err
 	}
@@ -305,17 +369,11 @@ func (s *Service) edit(ctx context.Context, userID, workspaceID, conversationID,
 
 // replaceMentions は、編集で、メッセージの宛先を新しい本文の分に入れ替え、新しく届いた人への通知の相手を返す（Q-166・Q-175）。
 // 行の決め方は applyMentions。2 つ目の戻り値は、名前で呼ばれた人の顔ぶれが変わったか（返信の親の読み直しに使う）。
-func replaceMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conversationID, messageID, parentID int64, kind string,
+func replaceMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conversationID, messageID int64, t lockedTarget,
 	newUsers []MentionUser, newChannel bool) (Notify, bool, error) {
-	var oldChannel bool
-	var channelName *string
-	var seq int64
-	if err := tx.QueryRow(ctx,
-		`SELECT m.mentions_channel, c.name, m.seq FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = $1`,
-		messageID).Scan(&oldChannel, &channelName, &seq); err != nil {
-		return Notify{}, false, fmt.Errorf("メッセージの宛先を読めません: %w", err)
-	}
-	targets, changed, err := applyMentions(ctx, tx, authorID, workspaceID, conversationID, messageID, newUsers, oldChannel, newChannel)
+	// 前の @channel の印・チャンネルの名前・通し番号は、鍵を取ったときに読んである（lockTarget。もう一度読まない。Q-391）。
+	oldChannel, channelName, seq, parentID, kind := t.mentionsChannel, t.channelName, t.seq, t.parentID, t.kind
+	targets, changed, err := applyMentions(ctx, tx, authorID, workspaceID, conversationID, messageID, newUsers, oldChannel, newChannel, false)
 	if err != nil {
 		return Notify{}, false, err
 	}
@@ -348,8 +406,25 @@ func replaceMentions(ctx context.Context, tx pgx.Tx, authorID, workspaceID, conv
 // 消すときは、行を残して本文を空にし、消した日時を入れ、リアクションとメンションを全部消す（D-02・F-17「メッセージの削除」・L-16）。
 // 添付の行も消す（ファイルは消す待ち行列へ。F-16）。
 func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationID, messageID int64) (Deleted, error) {
-	if err := canRead(ctx, s.pool, userID, workspaceID, conversationID); err != nil {
+	// 入り口の軽い確かめ（鍵なし・1 つの文）。同じ文で、メッセージがもう消えているかも読む（Q-391）。
+	st, err := entryCheck(ctx, s.pool, userID, workspaceID, conversationID, messageID, "")
+	if err != nil {
 		return Deleted{}, err
+	}
+	if err := st.readErr(); err != nil {
+		return Deleted{}, err
+	}
+	// もう消えている（2 回押し・押し直し）と見えたら、鍵を取らずに済ませる（同じ瞬間の中身でもう一度確かめる）。
+	// 消したメッセージは元に戻らないので、確かめ直しでも消えたまま。読めなくなっていたら、鍵の道で今までどおり断る。
+	if st.deleteIsNoop() {
+		_, ok, err := s.readIfStillNoop(ctx, userID, workspaceID, conversationID, messageID, "",
+			func(st entryState) bool { return st.deleteIsNoop() })
+		if err != nil {
+			return Deleted{}, err
+		}
+		if ok {
+			return Deleted{}, nil
+		}
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -379,32 +454,28 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	if t.authorID != userID && !(ownerID == userID && t.kind == "channel") {
 		return Deleted{}, ErrNotAllowed
 	}
+	// 書きこみの文は、pgx の Batch で 1 回の往復で送る（鍵を持つ間の往復を減らす。Q-391）。
+	// 送る順は前と同じ（メッセージ → リアクション → 添付 → メンション → 親）なので、鍵を取る順も変わらない。
+	b := &pgx.Batch{}
 	// 最初に送った本文の指紋も消す（短い本文は指紋から当てられるため。Q-370。DB の決まりが消し忘れを断る）。
-	if _, err := tx.Exec(ctx,
-		`UPDATE messages SET body = '', sent_body_sha256 = NULL, deleted_at = clock_timestamp(), change_seq = $2, mentions_channel = false WHERE id = $1`,
-		messageID, t.change); err != nil {
-		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
-	}
+	b.Queue(`UPDATE messages SET body = '', sent_body_sha256 = NULL, deleted_at = clock_timestamp(), change_seq = $2, mentions_channel = false WHERE id = $1`,
+		messageID, t.change)
 	// リアクションも消す（消したメッセージには付けられないので、あとから増えることはない。F-17）。
-	if _, err := tx.Exec(ctx, `DELETE FROM reactions WHERE message_id = $1`, messageID); err != nil {
-		return Deleted{}, fmt.Errorf("メッセージのリアクションを消せません: %w", err)
-	}
+	b.Queue(`DELETE FROM reactions WHERE message_id = $1`, messageID)
 	// 添付の行も消す。置き場のファイルは、DB の決まり（トリガー）で消す待ち行列に入る（F-13「削除のあと」・F-16「片づけ」）。
 	// メッセージの行の鍵のあとに、添付の行の鍵を取る（鍵の順）。
-	if _, err := tx.Exec(ctx, `DELETE FROM attachments WHERE message_id = $1`, messageID); err != nil {
-		return Deleted{}, fmt.Errorf("メッセージの添付を消せません: %w", err)
-	}
+	b.Queue(`DELETE FROM attachments WHERE message_id = $1`, messageID)
 	// メンションも消す（消したメッセージは、数にも入れない。F-18「消したとき」）。
-	if _, err := tx.Exec(ctx, `DELETE FROM mentions WHERE message_id = $1`, messageID); err != nil {
-		return Deleted{}, fmt.Errorf("メッセージのメンションを消せません: %w", err)
-	}
+	b.Queue(`DELETE FROM mentions WHERE message_id = $1`, messageID)
 	if t.parentID != 0 {
 		// 返信を消したら、親の「返信 n 件」が変わる。親の版も同じ番号にして、変わったものの読み込みで届ける（Q-114）。
 		// 親の行は、返信の行のあとに書き換える（返信を入れる処理は、会話の行の鍵のあとに親だけを書き換えるので、
 		// 2 つの処理が、親と返信の行の鍵を逆の順で待ち合うことはない。どちらも先に会話の行の鍵で並ぶ）。
-		if _, err := tx.Exec(ctx, `UPDATE messages SET change_seq = $2 WHERE id = $1`, t.parentID, t.change); err != nil {
-			return Deleted{}, fmt.Errorf("親のメッセージの版を進められません: %w", err)
-		}
+		b.Queue(`UPDATE messages SET change_seq = $2 WHERE id = $1`, t.parentID, t.change)
+	}
+	// 1 つでも失敗したら、そこで止める（あとの文は DB が流さない。まとまりは確定しない）。
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return Deleted{}, fmt.Errorf("メッセージを消せません: %w", err)
 	}
 	if err := db.CommitToEnd(ctx, tx); err != nil {
 		return Deleted{}, fmt.Errorf("削除を確定できません: %w", err)
@@ -420,9 +491,46 @@ func scanOne(row pgx.Row, m *Message) error {
 }
 
 // readOne は、まとまりの中で、メッセージ 1 つを、リアクションつきで読む。viewerID は、見ている人（F-17 の「自分が付けたか」）。
+//
+// メッセージ・リアクション・メンション・返信のメンション・添付の 5 つの文を、pgx の Batch で 1 回で送る（L-65・Q-391）。
+// 編集・リアクションでは会話の行の鍵を持ったまま呼ぶので、DB との往復を 5 回から 1 回にして、同じ会話のほかの送信を待たせない。
+// 文は別々なので、読む決まりは 1 つずつ送るとき（attachDetails）と同じ（読むだけのまとまりなら同じ瞬間、
+// そうでなければ文ごとの瞬間。どちらも鍵の中では、ほかの書きこみが割りこまない）。
+// 返信のメンションは、本流で返信があるメッセージにだけ付く。まとめて送るために先に聞いておき、そうでなければ答えを使わない。
 func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64) (Message, error) {
+	return readOneWith(ctx, tx, viewerID, conversationID, messageID, nil, nil)
+}
+
+// readOneWith は、readOne の 5 つの文の前に、呼ぶ側の文（before が b に足す）を置いて、全部を 1 回で送る（pgx の Batch）。
+// 答えは、送った順に読む：まず first が、before で足した文の答えを読み、そのあとこの関数が 5 つの文の答えを読む。
+// first がエラーを返したら、そこでやめてそのエラーを返す（残りの答えは読み捨てる）。リアクションが、鍵を取ったあとの文を
+// 返事の読み込みと 1 回で送るのに使う（会話の行の鍵を持つ間の往復を減らす。L-65・Q-397）。before・first は nil でよい。
+// 5 つの文を足すのと読むのを同じ関数にしているのは、メンションの表示の文（mentionRowsSQL）を「送ってよい関数」（sqlwatch の Via）を
+// 1 つに決めるため（Batch の文は、答えを読む関数が送った関数として確かめられる）。
+func readOneWith(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64,
+	before func(b *pgx.Batch), first func(br pgx.BatchResults) error) (Message, error) {
+	ids := []int64{messageID}
+	b := &pgx.Batch{}
+	if before != nil {
+		before(b)
+	}
+	b.Queue(selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID)
+	b.Queue(reactionRowsSQL, ids, viewerID, MaxReactionNames)
+	b.Queue(mentionRowsSQL, ids)
+	b.Queue(replyMentionsSQL, ids, viewerID)
+	b.Queue(attachmentRowsSQL, ids)
+	br := tx.SendBatch(ctx, b)
+	// 途中で返っても、残りの答えを読み捨てて接続を次に使える形にする（Close のエラーは、下で読んだときのエラーと同じ）。
+	defer func() { _ = br.Close() }()
+
+	if first != nil {
+		if err := first(br); err != nil {
+			return Message{}, err
+		}
+	}
+
 	var m Message
-	err := scanOne(tx.QueryRow(ctx, selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID), &m)
+	err := scanOne(br.QueryRow(), &m)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrMessageNotFound
 	}
@@ -430,8 +538,38 @@ func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversation
 		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
 	one := []Message{m}
-	if err := attachDetails(ctx, tx, viewerID, one); err != nil {
+
+	_, index := prepareReactions(one)
+	rows, err := br.Query()
+	if err != nil {
+		return Message{}, fmt.Errorf("リアクションを読めません: %w", err)
+	}
+	if err := applyReactionRows(rows, one, index); err != nil {
 		return Message{}, err
+	}
+
+	_, rootIDs, mindex := prepareMentions(one)
+	if rows, err = br.Query(); err != nil {
+		return Message{}, fmt.Errorf("メンションを読めません: %w", err)
+	}
+	if err := applyMentionRows(rows, one, mindex); err != nil {
+		return Message{}, err
+	}
+	if rows, err = br.Query(); err != nil {
+		return Message{}, fmt.Errorf("返信のメンションを読めません: %w", err)
+	}
+	if err := applyReplyMentionRows(rows, one, mindex, rootIDs); err != nil {
+		return Message{}, err
+	}
+
+	if rows, err = br.Query(); err != nil {
+		return Message{}, fmt.Errorf("添付を読めません: %w", err)
+	}
+	if err := applyAttachmentRows(rows, one); err != nil {
+		return Message{}, err
+	}
+	if err := br.Close(); err != nil {
+		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
 	return one[0], nil
 }
