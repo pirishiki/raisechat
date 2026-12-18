@@ -169,6 +169,7 @@ export function WorkspacePage({ user }: { user: User }) {
         lastFocusRef.current = event.target
       }
     }
+    // 外を押して閉じる処理ではない：フォーカスの入った所を覚えるだけ（閉じる部品はない）
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
@@ -1104,6 +1105,7 @@ function WorkspaceView({
         lastFocusRef.current = event.target
       }
     }
+    // 外を押して閉じる処理ではない：フォーカスの入った所を覚えるだけ（閉じる部品はない）
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
@@ -1141,6 +1143,7 @@ function WorkspaceView({
         }
       })
     }
+    // 外を押して閉じる処理ではない：同じ部品の二重のフォーカスを覚える・忘れるだけ（閉じる部品はない）
     document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', onFocusOut)
     return () => {
@@ -1210,6 +1213,7 @@ function WorkspaceView({
         locationKey: locationKeyRef.current,
       }
     }
+    // 外を押して閉じる処理ではない：フォーカスの入ったリンクを覚えるだけ（閉じる部品はない）
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])

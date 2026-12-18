@@ -5,6 +5,7 @@
 // フォーカスは入力欄に置いたまま、選んでいる候補を読み上げる（aria-activedescendant）。
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { afterCurrentPress, useClosesOnOutside } from '../lib/outsidePress.ts'
 import { channelWord } from '../lib/mentions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 
@@ -248,9 +249,23 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     }
   }
 
+  // 候補の一覧と入力欄の外を押したら閉じる（共通の部品。lib/outsidePress.ts）。前は入力欄を離れたとき（blur）だけ閉じていて、
+  // 指の長押し（フォーカスが動かない）では閉じなかった。入力欄を離れたときに閉じるのは、今までどおり（close）。
+  // 一覧は流れの中に場所を取るので、押しで閉じるのは押し終わり（閉じて下がずれ、押した物と別の物に当たらないように。Q-419）。
+  const listRef = useRef<HTMLUListElement>(null)
+  useClosesOnOutside(
+    open,
+    () => [listRef.current, inputRef.current],
+    () => {
+      openStartRef.current = null
+      setQuery(null)
+    },
+    'release',
+  )
+
   const optionId = (i: number) => `${listId}-opt-${i}`
   const list = open ? (
-    <ul className="mention-suggest" id={listId} role="listbox" aria-label="メンションの候補">
+    <ul ref={listRef} className="mention-suggest" id={listId} role="listbox" aria-label="メンションの候補">
       {options.map((option, i) => (
         <li
           key={option.kind === 'channel' ? 'channel' : option.person.id}
@@ -294,9 +309,11 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
       'aria-activedescendant': open ? optionId(activeIndex) : undefined,
     },
     list,
-    close: () => {
-      openStartRef.current = null
-      setQuery(null)
-    },
+    // 入力欄を離れたとき：押したせい（マウスで何もない所を押した）なら押し終わりに、Tab などならすぐ閉じる（Q-419）。
+    close: () =>
+      afterCurrentPress(() => {
+        openStartRef.current = null
+        setQuery(null)
+      }),
   }
 }
