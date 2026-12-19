@@ -34,6 +34,33 @@ export function useUnread(): UnreadContextValue {
 // 読めなかったとき・既読を送れなかったときに、もう一度するまでに待つ長さ。失敗が続くたびに、次の段へ進む（F-41「数え方」）。
 export const UNREAD_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
 
+// 大ぜいに同時に届く知らせで読み直すとき、ずらす幅（F-41「読み直しをずらす」。Q-393）。長さは 0〜199ms の整数。
+export const UNREAD_JITTER_MS = 200
+
+// テストだけが差しかえる、ずらす長さを返す関数（Q-422）。null なら本物の乱数。
+// Math.random そのものは差しかえない（つなぎ直しの待ちも Math.random を使うため）。
+let jitterForTest: (() => number) | null = null
+
+export function setUnreadJitterForTest(fn: (() => number) | null): void {
+  // テストの外（本番の画面）では効かない（useArmed の setArmMsForTest と同じ）。
+  if (import.meta.env.MODE !== 'test') {
+    return
+  }
+  jitterForTest = fn
+}
+
+// ずらす長さ（ms）。0〜199 の整数に丸める：0 未満・NaN・-Infinity は 0、200 以上・Infinity は 199、端数は切り捨て。
+export function unreadJitterMs(): number {
+  const raw = jitterForTest !== null ? jitterForTest() : Math.random() * UNREAD_JITTER_MS
+  if (!(raw > 0)) {
+    return 0
+  }
+  if (raw >= UNREAD_JITTER_MS) {
+    return UNREAD_JITTER_MS - 1
+  }
+  return Math.floor(raw)
+}
+
 // タブのタイトルの、数を付けないときの形（index.html の <title> と同じ）。
 export const BASE_TITLE = 'RaiseChat'
 

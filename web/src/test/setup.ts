@@ -7,6 +7,7 @@ import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
+import { setUnreadJitterForTest } from '../unread/context.ts'
 import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
@@ -34,6 +35,10 @@ beforeEach(() => {
   // 確かめを開いて 0.5 秒の待ち（U-05 ②）は、ふだん 0（開いてすぐ押せる）。
   // 0.5 秒を確かめるテストだけ、test/armTime.ts の realArmTime() で本物に戻す（Q-331 ⑤）。
   setArmMsForTest(0)
+  // 未読の読み直しをずらす長さ（0〜199ms の乱数。F-41「読み直しをずらす」）は、ふだん 0（待たずに読む）。Q-422。
+  // 本物の乱数のままだと、テストが時間で待つことになる（Q-276）。Math.random は差しかえない（つなぎ直しの待ちも使うため）。
+  // ずらす長さを確かめるテスト（unread.jitter*.test.tsx）だけ、test/jitterWorld.tsx の setJitter で自分で決める。
+  setUnreadJitterForTest(() => 0)
 })
 
 // テストが終わるたびに、出した画面を片づける（次のテストに前の画面が残らないように）。
@@ -42,6 +47,8 @@ afterEach(() => {
   const focusLost = finishFocusWatch()
   const inertBroken = finishInertWatch()
   cleanup()
+  // ずらす長さを決める関数を、本物に戻す（次のテストに、テストが決めた長さを持ちこさない。Q-422）。
+  setUnreadJitterForTest(null)
   // 片づけで付いた、フォーカスを見出しへ移す見張り（App.tsx の BeforeRebuild）を、次のテストに持ちこさない。
   cancelScreenTopRescueForTest()
   // sessionStorage に書けなかったときにページの中に覚えた書きかけを、次のテストに持ちこさない。
