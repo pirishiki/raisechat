@@ -30,6 +30,14 @@ func TestValidate_Accepts(t *testing.T) {
 		"長さが下限ちょうどより長い":   func(o *options) { o.duration = 8*time.Second + time.Millisecond },
 		"-only が当たる":      func(o *options) { o.only = "login" },
 		"待ち受けが localhost": func(o *options) { o.listen = "localhost:8095" },
+		// 表 3：旗 -jitter（0 か 2〜1000 の整数 ms。0 でずらさない。既定は 200）
+		"ずらし 0（ずらさない）": func(o *options) { o.jitter = 0 },
+		"ずらし 2":        func(o *options) { o.jitter = 2 },
+		"ずらし 200（既定）":  func(o *options) { o.jitter = 200 },
+		"ずらし 1000":     func(o *options) { o.jitter = 1000 },
+		// s2 を測らないときも、同じ検査をする（-reacts と同じ）。受ける値は通る。
+		"s2 を測らず、ずらし 200": func(o *options) { o.do = "s1"; o.jitter = 200 },
+		"s2 を測らず、ずらし 0":   func(o *options) { o.do = "s1"; o.jitter = 0 },
 	}
 	for why, f := range cases {
 		o := good()
@@ -72,6 +80,15 @@ func TestValidate_Rejects(t *testing.T) {
 		"待ち受けが全部":        func(o *options) { o.listen = "0.0.0.0:8095" },
 		"待ち受けの名前が空":      func(o *options) { o.listen = ":8095" },
 		"待ち受けの番号がない":     func(o *options) { o.listen = "127.0.0.1" },
+		// 表 3：旗 -jitter（abc・2.5 は flag の解析で断る。ここは validate に届いた整数だけ）
+		"ずらし -1":            func(o *options) { o.jitter = -1 },
+		"ずらし 1（0 と紛らわしい）":   func(o *options) { o.jitter = 1 },
+		"ずらし 1001（上限は 1 秒）": func(o *options) { o.jitter = 1001 },
+		// s2 を測らないときも、同じ検査をする（打ちまちがいを黙って通さない）。
+		"s2 を測らず、ずらし -1":    func(o *options) { o.do = "s1"; o.jitter = -1 },
+		"s2 を測らず、ずらし 1":     func(o *options) { o.do = "s1"; o.jitter = 1 },
+		"s2 を測らず、ずらし 1001":  func(o *options) { o.do = "s1"; o.jitter = 1001 },
+		"seed だけのときも、ずらし 1": func(o *options) { o.do = "seed"; o.jitter = 1 },
 	}
 	for why, f := range cases {
 		o := good()

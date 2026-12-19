@@ -25,10 +25,11 @@ type Tally struct {
 	from     time.Time // これより前に打つはずだったものは、温まりとして数えない
 	expected map[int]bool
 
-	mu     sync.Mutex
-	ok     []time.Duration
-	others map[int]int
-	failed int
+	mu      sync.Mutex
+	ok      []time.Duration
+	others  map[int]int
+	failed  int
+	untimed int // 速さを測らない成功の数（Q-491）
 }
 
 // NewTally は、数える入れ物を作る。start＋warmup より前に打つはずだったものは数えない。
@@ -62,14 +63,34 @@ func (t *Tally) Add(planned, done time.Time, status int, err error) {
 	}
 }
 
+// AddUntimed は、速さを測らない返事 1 つを数える（知らせの時刻がない読み。Q-491）。
+// started（打ち始めた時刻）が温まりの間なら数えない。失敗・期待しない返事は Add と同じ数に入れ、
+// 期待した返事は速さに入れず Untimed に 1 足す（失敗が黙って消えないように）。
+func (t *Tally) AddUntimed(started time.Time, status int, err error) {
+	if started.Before(t.from) {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case status == 0:
+		t.failed++
+	case t.expected[status]:
+		t.untimed++
+	default:
+		t.others[status]++
+	}
+}
+
 // Summary は、数えた結果。
 type Summary struct {
-	OK     int
-	P50    time.Duration
-	P95    time.Duration
-	Max    time.Duration
-	Others map[int]int
-	Failed int
+	OK      int
+	P50     time.Duration
+	P95     time.Duration
+	Max     time.Duration
+	Others  map[int]int
+	Failed  int
+	Untimed int // 速さを測らない成功の数（Q-491）
 }
 
 // Summary は、今までに数えたものをまとめる。
@@ -77,7 +98,7 @@ type Summary struct {
 func (t *Tally) Summary() Summary {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := Summary{OK: len(t.ok), Others: map[int]int{}, Failed: t.failed}
+	s := Summary{OK: len(t.ok), Others: map[int]int{}, Failed: t.failed, Untimed: t.untimed}
 	for k, v := range t.others {
 		s.Others[k] = v
 	}

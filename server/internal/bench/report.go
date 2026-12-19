@@ -37,7 +37,9 @@ type jsonLine struct {
 	MaxMs  float64     `json:"max_ms"`
 	Others map[int]int `json:"others,omitempty"`
 	Failed int         `json:"failed,omitempty"`
-	Note   string      `json:"note,omitempty"`
+	// Untimed は、速さを測らない成功の数（Q-491）。0 と「項目がない古い記録」を分けるため、0 でも省かない。
+	Untimed int    `json:"untimed"`
+	Note    string `json:"note,omitempty"`
 }
 
 // Write は、dir に result.json と summary.md を書く。
@@ -48,7 +50,7 @@ func (r Result) Write(dir string) error {
 	lines := make([]jsonLine, 0, len(r.Lines))
 	for _, l := range r.Lines {
 		lines = append(lines, jsonLine{Name: l.Name, OK: l.Summary.OK, P50ms: millis(l.Summary.P50), P95ms: millis(l.Summary.P95),
-			MaxMs: millis(l.Summary.Max), Others: l.Summary.Others, Failed: l.Summary.Failed, Note: l.Note})
+			MaxMs: millis(l.Summary.Max), Others: l.Summary.Others, Failed: l.Summary.Failed, Untimed: l.Summary.Untimed, Note: l.Note})
 	}
 	b, err := json.MarshalIndent(map[string]any{
 		"name": r.Name, "partial": r.Partial, "conditions": r.Conditions, "lines": lines, "locks": r.Locks, "extra": r.Extra,
@@ -78,10 +80,10 @@ func (r Result) Markdown() string {
 	for _, k := range keys {
 		fmt.Fprintf(&sb, "- %s：%s\n", k, r.Conditions[k])
 	}
-	sb.WriteString("\n| 測るもの | 成功 | 50% | 95% | 最大 | 期待しない返事 | つながらない | メモ |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	sb.WriteString("\n| 測るもの | 成功 | 50% | 95% | 最大 | 期待しない返事 | つながらない | 速さを測らない成功 | メモ |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, l := range r.Lines {
-		fmt.Fprintf(&sb, "| %s | %d | %.1f | %.1f | %.1f | %s | %d | %s |\n", l.Name, l.Summary.OK,
-			millis(l.Summary.P50), millis(l.Summary.P95), millis(l.Summary.Max), othersText(l.Summary.Others), l.Summary.Failed, l.Note)
+		fmt.Fprintf(&sb, "| %s | %d | %.1f | %.1f | %.1f | %s | %d | %d | %s |\n", l.Name, l.Summary.OK,
+			millis(l.Summary.P50), millis(l.Summary.P95), millis(l.Summary.Max), othersText(l.Summary.Others), l.Summary.Failed, l.Summary.Untimed, l.Note)
 	}
 	if r.Locks != nil {
 		fmt.Fprintf(&sb, "\nDB の鍵の待ち：見た回数 %d・待ちがあった回数 %d・一度に最大 %d・平均 %.2f・動いていたつなぎの最大 %d\n",
