@@ -1,9 +1,14 @@
 package main
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/bench"
 )
 
 // good は、通るはずの指定（既定の値と同じ）。
@@ -97,6 +102,75 @@ func TestValidate_Rejects(t *testing.T) {
 			t.Errorf("%s：エラーのはずが nil", why)
 		}
 	}
+}
+
+// TestValidate_JitterSameRuleAsCheck は、旗 -jitter の決まりが bench.CheckUnreadJitterMs（S2 の入口と同じ関数）と同じであること
+// （表 3・表 4。入口ごとに決まりがずれない）。-2〜1003 を全部と、極端な値を、S2 を測るとき・測らないときの両方で当てる。
+func TestValidate_JitterSameRuleAsCheck(t *testing.T) {
+	values := []int{math.MinInt, -1000000, math.MaxInt}
+	for v := -2; v <= bench.MaxUnreadJitterMs+3; v++ {
+		values = append(values, v)
+	}
+	for _, do := range []string{"seed,s1,s2,s3,s4", "s1", "seed"} {
+		for _, v := range values {
+			o := good()
+			o.do, o.jitter = do, v
+			_, err := validate(o)
+			rule := bench.CheckUnreadJitterMs(v)
+			if (err == nil) != (rule == nil) {
+				t.Errorf("-do %q・jitter %d：validate は %v・CheckUnreadJitterMs は %v（同じ決まりのはず）", do, v, err, rule)
+				continue
+			}
+			if err != nil && !strings.Contains(err.Error(), "-jitter") {
+				t.Errorf("jitter %d のエラーに旗の名前がない: %v", v, err)
+			}
+		}
+	}
+}
+
+// TestAddStepConds は、結果の条件に「未読の揺らし（ms）」を書くのは、名前が s2- で始まる回だけ（表 3 の最後の行）。
+func TestAddStepConds(t *testing.T) {
+	const key = "未読の揺らし（ms）"
+	t.Run("s2 の回は、ずらす幅を書く", func(t *testing.T) {
+		for _, jitter := range []int{0, 2, 200, 1000} {
+			for _, name := range []string{"s2-tabs1", "s2-tabs3", "s2-tabs10"} {
+				o := good()
+				o.jitter = jitter
+				conds := map[string]string{"規模": "normal"}
+				addStepConds(conds, name, o)
+				if conds[key] != strconv.Itoa(jitter) {
+					t.Errorf("%s・jitter %d：%q が %q（%d のはず。0 も書く）", name, jitter, key, conds[key], jitter)
+				}
+				if conds["規模"] != "normal" || len(conds) != 2 {
+					t.Errorf("%s：ほかの条件を変えている・足している: %v", name, conds)
+				}
+			}
+		}
+	})
+	t.Run("ほかの回は書かない", func(t *testing.T) {
+		for _, name := range []string{
+			"s1-senders1", "s1-senders50", "s3", "s4-ws50", "s4-ws600", "s5-reply-senders10", "s6-react10-senders1",
+			"seed", "", "s2", "s2tabs1", "S2-tabs1", "xs2-tabs1", " s2-tabs1", "s20-tabs1",
+		} {
+			o := good()
+			o.jitter = 200
+			conds := map[string]string{"規模": "normal"}
+			addStepConds(conds, name, o)
+			if _, ok := conds[key]; ok || len(conds) != 1 {
+				t.Errorf("%q の回に条件を書いている: %v", name, conds)
+			}
+		}
+	})
+	t.Run("今の手順の名前（s2-tabs）で書く", func(t *testing.T) {
+		// run が作る S2 の回の名前は fmt.Sprintf("s2-tabs%d", t)。その名前で書けること。
+		o := good()
+		o.jitter = 0
+		conds := map[string]string{}
+		addStepConds(conds, fmt.Sprintf("s2-tabs%d", 3), o)
+		if conds[key] != "0" {
+			t.Errorf("%q が %q（0 のはず）", key, conds[key])
+		}
+	})
 }
 
 // TestInts は、数の並びの読み方（読めないもの・0 以下はエラー。黙って飛ばさない）。

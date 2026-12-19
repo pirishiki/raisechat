@@ -1,16 +1,19 @@
 package bench
 
-// 確かめる決まり：DB 設計書 7.7「S2 の数え方・片づけ・旗・入口の表」の表 1（S2 の読みの返事の数え方・24 マス）と、
+// 確かめる決まり：DB 設計書 7.7「S2 の数え方・片づけ・旗・入口の表」の表 1（S2 の読みの返事の数え方・32 マス）と、
 // 7.7 の「NewTally」「Tally.Summary」の行の `AddUntimed`・`Untimed`（Q-491）。
-//   - 表 1 は `countS2Read(unread, aborted, ctxDone, since, began, status, err)` を、24 マス 1 つずつ（名前は K-返事-warmup-ctx-pending）
+//   - 表 1 は `countS2Read(unread, aborted, stopped, since, began, end, status, err)` を、32 マス 1 つずつ（名前は K-返事-warmup-止める合図-pending。
+//     返事は ok・other・fail・cancel の 4 種類。stopped は「止める合図が出ていて、失敗の原因がその合図（Canceled）」）
 //   - AddUntimed：started が start+warmup より前なら数えない。status 0 は Failed・期待しない status は Others・期待した返事は Untimed（速さに入れない）
 //   - Untimed は、0 のときも JSON に出る
 //
 // 時間では待たない。時刻は「ゼロ時点からの ns」を引数で渡して作る。
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,14 +38,17 @@ func k2At(after bool, extraNs int64) time.Time {
 
 type k2Row struct {
 	name                       string
+	resp                       string // ok・other・fail・cancel
 	status                     int
 	err                        error
 	after, ctxDone, hasPending bool
 	// 期待する数え方
 	wantAborted, wantOK, wantUntimed, wantOthers, wantFailed int
+	// 表 1 が「起きない」とする行（cancel で、止める合図がまだ出ていない）。来たら打ち切りには入れず、本当の失敗と同じに数える。
+	impossible bool
 }
 
-// k2Rows は、表 1 の 24 マス。「数え方」の列を 1 マスずつ写した。
+// k2Rows は、表 1 の 32 マス（返事 4 種類 × warmup 2 × 止める合図 2 × pending 2）。「数え方」の列を 1 マスずつ写した。
 func k2Rows() []k2Row {
 	var rows []k2Row
 	resps := []struct {
@@ -52,13 +58,14 @@ func k2Rows() []k2Row {
 	}{
 		{"ok", okStatus, nil},
 		{"other", 429, nil},
-		{"zero", 0, errors.New("読めない")},
+		{"fail", 0, errors.New("読めない")}, // Canceled ではない本当の失敗
+		{"cancel", 0, fmt.Errorf("読み: %w", context.Canceled)},
 	}
 	for _, r := range resps {
 		for _, after := range []bool{false, true} {
 			for _, done := range []bool{false, true} {
 				for _, pending := range []bool{true, false} {
-					row := k2Row{status: r.status, err: r.err, after: after, ctxDone: done, hasPending: pending}
+					row := k2Row{resp: r.name, status: r.status, err: r.err, after: after, ctxDone: done, hasPending: pending}
 					w, d, p := "before", "live", "p"
 					if after {
 						w = "after"
@@ -71,7 +78,7 @@ func k2Rows() []k2Row {
 					}
 					row.name = "K-" + r.name + "-" + w + "-" + d + "-" + p
 					switch {
-					case r.status == 0 && done:
+					case r.name == "cancel" && done:
 						row.wantAborted = 1 // 読み中に切られた読み。Tally には入れない（warmup の前でも）
 					case !after:
 						// 温まりの間：数えない
@@ -81,9 +88,11 @@ func k2Rows() []k2Row {
 						row.wantUntimed = 1
 					case r.name == "other":
 						row.wantOthers = 1
-					case r.name == "zero":
+					case r.name == "fail", r.name == "cancel":
+						// fail は止める合図が出ていても Failed。cancel で合図がまだ（起きない行）も、打ち切りには入れず Failed。
 						row.wantFailed = 1
 					}
+					row.impossible = r.name == "cancel" && !done
 					rows = append(rows, row)
 				}
 			}
@@ -92,21 +101,46 @@ func k2Rows() []k2Row {
 	return rows
 }
 
+// k2Stopped は、openS2Tabs の fetch が countS2Read に渡す stopped と同じ決まり（設計書の表 1 の前提）：
+// 止める合図が出ていて、失敗の原因がその合図（errors.Is(err, context.Canceled)）。
+func k2Stopped(row k2Row) bool {
+	return row.ctxDone && errors.Is(row.err, context.Canceled)
+}
+
+// k2Speed は、pending ありの行で、返事の時刻を since から何 ms 後にするか（began より後ろ。速さの測り始めの見分けに使う）。
+const k2Speed = 7 * ms
+
 // callK2 は、1 マス分の返事を countS2Read に渡す（時刻の渡し方は、pending あり＝since に時刻・なし＝時刻の 0）。
 func callK2(unread *Tally, aborted *atomic.Int64, row k2Row) {
 	var since time.Time
 	if row.hasPending {
 		since = k2At(row.after, 0)
 	}
-	began := k2At(row.after, int64(ms)) // 読みを始めた時刻（since より後）
-	countS2Read(unread, aborted, row.ctxDone, since, began, row.status, row.err)
+	began := k2At(row.after, int64(ms))    // 読みを始めた時刻（since より後）
+	end := k2At(row.after, int64(k2Speed)) // 返事の時刻
+	countS2Read(unread, aborted, k2Stopped(row), since, began, end, row.status, row.err)
 }
 
-// 表 1：24 マスを、1 マス 1 本で。
+// 表 1：32 マスを、1 マス 1 本で（「起きない」の行も、表に書いてある数え方で 1 本ずつ）。
 func TestCountS2Read_Table1(t *testing.T) {
 	rows := k2Rows()
-	if len(rows) != 24 {
-		t.Fatalf("表 1 は 24 マスのはずが %d", len(rows))
+	if len(rows) != 32 {
+		t.Fatalf("表 1 は 32 マスのはずが %d", len(rows))
+	}
+	names := map[string]bool{}
+	impossible := 0
+	for _, row := range rows {
+		if names[row.name] {
+			t.Fatalf("マスの名前が重なっている: %s", row.name)
+		}
+		names[row.name] = true
+		if row.impossible {
+			impossible++
+		}
+	}
+	// 「起きない」は、cancel で止める合図がまだの行：warmup 2 × pending 2 ＝ 4 マス（表の番号どおり）。
+	if impossible != 4 {
+		t.Fatalf("「起きない」の行は 4 マスのはずが %d", impossible)
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -132,6 +166,10 @@ func TestCountS2Read_Table1(t *testing.T) {
 			if s.OK == 0 && (s.P50 != 0 || s.P95 != 0 || s.Max != 0) {
 				t.Errorf("速さが 0 個なのに P50・P95・最大が 0 でない: %+v", s)
 			}
+			// 速さは「知らせの時刻（since）から返事の時刻（end）まで」（読み始め began からではない）。
+			if row.wantOK == 1 && s.P50 != k2Speed {
+				t.Errorf("速さ %v（since から end の %v のはず）", s.P50, k2Speed)
+			}
 		})
 	}
 }
@@ -144,7 +182,7 @@ func TestCountS2Read_EveryReplyCountedExactlyOnce(t *testing.T) {
 	rows := k2Rows()
 	for _, row := range rows {
 		callK2(unread, &aborted, row)
-		if !row.after && !(row.status == 0 && row.ctxDone) {
+		if !row.after && !k2Stopped(row) {
 			skipped++
 		}
 	}
@@ -166,11 +204,14 @@ func TestCountS2Read_SumsAcrossCalls(t *testing.T) {
 	var aborted atomic.Int64
 	for i := 0; i < 5; i++ {
 		callK2(unread, &aborted, k2Row{status: okStatus, after: true, hasPending: false})
-		callK2(unread, &aborted, k2Row{status: 0, err: errors.New("x"), after: true, ctxDone: true})
+		// 止める合図で切れた読み（Canceled）は打ち切り。
+		callK2(unread, &aborted, k2Row{status: 0, err: fmt.Errorf("x: %w", context.Canceled), after: true, ctxDone: true})
+		// 止める合図は出ていても、本当の失敗（Canceled でない）は打ち切りにしない。
+		callK2(unread, &aborted, k2Row{status: 0, err: errors.New("x"), after: true, ctxDone: true, hasPending: true})
 	}
 	s := unread.Summary()
-	if s.Untimed != 5 || aborted.Load() != 5 || s.OK != 0 || s.Failed != 0 {
-		t.Fatalf("Untimed %d・aborted %d・OK %d・Failed %d（5・5・0・0 のはず）", s.Untimed, aborted.Load(), s.OK, s.Failed)
+	if s.Untimed != 5 || aborted.Load() != 5 || s.OK != 0 || s.Failed != 5 {
+		t.Fatalf("Untimed %d・aborted %d・OK %d・Failed %d（5・5・0・5 のはず）", s.Untimed, aborted.Load(), s.OK, s.Failed)
 	}
 }
 

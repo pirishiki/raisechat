@@ -116,9 +116,9 @@ func validate(o options) (map[string]bool, error) {
 	if o.reacts <= 0 {
 		return nil, errors.New("-reacts は 1 以上にしてください")
 	}
-	// S2 のずらす幅も、S2 を測らないときも確かめる（-reacts と同じ理由）。1 は乱数がいつも 0 で 0 と同じなので、紛らわしく断る。
-	if o.jitter != 0 && (o.jitter < 2 || o.jitter > bench.MaxUnreadJitterMs) {
-		return nil, fmt.Errorf("-jitter は 0 か 2〜%d（整数の ms）にしてください（%d）", bench.MaxUnreadJitterMs, o.jitter)
+	// S2 のずらす幅も、S2 を測らないときも確かめる（-reacts と同じ理由）。決まりは S2 と同じ関数（0 か 2〜1000）。
+	if err := bench.CheckUnreadJitterMs(o.jitter); err != nil {
+		return nil, fmt.Errorf("-jitter: %w", err)
 	}
 	if o.delay < 0 || o.duration <= bench.MinDuration || o.hold <= 0 {
 		return nil, fmt.Errorf("-delay は 0 以上、-duration は %v より長く、-hold は 0 より長くしてください（短いと、全部が温まりになり 0 件の結果になる）", bench.MinDuration)
@@ -394,10 +394,7 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		r.Started, r.Finished = started, time.Now()
-		// S2 の回だけ、ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454）。r.Conditions はここで丸ごと入れるので、S2 の中では書かない。
-		if strings.HasPrefix(name, "s2-") {
-			conds["未読の揺らし（ms）"] = strconv.Itoa(o.jitter)
-		}
+		addStepConds(conds, name, o)
 		r.Conditions = conds
 		// 場面の一覧の C「定期的な処理と重なる」：子のサーバーの片づけは、起動の直後に 1 回ずつ動き、
 		// 添付の片づけは 1 分ごと（本番と同じなので、どの回とも重なる）、ほかは 1 時間ごと・24 時間ごと。
@@ -538,4 +535,12 @@ func needsMeasure(steps map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// addStepConds は、回ごとに足す条件（DB 設計書 7.7 の表 3 の最後の行）。S2 の回（名前が s2- で始まる）だけ、
+// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454）。r.Conditions は main がまとめて入れるので、S2 の中では書かない。
+func addStepConds(conds map[string]string, name string, o options) {
+	if strings.HasPrefix(name, "s2-") {
+		conds["未読の揺らし（ms）"] = strconv.Itoa(o.jitter)
+	}
 }

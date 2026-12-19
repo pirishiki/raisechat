@@ -292,141 +292,62 @@ func S2(ctx context.Context, env Env, tabs int, duration time.Duration, jitterMs
 	if tabs <= 0 {
 		return Result{}, fmt.Errorf("タブの数は 1 以上にしてください")
 	}
-	// 幅は、線をつなぐ前に 1 回だけ確かめる（つないでから断ると、半端につないだ線が残るため）。
-	if jitterMs < 0 || jitterMs > MaxUnreadJitterMs {
-		return Result{}, fmt.Errorf("ずらす幅は 0〜%d ms にしてください（%d）", MaxUnreadJitterMs, jitterMs)
+	// 幅は、線をつなぐ前に 1 回だけ確かめる（つないでから断ると、半端につないだ線が残るため。決まりは旗と同じ関数）。
+	if err := CheckUnreadJitterMs(jitterMs); err != nil {
+		return Result{}, err
 	}
 	people := env.Seed.People
 	conv := env.Seed.Channels[0]
 	start := time.Now().Add(2 * time.Second)
 	unread := NewTally(start, warmup, okStatuses...)
-	var aborted atomic.Int64 // 測り終えて打たなかった・打つ途中で切った読み直し（読み 1 回ごと。つながらないに入れない）
-
-	tabCtx, stopTabs := context.WithCancel(context.WithoutCancel(ctx))
-	var tabsList []*UnreadTab
-	var lines []*WS
-	// drained は、最初の待ち（下の allDone）の goroutine が終わったら閉じる。片づけでその終わりも待つ。
-	var drained chan struct{}
-	// shutdown は、どの戻り方（途中の失敗もふくむ）でも 1 回だけ動く片づけ（DB 設計書 7.7 の S2 の行・表 2）。
-	// 止める合図 → 全タブの Wait → 最初の待ちの goroutine の終わり → 線を全部閉じる、の順。
-	// 止めるのを先にするのは、線を閉じる間（1 本 5 秒まで）に読みが動き続けないようにするため
-	// （止めたあとの知らせは OnEvent が何もしないので、順番で数は変わらない）。
-	var once sync.Once
-	shutdown := func() {
-		once.Do(func() {
-			stopTabs()
-			for _, t := range tabsList {
-				t.Wait()
-			}
-			if drained != nil {
-				<-drained
-			}
-			closeAll(lines)
-		})
-	}
-	// 引数で渡すと、この行を通ったときの空の lines・tabsList になるので、変数を読む関数で包む。
-	defer func() { shutdown() }()
+	tokens := make([]string, 0, len(people))
 	for _, p := range people {
-		for range tabs {
-			tok := p.Token
-			// pending は、まだ読み直しで答えていない知らせのうち、いちばん早く届いた時刻（0 ならない）。
-			var pmu sync.Mutex
-			var pending time.Time
-			tab, err := NewUnreadTabJitter(tabCtx, func(c context.Context) error {
-				pmu.Lock()
-				since := pending
-				pending = time.Time{}
-				pmu.Unlock()
-				began := time.Now()
-				rctx, cancel := context.WithTimeout(c, requestWait)
-				defer cancel()
-				st, _, err := env.Client.Do(rctx, http.MethodGet, "/api/unread", tok, nil, "")
-				countS2Read(unread, &aborted, c.Err() != nil, since, began, st, err)
-				return err
-			}, JitterOptions{WidthMs: jitterMs, OnDrop: func() { aborted.Add(1) }})
-			if err != nil {
-				return Result{}, err
-			}
-			w, err := env.Client.DialWS(ctx, tok, func(ev WSEvent) {
-				if reloadEvents[ev.Type] {
-					pmu.Lock()
-					if pending.IsZero() {
-						pending = time.Now()
-					}
-					pmu.Unlock()
-				}
-				tab.OnEvent(ev.Type)
-			})
-			if err != nil {
-				return Result{}, fmt.Errorf("/ws につなげません（%d 本目）: %w", len(lines)+1, err)
-			}
-			tabsList = append(tabsList, tab)
-			lines = append(lines, w)
-		}
+		tokens = append(tokens, p.Token)
 	}
+	// タブを作る・つなぐ・数える・片づけるのは s2Tabs（表 2）。ここは本物の線と読みを渡すだけ。
+	st, err := openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps{
+		dial: func(c context.Context, tok string, on func(WSEvent)) (s2Line, error) {
+			w, err := env.Client.DialWS(c, tok, on)
+			if err != nil {
+				return nil, err
+			}
+			return w, nil
+		},
+		fetch: func(c context.Context, tok string) (int, error) {
+			rctx, cancel := context.WithTimeout(c, requestWait)
+			defer cancel()
+			status, _, err := env.Client.Do(rctx, http.MethodGet, "/api/unread", tok, nil, "")
+			return status, err
+		},
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	// どの戻り方でも片づける（finish のあとに呼んでも、sync.Once なので何もしない）。
+	defer st.shutdown()
 	sender := people[0]
 	send := NewTally(start, warmup, okStatuses...)
 	locks := watchLocks(ctx, env.Pool)
 	partial := fireAll(ctx, Schedule(start, waveInterval, int(duration/waveInterval)), func(rctx context.Context, planned time.Time, i int) {
-		st, _, err := env.Client.JSON(rctx, http.MethodPost, messagesPath(env.Seed.WorkspaceID, conv), sender.Token,
+		status, _, err := env.Client.JSON(rctx, http.MethodPost, messagesPath(env.Seed.WorkspaceID, conv), sender.Token,
 			map[string]any{"body": "未読の波 " + strconv.Itoa(i), "client_key": newKey("s2")})
-		send.Add(planned, time.Now(), st, err)
+		send.Add(planned, time.Now(), status, err)
 	})
 	SleepWait(ctx, settle)
 	lk := locks.stop()
-	// 打っている読み直し（ずらして待っている分もふくむ）が終わるのを、上限つきで待つ（送り終えたので、新しい知らせはもう来ない）。
-	// 上限を過ぎても終わらない分だけを打ち切り、「打ち切った」に数える（つながらないとは分ける。指摘 3）。
-	allDone := make(chan struct{})
-	drained = make(chan struct{})
-	go func() {
-		defer close(drained)
-		for _, t := range tabsList {
-			t.Wait()
-		}
-		close(allDone)
-	}()
-	select {
-	case <-allDone:
-	case <-time.After(drainWait):
-	}
-	// 閉じられた線は、片づけで自分が閉じる前に数える（自分で閉じた線まで数えないため）。
-	closed := 0
-	for _, l := range lines {
-		if l.Closed() {
-			closed++
-		}
-	}
-	shutdown()
-	fetches := 0
-	for _, t := range tabsList {
-		fetches += t.Fetches()
-	}
+	// 上限（drainWait）を過ぎても終わらない読みだけを打ち切り、「打ち切った」に数える（つながらないとは分ける。指摘 3）。
+	closed := st.finish(drainWait)
 	return Result{
 		Name:    fmt.Sprintf("S2 未読の波（%d 人 × %d タブ）", len(people), tabs),
 		Partial: partial,
 		Lines: []Line{
 			{Name: "未読の読み直し（知らせから返事まで）", Summary: unread.Summary(),
-				Note: fmt.Sprintf("打った回数 %d・測り終えて打ち切った %d", fetches, aborted.Load())},
+				Note: fmt.Sprintf("打った回数 %d・測り終えて打ち切った %d（打たずに止めた分もふくむ）", st.fetches(), st.aborted.Load())},
 			{Name: "送信の返事（波の間）", Summary: send.Summary()},
 		},
 		Locks: &lk,
-		Extra: map[string]any{"/ws の線の数": len(lines), "測る間に閉じられた線（遅くて閉じられた ReasonSlow など）": closed},
+		Extra: map[string]any{"/ws の線の数": len(st.lines), "測る間に閉じられた線（遅くて閉じられた ReasonSlow など）": closed},
 	}, nil
-}
-
-// countS2Read は、S2 の読み 1 回の返事を数える（DB 設計書 7.7 の「S2 の数え方」の表 1）。
-// ① 止める合図のあとで status 0（打つ途中で切った読み）→ 打ち切り。② 知らせの時刻があれば速さとして Add。
-// ③ なければ成否だけ AddUntimed（知らせの時刻がない、もう 1 回の読み。Q-491）。温まりの間かは Tally が決める。
-func countS2Read(unread *Tally, aborted *atomic.Int64, ctxDone bool, since, began time.Time, status int, err error) {
-	if ctxDone && status == 0 {
-		aborted.Add(1)
-		return
-	}
-	if !since.IsZero() {
-		unread.Add(since, time.Now(), status, err)
-		return
-	}
-	unread.AddUntimed(began, status, err)
 }
 
 // S4 は、/ws の線を n 本つないで hold のあいだ保ち、サーバーのメモリーを測る（7.4）。

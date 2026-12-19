@@ -20,7 +20,8 @@ const MaxUnreadJitterMs = 1000
 type JitterOptions struct {
 	// WidthMs は、ずらす幅（整数のミリ秒）。眠る長さは 0〜WidthMs−1。0 でずらさない。
 	WidthMs int
-	// Rand は 0〜n−1 を返す乱数（n は幅）。nil なら math/rand/v2 の rand.N。
+	// Rand は 0〜n−1 を返す乱数（n は幅）。nil なら math/rand/v2 の rand.N。鍵の外で呼ぶので、
+	// いくつものタブで 1 つの関数を共有するときは、同時に呼んでも大丈夫な関数にする。
 	Rand func(n int) int
 	// Sleep は d だけ眠る。d が過ぎたら true、ctx が先に終わったら false。nil なら SleepWait。
 	Sleep func(ctx context.Context, d time.Duration) bool
