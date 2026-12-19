@@ -1021,6 +1021,7 @@ PC の幅（768px 以上）の出し方は、どれも変えない（例外は�
 - 「部品がまだあるか」（aliveRef など）・打ち切りの見分け（signal.aborted）・cancelled・札の外れ（stillHere）を理由に、失敗の分岐で return・何もしない形を、上の「わざと捨てるもの」の一覧の外で禁止する。
 - 返事のあとの navigate の前で、部品がまだあるかだけを見る形を禁止する（札で見る）。
 - 検査の検査：失敗の分岐の中の早い return・catch の中の「まだあれば setError」・空の catch を、すり抜けずに拾えるかを確かめる。
+- 「部品がまだあるか」の印（useAliveRef）は、「部品が外れるまで、知らせの配達の中で印が正しい」という React の前提に頼る。その前提を崩す書き方を、本番のコード（web/src の、テストのファイルを除く全部）に置かない（Q-457）：react の `Suspense`・`Activity`・`lazy`・`use`・`unstable_` で始まる名前と、react-router の `Await`・`defer`・ルートの `lazy`。文字の検索ではなく import を読み解いて見る（`import { Suspense as S }`・`import * as React` のあとの `React.lazy` も止める）。react-dom の `flushSync` は、使ってよいファイルの一覧（`pages/LoginPage.tsx`・`pages/SignupPage.tsx`。送る前にパスワード欄を伏せ字に戻すため）の外では止める（Q-459）。依存のライブラリ（package.json）を変えたときは、この一覧と前提を見直す。あわせて、知らせを配っている最中に印が外れないこと・親を何度描き直しても知らせの受け付けが 1 回（StrictMode の付け直しを除く）であることを、実行のテストで確かめる。
 
 S-03 の外側の表（ログインの状態 × 起きたこと。Q-337）：
 
