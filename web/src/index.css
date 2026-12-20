@@ -16,7 +16,8 @@
   --skeleton-shine: #2c3d4d;
 
   color-scheme: dark;
-  font-family: 'Noto Sans JP', system-ui, sans-serif;
+  /* 入れた文字（Variable）→ 端末に入っている Noto Sans JP → 端末の文字（入れた文字が読めなくても出る＝N8）。 */
+  font-family: 'Noto Sans JP Variable', 'Noto Sans JP', system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.6;
   color: var(--text);
@@ -498,10 +499,24 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* 会話の枠（K0）：column-reverse にして、スクロールの起点を一番下にする（scrollTop は一番下で 0、上へ行くほど負）。
+   一番下にいる間は、中身が伸び縮みしても・新着が来ても・枠の高さが変わっても、ブラウザーが一番下を保つ。
+   scroll anchoring はすべてのブラウザーで止める（本物の Safari にはなく、ブラウザーごとに動きが変わるため。Q-467）。
+   上を読んでいる間に見ている物を保つのは、keepView.ts（K5）だけ（2 つのしくみで同じ変化を直さない＝N23）。 */
 .ws-messages {
   flex: 1;
-  padding: 16px;
+  display: flex;
+  flex-direction: column-reverse;
   overflow-y: auto;
+  overflow-anchor: none;
+}
+
+/* 中身の箱：枠の中にこの 1 つだけ。行は中で、ふつうの上から下の順に並ぶ。
+   中身が枠より短いときは、margin-bottom: auto で上に寄せる（column-reverse のままだと下に寄るため）。 */
+.msg-scroll-body {
+  flex: none;
+  padding: 16px;
+  margin-bottom: auto;
 }
 
 /* キーボードで枠に移ったときの線は、内側に引く（外側だと、となりの部品に隠れて見えない）。 */
@@ -1355,14 +1370,53 @@ button.secondary {
   gap: 6px;
 }
 
-.msg-edit-field > textarea {
+/* 入力欄・編集欄の高さ（Q-434・N7）：JS で高さを書かず、見えない写しを重ねる grid で決める。
+   包み .grow-wrap の ::after に今の文の写し（data-value）を描き、textarea と同じ 1 マスに重ねる。
+   マスの高さは「写しの高さ」と「textarea の 1 行の高さ」の大きいほうになり、textarea はそのマスいっぱいに伸びる。
+   写しと textarea で、余白・枠・文字・行の高さ・折り返しを同じにしないと、高さがずれる（この 2 つは下で場所ごとに同じ値を書く）。
+   写しの末尾の空白 1 文字は、文の最後が改行のとき、最後の空の行の分も高さを取るため。 */
+.grow-wrap {
+  display: grid;
+}
+
+.grow-wrap > textarea,
+.grow-wrap::after {
+  grid-area: 1 / 1 / 2 / 2;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.grow-wrap::after {
+  content: attr(data-value) ' ';
+  /* 写しは形だけ。見えず・押せず・選べず（visibility: hidden なので読み上げにも出ない）。 */
+  visibility: hidden;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  /* 上限を超えた分は写しの中で切る（textarea は中でスクロールする）。 */
+  overflow: hidden;
+}
+
+/* 編集の欄（上限 240px）。 */
+.msg-edit-field .grow-wrap > textarea {
   padding: 8px 10px;
   background: var(--bg);
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--text);
   font: inherit;
+  line-height: inherit;
+  max-height: 240px;
   resize: none;
+}
+
+.msg-edit-field .grow-wrap::after {
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  font: inherit;
+  line-height: inherit;
+  max-height: 240px;
 }
 
 .msg-edit-buttons,
@@ -1453,10 +1507,14 @@ button.secondary {
   align-items: flex-end;
 }
 
-.composer textarea {
+/* 入力欄の包み（.grow-wrap）が、行の残りの幅を取る。 */
+.composer-row > .grow-wrap {
   flex: 1;
   min-width: 0;
-  /* 高さは、文の長さに合わせてプログラムが決める。手で引っぱって変える印は出さない。 */
+}
+
+.composer textarea {
+  /* 高さは包みの写しで決まる（.grow-wrap）。手で引っぱって変える印は出さない。 */
   resize: none;
   padding: 8px 10px;
   border: 1px solid var(--line-strong);
@@ -1465,6 +1523,19 @@ button.secondary {
   font: inherit;
   color: inherit;
   line-height: 1.5;
+}
+
+/* 入力欄（上限 200px）。写しの余白・枠・文字・行の高さは、上の .composer textarea と同じ値。 */
+.composer .grow-wrap > textarea {
+  max-height: 200px;
+}
+
+.composer .grow-wrap::after {
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  font: inherit;
+  line-height: 1.5;
+  max-height: 200px;
 }
 
 .composer textarea::placeholder {
@@ -3141,4 +3212,29 @@ mark.search-hit {
 /* ログインの画面・自分の設定の、2 つのリンクの間を少し空ける（1 つのリンクに見えないように）。 */
 .policy-links a + a {
   margin-left: 8px;
+}
+
+/* 「新しいメッセージ ↓」の知らせ（L-69・K10）。枠のすぐあとの高さ 0 の入れ物から、枠の下の端に重ねて浮かべる
+   （会話の並びの大きさを変えない）。入力欄・「最新のメッセージへ」の箱とは重ならない（入れ物は枠と入力欄の間にある）。 */
+.msg-new-wrap {
+  position: relative;
+  height: 0;
+}
+
+.msg-new-notice {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+  white-space: nowrap;
 }

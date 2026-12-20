@@ -1,3 +1,4 @@
+import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 // メッセージの添付（画面設計書の「メッセージの添付」「画像を大きく見る」。機能定義書の F-16「表示」「読み上げ」「読み込めなかったとき」「保存」）。
 
 import {
@@ -49,7 +50,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
       return
     }
     refocusRef.current = false
-    itemRef.current?.querySelector<HTMLElement>('button, video')?.focus()
+    focusNoScroll(itemRef.current?.querySelector<HTMLElement>('button, video'))
   }, [state, retry])
   // 読めなかった：フォーカスがこの添付の中にあったかを、描き直す前に覚える。
   const failed = () => {
@@ -140,7 +141,7 @@ export function MessageAttachments({ attachments }: { attachments: Attachment[] 
     returnToOpenerRef.current = false
     const opener = openerRef.current
     if (opener !== null && opener.isConnected) {
-      opener.focus()
+      focusAndReveal(opener)
     }
   }, [openId])
 
@@ -231,7 +232,7 @@ function Lightbox({
 
   // 開いたら「閉じる」にフォーカス。
   useLayoutEffect(() => {
-    closeRef.current?.focus()
+    focusNoScroll(closeRef.current)
   }, [])
 
   // 開いている間に画像が外された（編集）ときは閉じる。
@@ -255,7 +256,7 @@ function Lightbox({
     return () => {
       const active = document.activeElement
       if (active === null || active === document.body || !active.isConnected) {
-        frames.find((el) => el.isConnected)?.focus()
+        focusNoScroll(frames.find((el) => el.isConnected))
       }
     }
   }, [listRef])
@@ -297,10 +298,10 @@ function Lightbox({
       const last = focusables[focusables.length - 1]
       if (e.shiftKey && document.activeElement === first) {
         e.preventDefault()
-        last.focus()
+        focusNoScroll(last)
       } else if (!e.shiftKey && document.activeElement === last) {
         e.preventDefault()
-        first.focus()
+        focusNoScroll(first)
       }
     }
   }

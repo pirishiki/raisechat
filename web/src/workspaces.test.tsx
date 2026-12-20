@@ -712,9 +712,10 @@ describe('ほかのタブで作ったワークスペース（開いたままの�
     await act(async () => {})
     comeBack()
 
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    // 会話の列には「新しいメッセージ」の読み上げの場所（空の status）がいつもある（K10）。文の入った status がないことを見る。
+    expect(screen.queryAllByRole('status').filter((e) => e.textContent !== '')).toEqual([])
     expect(await within(navigation()).findByRole('link', { name: 'デザイン' })).toHaveAttribute('href', '/w/5')
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryAllByRole('status').filter((e) => e.textContent !== '')).toEqual([])
     expect(screen.getByRole('heading', { name: '# general' })).toBeInTheDocument()
     expect(server.count('GET /api/workspaces')).toBe(2)
     expect(within(navigation()).getByRole('link', { name: '開発チーム' })).toHaveAttribute('aria-current', 'page')

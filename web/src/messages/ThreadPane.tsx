@@ -1,3 +1,4 @@
+import { focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useId, useRef } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { User } from '../api/auth.ts'
@@ -55,7 +56,7 @@ export function ThreadPane({
 }) {
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
-  const focusHeading = useCallback(() => headingRef.current?.focus(), [])
+  const focusHeading = useCallback(() => focusNoScroll(headingRef.current), [])
 
   // Esc で閉じる。編集の欄・確かめの窓が開いているときは、そちらの Esc が先（それぞれが preventDefault で知らせる）。
   // 列の中にフォーカスがあるときだけ（会話の列を触っているときの Esc で、スレッドを閉じない）。

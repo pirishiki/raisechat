@@ -19,6 +19,16 @@ import { loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 // 片方だけ書き換えると食いちがうので、印は下の createMiddleFlags の中に閉じこめ、外からは決まった関数でしか書けない形にした
 // （関数が、状態と印を一緒に書き換える）。外から `.current =` で書く道はない。
 
+// 押した新しい分の頼み（MessagePane が保つしくみにつなぐ）。
+export type NewerPress = {
+  start: (gen: number) => void
+  dropped: (gen: number) => boolean
+  beforeInsert: () => void
+  // 捨てた知らせ。listGen：知らせた時の一覧の入れかえの回数（一覧が入れかわったら、その知らせはもう出さない）。
+  announceDropped: (listGen: number) => void
+  clear: (gen: number) => void
+}
+
 // 一覧の読み込みの状態。
 // error（聞けなかった）と、0 件で読めた ready は分ける（聞けなかっただけなのに「まだメッセージがありません」と出さない）。
 export type ListState =
@@ -84,6 +94,8 @@ function createMiddleFlags(
   // 一覧を読み直す（開いたときの読み込み・最新へ）たびに 1 つ進める番号。読み足し・古い分は、頼んだときの番号を覚えておき、
   // 返事が来たときに番号が進んでいたら、その返事を使わない（最新の一覧に古い時点の分が混ざって、間が空く・消えるため。F-19）。
   let generation = 0
+  // 一覧を丸ごと入れかえた回数（replaceList のたびに 1 つ進む）。K10 の syncCut が「隠す間に入れかわった」を見分ける。
+  let listGen = 0
   // 古い分・新しい分を読んでいる最中か（2 回押しで二重に読まない）。一覧の older・newer が 'loading' なのと同じ。
   // ただし、一覧を読み直すとき（newGeneration）は、印だけ先に下ろす。見た目は、次のとおり戻す：
   //   ・最新へ：読めたら一覧ごと置き換え、失敗したら releasePageButtons で戻す（その間は latestLoading が、古い分・読み足しを始めさせない）。
@@ -108,6 +120,9 @@ function createMiddleFlags(
     get generation() {
       return generation
     },
+    get listGen() {
+      return listGen
+    },
     get latestLoading() {
       return latestLoading
     },
@@ -124,6 +139,7 @@ function createMiddleFlags(
     // 一覧を丸ごと置き換える。途中の印も、新しい一覧に合わせる（読めなかった・見つからないなどは、途中ではない）。
     replaceList(next: ListState) {
       middle = isMiddle(next)
+      listGen += 1
       setList(next)
     },
     // 一覧の一部を書き換える（メッセージを足す・直す）。途中かどうかは変えない。
@@ -298,8 +314,6 @@ export function useMiddleLoads({
   flags,
   loadPage,
   abortRef,
-  listRef,
-  anchorRef,
   takeParent,
   mergeKnown,
   noteSeen,
@@ -311,7 +325,8 @@ export function useMiddleLoads({
   countsUnreadRef,
   readUpToRef,
   setUnreadLineAfter,
-  stickToBottomRef,
+  followBottomRef,
+  newerPressRef,
   staleRef,
   refreshNew,
   refreshNewRef,
@@ -326,9 +341,6 @@ export function useMiddleLoads({
   loadPage: LoadPage
   // この画面が消えたら、出している呼び出しを全部やめる合図。
   abortRef: RefObject<AbortController | null>
-  listRef: RefObject<HTMLDivElement | null>
-  // 古い分を上に足す前の、スクロールの位置（足したあとに、見ていた所を動かさないため）。
-  anchorRef: { current: { scrollHeight: number; scrollTop: number } | null }
   takeParent: (incoming: Message | null) => void
   mergeKnown: (current: Message[], incoming: Message[]) => Message[]
   noteSeen: (which: 'after' | 'changes' | 'both', lastSeq: number | null) => void
@@ -340,7 +352,10 @@ export function useMiddleLoads({
   countsUnreadRef: { current: boolean }
   readUpToRef: { current: number }
   setUnreadLineAfter: Dispatch<SetStateAction<number | null>>
-  stickToBottomRef: { current: boolean }
+  // 一番下へ（K4）。人が押した「最新のメッセージへ」は press、送ったあとの自動・再試行のタイマーは auto。
+  followBottomRef: { current: (cause: 'press' | 'auto') => void }
+  // 押した新しい分の頼み（Q-485・Q-487）。保つしくみ（keepView）の newerPress を、読み込みの世代ごとに立てて消す。
+  newerPressRef: { current: NewerPress }
   staleRef: RefObject<() => void>
   refreshNew: () => Promise<void>
   refreshNewRef: RefObject<() => Promise<void>>
@@ -375,10 +390,7 @@ export function useMiddleLoads({
         return
       }
       if (result.ok) {
-        const list = listRef.current
-        if (list !== null) {
-          anchorRef.current = { scrollHeight: list.scrollHeight, scrollTop: list.scrollTop }
-        }
+        // 古い分は上に足される。会話の枠は column-reverse（起点が一番下）なので、見ている所は動かない（K0）。
         const { messages, hasOlder, parent } = result.data
         if (parent !== undefined) {
           takeParent(parent)
@@ -395,7 +407,7 @@ export function useMiddleLoads({
       // 画面が消えてやめたときは、見た目を変えない。待つ間に最新を読み直していたら、endPage が何もしない。
       flags.endPage('older', gen, isAbortError(err) ? null : 'error')
     }
-  }, [stateRef, flags, abortRef, loadPage, listRef, anchorRef, takeParent, mergeKnown])
+  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown])
 
   // 読み足し・最新の読み直しが、通信ではなく、会話が読めなくなった理由で断られた。
   // 開いている会話のほかの読み込みと同じ出し方にする（F-11「読み込めなかったとき」。F-19）。
@@ -427,10 +439,22 @@ export function useMiddleLoads({
     }
     const gen = flags.beginPage('newer')
     const signal = abortRef.current?.signal
+    // 読み込みが実際に始まった時だけ、押した頼みを立てる（待ちを解き、見ている物を覚え直す）。
+    const newerPress = newerPressRef.current
+    newerPress.start(gen)
     try {
       const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
       if (signal?.aborted === true) {
         flags.endPage('newer', gen, null)
+        return
+      }
+      // 押したあとに人が動かし始めた（新しい入力に続いて自分のでない scroll）：返事は使わず、副作用も何も走らせない。
+      // ボタンは押せる形に戻り、もう一度押すと同じ範囲を読み直す（抜けも二重もない。Q-487）。失敗の返事でも先にこれを見る。
+      // ただし、待つ間に途中を出し終えた・世代が進んだ（「最新のメッセージへ」など）ときは、押せるボタンがもうないので
+      // 知らせない（下の「使わない」の道へ。レビューの指摘 2）。
+      if (flags.middle && flags.generation === gen && newerPress.dropped(gen)) {
+        flags.endPage('newer', gen, 'idle')
+        newerPress.announceDropped(flags.listGen)
         return
       }
       // 待っている間に、最新を読み直した（読み直しの最中もふくむ。もう途中ではない）。この返事は使わない。
@@ -449,6 +473,8 @@ export function useMiddleLoads({
         return
       }
       const { messages, hasNewer, parent, lastSeq } = result.data
+      // 押す前からの慣性だけが続いている：押した操作の結果なので、待ちを解いて入れる（Q-471）。
+      newerPress.beforeInsert()
       if (parent !== undefined) {
         takeParent(parent)
       }
@@ -477,11 +503,15 @@ export function useMiddleLoads({
         throw err
       }
       flags.endPage('newer', gen, isAbortError(err) ? null : 'error')
+    } finally {
+      // どの出口（入れた・捨てた・失敗・世代が進んだ・画面が消えた）でも、自分の世代の頼みを消す（N26）。
+      newerPress.clear(gen)
     }
   }, [
     stateRef,
     flags,
     abortRef,
+    newerPressRef,
     loadPage,
     syncedSeqRef,
     showGoneIfSo,
@@ -590,7 +620,6 @@ export function useMiddleLoads({
         if (parent !== undefined) {
           takeParent(parent)
         }
-        stickToBottomRef.current = true
         setJumpView(null)
         flags.setLatest('idle')
         flags.replaceList({
@@ -601,6 +630,8 @@ export function useMiddleLoads({
           hasNewer: false,
           newer: 'idle',
         })
+        // 一覧を入れてから一番下へ（K4）。人が押した「最新のメッセージへ」は press（その場で）、自動は auto（動きが止まってから）。
+        followBottomRef.current(focusList ? 'press' : 'auto')
         settleJump()
         if (focusList) {
           setFocusListSoon((n) => n + 1)
@@ -638,7 +669,7 @@ export function useMiddleLoads({
       setUnreadLineAfter,
       changeCursorRef,
       takeParent,
-      stickToBottomRef,
+      followBottomRef,
       setJumpView,
       knownRef,
       settleJump,

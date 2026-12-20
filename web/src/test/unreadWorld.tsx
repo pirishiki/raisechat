@@ -276,11 +276,12 @@ export function becomeVisible(): void {
 }
 
 // 会話の列（本流）を、上を読んでいる位置・一番下の位置にする（jsdom は高さが 0 なので、決めて、scroll の出来事を出す）。
+// 枠は column-reverse（K0）：一番下が scrollTop 0、上を読んでいる時は負（ここでは一番下から 700px 上）。
 export function scrollPane(state: 'up' | 'bottom'): void {
   const list = screen.getByRole('region', { name: '会話のメッセージ' })
   Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 1000 })
   Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 })
-  Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: state === 'up' ? 100 : 800 })
+  Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: state === 'up' ? -700 : 0 })
   fireEvent.scroll(list)
 }
 

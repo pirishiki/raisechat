@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, pending } from './test/helpers.tsx'
@@ -143,11 +143,14 @@ describe('見ていないときは送らない。見えたら送る（Q-152）',
     scrollPane('up')
     w.msgs[7]?.push(mk(6, jiro))
     push(notice(6))
-    await screen.findByText('本文6')
+    // 上を読んでいる間に届いたほかの人の行は描かず、「新しいメッセージ ↓」で知らせる（K10・L-69）。
+    await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    expect(screen.queryByText('本文6')).toBeNull()
     await settle(100)
     expect(w.reads()).toEqual([5])
 
     scrollPane('bottom')
+    await screen.findByText('本文6')
     await waitFor(() => expect(w.reads()).toEqual([5, 6]))
   })
 
@@ -425,7 +428,7 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     expect(rowOf(5)).toContainElement(unreadLines()[0] ?? null)
   })
 
-  it('L6 上を読んでいる間に届いたほかの人のメッセージの前にも、出る', async () => {
+  it('L6 上を読んでいる間に届いたほかの人のメッセージは、描いた時に見ていなければ、その前に線が出る（K10・Q-463）', async () => {
     const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
     w.readSeq[7] = 6
     await openApp()
@@ -436,9 +439,90 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     scrollPane('up')
     w.msgs[7]?.push(mk(7, jiro))
     push(notice(7))
+    // 上を読んでいる間に届いた行は描かず、知らせを出す（K10・L-69）。線を引くかは、描いたあとの位置で決める（Q-463）。
+    await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    watch.focus = false
+    scrollPane('bottom')
     await screen.findByText('本文7')
     await waitFor(() => expect(unreadLines()).toHaveLength(1))
     expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6b 上を読んでいる間に届いた行を、見ている人が知らせを押して描いたら、線は引かない（描いたあとに見ているので既読になる。Q-463）', async () => {
+    const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
+    w.readSeq[7] = 6
+    await openApp()
+    await waitFor(() => expect(w.reads()).toEqual([6]))
+    await connect()
+    await settle(60)
+
+    scrollPane('up')
+    w.msgs[7]?.push(mk(7, jiro))
+    push(notice(7))
+    fireEvent.click(await screen.findByRole('button', { name: '新しいメッセージ ↓' }))
+    await screen.findByText('本文7')
+    await waitFor(() => expect(w.reads()).toEqual([6, 7]))
+    expect(unreadLines()).toHaveLength(0)
+  })
+
+  // L6c〜L6e の始め：本文7 を、見ている人の一番下に描く。描いたあとの線の決め（1 回目の「見ているか」）では見ていて、
+  // 既読の確かめ（2 回目）の時だけ見ていないと答える（＝描いたあと、既読を送る前に見なくなりかけた時系列）。そのあとは watch.focus のとおり。
+  async function drawWhileWatchingButUnread() {
+    const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
+    w.readSeq[7] = 6
+    await openApp()
+    await waitFor(() => expect(w.reads()).toEqual([6]))
+    await connect()
+    await settle(60)
+    let askedAfterDraw = 0
+    vi.mocked(document.hasFocus).mockImplementation(() => {
+      if (document.body.textContent?.includes('本文7') === true) {
+        askedAfterDraw += 1
+        if (askedAfterDraw === 2) {
+          return false
+        }
+      }
+      return watch.focus
+    })
+    w.msgs[7]?.push(mk(7, jiro))
+    push(notice(7))
+    await screen.findByText('本文7')
+    await settle(60)
+    // まだ見ているので線はない。既読も送っていない。
+    expect(unreadLines()).toHaveLength(0)
+    expect(w.reads()).toEqual([6])
+    return w
+  }
+
+  it('L6c 描いた時は見ていたが、既読を送る前に窓のフォーカスが外れた：既読にせず、その時に線を引く（未読の行を線なし・既読なしで残さない。Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    watch.focus = false
+    fireEvent.blur(window)
+    await settle(60)
+    expect(w.reads()).toEqual([6])
+    expect(unreadLines()).toHaveLength(1)
+    expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6d 描いた時は見ていたが、既読を送る前に上へスクロールした：既読にせず、その時に線を引く（Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    scrollPane('up')
+    await settle(60)
+    expect(w.reads()).toEqual([6])
+    expect(unreadLines()).toHaveLength(1)
+    expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6e 描いた時は見ていて、そのあと既読になった：あとでフォーカスが外れても、上へスクロールしても、線は引かない（Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    // 見ているまま、既読の確かめが動く（窓にフォーカスが戻った出来事）。
+    gainFocus()
+    await waitFor(() => expect(w.reads()).toEqual([6, 7]))
+    watch.focus = false
+    fireEvent.blur(window)
+    scrollPane('up')
+    await settle(60)
+    expect(unreadLines()).toHaveLength(0)
   })
 
   it('L7 線のすぐ下のメッセージは、同じ人の続き（5 分以内）でも、名前を出す。線のないところは、ふつうに名前を省く', async () => {

@@ -1,3 +1,4 @@
+import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
@@ -100,7 +101,25 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
-import { REFRESH_RETRY_STEPS_MS, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { REFRESH_RETRY_STEPS_MS, type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, rowCandidates } from '../lib/scrollFrame.ts'
+import { createKeepView, type Cause, type KeepView } from './keepView.ts'
+
+// 一覧の最後の seq（削除済みの行もふくむ。0 件なら 0）。K10 の cut に使う（fixlist 2）。
+function maxSeq(list: Message[]): number {
+  let max = 0
+  for (const m of list) {
+    if (m.seq > max) {
+      max = m.seq
+    }
+  }
+  return max
+}
+
+// cut より後ろに、削除済みでない行があるか（「新しいメッセージ ↓」を出すか。fixlist 2）。
+function hasHiddenReal(list: Message[], after: number): boolean {
+  return list.some((m) => m.seq > after && !m.deleted)
+}
 
 // 会話の列の中身：メッセージの一覧と、入力欄（機能定義書の F-11、画面設計書の S-05）。
 // 呼ぶ側は、key に会話の番号を渡して、会話を切り替えたら中の状態を作り直す
@@ -259,10 +278,6 @@ function changeErrorMessage(err: ApiError, fallback: string): string {
   return actionErrorMessage(err, fallback)
 }
 
-// 一番下の近くを見ているとみなす、下からの長さ。
-const STICK_TO_BOTTOM_PX = 40
-// 一番上の近くまで来たとみなす、上からの長さ。ここまで来たら、古い分を読みにいく。
-const LOAD_OLDER_PX = 80
 // 検索の結果から移った先を、目立たせておく長さ（F-19「出し方」）。
 const JUMP_HIGHLIGHT_MS = 3000
 
@@ -408,9 +423,45 @@ export function MessagePane({
   )
   // 「もう一度試す」を押すたび・一覧が出ていないうちに送れたときに 1 増える数。変わると、開いたときの読み込みがもう一度動く。
   const [reloadCount, setReloadCount] = useState(0)
-  // 人がスクロールしたか（ホイール・指・キー・スクロールバー）。それまでは、画像が読めて高さが変わっても、
-  // 移った先を見える所に保つ。新しい分の読み足しも、人がスクロールしたときだけ（画面が自分で動かしたときは読まない）。
-  const userScrolledRef = useRef(false)
+  // 見ている物を保つしくみ（K5。lib は keepView.ts）。枠ができた mount の effect で作り、片づけで外す。
+  // 位置を動かす頼み（一番下へ・移った先・編集の行）は、どれもこれを通す。
+  const keepViewRef = useRef<KeepView | null>(null)
+  // 既読を確かめる関数の最新（下の checkRead を、描くたびに入れ直す）。保つしくみの onShown から呼ぶので、ここで先に用意する。
+  const checkReadRef = useRef<() => void>(() => {})
+  // 新着の線を決める関数の最新（下の decideUnreadLine）。見なくなった時の出来事から呼ぶ。
+  const decideLineRef = useRef<() => void>(() => {})
+  // 保つしくみの状態か頼みが変わった（描き直して、描いたあとの layout effect で settle を呼ぶ）。
+  const [viewVersion, setViewVersion] = useState(0)
+  // 枠が隠れている（大きさ 0。スマホでスレッドを出している間など）。知らせのボタンを出さない（R6）。
+  const [frameHidden, setFrameHidden] = useState(false)
+  // 一番下へ（K4）。枠がまだない間（開いた直後の読み込みの前）は、作った時に「ついていく」から始まるので何もしなくてよい。
+  const followBottomRef = useRef((cause: Cause) => {
+    keepViewRef.current?.followBottom(cause)
+  })
+  // 新しい分を読んでいる間に、押したあと動かしたので返事を使わなかったときの読み上げ（Q-487。ボタンの近くの role="status"）。
+  // 持つのは、知らせた時の一覧の入れかえの回数（listGen）。途中を出し終えた・一覧が入れかわったら読み上げの場所から外す
+  // （押せるボタンがないのに「もう一度押せます」を残さない。レビューの指摘 3）。
+  const [newerNote, setNewerNote] = useState<number | null>(null)
+  // 押した新しい分の頼み（useMiddleView の loadNewer が、読み込みの世代ごとに立てて消す）を、保つしくみにつなぐ。
+  const newerPressRef = useRef<NewerPress>({
+    start: (gen) => {
+      setNewerNote(null)
+      keepViewRef.current?.pressNewer(gen)
+    },
+    dropped: (gen) => keepViewRef.current?.newerDropped(gen) === true,
+    beforeInsert: () => keepViewRef.current?.beforeNewerInsert(),
+    announceDropped: (listGen) => setNewerNote(listGen),
+    clear: (gen) => keepViewRef.current?.clearNewer(gen),
+  })
+  // ---- 上を読んでいる間に一番下に足された、ほかの人の行を隠す（K10・Q-483・Q-484・Q-488） ----
+  // cut：描く行の最後の seq（null なら全部描く）。書くのは下の syncCut 1 つだけ。画面は state の cut で描く。
+  const [cutState, setCut] = useState<number | null>(null)
+  const cutRef = useRef<number | null>(null)
+  // 隠したまま知らせを出さない（{bottom} の頼みを待っている間。fixlist 4）。
+  const [quietCut, setQuietCut] = useState(false)
+  // 前回の syncCut の hiding() と、一覧を丸ごと入れかえた回数。
+  const prevHidingRef = useRef(false)
+  const prevListGenRef = useRef(0)
 
   // この画面が消えたら、出している呼び出しを全部やめる合図。
   const abortRef = useRef<AbortController | null>(null)
@@ -464,9 +515,8 @@ export function MessagePane({
   // 送ったときに「返信先のメッセージは削除されました」と断られた（親の形が届く前でも、入力欄を消す）。
   const [parentRejected, setParentRejected] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
-  // 一番下を見ているか。見ているときだけ、新しいメッセージが来たら下へ送る
-  // （古いところを読んでいる人を、勝手に下へ動かさない）。
-  const stickToBottomRef = useRef(true)
+  // 会話の枠の中の、中身の箱（K0。column-reverse の枠の中に 1 つだけ置き、行はこの中に今の順で並ぶ）。
+  const scrollBodyRef = useRef<HTMLDivElement>(null)
 
   // ---- 既読（F-41。本流の列だけ。スレッドの列からは既読にしない＝Q-152） ----
   // 「出し終えた」通し番号（Q-153）。本流の新しい分と、変わったもの（返信など）は別々に読むので、
@@ -499,22 +549,24 @@ export function MessagePane({
   // 「ここから未読」の線を、この通し番号より後の、ほかの人の最初のメッセージの前に引く。null は引かない。
   // 一度決めたら、この列を開いている間は動かさない（Q-159）。
   const [unreadLineAfter, setUnreadLineAfter] = useState<number | null>(null)
+  // 新着の線の候補（Q-463・K3b）：届いた時は「どこまで読んでいたか」を覚えるだけにし、線を引くかは、その行を描いたあとの
+  // 本当の位置（見ているか）で決める。隠している間（K10）は描くまで持ち越す。
+  const lineCandRef = useRef<number | null>(null)
   const { markRead, retryTick } = useUnread()
-  // 今この列を「見ている」か（Q-152）：列が隠れていない・タブが見えている・ブラウザの窓にフォーカスがある・一番下まで送られている。
-  const concealedRef = useRef(concealed)
-  useLayoutEffect(() => {
-    concealedRef.current = concealed
-  }, [concealed])
-  const isWatching = useCallback(
-    () =>
-      !concealedRef.current &&
+  // 今この列を「見ている」か（Q-152・K3）：枠が見えている（隠れた列は clientHeight が 0）・タブが見えている・
+  // ブラウザの窓にフォーカスがある・本当の位置が一番下から READ_BAND_PX 未満（Q-437）。
+  const isWatching = useCallback(() => {
+    const list = listRef.current
+    return (
+      list !== null &&
+      list.clientHeight > 0 &&
+      fromBottom(list) < READ_BAND_PX &&
       document.visibilityState === 'visible' &&
       document.hasFocus() &&
-      stickToBottomRef.current &&
       // 途中を出している間は、一番下に見えているのが最新ではないので、見ていることにしない（F-19）。
-      !flags.middle,
-    [flags],
-  )
+      !flags.middle
+    )
+  }, [flags])
 
   // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
   // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
@@ -566,12 +618,8 @@ export function MessagePane({
           if (parent !== undefined) {
             takeParent(parent)
           }
-          if (jumpSeq === null) {
-            // 読めたら、一番下（新しいところ）を見せる。
-            stickToBottomRef.current = true
-          } else {
+          if (jumpSeq !== null) {
             // 移った先を見せる（下の「移った先を見せる」）。一番下へは飛ばさない（新しい側までもう出ていても。F-19）。
-            stickToBottomRef.current = false
             const target = messages.find((m) => m.seq === jumpSeq)
             if (parent !== undefined && parent.deleted && messages.length === 0) {
               // スレッドの親が消され、返信もない。F-14 の「このメッセージは削除されました。」だけを出す
@@ -590,6 +638,10 @@ export function MessagePane({
             hasNewer: middle,
             newer: 'idle',
           })
+          if (jumpSeq === null) {
+            // 読めたら、一番下（新しいところ）を見せる。一覧を入れてから頼む（K4。人の操作でない＝auto）。
+            followBottomRef.current('auto')
+          }
           if (jumpSeq !== null && !middle) {
             // まわりを読んだら、もう一番新しいところまで出ていた。ふつうの動きに戻す（場所から at を外す）。
             // 読み込みの間に送れていた分は、読み込みのあとの取り直し（refreshAfterLoadRef）が出す。
@@ -658,6 +710,8 @@ export function MessagePane({
   // 新しい分を読むボタンと「最新のメッセージへ」（途中を出している間）。最新まで届いて消えたら、メッセージの枠へ（F-19）。
   const newerBoxRef = useVanishWatch(rescueFocusRef, 'list')
   const latestBoxRef = useVanishWatch(rescueFocusRef, 'list')
+  // 「新しいメッセージ ↓」が消えた（押した・隠している行がなくなった）時に、フォーカスがそこにあれば枠へ。
+  const newNoticeRef = useVanishWatch(rescueFocusRef, 'list')
   // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
   const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
   // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
@@ -713,16 +767,16 @@ export function MessagePane({
   const focusListOrNext = useCallback(() => {
     const list = listRef.current
     if (list !== null && list.tabIndex >= 0) {
-      list.focus()
+      focusNoScroll(list)
       return
     }
     if (inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
       return
     }
     const notice = threadMode ? null : (notFoundRef.current ?? joinButtonRef.current ?? goneTextRef.current)
     if (notice !== null) {
-      notice.focus()
+      focusNoScroll(notice)
     } else {
       onFocusHeading()
     }
@@ -745,7 +799,7 @@ export function MessagePane({
       return
     }
     if (target === 'input' && inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
     } else if (target === 'list') {
       focusListOrNext()
     } else if (threadMode) {
@@ -755,7 +809,7 @@ export function MessagePane({
       // 入力欄がもうない。会話が見つからない・削除されたときは、その知らせの文へ、
       // 入っていないと分かったときは、「参加する」のボタンへ移す。
       // DM の相手がいないと分かって、入力欄が「この人はワークスペースにいません」に変わったときは、その文へ。
-      ;(notFoundRef.current ?? joinButtonRef.current ?? goneTextRef.current)?.focus()
+      focusNoScroll(notFoundRef.current ?? joinButtonRef.current ?? goneTextRef.current)
     }
   })
 
@@ -895,11 +949,12 @@ export function MessagePane({
           if (messages.length > 0) {
             syncedSeqRef.current = messages[messages.length - 1].seq
             flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
-            // 見ていない間に、ほかの人のメッセージが届いた。線がまだなければ、自分が読んだところの後に引く（Q-159）。
-            if (parentId === null && countsUnreadRef.current && !isWatching()) {
+            // ほかの人のメッセージが届いた。線を引くかは描いたあとに決める（Q-463。decideUnreadLine）。ここでは
+            // 「自分が読んだところ」を候補として覚えるだけ（線が引かれた時の場所は、今までどおりその後＝Q-159）。
+            if (parentId === null && countsUnreadRef.current) {
               const base = readUpToRef.current
               if (messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
-                setUnreadLineAfter((prev) => prev ?? base)
+                lineCandRef.current = lineCandRef.current ?? base
               }
             }
           }
@@ -978,7 +1033,7 @@ export function MessagePane({
         }, REFRESH_RETRY_STEPS_MS[step])
       }
     }
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, isWatching, user.id, stateRef, flags])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags])
 
   useEffect(() => {
     refreshNewRef.current = refreshNew
@@ -1092,18 +1147,12 @@ export function MessagePane({
     }
   }, [refreshNew])
 
-  // ---- 古い分の読み込み ----
-  // 古い分を上に足す直前の、スクロールの場所。足したあと、見ていた場所が動かないように直すのに使う。
-  const anchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
-
   // ---- 古い分・新しい分の読み足し・最新のメッセージへ・送れたあとの読み直し（F-19。中身は useMiddleView.ts） ----
   const { loadOlder, loadNewer, goLatest, latestAfterOwn, afterOwnSend } = useMiddleLoads({
     stateRef,
     flags,
     loadPage,
     abortRef,
-    listRef,
-    anchorRef,
     takeParent,
     mergeKnown,
     noteSeen,
@@ -1115,7 +1164,8 @@ export function MessagePane({
     countsUnreadRef,
     readUpToRef,
     setUnreadLineAfter,
-    stickToBottomRef,
+    followBottomRef,
+    newerPressRef,
     staleRef,
     refreshNew,
     refreshNewRef,
@@ -1200,10 +1250,10 @@ export function MessagePane({
       return
     }
     if (inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
       clearComposerFocus()
     } else if (dmPartnerGone) {
-      goneTextRef.current?.focus()
+      focusNoScroll(goneTextRef.current)
       clearComposerFocus()
     }
   })
@@ -1271,8 +1321,8 @@ export function MessagePane({
         latestAfterOwn()
         return
       }
-      // 自分が送ったら、一番下を見せる。
-      stickToBottomRef.current = true
+      // 送れた返事では一番下へ動かさない（Q-442・Q-500）。一番下へ行くのは送った時（押した時）だけ。そのあと人が上へ戻って
+      // 読んでいれば、その位置のまま。自分の行は隠さない（Q-488）ので、一番下へ戻れば見える。
       flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, [message]) } : prev))
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
@@ -1354,6 +1404,17 @@ export function MessagePane({
   }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags])
 
   const messages = state.status === 'ready' ? state.messages : null
+  // 描く行（K10）：cut があれば seq ≤ cut の行だけ（一覧の先頭からの続き）。画面に関わる値（日付の線・続けての名前・
+  // 未読の線・届いたかの見分け・消したあとのフォーカスの行き先）はここから作る。データの同期（取り直しの番号・既読の候補・
+  // 編集の対象を探す）は一覧（messages）から（fixlist 8）。
+  const shownMessages = useMemo(
+    () => (messages === null || cutState === null ? messages : messages.filter((m) => m.seq <= cutState)),
+    [messages, cutState],
+  )
+  const shownRef = useRef<Message[] | null>(shownMessages)
+  useLayoutEffect(() => {
+    shownRef.current = shownMessages
+  })
 
   // 一覧の中に、薄いメッセージと同じ合言葉のものがあれば、その送信はもう届いている
   // （返事より先に取り直しで届いた・読み込み直したら、じつは届いていたと分かった）。
@@ -1362,6 +1423,9 @@ export function MessagePane({
   // 忘れるまでの間（PC が重いと長くなる）、入力欄が書けないまま・「送信」を押しても送らない（前の送信がまだあると見る）
   // ままになる（全体のテストの 1 回目で、まれに落ちていた。2026-12-19 に PC を重くして再現した）。
   const outboxKey = outbox?.clientKey ?? null
+  // 届いたかは、描いたかではなく一覧（サーバーの今）で見る。隠している（K10）・削除済みで描かない行でも、届いていれば片づける
+  // （描いた行だけで見ると、別のタブで消された自分の文が隠れたまま「送っています…」が残り、返事の失敗で「送れませんでした」になる。
+  // レビューの指摘 4）。自分の行（削除済みでない）が届けば、cut を進めて全部描く（Q-488）ので、薄い行と入れかわる。
   const delivered = outboxKey !== null && messages !== null && messages.some((m) => m.clientKey === outboxKey)
   useLayoutEffect(() => {
     if (delivered && outboxKey !== null) {
@@ -1441,11 +1505,12 @@ export function MessagePane({
     setOutbox({ ...pending, status: 'sending' })
     // 送った文が見えるように、一番下を見せる。途中を出している間は、一番下に貼り付けない（送れたら最新を読み直す。Q-240）。
     if (!flags.middle) {
-      stickToBottomRef.current = true
+      // 人が押した送信：その場で一番下へ（press。動いている最中でも止めて送る）。
+      followBottomRef.current('press')
     }
     // 「送信」ボタンは、入力欄が空になると押せなくなる。ボタンを押して送った人のフォーカスが
     // 行き場を失わないように、入力欄へ移す（Enter で送った人は、もう入力欄にいる）。
-    inputRef.current?.focus()
+    focusNoScroll(inputRef.current)
     void deliver(user.id, workspaceId, place, pending, body)
   }
 
@@ -1457,7 +1522,7 @@ export function MessagePane({
     }
     setOutbox({ ...current, status: 'sending' })
     if (!flags.middle) {
-      stickToBottomRef.current = true
+      followBottomRef.current('press')
     }
     void deliver(user.id, workspaceId, place, {
       body: current.body,
@@ -1484,7 +1549,7 @@ export function MessagePane({
     // 途中を出している間は、取り直しが新しい分を読まないので、最新を読み直す（Q-240）。
     afterOwnSend()
     // 押したボタンは消える。キーボードの人が場所を見失わないように、入力欄へ移す。
-    inputRef.current?.focus()
+    focusNoScroll(inputRef.current)
   }
 
   // ---- 編集（F-13・Q-94・Q-95） ----
@@ -2001,8 +2066,8 @@ export function MessagePane({
   useLayoutEffect(() => {
     if (myLookup === 'found' && editTargetShown && edit !== null && scrolledToRef.current !== edit.messageId) {
       scrolledToRef.current = edit.messageId
-      stickToBottomRef.current = false
-      listRef.current?.querySelector(`[data-msg-id="${edit.messageId}"]`)?.scrollIntoView({ block: 'nearest' })
+      // 編集の行を保つ（K6 の次の行）。人が押した時ではないので auto：動いている最中なら止まってから出す。
+      keepViewRef.current?.keepRow(edit.messageId, 'nearest', 'auto')
     }
   }, [myLookup, editTargetShown, edit])
 
@@ -2088,7 +2153,10 @@ export function MessagePane({
         const list = stateRef.current.status === 'ready' ? stateRef.current.messages : []
         const at = list.findIndex((m) => m.id === id)
         // 消える前の並びで、次（なければ前）のメッセージを、フォーカスの行き先に決める。
-        const next = at === -1 ? null : (list[at + 1]?.id ?? list[at - 1]?.id ?? null)
+        // 行き先は描いている行から選ぶ（隠している新着の行は描いていないので、そこへは移せない。K10）。
+        const drawn = shownRef.current ?? []
+        const drawnAt = drawn.findIndex((m) => m.id === id)
+        const next = drawnAt === -1 ? null : (drawn[drawnAt + 1]?.id ?? drawn[drawnAt - 1]?.id ?? null)
         const removed = at === -1 ? null : rememberDeletedByMe(list[at])
         // もう 1 つの列にも伝える（本流で消した親がスレッドの列の親に・返信を消したら本流の「返信 〇〇 件」に、すぐ出る）。
         tellOtherPane(removed === null ? [] : [removed])
@@ -2335,9 +2403,9 @@ export function MessagePane({
     // 0 件・読み込み中のメッセージの枠は Tab の止まり場所でない（tabindex がないか -1）ので、そこへは移さない。そのときは入力欄へ。
     const focusFallback = () => {
       if (list !== null && list.tabIndex >= 0) {
-        list.focus()
+        focusNoScroll(list)
       } else if (inputRef.current !== null) {
-        inputRef.current.focus()
+        focusNoScroll(inputRef.current)
       } else {
         // 入力欄もない（入っていないパブリック）。
         onFocusHeading()
@@ -2347,7 +2415,10 @@ export function MessagePane({
       case 'editInput': {
         const input = editInputRef.current
         if (input !== null) {
-          input.focus()
+          focusNoScroll(input)
+          // 欄だけでなく、編集している行ごと（名前の行も）見える所まで出す（K6。人が押した編集なので、保つしくみの reveal）。
+          const row = input.closest<HTMLElement>('[data-msg-id]') ?? input
+          keepViewRef.current?.reveal(row)
           // 文の最後にカーソルを置く。
           input.setSelectionRange(input.value.length, input.value.length)
         }
@@ -2359,7 +2430,7 @@ export function MessagePane({
         const button = li?.querySelector<HTMLElement>(`[data-action="${target.kind === 'editButton' ? 'edit' : 'delete'}"]`)
         const found = button ?? li
         if (found !== null && found !== undefined) {
-          found.focus()
+          focusAndReveal(found)
         } else {
           // 確かめの窓を開いている間・編集している間に、そのメッセージがほかで消された。
           focusFallback()
@@ -2369,7 +2440,7 @@ export function MessagePane({
       case 'message': {
         const li = item(target.id)
         if (li !== null && li !== undefined) {
-          li.focus()
+          focusAndReveal(li)
         } else {
           // 消して 0 件になった。
           focusFallback()
@@ -2379,11 +2450,11 @@ export function MessagePane({
       case 'lost': {
         // 同じメッセージの枠が 2 つあるときは、今足した（一番あとの）枠へ。
         const notes = document.querySelectorAll<HTMLElement>(`[data-pane="${paneId}"][data-lost-id="${target.id}"]`)
-        notes.item(notes.length - 1)?.focus()
+        focusNoScroll(notes.item(notes.length - 1))
         break
       }
       case 'busyNote':
-        document.querySelector<HTMLElement>(`[data-busy-note="${paneId}"]`)?.focus()
+        focusNoScroll(document.querySelector<HTMLElement>(`[data-busy-note="${paneId}"]`))
         break
       case 'reaction': {
         // 返事を待つ間に、人がほかの場所へ移っていたら、取り上げない（同じ行の中の編集の欄・別のボタンでも）。
@@ -2397,14 +2468,14 @@ export function MessagePane({
         const same = buttons.find((b) => b.dataset.reaction === target.emoji)
         if (same !== undefined) {
           if (active !== same) {
-            same.focus()
+            focusNoScroll(same)
           }
         } else if (buttons.length > 0) {
           // 自分が取り消して消えた。同じ場所（次のボタン）、なければ最後のボタン（「+」も含む）へ。
-          ;(buttons[target.index] ?? buttons[buttons.length - 1]).focus()
+          focusNoScroll(buttons[target.index] ?? buttons[buttons.length - 1])
         } else if (li !== null && li !== undefined) {
           // 並びごと消えた。そのメッセージの枠へ。
-          li.focus()
+          focusNoScroll(li)
         } else {
           focusFallback()
         }
@@ -2519,7 +2590,8 @@ export function MessagePane({
     revealActionsRef.current = false
     const box = listRef.current?.querySelector(`[data-msg-id="${activeId}"] .msg-actions`)
     if (box instanceof HTMLElement && typeof box.scrollIntoView === 'function') {
-      box.scrollIntoView({ block: 'nearest' })
+      // 人が開いた操作の結果なので、動いている最中でも待ちを解いて出す（nearest の 1 つ目。K5 の ownAction）。
+      keepViewRef.current?.reveal(box)
     }
   }, [activeId, pressCount])
   useLayoutEffect(() => {
@@ -2529,7 +2601,8 @@ export function MessagePane({
     revealTipRef.current = false
     const tipBox = listRef.current?.querySelector('.reaction-wrap[data-tip-open] .reaction-tip')
     if (tipBox instanceof HTMLElement && typeof tipBox.scrollIntoView === 'function') {
-      tipBox.scrollIntoView({ block: 'nearest' })
+      // 反応の札（nearest の 2 つ目）。上と同じ。
+      keepViewRef.current?.reveal(tipBox)
     }
   }, [tip, pressCount])
 
@@ -2580,9 +2653,9 @@ export function MessagePane({
     }
     const list = listRef.current
     if (list !== null && list.tabIndex >= 0) {
-      list.focus()
+      focusNoScroll(list)
     } else if (inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
     } else {
       onFocusHeading()
     }
@@ -2590,38 +2663,179 @@ export function MessagePane({
 
   // ---- スクロール ----
 
+  // 保つしくみを作る（K5）。枠と中身の箱はこの画面の間ずっとあるので、mount の 1 回だけ作り、片づけで外す
+  // （StrictMode の 2 回目の mount でも、前のものを捨てて作り直すので、タイマー・聞き手を二重にしない＝N11）。
+  useLayoutEffect(() => {
+    const frame = listRef.current
+    const body = scrollBodyRef.current
+    if (frame === null || body === null) {
+      return
+    }
+    const kv = createKeepView({
+      frame,
+      body,
+      now: () => performance.now(),
+      setTimer: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimer: (id) => window.clearTimeout(id),
+      // 途中を出しているか（コミットした一覧の状態から）。
+      isMiddle: () => {
+        const s = stateRef.current
+        return s.status === 'ready' && s.hasNewer
+      },
+      hasRow: (id) => {
+        const s = stateRef.current
+        if (s.status !== 'ready') {
+          return 'not-ready'
+        }
+        return s.messages.some((m) => m.id === id) ? 'ready-has' : 'ready-none'
+      },
+      rowEl: (id) => frame.querySelector<HTMLElement>(`[data-msg-id="${id}"]`),
+      onVersion: () => setViewVersion((n) => n + 1),
+      // 隠れていた枠が出た：既読を確かめ直す（K3）。
+      onShown: () => checkReadRef.current(),
+      onHidden: (hidden) => setFrameHidden(hidden),
+    })
+    keepViewRef.current = kv
+    // 人の入力は枠の要素で受ける（本流とスレッドの列で別々。touchmove は動きを止めないよう passive）。
+    const onInput = (e: Event) => kv.onInput(e)
+    const kinds = ['wheel', 'touchstart', 'touchmove', 'pointerdown', 'pointermove', 'keydown'] as const
+    for (const k of kinds) {
+      // 外を押して閉じる処理ではない：人がスクロールを始めた入力を数えるだけ（閉じる部品はない。K5 の動きの見分け）
+      frame.addEventListener(k, onInput, { passive: true })
+    }
+    // 大きさの変化（枠・中身の箱・行）。行は描き直しのたびに足す（同じ要素をもう一度 observe しても 1 つのまま）。
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => kv.settle())
+      ro.observe(frame)
+      ro.observe(body)
+    }
+    resizeObserverRef.current = ro
+    return () => {
+      kv.dispose()
+      for (const k of kinds) {
+        frame.removeEventListener(k, onInput)
+      }
+      ro?.disconnect()
+      resizeObserverRef.current = null
+      keepViewRef.current = null
+    }
+    // 枠はこの画面の間ずっと同じ要素。stateRef・checkReadRef は ref なので、作り直す必要はない。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const resizeObserverRef = useRef<ResizeObserver | null>(null)
+
+  // ---- 隠す間と cut（K10） ----
+  // 隠す間：保つしくみが「覚えている」・一覧が ready で途中を出していない（コミットした状態で見る。fixlist 1）・頼みがない。
+  // 頼みのうち {row} は、移る先の行がまだ描かれていない間だけ隠さない（描いて出せるように）。{bottom} は隠したまま（fixlist 4）。
+  function hiding(): boolean {
+    const kv = keepViewRef.current
+    if (kv === null || state.status !== 'ready' || state.hasNewer || kv.following()) {
+      return false
+    }
+    const p = kv.pending()
+    if (p !== null && p.kind === 'row') {
+      return listRef.current?.querySelector(`[data-msg-id="${p.id}"]`) != null
+    }
+    return true
+  }
+
+  // cut を決める 1 か所（N20）。描き直しのあとの layout effect の先頭で呼ぶ。描き直しを頼んだら真を返す
+  // （そのときは、この回の settle・未読の線・既読は次の描き直しに任せる。fixlist 3）。
+  function syncCut(): boolean {
+    const list = state.status === 'ready' ? state.messages : []
+    const now = hiding()
+    const gen = flags.listGen
+    const cut = cutRef.current
+    let next = cut
+    if (!now) {
+      // 隠す間でない：全部描く。
+      next = null
+    } else if (!prevHidingRef.current || cut === null) {
+      // 隠す間に入った：この描き直しで全部描いたので、今の最後の行までを描く行にする。
+      next = maxSeq(list)
+    } else if (gen !== prevListGenRef.current) {
+      // 隠す間に一覧を丸ごと入れかえた：新しい一覧は全部描く（N34）。
+      next = maxSeq(list)
+    } else if (list.some((m) => !m.deleted && m.userId === user.id && m.seq > cut)) {
+      // 隠している後ろに自分の行が来た：隠すのをやめて全部描く（Q-488。自分の文が見えないのは、黙って消えるのと同じ）。
+      next = maxSeq(list)
+    }
+    prevHidingRef.current = now
+    prevListGenRef.current = gen
+    cutRef.current = next
+    const quiet = now && keepViewRef.current?.pending()?.kind === 'bottom'
+    if (quiet !== quietCut) {
+      setQuietCut(quiet)
+    }
+    if (next !== cutState) {
+      setCut(next)
+      return true
+    }
+    return false
+  }
+
+  // 新着の線を決める（Q-463・K3b）：候補より後ろの、ほかの人の行が描かれていれば、その時の本当の位置で決める。
+  // 見ていなければ線を引いて候補を消す。見ていれば引かず、候補は残す（このあとの既読の確かめで読んだ所が進めば、次に呼ばれた時に
+  // 「もう読み終えた」で消える。既読を送る前に見なくなった〔フォーカスが外れた等〕なら、その時に呼ばれて線を引く。Q-463）。
+  // 描かれていない（K10 で隠している）間は、候補を持ち越す。候補のあとに読んだ分は、線の場所から外す（読んだ所の後に引く）。
+  function decideUnreadLine() {
+    const cand = lineCandRef.current
+    if (cand === null || state.status !== 'ready') {
+      return
+    }
+    const base = Math.max(cand, readUpToRef.current)
+    const drawnUpTo = cutRef.current ?? Infinity
+    const drawnNew = state.messages.some((m) => m.seq > base && m.seq <= drawnUpTo && m.userId !== user.id && !m.deleted)
+    if (!drawnNew) {
+      // 読んだ所より後ろに、ほかの人の描いた行がない：隠しているなら持ち越す。もう読み終えていれば候補を消す。
+      if (!state.messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
+        lineCandRef.current = null
+      }
+      return
+    }
+    if (!isWatching()) {
+      lineCandRef.current = null
+      setUnreadLineAfter((prev) => prev ?? base)
+    }
+  }
+
+  // 描き直したあと：新しい行も大きさを見張り、見ている物を保つ（一覧・薄いメッセージ・途中の印・頼み・隠れる/出る〔concealed〕が変わったとき。fixlist 11）。
+  // 行は見えるかを計らずに全部見張る（行が多いと、描き直しのたびに全部の箱を計ることになるため）。
+  useLayoutEffect(() => {
+    if (syncCut()) {
+      return
+    }
+    const body = scrollBodyRef.current
+    const ro = resizeObserverRef.current
+    if (body !== null && ro !== null) {
+      for (const row of rowCandidates(body)) {
+        ro.observe(row)
+      }
+    }
+    keepViewRef.current?.settle()
+    // 保つしくみが位置を決めたあとに、新着の線を決める（K5 → K3b の順。既読〔K3〕は、このあとの useEffect）。
+    decideUnreadLine()
+    // 描く関数（hiding・syncCut・decideUnreadLine）は描くたびに作り直すので、依存には入れない（中で読む値は、ここに並べたものから決まる）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, shownOutbox, viewVersion, concealed, cutState])
+
   function handleScroll() {
     const list = listRef.current
     if (list === null) {
       return
     }
-    const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
-    // 途中を出している間は、一番下に貼り付けない（新しい分を足しても、見ていた所を動かさない。F-19）。
-    stickToBottomRef.current = !flags.middle && fromBottom < STICK_TO_BOTTOM_PX
-    // 一番下まで来たら、既読にする（Q-152）。
+    keepViewRef.current?.onScroll()
+    // 一番下の近くまで来たら、既読にする（Q-152）。
     checkRead()
+    // 既読にならないまま一番下から離れた新着には、ここで線を引く（描き直しを待たない。候補が残っている時だけ。Q-463）。
+    decideUnreadLine()
     // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
+    // 新しい分は、スクロールでは読まない（li.msg-newer のボタンを押した時だけ。Q-485）。
     const current = stateRef.current
-    if (list.scrollTop < LOAD_OLDER_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
+    if (fromTop(list) < LOAD_NEAR_PX && current.status === 'ready' && current.hasOlder && current.older === 'idle') {
       void loadOlder()
     }
-    // 途中を出している間に、人が一番下の近くまで来たら、新しい分を読み足す。画面が自分で移った先へ動かしたスクロールでは読まない。
-    // 失敗したあとは、ボタンで試してもらう。
-    if (
-      userScrolledRef.current &&
-      // 「一番下から 80px 以内」（80 ちょうども入る。F-19「読み足し」）。
-      fromBottom <= LOAD_OLDER_PX &&
-      current.status === 'ready' &&
-      current.hasNewer &&
-      current.newer === 'idle'
-    ) {
-      void loadNewer()
-    }
-  }
-
-  // 人がスクロールした印（ホイール・指・キー・スクロールバーを押した）。プログラムが動かしたスクロールと見分けるため。
-  function markUserScroll() {
-    userScrolledRef.current = true
   }
 
   // ---- 移った先を見せる（F-19「出し方」「返事に入っていない」） ----
@@ -2629,13 +2843,15 @@ export function MessagePane({
   const [highlightDoneNonce, setHighlightDoneNonce] = useState(0)
   const missingRef = useRef<HTMLParagraphElement>(null)
   const jumpNonce = jumpView?.nonce ?? 0
-  // 移った先の行（見つからないときは、その場所の次の行）を真ん中あたりに出し、フォーカスを移す。
-  // 一番下へ送る上の useLayoutEffect のあとに動く（宣言の順）。
+  // 移った先の行（見つからないときは、その場所の次の行）を真ん中あたりに出す頼みを、保つしくみに出す（K6）。
+  // 次の行もない（一番新しいところより先・0 件）ときは一番下へ。移った先は枠の外から人が押したもの（press）。
+  // 出したあとは、その行そのものを覚えて保つ（画像があとから読めて高さが変わっても、移った先は動かない＝N3）。
   const showJumpTarget = useCallback(() => {
     const list = listRef.current
     const view = jumpView
-    if (list === null || view === null) {
-      return
+    const kv = keepViewRef.current
+    if (list === null || view === null || kv === null) {
+      return null
     }
     const current = stateRef.current
     const seq = flags.jumpSeq ?? initialJump
@@ -2643,21 +2859,18 @@ export function MessagePane({
     if (id === null && current.status === 'ready' && seq !== null) {
       id = current.messages.find((m) => m.seq > seq)?.id ?? null
     }
-    const row = id === null ? null : list.querySelector<HTMLElement>(`[data-msg-id="${id}"]`)
-    if (row !== null) {
-      row.scrollIntoView({ block: 'center' })
-    } else {
-      // 次の行もない（一番新しいところより先・0 件）。一番下を見せる。
-      list.scrollTop = list.scrollHeight
+    if (id === null) {
+      kv.followBottom('press')
+      return null
     }
-    return row
+    kv.keepRow(id, 'center', 'press')
+    return list.querySelector<HTMLElement>(`[data-msg-id="${id}"]`)
   }, [jumpView, initialJump, flags, stateRef])
   const listReady = state.status === 'ready'
   useLayoutEffect(() => {
     if (jumpNonce === 0 || !listReady) {
       return
     }
-    userScrolledRef.current = false
     const row = showJumpTarget()
     if (!mayTakeFocus()) {
       // 待つ間に、人が入力欄・別の所へ移った。見せるだけで、フォーカスは動かさない。
@@ -2681,57 +2894,14 @@ export function MessagePane({
     const timer = setTimeout(() => setHighlightDoneNonce(jumpNonce), JUMP_HIGHLIGHT_MS)
     return () => clearTimeout(timer)
   }, [jumpNonce])
-  // スマホの幅で、隠れていた本流が出た（スレッドの列を閉じた）。隠れている間は大きさがなく、移った先を真ん中に出せていない。
-  // 人がまだスクロールしていなければ、出し直す（F-19「スマホの幅でスレッドの列を出している間」）。
-  useLayoutEffect(() => {
-    if (concealed || jumpNonce === 0 || jumpView === null || userScrolledRef.current) {
-      return
-    }
-    showJumpTarget()
-    // 隠れていたのが出たときだけ動かす。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [concealed])
-  // 画像などがあとから読めて高さが変わっても、人がスクロールするまでは、移った先を見える所に保つ。
-  useEffect(() => {
-    const list = listRef.current
-    if (list === null || jumpNonce === 0) {
-      return
-    }
-    const onLoad = () => {
-      if (!userScrolledRef.current) {
-        showJumpTarget()
-      }
-    }
-    // 画像・動画の load は外へ伝わらないので、捕まえる側（capture）で受ける。
-    list.addEventListener('load', onLoad, true)
-    list.addEventListener('loadedmetadata', onLoad, true)
-    return () => {
-      list.removeEventListener('load', onLoad, true)
-      list.removeEventListener('loadedmetadata', onLoad, true)
-    }
-  }, [jumpNonce, showJumpTarget])
+  // スマホの幅で隠れていた本流が出た時・画像があとから読めた時は、保つしくみが ResizeObserver で受けて保つ
+  // （隠れている間は手順 1 で待ち、出たら覚えていた部品へ戻す＝N35）。
   // 見つからないの文を「閉じる」。フォーカスはメッセージの枠へ（F-19・Q-241）。
   function closeMissing() {
     setJumpView((prev) => (prev === null ? prev : { ...prev, missing: false }))
     // 0 件の会話では、枠が Tab の止まり場所でない。入力欄（なければ会話の名前）へ。
     focusListOrNext()
   }
-
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (list === null || messages === null) {
-      return
-    }
-    const anchor = anchorRef.current
-    if (anchor !== null) {
-      // 古い分を上に足した。足した分の高さだけ下へずらして、見ていたメッセージを同じ場所に残す。
-      anchorRef.current = null
-      list.scrollTop = anchor.scrollTop + (list.scrollHeight - anchor.scrollHeight)
-    } else if (stickToBottomRef.current) {
-      list.scrollTop = list.scrollHeight
-    }
-    // 薄いメッセージが出た・変わったときも、一番下を見ている人には、見えるところまで送る。
-  }, [messages, shownOutbox])
 
   // ---- 既読にする（F-41「既読になるとき」。Q-152・Q-153） ----
   // 本流の列で、見ている（isWatching）ときに、出し終えた番号（2 つの読み込みの小さいほう）までを既読にする。
@@ -2741,45 +2911,43 @@ export function MessagePane({
     if (parentId !== null || stateRef.current.status !== 'ready' || !isWatching()) {
       return
     }
-    const seq = Math.min(seenAfterRef.current, seenChangesRef.current)
+    // 既読にするのは描いた行まで（隠している新着は、描いて見えるまで既読にしない。ほかの端末の未読を消さないため。N30）。
+    const drawnUpTo = cutRef.current ?? Infinity
+    const seq = Math.min(seenAfterRef.current, seenChangesRef.current, drawnUpTo)
     if (seq <= 0) {
       return
     }
     readUpToRef.current = Math.max(readUpToRef.current, seq)
     markRead(workspaceId, conversationId, seq)
   }
-  const checkReadRef = useRef(checkRead)
   useLayoutEffect(() => {
     checkReadRef.current = checkRead
+    decideLineRef.current = decideUnreadLine
   })
   // 一覧が出た・出し終えた番号が進んだ・送れなかった既読をもう一度送ってよくなったときに、確かめる。
-  // 画面を書き換えて、一番下へ送ったあと（上の useLayoutEffect のあと）に動く。
-  // スレッドの列を閉じて、本流が見えるようになったときも（concealed）。
+  // 画面を書き換えて、保つしくみが位置を決めたあと（上の useLayoutEffect のあと）に動く。
+  // 見ているかは、今の本当の位置で決める（isWatching。隠れた列は clientHeight が 0 なので見ていない）。
+  // 隠れていた列が出たときは、保つしくみの「出た」からも確かめる（onShown）。
+  // 隠していた行を描いた（cut が変わった）ときも確かめる（描いた行まで既読にする＝N30）。
   useEffect(() => {
-    // 途中でなくなった（開いたらもう最新まで出ていた・読み足しで届いた）のに、人がまだスクロールしていないと、
-    // 「一番下を見ている」の印が立たない。中身が枠より短くスクロールできないときは、いつまでも立たず既読にならない。
-    // 今の位置で一番下が見えているかを計り直す（F-19「既読」。移った先を真ん中に出していて一番下が見えていなければ、立てない）。
-    const list = listRef.current
-    // 隠れている（スマホの幅でスレッドの列を代わりに出している）間は、大きさがなく、いつも「一番下」と計れてしまうので計らない
-    // （出たときに、移った先を真ん中に出し直してから、人のスクロールで決まる）。
-    if (list !== null && !concealed && list.clientHeight > 0 && !flags.middle && !stickToBottomRef.current) {
-      const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
-      if (fromBottom < STICK_TO_BOTTOM_PX) {
-        stickToBottomRef.current = true
-      }
-    }
     checkReadRef.current()
-  }, [state, seenVersion, retryTick, concealed, flags])
+  }, [state, seenVersion, retryTick, concealed, flags, cutState])
   // タブに戻った・窓にフォーカスが戻ったときにも、確かめる（見ていない間に届いた分を、戻ったときに既読にする）。
   useEffect(() => {
     if (parentId !== null) {
       return
     }
-    const onChange = () => checkReadRef.current()
+    // 見なくなった時（フォーカスが外れた・タブが隠れた）は、既読にならなかった新着に線を引く（候補が残っている時だけ。Q-463）。
+    const onChange = () => {
+      checkReadRef.current()
+      decideLineRef.current()
+    }
     window.addEventListener('focus', onChange)
+    window.addEventListener('blur', onChange)
     document.addEventListener('visibilitychange', onChange)
     return () => {
       window.removeEventListener('focus', onChange)
+      window.removeEventListener('blur', onChange)
       document.removeEventListener('visibilitychange', onChange)
     }
   }, [parentId])
@@ -2804,7 +2972,7 @@ export function MessagePane({
       return
     }
     if (inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
     } else {
       onFocusHeading()
     }
@@ -2825,7 +2993,7 @@ export function MessagePane({
       return
     }
     if (inputRef.current !== null) {
-      inputRef.current.focus()
+      focusNoScroll(inputRef.current)
     } else {
       onFocusHeading()
     }
@@ -2834,10 +3002,10 @@ export function MessagePane({
   // 「ここから未読」の線を前に引くメッセージ（Q-159）：線の番号より後の、ほかの人の、消されていない最初のメッセージ。
   const hasOlderNow = state.status === 'ready' && state.hasOlder
   const unreadLineBefore = useMemo(() => {
-    if (parentId !== null || unreadLineAfter === null || messages === null) {
+    if (parentId !== null || unreadLineAfter === null || shownMessages === null) {
       return null
     }
-    const index = messages.findIndex((m) => m.seq > unreadLineAfter && m.userId !== user.id && !m.deleted)
+    const index = shownMessages.findIndex((m) => m.seq > unreadLineAfter && m.userId !== user.id && !m.deleted)
     if (index < 0) {
       return null
     }
@@ -2845,14 +3013,14 @@ export function MessagePane({
     // 本当の最初の未読がもっと上にあるかもしれない。まちがった場所に引かず、古い分を読んで最初の未読が出てきたら、
     // そこに引く（Q-159。未読が 50 件以上あるとき・途中を出しているとき）。一番古い行が自分の発言・消されたものでも同じ
     // （その行は線の候補にならないので、候補の位置だけで見ると、本当の最初の未読より下に引いてしまう。F-19）。
-    if (hasOlderNow && messages[0].seq > unreadLineAfter) {
+    if (hasOlderNow && shownMessages[0].seq > unreadLineAfter) {
       return null
     }
-    return messages[index].id
-  }, [parentId, unreadLineAfter, messages, user.id, hasOlderNow])
+    return shownMessages[index].id
+  }, [parentId, unreadLineAfter, shownMessages, user.id, hasOlderNow])
   const rows = useMemo(
-    () => (messages === null ? [] : toRows(messages, unreadLineBefore)),
-    [messages, unreadLineBefore],
+    () => (shownMessages === null ? [] : toRows(shownMessages, unreadLineBefore)),
+    [shownMessages, unreadLineBefore],
   )
 
   // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
@@ -3039,7 +3207,8 @@ export function MessagePane({
           type="button"
           className="secondary"
           onClick={() => void loadNewer()}
-          aria-disabled={state.newer === 'loading' ? true : undefined}
+          // 最新への読み直し中も押せない（読み直しが終われば、その一覧に置きかわる）。理由は下の文に出す。
+          aria-disabled={state.newer === 'loading' || latestLoad === 'loading' ? true : undefined}
         >
           {state.newer === 'loading'
             ? '読み込んでいます…'
@@ -3047,8 +3216,19 @@ export function MessagePane({
               ? 'もう一度試す'
               : 'さらに新しいメッセージを読み込む'}
         </button>
+        {latestLoad === 'loading' && (
+          <p role="status" className="sub">
+            最新のメッセージを読み込んでいる間は押せません。
+          </p>
+        )}
       </li>
     ) : null
+
+  // 「新しいメッセージ ↓」を出すか：隠す間（cut がある）で、隠している後ろに削除済みでない行があり、枠が見えている。
+  // {bottom} の頼みを待っている間は、もうすぐ一番下へ行くので出さない（fixlist 4）。
+  // 捨てた知らせを読むのは、知らせた時と同じ一覧のまま、途中を出している間だけ（レビューの指摘 3）。
+  const newerNoteShown = newerNote !== null && newerNote === flags.listGen && state.status === 'ready' && state.hasNewer
+  const showNewNotice = cutState !== null && !quietCut && !concealed && !frameHidden && messages !== null && hasHiddenReal(messages, cutState)
 
   // 「最新のメッセージへ」（途中を出している間。入力欄・「参加する」のすぐ上。F-19）。
   const latestBox =
@@ -3427,7 +3607,7 @@ export function MessagePane({
       busyFocusedRef.current = false
       if (document.activeElement === document.body || document.activeElement === null) {
         if (editInputRef.current !== null) {
-          editInputRef.current.focus()
+          focusNoScroll(editInputRef.current)
         } else {
           onFocusHeading()
         }
@@ -3596,11 +3776,7 @@ export function MessagePane({
         className="ws-messages"
         ref={listRef}
         onScroll={handleScroll}
-        // 人がスクロールした印（プログラムが動かしたスクロールと見分ける。F-19）。
-        onWheel={markUserScroll}
-        onTouchStart={markUserScroll}
-        onKeyDown={markUserScroll}
-        onPointerDown={markUserScroll}
+        // 人の入力（wheel・指・キー・ポインター）は、保つしくみが枠の要素に直接付けた聞き手で受ける（下の「保つしくみを作る」）。
         // 一覧の中のどこにフォーカスがあるかを覚える（その行が、ほかの人の操作で消えたときの行き先を決めるため。下の見張り）。
         onFocus={(e) => {
           focusedInListRef.current = e.target
@@ -3621,7 +3797,35 @@ export function MessagePane({
             ? { tabIndex: -1 }
             : {})}
       >
-        {content}
+        {/* 中身の箱（K0）。枠は column-reverse で、この箱 1 つだけを下に置く（箱の中は、ふつうの上から下の順）。 */}
+        <div className="msg-scroll-body" ref={scrollBodyRef}>
+          {content}
+        </div>
+      </div>
+      {/*
+        「新しいメッセージ ↓」の知らせ（L-69・Q-486）：上を読んでいる間に一番下に足された、ほかの人の行を描かずに知らせる。
+        枠のすぐあと（入力欄の前）に、高さ 0 の入れ物を置き、ボタンは枠の下の端に重ねて浮かべる（会話の並びの大きさを変えない）。
+        読み上げの場所（role="status"）は文より先に置き、中身の文だけを出し入れする（出た時に 1 回読む）。
+        押した新しい分を、押したあとに動かしたのでやめた時の知らせも、ここで読む（Q-487）。
+      */}
+      <div className="msg-new-wrap">
+        <p role="status" className="visually-hidden">
+          {showNewNotice ? '新しいメッセージがあります。' : ''}
+          {newerNoteShown ? '読み込みをやめました。もう一度押せます' : ''}
+        </p>
+        {showNewNotice && (
+          <button
+            type="button"
+            className="msg-new-notice"
+            ref={newNoticeRef}
+            onClick={() => {
+              // 一番下へ行き、隠していた行を描く（人が押した＝press。待ちを解いてその場で書く）。
+              keepViewRef.current?.followBottom('press')
+            }}
+          >
+            新しいメッセージ ↓
+          </button>
+        )}
       </div>
       {latestBox}
       {canWrite && !joined && (
@@ -3847,9 +4051,6 @@ function JoinBox({
 // 幅の決まりは lib/narrow.ts の 1 か所。
 const isNarrowScreen = isNarrowNow
 
-// 入力欄の高さの上限。これより長い文は、入力欄の中でスクロールする。
-const COMPOSER_MAX_HEIGHT_PX = 200
-
 // @channel の確かめを出す、チャンネルの人数の下限（A-10・Q-171）。
 const channelConfirmMin = 6
 
@@ -3924,7 +4125,7 @@ function Composer({
   // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
   const caretRef = useRef<number | null>(null)
   // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったとき（Q-335）。
-  const armComposerRescue = useFocusRescue(() => inputRef.current?.focus())
+  const armComposerRescue = useFocusRescue(() => focusNoScroll(inputRef.current))
 
   // 選んだ（emoji）・閉じた（emoji は null。reason は閉じた理由）。
   function pickEmoji(emoji: string | null, reason: PickerCloseReason | null) {
@@ -3941,7 +4142,7 @@ function Composer({
       return
     }
     if (refocus) {
-      input.focus()
+      focusNoScroll(input)
     } else if (reason === 'outside') {
       // 押す操作が終わったあと、フォーカスがどこにもないときだけ戻す（pickerClose.ts の refocusAfterOutsidePress）。
       refocusAfterOutsidePress(() => {
@@ -3973,16 +4174,6 @@ function Composer({
     caretRef.current = null
     // カーソルは、入れた絵文字の後ろ。
     input.setSelectionRange(caret, caret)
-  }, [body, inputRef])
-
-  // 文の長さに合わせて、入力欄の高さを広げる（1 行から、上限まで）。
-  useLayoutEffect(() => {
-    const input = inputRef.current
-    if (input === null) {
-      return
-    }
-    input.style.height = 'auto'
-    input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
   }, [body, inputRef])
 
   // 送れないとき：送っている・ログアウトの途中・アップロードが終わっていない・本文も添付も空（F-11・F-16「送る前」）。
@@ -4094,16 +4285,19 @@ function Composer({
         initialFocus="cancel"
         onAct={() => {
           // 1 回だけ送る（2 回押しても、閉じたあとは押せない）。入力欄へは、閉じる前にその場で移す（入力欄はいつも画面にある）。
-          inputRef.current?.focus()
+          focusNoScroll(inputRef.current)
           setConfirmChannel(false)
           onSend()
         }}
         onClose={closeConfirm}
         returnFocus={() => inputRef.current}
         // 同じ会話のまま移って閉じ、行き場がなくなったら入力欄へ（確かめを開いた所。Q-335）。
-        onMoveFocusLost={() => inputRef.current?.focus()}
+        onMoveFocusLost={() => focusNoScroll(inputRef.current)}
       />
       <div className="composer-row">
+        {/* 入力欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
+            JS で高さを書かないので、打っている間にカーソル・変換中の文字・欄の中の位置が動かない。上限は CSS の max-height。 */}
+        <div className="grow-wrap" data-value={body}>
         <textarea
           ref={inputRef}
           aria-label={label}
@@ -4131,6 +4325,7 @@ function Composer({
           readOnly={locked}
           placeholder={placeholder}
         />
+        </div>
         <button
           type="button"
           className="secondary composer-emoji"
@@ -4147,7 +4342,7 @@ function Composer({
               // 部品の中にあったフォーカスが行き場をなくすため）。
               const button = e.currentTarget
               setEmojiAnchor(null)
-              button.focus()
+              focusNoScroll(button)
               return
             }
             setEmojiAnchor(e.currentTarget)

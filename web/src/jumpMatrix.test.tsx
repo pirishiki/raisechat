@@ -377,6 +377,16 @@ async function makeScene(m: Mode, l: LName, r: RName, o: SceneOpts = {}) {
   }
 }
 
+// 新しい分を押して最新まで届いた時、人は上を読んでいる（一番下ではない）。待つ間に届いた行は描かず
+// 「新しいメッセージ ↓」で知らせ（K10・X-4）、押すと出る。待つ間の発言が落ちないことを見る。
+async function showWaitingByNotice(s: Scene, n: number): Promise<void> {
+  await waitFor(() => expect(s.qbtn(NEW_NOTICE), '待つ間の発言の知らせが出ていない').not.toBeNull())
+  expect(s.seqs()).not.toContain(n)
+  await s.user.click(s.btn(NEW_NOTICE))
+  await waitFor(() => expect(s.seqs().at(-1), '待つ間の発言が出ていない').toBe(n))
+}
+const NEW_NOTICE = '新しいメッセージ ↓'
+
 type Scene = Awaited<ReturnType<typeof makeScene>>
 
 // ---- 出来事 ----
@@ -706,11 +716,11 @@ for (const m of MODES) {
       expect(param(s.atKey)).toBe(String(A))
     })
 
-    it(`M-${T}L2E1-R2 最新まで届いた：返事のあとに取り直して、待つ間の発言が出る`, async () => {
+    it(`M-${T}L2E1-R2 最新まで届いた：返事のあとに取り直して、待つ間の発言は「新しいメッセージ ↓」で知らせ、押すと出る（K10・X-4）`, async () => {
       const s = await makeScene(m, 'L2', 'R2')
       const n = await ev1(s)
       await s.release()
-      await waitFor(() => expect(s.seqs().at(-1), '待つ間の発言が出ていない').toBe(n))
+      await showWaitingByNotice(s, n)
       expect(contiguous(s.seqs())).toBe(true)
       expect(uniq(s.seqs())).toBe(true)
       await waitNoParam(s.atKey)
@@ -1130,12 +1140,12 @@ for (const m of MODES) {
         expect(param(s.atKey)).toBe(String(A))
       })
 
-      it(`M-${T}L2E7-R2 最新まで届いた（${k}）：取り直して、待つ間の発言が出る`, async () => {
+      it(`M-${T}L2E7-R2 最新まで届いた（${k}）：取り直して、待つ間の発言は「新しいメッセージ ↓」で知らせ、押すと出る（K10・X-4）`, async () => {
         const s = await makeScene(m, 'L2', 'R2')
         const n = s.addQuiet()
         await ev7(k)
         await s.release()
-        await waitFor(() => expect(s.seqs().at(-1), '待つ間の発言が出ていない').toBe(n))
+        await showWaitingByNotice(s, n)
         expect(contiguous(s.seqs())).toBe(true)
         await waitNoParam(s.atKey)
       })

@@ -9,7 +9,6 @@ import {
   isAbove,
   isBelow,
   LATEST_URL,
-  PANE,
   back,
   channelDeleted410,
   down,
@@ -95,19 +94,20 @@ it('J25・J32 人が変わった（409）：通信のせいにしない（「読
 // ======================================================================
 
 describe('B 新しい側を読み足す', () => {
-  it('J20 人が下へスクロールして一番下から 80px 以内：?after= で 50 件足す。見ていた所は動かない（一番下へ貼り付けない）', async () => {
+  it('J20 人が下へスクロールして一番下から 80px 以内まで来ても、?after= は読まない（新しい分はボタンを押した時だけ。Q-485）。押すと 50 件足す', async () => {
     const w = makeJumpWorld({ count: 300 })
+    const user = userEvent.setup()
     await openAt('/w/3/c/7?at=150')
     await waitMainRow(150)
-    // 81px はまだ読まない。
-    humanScroll(frame(), 81)
-    await settleFor(60)
+    for (const d of [81, 80, 10, 0]) {
+      humanScroll(frame(), d)
+      await settleFor(30)
+    }
     expect(w.afterCount()).toBe(0)
-    humanScroll(frame(), 80)
+    await expectIds(span(125, 174))
+    await user.click(mainButton(J.NEWER))
     await expectIds(span(125, 224))
     expect(w.queries().filter((q) => q.startsWith('after='))).toEqual(['after=174'])
-    // 数えるのは、いま出ている会話の列への書き込みだけ（先に開いた別の会話の列は、ふつうに一番下を見せてよい）。
-    expect(ctx.guard.tops.filter((t) => t.el === frame()).every((t) => t.value < PANE.bottom)).toBe(true)
     expect(mainButton(J.NEWER)).toBeInTheDocument()
   })
 
@@ -162,7 +162,7 @@ describe('B 新しい側を読み足す', () => {
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
-  it('J23 読み足したあと届いた新しい発言は、ふつうに足す（知らせで取り直す）', async () => {
+  it('J23 読み足したあと届いた新しい発言は、知らせで取り直す。人は上を読んでいるので描かず「新しいメッセージ ↓」で知らせ、押すと足す（K10・X-4）', async () => {
     const w = makeJumpWorld({ count: 200 })
     const user = userEvent.setup()
     await openAt('/w/3/c/7?at=150')
@@ -174,6 +174,9 @@ describe('B 新しい側を読み足す', () => {
     const { connect, push } = await import('./test/unreadWorld.tsx')
     await connect()
     push({ type: 'message', workspace_id: 3, conversation_id: 7, seq: 201 })
+    const notice = await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    await expectIds(span(125, 200))
+    await user.click(notice)
     await expectIds(span(125, 201))
   })
 
