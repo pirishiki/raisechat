@@ -16,6 +16,7 @@ import { resetGoneWorkspaces } from '../lib/goneWorkspaces.ts'
 import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
 import { resetLongPressForTest } from '../lib/longPress.ts'
 import { forgetOpenPartsForTest, openPartCount } from '../lib/outsidePress.ts'
+import { installFrameSize, removeFrameSize } from './frameSize.ts'
 
 // 本物のブラウザーと同じく、inert の中の要素は focus() しても何も起きず、押しても届かない（U-05 ⑥・Q-336）。
 // テストの環境（jsdom）は inert を扱わないので、置き換えないと、窓がまだ画面にある間に後ろのボタンへ focus() する誤り
@@ -39,6 +40,8 @@ beforeEach(() => {
   // 本物の乱数のままだと、テストが時間で待つことになる（Q-276）。Math.random は差しかえない（つなぎ直しの待ちも使うため）。
   // ずらす長さを確かめるテスト（unread.jitter*.test.tsx）だけ、test/jitterWorld.tsx の setJitter で自分で決める。
   setUnreadJitterForTest(() => 0)
+  // 会話の枠の高さ（jsdom は 0 と答える＝隠れていると読まれる）を、見えている枠だけ 500 にする（frameSize.ts）。
+  installFrameSize()
 })
 
 // テストが終わるたびに、出した画面を片づける（次のテストに前の画面が残らないように）。
@@ -49,6 +52,7 @@ afterEach(() => {
   cleanup()
   // ずらす長さを決める関数を、本物に戻す（次のテストに、テストが決めた長さを持ちこさない。Q-422）。
   setUnreadJitterForTest(null)
+  removeFrameSize()
   // 片づけで付いた、フォーカスを見出しへ移す見張り（App.tsx の BeforeRebuild）を、次のテストに持ちこさない。
   cancelScreenTopRescueForTest()
   // sessionStorage に書けなかったときにページの中に覚えた書きかけを、次のテストに持ちこさない。

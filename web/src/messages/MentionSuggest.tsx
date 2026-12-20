@@ -1,3 +1,4 @@
+import { focusNoScroll } from '../lib/focusFrame.ts'
 // @ の候補（機能定義書の F-18「@ユーザー名」、画面設計書 S-05「@ の候補」）。
 //
 // 入力欄で「@」に続けて打つと、入力欄のすぐ上に候補の一覧を出す。上下のキーで選び、Enter か Tab で決める。
@@ -208,7 +209,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     openStartRef.current = null
     setQuery(null)
     onInsert(body.slice(0, query.start) + inserted + body.slice(caret))
-    input?.focus()
+    focusNoScroll(input)
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {

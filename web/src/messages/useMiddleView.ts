@@ -298,8 +298,6 @@ export function useMiddleLoads({
   flags,
   loadPage,
   abortRef,
-  listRef,
-  anchorRef,
   takeParent,
   mergeKnown,
   noteSeen,
@@ -311,7 +309,7 @@ export function useMiddleLoads({
   countsUnreadRef,
   readUpToRef,
   setUnreadLineAfter,
-  stickToBottomRef,
+  followBottomRef,
   staleRef,
   refreshNew,
   refreshNewRef,
@@ -326,9 +324,6 @@ export function useMiddleLoads({
   loadPage: LoadPage
   // この画面が消えたら、出している呼び出しを全部やめる合図。
   abortRef: RefObject<AbortController | null>
-  listRef: RefObject<HTMLDivElement | null>
-  // 古い分を上に足す前の、スクロールの位置（足したあとに、見ていた所を動かさないため）。
-  anchorRef: { current: { scrollHeight: number; scrollTop: number } | null }
   takeParent: (incoming: Message | null) => void
   mergeKnown: (current: Message[], incoming: Message[]) => Message[]
   noteSeen: (which: 'after' | 'changes' | 'both', lastSeq: number | null) => void
@@ -340,7 +335,8 @@ export function useMiddleLoads({
   countsUnreadRef: { current: boolean }
   readUpToRef: { current: number }
   setUnreadLineAfter: Dispatch<SetStateAction<number | null>>
-  stickToBottomRef: { current: boolean }
+  // 一番下へ（K4）。人が押した「最新のメッセージへ」は press、送ったあとの自動・再試行のタイマーは auto。
+  followBottomRef: { current: (cause: 'press' | 'auto') => void }
   staleRef: RefObject<() => void>
   refreshNew: () => Promise<void>
   refreshNewRef: RefObject<() => Promise<void>>
@@ -375,10 +371,7 @@ export function useMiddleLoads({
         return
       }
       if (result.ok) {
-        const list = listRef.current
-        if (list !== null) {
-          anchorRef.current = { scrollHeight: list.scrollHeight, scrollTop: list.scrollTop }
-        }
+        // 古い分は上に足される。会話の枠は column-reverse（起点が一番下）なので、見ている所は動かない（K0）。
         const { messages, hasOlder, parent } = result.data
         if (parent !== undefined) {
           takeParent(parent)
@@ -395,7 +388,7 @@ export function useMiddleLoads({
       // 画面が消えてやめたときは、見た目を変えない。待つ間に最新を読み直していたら、endPage が何もしない。
       flags.endPage('older', gen, isAbortError(err) ? null : 'error')
     }
-  }, [stateRef, flags, abortRef, loadPage, listRef, anchorRef, takeParent, mergeKnown])
+  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown])
 
   // 読み足し・最新の読み直しが、通信ではなく、会話が読めなくなった理由で断られた。
   // 開いている会話のほかの読み込みと同じ出し方にする（F-11「読み込めなかったとき」。F-19）。
@@ -590,7 +583,6 @@ export function useMiddleLoads({
         if (parent !== undefined) {
           takeParent(parent)
         }
-        stickToBottomRef.current = true
         setJumpView(null)
         flags.setLatest('idle')
         flags.replaceList({
@@ -601,6 +593,8 @@ export function useMiddleLoads({
           hasNewer: false,
           newer: 'idle',
         })
+        // 一覧を入れてから一番下へ（K4）。人が押した「最新のメッセージへ」は press（その場で）、自動は auto（動きが止まってから）。
+        followBottomRef.current(focusList ? 'press' : 'auto')
         settleJump()
         if (focusList) {
           setFocusListSoon((n) => n + 1)
@@ -638,7 +632,7 @@ export function useMiddleLoads({
       setUnreadLineAfter,
       changeCursorRef,
       takeParent,
-      stickToBottomRef,
+      followBottomRef,
       setJumpView,
       knownRef,
       settleJump,

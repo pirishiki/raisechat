@@ -400,7 +400,8 @@ describe('届いたメッセージとスクロール（F-11「届き方」）', 
   // jsdom は、大きさもスクロールも計算しない。スクロールする枠（会話のメッセージ）の大きさと位置を、テストが決める。
   const SCROLL_HEIGHT = 1000
   const CLIENT_HEIGHT = 200
-  const BOTTOM = SCROLL_HEIGHT - CLIENT_HEIGHT
+  // 枠は column-reverse なので、一番下は scrollTop 0。
+  const BOTTOM = 0
 
   let scrollIntoView: ReturnType<typeof vi.fn>
 
@@ -413,10 +414,11 @@ describe('届いたメッセージとスクロール（F-11「届き方」）', 
     Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
   })
 
-  // スクロールの枠を、決めた大きさ・位置にする。scrollTo が呼ばれたら、その位置にする。
+  // スクロールの枠を、決めた大きさ・位置にする。scrollTo が呼ばれたら、その位置にする。書いた値はすべて覚える。
   function stubScroller(top: number) {
     const region = screen.getByRole('region', { name: '会話のメッセージ' })
     let scrollTop = top
+    const writes: number[] = []
     const scrollTo = vi.fn((arg?: ScrollToOptions | number) => {
       scrollTop = typeof arg === 'object' && arg !== null ? (arg.top ?? scrollTop) : scrollTop
     })
@@ -426,18 +428,28 @@ describe('届いたメッセージとスクロール（F-11「届き方」）', 
       configurable: true,
       get: () => scrollTop,
       set: (value: number) => {
+        writes.push(value)
         scrollTop = value
       },
     })
     Object.defineProperty(region, 'scrollTo', { configurable: true, value: scrollTo })
     // 本物のブラウザでは、スクロールすると合図（scroll）が出る。画面は、それで「今どこを見ているか」を知る。
+    // 枠はまず一番下で見えるようになる（jsdom の大きさ 0＝隠れている、から出た）。そのあと人が top まで動かす（ホイール → 位置 → 合図）。
+    scrollTop = 0
     fireEvent.scroll(region)
+    if (top !== 0) {
+      fireEvent.wheel(region, { deltaY: -100 })
+      scrollTop = top
+      fireEvent.scroll(region)
+    }
+    writes.length = 0
+    scrollTo.mockClear()
     scrollIntoView.mockClear()
     return {
       top: () => scrollTop,
-      // 「下へ送った」と言えるか：位置が一番下になった・scrollTo や scrollIntoView が呼ばれた、のどれか。
-      movedDown: () => scrollTop === SCROLL_HEIGHT || scrollTo.mock.calls.length > 0 || scrollIntoView.mock.calls.length > 0,
-      touched: () => scrollTop !== top || scrollTo.mock.calls.length > 0 || scrollIntoView.mock.calls.length > 0,
+      touched: () => scrollTop !== top || writes.length > 0 || scrollTo.mock.calls.length > 0 || scrollIntoView.mock.calls.length > 0,
+      // 一番下（v）以外へ動かしたか。
+      wroteOtherThan: (v: number) => writes.some((w) => w !== v) || scrollTo.mock.calls.length > 0 || scrollIntoView.mock.calls.length > 0,
     }
   }
 
@@ -454,26 +466,28 @@ describe('届いたメッセージとスクロール（F-11「届き方」）', 
 
   it('古いところを読んでいる人（一番下でない）は、新しいメッセージが届いても、位置が動かない', async () => {
     await setup()
-    const scroller = stubScroller(100)
+    // 枠は column-reverse（K0）：一番下が 0、上へ行くほど負。一番下から 100px 上を読んでいる。
+    const scroller = stubScroller(-100)
 
     push(notice(3))
     await expectSeqs([1, 2, 3])
     await settle()
 
     expect(scroller.touched()).toBe(false)
-    expect(scroller.top()).toBe(100)
+    expect(scroller.top()).toBe(-100)
   })
 
-  it('一番下を見ている人は、新しいメッセージが見えるところ（一番下）へ送られる', async () => {
+  it('一番下を見ている人は、新しいメッセージが届いても一番下のまま（上へ戻さない）', async () => {
     await setup()
     const scroller = stubScroller(BOTTOM)
 
     push(notice(3))
     await expectSeqs([1, 2, 3])
+    await settle()
 
-    await waitFor(() => expect(scroller.movedDown()).toBe(true))
-    // 上へは戻さない。
-    expect(scroller.top()).toBeGreaterThanOrEqual(BOTTOM)
+    // 一番下についていくのは column-reverse の起点の働き（アプリは書かなくてよい）。書いたとしても 0（一番下）だけ。
+    expect(scroller.top()).toBe(BOTTOM)
+    expect(scroller.wroteOtherThan(BOTTOM)).toBe(false)
   })
 })
 

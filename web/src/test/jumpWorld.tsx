@@ -454,8 +454,8 @@ export type ScrollGuard = {
 
 const protoOf = Element.prototype as unknown as Record<string, unknown>
 
-// 会話の列の高さを、決めた値にする：scrollHeight = 5000・clientHeight = 500。一番下は scrollTop = 4500。
-export const PANE = { scrollHeight: 5000, clientHeight: 500, bottom: 4500 }
+// 会話の列の高さを、決めた値にする：scrollHeight = 5000・clientHeight = 500。枠は column-reverse（K0）なので、一番下は scrollTop = 0、上へ行くほど負（一番上は -4500）。
+export const PANE = { scrollHeight: 5000, clientHeight: 500, bottom: 0, middle: -2250 }
 
 export function guardScroll(): ScrollGuard {
   const intoView: ScrollGuard['intoView'] = []
@@ -486,13 +486,22 @@ export function guardScroll(): ScrollGuard {
   }
   protoOf.scrollIntoView = function (this: Element, arg?: unknown) {
     intoView.push({ el: this, arg })
-    if (guard.autoScroll) {
+    // 行を見える所へ出すと、枠は一番下から離れた所（ここでは真ん中＝PANE.middle）に止まる（本物の枠と同じく、一番下ではない）。
+    // 枠そのものは column-reverse で、何もしなければ一番下（scrollTop 0）にいる。
+    const region = this.closest('[role="region"]')
+    if (region !== null && region !== this) {
+      // 中身が枠より短いときは動けない（本物の枠と同じく、動ける範囲の中に止まる）。
+      const range = Math.max(0, region.scrollHeight - region.clientHeight)
+      store.set(region, Math.max(-range, PANE.middle))
+    }
+    if (guard.autoScroll && region !== null) {
       // 画面が自分で動かした結果として、scroll の出来事が出る（人は何も触っていない）。
-      store.set(this.closest('[role="region"]') ?? this, PANE.bottom)
-      const region = this.closest('[role="region"]')
-      if (region !== null) {
-        fireEvent.scroll(region)
-      }
+      // 本物のブラウザーと同じく、出来事は動かした呼び出しのあとに届く（呼び出しの中では届かない）。
+      setTimeout(() => {
+        if (region.isConnected) {
+          fireEvent.scroll(region)
+        }
+      }, 0)
     }
   }
   Object.defineProperty(Element.prototype, 'scrollTop', {

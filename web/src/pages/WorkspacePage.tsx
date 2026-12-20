@@ -1,3 +1,4 @@
+import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
@@ -473,7 +474,7 @@ function WorkspaceView({
         // スマホの幅の会話・スレッドの画面では、名前の見出しは隠れた一覧の列の中にあり、フォーカスが入らない
         // （本物のブラウザは隠れた所に移さず、行き場をなくす）。そのときは、今出ている画面の見出しへ（画面設計書 4.1）。
         if (heading.closest('[hidden]') === null) {
-          heading.focus()
+          focusNoScroll(heading)
         } else {
           focusScreenTop()
         }
@@ -718,7 +719,7 @@ function WorkspaceView({
         mainRef.current?.contains(active) === true ||
         screen?.contains(active) === true
       ) {
-        target.focus()
+        focusNoScroll(target)
       }
     } else if (stateRef.current.status === 'ready') {
       // 画面は出ているのに、その知らせがない（もう閉じられた）。印を残さない
@@ -785,17 +786,17 @@ function WorkspaceView({
   function focusScreenTop() {
     const main = mainRef.current
     if (main !== null && main.isConnected && !main.hidden) {
-      ;(mainHeadingRef.current ?? main).focus()
+      focusNoScroll(mainHeadingRef.current ?? main)
       return
     }
     const threadHeading = document.querySelector<HTMLElement>('.ws-thread h2')
     if (threadHeading !== null) {
-      threadHeading.focus()
+      focusNoScroll(threadHeading)
       return
     }
     const wsHeading = workspaceHeadingRef.current
     if (wsHeading !== null && wsHeading.isConnected) {
-      wsHeading.focus()
+      focusNoScroll(wsHeading)
       return
     }
     // 3 つともない（ワークスペースの中の「見つかりません」・退出の画面・読み込み中）：ふつうの決め方（見えている h1、なければ main）。
@@ -813,7 +814,7 @@ function WorkspaceView({
     const input = main?.querySelector<HTMLElement>('.composer textarea') ?? null
     const target = [frame, input].find((el) => el !== null && el.isConnected && el.closest('[hidden]') === null)
     if (target !== undefined && target !== null) {
-      target.focus()
+      focusNoScroll(target)
       return
     }
     focusScreenTop()
@@ -842,7 +843,7 @@ function WorkspaceView({
     // 見つからないワークスペースは、ページごと「見つかりません」の画面に替わる（新しいページの頭から進む。見張りの決まりと同じ）。
     const layout = document.querySelector('.ws-layout')
     const retryButton = [...(layout?.querySelectorAll<HTMLElement>('button') ?? [])].find((b) => b.textContent === 'もう一度試す')
-    ;(layout?.querySelector<HTMLElement>(':is(h1, h2)[tabindex="-1"]') ?? retryButton)?.focus()
+    focusNoScroll(layout?.querySelector<HTMLElement>(':is(h1, h2)[tabindex="-1"]') ?? retryButton)
   })
 
   // ---- スレッドの列（F-14） ----
@@ -869,7 +870,7 @@ function WorkspaceView({
       // 広げた。ワークスペースの一覧を開いていたら、一覧は消えるので、ワークスペースの列の今の印へ。
       if (switcherOpenRef.current) {
         switcherOpenRef.current = false
-        document.querySelector<HTMLElement>('.ws-rail [aria-current="page"]')?.focus()
+        focusNoScroll(document.querySelector<HTMLElement>('.ws-rail [aria-current="page"]'))
         return
       }
       // 「←」（広い幅にはない）にフォーカスがあるまま広げた：「←」が消えて行き場をなくすので、今出ている画面の見出しへ
@@ -880,7 +881,7 @@ function WorkspaceView({
         const threadHeading = document.querySelector<HTMLElement>('.ws-thread h2')
         const wasInThread = lastFocusRef.current?.getAttribute('aria-label') === '会話へ戻る'
         if (wasInThread && threadHeading !== null) {
-          threadHeading.focus()
+          focusNoScroll(threadHeading)
         } else {
           focusScreenTop()
         }
@@ -1024,7 +1025,7 @@ function WorkspaceView({
       if (convId === conversationId && messageId === threadId) {
         // もう開いているスレッド。場所は変わらず、列も作り直さないので、ここで返信の入力欄（なければ列の見出し）へ移す。
         const pane = document.querySelector('.ws-thread')
-        ;(pane?.querySelector<HTMLElement>('.composer textarea') ?? pane?.querySelector<HTMLElement>('h2'))?.focus()
+        focusNoScroll(pane?.querySelector<HTMLElement>('.composer textarea') ?? pane?.querySelector<HTMLElement>('h2'))
         return
       }
       // 履歴に足すのは、スレッドを開いていないときだけ。別のスレッドへ移るときは置き換える
@@ -1167,7 +1168,7 @@ function WorkspaceView({
       (el) => el.closest('[hidden]') === null,
     )
     if (twin !== undefined) {
-      twin.focus()
+      focusNoScroll(twin)
       return
     }
     // 見えている同じ部品がない（例：会話の場所で読み込みが終わった。名前のボタンは、隠れた一覧の列の中）。
@@ -1236,7 +1237,7 @@ function WorkspaceView({
         .flatMap((n) => [...n.querySelectorAll<HTMLAnchorElement>('ul > li > a')])
         .find((a) => a.getAttribute('href') === last.href)
       if (same !== undefined) {
-        same.focus()
+        focusNoScroll(same)
         return
       }
       // 本当に消えた（チャンネルが消された・プライベートを抜けた）：このあと全員のチャンネルへ移るので、
@@ -1256,7 +1257,7 @@ function WorkspaceView({
     // 同じ番目＝消えた行の次の行。末尾だったなら、最後の行＝前の行。1 つもなければ、まとまりの見出し
     // （nav の最初の見出し＝「チャンネル」「ダイレクトメッセージ」）。
     const next = rows[Math.min(Math.max(last.index, 0), rows.length - 1)] ?? nav.querySelector<HTMLElement>('h2')
-    next?.focus()
+    focusNoScroll(next)
   })
   // フォーカスのあった知らせの文が、画面ごと消えた・隠れたとき、同じ知らせの、今見えている枠へ移す（画面設計書 4.4）。
   // スマホの幅では、知らせの枠は今出ている画面の一番上にあるので、画面が替わると、枠も別の所に作り直される。
@@ -1279,7 +1280,7 @@ function WorkspaceView({
     if (again === undefined) {
       return false
     }
-    again.focus()
+    focusNoScroll(again)
     return true
   }, [])
   useLayoutEffect(() => {
@@ -1321,7 +1322,7 @@ function WorkspaceView({
     const region = root?.querySelector<HTMLElement>('.ws-messages[tabindex]')
     const input = root?.querySelector<HTMLElement>('.composer textarea')
     const next = button ?? region ?? input ?? mainHeadingRef.current ?? root
-    next?.focus()
+    focusAndReveal(next)
   })
 
   // ---- 場所が替わって、フォーカスのあったものが消えたとき（F-11「押したものが消えるとき」） ----
@@ -1342,7 +1343,7 @@ function WorkspaceView({
       if (conversationId === null && !searching && (lost || hidden)) {
         // 一覧の画面に戻った（「←」・ブラウザの「戻る」）。今まで開いていた会話の一覧の行へ（なければ、ワークスペースの名前の見出しへ）。
         const row = prevConv === null ? null : document.querySelector<HTMLElement>(`.ws-list a[href="/w/${workspaceId}/c/${prevConv}"]`)
-        ;(row ?? workspaceHeadingRef.current)?.focus()
+        focusNoScroll(row ?? workspaceHeadingRef.current)
         return
       }
       if (hidden) {
@@ -1362,10 +1363,10 @@ function WorkspaceView({
     }
     const mainSection = mainRef.current
     if (mainSection !== null && !mainSection.hidden) {
-      ;(mainHeadingRef.current ?? mainSection).focus()
+      focusNoScroll(mainHeadingRef.current ?? mainSection)
     } else {
       // スマホの幅で、会話の列が隠れて、スレッドの列だけが出ているときは、スレッドの見出しへ。
-      document.querySelector<HTMLElement>('.ws-thread h2')?.focus()
+      focusNoScroll(document.querySelector<HTMLElement>('.ws-thread h2'))
     }
     // 場所が替わったときだけ動かす。conversationId・searching は場所といっしょに変わり、workspaceId はこの部品の中で変わらない。
     // narrow（幅）が変わったときのフォーカスは、別の処理（画面設計書 4.6）が受け持つ。ここで幅の変化にも動くと、
@@ -1504,11 +1505,11 @@ function WorkspaceView({
       return
     }
     startDmReturnRef.current = false
-    startDmButtonRef.current?.focus()
+    focusNoScroll(startDmButtonRef.current)
   }, [startDmOpen])
   // 同じ画面のまま画面ごと移って窓が閉じ（U-05 ④）、窓の中にあったフォーカスの行き場がなくなったら「+」へ（開いたボタン。Q-335）。
   // 移った先の画面がフォーカスを置いていたら、取り上げない。
-  const armStartDmRescue = useFocusRescue(() => startDmButtonRef.current?.focus())
+  const armStartDmRescue = useFocusRescue(() => focusNoScroll(startDmButtonRef.current))
   // DM を開けた（窓・札の「メッセージを送る」）。その DM へ移り、入力欄へフォーカスを置き、一覧を読み直す。
   // 新しい DM は、読み直しが返るまで一覧にない。その間は会話の列が出ず、閉じた窓・札にあったフォーカスの行き場がない
   // （そのすき間にキーを押すと、打った文字がどこにも入らない）。相手はもう分かっているので、一覧の先頭に先に入れて、
@@ -2074,7 +2075,7 @@ function WorkspaceView({
             mentionScope={{ kind: 'channel', name: conversation.name, memberCount: conversation.memberCount }}
             // オーナーは、チャンネルのほかの人のメッセージも消せる（A-01）。DM では false を渡す（下）。
             canDeleteOthers={current.isOwner}
-            onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
+            onFocusHeading={() => focusNoScroll(mainHeadingRef.current ?? mainRef.current)}
             onChannelsStale={load}
             onOpenThread={(messageId, from) => openThread(conversation.id, messageId, from)}
             // 開いているスレッドの分の「行き場のなくなった文」は、その列が出す（本流には、閉じたスレッドの分を出す。Q-125）。
@@ -2106,7 +2107,7 @@ function WorkspaceView({
             canDeleteOthers={false}
             dmPartnerGone={!dm.partner.active}
             mentionScope={{ kind: 'dm', partner: dm.partner }}
-            onFocusHeading={() => (mainHeadingRef.current ?? mainRef.current)?.focus()}
+            onFocusHeading={() => focusNoScroll(mainHeadingRef.current ?? mainRef.current)}
             onChannelsStale={load}
             onOpenThread={(messageId, from) => openThread(dm.id, messageId, from)}
             openThreadId={threadId}
@@ -2153,7 +2154,7 @@ function WorkspaceView({
             className="secondary"
             onClick={() => {
               // このボタンは、押すと消える。フォーカスを、会話の列へ移す。
-              mainRef.current?.focus()
+              focusNoScroll(mainRef.current)
               setProbe(null)
               setProbeCount((n) => n + 1)
             }}
@@ -2485,9 +2486,9 @@ function ConversationHeader({
     const target = focusAfterRef.current
     focusAfterRef.current = null
     if (target === 'leave') {
-      leaveButtonRef.current?.focus()
+      focusNoScroll(leaveButtonRef.current)
     } else if (target === 'members') {
-      membersButtonRef.current?.focus()
+      focusNoScroll(membersButtonRef.current)
     } else if (
       target === null &&
       // 窓（メンバー）が開いている間は、窓が自分でフォーカスを守る。
@@ -2498,7 +2499,7 @@ function ConversationHeader({
       // フォーカスのあったボタンが、押していないのに消えた（ほかのタブで抜けた・一覧を読み直したら入っていなかった）。
       // 行き場をなくさないように、会話の名前へ移す。
       focusInsideRef.current = false
-      headingRef.current?.focus()
+      focusNoScroll(headingRef.current)
     }
   })
 
@@ -2547,7 +2548,7 @@ function ConversationHeader({
           setConfirming(false)
           setNotice('チャンネルから抜けました。')
           // 押したボタンは、このあと消える。フォーカスを、会話の名前へ移す。
-          headingRef.current?.focus()
+          focusNoScroll(headingRef.current)
         }
         return
       }
@@ -2695,7 +2696,7 @@ function WorkspaceRail({ currentId }: { currentId: number }) {
     const nav = navRef.current
     // 開いているワークスペースの印。一覧になければ（やめた・キックされた）、最初の印（なければ「+」）。
     const target = nav?.querySelector<HTMLElement>('[aria-current="page"]') ?? nav?.querySelector<HTMLElement>('a')
-    target?.focus()
+    focusNoScroll(target)
   }, [state])
   return (
     <nav aria-label="ワークスペース" className="ws-rail" ref={navRef}>

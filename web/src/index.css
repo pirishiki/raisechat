@@ -498,10 +498,24 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* 会話の枠（K0）：column-reverse にして、スクロールの起点を一番下にする（scrollTop は一番下で 0、上へ行くほど負）。
+   一番下にいる間は、中身が伸び縮みしても・新着が来ても・枠の高さが変わっても、ブラウザーが一番下を保つ。
+   scroll anchoring はすべてのブラウザーで止める（本物の Safari にはなく、ブラウザーごとに動きが変わるため。Q-467）。
+   上を読んでいる間に見ている物を保つのは、keepView.ts（K5）だけ（2 つのしくみで同じ変化を直さない＝N23）。 */
 .ws-messages {
   flex: 1;
-  padding: 16px;
+  display: flex;
+  flex-direction: column-reverse;
   overflow-y: auto;
+  overflow-anchor: none;
+}
+
+/* 中身の箱：枠の中にこの 1 つだけ。行は中で、ふつうの上から下の順に並ぶ。
+   中身が枠より短いときは、margin-bottom: auto で上に寄せる（column-reverse のままだと下に寄るため）。 */
+.msg-scroll-body {
+  flex: none;
+  padding: 16px;
+  margin-bottom: auto;
 }
 
 /* キーボードで枠に移ったときの線は、内側に引く（外側だと、となりの部品に隠れて見えない）。 */

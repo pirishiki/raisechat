@@ -1,3 +1,4 @@
+import { focusNoScroll } from '../lib/focusFrame.ts'
 // 入力欄の添付（画面設計書の「添付のボタン」「添付の見本」。機能定義書の F-16「付け方」「送る前」「アップロードの失敗」「書きかけの添付」）。
 //
 // 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
@@ -137,10 +138,10 @@ function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLTextAreaE
   const i = buttons.indexOf(button as HTMLButtonElement)
   const next = i >= 0 ? (buttons[i + 1] ?? buttons[i - 1]) : undefined
   if (next !== undefined) {
-    next.focus()
+    focusNoScroll(next)
     return
   }
-  fieldRef.current?.focus()
+  focusNoScroll(fieldRef.current)
 }
 
 // 見本 1 つ。
@@ -202,7 +203,7 @@ function Preview({
             aria-label={`${item.fileName} をもう一度アップロード`}
             onClick={(e) => {
               // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
-              e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove')?.focus()
+              focusNoScroll(e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove'))
               retryUpload(userId, slot, item.localId)
             }}
           >
