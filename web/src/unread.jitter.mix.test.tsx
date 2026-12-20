@@ -9,6 +9,7 @@ import {
   ev,
   flush,
   immediate,
+  jitterDraws,
   JITTER_MAX,
   respondRead,
   RETRY_STEPS_MS,
@@ -21,7 +22,7 @@ import {
 } from './test/jitterWorld.tsx'
 import { installWatch, removeWatch } from './test/unreadWorld.tsx'
 
-// 順番を混ぜて、守る決まり（features.md「F-41 読み直しをずらす：状態と出来事の表」の X1〜X9）を、毎回確かめる機械のテスト（Q-393・Q-450〜Q-453）。
+// 順番を混ぜて、守る決まり（features.md「F-41 読み直しをずらす：状態と出来事の表」の X1〜X10）を、毎回確かめる機械のテスト（Q-393・Q-450〜Q-453）。
 // 出来事（ずらす知らせ・read・フォーカス・見えた・既読の返事・待ち切れ・読みの成功/失敗・片づけ）を、
 //   長さ 4 までは、全部の並びで、
 //   長さ 5〜6 は、種つきの乱数で並べて、
@@ -34,6 +35,8 @@ import { installWatch, removeWatch } from './test/unreadWorld.tsx'
 //   X6 片づけたあとに、待ちが動いて読んだり、読みが始まったりしない
 //   X7 失敗の聞き直しの段（2・4・8・16・30 秒）は、表のとおりに進み、成功で戻る
 //   X9 待ちと読みは両立しない（読んでいる間は待ちがない）
+//   X10 失敗している間（聞き直しの待ちがある）は、ずらす知らせでは読まない・待ちを置きかえない。読んでいる途中に来た知らせの
+//       「もう 1 回」も、読みが失敗したら、すぐには読まず聞き直しの待ちに入れる（Q-493）
 
 // 並びの数が多いので、ふつうの 5 秒では足りない。
 vi.setConfig({ testTimeout: 600_000 })
@@ -111,7 +114,7 @@ class Model {
     }
     switch (step.kind) {
       case 'EJ':
-        if (this.state === 'T0' || this.state === 'TB') {
+        if (this.state === 'T0') {
           if (step.ms === 0) {
             this.startNow()
           } else {
@@ -123,7 +126,7 @@ class Model {
         } else if (this.state === 'TF' || this.state === 'TFA') {
           this.state = 'TFA'
         }
-        // TJ：何もしない（待ちは延ばさない）。
+        // TJ・TB：何もしない（待ちは延ばさず、置きかえない。乱数も引かない。TB は Q-493＝X10）。
         return
       case 'EI':
         if (this.state === 'T0' || this.state === 'TJ' || this.state === 'TB') {
@@ -155,8 +158,12 @@ class Model {
           this.waitMs = RETRY_STEPS_MS[Math.min(this.fails, RETRY_STEPS_MS.length) - 1]!
           this.waitEnd = now + this.waitMs
         } else if (this.state === 'TFA') {
-          // 段を進めず、ずらさずすぐもう 1 回。
-          this.startNow()
+          // 「もう 1 回」を消し、段を 1 つ進めて聞き直しの待ち（すぐには読まない。Q-493＝X10）。TF の失敗と同じ。
+          this.fails += 1
+          this.state = 'TB'
+          this.waitSetAt = now
+          this.waitMs = RETRY_STEPS_MS[Math.min(this.fails, RETRY_STEPS_MS.length) - 1]!
+          this.waitEnd = now + this.waitMs
         }
         return
       case 'CL':
@@ -177,6 +184,9 @@ type Run = {
   shakes: number[]
   closed: boolean
   trail: string[]
+  // X10 の確かめ用：ずらす知らせを受ける前が TB だったか、そのときの待ちの本数。
+  shakeInTB: boolean
+  waitsBeforeShake: number
 }
 
 async function perform(run: Run, step: Step): Promise<void> {
@@ -187,6 +197,8 @@ async function perform(run: Run, step: Step): Promise<void> {
   // 動かす前に、見本の側を進める（待ちの切れる時刻などは、動かす前の時計で決まる）。
   switch (step.kind) {
     case 'EJ':
+      run.shakeInTB = model.state === 'TB'
+      run.waitsBeforeShake = waits().length
       setJitter(step.ms)
       ev.shake()
       if (model.state !== 'DEAD') {
@@ -265,6 +277,13 @@ function check(run: Run, step: Step, before: number): void {
     expect(waits().length, `何もしていないのに待ちが残っている：${where}`).toBeLessThanOrEqual(extra)
   }
   const started = ctx.gate.started.slice(before)
+  // X10：聞き直しの待ち（TB）の間にずらす知らせが来ても、読まない・乱数を引かない・待ちを置きかえない（本数も同じ）。
+  if (step.kind === 'EJ' && run.shakeInTB) {
+    expect(started, `X10：聞き直しの待ちの間に、ずらす知らせで読みが始まった：${where}`).toHaveLength(0)
+    expect(jitterDraws.count, `X10：聞き直しの待ちの間に、乱数を引いた：${where}`).toBe(0)
+    expect(waits().length, `X10：聞き直しの待ちが置きかわった（本数が変わった）：${where}`).toBe(run.waitsBeforeShake)
+    expect(model.state, `X10：見本が TB のまま：${where}`).toBe('TB')
+  }
   // X5：すぐ読む読みは、その場で始まる（ずらす待ちを足さない）。
   if (model.expectNowStart) {
     expect(started, `X5：すぐ読むはずの読みが、その場で始まっていない：${where}`).toHaveLength(1)
@@ -301,7 +320,16 @@ async function drain(run: Run): Promise<void> {
 }
 
 function newRun(ctx: Ctx): Run {
-  return { ctx, model: new Model(ctx.gate.started.length), readUsed: false, shakes: [], closed: false, trail: [] }
+  return {
+    ctx,
+    model: new Model(ctx.gate.started.length),
+    readUsed: false,
+    shakes: [],
+    closed: false,
+    trail: [],
+    shakeInTB: false,
+    waitsBeforeShake: 0,
+  }
 }
 
 // ---- 並びを作る ----
@@ -382,7 +410,7 @@ const AFTER_CLOSE: Step[] = [
 // 長さ 4 までの、全部の並び（片づけを除く。1 つの画面を使いまわし、並びごとに T0 に戻す）
 // ======================================================================
 
-describe('出来事の全部の並び（長さ 1〜4。片づけを除く）で、X1・X2・X3・X4・X5・X7・X9 を守る', () => {
+describe('出来事の全部の並び（長さ 1〜4。片づけを除く）で、X1・X2・X3・X4・X5・X7・X9・X10 を守る', () => {
   it.each([1, 2, 3, 4])('長さ %i のすべての並び', async (length) => {
     const ctx = await boot()
     let count = 0
@@ -476,5 +504,17 @@ describe('見本（Model）の確かめ', () => {
     m.apply({ kind: 'OK' }, 0)
     expect(m.fails).toBe(0)
     expect(A).toBeDefined()
+    // Q-493：TFA で失敗 → 段を進めて TB（すぐ読まない）。TB でずらす知らせ → 何もしない。
+    m.apply({ kind: 'EI', via: 'read' }, 10)
+    m.apply({ kind: 'EJ', ms: 100 }, 10)
+    expect(m.state).toBe('TFA')
+    m.apply({ kind: 'NG' }, 10)
+    expect(m.state).toBe('TB')
+    expect(m.waitMs).toBe(2000)
+    const startsInTB = m.starts
+    m.apply({ kind: 'EJ', ms: 100 }, 10)
+    expect(m.state).toBe('TB')
+    expect(m.starts).toBe(startsInTB)
+    m.apply({ kind: 'WAIT' }, 10)
   })
 })

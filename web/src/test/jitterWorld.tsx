@@ -340,18 +340,17 @@ export async function sendHello(): Promise<void> {
 }
 
 // 最初の読みが 1 回も成功しないまま、聞き直しの待ち（TB）に入っている（loading のまま。F-41 の表の TB の「loading のままのときもある」）。
-// 最初の読みを止めておき、hello（resync）を受けて「もう 1 回」を立て、2 本とも失敗させる（今のまま：段は 1 つ目の 2 秒）。
+// 最初の読みを止めておき、hello（resync）を受けて「もう 1 回」を立て（TFA）、その読みを失敗させる。
+// Q-493：読みが失敗したら「もう 1 回」を消して聞き直しの待ちに入る（すぐには読まない）ので、1 本の失敗で TB（段は 1 つ目の 2 秒）。
 export async function bootLoadingTB(): Promise<Ctx> {
   const ctx = await boot({ hold: true })
   expect(ctx.gate.live()).toHaveLength(1)
   await sendHello()
   answerFail(ctx)
   await flush()
-  // もう 1 回の読み（ずらさずすぐ）が始まっている。これも失敗させる。
-  expect(ctx.gate.live(), '最初の読みの失敗のあと、もう 1 回の読みがすぐ始まった').toHaveLength(1)
-  answerFail(ctx)
-  await flush()
+  expect(ctx.gate.started.length, '最初の読みの失敗のあと、「もう 1 回」はすぐ読まない（聞き直しの待ちに入る。Q-493）').toBe(1)
   expect(ctx.gate.inflight).toBe(0)
+  expect(waits(), '聞き直しの待ちが 1 本').toHaveLength(1)
   expect(shown(), 'loading のまま：何も出していない').toEqual([])
   clock.waitEnd = Date.now() + RETRY_STEPS_MS[0]!
   return ctx

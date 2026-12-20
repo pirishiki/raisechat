@@ -135,15 +135,19 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
         }
         inFlightRef.current = false
         controllerRef.current = null
-        if (againRef.current) {
-          loadRef.current()
-          return
-        }
         if (failed) {
-          // 前に出していた印は、そのまま出す。間を空けて聞き直す。
+          // 前に出していた印は、そのまま出す。間を空けて聞き直す。失敗している間は、聞き直しの段だけが次に読む時を決める
+          // （読み中に来た知らせの「もう 1 回」も、すぐには読まず、この聞き直しの読みに入れる。聞き直しの読みは
+          // その知らせより後に始まるので、知らせは黙って消えない。混んで失敗し始めたときに、知らせのたびに打ち直して
+          // 波を強めないため。Q-493）。
+          againRef.current = false
           const step = Math.min(failuresRef.current, UNREAD_RETRY_STEPS_MS.length - 1)
           failuresRef.current += 1
           setWait('retry', UNREAD_RETRY_STEPS_MS[step])
+          return
+        }
+        if (againRef.current) {
+          loadRef.current()
         }
       })
   }, [overlay, aliveRef, clearWait, setWait])
@@ -161,11 +165,12 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
       againRef.current = true
       return
     }
-    if (waitRef.current?.kind === 'jitter') {
-      // もうずらして待っている：その待ちのあとの読みが、この知らせより後に始まるので、この分も入る。
+    if (waitRef.current !== null) {
+      // もう待っている（ずらす待ち・失敗のあとの聞き直しの待ち）：その待ちのあとの読みが、この知らせより後に始まるので、
+      // この分も入る。聞き直しの待ちは、ずらす待ちに置きかえない（失敗している間は聞き直しの段だけが読む時を決める。Q-493）。
       return
     }
-    // 何もない、または聞き直しの待ち：聞き直しの待ちは、ずらす待ちに置きかえる（失敗の段は変えない。Q-452）。
+    // 何もない：ずらしてから読む。
     const ms = unreadJitterMs()
     if (ms === 0) {
       load()

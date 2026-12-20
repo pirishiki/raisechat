@@ -44,12 +44,12 @@ import {
 } from './test/jitterWorld.tsx'
 import { installWatch, removeWatch } from './test/unreadWorld.tsx'
 
-// 「F-41 読み直しをずらす：状態と出来事の表」（機能定義書 features.md。Q-393・Q-450〜Q-453）の、全部の組み合わせ（8 状態 × 18 出来事＝ 144 マス）のテスト。
+// 「F-41 読み直しをずらす：状態と出来事の表」（機能定義書 features.md。Q-393・Q-450〜Q-453・Q-493）の、全部の組み合わせ（8 状態 × 18 出来事＝ 144 マス）のテスト。
 // 1 マス 1 本。it の名前の先頭は、表の番号（J-状態-出来事）。「起きない」のマスは、起きない理由が成り立つことを確かめる。
 // 根拠は設計書（features.md の F-41・requirements.md の Q-155・Q-156・Q-393・Q-422・Q-450〜Q-453）だけ。
 // 画面のコード（UnreadProvider.tsx・context.ts の中身）の作りには合わせていない。
 // 時間は、偽の時計で動かす（実際には待たない）。ずらす長さは、setJitter（Q-422）で決める。
-// 順番を混ぜて不変条件（X1・X2・X3・X5・X6・X9）を確かめるテストは、unread.jitter.mix.test.tsx。
+// 順番を混ぜて不変条件（X1・X2・X3・X5・X6・X9・X10）を確かめるテストは、unread.jitter.mix.test.tsx。
 //
 // 状態の略号：TN 付ける前／T0 何もしていない／TJ ずらす待ち／TB 聞き直しの待ち／TF 読んでいる途中／TFA 読んでいる途中＋もう 1 回／
 //            TXa 片づけの途中／TXb 片づけ済み。
@@ -428,19 +428,18 @@ describe('TJ ずらす待ち', () => {
     await proveTFA(ctx)
   })
 
-  it('J-TJ-E6 起きない：待ちの入れ物は 1 つで、いまはずらすことが入っている（前の聞き直しの待ちは置きかえられて、動かない）', async () => {
+  it('J-TJ-E6 起きない：待ちの入れ物は 1 つで、いまはずらすことが入っている（聞き直しの待ちは入っていない。TB からずらす知らせでは TJ に入れない＝Q-493）', async () => {
+    // TJ は T0 からだけ入る。失敗のあと（TB）にずらす知らせが来ても、待ちは聞き直しのまま（J-TB-E1）で、TJ にならない。
     const ctx = await boot()
-    await enterTB(ctx)
-    setJitter(J)
-    ev.shake()
-    await flush()
-    clock.waitEnd = Date.now() + J
+    await enterTJ(ctx)
+    expect(waits(), '入れ物には、ずらす待ちの 1 本だけ').toHaveLength(1)
     await proveTJ(ctx)
     answerOk(ctx, B)
     await flush()
     const n = ctx.gate.started.length
     await advanceKeepAlive(ctx, RETRY_STEPS_MS[0]! * 2)
-    expect(ctx.gate.started.length, '置きかえられた聞き直しの待ちが、あとで動いて読まない').toBe(n)
+    expect(ctx.gate.started.length, '聞き直しの待ちはないので、あとで動いて読むことがない').toBe(n)
+    expect(waits()).toHaveLength(0)
   })
 
   it('J-TJ-E7 起きない：待ちと読みは両立しない（X9）', async () => {
@@ -526,29 +525,52 @@ describe('TJ ずらす待ち', () => {
 // ======================================================================
 
 describe('TB 聞き直しの待ち（失敗のあと）', () => {
-  it('J-TB-E1 ずらす知らせ（乱数 1〜199）：聞き直しの待ちを消し、ずらす待ちに置きかえる（失敗の段は戻さない・進めない）→ TJ', async () => {
+  it.each(SHAKE_KINDS)('J-TB-E1 ずらす知らせ %s（乱数 1〜199）：何もしない（聞き直しの待ちのまま。待ちは延ばさず、乱数も引かない。Q-493）→ TB。待ちが切れたら、ずらさず 1 本読む（X3）', async (kind) => {
     const ctx = await boot()
     await enterTB(ctx)
+    await advance(500)
     setJitter(J)
-    ev.shake()
+    const n = ctx.gate.started.length
+    ev.shake(kind)
     await flush()
-    clock.waitEnd = Date.now() + J
-    await proveTJ(ctx)
-    // 失敗の段は 1 つ目のまま（進めず・戻さない）：次の失敗は 2 つ目の 4 秒。
-    answerFail(ctx)
-    await flush()
-    clock.waitEnd = Date.now() + RETRY_STEPS_MS[1]!
+    expect(jitterDraws.count, '乱数は引かない').toBe(0)
+    expect(ctx.gate.started.length, 'すぐ読まない').toBe(n)
+    expect(waits(), '待ちは聞き直しの 1 本のまま（置きかえない）').toHaveLength(1)
+    // 待ちは延びていない：2 秒の切れる時刻に、ずらさず 1 本読む（知らせより後に始まる＝X3）。
+    await proveTB(ctx)
+    expect(ctx.gate.live()[0]!.startedAt, '聞き直しの待ちが切れた時刻に始まった（ずらす長さは足さない）').toBe(clock.waitEnd)
+    expect(ctx.gate.live()[0]!.startedAt, 'X3：読みは知らせより後に始まる').toBeGreaterThan(clock.waitEnd - RETRY_STEPS_MS[0]! + 500 - 1)
+  })
+
+  it('J-TB-E1 X10 聞き直しの待ちの間に、ずらす知らせを何回（10 回）来させても、読みは 0 本のまま → 待ちが切れたら 1 本', async () => {
+    const ctx = await boot()
+    await enterTB(ctx)
+    const n = ctx.gate.started.length
+    for (let i = 0; i < 10; i += 1) {
+      // 乱数は 1〜199 と 0 を交ぜる（どちらでも読まない）。
+      setJitter(i % 3 === 0 ? 0 : J)
+      ev.shake(SHAKE_KINDS[i % SHAKE_KINDS.length]!)
+      await flush()
+      expect(jitterDraws.count, `${i + 1} 回目：乱数は引かない`).toBe(0)
+      expect(ctx.gate.started.length, `${i + 1} 回目：読みは 0 本のまま`).toBe(n)
+      expect(waits(), `${i + 1} 回目：待ちは 1 本のまま`).toHaveLength(1)
+      await advance(100)
+    }
+    expect(ctx.gate.started.length, '10 回のあとも、読みは 0 本').toBe(n)
     await proveTB(ctx)
   })
 
-  it('J-TB-E1z ずらす知らせ（乱数 0）：聞き直しの待ちを消して今読む → TF', async () => {
+  it('J-TB-E1z ずらす知らせ（乱数 0）：何もしない（乱数を引く前に、待ちがあるので返る。Q-493）→ TB。待ちが切れたら 1 本読む', async () => {
     const ctx = await boot()
     await enterTB(ctx)
+    const n = ctx.gate.started.length
     setJitter(0)
     ev.shake()
     await flush()
-    expect(ctx.gate.inflight).toBe(1)
-    await proveTF(ctx)
+    expect(jitterDraws.count, '乱数を引く前に返る').toBe(0)
+    expect(ctx.gate.inflight, '待たず今読む、にはならない').toBe(0)
+    expect(ctx.gate.started.length).toBe(n)
+    await proveTB(ctx)
   })
 
   it.each<ImmediateKind>(['read', 'focus', 'visible'])('J-TB-E2/E3a/E3b %s：聞き直しの待ちを消して今読む → TF（今のまま）', async (kind) => {
@@ -668,14 +690,16 @@ describe('TB 聞き直しの待ち（失敗のあと）', () => {
 
 // TB は、最初の読みが失敗して、まだ 1 回も読めていない（loading のまま）ときもある。
 describe('TB（loading のまま）', () => {
-  it('J-TB-E1 ずらす知らせ → ずらす待ちに置きかえる。読めたら中身が出る', async () => {
+  it('J-TB-E1 ずらす知らせ → 何もしない（聞き直しの待ちのまま。Q-493）。待ちが切れたら、ずらさず読む。読めたら中身が出る', async () => {
     const ctx = await bootLoadingTB()
     expect(shown()).toEqual([])
     setJitter(J)
+    const n = ctx.gate.started.length
     ev.shake()
     await flush()
-    clock.waitEnd = Date.now() + J
-    await proveTJ(ctx)
+    expect(ctx.gate.started.length, 'すぐ読まない').toBe(n)
+    expect(jitterDraws.count, '乱数は引かない').toBe(0)
+    await proveTB(ctx)
     answerOk(ctx, A)
     await flush()
     expect(shown()).toEqual(['random'])
@@ -965,19 +989,38 @@ describe('TFA 読んでいる途中＋もう 1 回', () => {
     await proveTF(ctx, A)
   })
 
-  it('J-TFA-E8 読みが失敗した：段を進めず、ずらさずすぐもう 1 回読む（今のまま）→ TF', async () => {
+  it('J-TFA-E8 読みが失敗した：「もう 1 回」を消し、段を 1 つ進めて聞き直しの待ち → TB（すぐには読まない。Q-493）。待ちが切れたら、もう 1 回の分の読みが知らせより後に 1 本始まる（X3）', async () => {
     const ctx = await boot()
     await enterTFA(ctx)
     const n = ctx.gate.started.length
+    // 「もう 1 回」の知らせが来た時刻。
+    const notifiedAt = Date.now()
     setJitter(150)
     answerFail(ctx)
     await flush()
-    expect(ctx.gate.started.length, 'ずらさず、すぐもう 1 回').toBe(n + 1)
-    expect(jitterDraws.count).toBe(0)
-    // 段は進んでいない：このもう 1 回が失敗しても、次は 1 つ目の 2 秒。
+    expect(ctx.gate.started.length, 'すぐには読まない').toBe(n)
+    expect(ctx.gate.inflight).toBe(0)
+    expect(jitterDraws.count, '乱数は引かない').toBe(0)
+    expect(waits(), '聞き直しの待ちが 1 本').toHaveLength(1)
+    // 聞き直しの待ち（1 つ目の段＝2 秒）が切れたら、1 本だけ読む。その読みは「もう 1 回」の知らせより後に始まる。
+    clock.waitEnd = Date.now() + RETRY_STEPS_MS[0]!
+    await proveTB(ctx)
+    expect(ctx.gate.live()[0]!.startedAt, 'X3：聞き直しの読みは、知らせより後に始まる').toBeGreaterThan(notifiedAt)
+    // 「もう 1 回」は消えている：この読みが成功したあと、続けて読まない（T0）。
+    await proveTF(ctx)
+  })
+
+  it('J-TFA-E8 段が 1 つ進んでいる：失敗の聞き直しの読みがまた失敗すると、次の待ちは 2 つ目の 4 秒', async () => {
+    const ctx = await boot()
+    await enterTFA(ctx)
     answerFail(ctx)
     await flush()
     clock.waitEnd = Date.now() + RETRY_STEPS_MS[0]!
+    await advance(RETRY_STEPS_MS[0]!)
+    expect(ctx.gate.inflight, '聞き直しの読みが始まった').toBe(1)
+    answerFail(ctx)
+    await flush()
+    clock.waitEnd = Date.now() + RETRY_STEPS_MS[1]!
     await proveTB(ctx)
   })
 
