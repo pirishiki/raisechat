@@ -184,9 +184,11 @@ func (h *profileHandlers) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case updated.Changed && updated.AudienceFailed:
+	case updated.Changed && updated.AudienceErr != nil:
 		// 知らせる相手を調べられなかった：つながっている全員に resync（黙って捨てない。機能定義書 2.1）。
-		reqctx.LogFailure(r.Context(), slog.LevelWarn, "プロフィールの知らせる相手を調べられませんでした。全員に取り直しを頼みます", nil, "user_id", user.ID)
+		// 記録は、ほかの操作と同じ Error で、原因も書く（DB 設計書 5.1 の ④b・④c）。調べは打ち切られない札で動くので、
+		// 相手が去っていても、ここに来るのは DB の故障かサーバーの期限（打ち切りが原因ではないので、相手がいなくても書かれる）。
+		reqctx.LogFailure(r.Context(), slog.LevelError, "プロフィールの知らせる相手を調べられませんでした。全員に取り直しを頼みます", updated.AudienceErr, "user_id", user.ID)
 		h.realtime.hub.Broadcast(realtime.Event{Type: realtime.TypeResync})
 	case updated.Changed:
 		// DB に確定したあとで知らせる（受けた画面が読み直したときに、必ず新しいものが読める）。

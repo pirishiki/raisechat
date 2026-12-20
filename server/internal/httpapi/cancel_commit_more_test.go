@@ -20,6 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/testredis"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
@@ -1213,12 +1214,12 @@ func TestCancelDMStartOnlyOwnTab(t *testing.T) {
 // 確定のあとの期限は、いちばん新しく確定を始めた時刻から（AfterCommit）
 // ---------------------------------------------------------------------------------------------
 
-// cxLetWindowPass は、縮めた確定の期限（cxWindow）の 2 倍を眠って、期限を過ぎさせる（下限。合否には長さを使わない）。
-func cxLetWindowPass() { time.Sleep(2 * cxWindow) }
+// cxOrderGap は、時刻の前後を作るための短い眠り（眠りは指定より短くならない。合否には長さを使わない）。
+func cxOrderGap() { time.Sleep(20 * time.Millisecond) }
 
-// TestCancelAfterCommitDeadlineFromLatestStart は、書く操作の前に「札の期限をのばす 1 文」（時計を 10 日進めて、/api/me と同じ条件にする）が通り、
-// 書く操作が確定を始めるまでに期限（縮めて 30 ミリ秒）より長くかかっても、知らせる相手の調べの期限は、確定を始めた時刻から数えるので残り、
-// 知らせが届く（取り直しの知らせ resync や Error にならない）。
+// TestCancelAfterCommitDeadlineFromLatestStart は、書く操作の前に「札の期限をのばす 1 文」（時計を 10 日進めて、/api/me と同じ条件にする）が通っても、
+// 知らせる相手の調べの期限は、確定を始めた時刻から数える（のばす 1 文を始めた時刻からではない）。
+// 期限は縮めない（本物の 15 秒）。調べる文の札の期限の値を、確定を始める前後の時刻とくらべて確かめる。知らせも届く（resync や Error にならない）。
 func TestCancelAfterCommitDeadlineFromLatestStart(t *testing.T) {
 	clock := &testClock{now: time.Now().Truncate(time.Second)}
 	e := newCxEnvCfg(t, testServerConfig{now: clock.Now})
@@ -1240,17 +1241,40 @@ func TestCancelAfterCommitDeadlineFromLatestStart(t *testing.T) {
 	en := e.fresh(t)
 	c := op.make(t, en)
 	clock.Advance(10 * 24 * time.Hour)
+	var before, after, deadline time.Time
+	var hasDeadline bool
 	res := en.exec(t, c, false, func(p *cxProbe) {
-		p.shrink = true
-		// 確定の 1 つ前の文が終わったところで眠る（確定を始める前。確定の期限の中では眠らない）。
 		p.onEnd = func(i int, _ string) {
-			if i == sh.write()-1 {
-				cxLetWindowPass() // のばす 1 文の時刻から、期限はもう過ぎている
+			switch i {
+			case sh.write() - 1:
+				cxOrderGap() // のばす 1 文を始めた時刻より、before が確実にあとになる
+				before = time.Now()
+			case sh.write():
+				// 確定が終わってから、相手を調べる札を作るまでに、確実に時間を空ける。
+				// 「確定を始めた時刻」でなく「札を作った今」から数える作りなら、期限は after＋15 秒を確実にこえる。
+				cxOrderGap()
+			}
+		}
+		p.onStart = func(i int, _ string, ctx context.Context, _ *pgx.Conn) {
+			switch i {
+			case sh.write():
+				after = time.Now() // 確定を始めた時刻は、ここより前
+			case sh.write() + 1:
+				deadline, hasDeadline = ctx.Deadline()
 			}
 		}
 	})
 	if res.rec.Code != c.okCode {
 		t.Fatalf("返事 = %d（%s）、ほしいのは %d", res.rec.Code, res.rec.Body.String(), c.okCode)
+	}
+	// 期限の値を、確定を始める前後の時刻ではさむ（時間は待たない。遅い PC でも正しい作りは外れない）。
+	// のばす 1 文の時刻から数える作りなら、期限は before＋15 秒より前になる。
+	// 相手を調べる札を作った今から数える作りなら、期限は after＋15 秒よりあとになる（どちらの端も、20 ミリ秒の間を空けてある）。
+	if !hasDeadline {
+		t.Fatal("知らせる相手を調べる文の札に、期限がありません")
+	}
+	if lo, hi := before.Add(db.CommitWindow), after.Add(db.CommitWindow); deadline.Before(lo) || deadline.After(hi) {
+		t.Errorf("知らせる相手を調べる文の期限 = %v、ほしいのは確定を始めた時刻から 15 秒（%v 以上・%v 以下）", deadline, lo, hi)
 	}
 	for name, evs := range res.events {
 		if len(evs) == 0 {

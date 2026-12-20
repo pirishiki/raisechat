@@ -124,6 +124,8 @@ var timingAllowed = []timingAllow{
 		reasonDateValue + "。AfterCommit・KeepGoing の期限が「作る前の時刻＋長さ」以上・「作ったあとの時刻＋長さ」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。Q-268 の TestRunLoop と同じ形）"},
 	{"internal/db/commit_entry_test.go", "shorten", "durpass", 1,
 		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、縮めた期限が切れたときのエラーの種類（ErrCommitWindow で、打ち切りを含まない）で決め、かかった長さでは決めない（Q-268）"},
+	{"internal/db/commit_entry_test.go", "TestWithCommitWindowFuncForTestsNotAskedByRollbackOrKeepGoing", "durpass", 1,
+		"待ちではない。KeepGoing に渡す期限（1 分）。合否は「テスト用の長さの関数が聞かれない・作った札が切れていない」で決め、長さでは決めない（L-71）"},
 	{"internal/db/commit_entry_test.go", "keepFor", "durpass", 1,
 		"待ちではない。KeepGoing の期限に、見切り（testwait.GiveUp）と同じ長さを渡す。合否は「元の札が打ち切られても切れない・値が残る」で決め、長さでは決めない"},
 	// 期限は外より伸ばさない（DB 設計書 5.1。PR #41 の Claude のレビュー）。合否は、1 文の札の期限の値を外の期限とくらべて決める（時間は待たない）。
@@ -153,10 +155,13 @@ var timingAllowed = []timingAllow{
 		"待ちではない。まとまりを始める用の KeepGoing の期限 1 時間。期限の切れた札の CommitToEnd が ErrCommitWindow で終わり、行が残らないかを見る"},
 	{"internal/db/deadline_nest_test.go", "TestNestShortLiveOuterRollback", "durpass", 2,
 		"待ちではない。まとまりを始める用の KeepGoing 1 時間と、5 秒より短い外の KeepGoing 2 秒。Rollback の文の札の期限（今から 5 秒）が、外の 2 秒の期限より後かを値でくらべる（巻き戻しは外を作ったあとなので、遅い PC でも順番は変わらない）"},
-	{"internal/httpapi/cancel_commit_harness_test.go", "cxShorten", "durpass", 1,
-		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、返事の番号・記録の水準・知らせで決め、かかった長さでは決めない（Q-268）"},
-	{"internal/httpapi/cancel_commit_more_test.go", "cxLetWindowPass", "sleep", 1,
-		"時刻の前後を作る Sleep：縮めた確定の期限（30 ミリ秒）の 2 倍を眠って、「札の期限をのばす 1 文を始めた時刻から、期限がもう過ぎている」状態を作る。眠りは短くならないので、遅い PC でも期限は必ず過ぎる（Q-268 の下限）。合否は、知らせが届いたかで決め、長さでは決めない"},
+	// L-71：呼び出しを通したテストでは、短い本物の期限を作らない（切れてほしい札は、作った時からもう切れている札にする。Q-494）。
+	{"internal/httpapi/cancel_commit_harness_test.go", "cxSlowStep", "sleep", 1,
+		"遅い PC のまね：全部の文を、送る前に 40 ミリ秒ずつ遅らせる（TestCancelD1WindowSlowMachine）。遅らせても遅らせなくても同じ結果になることを見るので、長さは合否に使わない。眠りは短くならないので、「短い本物の期限を呼び出し全体にかける作り」に戻ったときは必ず落ちる"},
+	{"internal/httpapi/cancel_commit_more_test.go", "cxOrderGap", "sleep", 1,
+		"時刻の前後を作る Sleep：20 ミリ秒眠ってから時刻を取り、「札の期限をのばす 1 文を始めた時刻」より確実にあとの時刻を作る。確定が終わったあとにも同じ眠りを置き、相手を調べる札を作る時刻を、確定を始めた時刻より確実にあとにする（Q-495）。" + reasonOrder},
+	{"internal/httpapi/cancel_commit_more_test.go", "TestCancelAfterCommitDeadlineFromLatestStart", "add", 2,
+		reasonDateValue + "。知らせる相手を調べる文の札の期限が「確定を始める前の時刻＋15 秒」以上・「確定を送る時の時刻＋15 秒」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。deadlineIsNowPlus と同じ形）"},
 	{"internal/reqctx/reqctx_test.go", "keepGoing", "durpass", 1,
 		"待ちではない。打ち切られない札（db.KeepGoing）を、見切り（testwait.GiveUp）と同じ長さで作る。合否は LogFailure・ClientGone の分かれ方で決め、長さでは決めない"},
 

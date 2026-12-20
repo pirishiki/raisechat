@@ -232,8 +232,9 @@ type Updated struct {
 	Changed bool
 	// Audience は、知らせる相手（その人が入っている・入っていたワークスペースの今のメンバーと、本人）。
 	Audience []int64
-	// AudienceFailed は、知らせる相手を調べられなかった（保存はできている）。呼ぶ側は、全員に resync を送る。
-	AudienceFailed bool
+	// AudienceErr は、知らせる相手を調べられなかったときの原因（保存はできている）。nil でなければ、呼ぶ側は、
+	// 原因を Error で記録して、全員に resync を送る（ほかの操作の「相手を調べられない」と同じ。DB 設計書 5.1 の ④b・④c）。
+	AudienceErr error
 }
 
 // Update は、送られた欄だけを確かめて書き換える（F-03「保存」。DB 設計書「5. 同時」）。
@@ -388,7 +389,7 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 		defer cancel()
 		audience, aerr := audienceOf(actx, s.pool, userID)
 		if aerr != nil {
-			out.AudienceFailed = true
+			out.AudienceErr = aerr
 		} else {
 			out.Audience = audience
 		}
