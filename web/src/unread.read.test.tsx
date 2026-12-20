@@ -465,22 +465,21 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     expect(unreadLines()).toHaveLength(0)
   })
 
-  it('L6c 描いた時は見ていたが、既読を送る前に窓のフォーカスが外れた：既読にせず、線を引く（未読の行を線なし・既読なしで残さない。Q-463）', async () => {
+  // L6c〜L6e の始め：本文7 を、見ている人の一番下に描く。描いたあとの線の決め（1 回目の「見ているか」）では見ていて、
+  // 既読の確かめ（2 回目）の時だけ見ていないと答える（＝描いたあと、既読を送る前に見なくなりかけた時系列）。そのあとは watch.focus のとおり。
+  async function drawWhileWatchingButUnread() {
     const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
     w.readSeq[7] = 6
     await openApp()
     await waitFor(() => expect(w.reads()).toEqual([6]))
     await connect()
     await settle(60)
-
-    // 本文7 が描かれたあと、最初の「見ているか」の問い（線を決める時）だけ見ていると答え、そのあとはフォーカスが外れた形にする。
-    // （描いたあとの線の決めと、既読の確かめの間に、窓のフォーカスが外れた時系列）
     let askedAfterDraw = 0
     vi.mocked(document.hasFocus).mockImplementation(() => {
-      if (watch.focus && document.body.textContent?.includes('本文7') === true) {
+      if (document.body.textContent?.includes('本文7') === true) {
         askedAfterDraw += 1
-        if (askedAfterDraw > 1) {
-          watch.focus = false
+        if (askedAfterDraw === 2) {
+          return false
         }
       }
       return watch.focus
@@ -488,11 +487,42 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     w.msgs[7]?.push(mk(7, jiro))
     push(notice(7))
     await screen.findByText('本文7')
+    await settle(60)
+    // まだ見ているので線はない。既読も送っていない。
+    expect(unreadLines()).toHaveLength(0)
+    expect(w.reads()).toEqual([6])
+    return w
+  }
+
+  it('L6c 描いた時は見ていたが、既読を送る前に窓のフォーカスが外れた：既読にせず、その時に線を引く（未読の行を線なし・既読なしで残さない。Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    watch.focus = false
     fireEvent.blur(window)
     await settle(60)
     expect(w.reads()).toEqual([6])
     expect(unreadLines()).toHaveLength(1)
     expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6d 描いた時は見ていたが、既読を送る前に上へスクロールした：既読にせず、その時に線を引く（Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    scrollPane('up')
+    await settle(60)
+    expect(w.reads()).toEqual([6])
+    expect(unreadLines()).toHaveLength(1)
+    expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6e 描いた時は見ていて、そのあと既読になった：あとでフォーカスが外れても、上へスクロールしても、線は引かない（Q-463）', async () => {
+    const w = await drawWhileWatchingButUnread()
+    // 見ているまま、既読の確かめが動く（窓にフォーカスが戻った出来事）。
+    gainFocus()
+    await waitFor(() => expect(w.reads()).toEqual([6, 7]))
+    watch.focus = false
+    fireEvent.blur(window)
+    scrollPane('up')
+    await settle(60)
+    expect(unreadLines()).toHaveLength(0)
   })
 
   it('L7 線のすぐ下のメッセージは、同じ人の続き（5 分以内）でも、名前を出す。線のないところは、ふつうに名前を省く', async () => {

@@ -2828,6 +2828,8 @@ export function MessagePane({
     keepViewRef.current?.onScroll()
     // 一番下の近くまで来たら、既読にする（Q-152）。
     checkRead()
+    // 既読にならないまま一番下から離れた新着には、ここで線を引く（描き直しを待たない。候補が残っている時だけ。Q-463）。
+    decideUnreadLine()
     // 一番上の近くまで来たら、古い分を読む。失敗したあとは、ボタンで試してもらう（スクロールのたびに聞き続けない）。
     // 新しい分は、スクロールでは読まない（li.msg-newer のボタンを押した時だけ。Q-485）。
     const current = stateRef.current
