@@ -725,7 +725,8 @@ describe('書きかけ（F-11・Q-30）', () => {
 
     await typeText(user, 'あ')
 
-    expect(await screen.findByRole('status')).toHaveTextContent(DRAFT_NOT_KEPT)
+    // 会話の列には空の status（K10 の読み上げの場所）もあるので、この文の入った status を探す。
+    await waitFor(() => expect(screen.getAllByRole('status').some((e) => e.textContent?.includes(DRAFT_NOT_KEPT))).toBe(true))
   })
 
   it('覚えられるときは、その知らせを出さない', async () => {

@@ -162,7 +162,7 @@ describe('B 新しい側を読み足す', () => {
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
-  it('J23 読み足したあと届いた新しい発言は、ふつうに足す（知らせで取り直す）', async () => {
+  it('J23 読み足したあと届いた新しい発言は、知らせで取り直す。人は上を読んでいるので描かず「新しいメッセージ ↓」で知らせ、押すと足す（K10・X-4）', async () => {
     const w = makeJumpWorld({ count: 200 })
     const user = userEvent.setup()
     await openAt('/w/3/c/7?at=150')
@@ -174,6 +174,9 @@ describe('B 新しい側を読み足す', () => {
     const { connect, push } = await import('./test/unreadWorld.tsx')
     await connect()
     push({ type: 'message', workspace_id: 3, conversation_id: 7, seq: 201 })
+    const notice = await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    await expectIds(span(125, 200))
+    await user.click(notice)
     await expectIds(span(125, 201))
   })
 

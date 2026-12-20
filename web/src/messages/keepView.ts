@@ -40,6 +40,8 @@ export type KeepViewDeps = {
   rowEl: (id: number) => HTMLElement | null
   onVersion: () => void
   onShown: () => void
+  // 枠が隠れた（true）・出た（false）。知らせのボタンを、隠れている間は出さないために使う（K10・R6）。
+  onHidden?: (hidden: boolean) => void
 }
 
 export type KeepView = ReturnType<typeof createKeepView>
@@ -94,6 +96,9 @@ export function createKeepView(deps: KeepViewDeps) {
   let lastWheel: { sign: number; t: number } | null = null
   // 枠が隠れていた印（手順 1 で立て、出た最初の settle で消す＝N35）。
   let hiddenFlag = false
+  // 押した新しい分の頼み（Q-485・Q-487）。読み込みが始まった時に立て、その世代の終わりに消す。
+  // newInput：押したあとに新しい入力が来た。drop：そのあとに自分のでない scroll が来た（返事を使わない）。
+  let newer: { gen: number; newInput: boolean; drop: boolean } | null = null
   let disposed = false
 
   const bump = () => deps.onVersion()
@@ -275,7 +280,10 @@ export function createKeepView(deps: KeepViewDeps) {
       holdUntil = 0
       clearTimer()
       ownMark = null
-      hiddenFlag = true
+      if (!hiddenFlag) {
+        hiddenFlag = true
+        deps.onHidden?.(true)
+      }
       return
     }
     let shown = false
@@ -283,6 +291,7 @@ export function createKeepView(deps: KeepViewDeps) {
       // 出た最初の settle：隠れている間に scrollTop が変わっていても動きと読まない。覚えているなら base を今に取り直す。
       hiddenFlag = false
       shown = true
+      deps.onHidden?.(false)
       lastKnown = readTop(frame)
       if (rec !== null) {
         rec.base = readTop(frame)
@@ -405,6 +414,10 @@ export function createKeepView(deps: KeepViewDeps) {
       return
     }
     extendMotion()
+    if (newer !== null && newer.newInput) {
+      // 新しい分を押したあとに人が動かし始めた：その返事は使わない。
+      newer.drop = true
+    }
     if (pending !== null && pending.kind === 'row' && pending.newInput) {
       // 頼んだあとに人が動かし始めた：頼みを捨てる。
       setPending(null)
@@ -415,6 +428,9 @@ export function createKeepView(deps: KeepViewDeps) {
   function markNewInput() {
     if (pending !== null && pending.kind === 'row' && !pending.newInput) {
       pending = { ...pending, newInput: true }
+    }
+    if (newer !== null) {
+      newer.newInput = true
     }
   }
 
@@ -474,6 +490,10 @@ export function createKeepView(deps: KeepViewDeps) {
   function followBottom(cause: Cause) {
     if (cause === 'press') {
       ownAction()
+      // もう一番下についていて頼みもない（同じ描き直しの前に 2 回押した、など）：書き直さない（1 回だけ書く）。
+      if (following && pending === null && rec === null && atBottom(frame)) {
+        return
+      }
       toBottom()
       return
     }
@@ -506,6 +526,30 @@ export function createKeepView(deps: KeepViewDeps) {
   // 閉じて元へ戻す focus（lib/focusFrame.ts の focusAndReveal）が、この枠の中の要素を出せるように登録する。
   const unregister = registerFrameRevealer(frame, reveal)
 
+  // 新しい分の読み込みが始まった（押した操作）：待ちを解き、今の見ている物を覚え直してから頼みを立てる。
+  function pressNewer(gen: number) {
+    ownAction()
+    settle()
+    newer = { gen, newInput: false, drop: false }
+  }
+
+  function newerDropped(gen: number): boolean {
+    return newer !== null && newer.gen === gen && newer.drop
+  }
+
+  // 返事を入れる前：押す前からの慣性だけなら待ちを解く（押した操作の結果なので、慣性を止めてよい）。
+  function beforeNewerInsert() {
+    if (inHold()) {
+      ownAction()
+    }
+  }
+
+  function clearNewer(gen: number) {
+    if (newer !== null && newer.gen === gen) {
+      newer = null
+    }
+  }
+
   function dispose() {
     disposed = true
     clearTimer()
@@ -524,6 +568,10 @@ export function createKeepView(deps: KeepViewDeps) {
     ownAction,
     noteOwnMove,
     reveal,
+    pressNewer,
+    newerDropped,
+    beforeNewerInsert,
+    clearNewer,
     dispose,
   }
 }

@@ -19,6 +19,15 @@ import { loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 // 片方だけ書き換えると食いちがうので、印は下の createMiddleFlags の中に閉じこめ、外からは決まった関数でしか書けない形にした
 // （関数が、状態と印を一緒に書き換える）。外から `.current =` で書く道はない。
 
+// 押した新しい分の頼み（MessagePane が保つしくみにつなぐ）。
+export type NewerPress = {
+  start: (gen: number) => void
+  dropped: (gen: number) => boolean
+  beforeInsert: () => void
+  announceDropped: () => void
+  clear: (gen: number) => void
+}
+
 // 一覧の読み込みの状態。
 // error（聞けなかった）と、0 件で読めた ready は分ける（聞けなかっただけなのに「まだメッセージがありません」と出さない）。
 export type ListState =
@@ -84,6 +93,8 @@ function createMiddleFlags(
   // 一覧を読み直す（開いたときの読み込み・最新へ）たびに 1 つ進める番号。読み足し・古い分は、頼んだときの番号を覚えておき、
   // 返事が来たときに番号が進んでいたら、その返事を使わない（最新の一覧に古い時点の分が混ざって、間が空く・消えるため。F-19）。
   let generation = 0
+  // 一覧を丸ごと入れかえた回数（replaceList のたびに 1 つ進む）。K10 の syncCut が「隠す間に入れかわった」を見分ける。
+  let listGen = 0
   // 古い分・新しい分を読んでいる最中か（2 回押しで二重に読まない）。一覧の older・newer が 'loading' なのと同じ。
   // ただし、一覧を読み直すとき（newGeneration）は、印だけ先に下ろす。見た目は、次のとおり戻す：
   //   ・最新へ：読めたら一覧ごと置き換え、失敗したら releasePageButtons で戻す（その間は latestLoading が、古い分・読み足しを始めさせない）。
@@ -108,6 +119,9 @@ function createMiddleFlags(
     get generation() {
       return generation
     },
+    get listGen() {
+      return listGen
+    },
     get latestLoading() {
       return latestLoading
     },
@@ -124,6 +138,7 @@ function createMiddleFlags(
     // 一覧を丸ごと置き換える。途中の印も、新しい一覧に合わせる（読めなかった・見つからないなどは、途中ではない）。
     replaceList(next: ListState) {
       middle = isMiddle(next)
+      listGen += 1
       setList(next)
     },
     // 一覧の一部を書き換える（メッセージを足す・直す）。途中かどうかは変えない。
@@ -310,6 +325,7 @@ export function useMiddleLoads({
   readUpToRef,
   setUnreadLineAfter,
   followBottomRef,
+  newerPressRef,
   staleRef,
   refreshNew,
   refreshNewRef,
@@ -337,6 +353,8 @@ export function useMiddleLoads({
   setUnreadLineAfter: Dispatch<SetStateAction<number | null>>
   // 一番下へ（K4）。人が押した「最新のメッセージへ」は press、送ったあとの自動・再試行のタイマーは auto。
   followBottomRef: { current: (cause: 'press' | 'auto') => void }
+  // 押した新しい分の頼み（Q-485・Q-487）。保つしくみ（keepView）の newerPress を、読み込みの世代ごとに立てて消す。
+  newerPressRef: { current: NewerPress }
   staleRef: RefObject<() => void>
   refreshNew: () => Promise<void>
   refreshNewRef: RefObject<() => Promise<void>>
@@ -420,10 +438,20 @@ export function useMiddleLoads({
     }
     const gen = flags.beginPage('newer')
     const signal = abortRef.current?.signal
+    // 読み込みが実際に始まった時だけ、押した頼みを立てる（待ちを解き、見ている物を覚え直す）。
+    const newerPress = newerPressRef.current
+    newerPress.start(gen)
     try {
       const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
       if (signal?.aborted === true) {
         flags.endPage('newer', gen, null)
+        return
+      }
+      // 押したあとに人が動かし始めた（新しい入力に続いて自分のでない scroll）：返事は使わず、副作用も何も走らせない。
+      // ボタンは押せる形に戻り、もう一度押すと同じ範囲を読み直す（抜けも二重もない。Q-487）。失敗の返事でも先にこれを見る。
+      if (newerPress.dropped(gen)) {
+        flags.endPage('newer', gen, 'idle')
+        newerPress.announceDropped()
         return
       }
       // 待っている間に、最新を読み直した（読み直しの最中もふくむ。もう途中ではない）。この返事は使わない。
@@ -442,6 +470,8 @@ export function useMiddleLoads({
         return
       }
       const { messages, hasNewer, parent, lastSeq } = result.data
+      // 押す前からの慣性だけが続いている：押した操作の結果なので、待ちを解いて入れる（Q-471）。
+      newerPress.beforeInsert()
       if (parent !== undefined) {
         takeParent(parent)
       }
@@ -470,11 +500,15 @@ export function useMiddleLoads({
         throw err
       }
       flags.endPage('newer', gen, isAbortError(err) ? null : 'error')
+    } finally {
+      // どの出口（入れた・捨てた・失敗・世代が進んだ・画面が消えた）でも、自分の世代の頼みを消す（N26）。
+      newerPress.clear(gen)
     }
   }, [
     stateRef,
     flags,
     abortRef,
+    newerPressRef,
     loadPage,
     syncedSeqRef,
     showGoneIfSo,

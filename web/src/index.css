@@ -3212,3 +3212,28 @@ mark.search-hit {
 .policy-links a + a {
   margin-left: 8px;
 }
+
+/* 「新しいメッセージ ↓」の知らせ（L-69・K10）。枠のすぐあとの高さ 0 の入れ物から、枠の下の端に重ねて浮かべる
+   （会話の並びの大きさを変えない）。入力欄・「最新のメッセージへ」の箱とは重ならない（入れ物は枠と入力欄の間にある）。 */
+.msg-new-wrap {
+  position: relative;
+  height: 0;
+}
+
+.msg-new-notice {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+  white-space: nowrap;
+}

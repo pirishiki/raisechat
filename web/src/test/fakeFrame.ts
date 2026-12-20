@@ -500,6 +500,9 @@ export function createFakeFrame(opts: FakeFrameOptions = {}): FakeFrame {
     hide() {
       st.hidden = true
       st.top = 0
+      // 本物のブラウザーの scroll の出来事は「前の位置から変わったか」で出る。隠れて 0 になった位置が、次の比べる元になる
+      // （隠れる前に出した値のままだと、出たあとにアプリが元の位置へ書いた分の出来事が出ない）。
+      st.lastEventTop = 0
     },
     show() {
       st.hidden = false

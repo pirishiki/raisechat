@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, pending } from './test/helpers.tsx'
@@ -143,11 +143,14 @@ describe('見ていないときは送らない。見えたら送る（Q-152）',
     scrollPane('up')
     w.msgs[7]?.push(mk(6, jiro))
     push(notice(6))
-    await screen.findByText('本文6')
+    // 上を読んでいる間に届いたほかの人の行は描かず、「新しいメッセージ ↓」で知らせる（K10・L-69）。
+    await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    expect(screen.queryByText('本文6')).toBeNull()
     await settle(100)
     expect(w.reads()).toEqual([5])
 
     scrollPane('bottom')
+    await screen.findByText('本文6')
     await waitFor(() => expect(w.reads()).toEqual([5, 6]))
   })
 
@@ -436,6 +439,8 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     scrollPane('up')
     w.msgs[7]?.push(mk(7, jiro))
     push(notice(7))
+    // 上を読んでいる間に届いた行は、知らせを押して描く（K10・L-69）。描いた時に線が出る。
+    fireEvent.click(await screen.findByRole('button', { name: '新しいメッセージ ↓' }))
     await screen.findByText('本文7')
     await waitFor(() => expect(unreadLines()).toHaveLength(1))
     expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
