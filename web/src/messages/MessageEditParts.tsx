@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react'
+import { useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
 import type { Attachment } from '../api/attachments.ts'
 import type { UploadTarget } from '../lib/attachmentUploads.ts'
@@ -37,9 +37,6 @@ const channelConfirmMin = 6
 // スマホの幅（768px より小さい）か。スマホでは Enter は改行にし、保存はボタンだけにする（送信と同じ。F-11）。
 // 幅の決まりは lib/narrow.ts の 1 か所。
 const isNarrowScreen = isNarrowNow
-
-// 編集の欄の高さの上限。これより長い文は、欄の中でスクロールする。
-const EDIT_MAX_HEIGHT_PX = 240
 
 export function EditBox({
   messageId,
@@ -82,16 +79,6 @@ export function EditBox({
   const drop = useAttachDrop(attach.target, attach.slot, saving, setDragging, attach.kept.length)
   // 保存できないとき：返事を待っている・アップロードが終わっていない・本文も添付も空（F-13・F-16「本文」）。
   const cannotSave = saving || summary.unfinished || (cleanBody(body) === '' && summary.done + attach.kept.length === 0)
-
-  // 文の長さに合わせて、欄の高さを広げる（上限まで）。
-  useLayoutEffect(() => {
-    const input = inputRef.current
-    if (input === null) {
-      return
-    }
-    input.style.height = 'auto'
-    input.style.height = `${Math.min(input.scrollHeight, EDIT_MAX_HEIGHT_PX)}px`
-  }, [body, inputRef])
 
   // @ の候補（F-18）。
   const suggest = useMentionSuggest({
@@ -221,6 +208,9 @@ export function EditBox({
           // 同じ会話のまま移って閉じ、行き場がなくなったら編集の欄へ（編集中の文は残す。Q-335）。
           onMoveFocusLost={() => inputRef.current?.focus()}
         />
+        {/* 欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
+            写しの高さで行が伸び、textarea もその高さになる（上限は CSS の max-height）。 */}
+        <div className="grow-wrap" data-value={body}>
         <textarea
           ref={inputRef}
           aria-label="メッセージを編集"
@@ -242,6 +232,7 @@ export function EditBox({
           onBlur={suggest.close}
           onPaste={drop.onPaste}
         />
+        </div>
       </div>
       <AttachmentPreviews
         userId={attach.userId}

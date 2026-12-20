@@ -3847,9 +3847,6 @@ function JoinBox({
 // 幅の決まりは lib/narrow.ts の 1 か所。
 const isNarrowScreen = isNarrowNow
 
-// 入力欄の高さの上限。これより長い文は、入力欄の中でスクロールする。
-const COMPOSER_MAX_HEIGHT_PX = 200
-
 // @channel の確かめを出す、チャンネルの人数の下限（A-10・Q-171）。
 const channelConfirmMin = 6
 
@@ -3975,16 +3972,6 @@ function Composer({
     input.setSelectionRange(caret, caret)
   }, [body, inputRef])
 
-  // 文の長さに合わせて、入力欄の高さを広げる（1 行から、上限まで）。
-  useLayoutEffect(() => {
-    const input = inputRef.current
-    if (input === null) {
-      return
-    }
-    input.style.height = 'auto'
-    input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
-  }, [body, inputRef])
-
   // 送れないとき：送っている・ログアウトの途中・アップロードが終わっていない・本文も添付も空（F-11・F-16「送る前」）。
   const cannotSend = locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)
 
@@ -4104,6 +4091,9 @@ function Composer({
         onMoveFocusLost={() => inputRef.current?.focus()}
       />
       <div className="composer-row">
+        {/* 入力欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
+            JS で高さを書かないので、打っている間にカーソル・変換中の文字・欄の中の位置が動かない。上限は CSS の max-height。 */}
+        <div className="grow-wrap" data-value={body}>
         <textarea
           ref={inputRef}
           aria-label={label}
@@ -4131,6 +4121,7 @@ function Composer({
           readOnly={locked}
           placeholder={placeholder}
         />
+        </div>
         <button
           type="button"
           className="secondary composer-emoji"
