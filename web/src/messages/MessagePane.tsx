@@ -428,6 +428,8 @@ export function MessagePane({
   const keepViewRef = useRef<KeepView | null>(null)
   // 既読を確かめる関数の最新（下の checkRead を、描くたびに入れ直す）。保つしくみの onShown から呼ぶので、ここで先に用意する。
   const checkReadRef = useRef<() => void>(() => {})
+  // 新着の線を決める関数の最新（下の decideUnreadLine）。見なくなった時の出来事から呼ぶ。
+  const decideLineRef = useRef<() => void>(() => {})
   // 保つしくみの状態か頼みが変わった（描き直して、描いたあとの layout effect で settle を呼ぶ）。
   const [viewVersion, setViewVersion] = useState(0)
   // 枠が隠れている（大きさ 0。スマホでスレッドを出している間など）。知らせのボタンを出さない（R6）。
@@ -2774,7 +2776,8 @@ export function MessagePane({
   }
 
   // 新着の線を決める（Q-463・K3b）：候補より後ろの、ほかの人の行が描かれていれば、その時の本当の位置で決める。
-  // 見ていなければ線を引き、見ていれば引かない（このあとの既読の確かめで、描いた行まで既読になる）。どちらでも候補は消す。
+  // 見ていなければ線を引いて候補を消す。見ていれば引かず、候補は残す（このあとの既読の確かめで読んだ所が進めば、次に呼ばれた時に
+  // 「もう読み終えた」で消える。既読を送る前に見なくなった〔フォーカスが外れた等〕なら、その時に呼ばれて線を引く。Q-463）。
   // 描かれていない（K10 で隠している）間は、候補を持ち越す。候補のあとに読んだ分は、線の場所から外す（読んだ所の後に引く）。
   function decideUnreadLine() {
     const cand = lineCandRef.current
@@ -2791,8 +2794,8 @@ export function MessagePane({
       }
       return
     }
-    lineCandRef.current = null
     if (!isWatching()) {
+      lineCandRef.current = null
       setUnreadLineAfter((prev) => prev ?? base)
     }
   }
@@ -2917,6 +2920,7 @@ export function MessagePane({
   }
   useLayoutEffect(() => {
     checkReadRef.current = checkRead
+    decideLineRef.current = decideUnreadLine
   })
   // 一覧が出た・出し終えた番号が進んだ・送れなかった既読をもう一度送ってよくなったときに、確かめる。
   // 画面を書き換えて、保つしくみが位置を決めたあと（上の useLayoutEffect のあと）に動く。
@@ -2931,11 +2935,17 @@ export function MessagePane({
     if (parentId !== null) {
       return
     }
-    const onChange = () => checkReadRef.current()
+    // 見なくなった時（フォーカスが外れた・タブが隠れた）は、既読にならなかった新着に線を引く（候補が残っている時だけ。Q-463）。
+    const onChange = () => {
+      checkReadRef.current()
+      decideLineRef.current()
+    }
     window.addEventListener('focus', onChange)
+    window.addEventListener('blur', onChange)
     document.addEventListener('visibilitychange', onChange)
     return () => {
       window.removeEventListener('focus', onChange)
+      window.removeEventListener('blur', onChange)
       document.removeEventListener('visibilitychange', onChange)
     }
   }, [parentId])

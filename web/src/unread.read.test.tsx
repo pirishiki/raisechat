@@ -465,6 +465,36 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     expect(unreadLines()).toHaveLength(0)
   })
 
+  it('L6c 描いた時は見ていたが、既読を送る前に窓のフォーカスが外れた：既読にせず、線を引く（未読の行を線なし・既読なしで残さない。Q-463）', async () => {
+    const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
+    w.readSeq[7] = 6
+    await openApp()
+    await waitFor(() => expect(w.reads()).toEqual([6]))
+    await connect()
+    await settle(60)
+
+    // 本文7 が描かれたあと、最初の「見ているか」の問い（線を決める時）だけ見ていると答え、そのあとはフォーカスが外れた形にする。
+    // （描いたあとの線の決めと、既読の確かめの間に、窓のフォーカスが外れた時系列）
+    let askedAfterDraw = 0
+    vi.mocked(document.hasFocus).mockImplementation(() => {
+      if (watch.focus && document.body.textContent?.includes('本文7') === true) {
+        askedAfterDraw += 1
+        if (askedAfterDraw > 1) {
+          watch.focus = false
+        }
+      }
+      return watch.focus
+    })
+    w.msgs[7]?.push(mk(7, jiro))
+    push(notice(7))
+    await screen.findByText('本文7')
+    fireEvent.blur(window)
+    await settle(60)
+    expect(w.reads()).toEqual([6])
+    expect(unreadLines()).toHaveLength(1)
+    expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
   it('L7 線のすぐ下のメッセージは、同じ人の続き（5 分以内）でも、名前を出す。線のないところは、ふつうに名前を省く', async () => {
     // 次郎が 1 分ごとに 3 件。read_seq は 2。
     const msgs = [1, 2, 3].map((s) => mk(s, jiro, 1))
