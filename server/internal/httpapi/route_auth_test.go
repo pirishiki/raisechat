@@ -298,6 +298,19 @@ type routeAuthEnv struct {
 	snapshotSQL map[string]string
 }
 
+// slowSubqueryRE は、写しの問い合わせに使わない書き方（L-84・Q-553）。
+// 「IN (SELECT」「IN (WITH」と、副問い合わせの形の「= ANY (SELECT」「= SOME (SELECT」（SOME は ANY と同じ意味）を、
+// 大文字小文字・空白・改行のちがいも含めて見つける。
+// \b で、JOIN (SELECT …) のような語の途中の IN は数えない。= ANY(ARRAY(SELECT …)) は当たらない。
+var slowSubqueryRE = regexp.MustCompile(`(?i)\bIN\s*\(\s*(SELECT|WITH)\b|=\s*(ANY|SOME)\s*\(\s*(SELECT|WITH)\b`)
+
+// snapshotEmptyOK は、準備のあとでも行がない（ないのが正しい）表と、その理由。
+var snapshotEmptyOK = map[string]string{
+	"member_actions": "準備では、キック・やめる・オーナーを譲るをしない",
+	"upload_cancels": "準備では、アップロードを取り消さない",
+	"file_deletions": "準備では、添付もアバターも消さない（置き場のファイルを消す予定ができない）",
+}
+
 // snapshotSkip は、「変わっていないか」を見ない表と、その理由。
 var snapshotSkip = map[string]string{
 	"goose_db_version": "DB の変更の番号の記録。呼び出しでは変わらない",
@@ -369,10 +382,20 @@ func newRouteAuthEnv(t *testing.T) routeAuthEnv {
 	// 見る範囲：テストの 2 人と、その 2 人に関わるワークスペース・会話の行（Q-265）。
 	// 2 人に結びつかない新しい行は、人の番号の列がどれも本物の人を指す決まり（外部キー）なので、
 	// ログインなし（人の番号がない）の呼び出しでは作れず失敗する。その失敗は 401 でない答えとして見える。
+	//
+	// 番号の一覧（wss・convs・msgs）は「IN (SELECT …)」ではなく「= ANY(ARRAY(SELECT …))」で書く（L-84・Q-553）。
+	// 「列 IN (SELECT …) OR 列 IN (…)」の形だと、PostgreSQL は、下の SELECT の行の見積もりが大きいとき（テストの DB に
+	// 行がたまったとき）に、下の SELECT を一度だけ読んで覚えることをやめ、外の表の 1 行ごとに読み直す。
+	// 行の数のかけ算で遅くなり、手元で測ると 1 本 170 秒かかった。
+	// ARRAY(SELECT …) は、問い合わせのはじめに一度だけ配列を作り、外の表は索引で引く。
+	// 配列は問い合わせのたびに作るので、呼び出しで増えた行も写しに入る。
+	// どの場所も肯定の条件（NOT がない）なので、NULL や空の一覧でも、意味は IN と同じ（NOT を付けるなら、NULL で意味が変わるので別に確かめる）。
 	users := "(" + itoa(a.ownerID) + "," + itoa(other.id) + ")"
-	wss := "(SELECT id FROM workspaces WHERE id = " + itoa(a.wid) + " OR owner_id IN " + users + " OR created_by IN " + users + ")"
-	convs := "(SELECT id FROM conversations WHERE workspace_id IN " + wss + " OR dm_user_a IN " + users + " OR dm_user_b IN " + users + ")"
-	msgs := "(SELECT id FROM messages WHERE conversation_id IN " + convs + " OR user_id IN " + users + ")"
+	wss := "ARRAY(SELECT id FROM workspaces WHERE id = " + itoa(a.wid) + " OR owner_id IN " + users + " OR created_by IN " + users + ")"
+	convs := "ARRAY(SELECT id FROM conversations WHERE workspace_id = ANY(" + wss + ") OR dm_user_a IN " + users + " OR dm_user_b IN " + users + ")"
+	msgs := "ARRAY(SELECT id FROM messages WHERE conversation_id = ANY(" + convs + ") OR user_id IN " + users + ")"
+	// anyOf は、「列 = ANY(番号の一覧)」の右側を作る。
+	anyOf := func(list string) string { return " = ANY(" + list + ")" }
 	e := routeAuthEnv{
 		atxEnv: a, other: other.c, otherID: other.id,
 		existing: map[string]string{
@@ -389,22 +412,29 @@ func newRouteAuthEnv(t *testing.T) routeAuthEnv {
 		snapshotSQL: map[string]string{
 			"users":                "SELECT * FROM users WHERE id IN " + users,
 			"sessions":             "SELECT * FROM sessions WHERE user_id IN " + users,
-			"workspaces":           "SELECT * FROM workspaces WHERE id IN " + wss,
-			"workspace_members":    "SELECT * FROM workspace_members WHERE workspace_id IN " + wss + " OR user_id IN " + users,
-			"conversations":        "SELECT * FROM conversations WHERE id IN " + convs,
-			"conversation_members": "SELECT * FROM conversation_members WHERE conversation_id IN " + convs + " OR user_id IN " + users,
-			"messages":             "SELECT * FROM messages WHERE id IN " + msgs,
-			"invites":              "SELECT * FROM invites WHERE workspace_id IN " + wss + " OR created_by IN " + users,
-			"member_actions":       "SELECT * FROM member_actions WHERE workspace_id IN " + wss + " OR user_id IN " + users + " OR target_id IN " + users,
-			"reactions":            "SELECT * FROM reactions WHERE message_id IN " + msgs + " OR user_id IN " + users,
-			"attachments":          "SELECT * FROM attachments WHERE conversation_id IN " + convs + " OR uploader_id IN " + users,
+			"workspaces":           "SELECT * FROM workspaces WHERE id" + anyOf(wss),
+			"workspace_members":    "SELECT * FROM workspace_members WHERE workspace_id" + anyOf(wss) + " OR user_id IN " + users,
+			"conversations":        "SELECT * FROM conversations WHERE id" + anyOf(convs),
+			"conversation_members": "SELECT * FROM conversation_members WHERE conversation_id" + anyOf(convs) + " OR user_id IN " + users,
+			"messages":             "SELECT * FROM messages WHERE id" + anyOf(msgs),
+			"invites":              "SELECT * FROM invites WHERE workspace_id" + anyOf(wss) + " OR created_by IN " + users,
+			"member_actions":       "SELECT * FROM member_actions WHERE workspace_id" + anyOf(wss) + " OR user_id IN " + users + " OR target_id IN " + users,
+			"reactions":            "SELECT * FROM reactions WHERE message_id" + anyOf(msgs) + " OR user_id IN " + users,
+			"attachments":          "SELECT * FROM attachments WHERE conversation_id" + anyOf(convs) + " OR uploader_id IN " + users,
 			"upload_cancels":       "SELECT * FROM upload_cancels WHERE uploader_id IN " + users,
-			"file_deletions": "SELECT * FROM file_deletions WHERE object_key IN (" +
-				"SELECT object_key FROM attachments WHERE conversation_id IN " + convs + " OR uploader_id IN " + users +
-				" UNION SELECT object_key FROM avatar_uploads WHERE user_id IN " + users + ")",
-			"mentions":       "SELECT * FROM mentions WHERE conversation_id IN " + convs + " OR user_id IN " + users,
+			"file_deletions": "SELECT * FROM file_deletions WHERE object_key" + anyOf("ARRAY("+
+				"SELECT object_key FROM attachments WHERE conversation_id"+anyOf(convs)+" OR uploader_id IN "+users+
+				" UNION SELECT object_key FROM avatar_uploads WHERE user_id IN "+users+")"),
+			"mentions":       "SELECT * FROM mentions WHERE conversation_id" + anyOf(convs) + " OR user_id IN " + users,
 			"avatar_uploads": "SELECT * FROM avatar_uploads WHERE user_id IN " + users,
 		},
+	}
+	// 写しの問い合わせに「IN (SELECT」を戻さない（上の L-84 の説明のとおり、DB に行がたまるとかけ算で遅くなるため）。
+	// CI は空の DB で動くので遅さそのものは見えず、この書き方の確かめが防ぎになる。
+	for table, q := range e.snapshotSQL {
+		if m := slowSubqueryRE.FindString(q); m != "" {
+			t.Errorf("snapshotSQL の %s に %q があります。= ANY(ARRAY(SELECT …)) で書く（L-84・Q-553）", table, m)
+		}
 	}
 	// ある番号の表も、番号の場所の名前を全部持つ。
 	if len(e.existing) != len(placeholderNames) {
@@ -418,7 +448,17 @@ func newRouteAuthEnv(t *testing.T) routeAuthEnv {
 		}
 	}
 	// 作ったはずの行が、本当にある（ない行は、変わりようがないので確かめにならない）。
-	for _, table := range []string{"mentions", "reactions", "conversation_members", "attachments", "invites", "avatar_uploads"} {
+	// 見る表は全部（snapshotSQL の全部）。行がないはずの表だけを、理由つきで snapshotEmptyOK に載せる。
+	// 問い合わせの書きかえで見る範囲が狭まったら（行がもれたら）、ここで落ちる。
+	for table := range snapshotEmptyOK {
+		if _, ok := e.snapshotSQL[table]; !ok {
+			t.Errorf("snapshotEmptyOK の %s が snapshotSQL にありません（名前を変えた・消したなら一覧も直す）", table)
+		}
+	}
+	for table := range e.snapshotSQL {
+		if _, empty := snapshotEmptyOK[table]; empty {
+			continue
+		}
 		var n int
 		if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM (`+e.snapshotSQL[table]+`) x`).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -570,6 +610,37 @@ func TestRouteAuthTableMatchesServer(t *testing.T) {
 			if !names[n] {
 				t.Errorf("機能定義書 2.3 の %q の理由にあるテスト %s がありません", p, n)
 			}
+		}
+	}
+}
+
+// L-84・Q-553：写しの問い合わせの書き方の確かめ（slowSubqueryRE）が、遅い形を見つけ、速い形を見のがすか。DB は使わない。
+func TestRouteAuthSlowSubqueryRE(t *testing.T) {
+	for _, q := range []string{
+		"WHERE id IN (SELECT id FROM x)",
+		"WHERE id in (select id FROM x)",
+		"WHERE id IN  (SELECT id FROM x)",
+		"WHERE id IN(SELECT id FROM x)",
+		"WHERE id IN ( SELECT id FROM x)",
+		"WHERE id IN (\n\tSELECT id FROM x)",
+		"WHERE id IN (WITH a AS (SELECT 1) SELECT * FROM a)",
+		"WHERE id = ANY (SELECT id FROM x)",
+		"WHERE id=ANY(SELECT id FROM x)",
+		"WHERE id = SOME (SELECT id FROM x)",
+		"WHERE id = some(with a AS (SELECT 1) SELECT * FROM a)",
+	} {
+		if !slowSubqueryRE.MatchString(q) {
+			t.Errorf("遅い形を見のがした：%q", q)
+		}
+	}
+	for _, q := range []string{
+		"WHERE id = ANY(ARRAY(SELECT id FROM x))",
+		"WHERE id IN (1,2)",
+		"FROM a JOIN (SELECT id FROM x) b ON true",
+		"WHERE login_id = 'IN (SELECTED)'",
+	} {
+		if slowSubqueryRE.MatchString(q) {
+			t.Errorf("速い形を誤って見つけた：%q", q)
 		}
 	}
 }
