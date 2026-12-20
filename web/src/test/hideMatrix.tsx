@@ -173,6 +173,9 @@ export type Ctx = {
 
 // 一覧の行の取り込みが済んだ（?after= の呼び出しが増えた）のを待つ。
 export async function setupState(state: StateId): Promise<Ctx> {
+  if (state === 'S5c') {
+    return setupS5c()
+  }
   if (state === 'S4') {
     const { w, f } = await openMiddle(150, 75)
     return { state, w, f, hidden: [] }
@@ -202,40 +205,46 @@ export async function setupState(state: StateId): Promise<Ctx> {
     }
     return ctx
   }
-  if (state === 'S5c') {
-    // 上を読んでいる間に自分で送る（返事は止める）→ 返事が届く前にまた人が動かす（待ちが始まる）→ 返事が届く：
-    // 一番下へ（auto）は待ちの間なので頼みとして残る。
-    const hold = deferred()
-    w.base.on(`POST /api/workspaces/3/conversations/7/messages`, async () => {
-      await hold.wait
-      return undefined as unknown as Response
-    })
-    const seq = nextSeq()
-    const box = screen.getByRole('textbox', { name: 'メッセージ' })
-    fireEvent.change(box, { target: { value: '送る文' } })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
-    await settleFor(10)
-    // この世界では、描き直しが重く（jsdom で 1 回 400ms を超えることがある）、その間はタイマーも動かない。
-    // 待ち（400ms）が先に終わると {bottom} が果たされて「頼みあり」の状態でなくなる（表の前提がくずれる）。
-    // そこで、保つしくみが見る時計（performance.now）を、人が動かす前に止める＝人の動きから始まる「待ちの間」を確かに作る。
-    // 1 つ目の確かめのあとに時計を戻す（runCell の stopMotion）。戻すと待ちが終わり、頼みが果たされる（表の「/」のあと）。
-    const frozenAt = performance.now()
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(frozenAt)
-    const stopMotion = () => clock.mockRestore()
-    // 人が上へ動かし直す（送ったときに一番下へ行っているので）。
-    f.userScrollTo(310)
-    fireEvent.wheel(f.frame, { deltaY: -100 })
-    f.flushScroll()
-    hold.open()
-    try {
-      await waitFor(() => expect(mainIds()).toContain(seq), { timeout: 5000 })
-    } catch (e) {
-      stopMotion()
-      throw e
-    }
-    return { ...ctx, stopMotion }
-  }
   throw new Error(`作れない状態：${state}`)
+}
+
+// S5c（頼み {bottom} が待ちの間に残っている）を作る。
+// 送れた返事では一番下へ動かさない（Q-442・Q-500）ので、{bottom}（auto）が立つのは、途中を出している間に送って、
+// 送れた返事で最新を読み直した時（Q-240。一覧を入れてから一番下へ＝auto）。人が動かしている最中なら頼みとして残る。
+async function setupS5c(): Promise<Ctx> {
+  // 80 件の会話の、10 のまわりを出す（新しい側にまだある＝途中）。最新を読み直すと 31〜81 になる。
+  const { w, f } = await openMiddle(80, 10)
+  const ctx: Ctx = { state: 'S5c', w, f, hidden: [] }
+  const hold = deferred()
+  w.base.on(`POST /api/workspaces/3/conversations/7/messages`, async () => {
+    await hold.wait
+    return undefined as unknown as Response
+  })
+  const seq = nextSeq()
+  const box = screen.getByRole('textbox', { name: 'メッセージ' })
+  fireEvent.change(box, { target: { value: '送る文' } })
+  fireEvent.click(screen.getByRole('button', { name: '送信' }))
+  await settleFor(10)
+  // この世界では、描き直しが重く（jsdom で 1 回 400ms を超えることがある）、その間はタイマーも動かない。
+  // 待ち（400ms）が先に終わると {bottom} が果たされて「頼みあり」の状態でなくなる（表の前提がくずれる）。
+  // そこで、保つしくみが見る時計（performance.now）を、人が動かす前に止める＝人の動きから始まる「待ちの間」を確かに作る。
+  // 1 つ目の確かめのあとに時計を戻す（runCell の stopMotion）。戻すと待ちが終わり、頼みが果たされる（表の「/」のあと）。
+  const frozenAt = performance.now()
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(frozenAt)
+  const stopMotion = () => clock.mockRestore()
+  // 人が動かす（待ちが始まる）。途中を出している間は、送っても一番下へは行かない（今のまま）。
+  fireEvent.wheel(f.frame, { deltaY: -100 })
+  f.userScrollTo(f.fromBottom() + 40)
+  f.flushScroll()
+  hold.open()
+  try {
+    // 送れた返事 → 最新を読み直す → 自分の行が出る（Q-240）。一番下へは、待ちのあいだ頼みとして残る。
+    await waitFor(() => expect(mainIds()).toContain(seq), { timeout: 8000 })
+  } catch (e) {
+    stopMotion()
+    throw e
+  }
+  return { ...ctx, stopMotion }
 }
 
 // ---- 出来事を起こして、見る行を返す ----

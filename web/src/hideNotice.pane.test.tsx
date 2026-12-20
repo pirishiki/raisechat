@@ -863,3 +863,29 @@ describe('送った文が別のタブで消された（レビューの指摘 4�
     expect(screen.queryByText('送れませんでした')).toBeNull()
   })
 })
+
+// Q-442・Q-500：送れた返事では一番下へ動かさない（一番下へ行くのは送った時だけ）。
+describe('送れた返事では動かさない（Q-442・Q-500）', () => {
+  it('送る → すぐ上へ戻って読む → 返事が届く：一番下へ書かず、読んでいる位置のまま。自分の行は描かれている', async () => {
+    const { deferred } = await import('./test/hideWorld.tsx')
+    const { w, f } = await openMain(80)
+    const hold = deferred()
+    w.base.on('POST /api/workspaces/3/conversations/7/messages', async () => {
+      await hold.wait
+      return undefined as unknown as Response
+    })
+    const seq = nextSeq()
+    fireEvent.change(screen.getByRole('textbox', { name: 'メッセージ' }), { target: { value: '送る文' } })
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await settleFor(10)
+    humanTo(f, 300)
+    await settleFor(20)
+    f.clearRecords()
+    hold.open()
+    await waitFor(() => expect(mainIds()).toContain(seq))
+    // 人の動きの待ち（400ms）が終わるのを過ぎても、一番下へは書かない。
+    await settleFor(600)
+    expect(f.writes.filter((v) => v === 0)).toEqual([])
+    expect(f.fromBottom()).toBeGreaterThan(200)
+  })
+})

@@ -1319,9 +1319,9 @@ export function MessagePane({
         latestAfterOwn()
         return
       }
+      // 送れた返事では一番下へ動かさない（Q-442・Q-500）。一番下へ行くのは送った時（押した時）だけ。そのあと人が上へ戻って
+      // 読んでいれば、その位置のまま。自分の行は隠さない（Q-488）ので、一番下へ戻れば見える。
       flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, [message]) } : prev))
-      // 自分が送ったら、一番下を見せる。一覧を入れてから頼む（K4）。返事が届いた時で人の操作ではないので auto（動いていれば止まってから）。
-      followBottomRef.current('auto')
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
