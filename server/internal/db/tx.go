@@ -31,9 +31,9 @@ const (
 )
 
 // ErrCommitWindow は、確定・1 文が CommitWindow の中で終わらなかったときのエラー。
-// 打ち切り（context.Canceled・context.DeadlineExceeded）を含めない。原因が「サーバーが決めた期限」だと、エラーの名前で分かるようにする。
-// reqctx.LogFailure は、打ち切り（Canceled）が原因のエラーを、相手がいなくなっていたら書かない。時間切れ（DeadlineExceeded）は
-// 打ち切りに数えない（Q-288）ので、今は含めても Error は書かれるが、判定の決まりに頼らずに、故障の記録が消えない形にしておく。
+// 決まり：打ち切り（context.Canceled・context.DeadlineExceeded）を含めない。
+// 理由：原因が「サーバーが決めた期限」だと、エラーの名前で分かるようにするため。また、記録の口（reqctx.LogFailure）が
+// 「打ち切りが原因で、相手もいない」エラーを書かないときの判定（Q-288）が変わっても、この故障の記録が消えないようにするため。
 var ErrCommitWindow = errors.New("確定が期限までに終わりませんでした")
 
 // Execer は、1 文を送れるもの（*pgxpool.Pool・pgx.Tx・*pgx.Conn）。
