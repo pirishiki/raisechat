@@ -299,9 +299,10 @@ type routeAuthEnv struct {
 }
 
 // slowSubqueryRE は、写しの問い合わせに使わない書き方（L-84・Q-553）。
-// 「IN (SELECT」「IN (WITH」と、副問い合わせの形の「= ANY (SELECT」を、大文字小文字・空白・改行のちがいも含めて見つける。
+// 「IN (SELECT」「IN (WITH」と、副問い合わせの形の「= ANY (SELECT」「= SOME (SELECT」（SOME は ANY と同じ意味）を、
+// 大文字小文字・空白・改行のちがいも含めて見つける。
 // \b で、JOIN (SELECT …) のような語の途中の IN は数えない。= ANY(ARRAY(SELECT …)) は当たらない。
-var slowSubqueryRE = regexp.MustCompile(`(?i)\bIN\s*\(\s*(SELECT|WITH)\b|=\s*ANY\s*\(\s*(SELECT|WITH)\b`)
+var slowSubqueryRE = regexp.MustCompile(`(?i)\bIN\s*\(\s*(SELECT|WITH)\b|=\s*(ANY|SOME)\s*\(\s*(SELECT|WITH)\b`)
 
 // snapshotEmptyOK は、準備のあとでも行がない（ないのが正しい）表と、その理由。
 var snapshotEmptyOK = map[string]string{
@@ -625,6 +626,8 @@ func TestRouteAuthSlowSubqueryRE(t *testing.T) {
 		"WHERE id IN (WITH a AS (SELECT 1) SELECT * FROM a)",
 		"WHERE id = ANY (SELECT id FROM x)",
 		"WHERE id=ANY(SELECT id FROM x)",
+		"WHERE id = SOME (SELECT id FROM x)",
+		"WHERE id = some(with a AS (SELECT 1) SELECT * FROM a)",
 	} {
 		if !slowSubqueryRE.MatchString(q) {
 			t.Errorf("遅い形を見のがした：%q", q)
