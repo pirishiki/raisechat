@@ -85,6 +85,8 @@ var (
 		{"internal/profile/profile.go", "Service.takeAvatarTurn", 3, "アバターを作る順番を待つ間に終わったら順番を取らない流れの判定"},
 		{"internal/profile/profile.go", "Service.upload", 5, "置き場に入れる途中・ready の確定の前後で切られたら、行を消して返す流れの判定（DB 設計書 5.1 の D4）"},
 		{"internal/realtime/hub.go", "Hub.Wait", 1, "止めるときに線の終わりを待つ期限。呼び出しではない"},
+		{"internal/testwait/testwait.go", "Window.Err", 1, "テストの試しの枠（Q-550。本番は testwait を読みこまない＝testwait の TestProductDoesNotUseTestHooks）が、自分の中の枠の理由を返す。呼び出しの判定ではない"},
+		{"internal/testwait/testwait.go", "Window.Expire", 2, "テストの試しの枠が、中の枠と親（呼び出し元）が先に終わっていたら切らない（先に決まった理由を上書きしない。Q-550 の K3）。呼び出しの判定ではない"},
 	}
 	// ③ Error・Warn を reqctx.LogFailure の外で書く所：なし。
 	slogAllowed []exempt

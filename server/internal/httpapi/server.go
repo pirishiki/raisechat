@@ -34,9 +34,12 @@ type Options struct {
 	SessionCheckInterval time.Duration
 	// SearchTimeout は、検索を打ち切るまでの長さ（F-19「時間がかかりすぎたとき」）。0 なら 5 秒。
 	SearchTimeout time.Duration
-	// searchPauseForTest は、テストだけで使う（本番では nil）。検索・読み直しの SQL の前と、添付などを読む前の 2 回呼ぶ
+	// searchPauseForTest は、テストだけで使う（本番では nil）。検索・読み直しの SQL の前・添付などを読む前・確定の前の 3 回呼ぶ
 	// （message.SearchPause。打ち切りの場面を、本文を大量に入れず、時間にも頼らずに作るため。要件定義書の Q-277）。
 	searchPauseForTest message.SearchPause
+	// searchWindowForTest は、テストだけで使う（本番では nil）。検索・読み直しの時間の枠を、SearchTimeout の
+	// context.WithTimeout の代わりに作る（message.SearchWindow。枠を本物の時間を待たずに切るため。要件定義書の Q-550）。
+	searchWindowForTest message.SearchWindow
 }
 
 // withDefaults は、書かなかった（0 以下の）長さに、決まりの長さを入れて返す。
@@ -77,7 +80,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mem := &memberHandlers{auth: a, service: workspaceService, realtime: rt}
 	att := &attachmentHandlers{auth: a, service: messageService}
 	prof := newProfileHandlers(a, messageService, rt)
-	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, pauseForTest: opts.searchPauseForTest}
+	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, pauseForTest: opts.searchPauseForTest, windowForTest: opts.searchWindowForTest}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))

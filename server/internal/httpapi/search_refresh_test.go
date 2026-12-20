@@ -825,10 +825,10 @@ func TestSearchRefreshR08Unauthenticated(t *testing.T) {
 // =====================================================================
 
 // R09：SearchTimeout をこえたら 503・search_timeout・検索と同じ文。こえなければ 200。
-// 打ち切りは、読む SQL の前で時間の枠が終わるまで止めて作る（どれだけ遅い PC でも、必ず枠が先に終わる。Q-275）。
+// 打ち切りは、読む SQL の前で試しの枠を切って作る（本物の時間を待たないので、どれだけ遅い PC でも、その前の文は成功する。Q-275・Q-550）。
 func TestSearchRefreshR09Timeout(t *testing.T) {
-	hold := &srchPause{holdAt: 1}
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+	hold := &srchPause{holdAt: 1, expireAt: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
 	o := e.ownerP()
 	m := edxSend(t, e, o, e.pub, srchTok(t)).ID
 	parent := edxSend(t, e, o, e.pub, srchTok(t)).ID
@@ -873,8 +873,8 @@ func TestSearchRefreshR09TimeoutEachStep(t *testing.T) {
 				name = fmt.Sprintf("段 %d・口は通し SQL が打ち切られる", step)
 			}
 			t.Run(name, func(t *testing.T) {
-				hold := &srchPause{holdAt: step, passAfterHold: pass}
-				e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+				hold := &srchPause{holdAt: step, expireAt: step, passAfterHold: pass}
+				e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
 				o := e.ownerP()
 				m := edxSend(t, e, o, e.pub, srchTok(t)).ID
 				memWant(t, srfGet(t, e, o, srfIDs(m)), name, http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
@@ -895,6 +895,7 @@ func TestSearchRefreshR09WholeTimeout(t *testing.T) {
 	m := edxSend(t, e, o, e.pub, srchTok(t)).ID
 	srfWantIDs(t, "読み直し", srfOK(t, e, o, m), m)
 	p.wantOneWindow(t, "読み直し")
+	p.wantRealWindow(t, "読み直し")
 }
 
 // R09（やめた人）：呼び出し元が先にやめたときは、「時間がかかりすぎました」（503・search_timeout）を返さない。

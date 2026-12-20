@@ -698,7 +698,7 @@ GET /api/me などログインの札を確かめる呼び出しは、札の期�
 
 ### 期限切れのテストの作り方（L-71・Q-494〜Q-496・Q-499）
 
-「c 確定の期限 15 秒が切れた」の列を、呼び出しを通して確かめるテスト（`server/internal/httpapi` の `TestCancelD1Window` など）の決まり。テストとその道具の決まりで、製品の動きは変えない。ただし、c の列を全部の操作に広げたときにテストが見つけた 1 つだけは、製品を直した：プロフィールの保存で相手を調べられなかったときの記録を、ほかの操作と同じ「原因つきの Error」にした（Q-499。上の D1-1 の表の ④b）。同じ調べで見つかった、ほかのテストの同じ形は、あとで直す（Q-497・Q-498、後回しの記録 L-72・L-73）。
+「c 確定の期限 15 秒が切れた」の列を、呼び出しを通して確かめるテスト（`server/internal/httpapi` の `TestCancelD1Window` など）の決まり。テストとその道具の決まりで、製品の動きは変えない。ただし、c の列を全部の操作に広げたときにテストが見つけた 1 つだけは、製品を直した：プロフィールの保存で相手を調べられなかったときの記録を、ほかの操作と同じ「原因つきの Error」にした（Q-499。上の D1-1 の表の ④b）。同じ調べで見つかった、ほかのテストの同じ形は、別の PR で直す（Q-497・Q-498）。サーバーの検索の 6 本は L-72 で直した（下の「検索の枠のテストの作り方」）。画面のテストは後回しの記録 L-73。
 
 なぜ要るか：前は、呼び出し全体の期限を 30 ミリ秒に縮めて、本物の時間で切れるのを待っていた。縮めた期限は、切れてほしい 1 文だけでなく、成功しないといけない文（確定そのもの・確定のあとの調べ）にも効くので、遅い CI では正しい作りでも落ちた（PR #49）。全部の文を 40 ミリ秒ずつ遅らせると、前の作りは必ず落ちる（2026-12-21 に手元で確かめた：④c が 4 つと、確定のあとの期限のテスト）。
 
@@ -775,6 +775,97 @@ GET /api/me などログインの札を確かめる呼び出しは、札の期�
 | 切れた札 → 巻き戻し → 返事 | 巻き戻しは自分の 5 秒で動く（切れた札の影響を受けない） |
 | 切れた札を作る（打ち切り 1 回）→ もう 1 枚切れた札 | 打ち切りは増えない（N3） |
 | 文が続けて出て、n を飛びこえてから札を作る | 切れた札（「n 以上」で決めるので、飛びこえても同じ） |
+
+### 検索の枠のテストの作り方（L-72・Q-550〜Q-552）
+
+上の D5 の表の「f 検索 5 秒」の列と「5 秒と去ったのが同時」の行を確かめるテスト（`server/internal/httpapi` の `TestSearchS49Timeout`・`TestSearchS49TimeoutEachStep`・`TestSearchRefreshR09Timeout`・`TestSearchRefreshR09TimeoutEachStep`・`TestSearchWindowExpiredAndCallerGoneQ288`、`server/internal/message` の `TestSearchWindowExpiredAndCallerGoneQ288`）の決まり。テストとその道具の決まりで、製品の判定（Q-278・Q-288）は変えない。
+
+なぜ要るか：前は、検索の枠（`SearchTimeout`・`Timeout`）を 100〜150 ミリ秒に縮め、段 1 で枠が本物の時間で切れるのを待っていた。縮めた枠は、段 1 より前の文（まとまりを始める・メンバーの確かめ・絞り込みの会話の確かめ）にも効くので、遅い PC ではそれらが打ち切られ、口まで届かずに落ちうる（L-71 と同じ形。CI で落ちた記録はない）。
+
+作りの決まり（どれも根本の直し。例外はない）：
+
+| 番号 | 決まり |
+| --- | --- |
+| K1 | テストは、ねらった段で枠を「切れた」にする。本物の時間が過ぎるのは待たない（Q-550） |
+| K2 | 製品に足すのは、枠の作り方を差し替える口 1 つ（`message.SearchWindow`。`SearchInput.WindowForTest`・`SearchRefreshInput.WindowForTest`、httpapi の `Options.searchWindowForTest`）。テスト用の止める口（`PauseForTest`）と同じ所に置く（Q-551）。口が nil（本番）なら、今のまま `context.WithTimeout(ctx, in.Timeout)` |
+| K3 | 試しの枠 `testwait.NewWindow(親, 長さ)` は、中に本物の枠（同じ長さの `WithTimeout`）を持ち、`Expire` で今切れる。切れた理由は `DeadlineExceeded`（本物の時間切れと同じ）。先に決まった理由（親の取り消し・本物の時間切れ・cancel）は上書きしない。期限（Deadline）は本物の枠のもの。外に見せる Done は中の ctx と別の道にする（同じだと、Go の context が子を中の ctx に直接つなぎ、子の理由が Canceled になるため） |
+| K4 | テストの口 `srchPause` は `expireAt` の段で `testwait.ExpireWindow` を呼んで枠を切り、`holdAt` の段で枠が終わるまで止める。枠が試しの枠でなければ、打ち切りでない失敗を返す（口の付け忘れを、本物の時間を待って黙って通さない） |
+| K5 | 時間の書き方の検査（Q-276）は、同じパッケージでも、製品のファイル（`_test.go` でない）の型・項目・関数へ長さを渡したら、ほかのパッケージと同じに数える（`Options{SearchTimeout: …}`・`svc.failures.turnHold = …`・製品のパッケージの変数への代入。Q-552）。あわせて、前から見落としていた運び方も数える：組み込みの `min`・`max` を通す、長さの並び・表・指し先（`ds[i]`・`[]time.Duration{d}`・`o.m[k] = d`・`*p = d`）、型引数つきの構造体、関数を入れた変数・項目を呼ぶ形（`f := foo.Do; f(d)`・`t.run(d)`。関数の中の変数で、名前が「関数リテラルを入れる」「呼ぶ」のほかに 1 つも出てこない手伝いは数えない。`range` で入れ替える・`&f` を渡す・ほかへ渡す、が 1 つでもあれば数える）、長さを返す呼び出しの結果を渡す形（`http.Client{Timeout: w()}`。`time` 自身の計算は除く）、ミリ秒などの数に直して渡す形（`d.Milliseconds()`・`int64(d)`）。長さを表のキーにする形（`m[d]`）・くらべた結果（`d < time.Second`）は、長さではないので数えない。出てきた所は、理由つきで許しの一覧へ |
+| K6 | 本番のコードは、テスト用の口（名前・型・関数）を、口を宣言してつなぐ 4 つのファイル（message の `search.go`・`search_refresh.go`、httpapi の `server.go`・`search.go`）のほかで使わない。`testwait` も読みこまない。名前なしの書き方（`SearchInput{…}` で項目の名前を書かない）・口を持つ構造体の型の別名も止める。4 つのファイルの中でも、口は宣言して運ぶだけで、値を入れる（既定の口を入れる・関数を作って入れる）形は止める。`testing` を読みこんでよいのは、名前で決めたテスト用の手伝い（`sqlwatch`・`testdb`・`testlog`・`testredis`・`testwait`）だけ（本番のファイルに `testing` を足して検査を外す形を止める）（`server/internal/testwait/product_hooks_test.go`）。見つけられないのは、文字をつないで名前を作る反射だけ（PR 前のレビューで見る） |
+
+守る決まり（不変条件）：
+
+| 番号 | 決まり | 見るテスト |
+| --- | --- | --- |
+| I1 | 段 N で枠を切ったら、段 N とそのあとの文（0 件なら確定）は枠の ctx で打ち切られる。段 N より前の文は、時間に関係なく成功する | `TestSearchS49TimeoutEachStep`・`TestSearchRefreshR09TimeoutEachStep`・`TestSearchTimeoutStep2NoHits` |
+| I2 | 呼び出し元が先に終わっていたら（中の ctx へまだ伝わっていない間も）、切っても理由は呼び出し元のもの | `TestWindowParentCanceledFirst`・`TestWindowParentDeadlineFirst`・`TestWindowParentEndedNotYetPropagated`・`TestWindowMatrix` の「親は終わったが、まだ伝わっていない」の行 |
+| I3 | 切ったあとに呼び出し元がやめても、cancel しても、理由は `DeadlineExceeded` のまま | `TestWindowExpire` |
+| I4 | 本番（口が nil）の枠は、本物の `WithTimeout`（期限があり、試しの枠ではない） | `TestSearchWindowWithoutMakerIsReal`・`TestSearchS49WholeTimeout` |
+| I5 | 返事の決まり（503 `search_timeout`・499 と Info 1 つ・記録なし）は今のまま | 上の 6 本 |
+| I6 | 枠の Err・Cause・子の Err は食いちがわない。Done が閉じるまで Err は nil、決まった理由は変わらない | `TestWindowMatrix`・`TestWindowExpireRacesParent`・`TestWindowExpireRaces`・`TestWindowExpire`・`TestWindowChildBeforeExpire` |
+| I7 | 口は 1 回の検索・読み直しで 1 回だけ呼ばれ、呼び出し元の ctx と `in.Timeout` をそのまま受け取る。3 つの段の ctx は、口が返した枠そのもの | `TestSearchWindowMakerOncePerCall` |
+| I8 | 試しの枠を付け忘れたら、テストは落ちる（500。503 にならない） | `TestSearchExpireNeedsTestWindow`・`TestExpireWindow` |
+| I9 | 本番のコードは、テスト用の口を使わない（口を宣言する 4 つのファイルの中でも、値を入れない） | `TestProductDoesNotUseTestHooks`・`TestProductHookCheckCatches`・`TestProductHookAllowedFileMisuse` |
+
+前提の事実（どれも 2026-12-21 に確かめた）：
+
+| 番号 | 事実 | 確かめ方 |
+| --- | --- | --- |
+| F1 | pgx は、自作の ctx（試しの枠）の Done が閉じていても、文を打ち切る | 「口は通し SQL が打ち切られる」の 6 本が 503 になる |
+| F2 | pgx が ctx の期限を読むのは、接続を借りるときの ping だけ（段 1 より前で、枠はまだ切れていない）。製品の `db/tx.go` が期限を読むのは、打ち切られない札だけ | pgx v5.13.0 と `tx.go` を読んだ |
+| F3 | 検索の道で `context.Cause` を使う所はない（使うのは `profile.go` だけ） | grep |
+| F4 | 製品が口を使わない作りにわざと壊すと、message の口のテストが落ちる。試しの枠の Done を中の ctx のものにする・Expire で先の理由を見ない・Expire で親を直接見ない作りにわざと壊すと、試しの枠のテストが落ちる | わざと壊して動かした |
+| F5 | 検査を強めて（K5）、許しの一覧の「L-72」の節に、関数ごとの行を 83 行足した（数え方：一覧の行の数を、この PR の前と後でくらべた。前からある行の数・理由を直したものは数えない）。うち 66 行は、検索と試しの枠のほかの、前からあるテストで新しく当たった所（計算に値を渡すだけの所・短い時間を使っても枠の中で成功する必要のない所。PR 前のレビューと 2 回の差分の再レビューのあとに運び方を足して当たった 6 行もふくむ）、17 行は、検索と試しの枠のテスト（この PR で直した・足したものと、前からある検索のテスト）の見切りなど。前からあるテストで、直したのは検索の 6 本だけ。ほかは、どれも短い本物の時間の中で成功しないといけない動きではない（auth の `turnHold`・`turnWait`、知らせの間、realtime の ping・札の確かめの間は、製品のコードを読んで確かめた） | `TestTimingRules` の出力を全部読んだ |
+| F6 | 前の作り（枠を 100 ミリ秒に縮めて、本物の時間で切れるのを待つ）は、枠の中の文を 1 つ 60 ミリ秒ずつ遅らせると、どの段でも口まで届かずに落ちる。今の作りは、同じ遅らせ方でも通る。遅らせたことは、テストの中でも数えて確かめる（段 1 より前に、検索は 3 文・読み直しは 2 文） | `TestSearchTimeoutSlowMachine` を前の作りに書きかえて動かした（段 1・2・3 とも「呼ばれた段 = []」で落ちた）。戻して通ることも見た |
+
+試しの枠の状態 × 出来事（テストは `server/internal/testwait/window_test.go`。全マスを `TestWindowMatrix` が 1 マス 1 本のサブテスト（7 状態 × 6 出来事 ＝ 42 本）で回し、どのマスでも「Err・Cause・出来事のあとに作った子の Err がそろう」「決まった理由が変わらない」を見る。「本物の時間が来る」は、本物の時間を待たずに起こせる時間の部分（`fakeTimed`）を枠に渡して起こす。読む（Err・Done・Cause・Value）と子の ctx を作るは、どの列のあとにも見る。下の表のテストの名前は、順番の大事なマスを名前をつけて見たもの）：
+
+| 状態 ＼ 出来事 | Expire（もう一度もふくむ） | 親が終わる | 本物の時間が来る | cancel | 読む・子の ctx を作る |
+| --- | --- | --- | --- | --- | --- |
+| 生きている | 切れる。Done がその場で閉じ、理由は `DeadlineExceeded`。`TestWindowExpire` | 親の理由で終わる。`TestWindowParentCanceledFirst`・`TestWindowParentDeadlineFirst` | `DeadlineExceeded` で終わる。`TestWindowRealTimeFirst` | Canceled で終わる。`TestWindowCancelFirst` | Err は nil、子も生きている。あとで切ると子も `DeadlineExceeded`。`TestWindowAlive`・`TestWindowChildBeforeExpire` |
+| Expire で切れた | 何もしない。`TestWindowExpire` | 理由は変わらない。`TestWindowExpire` | 理由は変わらない（中の ctx はもう終わっている） | 理由は変わらない。`TestWindowExpire` | 子は `DeadlineExceeded`。`TestWindowExpire` |
+| 親が取り消された | 切ったことにしない。`TestWindowParentCanceledFirst` | 何もしない（親は 1 回しか終わらない。2 回目の取り消しは何もしない） | 理由は変わらない | 理由は変わらない | 子は Canceled |
+| 親が時間切れ | 切ったことにしない。`TestWindowParentDeadlineFirst` | 理由は変わらない（さらに上の親が終わっても） | 理由は変わらない | 理由は変わらない | 子は `DeadlineExceeded` |
+| 親は終わったが、まだ伝わっていない | 切ったことにしない。伝わったあと Canceled。`TestWindowParentEndedNotYetPropagated` | 伝わって Canceled | 先に来れば `DeadlineExceeded`（本物の枠と同じ。親の終わりが届く前に時間が来た） | Canceled | 伝わるまで Err は nil、伝わったら Canceled |
+| 本物の時間で切れた | 切ったことにしない。`TestWindowRealTimeFirst` | 理由は変わらない | 何もしない（1 回だけ） | 理由は変わらない | 子は `DeadlineExceeded` |
+| cancel で終わった | 切ったことにしない。`TestWindowCancelFirst` | 理由は変わらない | 理由は変わらない（cancel で時間の部分も止まる） | 何もしない | 子は Canceled |
+
+Expire と親の取り消しが同時（別の流れ）のときは、どちらか 1 つの理由に決まり、Err・Cause・子の Err がそろう（`TestWindowExpireRacesParent`。200 回くり返す）。Expire と cancel・Expire と Expire・Expire と本物の時間切れ（1 ナノ秒の枠）が同時のときも同じ（`TestWindowExpireRaces`）。親の値（記録の番号など）は、そのまま見える（`TestWindowValue`）。
+
+検索の段 × 口の返し方 × 呼び出し元（検索と読み直しの両方。結果はどちらも同じ）：
+
+| 段で枠を切る | 口が打ち切りを返す | 口は通す（そのあとの文が打ち切られる） | 呼び出し元が枠のあとにやめた |
+| --- | --- | --- | --- |
+| 段 1（探す・読む SQL の前） | 503 `search_timeout`。`TestSearchS49Timeout`・`…EachStep` | 503（SQL が打ち切られる）。`…EachStep` | 499・Info 1 つ・Error なし（Q-288）。`TestSearchWindowExpiredAndCallerGoneQ288` |
+| 段 2（添付などを読む前） | 503。`…EachStep` | 1 件以上：503（添付などの SQL が打ち切られる）。0 件：503（確定が打ち切られる）。`…EachStep`・`TestSearchTimeoutStep2NoHits` | 段 1 と同じ判定の道なので、段 1 で見る（製品は段を見ずに、枠と呼び出し元の様子だけで決める） |
+| 段 3（確定の前） | 503。`…EachStep` | 503（確定が打ち切られる）。`…EachStep` | 同上 |
+| 枠を切らない（打ち切りの設定が長い） | 200（3 つの段を通る）。`TestSearchS49Timeout`・`TestSearchRefreshR09Timeout` の後半 | — | — |
+| 口が、打ち切りでない失敗を返す（試しの枠の付け忘れなど） | 500（503 にならない）。`TestSearchExpireNeedsTestWindow` | — | — |
+
+起きないマス：段 1 より前（まとまりを始める・メンバーの確かめ）で枠が切れることは、試しの枠では起きない（枠の長さは見切りで、切るのは口だけ）。そのため、段 1 より前で「見つかりません」（ErrNotFound）と打ち切りが重なる行もない。呼び出し元が先にやめた場面（枠は生きている）は、前からの `TestSearchS49CanceledCaller`・`TestSearchRefreshR09CanceledCaller` が本物の枠（見切りの長さ）で見ている（時間に頼らないので、そのまま）。
+
+誰が（F）：押した人の立場では結果は変わらない（どれもワークスペースのオーナー 1 人で、読める会話だけを探す）。変わるのは道具の付け方：本番（口は nil）→ 本物の枠（I4）、テスト（口あり）→ 試しの枠、口を付け忘れた・試しの枠でない ctx を返す口 → 500 で落ちる（I8）。
+
+時間（G）：
+
+| 場面 | どうなるか |
+| --- | --- |
+| 遅い PC・-race の CI で、段 1 までに何秒もかかる | 同じ結果（枠の長さは見切りの 60 秒で、切るのは口だけ。I1）。枠の中の文を全部遅らせた遅い PC のまね（`TestSearchTimeoutSlowMachine`。検索は絞り込みありで段 1 の前の文を 3 つにして、読み直しとともに段 1・2・3）で見る（F6） |
+| 本物の時間が Expire より先に来る | 60 秒をこえて段まで届かないときだけ。理由は同じ `DeadlineExceeded` だが、段の手前で終わるので「呼ばれた段」の確かめで落ちる（止まらない） |
+| 時計が粗い | 合否に時刻を使わない。`TestSearchS49WholeTimeout`・`TestSearchRefreshR09WholeTimeout` は本物の枠のまま、前からの `tickAfter` で時計が進むのを待つ |
+| ほかのテストと同時に動く | 試しの枠は呼び出しごとに 1 つで、ほかの呼び出しの枠は切らない |
+| 日付をまたぐ・ログインの期限が切れる | 関係しない（検索の枠は 1 回の呼び出しの中だけ） |
+
+続けて起きる順番（不変条件が破れないか）：
+
+| 順番 | 結果 |
+| --- | --- |
+| Expire → 呼び出し元がやめる → 製品が判定 | 枠の理由は `DeadlineExceeded` のまま、呼び出し元は去っている → 打ち切り（Canceled）で返し、499・Info（I3・Q-288） |
+| 呼び出し元がやめる → Expire | 切ったことにしない（I2）。打ち切りとして 499 |
+| Expire → 製品の `defer cancel()` | 理由は変わらない（I3） |
+| Expire → `db.Rollback`（打ち切られない札で巻き戻す） | 巻き戻しは自分の 5 秒で動く（切れた枠に引きずられない）。何回か続けて打ち切ったあとも、同じサーバーで読む呼び出しが通る（`TestSearchS49Timeout`・`TestSearchRefreshR09Timeout`） |
+| Expire と親の取り消しを、順番を混ぜて同時に | どの回も、理由は 1 つに決まり、Err・Cause・子の Err がそろう（`TestWindowExpireRacesParent`） |
+| Expire を 2 回 | 2 回目は何もしない |
 
 ## 5.2 DB の接続の数（Q-389・L-65 の ①）
 
