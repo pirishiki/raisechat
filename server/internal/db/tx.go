@@ -31,8 +31,9 @@ const (
 )
 
 // ErrCommitWindow は、確定・1 文が CommitWindow の中で終わらなかったときのエラー。
-// 打ち切り（context.Canceled・context.DeadlineExceeded）を含めない。含めると、相手もいなくなっていたときに
-// reqctx.LogFailure が「原因は打ち切り」と見て Error を書かなくなる（本当はサーバーの期限が原因）。
+// 決まり：打ち切り（context.Canceled・context.DeadlineExceeded）を含めない。
+// 理由：原因が「サーバーが決めた期限」だと、エラーの名前で分かるようにするため。また、記録の口（reqctx.LogFailure）が
+// 「打ち切りが原因で、相手もいない」エラーを書かないときの判定（Q-288）が変わっても、この故障の記録が消えないようにするため。
 var ErrCommitWindow = errors.New("確定が期限までに終わりませんでした")
 
 // Execer は、1 文を送れるもの（*pgxpool.Pool・pgx.Tx・*pgx.Conn）。
@@ -49,12 +50,20 @@ type windowKey struct{}
 
 // WithCommitWindowForTests は、テストのときだけ、CommitWindow を d に縮める（15 秒を待たずに期限を試すため）。本番では呼ばない。
 func WithCommitWindowForTests(ctx context.Context, d time.Duration) context.Context {
-	return context.WithValue(ctx, windowKey{}, d)
+	return WithCommitWindowFuncForTests(ctx, func() time.Duration { return d })
+}
+
+// WithCommitWindowFuncForTests は、テストのときだけ、期限の長さを「最後までやる札・確定のあとの札を作るたびに」f に聞く。本番では呼ばない。
+// 呼び出しを通したテストで、ねらった札だけを期限切れにするため。呼び出し全体を短い本物の時間に縮めると、
+// 成功しないといけない文（確定そのもの など）まで PC の速さと競争になる（要件定義書の L-71）。
+// f が 0 以下を返すと、その札は作った時からもう期限が切れている（本物の時間を待たない）。
+func WithCommitWindowFuncForTests(ctx context.Context, f func() time.Duration) context.Context {
+	return context.WithValue(ctx, windowKey{}, f)
 }
 
 func commitWindow(ctx context.Context) time.Duration {
-	if d, ok := ctx.Value(windowKey{}).(time.Duration); ok {
-		return d
+	if f, ok := ctx.Value(windowKey{}).(func() time.Duration); ok {
+		return f()
 	}
 	return CommitWindow
 }

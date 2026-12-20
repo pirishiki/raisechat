@@ -10,10 +10,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pirishiki/raisechat/server/internal/auth"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
@@ -28,7 +30,9 @@ import (
 //     ⓪b                       → TestCancelD1ZeroB
 //     ①b・②b・③b               → TestCancelD1KillBeforeCommit（②b と ③b は、切る瞬間が「確定を送る直前」で同じ）
 //     ④b                       → TestCancelD1KillAtLookup
-//     ③c（相手が生きている・同時に去った）・④c → TestCancelD1Window
+//     ③c（相手が生きている・同時に去った）・④c → TestCancelD1Window（D1-1 の 10 操作。遅い PC のまねは TestCancelD1WindowSlowMachine）
+//     D1-2・D1-3・D2 の ③c（「D1-1 と同じ」）も TestCancelD1Window（26 操作の全部）。④c は D1-1 だけ（ほかは起きない：表のとおり）
+//     道具の決まり（DB 設計書 5.1「期限切れのテストの作り方」の表）→ TestCxProbeWindow・TestCxExecNoWindowWithoutExpire
 //     ⓪d・①d・②d・③d・④d・⑤d・⑥d → TestCancelD1Shutdown（止める：確定の瞬間と相手を調べる瞬間に Shutdown を始めても、続く）
 //     ⑥a                       → TestCancelD1ResponseWriteFails
 //     ⓪c・①c・②c・⑤c・⑥c      → 起きない：確定の前・確定のあと（DB にふれない）は、確定の期限が関係しない（表のとおり）
@@ -589,70 +593,242 @@ func TestCancelD2Logout(t *testing.T) {
 // c：確定の期限 15 秒
 // ---------------------------------------------------------------------------------------------
 
-// TestCancelD1Window は、③c（確定が期限に終わらない）と ④c（相手を調べる SQL が期限に終わらない）。期限は縮めて待つ。
+// TestCancelD1Window は、③c（確定が期限に終わらない）と ④c（相手を調べる SQL が期限に終わらない）。
+// 本物の時間は待たない：ねらった文から先の札だけを、作った時からもう切れている札にする（cxExpireFrom。DB 設計書 5.1「期限切れのテストの作り方」）。
+// それより前の文は本物の 15 秒で動くので、PC の速さで結果が変わらない（L-71）。
 //   - ③c 相手が生きている：500・Error（L-49）。
 //   - ③c 同時に相手も去った：499 と Error（確定の失敗は打ち切りが原因ではないので、Error を書く）。Info も 1 つ。
 //   - ④c：期限が切れて相手を調べられない → ④b と同じ（全員に resync）。確定は残る。
 func TestCancelD1Window(t *testing.T) {
-	for _, op := range cxOpsD11 {
-		t.Run(op.name, func(t *testing.T) {
-			e := newCxEnv(t)
-			sh := e.shapeOf(t, op)
-			shrunk := func(plan cxPlan) cxPlan {
-				return func(p *cxProbe) {
-					p.shrink = true
-					plan(p)
+	for _, g := range cxWindowOps() {
+		for _, op := range g.ops {
+			cxWindowOp(t, op, g.lookup, false)
+		}
+	}
+}
+
+// TestCancelD1WindowSlowMachine は、遅い PC のまね（全部の文を 40 ミリ秒ずつ遅らせる）をしても、③c・④c の結果が同じであること（L-71）。
+// 短い本物の期限を呼び出し全体にかける作りに戻ると、成功しないといけない確定が期限切れになり、ここが必ず落ちる。
+// 操作の形ごとに 1 つずつ動かす：まとまり＋確定のあとの調べ・まとまりだけ・1 文だけ。
+func TestCancelD1WindowSlowMachine(t *testing.T) {
+	cxWindowOp(t, cxOpsD11[0], true, true)  // メッセージの送信（まとまり＋確定のあとの調べ）
+	cxWindowOp(t, cxOpsD12[0], false, true) // キック（まとまりだけ）
+	cxWindowOp(t, cxOpsD2[0], false, true)  // ログアウト（1 文だけ）
+}
+
+// TestCxProbeWindow は、道具（cxProbe.window）の決まり：DB 設計書 5.1「期限切れのテストの作り方」の表の 1 マス 1 本。
+func TestCxProbeWindow(t *testing.T) {
+	type step struct {
+		sent      int           // ここまでに見張りに出た文の数
+		want      time.Duration // window() が返す長さ
+		cancelled int           // ここまでに打ち切った回数
+	}
+	cases := []struct {
+		name  string
+		from  int
+		gone  bool
+		steps []step
+	}{
+		{"ねらいより前は 15 秒・ねらいから先は 0（相手は生きている）", 2, false,
+			[]step{{0, db.CommitWindow, 0}, {1, db.CommitWindow, 0}, {2, 0, 0}, {2, 0, 0}, {3, 0, 0}}},
+		{"同時に去った：切れた札を最初に作る瞬間に 1 回だけ打ち切る", 2, true,
+			[]step{{1, db.CommitWindow, 0}, {2, 0, 1}, {2, 0, 1}, {5, 0, 1}}},
+		{"ねらいが 0 番目：最初の札から切れている", 0, true,
+			[]step{{0, 0, 1}, {0, 0, 1}}},
+		{"ねらいを飛びこえて札を作った（文が続けて出たあと）：切れている", 2, false,
+			[]step{{1, db.CommitWindow, 0}, {4, 0, 0}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			p := &cxProbe{cancel: func() { n++ }}
+			cxExpireFrom(tc.from, tc.gone)(p)
+			if !p.expire {
+				t.Fatal("cxExpireFrom が、期限の差しこみ（expire）を立てていません")
+			}
+			for i, s := range tc.steps {
+				for len(p.stmts) < s.sent {
+					p.stmts = append(p.stmts, "x")
+				}
+				if got := p.window(); got != s.want {
+					t.Errorf("%d 回目（文 %d 個）：window() = %v、ほしいのは %v", i+1, s.sent, got, s.want)
+				}
+				if n != s.cancelled {
+					t.Errorf("%d 回目（文 %d 個）：打ち切った回数 = %d、ほしいのは %d", i+1, s.sent, n, s.cancelled)
+				}
+				if got, want := p.didExpire(), s.want == 0; got != want {
+					t.Errorf("%d 回目（文 %d 個）：didExpire() = %v、ほしいのは %v", i+1, s.sent, got, want)
 				}
 			}
-			t.Run("③c 相手が生きている", func(t *testing.T) {
-				en := e.fresh(t)
-				c := op.make(t, en)
-				res := en.exec(t, c, false, shrunk(cxBlockAtStart(sh.write(), false)))
-				if res.rec.Code != http.StatusInternalServerError {
-					t.Errorf("返事 = %d（%s）、ほしいのは 500", res.rec.Code, res.rec.Body.String())
-				}
-				en.wantError(t, "③c")
-				if len(en.log.Find(slog.LevelInfo, cxMsgCancelled)) != 0 {
-					t.Error("相手は去っていないのに、打ち切りの Info が出ています")
-				}
-			})
-			t.Run("③c 同時に相手も去った", func(t *testing.T) {
-				en := e.fresh(t)
-				c := op.make(t, en)
-				res := en.exec(t, c, false, shrunk(cxBlockAtStart(sh.write(), true)))
-				if res.rec.Code != 499 {
-					t.Errorf("返事 = %d（%s）、ほしいのは 499", res.rec.Code, res.rec.Body.String())
-				}
-				en.wantError(t, "③c・去った")
-				if len(en.log.Find(slog.LevelInfo, cxMsgCancelled)) != 1 {
-					t.Errorf("Info が 1 件ほしい\n%s", en.log.Dump())
-				}
-			})
-			t.Run("④c 相手を調べる SQL が期限に終わらない", func(t *testing.T) {
-				if sh.write()+1 > sh.last {
-					t.Skip("起きない：確定のあとに続く SQL がない")
-				}
-				en := e.fresh(t)
-				c := op.make(t, en)
-				before := c.state()
-				res := en.exec(t, c, false, shrunk(cxBlockAtStart(sh.write()+1, false)))
-				if after := c.state(); after == before {
-					t.Error("確定は残るはずが、結果が変わっていません")
-				}
-				for name, evs := range res.events {
-					got := false
-					for _, ev := range evs {
-						if ev.Type == realtime.TypeResync {
-							got = true
-						}
-					}
-					if !got {
-						t.Errorf("「%s」に resync が届いていません: %v", name, evs)
-					}
-				}
-			})
 		})
 	}
+}
+
+// TestCxExecNoWindowWithoutExpire は、cxExpireFrom を使わない呼び出しには、期限の差しこみをしない（本番と同じ道を通る）。
+// 差しこんでいれば、切れた札を作った印（expired）が付くか、返事が成功でなくなる。
+func TestCxExecNoWindowWithoutExpire(t *testing.T) {
+	e := newCxEnv(t)
+	c := cxOpsD11[0].make(t, e)
+	res := e.exec(t, c, false, func(p *cxProbe) { p.expireFrom = 0 }) // expire は立てない
+	if res.rec.Code != c.okCode || res.expired {
+		t.Errorf("返事 = %d・切れた札 = %v、ほしいのは %d・false", res.rec.Code, res.expired, c.okCode)
+	}
+}
+
+// TestCxTracerCounts は、道具（cxTracer）の数え方：見張りの入った札の文だけを数え、Batch は 1 つに数える
+// （DB 設計書 5.1「期限切れのテストの作り方」の道具の表）。数え方がずれると、ねらった文とちがう所で札が切れる。
+func TestCxTracerCounts(t *testing.T) {
+	e := newCxEnv(t)
+	p := &cxProbe{}
+	watched := context.WithValue(context.Background(), cxProbeKey{}, p)
+	if _, err := e.pool.Exec(watched, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	// 見張りのない札の文（ほかの呼び出し・前準備）は数えない。
+	if _, err := e.pool.Exec(context.Background(), "SELECT 2"); err != nil {
+		t.Fatal(err)
+	}
+	b := &pgx.Batch{}
+	b.Queue("SELECT 3")
+	b.Queue("SELECT 4")
+	if err := e.pool.SendBatch(watched, b).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(watched, "SELECT 5"); err != nil {
+		t.Fatal(err)
+	}
+	got := p.seq()
+	want := []string{"SELECT 1", "BATCH(2): SELECT 3", "SELECT 5"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("数えた文 = %q、ほしいのは %q", got, want)
+	}
+}
+
+// cxWindowOps は、c の列を回す操作：D1-1・D1-2・D1-3・D2 の 26 個全部（DB 設計書 5.1 の表の見出しの操作）。
+// lookup は、④c があるか（確定のあとで知らせる相手を調べるのは D1-1 だけ）。
+func cxWindowOps() []struct {
+	ops    []cxOp
+	lookup bool
+} {
+	return []struct {
+		ops    []cxOp
+		lookup bool
+	}{
+		{cxOpsD11, true}, {cxOpsD11More, true},
+		{cxOpsD12, false}, {cxOpsD12More, false},
+		{cxOpsD13, false}, {cxOpsD13More, false},
+		{cxOpsD2, false},
+	}
+}
+
+// cxWindowOp は、op の ③c（2 つ）と ④c を確かめる。slow が true なら、遅い PC のまねを付ける。
+func cxWindowOp(t *testing.T, op cxOp, lookup, slow bool) {
+	t.Run(op.name, func(t *testing.T) {
+		e := newCxEnv(t)
+		sh := e.shapeOf(t, op)
+		pl := func(plan cxPlan) cxPlan {
+			if slow {
+				return cxSlow(plan)
+			}
+			return plan
+		}
+		// reached は、前提：呼び出しが、ねらった所（切れた札を作る所）まで進んだこと。それより前の文は、本物の期限で成功している。
+		reached := func(t *testing.T, res cxResult) {
+			t.Helper()
+			if !res.expired {
+				t.Fatalf("前提：切れた札を作る所まで進んでいません（送った文 %d 個、書きこみを確定させる文は %d 番目）:\n  %s", len(res.stmts), sh.write(), strings.Join(res.stmts, "\n  "))
+			}
+		}
+		// notWritten は、切れた札の確定・1 文は送られないので、何も変わらず、知らせも出ないこと（このテストの作り方では、結果は「分からない」ではなく
+		// 「書かれていない」に決まる。本物の「確定を送っている間に期限が切れた」＝結果が分からない（L-49）は、本物の時間が要るので、ここでは見ない）。
+		notWritten := func(t *testing.T, c cxCase, before string, res cxResult) {
+			t.Helper()
+			if after := c.state(); after != before {
+				t.Errorf("切れた札なのに、結果が変わりました（%s → %s）", before, after)
+			}
+			for name, evs := range res.events {
+				if len(evs) != 0 {
+					t.Errorf("何も変わっていないのに、「%s」に知らせが届きました: %v", name, evs)
+				}
+			}
+		}
+		// withWitness は、見届け役の線を足して plan を動かす。知らせを受ける人のいない操作（プロフィールの保存・ログイン など）でも、
+		// 知らせが「出た・出ない」を見られるようにする（見届け役は操作した本人の線。全員への resync も、本人への知らせも届く）。
+		withWitness := func(t *testing.T, en cxEnv, c cxCase, plan cxPlan) cxResult {
+			t.Helper()
+			witness := en.hub.Subscribe(c.who.id, "cx-window-witness")
+			defer en.hub.Unsubscribe(witness)
+			res := en.exec(t, c, false, pl(plan))
+			if res.events == nil {
+				res.events = map[string][]realtime.Event{}
+			}
+			res.events["見届け役"] = cxDrain(witness)
+			return res
+		}
+		t.Run("③c 相手が生きている", func(t *testing.T) {
+			en := e.fresh(t)
+			c := op.make(t, en)
+			before := c.state()
+			res := withWitness(t, en, c, cxExpireFrom(sh.write(), false))
+			reached(t, res)
+			notWritten(t, c, before, res)
+			if res.rec.Code != http.StatusInternalServerError {
+				t.Errorf("返事 = %d（%s）、ほしいのは 500", res.rec.Code, res.rec.Body.String())
+			}
+			en.wantError(t, "③c")
+			if len(en.log.Find(slog.LevelInfo, cxMsgCancelled)) != 0 {
+				t.Error("相手は去っていないのに、打ち切りの Info が出ています")
+			}
+		})
+		t.Run("③c 同時に相手も去った", func(t *testing.T) {
+			en := e.fresh(t)
+			c := op.make(t, en)
+			before := c.state()
+			res := withWitness(t, en, c, cxExpireFrom(sh.write(), true))
+			reached(t, res)
+			notWritten(t, c, before, res)
+			if res.rec.Code != 499 {
+				t.Errorf("返事 = %d（%s）、ほしいのは 499", res.rec.Code, res.rec.Body.String())
+			}
+			en.wantError(t, "③c・去った")
+			if len(en.log.Find(slog.LevelInfo, cxMsgCancelled)) != 1 {
+				t.Errorf("Info が 1 件ほしい\n%s", en.log.Dump())
+			}
+		})
+		t.Run("④c 相手を調べる SQL が期限に終わらない", func(t *testing.T) {
+			if !lookup {
+				t.Skip("起きない：相手は確定の中で読んである（D1-2）か、確定のあとに続く動きがない（D1-3・D2）")
+			}
+			if sh.write()+1 > sh.last {
+				t.Skip("起きない：確定のあとに続く SQL がない")
+			}
+			en := e.fresh(t)
+			c := op.make(t, en)
+			before := c.state()
+			// 見届け役：知らせを受ける人のいない操作（プロフィールの保存）でも、「取り直して」が全員に出たことを見る。
+			res := withWitness(t, en, c, cxExpireFrom(sh.write()+1, false))
+			reached(t, res)
+			// 本人の番号は、確定しているので成功のまま（④b と同じ。D1-1 の ⑤ の行）。
+			if res.rec.Code != c.okCode {
+				t.Errorf("④c：返事 = %d（%s）、成功の番号 %d のはず", res.rec.Code, res.rec.Body.String(), c.okCode)
+			}
+			if after := c.state(); after == before {
+				t.Error("確定は残るはずが、結果が変わっていません")
+			}
+			en.wantError(t, "④c")
+			for name, evs := range res.events {
+				got := false
+				for _, ev := range evs {
+					if ev.Type == realtime.TypeResync {
+						got = true
+					}
+				}
+				if !got {
+					t.Errorf("「%s」に resync が届いていません: %v", name, evs)
+				}
+			}
+		})
+	})
 }
 
 // ---------------------------------------------------------------------------------------------
