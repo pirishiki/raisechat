@@ -997,7 +997,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | `UnreadTab` | 画面の未読の読み直し（web/src/unread/UnreadProvider.tsx）のまね（Q-490）。`OnEvent(eventType string)`：知らせの種類が message・message_changed・read・channels・members・resync のどれかなら読み直す。ほかの種類は何もしない。止める合図（ctx の終わり）のあとは、鍵の中で最初に見て何もしない（Q-458）。タブごとに係が 1 本だけ動く：係は、ずらす長さ（0〜幅−1 の整数 ms。幅 0 では乱数を呼ばない）だけ眠ってから打ち、眠りと打つ間に来た知らせは「もう 1 回」の印 1 つにまとめる（打ち始めに印を倒すので、その分は今の読みに入る）。打っている途中に来たら、終わったあとに、ずらさずすぐ 1 回だけ打ち直す（途中に何回来ても 1 回。Q-451）。打った結果が失敗でも聞き直さない（画面の失敗の段はまねない）。止める合図で、打たずに終わる読み（眠り中・打つ直前・もう 1 回が残っていた）は、`OnDrop` を 1 回呼ぶ（係が止まる前に、鍵の中で。`OnDrop` の中でタブの関数を呼んではいけない）。「もう 1 回を見る」「止める合図を見る」「止まる」は同じ 1 回の鍵の中でする（あいだに知らせが入って消えないように）。`Wait()` は係が止まるまで待つ（何人が同時に呼んでもよい。`fetch` が ctx で戻ることが前提）。`Fetches()` は打った回数。`NewUnreadTab(fetch)` は止めない・ずらさない形、`NewUnreadTabContext(ctx, fetch)` は ctx で止まる・ずらさない形（ctx か fetch が nil なら panic） |
 | `NewUnreadTabJitter(ctx, fetch, JitterOptions{WidthMs, Rand, Sleep, OnDrop}) (*UnreadTab, error)` | ずらす形。型は `WidthMs int`・`Rand func(n int) int`（0〜n−1 を返す。n は幅）・`Sleep func(ctx context.Context, d time.Duration) bool`（`SleepWait` と同じ形）・`OnDrop func()`。テスト用に、項目 `gapHookForTest func(gap string)` を持つ（nil なら何もしない）：鍵の外の隙間で、眠らない道の最初の鍵を取る直前に `"start"`、もう 1 回を見て鍵を外した直後（次の鍵の前）に `"again"` で呼ぶ。テストはこの中で出来事を入れて、隙間を決まった順番で作る（係と同じ鍵を取る `OnEvent` を入れられるように、鍵は持たせない）。ctx か fetch が nil、`WidthMs` が 0 未満か 1000 より大きいとエラー。`Rand` が nil なら math/rand/v2 の `rand.N`（返した値が範囲の外なら端に寄せる。剰余にしない）、`Sleep` が nil なら `SleepWait`、`OnDrop` が nil なら数えない。テストは `Rand`・`Sleep`・`fetch` を差しかえ、時間で待たない（差しかえた眠りは「false を返すのは ctx が終わったときだけ」を確かめる） |
 | `DelayProxy` | 7.4 の遅らせる中継。`NewDelayProxy(listen, target string, oneWay time.Duration, wait func(context.Context, time.Duration) bool)`。両方向とも、受け取った中身を順番を変えずにそのまま渡す。読んだかたまりごとに、渡す前に `wait(ctx, oneWay)` を呼ぶ（oneWay が 0 なら呼ばない）。かたまりごとの遅れは並んで進む（前のかたまりの遅れが終わる前に、次のかたまりの `wait` も始まる。順に待つと、何回かに分かれて届く大きい返事ほど遅れが足されるため）。`wait` が false（止める合図）を返したら、その線を閉じる。`Addr()` は待ち受けている所、`Close()` で全部の線を閉じて待ち受けをやめる（`wait` に渡す ctx も、`Close()` で終わる）。相手（target）につながらないときは、受けた線を閉じる |
-| `S2(ctx, env, tabs, duration, jitterMs)` | 未読の波。`jitterMs` は旗 `-jitter` の値（S2 の先頭、線をつなぐ前に `CheckUnreadJitterMs` で検査する）。タブを作る・つなぐ・数える・片づけるのは `s2Tabs`（`openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps)`・`finish(wait) (closed int)`・`shutdown()`・`fetches()`。`s2Deps` は `dial`・`fetch`・`now` で、S2 は本物の `DialWS`・`Client.Do`〔requestWait の期限つき〕を渡す）。片づけ（`shutdown`）は 1 回だけ動き、どの戻り方（途中の失敗もふくむ）でも、止める合図 → 全タブの `Wait` → `finish` の待ちの goroutine の終わり → 線を全部閉じる、の順にする。つなぐのに失敗したら `openS2Tabs` が自分で片づけてからエラーを返す。遅くて閉じられた線は、`finish` が片づけの前に数える。「未読の揺らし（ms）」は `cmd/bench` が結果の条件に書く（`Conditions` は main.go がまとめて入れるため）。旗は `cmd/bench` の `options.jitter`（`flag.IntVar`、既定 200）で、`validate` が 0 か 2〜1000 だけを通す（s2 を測らないときも）。読み 1 回の数え方（下の表 1 の 1 行）は `countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, began, end time.Time, status int, err error)` に分け、タブの fetch はそれを呼ぶだけにする（`stopped` は止める合図が出ていて失敗の原因が `context.Canceled` のとき。`since` は知らせの時刻で、ないときは時刻の 0。`began` は読みを始めた時刻、`end` は返事の時刻） |
+| `S2(ctx, env, tabs, duration, jitterMs)` | 未読の波。`jitterMs` は旗 `-jitter` の値（S2 の先頭、線をつなぐ前に `CheckUnreadJitterMs` で検査する）。タブを作る・つなぐ・数える・片づけるのは `s2Tabs`（`openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps)`・`finish(wait) (closed int)`・`shutdown()`・`fetches()`。`s2Deps` は `dial`・`fetch`・`now`・`sleep`〔nil なら UnreadTab の既定〕で、S2 は本物の `DialWS`・`Client.Do`〔requestWait の期限つき〕を渡す）。片づけ（`shutdown`）は 1 回だけ動き、どの戻り方（途中の失敗もふくむ）でも、止める合図 → 全タブの `Wait` → `finish` の待ちの goroutine の終わり → 線を全部閉じる、の順にする。つなぐのに失敗したら `openS2Tabs` が自分で片づけてからエラーを返す。遅くて閉じられた線は、`finish` が片づけの前に数える。「未読の揺らし（ms）」は `cmd/bench` が結果の条件に書く（`Conditions` は main.go がまとめて入れるため）。旗は `cmd/bench` の `options.jitter`（`flag.IntVar`、既定 200）で、`validate` が 0 か 2〜1000 だけを通す（s2 を測らないときも）。読み 1 回の数え方（下の表 1 の 1 行）は `countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, began, end time.Time, status int, err error)` に分け、タブの fetch はそれを呼ぶだけにする（`stopped` は `s2Stopped(c, err)`：止める合図が出ていて失敗の原因が `context.Canceled` のとき。表 1 のテストも同じ関数を呼ぶ。`since` は知らせの時刻で、ないときは時刻の 0。`began` は読みを始めた時刻、`end` は返事の時刻） |
 | `S1`〜`S6(ctx, env, …) (Result, error)` の途中で止める | ctx が終わったら、新しく打つのをやめ、打っている途中のものを待ってから、`Result.Partial = true` で返す（エラーにしない） |
 
 #### `UnreadTab` の状態と出来事の表（Q-456・Q-458・Q-490）
@@ -1136,7 +1136,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | U-WRx-L | 読み中に ctx が終わった・again なし | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
 | U-WRx-C | 読み中に ctx が終わった・again なし | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WRx |
 | U-WRx-FS | 読み中に ctx が終わった・again なし | 読み（fetch）が成功で戻る | 終わる直前に返事が届いた：S2 は Add（または AddUntimed）。鍵の中で again=false → finishLocked(false) → WD（打ち切りに数えない＝読めた） |
-| U-WRx-FF | 読み中に ctx が終わった・again なし | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | S2 は c.Err!=nil かつ status 0 なら aborted、それ以外は Tally の失敗。係は finishLocked(false) → WD |
+| U-WRx-FF | 読み中に ctx が終わった・again なし | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | S2 は、止める合図が出ていて失敗の原因が context.Canceled なら aborted、それ以外（合図より前に本当に失敗した・期限切れ）は Tally の失敗（表 1・`s2Stopped`）。係は finishLocked(false) → WD |
 | U-WRx-FC | 読み中に ctx が終わった・again なし | 読みが ctx の終わりで戻る | S2 の fetch が aborted+1（読み中に切られた読み）。係は again=false なので finishLocked(false) → WD |
 | U-WRx-Wt | 読み中に ctx が終わった・again なし | Wait を呼ぶ（1 人・同時に何人でも） | fetch が ctx で戻り、係が止まるまで待つ（fetch が ctx に従う前提） |
 | U-WRx-Fc | 読み中に ctx が終わった・again なし | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
@@ -1219,6 +1219,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | K-cancel-after-done-n | status 0・止める合図で切れた（err が context.Canceled） | warmup のあと | 止める合図が出た | pending なし | aborted+1（読み中に切られた読み。Tally には入れない） |
 
 - 数が全部合う式：返った fetch の数 ＝ aborted のうち fetch の中で数えた分 ＋ warmup の前で数えなかった分 ＋ 速さ ＋ Untimed ＋ Others ＋ Failed。
+- 結果の未読の行の Note は「打った回数 N・測り終えて打ち切った M（打たずに止めた分もふくむ）」。N は全タブの `Fetches` の合計、M は aborted（打っている途中で切った読み＋打たずに止めた読み）なので、M は N の内訳ではない。
 - pending の流れ（Untimed が出る順番）：線の受け口は、知らせを受けると ① pending に時刻を書き（空のときだけ）② `tab.OnEvent` を呼ぶ。①と②の間に、前の知らせで眠っていた係が起きて読みを始めると、その読みが pending を取る（速さはこの読みで測る）。②の OnEvent は読み中なので again を立て、もう 1 回の読みは pending が空のまま始まる → AddUntimed（K-*-n の行）。知らせは黙って消えない（読みは 2 回とも数える）。
 - テスト：`s2count_test.go` が 32 マスを 1 マス 1 本で確かめる（`countS2Read` を直接呼ぶ）。fetch の中で `since`・`began`・返事の時刻・`stopped` を正しく渡すかは、`s2tabs_test.go` が偽の時計と偽の読みで確かめる。
 
@@ -1227,15 +1228,17 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | 番号 | 道 | どうなるか |
 | --- | --- | --- |
 | P-normal | 通常 | drainWait つきの最初の待ち → 閉じられた線を数える → shutdown（stopTabs → 全タブの Wait → 最初の待ちの goroutine の終わりを待つ → 線を全部閉じる）→ fetches・aborted・Tally を集める |
-| P-dial1 | DialWS が 1 本目で失敗 | タブは 1 つも動いていない（作っただけ）。`openS2Tabs` が自分で shutdown（stopTabs・Wait はすぐ返る・閉じる 0 本）→ エラーを返す |
+| P-dial1 | DialWS が 1 本目で失敗 | タブは、線をつなぐ前に名簿に入れる（つなぐのに失敗したタブも、片づけで必ず止めて待つため）。タブは 1 つも動いていない（作っただけ）。`openS2Tabs` が自分で shutdown（stopTabs・Wait はすぐ返る・閉じる 0 本）→ エラーを返す |
 | P-dialN | DialWS が最後の 1 本で失敗 | つないだ線のタブが眠り・読み中でも、`openS2Tabs` の shutdown の stopTabs で止まり Wait が返る → つないだ線を全部閉じる → エラーを返す。数は結果に出さない |
 | P-parent | 親の ctx が終わる（Ctrl+C・stepCtx） | tabCtx は WithoutCancel なので係は止まらない。送りの fireAll と SleepWait(ctx, settle) が先に戻る → 最初の待ち（drainWait まで）→ 通常と同じ shutdown |
 | P-close5 | WS.Close がサーバーの答えなしで 5 秒待つ | shutdown は stopTabs と Wait を閉じるより先にするので、待つ間にタブの読みは動かない（数は変わらない）。長くなるのは閉じる時間だけ（線 1 本 5 秒まで） |
 | P-twice | S2 を続けて 2 回（tabs=1 のあと tabs=3） | 1 回目の shutdown の Wait と、最初の待ちの goroutine の終わりを待ってから戻るので、前の回の係・goroutine は残らない |
 | P-slow | 線がサーバーに閉じられた（ReasonSlow） | その線のタブには知らせが来なくなるだけ（係は止まったまま、または今の読みを終えて止まる）。閉じられた線の数に 1（こちらで閉じる前に数える） |
+| P-limit | finish の待ちが上限（drainWait）を過ぎる（読みが終わらない・眠ったまま） | 閉じられた線を数えてから shutdown。stopTabs で切れた読みも、眠り中で打たなかった読みも、読み 1 回ごとに aborted+1。Tally には入れない。自分で閉じた線は閉じられた線に数えない |
+| P-newtab | NewUnreadTabJitter が失敗する | 起きない：幅は openS2Tabs の先頭の CheckUnreadJitterMs で確かめ、ctx も fetch も nil でないため。念のため、作ったものを shutdown で片づけてからエラーを返す |
 | P-recancel | stopTabs が defer・shutdown から何度も呼ばれる | cancel は何度呼んでも同じ。shutdown は sync.Once なので 2 回目以降は何もしない |
 
-- テスト：`s2tabs_test.go` が 8 行を 1 行 1 本で確かめる（テストの名前は番号のまま）。S2 は、本物の線（`DialWS`）と読み（`Client.Do`）を `s2Deps` にして `openS2Tabs` に渡し、送り終えたら `finish(drainWait)` を 1 回だけ呼ぶ（2 回目は、自分で閉じた線も「閉じられた線」に数えてしまうので呼ばない。S2 そのものは DB とサーバーが要るので、片づけの道はこの部品で確かめる）。P-parent は「親の ctx を切っても、係が知らせで読む」、P-close5 は「線を閉じ始めたとき、どのタブも読んでいない・止める合図が出ている・finish の待ちの goroutine が終わっている」、P-twice は「2 回目のあと、1 回目のタブの読みが増えない」、P-slow は「サーバーに閉じられた線だけを数え、自分で閉じた線は数えない」で見る。
+- テスト：`s2tabs_test.go` が 9 行（P-newtab は起きないので除く）を 1 行 1 本で確かめる（テストの名前は番号のまま。P-dialN は読み中と眠り中の 2 本で、眠り中は `s2Deps.sleep` の偽の眠りで毎回作る）。S2 は、本物の線（`DialWS`）と読み（`Client.Do`）を `s2Deps` にして `openS2Tabs` に渡し、送り終えたら `finish(drainWait)` を 1 回だけ呼ぶ（2 回目は、自分で閉じた線も「閉じられた線」に数えてしまうので呼ばない。S2 そのものは DB とサーバーが要るので、片づけの道はこの部品で確かめる）。P-parent は「親の ctx を切っても、係が知らせで読む」、P-close5 は「線を閉じ始めたとき、どのタブも読んでいない・止める合図が出ている・finish の待ちの goroutine が終わっている」、P-twice は「2 回目のあと、1 回目のタブの読みが増えない」、P-slow は「サーバーに閉じられた線だけを数え、自分で閉じた線は数えない」で見る。
 
 
 

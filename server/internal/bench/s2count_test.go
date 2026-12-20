@@ -103,8 +103,14 @@ func k2Rows() []k2Row {
 
 // k2Stopped は、openS2Tabs の fetch が countS2Read に渡す stopped と同じ決まり（設計書の表 1 の前提）：
 // 止める合図が出ていて、失敗の原因がその合図（errors.Is(err, context.Canceled)）。
+// 写しがずれないように、本体の s2Stopped を、止める合図の出た ctx・出ていない ctx で呼ぶ。
 func k2Stopped(row k2Row) bool {
-	return row.ctxDone && errors.Is(row.err, context.Canceled)
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if row.ctxDone {
+		cancel()
+	}
+	return s2Stopped(c, row.err)
 }
 
 // k2Speed は、pending ありの行で、返事の時刻を since から何 ms 後にするか（began より後ろ。速さの測り始めの見分けに使う）。

@@ -294,19 +294,37 @@ func TestS2Tabs_P_dialN(t *testing.T) {
 		wait   bool // 読みが始まるのを待つか（眠り中かもしれない道は待たない）
 	}{
 		{"読み中", 0, true},
-		{"眠り中か読み中", 1000, false},
+		{"眠り中", 1000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newS2Fake(t)
 			f.fetchFn = blockUntilCancel
 			f.failDialAt = 3
+			// 眠り中の道は、ctx が止まるまで戻らない偽の眠りで、毎回必ず眠り中にする（眠りに入ったら slept に送る）。
+			slept := make(chan struct{}, 8)
+			deps := f.deps()
+			if !tc.wait {
+				deps.sleep = func(ctx context.Context, _ time.Duration) bool {
+					slept <- struct{}{}
+					<-ctx.Done()
+					return false
+				}
+			}
 			f.beforeFail = func() {
 				f.emitAll("message") // つないだ 2 本のタブを動かす
 				if tc.wait {
 					f.waitStarted(2)
+					return
+				}
+				for range 2 {
+					select {
+					case <-slept:
+					case <-testwait.After():
+						t.Fatal("タブが眠りに入らない")
+					}
 				}
 			}
-			s, err := openS2Tabs(testwait.Context(t), []string{"a", "b", "c"}, 1, tc.jitter, s2NewTally(), f.deps())
+			s, err := openS2Tabs(testwait.Context(t), []string{"a", "b", "c"}, 1, tc.jitter, s2NewTally(), deps)
 			if s != nil || !errors.Is(err, errS2Dial) {
 				t.Fatalf("s %v・err %v（nil と dial のエラーのはず）", s, err)
 			}
@@ -426,6 +444,52 @@ func TestS2Tabs_P_close5(t *testing.T) {
 	}
 	if s.aborted.Load() != 2 {
 		t.Errorf("読み中に切られた読みは 2 のはずが %d", s.aborted.Load())
+	}
+	s2AssertQuiet(t, s, f)
+}
+
+// P-limit：finish の待ちが上限を過ぎる（読みが終わらない）。shutdown で切られた読みは打ち切りに 1 回ずつ数え、
+// Tally には入れない。眠り中で打たなかった読みも打ち切りに入る。どちらも閉じられた線には数えない。
+func TestS2Tabs_P_limit(t *testing.T) {
+	f := newS2Fake(t)
+	f.fetchFn = blockUntilCancel
+	slept := make(chan struct{}, 8)
+	deps := f.deps()
+	// タブ b だけ眠り中にする（a は幅 0 の道と同じく、すぐ読む）。眠りの関数はタブの数だけ呼ばれるので、
+	// 1 回目（先に動いたタブ）は眠らずに true、2 回目は ctx が止まるまで眠る。
+	var calls atomic.Int64
+	deps.sleep = func(ctx context.Context, _ time.Duration) bool {
+		if calls.Add(1) == 1 {
+			return true
+		}
+		slept <- struct{}{}
+		<-ctx.Done()
+		return false
+	}
+	unread := s2NewTally()
+	s, err := openS2Tabs(testwait.Context(t), []string{"a", "b"}, 1, 1000, unread, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.emitOne(0, "message")
+	f.waitStarted(1)
+	f.emitOne(1, "message")
+	select {
+	case <-slept:
+	case <-testwait.After():
+		t.Fatal("タブ b が眠りに入らない")
+	}
+	if closed := s2Finish(t, s, 0); closed != 0 {
+		t.Errorf("閉じられた線 %d（0 のはず。自分で閉じた線は数えない）", closed)
+	}
+	if got := s.aborted.Load(); got != 2 {
+		t.Errorf("打ち切り %d（読み中に切った 1 ＋ 眠り中で打たなかった 1 ＝ 2 のはず）", got)
+	}
+	if sum := unread.Summary(); sum.OK != 0 || sum.Failed != 0 || sum.Untimed != 0 || len(sum.Others) != 0 {
+		t.Errorf("打ち切った読みが Tally に入った: %+v", sum)
+	}
+	if got := s.fetches(); got != 1 {
+		t.Errorf("打った回数 %d（1 のはず）", got)
 	}
 	s2AssertQuiet(t, s, f)
 }
@@ -741,4 +805,12 @@ func TestS2Entry_JitterTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// emitOne は、i 本目の線にだけ知らせを流す。
+func (f *s2Fake) emitOne(i int, typ string) {
+	f.mu.Lock()
+	on := f.ons[i]
+	f.mu.Unlock()
+	on(WSEvent{Type: typ})
 }

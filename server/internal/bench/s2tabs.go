@@ -23,6 +23,8 @@ type s2Deps struct {
 	fetch func(ctx context.Context, token string) (int, error)
 	// now は、今の時刻（nil なら time.Now）。知らせの時刻・読みを始めた時刻・返事の時刻に使う。
 	now func() time.Time
+	// sleep は、タブがずらす長さだけ眠る関数（nil なら UnreadTab の既定の SleepWait。テストで眠り中を確実に作るため）。
+	sleep func(ctx context.Context, d time.Duration) bool
 }
 
 // s2Tabs は、S2 の「タブを作る・つなぐ・数える・片づける」の部分（DB 設計書 7.7 の表 2）。
@@ -65,11 +67,13 @@ func openS2Tabs(ctx context.Context, tokens []string, tabs, jitterMs int, unread
 				st, err := d.fetch(c, tok)
 				// 打ち切りかどうかは「止める合図が出ていて、この失敗の原因がその合図か」で見る
 				// （合図より前に本当に失敗した読みを、打ち切りに入れないため。PR 前のレビューの指摘 1）。
-				stopped := c.Err() != nil && errors.Is(err, context.Canceled)
+				stopped := s2Stopped(c, err)
 				countS2Read(unread, &s.aborted, stopped, since, began, now(), st, err)
 				return err
-			}, JitterOptions{WidthMs: jitterMs, OnDrop: func() { s.aborted.Add(1) }})
+			}, JitterOptions{WidthMs: jitterMs, Sleep: d.sleep, OnDrop: func() { s.aborted.Add(1) }})
 			if err != nil {
+				// 起きない：幅は先頭の CheckUnreadJitterMs で確かめ、ctx も fetch も nil でないため（DB 設計書 7.7 の表 2 の P-newtab）。
+				// 念のため、作ったものを片づけてから返す。
 				s.shutdown()
 				return nil, err
 			}
@@ -173,4 +177,10 @@ func countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, bega
 		return
 	}
 	unread.AddUntimed(began, status, err)
+}
+
+// s2Stopped は、読み 1 回が「止める合図で切れた」か（DB 設計書 7.7 の表 1 の前提）：止める合図が出ていて（c.Err() != nil）、
+// 失敗の原因がその合図（errors.Is(err, context.Canceled)）のときだけ true。合図より前に本当に失敗した読み・期限切れは false。
+func s2Stopped(c context.Context, err error) bool {
+	return c.Err() != nil && errors.Is(err, context.Canceled)
 }
