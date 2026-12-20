@@ -16,7 +16,8 @@
   --skeleton-shine: #2c3d4d;
 
   color-scheme: dark;
-  font-family: 'Noto Sans JP', system-ui, sans-serif;
+  /* 入れた文字（Variable）→ 端末に入っている Noto Sans JP → 端末の文字（入れた文字が読めなくても出る＝N8）。 */
+  font-family: 'Noto Sans JP Variable', 'Noto Sans JP', system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.6;
   color: var(--text);
