@@ -27,10 +27,11 @@ const (
 
 // searchHandlers は、メッセージ検索（F-19・A-03）の呼び出しを受ける。
 type searchHandlers struct {
-	auth         *authHandlers
-	service      *message.Service
-	timeout      time.Duration
-	pauseForTest message.SearchPause
+	auth          *authHandlers
+	service       *message.Service
+	timeout       time.Duration
+	pauseForTest  message.SearchPause
+	windowForTest message.SearchWindow
 }
 
 type searchConversationResponse struct {
@@ -91,7 +92,7 @@ func (h *searchHandlers) search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	in := message.SearchInput{Timeout: h.timeout, PauseForTest: h.pauseForTest}
+	in := message.SearchInput{Timeout: h.timeout, PauseForTest: h.pauseForTest, WindowForTest: h.windowForTest}
 	// 番号は、URL の中の番号と同じ読み方（1 以上・普通の書き方だけ）。
 	for name, dst := range map[string]*int64{"conversation": &in.ConversationID, "user": &in.AuthorID} {
 		if !query.Has(name) {
@@ -188,7 +189,7 @@ func (h *searchHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hits, err := h.service.RefreshSearch(r.Context(), user.ID, workspaceID, message.SearchRefreshInput{
-		IDs: ids, Timeout: h.timeout, PauseForTest: h.pauseForTest,
+		IDs: ids, Timeout: h.timeout, PauseForTest: h.pauseForTest, WindowForTest: h.windowForTest,
 	})
 	switch {
 	case errors.Is(err, message.ErrNotFound):

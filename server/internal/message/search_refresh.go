@@ -25,6 +25,8 @@ type SearchRefreshInput struct {
 	Timeout time.Duration
 	// PauseForTest は、テストだけで使う。検索と同じく、読む SQL の前（step 1）・添付などを読む前（step 2）・確定の前（step 3）に呼ぶ（SearchPause）。
 	PauseForTest SearchPause
+	// WindowForTest は、テストだけで使う。検索と同じく、時間の枠を context.WithTimeout の代わりに作る（SearchWindow）。
+	WindowForTest SearchWindow
 }
 
 // RefreshSearch は、画面が出している検索の結果を、今の中身で読み直す（F-19「結果の読み直し」・Q-252）。
@@ -35,7 +37,7 @@ type SearchRefreshInput struct {
 //   - 決めた時間をこえた → ErrSearchTimeout。
 func (s *Service) RefreshSearch(ctx context.Context, userID, workspaceID int64, in SearchRefreshInput) ([]SearchHit, error) {
 	// 打ち切りの数え方は Search と同じ（1 回の全体で数え、呼び出し元が先にやめたときは打ち切りと見ない）。
-	sctx, cancel := context.WithTimeout(ctx, in.Timeout)
+	sctx, cancel := searchWindow(ctx, in.Timeout, in.WindowForTest)
 	defer cancel()
 	hits, err := s.refreshSearch(sctx, userID, workspaceID, in)
 	if err != nil && !errors.Is(err, ErrNotFound) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
