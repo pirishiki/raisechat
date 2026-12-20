@@ -30,10 +30,20 @@ jobs:
       pull-requests: write
       # Claude の GitHub アプリとして動くための、身元の確かめに要る。
       id-token: write
+    # 時計を日本時間にする。GitHub の機械は世界標準時（UTC）なので、日本時間の朝 9 時より前は「今日」が前の日に見え、
+    # 文書の日付（日本時間で書いている）を「未来の日付」と指摘していた（PR #47・#50・#52）。
+    env:
+      TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
+
+      # 日本時間の今日の日付を作り、下の頼み文に入れる（機械が作った日付だけで、PR の文は入らない）。
+      # 上の env の TZ が、部品の中の Claude Code まで渡るかは部品の作り次第なので、日付は文字でも渡す（ここでも TZ を付けて確実にする）。
+      - name: 日本時間の今日の日付
+        id: today
+        run: echo "date=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
 
       # 版は、札（v1）ではなくコミットで固定する（札は、あとから別の中身に付け替えられるため）。
       # v1.0.296（2026-12-05）。上げるときは、新しい版のコミットを確かめて書き換える。
@@ -47,6 +57,8 @@ jobs:
           prompt: |
             リポジトリ: ${{ github.repository }}
             PR の番号: ${{ github.event.pull_request.number }}
+            今日の日付（日本時間）: ${{ steps.today.outputs.date }}
+            このリポジトリの文書・コメント・説明文の日付は、日本時間で書いています。日付が合っているかは、この日付とくらべてください。
 
             この PR をレビューしてください。PR の枝は、今の作業フォルダーに取り出してあります。
 
