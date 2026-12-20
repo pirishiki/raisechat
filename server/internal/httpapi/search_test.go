@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1333,9 +1334,13 @@ func TestSearchS26Empty(t *testing.T) {
 //   - onStep：段の手前で呼ぶ（呼び出し元を取り消す、など）。
 //   - tickAfter：この段で、時計が進むまで待つ（Windows は時計の刻みが粗く、段ごとに枠を作り直すまちがいでも
 //     2 つの段の枠の終わりが同じ時刻に見えることがあるため。時計が進むのを見るだけで、合否には使わない）。
+//   - expireAt：この段で、試しの枠（testwait.NewWindow。srchWindowOpts で付ける）を切る（0 なら切らない）。本物の時間が
+//     過ぎるのを待たないので、遅い PC でも、この段より前の文は枠の中で成功する（Q-550・L-72）。枠が試しの枠でなければ、
+//     打ち切りではない失敗を返す（口の付け忘れを、本物の時間を待って黙って通さない）。
 //   - 段ごとの時間の枠の終わり（deadlines）と、呼ばれた段（steps）を記録する。
 type srchPause struct {
 	holdAt        int
+	expireAt      int
 	passAfterHold bool
 	tickAfter     int
 	onStep        func(step int)
@@ -1343,11 +1348,32 @@ type srchPause struct {
 	mu        sync.Mutex
 	steps     []int
 	deadlines map[int]time.Time
+	// testWindow は、どれかの段の ctx が試しの枠（testwait.Window）だったか（口なしの本番の形を確かめるため）。
+	testWindow bool
+	// slowBeforeStep1 は、遅い PC のまねで、段 1 より前に遅らせた文の数（呼び出しごと）。
+	slowBeforeStep1 []int64
+}
+
+// wantRealWindow は、枠が本物の枠（試しの枠ではない）だったことを確かめる（口がない本番の形。Q-550 の I4）。
+func (p *srchPause) wantRealWindow(t *testing.T, label string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.testWindow {
+		t.Errorf("%s: 枠の作り方の口を付けていないのに、試しの枠で動いています", label)
+	}
 }
 
 func (p *srchPause) pause(ctx context.Context, step int) error {
 	p.mu.Lock()
 	p.steps = append(p.steps, step)
+	if _, ok := ctx.(*testwait.Window); ok {
+		p.testWindow = true
+	}
+	// 遅い PC のまね：段 1 に来るまでに遅らせた文の数を、呼び出しごとに記録する。
+	if n, ok := ctx.Value(srchSlowKey{}).(*atomic.Int64); ok && step == 1 {
+		p.slowBeforeStep1 = append(p.slowBeforeStep1, n.Load())
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		if p.deadlines == nil {
 			p.deadlines = map[int]time.Time{}
@@ -1370,6 +1396,11 @@ func (p *srchPause) pause(ctx context.Context, step int) error {
 			time.Sleep(time.Millisecond) // 時計を進める（眠りは短くならないので、必ず進む。合否には使わない）
 		}
 	}
+	if step == p.expireAt {
+		if err := testwait.ExpireWindow(ctx); err != nil {
+			return err
+		}
+	}
 	if step == p.holdAt {
 		select {
 		case <-ctx.Done():
@@ -1382,6 +1413,12 @@ func (p *srchPause) pause(ctx context.Context, step int) error {
 		}
 	}
 	return nil
+}
+
+// srchWindowOpts は、検索・読み直しを試しの枠（testwait.NewWindow）で動かす設定（Q-550）。
+// 枠の長さは見切りにする（本物の時間では切れない。切るのは口の expireAt）。
+func srchWindowOpts(pause func(ctx context.Context, step int) error) Options {
+	return Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: pause, searchWindowForTest: testwait.NewWindow}
 }
 
 // stepsSeen は、呼ばれた段を返す。
@@ -1408,10 +1445,10 @@ func (p *srchPause) wantOneWindow(t *testing.T, label string) {
 }
 
 // S49：打ち切り → 503 search_timeout と決まりの文。ふつうの検索は、打ち切りの設定が長ければ通る。
-// 打ち切りは、探す SQL の前で時間の枠が終わるまで止めて作る（どれだけ遅い PC でも、必ず枠が先に終わる）。
+// 打ち切りは、探す SQL の前で試しの枠を切って作る（本物の時間を待たないので、どれだけ遅い PC でも、その前の文は成功する。Q-550）。
 func TestSearchS49Timeout(t *testing.T) {
-	hold := &srchPause{holdAt: 1}
-	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+	hold := &srchPause{holdAt: 1, expireAt: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	edxSend(t, e, o, e.pub, tok)
@@ -1445,8 +1482,8 @@ func TestSearchS49TimeoutEachStep(t *testing.T) {
 				name = fmt.Sprintf("段 %d・口は通し SQL が打ち切られる", step)
 			}
 			t.Run(name, func(t *testing.T) {
-				hold := &srchPause{holdAt: step, passAfterHold: pass}
-				e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 100 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+				hold := &srchPause{holdAt: step, expireAt: step, passAfterHold: pass}
+				e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
 				o := e.ownerP()
 				tok := srchTok(t)
 				edxSend(t, e, o, e.pub, tok)
@@ -1457,6 +1494,94 @@ func TestSearchS49TimeoutEachStep(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// srchSlowKey は、遅い PC のまねをする検索の枠の印（枠の ctx の値に入れる。ほかの呼び出し・前準備の SQL は遅らせない）。
+// 値は、その枠の中で遅らせた文の数（遅らせたことを、テストの中で確かめるため。L-72 の再レビュー）。
+type srchSlowKey struct{}
+
+// srchSlowTracer は、印のある枠の中の文を、送る前に srchSlowStep だけ遅らせる pgx の QueryTracer（遅い PC のまね）。
+type srchSlowTracer struct{}
+
+func (srchSlowTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if n, ok := ctx.Value(srchSlowKey{}).(*atomic.Int64); ok {
+		n.Add(1)
+		srchSlowStep()
+	}
+	return ctx
+}
+
+func (srchSlowTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// srchSlowStep は、遅い PC のまねの 1 文ぶんの遅れ。長さは合否に使わない（遅らせても同じ結果になることを見る）。
+// 前の作り（枠を 100 ミリ秒に縮める）なら、段 1 より前の文（まとまりを始める・メンバーの確かめ・絞り込みの会話の確かめ。
+// 検索は 3 文、読み直しは 2 文）だけで枠をこえる長さにしてある。
+func srchSlowStep() { time.Sleep(60 * time.Millisecond) }
+
+// srchSlowWindow は、遅い PC のまねの印（遅らせた文の数）を付けた試しの枠を作る（枠の作り方の口に渡す）。
+func srchSlowWindow(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return testwait.NewWindow(context.WithValue(parent, srchSlowKey{}, new(atomic.Int64)), d)
+}
+
+// S49・R09（遅い PC。Q-550 の I1・DB 設計書 5.1「検索の枠のテストの作り方」の G）：枠の中の文を全部遅らせても、
+// 段 1 より前の文は成功し、ねらった段まで届いて 503・search_timeout になる（合否は PC の速さで変わらない）。
+func TestSearchTimeoutSlowMachine(t *testing.T) {
+	for _, step := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("段 %d", step), func(t *testing.T) {
+			hold := &srchPause{holdAt: step, expireAt: step}
+			opts := srchWindowOpts(hold.pause)
+			opts.searchWindowForTest = srchSlowWindow
+			e := memEnv{chnEnv: chnEnv{newRTEnvWith(t, testServerConfig{opts: opts, tracer: srchSlowTracer{}})}}.fresh(t)
+			o := e.ownerP()
+			tok := srchTok(t)
+			m := edxSend(t, e, o, e.pub, tok)
+			memWant(t, srchGetRec(t, e, o, srchQ(tok, "conversation", itoa(e.pub))), "検索（遅い PC・絞り込みあり）", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+			memWant(t, srfGet(t, e, o, srfIDs(m.ID)), "読み直し（遅い PC）", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+			// ねらった段まで届いた（段の手前で、本物の時間で切れていない）。
+			got := hold.stepsSeen()
+			want := 2 * step
+			if len(got) != want || got[step-1] != step || got[len(got)-1] != step {
+				t.Errorf("呼ばれた段 = %v、ほしいのは 2 回とも段 %d まで", got, step)
+			}
+			// 本当に遅らせた（印が枠に届き、遅らせる道具が付いている）。段 1 より前の文は、検索（絞り込みあり）が
+			// まとまりを始める・メンバーの確かめ・会話の確かめの 3 文、読み直しがまとまりを始める・メンバーの確かめの 2 文。
+			hold.mu.Lock()
+			slow := slices.Clone(hold.slowBeforeStep1)
+			hold.mu.Unlock()
+			if !slices.Equal(slow, []int64{3, 2}) {
+				t.Errorf("段 1 より前に遅らせた文の数 = %v、ほしいのは [3 2]（検索・読み直し）", slow)
+			}
+		})
+	}
+}
+
+// S49・R09（0 件の段 2）：結果が 0 件だと、添付などを読む文は出ない（attachDetails は 0 件なら DB へ行かない）。
+// 段 2 で枠を切り、口は通しても、そのあとの確定が枠の ctx で打ち切られ、503・search_timeout になる（0 件で 200 を返さない）。
+func TestSearchTimeoutStep2NoHits(t *testing.T) {
+	hold := &srchPause{holdAt: 2, expireAt: 2, passAfterHold: true}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
+	o := e.ownerP()
+	memWant(t, srchGetRec(t, e, o, srchQ(srchTok(t))), "検索（0 件）", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+	memWant(t, srfGet(t, e, o, srfIDs(99999999)), "読み直し（0 件）", http.StatusServiceUnavailable, "search_timeout", srchMsgTimeout)
+	if got := hold.stepsSeen(); len(got) != 6 {
+		t.Errorf("呼ばれた段 = %v、ほしいのは 2 回とも 1・2・3", got)
+	}
+}
+
+// 道具の確かめ（Q-550 の I8）：試しの枠を付け忘れたまま段で切ろうとしたら、黙って本物の時間を待たず、打ち切りでない失敗（500）になる
+// （503 search_timeout にならない。打ち切りのテストが、口の付け忘れのまま通らないこと）。
+func TestSearchExpireNeedsTestWindow(t *testing.T) {
+	p := &srchPause{holdAt: 1, expireAt: 1}
+	e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: testwait.GiveUp, searchPauseForTest: p.pause})}}.fresh(t)
+	o := e.ownerP()
+	tok := srchTok(t)
+	edxSend(t, e, o, e.pub, tok)
+	if rec := srchGetRec(t, e, o, srchQ(tok)); rec.Code != http.StatusInternalServerError {
+		t.Errorf("試しの枠なしで切ろうとした検索 = %d（%s）、ほしいのは 500", rec.Code, rec.Body.String())
+	}
+	if rec := srfGet(t, e, o, srfIDs(1)); rec.Code != http.StatusInternalServerError {
+		t.Errorf("試しの枠なしで切ろうとした読み直し = %d（%s）、ほしいのは 500", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1471,6 +1596,7 @@ func TestSearchS49WholeTimeout(t *testing.T) {
 	edxSend(t, e, o, e.pub, tok)
 	srchDo(t, e, o, srchQ(tok))
 	p.wantOneWindow(t, "検索")
+	p.wantRealWindow(t, "検索")
 }
 
 // srchCaller は、テストが好きなときに終わらせられる呼び出し元の ctx。

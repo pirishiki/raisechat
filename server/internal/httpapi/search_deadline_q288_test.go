@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/testlog"
@@ -21,14 +20,18 @@ import (
 // 検索は打ち切りとして返し、返事は 499、記録は見張りの Info 1 つだけ（Warn・Error なし。503 search_timeout も返さない）。
 // 検索（GET .../search）と読み直し（GET .../messages?ids=）の 2 つの受け口で確かめる。
 //
-// 時間で作らない：口（SearchPause）が、枠が切れるのを待ち（枠の Err が DeadlineExceeded になったことを確かめる）、そのあとに呼び出し元を終わらせる。
+// 時間で作らない：口（SearchPause）が、試しの枠を切り（Q-550。本物の時間を待たないので、段 1 より前の文は遅い PC でも成功する）、
+// 枠の Err が DeadlineExceeded になったことを確かめてから、呼び出し元を終わらせる。
 // 終わらせ方は取り消し（Canceled）。本物のサーバーが相手の去ったときに札へ入れるのは Canceled だけなので、これを使う。
 
-// srchWindowThenGone は、枠が切れたあとに呼び出し元をやめさせる口を作る（段 1 だけで動く）。
+// srchWindowThenGone は、枠を切ったあとに呼び出し元をやめさせる口を作る（段 1 だけで動く。srchWindowOpts と組で使う）。
 func srchWindowThenGone(caller *srchCaller) func(ctx context.Context, step int) error {
 	return func(ctx context.Context, step int) error {
 		if step != 1 {
 			return nil
+		}
+		if err := testwait.ExpireWindow(ctx); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -67,7 +70,7 @@ func TestSearchWindowExpiredAndCallerGoneQ288(t *testing.T) {
 		lg := testlog.Capture(t)
 		caller := newSrchCaller(context.Canceled)
 		defer caller.end()
-		e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 150 * time.Millisecond, searchPauseForTest: srchWindowThenGone(caller)})}}.fresh(t)
+		e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(srchWindowThenGone(caller)))}}.fresh(t)
 		o := e.ownerP()
 		tok := srchTok(t)
 		edxSend(t, e, o, e.pub, tok)
@@ -81,7 +84,7 @@ func TestSearchWindowExpiredAndCallerGoneQ288(t *testing.T) {
 		lg := testlog.Capture(t)
 		caller := newSrchCaller(context.Canceled)
 		defer caller.end()
-		e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 150 * time.Millisecond, searchPauseForTest: srchWindowThenGone(caller)})}}.fresh(t)
+		e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(srchWindowThenGone(caller)))}}.fresh(t)
 		o := e.ownerP()
 		m := edxSend(t, e, o, e.pub, srchTok(t)).ID
 		req := httptest.NewRequest(http.MethodGet, e.base()+"/messages?"+srfIDs(m), nil).WithContext(caller)
@@ -93,8 +96,8 @@ func TestSearchWindowExpiredAndCallerGoneQ288(t *testing.T) {
 	// 対照：枠が切れただけ（呼び出し元は待っている）→ 今までどおり 503 search_timeout・記録なし（機能定義書 2.5 の表の 1 行目）。
 	t.Run("検索：枠だけが切れた（相手はいる）→ 503 search_timeout・Error・Warn・Info なし", func(t *testing.T) {
 		lg := testlog.Capture(t)
-		hold := &srchPause{holdAt: 1}
-		e := memEnv{chnEnv: chnEnv{newRTEnv(t, Options{SearchTimeout: 150 * time.Millisecond, searchPauseForTest: hold.pause})}}.fresh(t)
+		hold := &srchPause{holdAt: 1, expireAt: 1}
+		e := memEnv{chnEnv: chnEnv{newRTEnv(t, srchWindowOpts(hold.pause))}}.fresh(t)
 		o := e.ownerP()
 		tok := srchTok(t)
 		edxSend(t, e, o, e.pub, tok)

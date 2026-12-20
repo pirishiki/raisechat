@@ -19,7 +19,6 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/testlog"
-	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
 // L-47・Q-282・Q-283：「呼び出しを通したテスト」の道具（DB 設計書 5.1「段階 × 起きたこと」の表を、1 マス 1 本で確かめる）。
@@ -32,7 +31,9 @@ import (
 // 段階の番号（文の並びの中の位置）は、同じ操作を 1 回、何もせずに動かして（dry run）、送った文の並びから決める。
 // 文の中身（INSERT の名前など）には頼らない：「begin」「commit」の文と、その前後の位置だけで決める。
 //
-// 時間は待たない：確定の期限 15 秒は、db.WithCommitWindowForTests で縮める（待つのは、縮めた期限が切れるまでと、見切り＝合否に使わない）。
+// 時間は待たない：確定の期限 15 秒が切れた場面は、ねらった文から先の札だけを「作った時からもう切れている札」にして作る
+// （cxExpireFrom。DB 設計書 5.1「期限切れのテストの作り方」・L-71）。短い本物の期限は作らない：呼び出し全体を縮めると、
+// 成功しないといけない文まで PC の速さと競争になる。
 
 // 文の中身に関係なく、位置で段階を決めるための印。
 type cxProbeKey struct{}
@@ -40,12 +41,18 @@ type cxIdxKey struct{}
 
 // cxProbe は、1 つの呼び出しの SQL を見張る値。
 type cxProbe struct {
-	mu      sync.Mutex
-	stmts   []string
-	cancel  context.CancelFunc
-	shrink  bool // 確定の期限 15 秒を縮める（db.WithCommitWindowForTests）
-	onStart func(idx int, sql string, ctx context.Context, conn *pgx.Conn)
-	onEnd   func(idx int, sql string)
+	mu     sync.Mutex
+	stmts  []string
+	cancel context.CancelFunc
+	expire bool // expireFrom を使う（db.WithCommitWindowFuncForTests）
+	// expireFrom 番目の文より前が全部送られたあとに作る「最後までやる札・確定のあとの札」は、もう切れた期限で作らせる。
+	// それより前に作る札は、本物の期限（15 秒）のまま（成功しないといけない文を、PC の速さと競争させない。L-71）。
+	expireFrom int
+	expireGone bool // 切れた札を最初に作る瞬間に、呼び出しの札も打ち切る
+	expired    bool // 切れた札を 1 回でも作った
+	slow       bool // 遅い PC のまね：全部の文を、送る前に cxSlowStep だけ遅らせる
+	onStart    func(idx int, sql string, ctx context.Context, conn *pgx.Conn)
+	onEnd      func(idx int, sql string)
 }
 
 // seq は、今までに送った文の並びのコピー。
@@ -67,7 +74,11 @@ func (cxTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Tr
 	idx := len(p.stmts)
 	p.stmts = append(p.stmts, data.SQL)
 	fn := p.onStart
+	slow := p.slow
 	p.mu.Unlock()
+	if slow {
+		cxSlowStep() // 文の札を作ったあと・送る前に眠る（その文の期限の中で時間が過ぎる）
+	}
 	if fn != nil {
 		fn(idx, data.SQL, ctx, conn)
 	}
@@ -252,14 +263,59 @@ type cxResult struct {
 	stmts  []string
 	events map[string][]realtime.Event // 見張りの名前 → 届いた知らせ
 	lines  map[string]*realtime.Subscriber
+	// expired は、切れた札を 1 回でも作ったか（cxExpireFrom でねらった所まで、呼び出しが進んだか）。
+	expired bool
 }
 
-// cxWindow は、縮めた確定の期限。本物の 15 秒を待たない。
-const cxWindow = 30 * time.Millisecond
+// window は、今から作る「最後までやる札・確定のあとの札」の期限の長さ（db.WithCommitWindowFuncForTests に渡す）。
+// expireFrom 番目の文より前が全部送られていれば 0（＝作った時からもう切れている）、まだなら本物の 15 秒。
+// 本物の時間は待たない：期限切れは「切れた札を渡す」ことで作るので、PC が速くても遅くても、同じ文が同じ結果になる。
+func (p *cxProbe) window() time.Duration {
+	p.mu.Lock()
+	if len(p.stmts) < p.expireFrom {
+		p.mu.Unlock()
+		return db.CommitWindow
+	}
+	first := !p.expired
+	p.expired = true
+	gone := p.expireGone
+	p.mu.Unlock()
+	// 「同時に相手も去った」は、切れた札を最初に作る瞬間に打ち切る。1 文だけの書きこみ（ExecToEnd）は、送る前の打ち切りの確かめの
+	// あと・札を作る所でここを通るので、「送り始めてから去った」になる（確かめの前に打ち切ると、送らない＝段階 ① になってしまう）。
+	// 切れた札では、DB の接続を取る所で止まり、文が見張りに出ないことがある。文の Start では打ち切れない。
+	if first && gone {
+		p.cancel()
+	}
+	return 0
+}
 
-// cxShorten は、確定の期限を縮めた札を返す。長さをほかのパッケージへ渡す形なので、timing_allowed_test.go に理由つきで置いてある。
-func cxShorten(ctx context.Context) context.Context {
-	return db.WithCommitWindowForTests(ctx, cxWindow)
+// didExpire は、切れた札を 1 回でも作ったか（ねらった所まで呼び出しが進んだか）。
+func (p *cxProbe) didExpire() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.expired
+}
+
+// cxExpireFrom は、idx 番目の文から先の札を期限切れにする（それより前の文は、本物の期限で動く）。
+// gone が true なら、切れた札を最初に作る瞬間に、呼び出しの札も打ち切る（同時に相手も去った）。
+func cxExpireFrom(idx int, gone bool) cxPlan {
+	return func(p *cxProbe) {
+		p.expire, p.expireFrom, p.expireGone = true, idx, gone
+	}
+}
+
+// cxSlowStep は、遅い PC のまねの 1 文ぶんの遅れ。長さは合否に使わない（遅らせても、遅らせなくても、同じ結果になることを見る）。
+// 40 ミリ秒は、L-71 の前の作り（呼び出し全体を 30 ミリ秒に縮める）なら必ず落ちる長さ。
+func cxSlowStep() { time.Sleep(40 * time.Millisecond) }
+
+// cxSlow は、plan に「遅い PC のまね」を足す。
+func cxSlow(plan cxPlan) cxPlan {
+	return func(p *cxProbe) {
+		p.slow = true
+		if plan != nil {
+			plan(p)
+		}
+	}
 }
 
 // cxPlan は、見張りに入れる動き。nil なら何もしない。
@@ -277,8 +333,8 @@ func (e cxEnv) exec(t *testing.T, c cxCase, pre bool, plan cxPlan) cxResult {
 	if plan != nil {
 		plan(p)
 	}
-	if p.shrink {
-		ctx = cxShorten(ctx)
+	if p.expire {
+		ctx = db.WithCommitWindowFuncForTests(ctx, p.window)
 	}
 	subs := map[string]*realtime.Subscriber{}
 	for _, o := range c.others {
@@ -305,7 +361,7 @@ func (e cxEnv) exec(t *testing.T, c cxCase, pre bool, plan cxPlan) cxResult {
 	}
 	e.log.Reset()
 	rec := c.serve(e.h, ctx)
-	res := cxResult{rec: rec, stmts: p.seq(), events: map[string][]realtime.Event{}, lines: lines}
+	res := cxResult{rec: rec, stmts: p.seq(), events: map[string][]realtime.Event{}, lines: lines, expired: p.didExpire()}
 	for name, s := range subs {
 		res.events[name] = cxDrain(s)
 	}
@@ -357,25 +413,6 @@ func (e cxEnv) killAtStart(t *testing.T, idx int) cxPlan {
 		p.onStart = func(i int, _ string, _ context.Context, conn *pgx.Conn) {
 			if i == idx {
 				e.terminate(t, conn)
-			}
-		}
-	}
-}
-
-// cxBlockUntilDone は、idx 番目の文の Start で、その文の札（期限つき）が切れるまで止まる。
-// 縮めた確定の期限が切れるのを待つため。見切りは testwait（合否には使わない）。gone が true なら、止まる前に呼び出しの札も打ち切る。
-func cxBlockAtStart(idx int, gone bool) cxPlan {
-	return func(p *cxProbe) {
-		p.onStart = func(i int, _ string, ctx context.Context, _ *pgx.Conn) {
-			if i != idx {
-				return
-			}
-			if gone {
-				p.cancel()
-			}
-			select {
-			case <-ctx.Done():
-			case <-testwait.After(): // 見切り（合否ではない）
 			}
 		}
 	}

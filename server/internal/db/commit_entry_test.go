@@ -768,3 +768,95 @@ func TestWithCommitWindowForTestsShrinks(t *testing.T) {
 		return c
 	})
 }
+
+// TestWithCommitWindowFuncForTestsAsksEachTime は、WithCommitWindowFuncForTests が、札を作るたびに f に長さを聞く（L-71）。
+// f が 15 秒を返した回の札は本番と同じ期限、0 を返した回の札は、作った時からもう切れている（本物の時間は待たない）。
+func TestWithCommitWindowFuncForTestsAsksEachTime(t *testing.T) {
+	asked := 0
+	expire := false
+	ctx := db.WithCommitWindowFuncForTests(context.Background(), func() time.Duration {
+		asked++
+		if expire {
+			return 0
+		}
+		return db.CommitWindow
+	})
+	deadlineIsNowPlus(t, "f が 15 秒を返した回", db.CommitWindow, func() context.Context {
+		c, cancel := db.AfterCommit(ctx)
+		t.Cleanup(cancel)
+		return c
+	})
+	if asked != 1 {
+		t.Errorf("1 枚目の札で f を聞いた回数 = %d、ほしいのは 1", asked)
+	}
+	expire = true
+	c, cancel := db.AfterCommit(ctx)
+	defer cancel()
+	if asked != 2 {
+		t.Errorf("2 枚目の札までに f を聞いた回数 = %d、ほしいのは 2（札を作るたびに聞く）", asked)
+	}
+	if err := c.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("f が 0 を返した回の札の Err = %v、ほしいのは、作った時からもう切れている（DeadlineExceeded）", err)
+	}
+}
+
+// TestWithCommitWindowFuncForTestsNotAskedByRollbackOrKeepGoing は、巻き戻しの札・KeepGoing の札を作るときは、f に聞かないこと。
+// 聞くのは「最後までやる札」「確定のあとの札」だけ（DB 設計書 5.1「期限切れのテストの作り方」の道具の表）。
+// f が 0 を返す間でも、巻き戻しは自分の 5 秒で送られ、まとまりの中の行は残らない。
+func TestWithCommitWindowFuncForTestsNotAskedByRollbackOrKeepGoing(t *testing.T) {
+	e := newEnv(t)
+	base, _ := request(t)
+	asked := 0
+	ctx := db.WithCommitWindowFuncForTests(base, func() time.Duration {
+		asked++
+		return 0
+	})
+	k, cancel := db.KeepGoing(ctx, time.Minute)
+	defer cancel()
+	if err := k.Err(); err != nil {
+		t.Errorf("KeepGoing の札の Err = %v、ほしいのは nil（f の長さ 0 を使わない）", err)
+	}
+	tx := e.beginInsert(t, ctx, "wr1", "r")
+	if err := db.Rollback(ctx, tx); err != nil {
+		t.Errorf("Rollback = %v、ほしいのは nil（f の長さ 0 を使わず、自分の期限で送る）", err)
+	}
+	if asked != 0 {
+		t.Errorf("f を聞いた回数 = %d、ほしいのは 0（巻き戻し・KeepGoing は聞かない）", asked)
+	}
+	if n := e.rows(t, "r"); n != 0 {
+		t.Errorf("巻き戻したのに行が残っています（%d 行）", n)
+	}
+}
+
+// TestWithCommitWindowFuncForTestsExpiredDoesNotWrite は、f が 0 を返した回の「最後までやる 1 文・確定」は、
+// ErrCommitWindow（打ち切りを含まない）で終わり、行は入らない。同じ札で f が 15 秒を返す回は、ふつうに入る。
+func TestWithCommitWindowFuncForTestsExpiredDoesNotWrite(t *testing.T) {
+	e := newEnv(t)
+	base, _ := request(t)
+	expire := true
+	ctx := db.WithCommitWindowFuncForTests(base, func() time.Duration {
+		if expire {
+			return 0
+		}
+		return db.CommitWindow
+	})
+	_, err := db.ExecToEnd(ctx, e.pool, e.insertSQL("wf1"), "a")
+	if !errors.Is(err, db.ErrCommitWindow) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("切れた札の ExecToEnd = %v、ほしいのは打ち切りを含まない ErrCommitWindow", err)
+	}
+	tx := e.beginInsert(t, ctx, "wf2", "b")
+	defer db.Rollback(ctx, tx)
+	if err := db.CommitToEnd(ctx, tx); !errors.Is(err, db.ErrCommitWindow) {
+		t.Fatalf("切れた札の CommitToEnd = %v、ほしいのは ErrCommitWindow", err)
+	}
+	if e.rows(t, "a") != 0 || e.rows(t, "b") != 0 {
+		t.Errorf("切れた札なのに行が入りました（a = %d・b = %d）", e.rows(t, "a"), e.rows(t, "b"))
+	}
+	expire = false
+	if _, err := db.ExecToEnd(ctx, e.pool, e.insertSQL("wf3"), "c"); err != nil {
+		t.Fatalf("15 秒の回の ExecToEnd = %v", err)
+	}
+	if e.rows(t, "c") != 1 {
+		t.Error("15 秒の回の行が入っていません")
+	}
+}

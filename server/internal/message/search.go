@@ -142,6 +142,21 @@ type SearchInput struct {
 	Timeout time.Duration
 	// PauseForTest は、テストだけで使う（要件定義書の Q-277。本番では nil で、何もしない）。
 	PauseForTest SearchPause
+	// WindowForTest は、テストだけで使う（要件定義書の Q-550・Q-551。本番では nil で、context.WithTimeout で作る）。
+	WindowForTest SearchWindow
+}
+
+// SearchWindow は、テストだけで使う口。検索・読み直しの時間の枠（長さ d）を、context.WithTimeout の代わりに作る。
+// テストは、ねらった段で枠を切れる置きかえ（testwait.NewWindow）を渡し、本物の時間が過ぎるのを待たずに打ち切りの場面を作る
+// （枠を短くすると、遅い PC では、枠の中で成功しないといけない文まで打ち切られるため。L-72）。
+type SearchWindow func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+
+// searchWindow は、時間の枠を作る。口がなければ（本番）、長さ d の context.WithTimeout。
+func searchWindow(ctx context.Context, d time.Duration, w SearchWindow) (context.Context, context.CancelFunc) {
+	if w == nil {
+		return context.WithTimeout(ctx, d)
+	}
+	return w(ctx, d)
 }
 
 // SearchPause は、テストだけで使う口。検索・読み直しの 1 回の中で、探す（読む）SQL の前（step 1）・
@@ -188,7 +203,7 @@ func (s *Service) Search(ctx context.Context, userID, workspaceID int64, in Sear
 	// 打ち切りは、検索 1 回の全体（読める確かめ・探す SQL・添付などの読み込み）で、in.Timeout まで
 	// （F-19「時間がかかりすぎたとき」。Q-221）。1 文ごとの statement_timeout にしないのは、文がいくつもあると、
 	// 全体では決めた時間をこえるため。時間の枠（sctx）を作り、DB の読み書きを全部その中で行う。
-	sctx, cancel := context.WithTimeout(ctx, in.Timeout)
+	sctx, cancel := searchWindow(ctx, in.Timeout, in.WindowForTest)
 	defer cancel()
 	result, err := s.search(sctx, userID, workspaceID, in)
 	// 時間の枠だけが切れた（呼び出し元はまだ待っている）ときだけ、打ち切りとして返す。

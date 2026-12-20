@@ -13,6 +13,15 @@ const (
 
 	// reasonJitter は、わざと競争させる揺らし。
 	reasonJitter = "わざと競争させる揺らし（2 つの操作の始めをずらし、どちらが先の回もどちらが後の回も作る。ずれ方は結果の合否に使わず、どの順でも同じ決まりを確かめる）"
+
+	// reasonValueOnly は、計算するだけの製品の関数・項目へ、長さを値として渡すもの（Q-552 で数えるようになった形）。
+	reasonValueOnly = "待ちではない。長さを、計算するだけの製品の関数・項目へ値として渡す（表を作る・数える・古さの境目や期限の日時を作る・設定の値を確かめる）。渡った先で眠る・打ち切る使い方はない（Q-552・L-72 で中身を読んで確かめた）"
+
+	// reasonGiveUpWindow は、見切りの長さを、製品の時間の枠・待ちの上限として渡すもの。
+	reasonGiveUpWindow = "見切り（testwait.GiveUp）を、製品の時間の枠・待ちの上限として渡す。本物の時間では切れない長さで、合否には使わない。打ち切りの場面は、試しの枠の Expire（Q-550）か出来事で作る"
+
+	// reasonSooner は、製品の定期の動きの間隔を縮めて、早く起こすだけのもの。
+	reasonSooner = "製品の定期の動きの間隔を縮めて、早く起こすだけ。起きるのは見切り（testwait）まで待つので、遅い PC で遅れても落ちない（短い時間の中で成功しないといけない動きはない。L-72 で読んで確かめた）"
 )
 
 // timingAllowed は、時間で待つ書き方を許す一覧（要件定義書の Q-276）。
@@ -44,7 +53,7 @@ var timingAllowed = []timingAllow{
 		"Q-268 ①：turnWait を 20 秒にし、線をその半分に置く。別の ID の札を待つまちがった作りは 20 秒待つ。正しい作りは数ミリ秒"},
 	{"internal/auth/failures_review_test.go", "TestRecordTimesAreRoundedUp", "add", 3, reasonDateValue + "。止める時刻（決めた時刻＋止める長さ）を作り、切り上げで早くなっていないかを見る"},
 	{"internal/auth/failures_review_test.go", "waitTurnTaken", "sleep", 1, reasonPollGap + "（Login が札を取るまで。Redis を休みなく読まない）"},
-	{"internal/auth/failures_scene_test.go", "TestTurnD0TurnHasTTL", "durpass", 1, "待ちではない。札の期限を先に 10 秒へ縮める（Redis の PExpire へ渡す）前準備で、合否は「台本のあとで 10 秒より長くのびたか」で決める。10 秒は、隣り合う 2 つの Redis の頼み（数ミリ秒）の間で切れないための長さ（Q-268 の ②）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnD0TurnHasTTL", "durpass", 2, "待ちではない。札の期限を先に 10 秒へ縮める（Redis の PExpire へ渡す）前準備と、札を取る台本へ製品の札の期限（turnTTL）をミリ秒で渡す所で、合否は「台本のあとで 10 秒より長くのびたか」で決める。10 秒は、隣り合う 2 つの Redis の頼み（数ミリ秒）の間で切れないための長さ（Q-268 の ②）"},
 	{"internal/auth/failures_scene_test.go", "TestTurnDStaleTurnCannotWrite", "unix", 1, reasonDateValue + "。Redis の記録に入れる「最後に間違えた時刻」（マイクロ秒の数）を作る"},
 	{"internal/auth/failures_scene_test.go", "TestUnreadableRecordIsUnavailable", "unix", 1, reasonDateValue + "。Redis の記録に入れる「最後に間違えた時刻」（マイクロ秒の数）を作る"},
 	{"internal/auth/service_test.go", "TestCleanup", "add", 2, reasonDateValue + "。片づけの境目の前後の期限を、進められる時計から作る"},
@@ -124,6 +133,8 @@ var timingAllowed = []timingAllow{
 		reasonDateValue + "。AfterCommit・KeepGoing の期限が「作る前の時刻＋長さ」以上・「作ったあとの時刻＋長さ」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。Q-268 の TestRunLoop と同じ形）"},
 	{"internal/db/commit_entry_test.go", "shorten", "durpass", 1,
 		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、縮めた期限が切れたときのエラーの種類（ErrCommitWindow で、打ち切りを含まない）で決め、かかった長さでは決めない（Q-268）"},
+	{"internal/db/commit_entry_test.go", "TestWithCommitWindowFuncForTestsNotAskedByRollbackOrKeepGoing", "durpass", 1,
+		"待ちではない。KeepGoing に渡す期限（1 分）。合否は「テスト用の長さの関数が聞かれない・作った札が切れていない」で決め、長さでは決めない（L-71）"},
 	{"internal/db/commit_entry_test.go", "keepFor", "durpass", 1,
 		"待ちではない。KeepGoing の期限に、見切り（testwait.GiveUp）と同じ長さを渡す。合否は「元の札が打ち切られても切れない・値が残る」で決め、長さでは決めない"},
 	// 期限は外より伸ばさない（DB 設計書 5.1。PR #41 の Claude のレビュー）。合否は、1 文の札の期限の値を外の期限とくらべて決める（時間は待たない）。
@@ -153,10 +164,13 @@ var timingAllowed = []timingAllow{
 		"待ちではない。まとまりを始める用の KeepGoing の期限 1 時間。期限の切れた札の CommitToEnd が ErrCommitWindow で終わり、行が残らないかを見る"},
 	{"internal/db/deadline_nest_test.go", "TestNestShortLiveOuterRollback", "durpass", 2,
 		"待ちではない。まとまりを始める用の KeepGoing 1 時間と、5 秒より短い外の KeepGoing 2 秒。Rollback の文の札の期限（今から 5 秒）が、外の 2 秒の期限より後かを値でくらべる（巻き戻しは外を作ったあとなので、遅い PC でも順番は変わらない）"},
-	{"internal/httpapi/cancel_commit_harness_test.go", "cxShorten", "durpass", 1,
-		"待ちではない。確定の期限 15 秒を 30 ミリ秒に縮める（db.WithCommitWindowForTests）。本物の 15 秒を待たないため。合否は、返事の番号・記録の水準・知らせで決め、かかった長さでは決めない（Q-268）"},
-	{"internal/httpapi/cancel_commit_more_test.go", "cxLetWindowPass", "sleep", 1,
-		"時刻の前後を作る Sleep：縮めた確定の期限（30 ミリ秒）の 2 倍を眠って、「札の期限をのばす 1 文を始めた時刻から、期限がもう過ぎている」状態を作る。眠りは短くならないので、遅い PC でも期限は必ず過ぎる（Q-268 の下限）。合否は、知らせが届いたかで決め、長さでは決めない"},
+	// L-71：呼び出しを通したテストでは、短い本物の期限を作らない（切れてほしい札は、作った時からもう切れている札にする。Q-494）。
+	{"internal/httpapi/cancel_commit_harness_test.go", "cxSlowStep", "sleep", 1,
+		"遅い PC のまね：全部の文を、送る前に 40 ミリ秒ずつ遅らせる（TestCancelD1WindowSlowMachine）。遅らせても遅らせなくても同じ結果になることを見るので、長さは合否に使わない。眠りは短くならないので、「短い本物の期限を呼び出し全体にかける作り」に戻ったときは必ず落ちる"},
+	{"internal/httpapi/cancel_commit_more_test.go", "cxOrderGap", "sleep", 1,
+		"時刻の前後を作る Sleep：20 ミリ秒眠ってから時刻を取り、「札の期限をのばす 1 文を始めた時刻」より確実にあとの時刻を作る。確定が終わったあとにも同じ眠りを置き、相手を調べる札を作る時刻を、確定を始めた時刻より確実にあとにする（Q-495）。" + reasonOrder},
+	{"internal/httpapi/cancel_commit_more_test.go", "TestCancelAfterCommitDeadlineFromLatestStart", "add", 2,
+		reasonDateValue + "。知らせる相手を調べる文の札の期限が「確定を始める前の時刻＋15 秒」以上・「確定を送る時の時刻＋15 秒」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。deadlineIsNowPlus と同じ形）"},
 	{"internal/reqctx/reqctx_test.go", "keepGoing", "durpass", 1,
 		"待ちではない。打ち切られない札（db.KeepGoing）を、見切り（testwait.GiveUp）と同じ長さで作る。合否は LogFailure・ClientGone の分かれ方で決め、長さでは決めない"},
 
@@ -173,4 +187,98 @@ var timingAllowed = []timingAllow{
 	{"internal/workspace/dm_test.go", "dmw.rejoin", "sleep", 1, reasonOrder},
 	{"internal/workspace/dm_test.go", "dmwWaitFor", "sleep", 1, reasonPollGap},
 	{"internal/workspace/service_test.go", "TestCreateConcurrentSameKeyFirstRollsBack", "sleep", 1, reasonPollGap},
+
+	// --- L-72（Q-552）：同じパッケージの製品の型・項目・関数へ渡す長さ（前は数えていなかった形）---
+	// bench（負荷の道具）
+	{"cmd/bench/main_test.go", "TestValidate_Accepts", "durpass", 3, reasonValueOnly + "。設定の値（遅れ・長さ）を入れて、確かめの関数が通すかを見る"},
+	{"cmd/bench/main_test.go", "TestValidate_Rejects", "durpass", 2, reasonValueOnly + "。設定の値（負の遅れ・短すぎる長さ）を入れて、確かめの関数が断るかを見る"},
+	{"cmd/bench/main_test.go", "good", "durpass", 2, reasonValueOnly + "。正しい設定の見本の値"},
+	{"internal/bench/delayproxy_test.go", "newProxy", "durpass", 1, reasonValueOnly + "。片道の遅れの長さを中継へ渡す。中継は待ちを差し替えた wait（本物の時間で眠らない）に渡し、テストは受け取った長さを見る"},
+	{"internal/bench/durations_test.go", "TestMillis", "durpass", 1, reasonValueOnly + "。ミリ秒の数に直す関数の入力"},
+	{"internal/bench/s2count_test.go", "TestAddUntimed_BeforeWarmupNotCounted_AtBoundaryCounted", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestAddUntimed_ByStatus", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestAddUntimed_Concurrent", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestAdd_ExpectedReplyDoesNotTouchUntimed", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestCountS2Read_EveryReplyCountedExactlyOnce", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestCountS2Read_SumsAcrossCalls", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2count_test.go", "TestCountS2Read_Table1", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/s2tabs_test.go", "s2Finish", "durpass", 1, "finish の待ちの上限を渡す。呼び出しは s2Long（1 分。見切りと同じ役目で、タブがふつうに終われば待たない）か 0（待たずに片づける場面）だけで、合否は閉じた線の数で決める"},
+	{"internal/bench/schedule_test.go", "TestSchedule_Deterministic", "durpass", 2, reasonValueOnly + "。送る時刻の表を作る間隔（Schedule）"},
+	{"internal/bench/schedule_test.go", "TestSchedule_NonPositiveInterval_NoPanicAndEmpty", "durpass", 1, reasonValueOnly + "。送る時刻の表を作る間隔（Schedule）"},
+	{"internal/bench/schedule_test.go", "TestSchedule_NonPositiveN_IsEmpty", "durpass", 1, reasonValueOnly + "。送る時刻の表を作る間隔（Schedule）"},
+	{"internal/bench/schedule_test.go", "TestSchedule_Values", "durpass", 1, reasonValueOnly + "。送る時刻の表を作る間隔（Schedule）"},
+	{"internal/bench/tally_test.go", "TestTally_ConcurrentAdd", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_ConcurrentAddAndSummary", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Failed", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_LatencyIsDoneMinusPlanned", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_MultipleExpected", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_NoExpected_AllOthers", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_StatusZeroWithErr_IsFailedEvenIfLatencySmall", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_Duplicates", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_Empty", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_One", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_PercentileRank_AllN", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_PercentileRank_Examples", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Summary_Repeatable_AndContinues", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_UnexpectedStatus_CountedNotTimed", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Warmup_Boundary", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/tally_test.go", "TestTally_Warmup_NotInAnyCount", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	// auth
+	{"internal/auth/cancel_stages_test.go", "TestLoginHoldLimitAndCancelTogether", "durpass", 1, "turnHold を 1 ナノ秒にし、待ち始める前に上限がもう過ぎている形を作る（本物の時間を待たない。上限の中で成功しないといけない動きはない）"},
+	{"internal/auth/failures_review_test.go", "TestClearTwice", "durpass", 2, reasonValueOnly + "。記録の期限（Redis に入れる長さ）の 1 時間と、台本へミリ秒で渡す済みの印の期限（製品の既定の札の期限 30 秒の 2 倍）。どちらもテストの間に切れない"},
+	{"internal/auth/failures_review_test.go", "TestLateAcquireAfterReleaseDoesNotLeaveTurn", "durpass", 2, reasonValueOnly + "。記録の期限（Redis に入れる長さ）の 1 時間と、札を取る台本へミリ秒で渡す製品の既定の札の期限（30 秒）。台本は札を返したあとに 1 回呼ぶだけで、期限の中で成功しないといけない動きはない"},
+	{"internal/auth/failures_review_test.go", "TestLoginGivesUpAfterHoldLimit", "durpass", 1, "turnHold を 150 ミリ秒に縮める。その枠の中は計算の順番を待つだけ（順番は全部ふさいである）で、成功しないといけない動きはない。上限に当たってあきらめるのが合否（Q-268 ② の線は since の行）"},
+	{"internal/auth/failures_review_test.go", "TestRecordFailureTwice", "durpass", 6, reasonValueOnly + "。記録の期限（Redis に入れる長さ）の 1 時間と、台本へミリ秒で渡す同じ 1 時間・済みの印の期限（製品の既定の札の期限 30 秒の 2 倍）。どれもテストの間に切れない"},
+	{"internal/auth/failures_review_test.go", "TestAcquireTwiceWithSameToken", "durpass", 1, reasonValueOnly + "。札を取る台本へミリ秒で渡す製品の既定の札の期限（30 秒）。札を取った直後に 1 回呼ぶだけで、期限の中で成功しないといけない動きはない"},
+	{"internal/invite/lock_boundary_test.go", "lkmJoinAtExpiry", "durpass", 1, reasonDateValue + "。招待の期限を、待っている参加のまとまりの始めの時刻から 0・±1 マイクロ秒ずらした日時にする（マイクロ秒の数にして SQL へ渡す）"},
+	{"internal/auth/failures_review_test.go", "TestRecordTimesAreRoundedUp", "durpass", 1, reasonValueOnly + "。記録の期限（Redis に入れる長さ）の 1 時間。テストの間に切れない"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA7FullWarnLimited", "durpass", 2, "知らせの間（warnFull.every）を 50 ミリ秒に縮める・1 時間に戻す。間を過ぎたかは、60 ミリ秒の眠り（sleep の行）で必ず過ぎる側に作る。短い時間の中で成功しないといけない動きはない"},
+	{"internal/auth/failures_scene_test.go", "TestTurnA8StopWaitingEndsTurnWait", "durpass", 1, "turnWait を 20 秒にする（Q-268 ① の線の元。線は after・since の行で、その半分）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnAWaitsWhileHeld", "durpass", 2, reasonGiveUpWindow + "（turnWait は見切りの 2 倍・turnTTL は 4 倍。待っている間に切れない）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnBWaitTimeout", "durpass", 1, "turnWait を 200 ミリ秒に縮める。待つ間に Redis の頼み（札を取る台本）が遅れても、結果は同じ「今はログインできません」（期限は頼みの返事のあとで見る）。短い時間の中で成功しないといけない動きはない（L-72 で読んで確かめた）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnCOtherIDNotBlocked", "durpass", 1, "turnWait を 20 秒にする（Q-268 ① の線の元。線はその半分）"},
+	{"internal/auth/failures_scene_test.go", "TestTurnDStaleTurnCannotWrite", "durpass", 1, reasonValueOnly + "。記録の期限（Redis に入れる長さ）の 1 時間。テストの間に切れない"},
+	{"internal/auth/failures_scene_test.go", "TestTurnDefaultDurations", "durpass", 2, "待ちではない。返し直しの間（長さの並び）を slices.Equal で、決まりの値と比べるだけ"},
+	{"internal/auth/failures_scene_test.go", "setRetryDelays", "durpass", 2, "返し直しの間（製品のパッケージの変数 turnReleaseRetryDelays）を、テストの間だけ変えて戻す。呼び出しは見切り（testwait.GiveUp）と 20 秒の sleepLong だけで、短い本物の時間の中で成功しないといけない動きはない（L-72 のレビューで呼び出しを全部確かめた）"},
+	{"internal/auth/service_test.go", "TestRunCleanupLoop", "durpass", 2, "待ちではない。差し替えた wait が受け取った長さの並びを、slices.Equal で決まりの値と比べるだけ"},
+	{"internal/auth/service_test.go", "TestSleepCtx", "durpass", 1,
+		"テストの対象そのもの（製品の svc.sleep を変数に入れて呼ぶ）に長さを渡す。20 ミリ秒は下限だけを見る長さ、1 時間は止める合図で終わることを見る長さで、どちらも上限で合否を決めない（L-72 の再レビューで、関数を入れた変数を呼ぶ形も数えるようにして当たった）"},
+	{"internal/auth/service_test.go", "TestRunLoop", "durpass", 2, "runLoop へ間隔の値を渡す。待ちは差し替えた wait（本物の時間で眠らない）が受け取り、テストは受け取った長さを見る"},
+	{"internal/auth/service_test.go", "TestRunLoopStopsWhenWorkIsCancelled", "durpass", 2, "runLoop へ間隔の値を渡す。待ちは差し替えた wait（本物の時間で眠らない）が受け取る"},
+	// httpapi
+	{"internal/httpapi/realtime_test.go", "TestWSExpiredSessionIsClosedByPeriodicCheck", "durpass", 1, reasonSooner + "（札の確かめを 50 ミリ秒ごとに）"},
+	{"internal/httpapi/realtime_test.go", "TestWSPingIsRepeated", "durpass", 1, reasonSooner + "（ping を 50 ミリ秒ごとに）"},
+	{"internal/httpapi/search_refresh_test.go", "TestSearchRefreshR09CanceledCaller", "durpass", 1, reasonGiveUpWindow},
+	{"internal/httpapi/search_refresh_test.go", "TestSearchRefreshR09Timeout", "durpass", 1, reasonGiveUpWindow + "（打ち切りの設定が長ければ通る、の側）"},
+	{"internal/httpapi/search_refresh_test.go", "TestSearchRefreshR09WholeTimeout", "durpass", 1, reasonGiveUpWindow + "（本物の枠のまま、3 つの段の枠の終わりが同じかを見る）"},
+	{"internal/httpapi/search_test.go", "TestSearchExpireNeedsTestWindow", "durpass", 1, reasonGiveUpWindow + "（試しの枠を付け忘れた形を、わざと作る）"},
+	{"internal/httpapi/search_test.go", "TestSearchS49Timeout", "durpass", 1, reasonGiveUpWindow + "（打ち切りの設定が長ければ通る、の側）"},
+	{"internal/httpapi/search_test.go", "TestSearchS49WholeTimeout", "durpass", 1, reasonGiveUpWindow + "（本物の枠のまま、3 つの段の枠の終わりが同じかを見る）"},
+	{"internal/httpapi/search_test.go", "srchWindowOpts", "durpass", 1, reasonGiveUpWindow},
+	{"internal/httpapi/search_test.go", "srchSlowStep", "sleep", 1, "遅い PC のまねの 1 文ぶんの遅れ（L-71 の cxSlowStep と同じ形）。長さは合否に使わず、枠の中の文を遅らせても同じ結果になることを見る（眠りは短くならないので、遅い PC でさらに遅くなっても結果は同じ）"},
+	{"internal/httpapi/search_test.go", "srchSlowWindow", "durpass", 1, "口が受け取った長さを、そのまま試しの枠へ渡す（製品の context.WithTimeout と同じ長さにするため。テストは見切りの長さを渡す）"},
+	{"internal/httpapi/search_test.go", "testSearchS49CanceledCallerAt", "durpass", 1, reasonGiveUpWindow},
+	// message
+	{"internal/message/attachment_scene_test.go", "TestAttachSendCleanupRace", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（24 時間）"},
+	{"internal/message/cleanup_drain_test.go", "atcEnv.drainUnsent", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（UnsentLifetime）"},
+	{"internal/message/cleanup_lease_test.go", "TestCleanupLoopRunsAtStart", "durpass", 2, "片づけのループの刻みを 24 時間にして、刻みでは動かない形にする（起動してすぐの 1 回だけを見る）。待ちではない"},
+	{"internal/message/cleanup_stuck_boundary_test.go", "TestStuckBoundaryBatch", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_boundary_test.go", "TestStuckBoundaryOneHour", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_boundary_test.go", "TestStuckBoundaryReadyRowsStay", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_boundary_test.go", "atcEnv.drainStuck", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadCleanupBeforeReady", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadLockedRowSkipped", "durpass", 2, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadOldIsDeleted", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadOverBatchAllDeleted", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadReadyUnsentStays", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadYoungStays", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/search_deadline_q288_test.go", "TestSearchWindowExpiredAndCallerGoneQ288", "durpass", 2, reasonGiveUpWindow},
+	{"internal/message/search_window_test.go", "TestSearchWindowMakerOncePerCall", "durpass", 2, "in.Timeout がそのまま枠の作り方の口に渡るかを見る値（30 秒。見切りと違う長さにして見分ける）。試しの枠の中の本物の枠で、テストの間に切れない。合否は渡った長さが同じかで決める"},
+	{"internal/message/search_window_test.go", "TestSearchWindowWithoutMakerIsReal", "durpass", 1, reasonGiveUpWindow + "（口がないときに本物の枠になるかを見る）"},
+	{"internal/message/search_window_test.go", "windowSpy.window", "durpass", 1, "口が受け取った長さを、そのまま試しの枠へ渡す（製品の context.WithTimeout と同じ長さにするため）"},
+	{"internal/message/upload_cancel_test.go", "TestUploadCancelCleanup", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（UnsentLifetime）"},
+	// testwait
+	{"internal/testwait/testwait.go", "NewWindow", "timeout", 1, "試しの枠の中の本物の枠（製品の context.WithTimeout と同じ長さ・期限を見せる）。長さは呼び出し側が決める（検索のテストは見切りか、テストの間に切れない長さ）。打ち切りの場面は Expire で作る（Q-550）"},
+	{"internal/testwait/window_test.go", "openWindow", "durpass", 1, reasonGiveUpWindow + "（試しの枠の決まりのテスト）"},
+	{"internal/testwait/window_test.go", "TestWindowExpireRaces", "durpass", 1, reasonJitter + "。1 ナノ秒の枠で、本物の時間切れと Expire をわざと競争させる"},
 }

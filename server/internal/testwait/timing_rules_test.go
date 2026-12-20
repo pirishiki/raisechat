@@ -35,7 +35,10 @@ import (
 //   - durpass：長さを、ほかのパッケージの関数・構造体・項目へ渡す形（http.Client{Timeout: …} など。渡った先で待つ・打ち切るのに
 //     使われうる）。長さの出どころは、time.Second などの単位、型が time.Duration の定数・変数・引数・項目（const d = … のあとで
 //     d を渡す・手伝いが受け取った長さを渡す形）、testwait.GiveUp（そのものでも計算に混ぜたものでも）。
-//     同じパッケージの中（表の行・自分の手伝い・くらべ・失敗の文）は数えない
+//     同じパッケージでも、_test.go でないファイルの型・項目・関数・パッケージの変数へ渡す形（Options{SearchTimeout: …}・
+//     svc.x.turnHold = …）は数える（Q-552）。組み込みの min・max、長さの並び・表・指し先（ds[i]・[]time.Duration{d}・
+//     o.m[k] = d・*p = d）、型引数つきの構造体を通して渡す形も数える。
+//     同じパッケージのテストの中（表の行・自分の手伝い・くらべ・失敗の文）は数えない
 //   - expnum：1e6 のような指数の数字（700*1e6 のように、時間の単位を書かずに時間を作る形）
 //   - sqlwait：文字の中の pg_sleep・statement_timeout・lock_timeout・idle_in_transaction_session_timeout（SQL の中の時間。型では見えない）
 // 数えないもの：time.After・time.NewTimer・時刻の Add・context.WithTimeout で、長さの引数が testwait.GiveUp「そのもの」の
@@ -374,6 +377,7 @@ func scanTimingFile(cf checkedFile) []timingHit {
 	add := func(fn, kind string, pos token.Pos) {
 		hits = append(hits, timingHit{file: cf.rel, fn: fn, kind: kind, line: cf.fset.Position(pos).Line})
 	}
+	lits := funcLitVars(cf.info, cf.file)
 	for _, decl := range cf.file.Decls {
 		fn := declName(decl)
 		// 呼び出しとして数えた名前（あとで「呼ばずに使った名前」として二重に数えないため）。
@@ -392,11 +396,27 @@ func scanTimingFile(cf checkedFile) []timingHit {
 					break
 				}
 				id := calleeIdent(x.Fun)
-				if id == nil {
-					break
+				var kind string
+				durArg := -1
+				if id != nil {
+					kind, durArg = timeObjKind(cf.info.Uses[id])
 				}
-				kind, durArg := timeObjKind(cf.info.Uses[id])
 				if kind == "" {
+					// 戻り値が長さの呼び出し（func w() time.Duration の w()・c.T()）も、長さの出どころとして数える
+					// （中の return の長さは、呼んだ所で先へ渡るかを見る。time 自身の計算 time.Since などは除く。L-72 の再レビュー）。
+					skipSrc := false
+					if id != nil {
+						if obj := cf.info.Uses[id]; obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "time" {
+							skipSrc = true
+						}
+						if _, builtin := cf.info.Uses[id].(*types.Builtin); builtin {
+							skipSrc = true // min・max は、中の長さの側で数える（二重に数えない）
+						}
+					}
+					if tv, ok := cf.info.Types[x]; ok && tv.Type != nil && !skipSrc && holdsDuration(tv.Type) &&
+						durPassed(cf.info, cf.pkg, lits, stack, x) {
+						add(fn, "durpass", x.Pos())
+					}
 					break
 				}
 				handled[id] = true
@@ -417,7 +437,7 @@ func scanTimingFile(cf checkedFile) []timingHit {
 				// （const d = 2*time.Second のあとで d を渡す・手伝いの関数が受け取った d を渡す形）、
 				// ほかのパッケージから見た testwait.GiveUp（そこでは型を読まないので、名前と import で見る）。
 				if (isTimeUnit(cf.info, x) || isDurationValue(cf.info, x) || isStubGiveUp(cf.info, stack, x)) &&
-					durPassed(cf.info, cf.pkg, stack, x) {
+					durPassed(cf.info, cf.pkg, lits, stack, x) {
 					add(fn, "durpass", x.Pos())
 				}
 			case *ast.BasicLit:
@@ -438,6 +458,79 @@ func scanTimingFile(cf checkedFile) []timingHit {
 
 // sqlWaitWords は、SQL の中で時間を使って待つ・打ち切る語。
 var sqlWaitWords = regexp.MustCompile(`(?i)pg_sleep|statement_timeout|lock_timeout|idle_in_transaction_session_timeout`)
+
+// funcLitVars は、そのファイルの中で、入るのが関数リテラルだけの変数（near := func(…){…} のようなテストの手伝い）を返す。
+// その変数を呼ぶ形は、中身がファイルの中に見えている（中で time を呼べば検査が当たる）ので、長さを渡しても数えない。
+// 入れ方を 1 つずつ並べる形（代入・range・&f…）は漏れが出るので、逆に、名前が出てくる所を全部見て、
+// 「関数リテラルを入れる（name := func… ／ name = func… ／ var name = func…）」と「呼ぶ（name(…)）」のほかに
+// 1 つでも出てくる変数（f = foo.Do・for _, f = range …・&f・g(f) に渡す・var f func(…) だけ書く など）は、
+// 中身が分からないので返さない（L-72 の 2 回目の再レビュー）。
+func funcLitVars(info *types.Info, file *ast.File) map[types.Object]bool {
+	// ok は、名前の出てくる所のうち、「関数リテラルを入れる左側」と「呼ぶ所」の名前。
+	ok := map[*ast.Ident]bool{}
+	lit := map[types.Object]bool{}
+	markLit := func(lhs, rhs ast.Expr) {
+		id, isID := ast.Unparen(lhs).(*ast.Ident)
+		if !isID {
+			return
+		}
+		if _, isLit := ast.Unparen(rhs).(*ast.FuncLit); !isLit {
+			return
+		}
+		obj := info.Defs[id]
+		if obj == nil {
+			obj = info.Uses[id]
+		}
+		if obj != nil {
+			ok[id] = true
+			lit[obj] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for i := range x.Lhs {
+					markLit(x.Lhs[i], x.Rhs[i])
+				}
+			}
+		case *ast.ValueSpec:
+			if len(x.Names) == len(x.Values) {
+				for i, name := range x.Names {
+					markLit(name, x.Values[i])
+				}
+			}
+		case *ast.CallExpr:
+			if id, isID := ast.Unparen(x.Fun).(*ast.Ident); isID {
+				ok[id] = true
+			}
+		}
+		return true
+	})
+	// 2 回目：候補の変数の名前が、ok でない所に出てきたら外す（Defs も Uses も見る。var f func(…) だけの宣言も外れる）。
+	// 型の記録がない名前（型が分からない所の range の左側など）は、同じ名前の候補を全部外す（数える側に倒す）。
+	ast.Inspect(file, func(n ast.Node) bool {
+		id, isID := n.(*ast.Ident)
+		if !isID || ok[id] {
+			return true
+		}
+		obj := info.Defs[id]
+		if obj == nil {
+			obj = info.Uses[id]
+		}
+		if obj != nil {
+			delete(lit, obj)
+			return true
+		}
+		for o := range lit {
+			if o.Name() == id.Name {
+				delete(lit, o)
+			}
+		}
+		return true
+	})
+	return lit
+}
 
 // isTimeUnit は、名前が time の長さの単位（time.Second など）か。
 func isTimeUnit(info *types.Info, id *ast.Ident) bool {
@@ -463,8 +556,30 @@ func isDurationValue(info *types.Info, id *ast.Ident) bool {
 	if obj.Pkg() != nil && obj.Pkg().Path() == "time" {
 		return false
 	}
-	named, ok := types.Unalias(obj.Type()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Duration"
+	return holdsDuration(obj.Type())
+}
+
+// holdsDuration は、型が time.Duration か、その並び・表・指し先か（ds []time.Duration の ds[i] を渡す形も見つけるため。L-72 のレビュー）。
+func holdsDuration(typ types.Type) bool {
+	for range 8 { // 入れ子の深さの上限（[]map[string]*time.Duration などでも足りる）
+		typ = types.Unalias(typ)
+		if named, ok := typ.(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Duration" {
+			return true
+		}
+		switch u := typ.Underlying().(type) {
+		case *types.Slice:
+			typ = u.Elem()
+		case *types.Array:
+			typ = u.Elem()
+		case *types.Map:
+			typ = u.Elem()
+		case *types.Pointer:
+			typ = u.Elem()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // isStubGiveUp は、名前が、ほかのパッケージから見た testwait.GiveUp の GiveUp か
@@ -485,34 +600,90 @@ var logCalls = map[string]bool{
 
 // durPassed は、時間の単位で作った長さが、ほかのパッケージの関数へ渡る・ほかのパッケージの構造体の項目に入るかを、
 // 親を上へたどって決める（http.Client{Timeout: …}・redis の設定の項目・ほかのパッケージの関数の引数など。
-// 渡った先で待つ・打ち切るのに使われうるので数える）。同じパッケージの手伝い・自分の表の行・長さどうしの計算・
-// くらべ・ふつうの変数への代入は数えない（同じパッケージの中は、そこで time を呼べばこの検査が当たる）。
-// 上で数える time の呼び出しの引数も、二重に数えない。
-func durPassed(info *types.Info, pkg string, stack []ast.Node, id *ast.Ident) bool {
-	// other は、使われた名前（obj）が、ほかのパッケージのものか（型が分からないものは、ほかのものとして数える）。
+// 渡った先で待つ・打ち切るのに使われうるので数える）。同じパッケージでも、製品のファイル（_test.go でない）で宣言された
+// 型・項目・関数へ渡すときは、ほかのパッケージと同じに数える（Options{SearchTimeout: …}・svc.x.turnHold = … など。
+// 製品の中は、テストの検査では読まないため。要件定義書の Q-552・L-72）。
+// 同じパッケージのテストの手伝い・自分の表の行・長さどうしの計算・くらべ・ふつうの変数への代入は数えない
+// （テストのファイルの中は、そこで time を呼べばこの検査が当たる）。上で数える time の呼び出しの引数も、二重に数えない。
+func durPassed(info *types.Info, pkg string, lits map[types.Object]bool, stack []ast.Node, start ast.Node) bool {
+	// other は、使われた名前（obj）が、検査で中を読まない所（ほかのパッケージ・同じパッケージの _test.go でないファイル。
+	// 製品のファイルのほか、testing を読みこむ手伝いのファイルもふくむ）のものか（型が分からないものは、ほかのものとして数える）。
 	other := func(obj types.Object) bool {
 		if obj == nil {
 			return true
 		}
-		return obj.Pkg() != nil && obj.Pkg().Path() != pkg
+		if obj.Pkg() != nil && obj.Pkg().Path() != pkg {
+			return true
+		}
+		return obj.Pos().IsValid() && !strings.HasSuffix(sharedFset.Position(obj.Pos()).Filename, "_test.go")
 	}
-	child := ast.Node(id)
+	child := start
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch p := stack[i].(type) {
-		case *ast.SelectorExpr, *ast.BinaryExpr, *ast.ParenExpr, *ast.UnaryExpr:
+		case *ast.BinaryExpr:
+			// くらべた結果（d < time.Second・ds == nil）は真偽で、長さではないので運ばない。計算（d * 2 など）は運ぶ。
+			switch p.Op {
+			case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ, token.LAND, token.LOR:
+				return false
+			}
+			child = p
+			continue
+		case *ast.SelectorExpr, *ast.ParenExpr, *ast.UnaryExpr, *ast.StarExpr:
+			// 長さをそのまま運ぶ形（計算・指し先 *p）。
+			child = p
+			continue
+		case *ast.IndexExpr:
+			// 並びの 1 つを取り出す ds[i] は運ぶ。長さを表のキーにする m[d] は、取り出した値が長さではないので運ばない。
+			if child != p.X {
+				return false
+			}
+			child = p
+			continue
+		case *ast.SliceExpr:
+			// 並びの一部 ds[1:] は運ぶ（添え字の側は運ばない）。
+			if child != p.X {
+				return false
+			}
 			child = p
 			continue
 		case *ast.CallExpr:
 			if child == p.Fun {
+				// 長さのメソッドで数に直す（d.Milliseconds()・d.Seconds()）・丸める（d.Round(…)）形は、結果も長さを表すので運ぶ
+				// （ミリ秒の数にして、ほかのパッケージの関数へ渡す形を見落とさないため。L-72 の 2 回目の再レビュー）。
+				// String() は文字なので運ばない。
+				if sel, ok := ast.Unparen(p.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name != "String" {
+					if s, ok := info.Selections[sel]; ok && s.Kind() == types.MethodVal && holdsDuration(s.Recv()) {
+						child = p
+						continue
+					}
+				}
 				return false
 			}
 			if isDurationConv(info, p) {
 				child = p
 				continue
 			}
+			// 数への変換（int64(d)・float64(d)）も、長さを数で表したものなので運ぶ。
+			if tv, ok := info.Types[p.Fun]; ok && tv.IsType() {
+				if b, ok := tv.Type.Underlying().(*types.Basic); ok && b.Info()&types.IsNumeric != 0 {
+					child = p
+					continue
+				}
+			}
 			id := calleeIdent(p.Fun)
 			if id == nil {
 				return true // 関数の値を呼ぶ形（どこの関数か分からない）
+			}
+			// 関数を入れた変数・項目を呼ぶ形（f := foo.Do; f(d)・t.run(d)）：中身がどこの関数か分からないので数える
+			// （L-72 の再レビュー）。関数の中の変数で、入るのが関数リテラルだけのもの（near := func(…){…}）は、
+			// 中身がこのファイルに見えているので数えない（パッケージの変数は、ほかのファイルで入れ替えられうるので数える）。
+			// 呼ばれている変数は関数を入れたもの（型が分からないとき＝ほかのパッケージの関数を入れたときも同じに扱う）。
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				local := v.Pkg() != nil && v.Parent() != v.Pkg().Scope() && !v.IsField()
+				if local && lits[v] {
+					return false
+				}
+				return true
 			}
 			if kind, _ := timeObjKind(info.Uses[id]); kind != "" {
 				return false // その呼び出しで数える
@@ -521,7 +692,12 @@ func durPassed(info *types.Info, pkg string, stack []ast.Node, id *ast.Ident) bo
 				return false
 			}
 			if _, builtin := info.Uses[id].(*types.Builtin); builtin {
-				return false // append など
+				if id.Name == "min" || id.Name == "max" {
+					// 長さをそのまま運ぶ組み込み（min(d, time.Second) を渡す形）。
+					child = p
+					continue
+				}
+				return false // append・len など
 			}
 			if obj := info.Uses[id]; obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "time" {
 				return false // time 自身の計算（Truncate・Round など。待つものは上の種類で数える）
@@ -536,6 +712,12 @@ func durPassed(info *types.Info, pkg string, stack []ast.Node, id *ast.Ident) bo
 		case *ast.CompositeLit:
 			// ほかのパッケージの型の構造体か（型が分からないときは、書いてある型の名前が pkg.名前 の形かで見る）。
 			if tv, ok := info.Types[p]; ok && tv.Type != nil {
+				switch tv.Type.Underlying().(type) {
+				case *types.Slice, *types.Array, *types.Map:
+					// 長さの並び・表（[]time.Duration{d}）は、並びごと先へ渡るかを見る。
+					child = p
+					continue
+				}
 				if named, ok := types.Unalias(tv.Type).(*types.Named); ok {
 					return other(named.Obj())
 				}
@@ -543,7 +725,15 @@ func durPassed(info *types.Info, pkg string, stack []ast.Node, id *ast.Ident) bo
 					return false // 名前のない構造体（表の行など）
 				}
 			}
-			if sel, ok := p.Type.(*ast.SelectorExpr); ok {
+			typ := p.Type
+			// 型引数つき（Options[T]{…}）は、型の名前の部分で見る。
+			switch x := typ.(type) {
+			case *ast.IndexExpr:
+				typ = x.X
+			case *ast.IndexListExpr:
+				typ = x.X
+			}
+			if sel, ok := typ.(*ast.SelectorExpr); ok {
 				if _, ok := info.Uses[sel.Sel].(*types.TypeName); ok {
 					return other(info.Uses[sel.Sel])
 				}
@@ -553,15 +743,41 @@ func durPassed(info *types.Info, pkg string, stack []ast.Node, id *ast.Ident) bo
 		case *ast.AssignStmt:
 			for i, r := range p.Rhs {
 				if r == child && i < len(p.Lhs) {
-					sel, ok := ast.Unparen(p.Lhs[i]).(*ast.SelectorExpr)
-					if !ok {
-						return false
+					// 入れる先の元をたどる（o.m[k] = d・o.arr[i] = d・*p = d）。
+					lhs := ast.Unparen(p.Lhs[i])
+					deref := false
+				unwrap:
+					for {
+						switch x := lhs.(type) {
+						case *ast.IndexExpr:
+							lhs = ast.Unparen(x.X)
+						case *ast.StarExpr:
+							deref = true
+							lhs = ast.Unparen(x.X)
+						default:
+							break unwrap
+						}
 					}
-					if s, ok := info.Selections[sel]; ok {
-						return other(s.Obj())
+					switch x := lhs.(type) {
+					case *ast.SelectorExpr:
+						if s, ok := info.Selections[x]; ok {
+							return other(s.Obj())
+						}
+						// パッケージの変数（pkg.Var = …）か、型が分からない項目。
+						return other(info.Uses[x.Sel])
+					case *ast.Ident:
+						obj, ok := info.Uses[x].(*types.Var)
+						if !ok {
+							return false // := で作る変数・_
+						}
+						// パッケージの変数（製品のファイルの defaultWait = d など）は、宣言した所で決める。
+						if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+							return other(obj)
+						}
+						// 指し先へ入れる（*p = d）：どこを指すかは分からないので数える（テストの中の変数なら、理由をつけて許す）。
+						return deref
 					}
-					// パッケージの変数（pkg.Var = …）か、型が分からない項目。
-					return other(info.Uses[sel.Sel])
+					return true // 呼び出しの結果へ入れるなど（どこへ入るか分からない）
 				}
 			}
 			return false
@@ -880,7 +1096,22 @@ func TestTimingRulesCatches(t *testing.T) {
 		{"手伝いが受け取った長さをほかのパッケージへ", "package p\nimport (\"net/http\"; \"time\")\nfunc h(d time.Duration) http.Client { return http.Client{Timeout: d} }\nfunc F() { _ = h(time.Second) }\n", "durpass"},
 		{"見切りの計算をほかのパッケージへ", "package p\nimport (\"net/http\"; \"example.com/x/internal/testwait\")\nvar c = http.Client{Timeout: testwait.GiveUp / 2}\n", "durpass"},
 		{"見切りそのものをほかのパッケージへ", "package p\nimport (\"net/http\"; \"example.com/x/internal/testwait\")\nvar c = http.Client{Timeout: testwait.GiveUp}\n", "durpass"},
+		{"max を通してほかのパッケージへ", "package p\nimport (\"net/http\"; \"time\")\nfunc F(d time.Duration) http.Client { return http.Client{Timeout: max(d, time.Second)} }\n", "durpass"},
+		{"長さの並びの 1 つをほかのパッケージへ", "package p\nimport (\"net/http\"; \"time\")\nfunc F(ds []time.Duration) http.Client { return http.Client{Timeout: ds[0]} }\n", "durpass"},
+		{"長さの並びの合成リテラルをほかのパッケージの関数へ", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { foo.Do([]time.Duration{time.Second}...) }\n", "durpass"},
+		{"指し先へ入れる", "package p\nimport \"time\"\nfunc F(p *time.Duration) { *p = time.Second }\n", "durpass"},
+		{"型引数つきのほかのパッケージの構造体", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nvar o = foo.Options[int]{Wait: time.Second}\n", "durpass"},
 		{"文字から長さ", "package p\nimport \"time\"\nfunc F() { d, _ := time.ParseDuration(\"300ms\"); _ = d }\n", "durconv"},
+		{"ほかのパッケージの関数を変数に入れて呼ぶ", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { f := foo.Do; f(time.Second) }\n", "durpass"},
+		{"関数の項目を呼ぶ", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\ntype T struct{ run func(time.Duration) }\nfunc F() { t := T{run: foo.Do}; t.run(time.Second) }\n", "durpass"},
+		{"関数リテラルのあとで range で入れ替えた変数", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { fs := []func(time.Duration){foo.Do}; f := func(time.Duration) {}; for _, f = range fs {}; f(time.Second) }\n", "durpass"},
+		{"関数リテラルのあとで、型の分からない range で入れ替えた変数", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { f := func(time.Duration) {}; for _, f = range foo.Fs {}; f(time.Second) }\n", "durpass"},
+		{"関数リテラルの変数をほかへ渡す", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { f := func(time.Duration) {}; foo.Set(&f); f(time.Second) }\n", "durpass"},
+		{"ミリ秒の数にしてほかのパッケージへ", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F(d time.Duration) { foo.Do(d.Milliseconds()) }\n", "durpass"},
+		{"整数に変換してほかのパッケージへ", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { foo.Do(int64(time.Second)) }\n", "durpass"},
+		{"関数リテラルのあとで入れ替えた変数", "package p\nimport (\"example.com/x/internal/foo\"; \"time\")\nfunc F() { f := func(time.Duration) {}; f = foo.Do; f(time.Second) }\n", "durpass"},
+		{"長さを返す手伝いの結果をほかのパッケージへ", "package p\nimport (\"net/http\"; \"time\")\nfunc w() time.Duration { return time.Second }\nvar c = http.Client{Timeout: w()}\n", "durpass"},
+		{"長さを返すメソッドの結果をほかのパッケージへ", "package p\nimport (\"net/http\"; \"time\")\ntype C struct{}\nfunc (C) T() time.Duration { return time.Second }\nfunc F(c C) http.Client { return http.Client{Timeout: c.T()} }\n", "durpass"},
 	}
 	for _, c := range cases {
 		hits := scanTimingSource(t, "x_test.go", []byte(c.src))
@@ -906,6 +1137,50 @@ func TestTimingRulesCatches(t *testing.T) {
 		"const k = time.Second; h(k); var d time.Duration = k; o.D = d; t.Errorf(\"%v\", d) }\n"
 	if hits := scanTimingSource(t, "x_test.go", []byte(local)); len(hits) != 0 {
 		t.Errorf("同じパッケージの中の長さを数えています：%v", hits)
+	}
+	// 数えすぎないこと：長さを表のキーにする（m[d] の値は長さではない）・入るのが関数リテラルだけの手伝いを呼ぶ・
+	// 長さを返す手伝いの結果を自分の中で使う・time 自身の計算の結果を失敗の文に出す（L-72 の再レビュー）。
+	notPassed := "package p\nimport (\"strconv\"; \"time\")\n" +
+		"func w() time.Duration { return time.Second }\n" +
+		"func F(m map[time.Duration]int, s time.Time, t interface{ Errorf(string, ...any) }) { _ = strconv.Itoa(m[time.Second]); " +
+		"near := func(a, b time.Duration) bool { return a < b }; _ = near(time.Second, w()); d := w(); _ = d; t.Errorf(\"%v\", time.Since(s).Round(time.Second)) }\n" +
+		"func G(d time.Duration, ds []time.Duration, ok func(bool)) { _ = strconv.FormatBool(d < time.Second); _ = strconv.FormatBool(ds == nil); _ = strconv.Quote(d.String()) }\n"
+	for _, h := range scanTimingSource(t, "x_test.go", []byte(notPassed)) {
+		if h.kind == "durpass" {
+			t.Errorf("渡っていない長さを数えています：%v", h)
+		}
+	}
+	// 同じ中身でも、型・項目・関数が製品のファイル（_test.go でない）にあれば数える（Q-552。Options{SearchTimeout: …} の形）。
+	// 数えるのは、h(time.Second)・o.D = time.Second・O{D: time.Minute}・h(k)・o.D = d の 5 か所（名前のない表の行・くらべ・失敗の文・
+	// time 自身の計算・ふつうの変数への代入は、製品のファイルでも数えない）。
+	n := 0
+	for _, h := range scanTimingSource(t, "x.go", []byte(local)) {
+		if h.kind != "durpass" {
+			t.Errorf("製品の型へ渡す見本で、durpass ではない当たり：%v", h)
+			continue
+		}
+		n++
+	}
+	if n != 5 {
+		t.Errorf("製品の型・項目・関数へ渡す長さ = %d か所、ほしいのは 5 か所", n)
+	}
+	// 本来の形：型・項目・関数・パッケージの変数は製品のファイルにあり、使うのはテストのファイル（2 つのファイルを同じパッケージで確かめる）。
+	prodSrc := "package p\nimport \"time\"\ntype Options struct{ Wait time.Duration; M map[string]time.Duration }\nvar DefaultWait time.Duration\nfunc Run(time.Duration) {}\n"
+	testSrc := "package p\nimport \"time\"\nfunc TestX() { _ = Options{Wait: time.Second}; DefaultWait = time.Second; Run(time.Second); var o Options; o.Wait = time.Second; o.M[\"a\"] = time.Second; " +
+		"m := map[string]time.Duration{}; m[\"a\"] = time.Second; _ = []struct{ d time.Duration }{{time.Second}}; local := time.Second; _ = local }\n"
+	pf, err := parser.ParseFile(sharedFset, "internal/p/p.go", prodSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf, err := parser.ParseFile(sharedFset, "internal/p/p_test.go", testSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := checkFiles(newLightImporter(t), sharedFset, "example.com/p", []*ast.File{pf, tf})
+	twoHits := scanTimingFile(checkedFile{rel: "internal/p/p_test.go", file: tf, fset: sharedFset, info: info, pkg: "example.com/p"})
+	// 数えるのは、Options{Wait: …}・DefaultWait = …・Run(…)・o.Wait = …・o.M["a"] = … の 5 か所。テストの中の表・変数・名前のない表の行は数えない。
+	if len(twoHits) != 5 {
+		t.Errorf("製品のファイルの型などをテストのファイルで使う形 = %d か所（%v）、ほしいのは 5 か所", len(twoHits), twoHits)
 	}
 	// 名前が同じでも、time のものでなければ数えない（型で見ているか）。
 	other := "package p\ntype C struct{}\nfunc (C) Sleep(int) {}\nfunc (C) Add(int) int { return 0 }\nfunc F(c C) { c.Sleep(1); _ = c.Add(1) }\n"
