@@ -34,7 +34,7 @@ import (
 type options struct {
 	dbURL, redisURL, out, bin, scale, do, senders, tabs, wsCounts, only string
 	seed                                                                int64
-	conns, procs, reacts                                                int
+	conns, procs, reacts, jitter                                        int
 	delay, duration, hold                                               time.Duration
 	listen                                                              string
 }
@@ -49,6 +49,7 @@ func main() {
 	flag.Int64Var(&o.seed, "seed", 1, "種データの形を決める数（同じなら同じ形）")
 	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1・s2・s3・s4・s5・s6 をカンマでつなぐ。s5＝返信の送信・s6＝リアクションが続く中の送信。既定には入れない）")
 	flag.IntVar(&o.reacts, "reacts", 10, "S6 の、全体で 1 秒に打つリアクションの回数")
+	flag.IntVar(&o.jitter, "jitter", 200, "S2 で、知らせを受けてから未読を読み直すまでずらす幅（整数の ms。0 でずらさない。0 か 2〜1000。Q-454）")
 	flag.StringVar(&o.senders, "senders", "1,10,50", "S1 の送る人の数")
 	flag.StringVar(&o.tabs, "tabs", "1,3", "S2 の 1 人のタブの数")
 	flag.StringVar(&o.wsCounts, "ws", "50,200,600", "S4 の /ws の本数")
@@ -114,6 +115,10 @@ func validate(o options) (map[string]bool, error) {
 	// S6 の打つ回数は、S6 を測らないときも確かめる（打ちまちがいを、あとで s6 を足したときに初めて知ることがないように）。
 	if o.reacts <= 0 {
 		return nil, errors.New("-reacts は 1 以上にしてください")
+	}
+	// S2 のずらす幅も、S2 を測らないときも確かめる（-reacts と同じ理由）。決まりは S2 と同じ関数（0 か 2〜1000）。
+	if err := bench.CheckUnreadJitterMs(o.jitter); err != nil {
+		return nil, fmt.Errorf("-jitter: %w", err)
 	}
 	if o.delay < 0 || o.duration <= bench.MinDuration || o.hold <= 0 {
 		return nil, fmt.Errorf("-delay は 0 以上、-duration は %v より長く、-hold は 0 より長くしてください（短いと、全部が温まりになり 0 件の結果になる）", bench.MinDuration)
@@ -389,6 +394,7 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		r.Started, r.Finished = started, time.Now()
+		addStepConds(conds, name, o)
 		r.Conditions = conds
 		// 場面の一覧の C「定期的な処理と重なる」：子のサーバーの片づけは、起動の直後に 1 回ずつ動き、
 		// 添付の片づけは 1 分ごと（本番と同じなので、どの回とも重なる）、ほかは 1 時間ごと・24 時間ごと。
@@ -423,7 +429,7 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	}
 	if steps["s2"] {
 		for _, t := range tabs {
-			list = append(list, step{fmt.Sprintf("s2-tabs%d", t), func(c context.Context) (bench.Result, error) { return bench.S2(c, env, t, o.duration) }})
+			list = append(list, step{fmt.Sprintf("s2-tabs%d", t), func(c context.Context) (bench.Result, error) { return bench.S2(c, env, t, o.duration, o.jitter) }})
 		}
 	}
 	if steps["s5"] {
@@ -529,4 +535,12 @@ func needsMeasure(steps map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// addStepConds は、回ごとに足す条件（DB 設計書 7.7 の表 3 の最後の行）。S2 の回（名前が s2- で始まる）だけ、
+// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454）。r.Conditions は main がまとめて入れるので、S2 の中では書かない。
+func addStepConds(conds map[string]string, name string, o options) {
+	if strings.HasPrefix(name, "s2-") {
+		conds["未読の揺らし（ms）"] = strconv.Itoa(o.jitter)
+	}
 }

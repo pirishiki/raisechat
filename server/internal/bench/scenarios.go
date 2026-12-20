@@ -284,110 +284,69 @@ func closeAll(lines []*WS) {
 }
 
 // S2 は、未読の波：大きいチャンネルに 1 秒に 1 通。全員が tabs 本ずつ /ws につなぎ、
-// 知らせを受けるたびに画面と同じ形で GET /api/unread を打つ（7.4）。
-// 速さは、読み直しのきっかけの知らせが届いた時刻から、読み直しの返事まで（まとめられて待った時間もふくむ。
+// 知らせを受けるたびに画面と同じ形で GET /api/unread を打つ（7.4）。jitterMs は、知らせから打つまでずらす幅
+// （旗 -jitter。0 でずらさない。Q-454・Q-490）。
+// 速さは、読み直しのきっかけの知らせが届いた時刻から、読み直しの返事まで（まとめられて待った時間・ずらした時間もふくむ。
 // 画面に新しい数が出るまでの遅れ。PR 前のレビューの指摘 14）。
-func S2(ctx context.Context, env Env, tabs int, duration time.Duration) (Result, error) {
+func S2(ctx context.Context, env Env, tabs int, duration time.Duration, jitterMs int) (Result, error) {
 	if tabs <= 0 {
 		return Result{}, fmt.Errorf("タブの数は 1 以上にしてください")
+	}
+	// 幅は、線をつなぐ前に 1 回だけ確かめる（つないでから断ると、半端につないだ線が残るため。決まりは旗と同じ関数）。
+	if err := CheckUnreadJitterMs(jitterMs); err != nil {
+		return Result{}, err
 	}
 	people := env.Seed.People
 	conv := env.Seed.Channels[0]
 	start := time.Now().Add(2 * time.Second)
 	unread := NewTally(start, warmup, okStatuses...)
-	var aborted atomic.Int64 // 測り終えて道具が自分で打ち切った読み直し（つながらないに入れない）
-
-	tabCtx, stopTabs := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopTabs()
-	var tabsList []*UnreadTab
-	var lines []*WS
+	tokens := make([]string, 0, len(people))
 	for _, p := range people {
-		for range tabs {
-			tok := p.Token
-			// pending は、まだ読み直しで答えていない知らせのうち、いちばん早く届いた時刻（0 ならない）。
-			var pmu sync.Mutex
-			var pending time.Time
-			tab := NewUnreadTabContext(tabCtx, func(c context.Context) error {
-				pmu.Lock()
-				since := pending
-				pending = time.Time{}
-				pmu.Unlock()
-				rctx, cancel := context.WithTimeout(c, requestWait)
-				defer cancel()
-				st, _, err := env.Client.Do(rctx, http.MethodGet, "/api/unread", tok, nil, "")
-				if c.Err() != nil && st == 0 {
-					aborted.Add(1)
-					return err
-				}
-				if !since.IsZero() {
-					unread.Add(since, time.Now(), st, err)
-				}
-				return err
-			})
-			w, err := env.Client.DialWS(ctx, tok, func(ev WSEvent) {
-				if reloadEvents[ev.Type] {
-					pmu.Lock()
-					if pending.IsZero() {
-						pending = time.Now()
-					}
-					pmu.Unlock()
-				}
-				tab.OnEvent(ev.Type)
-			})
-			if err != nil {
-				closeAll(lines)
-				return Result{}, fmt.Errorf("/ws につなげません（%d 本目）: %w", len(lines)+1, err)
-			}
-			tabsList = append(tabsList, tab)
-			lines = append(lines, w)
-		}
+		tokens = append(tokens, p.Token)
 	}
-	defer closeAll(lines)
+	// タブを作る・つなぐ・数える・片づけるのは s2Tabs（表 2）。ここは本物の線と読みを渡すだけ。
+	st, err := openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps{
+		dial: func(c context.Context, tok string, on func(WSEvent)) (s2Line, error) {
+			w, err := env.Client.DialWS(c, tok, on)
+			if err != nil {
+				return nil, err
+			}
+			return w, nil
+		},
+		fetch: func(c context.Context, tok string) (int, error) {
+			rctx, cancel := context.WithTimeout(c, requestWait)
+			defer cancel()
+			status, _, err := env.Client.Do(rctx, http.MethodGet, "/api/unread", tok, nil, "")
+			return status, err
+		},
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	// どの戻り方でも片づける（finish のあとに呼んでも、sync.Once なので何もしない）。
+	defer st.shutdown()
 	sender := people[0]
 	send := NewTally(start, warmup, okStatuses...)
 	locks := watchLocks(ctx, env.Pool)
 	partial := fireAll(ctx, Schedule(start, waveInterval, int(duration/waveInterval)), func(rctx context.Context, planned time.Time, i int) {
-		st, _, err := env.Client.JSON(rctx, http.MethodPost, messagesPath(env.Seed.WorkspaceID, conv), sender.Token,
+		status, _, err := env.Client.JSON(rctx, http.MethodPost, messagesPath(env.Seed.WorkspaceID, conv), sender.Token,
 			map[string]any{"body": "未読の波 " + strconv.Itoa(i), "client_key": newKey("s2")})
-		send.Add(planned, time.Now(), st, err)
+		send.Add(planned, time.Now(), status, err)
 	})
 	SleepWait(ctx, settle)
 	lk := locks.stop()
-	// 打っている読み直しが終わるのを、上限つきで待つ（送り終えたので、新しい知らせはもう来ない）。
-	// 上限を過ぎても終わらない分だけを打ち切り、「打ち切った」に数える（つながらないとは分ける。指摘 3）。
-	allDone := make(chan struct{})
-	go func() {
-		for _, t := range tabsList {
-			t.Wait()
-		}
-		close(allDone)
-	}()
-	select {
-	case <-allDone:
-	case <-time.After(drainWait):
-	}
-	stopTabs()
-	closed := 0
-	for _, l := range lines {
-		if l.Closed() {
-			closed++
-		}
-	}
-	fetches := 0
-	for _, t := range tabsList {
-		t.Wait()
-		fetches += t.Fetches()
-	}
+	// 上限（drainWait）を過ぎても終わらない読みだけを打ち切り、「打ち切った」に数える（つながらないとは分ける。指摘 3）。
+	closed := st.finish(drainWait)
 	return Result{
 		Name:    fmt.Sprintf("S2 未読の波（%d 人 × %d タブ）", len(people), tabs),
 		Partial: partial,
 		Lines: []Line{
 			{Name: "未読の読み直し（知らせから返事まで）", Summary: unread.Summary(),
-				Note: fmt.Sprintf("打った回数 %d・測り終えて打ち切った %d", fetches, aborted.Load())},
+				Note: fmt.Sprintf("打った回数 %d・測り終えて打ち切った %d（打たずに止めた分もふくむ）", st.fetches(), st.aborted.Load())},
 			{Name: "送信の返事（波の間）", Summary: send.Summary()},
 		},
 		Locks: &lk,
-		Extra: map[string]any{"/ws の線の数": len(lines), "測る間に閉じられた線（遅くて閉じられた ReasonSlow など）": closed},
+		Extra: map[string]any{"/ws の線の数": len(st.lines), "測る間に閉じられた線（遅くて閉じられた ReasonSlow など）": closed},
 	}, nil
 }
 

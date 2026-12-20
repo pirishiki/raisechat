@@ -862,7 +862,7 @@ GET /api/me などログインの札を確かめる呼び出しは、札の期�
 | 回 | 中身 | 見るもの |
 | --- | --- | --- |
 | S1 V-02 | 大きいチャンネルに、同時に送る人を 1・10・50（max は 100 も）にして、1 人 2 秒に 1 通、30 秒。種の全員が /ws に 1 本ずつつなぐ（配る所が全員に配る重さを入れる）。届くまでを見る人は、送らない人（最後の人）。全員が送るときは、見るためだけの人を 1 人足してワークスペースに入れる（結果に「足した」と書く） | 送信の返事の 50%・95%・最大。ほかの人の /ws に届くまでの時間。DB の鍵の待ち（7.5） |
-| S2 未読の波 | 大きいチャンネルに 1 秒に 1 通。全員が /ws につなぎ（1 人 1 タブと 3 タブ）、知らせ（message・message_changed・read・channels・members・resync）を受けるたびに GET /api/unread を打つ。画面と同じく、1 タブで同時は 1 本、重なったら終わったあとに 1 回だけ打ち直す。速さは、読み直しのきっかけの知らせが届いた時刻から、返事まで（まとめられて待った時間もふくむ＝画面に新しい数が出るまで）。送り終えたら、打っている読み直しが終わるのを最大 5 秒待ち、それでも終わらない分は「打ち切った」に数える（つながらないに入れない） | 未読の返事の 50%・95%・最大。その間の送信の返事。遅くて閉じられた線（ReasonSlow）の数 |
+| S2 未読の波 | 大きいチャンネルに 1 秒に 1 通。全員が /ws につなぎ（1 人 1 タブと 3 タブ）、知らせ（message・message_changed・read・channels・members・resync）を受けるたびに GET /api/unread を打つ。画面と同じく、1 タブで同時は 1 本、重なったら終わったあとに 1 回だけ打ち直す。知らせを受けたら、旗 `-jitter` の幅（既定 200ms。0 でずらさない）の乱数だけ待ってから打つ（機能定義書 F-41「読み直しをずらす」のまね。S2 は既読を打たないので、届く知らせは message だけ。そのため道具は、すぐ読む知らせとずらす知らせを分けない＝Q-490。既読を打つ測りを足すときは見直す。画面の「失敗している間は聞き直しの段だけが読む時を決める」〔Q-493〕もまねしない：S2 は失敗 0 で測る前提で、失敗は数として結果に出るため）。速さは、読み直しのきっかけの知らせが届いた時刻から、返事まで（まとめられて待った時間もふくむ＝画面に新しい数が出るまで）。送り終えたら、打っている読み直しが終わるのを最大 5 秒待ち、それでも終わらない分と、待っていてまだ打っていない分は、読み 1 回ごとに「打ち切った」に数える（つながらないに入れない。止める合図より前に本当に失敗した読みは、つながらないに入れる。打っている途中に切られた読みと、そのあとに受けていたもう 1 回の読みは別の 2 回。止めたあとに届いた知らせは数えない＝Q-458）。知らせの時刻がない読み（読み終わりとほぼ同時に来た知らせの、もう 1 回の読み）は、速さに入れず、成否だけを数える（Q-491）。数え方の全部の組み合わせは 7.7 の「S2 の数え方・片づけ・旗・入口の表」 | 未読の返事の 50%・95%・最大。速さを測らない成功の数。その間の送信の返事。遅くて閉じられた線（ReasonSlow）の数 |
 | S3 受け口 | 49 の受け口を 1 つずつ、1 秒に 5 回・10 秒。書く操作は、使い捨ての相手・会話を測る前に用意して当てる（キック・譲る・削除など）。チャンネルを作る・招待リンクを作るなど、ワークスペースごとの上限（チャンネル 100・使える招待リンク 10）に当たる操作は、測る前に新しいワークスペースを作ってそこで当てる（種データのワークスペースは、チャンネルがもう 100 ある）。チャンネルへの招待は、プライベートチャンネルで当てる（パブリックには招待の仕組みがない）。49 の受け口と `server.go` の受け口が 1 対 1 かは、テスト（`TestS3CoversAllRoutes`）で見る。ログインはパスワードの計算を含めて測る | 受け口ごとの 50%・95%・最大の表（遅い順） |
 | S4 /ws の数 | /ws につなぐ線を 50・200・600 本にして 30 秒保つ | サーバーのメモリー（子のプロセスの使う量。つなぐ前・保つ間に 1 秒ごとに読んだ最大・保ったあと） |
 | S5 返信の送信（L-65・Q-391） | S1 と同じ人数・間隔で、測る前に最初の人が送った 1 通（的）のスレッドへ返信する。既定の `-do` には入れない（`-do s5`） | 送信の返事（返信は `message_changed` で知らせ、返事に知らせの番号がないので、届くまでは測らない） |
@@ -889,6 +889,8 @@ GET /api/me などログインの札を確かめる呼び出しは、札の期�
 - 結果は 7.6 に表で書き、Q-378 の線と比べる。
 
 ### 7.6 結果
+
+L-65 の PR-2 より前の未読の数は、ずらす前の道具で測った（`-jitter 0` にあたる。知らせの時刻がない読みの成否は数えていない＝Q-491 の前）。PR-2 のあとの数とは「道具が変わった」として並べ、ずらす・ずらさないの比べは、同じ日に新しい道具で `-jitter 0` と `200` を測り直して行う。
 
 2026-12-18 に手元で測った（PR 前のレビューの指摘で道具を直したあとの数。直す前の数は使わない）。Go のサーバーは GOMAXPROCS 1、この PC の CPU は 12。くらべる組ごとに種をまき直した。測る間にほかのテスト・ビルドは動いていない（道具の外の手元の確かめ：PowerShell で 5 秒ごとに、テスト・ビルド・Playwright のプロセスと CPU の使い方を記録した。重なりは 0 回。この見張りはリポジトリに入れていない）。数はミリ秒の 95%（線は Q-378：送信 300・未読 500）。「遅れ」は DB・Redis までの片道に足した遅れ（往復ではその 2 倍）。未読は、知らせが届いてから読み直しの返事まで（まとめて待った時間もふくむ）。
 
@@ -957,6 +959,22 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 - 測ったときは、測る道具の `-conns` の既定が 4 のままで、サーバーの既定（10 本。Q-389）と食いちがっていた。はじめの 2 回は `-conns` を書かずに測り、どちらも接続 4 本になった（数は上の表の「4」の行に入れた）。そのあと、道具の既定もサーバーと同じ 10 本にした（Q-398）。接続 4 本で詰まることは、要件定義書の Q-398 に記録した（直さない）。
 - 結果のフォルダー（Git に入れない）：`server/bench-results/` の `20261219-023525`・`20261219-024019`（5ms・接続 4）・`20261219-024517`（遅れ 0・接続 4）・`20261219-025007`（1ms・接続 4。表には入れていない：S5 47.8・S6 54.3・リアクション 45.9）・`20261219-025514`（5ms・接続 10）・`20261219-030003`（1ms・接続 10）。
 
+#### L-65 の PR-2 のあと（2026-12-19 夜）
+
+未読の読み直しをずらす（Q-393）ようにし、測る道具の「未読のまね」を新しい形（Q-490）にしたあとに、S2 だけを測り直した。50 人・接続 10 本（既定）。組ごとに種をまき直し、同じ日に `-jitter 0`（ずらさない）と `-jitter 200`（画面と同じ）を並べた。遅れ 5ms の組は、ずらす長さの乱数が回ごとに変わるので 2 回ずつ測った（Q-455）。測る間は、列 1 に止めてもらい、taskmanagement は動いていなかった。数は 95%（ms）。
+
+| 遅れ | 未読の読み直し（1 タブ）ずらさない → ずらす | 未読の読み直し（3 タブ）ずらさない → ずらす | 送信の返事（波の間） |
+| --- | --- | --- | --- |
+| 0 | 44.3 → 193.0 | 75.9 → 192.8 | 35.1〜47.8 |
+| 5ms（1 回目） | 135.5 → 216.2 | 370.6 → 367.4 | 148.2〜229.3 |
+| 5ms（2 回目） | 133.0 → 215.2 | 372.5 → 367.2 | 138.4〜229.3 |
+
+- **どの条件でも線（500ms。Q-378）の中**。ずらさないときの遅れ 5ms・3 タブ（370.6・372.5）は、PR-1 のあとの 371.9 とそろった（新しい道具でも、ずらさなければ前と同じ重さで測れている）。
+- ずらすと、1 タブと、遅れ 0 の 3 タブでは 95% が 190〜220ms になった。知らせから読み始めるまでに最大 199ms を足すためで、決めたとおりの増え方（Q-393 で、線のうち 200ms を使うと決めた）。
+- 遅れ 5ms・3 タブでは、ずらしても 95% は変わらず（367 前後）、50% は 290 → 250 に下がった。読みが散るぶん 1 回の読みは速くなるが、50 人・1 秒に 1 通では波が小さく、95% を下げるほどではなかった。大ぜいのときの効き目は、この数ではまだ分からない（200 人の回は測っていない）。
+- 打ち切った読みは、どの回も 0。速さを測らない成功（Q-491）も 0（温まりの 5 秒の間の読みは、どの数にも入らない）。閉じられた線も 0。
+- 結果のフォルダー（Git に入れない）：`server/bench-results/` の `20261219-205829`（遅れ 0・ずらさない）・`20261219-210103`（遅れ 0・ずらす）・`20261219-210336`・`20261219-210842`（5ms・ずらさない）・`20261219-210609`・`20261219-211116`（5ms・ずらす）。
+
 ### 7.7 作るときの名前（テストから呼ぶ形。パッケージ `internal/bench`）
 
 | 名前 | 決まり |
@@ -974,10 +992,295 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | `Plan(scale Scale, seed int64) SeedPlan` | 7.3 の種データの形を、DB に触らずに決める。`SeedPlan{People int; Channels []ChannelPlan; DMs [][2]int}`、`ChannelPlan{Members []int; Messages int}`（`Members` は人の番号 0〜People-1。`Channels[0]` が大きいチャンネル＝ general）。`Scale` は `Normal`（50 人）・`Max`（200 人）・`Custom{People, BigMessages, SmallChannels, SmallMaxMembers, SmallMaxMessages}`（テスト用の小さい形）。同じ引数なら毎回同じ結果。大きいチャンネルは 1 つで全員が入る。小さいチャンネルの人数は 2〜SmallMaxMembers、メッセージは 0〜SmallMaxMessages（両端も出うる）。人の数がチャンネルの人数より少ないときは、人の数で止める |
 | `Seed(ctx, pool, plan SeedPlan) (Seeded, error)` | `plan` のとおりに DB に入れる（7.3）。表を空にしない（ほかのデータがあっても足すだけ）。返す `Seeded{WorkspaceID; People []SeededPerson{ID, LoginID, Token}; Channels []int64; DMs []int64}` は人ごとの番号と札（`Token`。その札で `GET /api/me` が通る）、ワークスペース・会話の番号（`Channels` の並びは `plan.Channels` と同じ）。ユーザー ID には種まきごとにちがう 5 文字の頭をつけるので、2 回呼んでも重ならず、別のワークスペースとして足される。使った招待リンクは最後に無効にする（上限 10 に残さない）。最後に ANALYZE |
 | `Schedule(start time.Time, interval time.Duration, n int) []time.Time` | 打つはずの時刻を n 個（start、start+interval、…）。n が 0 以下、または interval が 0 以下なら空（nil） |
-| `NewTally(start time.Time, warmup time.Duration, expected ...int) *Tally` | 返事を数える入れ物。`Add(planned, done time.Time, status int, err error)`：速さは `done - planned`（打つはずの時刻から）。`planned` が `start + warmup` より前のものは数えない（どの数にも入れない）。status が 0 なら「つながらない」（`err` があってもなくても）。status が `expected` のどれかなら速さに入れる（`done` が `planned` より前＝時計が戻ったときは 0 にする）。そうでなければ status ごとの数に入れる（速さには入れない）。同時に呼んでもよい |
-| `Tally.Summary() Summary` | `OK`（期待した返事の数）・`P50`・`P95`・`Max`（期待した返事だけ。近いほうの順位で出す：n 個を速い順に並べ、p% は順位 ceil(p/100×n) の値。0 個なら全部 0）・`Others map[int]int`（期待しない status ごとの数）・`Failed`（つながらない数） |
-| `UnreadTab` | 画面の未読の読み直し（web/src/unread/UnreadProvider.tsx）のまね。`NewUnreadTab(fetch func(ctx) error)`、`OnEvent(eventType string)`：知らせの種類が message・message_changed・read・channels・members・resync のどれかなら読み直す。ほかの種類は何もしない。読み直しの途中に来たら、すぐには打たず、終わったあとに 1 回だけ打ち直す（途中に何回来ても 1 回）。`Wait()` で、打ち直しまで全部終わるのを待つ。`Fetches()` は打った回数。`NewUnreadTabContext(ctx, fetch)` は、ctx が終わったら新しく打たない形（`fetch` にも ctx を渡す。S2 が測り終えたときに止めるのに使う） |
+| `NewTally(start time.Time, warmup time.Duration, expected ...int) *Tally` | 返事を数える入れ物。`Add(planned, done time.Time, status int, err error)`：速さは `done - planned`（打つはずの時刻から）。`planned` が `start + warmup` より前のものは数えない（どの数にも入れない）。status が 0 なら「つながらない」（`err` があってもなくても）。status が `expected` のどれかなら速さに入れる（`done` が `planned` より前＝時計が戻ったときは 0 にする）。そうでなければ status ごとの数に入れる（速さには入れない）。同時に呼んでもよい。`AddUntimed(started time.Time, status int, err error)`：速さを測らない返事を数える。`started` が `start + warmup` より前なら数えない。status が 0 なら「つながらない」、期待しない status は `Others`、期待した返事は `Untimed` に 1（速さには入れない。Q-491） |
+| `Tally.Summary() Summary` | `OK`（期待した返事の数）・`P50`・`P95`・`Max`（期待した返事だけ。近いほうの順位で出す：n 個を速い順に並べ、p% は順位 ceil(p/100×n) の値。0 個なら全部 0）・`Others map[int]int`（期待しない status ごとの数）・`Failed`（つながらない数）・`Untimed`（速さを測らない成功の数。result.json の `lines[]` では `untimed` で、0 でも省かない。summary.md の表では列「速さを測らない成功」。使うのは S2 だけで、ほかの回はいつも 0〔数えた結果ではない〕） |
+| `UnreadTab` | 画面の未読の読み直し（web/src/unread/UnreadProvider.tsx）のまね（Q-490）。`OnEvent(eventType string)`：知らせの種類が message・message_changed・read・channels・members・resync のどれかなら読み直す。ほかの種類は何もしない。止める合図（ctx の終わり）のあとは、鍵の中で最初に見て何もしない（Q-458）。タブごとに係が 1 本だけ動く：係は、ずらす長さ（0〜幅−1 の整数 ms。幅 0 では乱数を呼ばない）だけ眠ってから打ち、眠りと打つ間に来た知らせは「もう 1 回」の印 1 つにまとめる（打ち始めに印を倒すので、その分は今の読みに入る）。打っている途中に来たら、終わったあとに、ずらさずすぐ 1 回だけ打ち直す（途中に何回来ても 1 回。Q-451）。打った結果が失敗でも聞き直さない（画面の失敗の段はまねない）。止める合図で、打たずに終わる読み（眠り中・打つ直前・もう 1 回が残っていた）は、`OnDrop` を 1 回呼ぶ（係が止まる前に、鍵の中で。`OnDrop` の中でタブの関数を呼んではいけない）。「もう 1 回を見る」「止める合図を見る」「止まる」は同じ 1 回の鍵の中でする（あいだに知らせが入って消えないように）。`Wait()` は係が止まるまで待つ（何人が同時に呼んでもよい。`fetch` が ctx で戻ることが前提）。`Fetches()` は打った回数。`NewUnreadTab(fetch)` は止めない・ずらさない形、`NewUnreadTabContext(ctx, fetch)` は ctx で止まる・ずらさない形（ctx か fetch が nil なら panic） |
+| `NewUnreadTabJitter(ctx, fetch, JitterOptions{WidthMs, Rand, Sleep, OnDrop}) (*UnreadTab, error)` | ずらす形。型は `WidthMs int`・`Rand func(n int) int`（0〜n−1 を返す。n は幅）・`Sleep func(ctx context.Context, d time.Duration) bool`（`SleepWait` と同じ形）・`OnDrop func()`。テスト用に、項目 `gapHookForTest func(gap string)` を持つ（nil なら何もしない）：鍵の外の隙間で、眠らない道の最初の鍵を取る直前に `"start"`、もう 1 回を見て鍵を外した直後（次の鍵の前）に `"again"` で呼ぶ。テストはこの中で出来事を入れて、隙間を決まった順番で作る（係と同じ鍵を取る `OnEvent` を入れられるように、鍵は持たせない）。ctx か fetch が nil、`WidthMs` が 0 未満か 1000 より大きいとエラー。`Rand` が nil なら math/rand/v2 の `rand.N`（返した値が範囲の外なら端に寄せる。剰余にしない）、`Sleep` が nil なら `SleepWait`、`OnDrop` が nil なら数えない。テストは `Rand`・`Sleep`・`fetch` を差しかえ、時間で待たない（差しかえた眠りは「false を返すのは ctx が終わったときだけ」を確かめる） |
 | `DelayProxy` | 7.4 の遅らせる中継。`NewDelayProxy(listen, target string, oneWay time.Duration, wait func(context.Context, time.Duration) bool)`。両方向とも、受け取った中身を順番を変えずにそのまま渡す。読んだかたまりごとに、渡す前に `wait(ctx, oneWay)` を呼ぶ（oneWay が 0 なら呼ばない）。かたまりごとの遅れは並んで進む（前のかたまりの遅れが終わる前に、次のかたまりの `wait` も始まる。順に待つと、何回かに分かれて届く大きい返事ほど遅れが足されるため）。`wait` が false（止める合図）を返したら、その線を閉じる。`Addr()` は待ち受けている所、`Close()` で全部の線を閉じて待ち受けをやめる（`wait` に渡す ctx も、`Close()` で終わる）。相手（target）につながらないときは、受けた線を閉じる |
+| `S2(ctx, env, tabs, duration, jitterMs)` | 未読の波。`jitterMs` は旗 `-jitter` の値（S2 の先頭、線をつなぐ前に `CheckUnreadJitterMs` で検査する）。タブを作る・つなぐ・数える・片づけるのは `s2Tabs`（`openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps)`・`finish(wait) (closed int)`・`shutdown()`・`fetches()`。`s2Deps` は `dial`・`fetch`・`now`・`sleep`〔nil なら UnreadTab の既定〕で、S2 は本物の `DialWS`・`Client.Do`〔requestWait の期限つき〕を渡す）。片づけ（`shutdown`）は 1 回だけ動き、どの戻り方（途中の失敗もふくむ）でも、止める合図 → 全タブの `Wait` → `finish` の待ちの goroutine の終わり → 線を全部閉じる、の順にする。つなぐのに失敗したら `openS2Tabs` が自分で片づけてからエラーを返す。遅くて閉じられた線は、`finish` が片づけの前に数える。「未読の揺らし（ms）」は `cmd/bench` が結果の条件に書く（`Conditions` は main.go がまとめて入れるため）。旗は `cmd/bench` の `options.jitter`（`flag.IntVar`、既定 200）で、`validate` が 0 か 2〜1000 だけを通す（s2 を測らないときも）。読み 1 回の数え方（下の表 1 の 1 行）は `countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, began, end time.Time, status int, err error)` に分け、タブの fetch はそれを呼ぶだけにする（`stopped` は `s2Stopped(c, err)`：止める合図が出ていて失敗の原因が `context.Canceled` のとき。表 1 のテストも同じ関数を呼ぶ。`since` は知らせの時刻で、ないときは時刻の 0。`began` は読みを始めた時刻、`end` は返事の時刻） |
 | `S1`〜`S6(ctx, env, …) (Result, error)` の途中で止める | ctx が終わったら、新しく打つのをやめ、打っている途中のものを待ってから、`Result.Partial = true` で返す（エラーにしない） |
+
+#### `UnreadTab` の状態と出来事の表（Q-456・Q-458・Q-490）
+
+1 つのタブの係の状態 × 起きた出来事。1 マス 1 本のテストにする（`unreadtab_jitter_test.go`。順番を混ぜるのは `unreadtab_mix_test.go`、入口〔表 4〕は `unreadtab_entry_test.go`、S2 の表 1 は `s2count_test.go`、表 2 は `s2tabs_test.go`）。「起きない」には理由を書く。鍵の中で始まって終わる途中（終わりの関数の中）は状態にしない（外から何も起きない）。鍵の外の隙間（係を動かしてから最初の鍵まで・もう 1 回の読みの境目）は状態にする（テストは `gapHookForTest` の中で出来事を入れて作る。鍵を先に取る形では、同じ鍵を取る `OnEvent` を入れられないため）。
+
+守る決まり：
+
+- U1 眠り・読みをする係は、同じタブで同時に 2 本ない。
+- U2 `fetch` は同じタブで同時に 1 本以下。
+- U3 止める合図の前に受けた知らせは、そのあとに始まる読みに入るか、「打ち切った」に 1 回数えられるかのどちらか（黙って消えない）。
+- U4 同じ読みを 2 回数えない：係の `OnDrop` は「始めなかった読み」だけ、S2 の `fetch` の中の数えは「止める合図で切られた読み」だけ。
+- U5 `Wait` が返ったその時点で、係は止まっている（`OnDrop` はもう呼ばれ終わっている）。
+- U6 止める合図のあと、新しい `fetch` は始まらない。`OnEvent` は何も変えない。
+- U7 眠る長さは 0〜幅−1 ms の整数。幅 0・長さ 0 では眠らない（幅 0 では乱数も呼ばない）。
+- U8 S2 が全タブの 2 回目の `Wait` を終えたあと、`Fetches`・打ち切った数・`Tally` の数は変わらない。
+
+| 状態＼出来事 | O1p | O1z | O3 | S | Sc | L | C | FS | FF | FC | Wt | Fc |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| W0 止まっている（ctx は生きている） | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WStart 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | ○ | ○ | ○ | 起きない | 起きない | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WS 眠り中（d>0。ctx は生きている） | ○ | ○ | ○ | ○ | 起きない | 起きない | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WR 読み中・again なし（ctx は生きている） | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ | ○ | 起きない | ○ | ○ |
+| WRa 読み中・again あり（ctx は生きている） | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ | ○ | 起きない | ○ | ○ |
+| WG again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | ○ | ○ | ○ | 起きない | 起きない | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WStartx WStart で ctx が終わった | ○ | ○ | ○ | 起きない | 起きない | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WSx 眠り中に ctx が終わった（眠りはまだ戻っていない） | ○ | ○ | ○ | ○ | ○ | 起きない | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WRx 読み中に ctx が終わった・again なし | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ | ○ | ○ | ○ | ○ |
+| WRax 読み中に ctx が終わった・again あり | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ | ○ | ○ | ○ | ○ |
+| WGx WG で ctx が終わった | ○ | ○ | ○ | 起きない | 起きない | ○ | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+| WD 止まっている（ctx が終わった） | ○ | ○ | ○ | 起きない | 起きない | 起きない | ○ | 起きない | 起きない | 起きない | ○ | ○ |
+
+| 番号 | 状態 | 出来事 | 結果 |
+| --- | --- | --- | --- |
+| U-W0-O1p | 止まっている（ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx が生きている → running=true、係を 1 本動かす。係が乱数で d>0 を引いて眠る → WS |
+| U-W0-O1z | 止まっている（ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | 鍵の中で ctx が生きている → running=true、係を 1 本動かす。眠らない → WStart |
+| U-W0-O3 | 止まっている（ctx は生きている） | ほかの種類の知らせ | 何もしない → W0 |
+| U-W0-S | 止まっている（ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-W0-Sc | 止まっている（ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-W0-L | 止まっている（ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-W0-C | 止まっている（ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 係がいないので何もしない → WD |
+| U-W0-FS | 止まっている（ctx は生きている） | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-W0-FF | 止まっている（ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-W0-FC | 止まっている（ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-W0-Wt | 止まっている（ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=false なのですぐ返る |
+| U-W0-Fc | 止まっている（ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WStart-O1p | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WStart |
+| U-WStart-O1z | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WStart |
+| U-WStart-O3 | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | ほかの種類の知らせ | 何もしない → WStart |
+| U-WStart-S | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 起きない：眠らない道（d=0）なので眠りを呼ばない（U7） |
+| U-WStart-Sc | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠らない道（d=0）なので眠りを呼ばない（U7） |
+| U-WStart-L | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 鍵の中で ctx が生きている → again=false・fetches+1、鍵を外して fetch → WR |
+| U-WStart-C | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 係はまだ鍵を取っていない → WStartx |
+| U-WStart-FS | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStart-FF | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStart-FC | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStart-Wt | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=true なので、係が止まるまで待つ |
+| U-WStart-Fc | 係を動かした直後・眠らない道（幅 0・d=0）で最初の鍵の前（ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WS-O1p | 眠り中（d>0。ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WS |
+| U-WS-O1z | 眠り中（d>0。ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WS |
+| U-WS-O3 | 眠り中（d>0。ctx は生きている） | ほかの種類の知らせ | 何もしない → WS |
+| U-WS-S | 眠り中（d>0。ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 鍵の中で ctx が生きている → again=false・fetches+1、鍵を外して fetch → WR |
+| U-WS-Sc | 眠り中（d>0。ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：ctx が生きている間、SleepWait は「ctx の終わり」で戻らない（d が過ぎるまで待つ）。差しかえた眠りにも「false を返すなら ctx.Err!=nil」を assert する |
+| U-WS-L | 眠り中（d>0。ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WS-C | 眠り中（d>0。ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 眠りに ctx の終わりが届く → WSx |
+| U-WS-FS | 眠り中（d>0。ctx は生きている） | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WS-FF | 眠り中（d>0。ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WS-FC | 眠り中（d>0。ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WS-Wt | 眠り中（d>0。ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=true なので、係が止まるまで待つ（眠り＋読みのあと） |
+| U-WS-Fc | 眠り中（d>0。ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WR-O1p | 読み中・again なし（ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | running なので again=true → WRa |
+| U-WR-O1z | 読み中・again なし（ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | running なので again=true → WRa |
+| U-WR-O3 | 読み中・again なし（ctx は生きている） | ほかの種類の知らせ | 何もしない → WR |
+| U-WR-S | 読み中・again なし（ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WR-Sc | 読み中・again なし（ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WR-L | 読み中・again なし（ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WR-C | 読み中・again なし（ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 読みに ctx の終わりが届く → WRx |
+| U-WR-FS | 読み中・again なし（ctx は生きている） | 読み（fetch）が成功で戻る | 鍵の中で again=false → finishLocked(false)：running=false・Broadcast → W0（S2 は pending があれば Add、なければ AddUntimed） |
+| U-WR-FF | 読み中・again なし（ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 成功と同じ（聞き直さない）→ W0（S2 は失敗を Tally に数える） |
+| U-WR-FC | 読み中・again なし（ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：ctx が生きている間、fetch は ctx の終わりでは戻らない（期限切れは requestWait の別の ctx で、FF に入る）。差しかえた fetch にも同じ assert |
+| U-WR-Wt | 読み中・again なし（ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=true なので、係が止まるまで待つ |
+| U-WR-Fc | 読み中・again なし（ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WRa-O1p | 読み中・again あり（ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | again はもう true（何回来ても 1 回）→ WRa |
+| U-WRa-O1z | 読み中・again あり（ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | again はもう true（何回来ても 1 回）→ WRa |
+| U-WRa-O3 | 読み中・again あり（ctx は生きている） | ほかの種類の知らせ | 何もしない → WRa |
+| U-WRa-S | 読み中・again あり（ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRa-Sc | 読み中・again あり（ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRa-L | 読み中・again あり（ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WRa-C | 読み中・again あり（ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 読みに ctx の終わりが届く → WRax |
+| U-WRa-FS | 読み中・again あり（ctx は生きている） | 読み（fetch）が成功で戻る | 鍵の中で again=true・ctx が生きているのを見て、ずらさず鍵を外す（Q-451）→ WG |
+| U-WRa-FF | 読み中・again あり（ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 成功と同じ → WG |
+| U-WRa-FC | 読み中・again あり（ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：ctx が生きている間、fetch は ctx の終わりでは戻らない（期限切れは requestWait の別の ctx で、FF に入る）。差しかえた fetch にも同じ assert |
+| U-WRa-Wt | 読み中・again あり（ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=true なので、係が止まるまで待つ |
+| U-WRa-Fc | 読み中・again あり（ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WG-O1p | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 読み直しの知らせ（reloadEvents。引いた d>0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WG |
+| U-WG-O1z | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 読み直しの知らせ（幅 0、または引いた d=0） | running なので again=true（読みを始めるときに倒す＝これから始める読みに入る）→ WG |
+| U-WG-O3 | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | ほかの種類の知らせ | 何もしない → WG |
+| U-WG-S | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WG-Sc | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WG-L | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 鍵の中で ctx が生きている → again=false・fetches+1、鍵を外して fetch → WR |
+| U-WG-C | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | 係はまだ鍵を取っていない → WGx |
+| U-WG-FS | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WG-FF | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WG-FC | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WG-Wt | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | Wait を呼ぶ（1 人・同時に何人でも） | running=true なので、係が止まるまで待つ |
+| U-WG-Fc | again の読み直しの境目：again を見た鍵を外し、次の鍵の前（ctx は生きている） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WStartx-O1p | WStart で ctx が終わった | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WStartx |
+| U-WStartx-O1z | WStart で ctx が終わった | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WStartx |
+| U-WStartx-O3 | WStart で ctx が終わった | ほかの種類の知らせ | 何もしない → WStartx |
+| U-WStartx-S | WStart で ctx が終わった | 眠りが「過ぎた」（true）で戻る | 起きない：眠らない道なので眠りを呼ばない |
+| U-WStartx-Sc | WStart で ctx が終わった | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠らない道なので眠りを呼ばない |
+| U-WStartx-L | WStart で ctx が終わった | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 鍵の中で ctx の終わりを見て、読まない。鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD（数えるのは始めなかった最初の読み 1 回） |
+| U-WStartx-C | WStart で ctx が終わった | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WStartx |
+| U-WStartx-FS | WStart で ctx が終わった | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStartx-FF | WStart で ctx が終わった | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStartx-FC | WStart で ctx が終わった | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WStartx-Wt | WStart で ctx が終わった | Wait を呼ぶ（1 人・同時に何人でも） | 係が次の鍵で finishLocked するまで待つ（すぐ） |
+| U-WStartx-Fc | WStart で ctx が終わった | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WSx-O1p | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WSx |
+| U-WSx-O1z | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WSx |
+| U-WSx-O3 | 眠り中に ctx が終わった（眠りはまだ戻っていない） | ほかの種類の知らせ | 何もしない → WSx |
+| U-WSx-S | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 眠りが「過ぎた」（true）で戻る | d が過ぎたのと同時で SleepWait が true を選んだ：鍵の中で ctx の終わりを見て、読まない。鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD |
+| U-WSx-Sc | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 眠りが「ctx の終わり」（false）で戻る | 眠りが false で戻る：鍵を取り 鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD |
+| U-WSx-L | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WSx-C | 眠り中に ctx が終わった（眠りはまだ戻っていない） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WSx |
+| U-WSx-FS | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WSx-FF | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WSx-FC | 眠り中に ctx が終わった（眠りはまだ戻っていない） | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WSx-Wt | 眠り中に ctx が終わった（眠りはまだ戻っていない） | Wait を呼ぶ（1 人・同時に何人でも） | 係が finishLocked で数を足してから running=false にするまで待つ（すぐ） |
+| U-WSx-Fc | 眠り中に ctx が終わった（眠りはまだ戻っていない） | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WRx-O1p | 読み中に ctx が終わった・again なし | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WRx |
+| U-WRx-O1z | 読み中に ctx が終わった・again なし | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WRx |
+| U-WRx-O3 | 読み中に ctx が終わった・again なし | ほかの種類の知らせ | 何もしない → WRx |
+| U-WRx-S | 読み中に ctx が終わった・again なし | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRx-Sc | 読み中に ctx が終わった・again なし | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRx-L | 読み中に ctx が終わった・again なし | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WRx-C | 読み中に ctx が終わった・again なし | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WRx |
+| U-WRx-FS | 読み中に ctx が終わった・again なし | 読み（fetch）が成功で戻る | 終わる直前に返事が届いた：S2 は Add（または AddUntimed）。鍵の中で again=false → finishLocked(false) → WD（打ち切りに数えない＝読めた） |
+| U-WRx-FF | 読み中に ctx が終わった・again なし | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | S2 は、止める合図が出ていて失敗の原因が context.Canceled なら aborted、それ以外（合図より前に本当に失敗した・期限切れ）は Tally の失敗（表 1・`s2Stopped`）。係は finishLocked(false) → WD |
+| U-WRx-FC | 読み中に ctx が終わった・again なし | 読みが ctx の終わりで戻る | S2 の fetch が aborted+1（読み中に切られた読み）。係は again=false なので finishLocked(false) → WD |
+| U-WRx-Wt | 読み中に ctx が終わった・again なし | Wait を呼ぶ（1 人・同時に何人でも） | fetch が ctx で戻り、係が止まるまで待つ（fetch が ctx に従う前提） |
+| U-WRx-Fc | 読み中に ctx が終わった・again なし | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WRax-O1p | 読み中に ctx が終わった・again あり | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WRax |
+| U-WRax-O1z | 読み中に ctx が終わった・again あり | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WRax |
+| U-WRax-O3 | 読み中に ctx が終わった・again あり | ほかの種類の知らせ | 何もしない → WRax |
+| U-WRax-S | 読み中に ctx が終わった・again あり | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRax-Sc | 読み中に ctx が終わった・again あり | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WRax-L | 読み中に ctx が終わった・again あり | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係は鍵の外の隙間（WStart・WG）にいない。この状態から次の鍵を取るのは、眠り・読みの戻り（S・Sc・FS・FF・FC）だけ |
+| U-WRax-C | 読み中に ctx が終わった・again あり | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WRax |
+| U-WRax-FS | 読み中に ctx が終わった・again あり | 読み（fetch）が成功で戻る | 読みの返事は WRx と同じに S2 が数える。そのうえで again=true・ctx が終わっている：鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD（読み中の読みと、受けていた読み直しは別の 2 回なので、FC なら合わせて 2・U4） |
+| U-WRax-FF | 読み中に ctx が終わった・again あり | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 読みの返事は WRx と同じに S2 が数える。そのうえで again=true・ctx が終わっている：鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD（読み中の読みと、受けていた読み直しは別の 2 回なので、FC なら合わせて 2・U4） |
+| U-WRax-FC | 読み中に ctx が終わった・again あり | 読みが ctx の終わりで戻る | 読みの返事は WRx と同じに S2 が数える。そのうえで again=true・ctx が終わっている：鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD（読み中の読みと、受けていた読み直しは別の 2 回なので、FC なら合わせて 2・U4） |
+| U-WRax-Wt | 読み中に ctx が終わった・again あり | Wait を呼ぶ（1 人・同時に何人でも） | fetch が ctx で戻り、係が止まるまで待つ（fetch が ctx に従う前提） |
+| U-WRax-Fc | 読み中に ctx が終わった・again あり | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WGx-O1p | WG で ctx が終わった | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WGx |
+| U-WGx-O1z | WG で ctx が終わった | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WGx |
+| U-WGx-O3 | WG で ctx が終わった | ほかの種類の知らせ | 何もしない → WGx |
+| U-WGx-S | WG で ctx が終わった | 眠りが「過ぎた」（true）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WGx-Sc | WG で ctx が終わった | 眠りが「ctx の終わり」（false）で戻る | 起きない：眠りは最初の読みの前に 1 回だけ、しかも d>0 のときだけ。この状態では眠っていない |
+| U-WGx-L | WG で ctx が終わった | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 鍵の中で ctx の終わりを見て、読まない。鍵の中で finishLocked(true)：onDrop を 1 回（S2 の aborted+1）→ running=false・again=false・Broadcast → WD（数えるのは始めなかった読み直し 1 回） |
+| U-WGx-C | WG で ctx が終わった | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WGx |
+| U-WGx-FS | WG で ctx が終わった | 読み（fetch）が成功で戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WGx-FF | WG で ctx が終わった | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WGx-FC | WG で ctx が終わった | 読みが ctx の終わりで戻る | 起きない：読みは鍵を取ってから始まる。この状態では fetch が走っていない |
+| U-WGx-Wt | WG で ctx が終わった | Wait を呼ぶ（1 人・同時に何人でも） | 係が次の鍵で finishLocked するまで待つ（すぐ） |
+| U-WGx-Fc | WG で ctx が終わった | Fetches を呼ぶ | 今の数を返す（眠り・打ち切りでは増えない） |
+| U-WD-O1p | 止まっている（ctx が終わった） | 読み直しの知らせ（reloadEvents。引いた d>0） | 鍵の中で ctx の終わりを見て何もしない（again は立たない・Q-458）→ WD |
+| U-WD-O1z | 止まっている（ctx が終わった） | 読み直しの知らせ（幅 0、または引いた d=0） | 同じく何もしない → WD |
+| U-WD-O3 | 止まっている（ctx が終わった） | ほかの種類の知らせ | 何もしない → WD |
+| U-WD-S | 止まっている（ctx が終わった） | 眠りが「過ぎた」（true）で戻る | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-Sc | 止まっている（ctx が終わった） | 眠りが「ctx の終わり」（false）で戻る | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-L | 止まっている（ctx が終わった） | 係が鍵の外の隙間から次の鍵を取る（WStart・WG の続き） | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-C | 止まっている（ctx が終わった） | ctx が終わる・cancel をもう一度呼ぶ（stopTabs は defer・shutdown から何度も呼ばれる） | cancel をもう一度呼んでも何も変わらない（ctx は 1 回だけ終わる）→ WD |
+| U-WD-FS | 止まっている（ctx が終わった） | 読み（fetch）が成功で戻る | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-FF | 止まっている（ctx が終わった） | 読みが失敗で戻る（4xx・5xx・期限切れ・通信） | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-FC | 止まっている（ctx が終わった） | 読みが ctx の終わりで戻る | 起きない：係がいない（finishLocked のあと関数を抜けた・まだ動かしていない） |
+| U-WD-Wt | 止まっている（ctx が終わった） | Wait を呼ぶ（1 人・同時に何人でも） | すぐ返る（何人でも） |
+| U-WD-Fc | 止まっている（ctx が終わった） | Fetches を呼ぶ | 今の数を返す（もう変わらない・U8） |
+
+#### S2 の数え方・片づけ・旗・入口の表（Q-454・Q-491）
+
+#### 表 1：S2 の読みの返事の数え方（32 マス）
+
+打ち切りかどうかは「止める合図が出ていて、この読みの失敗の原因がその合図（`errors.Is(err, context.Canceled)`）か」で決める（`openS2Tabs` の中の fetch が `stopped` として `countS2Read` に渡す）。止める合図より前に本当に失敗した読みは、合図が読み終わりより先に来ても、つながらない（Failed）に入れる。
+
+| 番号 | 返事 | warmup | 止める合図 | pending | 数え方 |
+| --- | --- | --- | --- | --- | --- |
+| K-ok-before-live-p | 成功（想定の status） | warmup の前 | 止める合図はまだ | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-ok-before-live-n | 成功（想定の status） | warmup の前 | 止める合図はまだ | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-ok-before-done-p | 成功（想定の status） | warmup の前 | 止める合図が出た | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-ok-before-done-n | 成功（想定の status） | warmup の前 | 止める合図が出た | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-ok-after-live-p | 成功（想定の status） | warmup のあと | 止める合図はまだ | pending あり | Add：速さ（ok に入る） |
+| K-ok-after-live-n | 成功（想定の status） | warmup のあと | 止める合図はまだ | pending なし | AddUntimed：Untimed+1（速さを測らない成功） |
+| K-ok-after-done-p | 成功（想定の status） | warmup のあと | 止める合図が出た | pending あり | Add：速さ（ok に入る）（止める合図の直前に返事が届いた） |
+| K-ok-after-done-n | 成功（想定の status） | warmup のあと | 止める合図が出た | pending なし | AddUntimed：Untimed+1（速さを測らない成功）（止める合図の直前に返事が届いた） |
+| K-other-before-live-p | 想定外の status | warmup の前 | 止める合図はまだ | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-other-before-live-n | 想定外の status | warmup の前 | 止める合図はまだ | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-other-before-done-p | 想定外の status | warmup の前 | 止める合図が出た | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-other-before-done-n | 想定外の status | warmup の前 | 止める合図が出た | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-other-after-live-p | 想定外の status | warmup のあと | 止める合図はまだ | pending あり | Add：Others[status]+1 |
+| K-other-after-live-n | 想定外の status | warmup のあと | 止める合図はまだ | pending なし | AddUntimed：Others[status]+1 |
+| K-other-after-done-p | 想定外の status | warmup のあと | 止める合図が出た | pending あり | Add：Others[status]+1（止める合図の直前に返事が届いた） |
+| K-other-after-done-n | 想定外の status | warmup のあと | 止める合図が出た | pending なし | AddUntimed：Others[status]+1（止める合図の直前に返事が届いた） |
+| K-fail-before-live-p | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup の前 | 止める合図はまだ | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-fail-before-live-n | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup の前 | 止める合図はまだ | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-fail-before-done-p | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup の前 | 止める合図が出た | pending あり | 数えない（温まりの間。Tally の from より前） |
+| K-fail-before-done-n | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup の前 | 止める合図が出た | pending なし | 数えない（温まりの間。Tally の from より前） |
+| K-fail-after-live-p | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup のあと | 止める合図はまだ | pending あり | Add：Failed+1 |
+| K-fail-after-live-n | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup のあと | 止める合図はまだ | pending なし | AddUntimed：Failed+1 |
+| K-fail-after-done-p | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup のあと | 止める合図が出た | pending あり | Add：Failed+1（止める合図より前に本当に失敗した。合図が読み終わりより先に来ても、原因が合図でないので打ち切りに入れない＝PR 前のレビューの指摘 1） |
+| K-fail-after-done-n | status 0・本当の失敗（線が切れた・期限切れなど。context.Canceled ではない） | warmup のあと | 止める合図が出た | pending なし | AddUntimed：Failed+1（止める合図より前に本当に失敗した。合図が読み終わりより先に来ても、原因が合図でないので打ち切りに入れない＝PR 前のレビューの指摘 1） |
+| K-cancel-before-live-p | status 0・止める合図で切れた（err が context.Canceled） | warmup の前 | 止める合図はまだ | pending あり | 起きない：読みの ctx は係の ctx の子で、Canceled になるのは係の ctx が止められたときだけ（requestWait の期限切れは DeadlineExceeded）。もし来ても打ち切りには入れず、下の「本当の失敗」と同じに数える（温まりの間なので数えない） |
+| K-cancel-before-live-n | status 0・止める合図で切れた（err が context.Canceled） | warmup の前 | 止める合図はまだ | pending なし | 起きない：読みの ctx は係の ctx の子で、Canceled になるのは係の ctx が止められたときだけ（requestWait の期限切れは DeadlineExceeded）。もし来ても打ち切りには入れず、下の「本当の失敗」と同じに数える（温まりの間なので数えない） |
+| K-cancel-before-done-p | status 0・止める合図で切れた（err が context.Canceled） | warmup の前 | 止める合図が出た | pending あり | aborted+1（読み中に切られた読み。Tally には入れない） |
+| K-cancel-before-done-n | status 0・止める合図で切れた（err が context.Canceled） | warmup の前 | 止める合図が出た | pending なし | aborted+1（読み中に切られた読み。Tally には入れない） |
+| K-cancel-after-live-p | status 0・止める合図で切れた（err が context.Canceled） | warmup のあと | 止める合図はまだ | pending あり | 起きない：読みの ctx は係の ctx の子で、Canceled になるのは係の ctx が止められたときだけ（requestWait の期限切れは DeadlineExceeded）。もし来ても打ち切りには入れず、下の「本当の失敗」と同じに数える（Add：Failed+1） |
+| K-cancel-after-live-n | status 0・止める合図で切れた（err が context.Canceled） | warmup のあと | 止める合図はまだ | pending なし | 起きない：読みの ctx は係の ctx の子で、Canceled になるのは係の ctx が止められたときだけ（requestWait の期限切れは DeadlineExceeded）。もし来ても打ち切りには入れず、下の「本当の失敗」と同じに数える（AddUntimed：Failed+1） |
+| K-cancel-after-done-p | status 0・止める合図で切れた（err が context.Canceled） | warmup のあと | 止める合図が出た | pending あり | aborted+1（読み中に切られた読み。Tally には入れない） |
+| K-cancel-after-done-n | status 0・止める合図で切れた（err が context.Canceled） | warmup のあと | 止める合図が出た | pending なし | aborted+1（読み中に切られた読み。Tally には入れない） |
+
+- 数が全部合う式：返った fetch の数 ＝ aborted のうち fetch の中で数えた分 ＋ warmup の前で数えなかった分 ＋ 速さ ＋ Untimed ＋ Others ＋ Failed。
+- 結果の未読の行の Note は「打った回数 N・測り終えて打ち切った M（打たずに止めた分もふくむ）」。N は全タブの `Fetches` の合計、M は aborted（打っている途中で切った読み＋打たずに止めた読み）なので、M は N の内訳ではない。
+- pending の流れ（Untimed が出る順番）：線の受け口は、知らせを受けると ① pending に時刻を書き（空のときだけ）② `tab.OnEvent` を呼ぶ。①と②の間に、前の知らせで眠っていた係が起きて読みを始めると、その読みが pending を取る（速さはこの読みで測る）。②の OnEvent は読み中なので again を立て、もう 1 回の読みは pending が空のまま始まる → AddUntimed（K-*-n の行）。知らせは黙って消えない（読みは 2 回とも数える）。
+- テスト：`s2count_test.go` が 32 マスを 1 マス 1 本で確かめる（`countS2Read` を直接呼ぶ）。fetch の中で `since`・`began`・返事の時刻・`stopped` を正しく渡すかは、`s2tabs_test.go` が偽の時計と偽の読みで確かめる。
+
+#### 表 2：S2 の片づけの道
+
+| 番号 | 道 | どうなるか |
+| --- | --- | --- |
+| P-normal | 通常 | drainWait つきの最初の待ち → 閉じられた線を数える → shutdown（stopTabs → 全タブの Wait → 最初の待ちの goroutine の終わりを待つ → 線を全部閉じる）→ fetches・aborted・Tally を集める |
+| P-dial1 | DialWS が 1 本目で失敗 | タブは、線をつなぐ前に名簿に入れる（つなぐのに失敗したタブも、片づけで必ず止めて待つため）。タブは 1 つも動いていない（作っただけ）。`openS2Tabs` が自分で shutdown（stopTabs・Wait はすぐ返る・閉じる 0 本）→ エラーを返す |
+| P-dialN | DialWS が最後の 1 本で失敗 | つないだ線のタブが眠り・読み中でも、`openS2Tabs` の shutdown の stopTabs で止まり Wait が返る → つないだ線を全部閉じる → エラーを返す。数は結果に出さない |
+| P-parent | 親の ctx が終わる（Ctrl+C・stepCtx） | tabCtx は WithoutCancel なので係は止まらない。送りの fireAll と SleepWait(ctx, settle) が先に戻る → 最初の待ち（drainWait まで）→ 通常と同じ shutdown |
+| P-close5 | WS.Close がサーバーの答えなしで 5 秒待つ | shutdown は stopTabs と Wait を閉じるより先にするので、待つ間にタブの読みは動かない（数は変わらない）。長くなるのは閉じる時間だけ（線 1 本 5 秒まで） |
+| P-twice | S2 を続けて 2 回（tabs=1 のあと tabs=3） | 1 回目の shutdown の Wait と、最初の待ちの goroutine の終わりを待ってから戻るので、前の回の係・goroutine は残らない |
+| P-slow | 線がサーバーに閉じられた（ReasonSlow） | その線のタブには知らせが来なくなるだけ（係は止まったまま、または今の読みを終えて止まる）。閉じられた線の数に 1（こちらで閉じる前に数える） |
+| P-limit | finish の待ちが上限（drainWait）を過ぎる（読みが終わらない・眠ったまま） | 閉じられた線を数えてから shutdown。stopTabs で切れた読みも、眠り中で打たなかった読みも、読み 1 回ごとに aborted+1。Tally には入れない。自分で閉じた線は閉じられた線に数えない |
+| P-newtab | NewUnreadTabJitter が失敗する | 起きない：幅は openS2Tabs の先頭の CheckUnreadJitterMs で確かめ、ctx も fetch も nil でないため。念のため、作ったものを shutdown で片づけてからエラーを返す |
+| P-recancel | stopTabs が defer・shutdown から何度も呼ばれる | cancel は何度呼んでも同じ。shutdown は sync.Once なので 2 回目以降は何もしない |
+
+- テスト：`s2tabs_test.go` が 9 行（P-newtab は起きないので除く）を 1 行 1 本で確かめる（テストの名前は番号のまま。P-dialN は読み中と眠り中の 2 本で、眠り中は `s2Deps.sleep` の偽の眠りで毎回作る）。S2 は、本物の線（`DialWS`）と読み（`Client.Do`）を `s2Deps` にして `openS2Tabs` に渡し、送り終えたら `finish(drainWait)` を 1 回だけ呼ぶ（2 回目は、自分で閉じた線も「閉じられた線」に数えてしまうので呼ばない。S2 そのものは DB とサーバーが要るので、片づけの道はこの部品で確かめる）。P-parent は「親の ctx を切っても、係が知らせで読む」、P-close5 は「線を閉じ始めたとき、どのタブも読んでいない・止める合図が出ている・finish の待ちの goroutine が終わっている」、P-twice は「2 回目のあと、1 回目のタブの読みが増えない」、P-slow は「サーバーに閉じられた線だけを数え、自分で閉じた線は数えない」で見る。
+
+
+
+#### 表 3：旗 -jitter（cmd/bench/main.go）
+
+| 値 | どうなるか |
+| --- | --- |
+| -1 | エラー（0 か 2〜1000 の整数 ms） |
+| 0 | 受ける：ずらすことなし |
+| 1 | エラー（乱数がいつも 0 になり、0 と同じなので紛らわしい） |
+| 2 | 受ける：0〜1 ms |
+| 200（既定） | 受ける：0〜199 ms |
+| 1000 | 受ける：0〜999 ms |
+| 1001 | エラー（上限は 1 秒） |
+| abc | エラー（整数でない） |
+| 2.5 | エラー（整数 ms でない） |
+| s2 を測らないとき | 同じ検査をする（-reacts と同じ。打ちまちがいを黙って通さない） |
+
+- 受けた値は、結果の条件（conds）に「未読の揺らし（ms）」として、名前が `s2-` で始まる回だけ書く（`addStepConds`。main.go が r.Conditions を丸ごと置きかえるので、S2 の中では書かない。`main_test.go` で s2 の回と、ほかの回〔書かない〕を確かめる）。
+- 決まり（0 か 2〜1000）は `bench.CheckUnreadJitterMs` 1 つにして、旗の `validate` と `S2`（`openS2Tabs`）の両方が呼ぶ（入口ごとにずれないように。PR 前のレビューの指摘 7）。
+
+#### 表 4：入口
+
+| 呼び方 | どうなるか |
+| --- | --- |
+| NewUnreadTab(fetch) | ctx は Background・幅 0（今のまま）。fetch が nil なら panic |
+| NewUnreadTabContext(nil, fetch) | panic（呼ぶ側のまちがいをすぐ見せる） |
+| NewUnreadTabContext(ctx, nil) | panic |
+| NewUnreadTabJitter(nil, …) | エラー |
+| NewUnreadTabJitter(ctx, nil, …) | エラー |
+| WidthMs −1 | エラー |
+| WidthMs 0 | 受ける：乱数も眠りも呼ばない |
+| WidthMs 1 | 受ける：乱数はいつも 0（眠らない） |
+| WidthMs 1000 | 受ける |
+| WidthMs 1001 | エラー |
+| Rand nil | math/rand/v2 の rand.N |
+| Rand が −1・幅以上を返す | 0〜幅−1 に端へ寄せる（剰余にしない） |
+| Sleep nil | proxy.go の SleepWait |
+| OnDrop nil | 数えない（何もしない） |
+| S2(…, jitterMs) の −1・1・1001 | エラー（`CheckUnreadJitterMs`。旗と同じ決まり。線をつなぐ前に返す） |
+| S2(…, jitterMs) の 0・2・1000 | 受ける |
+
+- UnreadTab（`NewUnreadTabJitter`）は部品なので幅 1 も受ける（いつも 0 で眠らない）。1 を断るのは、人が打つ入口（旗と S2）だけ。
 
 テストの決まり：時間で待つ書き方（`time.Sleep` など）は使わない（要件定義書の Q-276・`testwait/timing_rules_test.go`）。時刻は引数で渡し、待つ所は `wait` の差しかえで確かめる。`Seed` のテストは、テスト用の DB（`testdb.URL`）で `Custom` の小さい形を使い、表を空にしない。
