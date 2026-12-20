@@ -28,8 +28,8 @@ import {
 } from './test/hideWorld.tsx'
 import { EVENTS, STATES, TABLE, allCells, cellTitle, runCell } from './test/hideMatrix.tsx'
 import { makeJumpWorld } from './test/jumpWorld.tsx'
-import { jiroUser, tmk, trange } from './test/threadWorld.tsx'
-import { connect, unreadLines } from './test/unreadWorld.tsx'
+import { jiroUser, rep, tmk, trange } from './test/threadWorld.tsx'
+import { connect, unreadLines, watch } from './test/unreadWorld.tsx'
 import { adoptFrame } from './test/hideWorld.tsx'
 
 // 「かたまり 18 ③ の 3 つ目：隠して知らせる（K10・L-69）」の、jsdom の画面のテストと、機械の検査、状態 × 出来事の表、くり返し。
@@ -397,7 +397,7 @@ describe('隠して知らせる（K10・L-69）', () => {
     expect(mainIds()).not.toContain(seq)
   })
 
-  it('隠している行の日付の線・未読の線は、描くまで出ない。描いたら出る（R7・fixlist 8・G：日をまたぐ）', async () => {
+  it('隠している行の日付の線・未読の線は、描くまで出ない。描いたら日付の線は出る（未読の線は、描いたあとに見ているので引かない＝Q-463。R7・fixlist 8・G：日をまたぐ）', async () => {
     // 80 件はほかの人（既読済み）。次の日の新着を隠す。
     const w = makeJumpWorld({ count: 80, readSeq: 80 })
     startSeq(80)
@@ -427,6 +427,8 @@ describe('隠して知らせる（K10・L-69）', () => {
     fireEvent.click(noticeBtn(f) as HTMLElement)
     await waitFor(() => expect(mainIds()).toContain(seq))
     expect(dateLines(), '描いたら日付の線も出る').toBeGreaterThan(before)
+    await settleFor(60)
+    expect(unreadLines().length, '描いたあとに見ているので、未読の線は引かない（Q-463）').toBe(0)
   })
 
   it('途中を出している間は、新着を足さず、知らせも出さない。最新まで読み足したあと、上を読んでいれば隠す', async () => {
@@ -798,4 +800,66 @@ describe('くり返し：出来事を乱数で並べて、不変条件 4 つを�
       expect(mainIds().at(-1), '② 一番下へ戻したら、サーバーの一番新しい行まで描かれる').toBe(last)
     }, 120000)
   }
+})
+
+// PR 前のレビューの指摘 1：新着の「ここから未読」の線は、届いた時には決めず、描いたあとの位置で決める（Q-463・K3b）。
+describe('新着の未読の線は、描いたあとに決める（Q-463・レビューの指摘 1）', () => {
+  it('帯の中（見ている扱い）で隠した → 窓のフォーカスが外れる → 一番下へ戻って描いた：見ていないので線を引き、既読にしない', async () => {
+    const { w, f } = await openMain(80, { messages: othersRows(80), readSeq: 80 })
+    await settleFor(60)
+    expect(unreadLines()).toHaveLength(0)
+    await startReading(f, 20)
+    const seq = nextSeq()
+    await arriveOther(w, seq)
+    expect(mainIds()).not.toContain(seq)
+    watch.focus = false
+    humanBottom(f)
+    await waitFor(() => expect(mainIds()).toContain(seq))
+    await settleFor(60)
+    expect(unreadLines()).toHaveLength(1)
+    expect(Math.max(...w.readSeqs())).toBeLessThanOrEqual(80)
+  })
+
+  it('見ている間に一番下で届いた行は、線を引かない（今のまま）', async () => {
+    const { w } = await openMain(80, { messages: othersRows(80), readSeq: 80 })
+    await settleFor(60)
+    expect(unreadLines()).toHaveLength(0)
+    const seq = nextSeq()
+    await arriveOther(w, seq)
+    await waitFor(() => expect(mainIds()).toContain(seq))
+    await settleFor(60)
+    expect(unreadLines()).toHaveLength(0)
+  })
+})
+
+// PR 前のレビューの指摘 4：送った文が隠れたまま（削除済みで cut より後ろ）でも、届いたことは分かる（薄いメッセージを片づける）。
+describe('送った文が別のタブで消された（レビューの指摘 4）', () => {
+  it('返事を待つ間に上を読み、その文が別のタブで消された：「送っています…」は片づき、返事が失敗しても「送れませんでした」にしない', async () => {
+    const { deferred, pushMessage, waitFetched } = await import('./test/hideWorld.tsx')
+    const { w, f } = await openMain(80)
+    const hold = deferred()
+    let key = ''
+    w.base.on('POST /api/workspaces/3/conversations/7/messages', async (body) => {
+      key = (body as { client_key: string }).client_key
+      await hold.wait
+      return Promise.reject(new TypeError('Failed to fetch'))
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: 'メッセージ' }), { target: { value: '消される文' } })
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await waitFor(() => expect(key).not.toBe(''))
+    await settleFor(10)
+    humanTo(f, 300)
+    await settleFor(20)
+    // 別のタブで、その文に返信が付いたあと、文が消された（返信が残るので、サーバーは削除済みの行〔墓標〕として返す）。
+    const seq = nextSeq()
+    w.base.msgs.push(tmk(seq, { deleted: true, body: '', client_key: key }))
+    w.base.msgs.push(rep(1000 + seq, seq))
+    const before = w.afterCount()
+    pushMessage(seq)
+    await waitFetched(w, before)
+    await waitFor(() => expect(screen.queryByText('送っています…')).toBeNull())
+    hold.open()
+    await settleFor(150)
+    expect(screen.queryByText('送れませんでした')).toBeNull()
+  })
 })

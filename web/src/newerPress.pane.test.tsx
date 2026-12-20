@@ -242,3 +242,33 @@ describe('新しい分のボタン：届く・捨てる・失敗・最新への�
     expect(f.frame).toHaveFocus()
   }, 60000)
 })
+
+// PR 前のレビューの指摘 2・3：捨てた知らせ（「読み込みをやめました…」）が、途中を出し終えたあとに読まれる・残る形を作らない。
+describe('捨てた知らせは、途中を出している間だけ（レビューの指摘 2・3）', () => {
+  it('押した → 動かした（捨てる印）→「最新のメッセージへ」で世代が進んだ → 古い返事が届いても、「読み込みをやめました」は読まない', async () => {
+    const { w, f } = await openMiddle(150, 75)
+    const hold = w.hold(AFTER, 1)
+    pressNewer()
+    await waitFor(() => expect(hold.held.count).toBe(1))
+    nudge(f)
+    fireEvent.click(mainButton(J.LATEST))
+    await waitFor(() => expect(mainIds().at(-1)).toBe(150), { timeout: 8000 })
+    hold.open()
+    await settleFor(120)
+    expect(announced(STOPPED)).toBe(false)
+  }, 40000)
+
+  it('捨てて「読み込みをやめました」を読んだあと、「最新のメッセージへ」で途中を出し終えたら、その文は読み上げの場所に残らない', async () => {
+    const { w, f } = await openMiddle(150, 75)
+    const hold = w.hold(AFTER, 1)
+    pressNewer()
+    await waitFor(() => expect(hold.held.count).toBe(1))
+    nudge(f)
+    hold.open()
+    await waitFor(() => expect(statusAfter(f)?.textContent ?? '').toContain(STOPPED), { timeout: 8000 })
+    fireEvent.click(mainButton(J.LATEST))
+    await waitFor(() => expect(mainIds().at(-1)).toBe(150), { timeout: 8000 })
+    await settleFor(40)
+    expect(statusAfter(f)?.textContent ?? '').not.toContain(STOPPED)
+  }, 40000)
+})

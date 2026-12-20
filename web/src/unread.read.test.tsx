@@ -428,7 +428,7 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     expect(rowOf(5)).toContainElement(unreadLines()[0] ?? null)
   })
 
-  it('L6 上を読んでいる間に届いたほかの人のメッセージの前にも、出る', async () => {
+  it('L6 上を読んでいる間に届いたほかの人のメッセージは、描いた時に見ていなければ、その前に線が出る（K10・Q-463）', async () => {
     const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
     w.readSeq[7] = 6
     await openApp()
@@ -439,11 +439,30 @@ describe('「ここから未読」の線（F-41「ここから未読の線」・
     scrollPane('up')
     w.msgs[7]?.push(mk(7, jiro))
     push(notice(7))
-    // 上を読んでいる間に届いた行は、知らせを押して描く（K10・L-69）。描いた時に線が出る。
-    fireEvent.click(await screen.findByRole('button', { name: '新しいメッセージ ↓' }))
+    // 上を読んでいる間に届いた行は描かず、知らせを出す（K10・L-69）。線を引くかは、描いたあとの位置で決める（Q-463）。
+    await screen.findByRole('button', { name: '新しいメッセージ ↓' })
+    watch.focus = false
+    scrollPane('bottom')
     await screen.findByText('本文7')
     await waitFor(() => expect(unreadLines()).toHaveLength(1))
     expect(rowOf(7)).toContainElement(unreadLines()[0] ?? null)
+  })
+
+  it('L6b 上を読んでいる間に届いた行を、見ている人が知らせを押して描いたら、線は引かない（描いたあとに見ているので既読になる。Q-463）', async () => {
+    const w = makeWorld({ msgs: { 7: by(jiro, 1, 2, 3, 4, 5, 6) } })
+    w.readSeq[7] = 6
+    await openApp()
+    await waitFor(() => expect(w.reads()).toEqual([6]))
+    await connect()
+    await settle(60)
+
+    scrollPane('up')
+    w.msgs[7]?.push(mk(7, jiro))
+    push(notice(7))
+    fireEvent.click(await screen.findByRole('button', { name: '新しいメッセージ ↓' }))
+    await screen.findByText('本文7')
+    await waitFor(() => expect(w.reads()).toEqual([6, 7]))
+    expect(unreadLines()).toHaveLength(0)
   })
 
   it('L7 線のすぐ下のメッセージは、同じ人の続き（5 分以内）でも、名前を出す。線のないところは、ふつうに名前を省く', async () => {

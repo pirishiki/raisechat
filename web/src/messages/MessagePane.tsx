@@ -437,16 +437,18 @@ export function MessagePane({
     keepViewRef.current?.followBottom(cause)
   })
   // 新しい分を読んでいる間に、押したあと動かしたので返事を使わなかったときの読み上げ（Q-487。ボタンの近くの role="status"）。
-  const [newerNote, setNewerNote] = useState(false)
+  // 持つのは、知らせた時の一覧の入れかえの回数（listGen）。途中を出し終えた・一覧が入れかわったら読み上げの場所から外す
+  // （押せるボタンがないのに「もう一度押せます」を残さない。レビューの指摘 3）。
+  const [newerNote, setNewerNote] = useState<number | null>(null)
   // 押した新しい分の頼み（useMiddleView の loadNewer が、読み込みの世代ごとに立てて消す）を、保つしくみにつなぐ。
   const newerPressRef = useRef<NewerPress>({
     start: (gen) => {
-      setNewerNote(false)
+      setNewerNote(null)
       keepViewRef.current?.pressNewer(gen)
     },
     dropped: (gen) => keepViewRef.current?.newerDropped(gen) === true,
     beforeInsert: () => keepViewRef.current?.beforeNewerInsert(),
-    announceDropped: () => setNewerNote(true),
+    announceDropped: (listGen) => setNewerNote(listGen),
     clear: (gen) => keepViewRef.current?.clearNewer(gen),
   })
   // ---- 上を読んでいる間に一番下に足された、ほかの人の行を隠す（K10・Q-483・Q-484・Q-488） ----
@@ -545,6 +547,9 @@ export function MessagePane({
   // 「ここから未読」の線を、この通し番号より後の、ほかの人の最初のメッセージの前に引く。null は引かない。
   // 一度決めたら、この列を開いている間は動かさない（Q-159）。
   const [unreadLineAfter, setUnreadLineAfter] = useState<number | null>(null)
+  // 新着の線の候補（Q-463・K3b）：届いた時は「どこまで読んでいたか」を覚えるだけにし、線を引くかは、その行を描いたあとの
+  // 本当の位置（見ているか）で決める。隠している間（K10）は描くまで持ち越す。
+  const lineCandRef = useRef<number | null>(null)
   const { markRead, retryTick } = useUnread()
   // 今この列を「見ている」か（Q-152・K3）：枠が見えている（隠れた列は clientHeight が 0）・タブが見えている・
   // ブラウザの窓にフォーカスがある・本当の位置が一番下から READ_BAND_PX 未満（Q-437）。
@@ -942,11 +947,12 @@ export function MessagePane({
           if (messages.length > 0) {
             syncedSeqRef.current = messages[messages.length - 1].seq
             flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
-            // 見ていない間に、ほかの人のメッセージが届いた。線がまだなければ、自分が読んだところの後に引く（Q-159）。
-            if (parentId === null && countsUnreadRef.current && !isWatching()) {
+            // ほかの人のメッセージが届いた。線を引くかは描いたあとに決める（Q-463。decideUnreadLine）。ここでは
+            // 「自分が読んだところ」を候補として覚えるだけ（線が引かれた時の場所は、今までどおりその後＝Q-159）。
+            if (parentId === null && countsUnreadRef.current) {
               const base = readUpToRef.current
               if (messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
-                setUnreadLineAfter((prev) => prev ?? base)
+                lineCandRef.current = lineCandRef.current ?? base
               }
             }
           }
@@ -1025,7 +1031,7 @@ export function MessagePane({
         }, REFRESH_RETRY_STEPS_MS[step])
       }
     }
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, isWatching, user.id, stateRef, flags])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags])
 
   useEffect(() => {
     refreshNewRef.current = refreshNew
@@ -1415,7 +1421,10 @@ export function MessagePane({
   // 忘れるまでの間（PC が重いと長くなる）、入力欄が書けないまま・「送信」を押しても送らない（前の送信がまだあると見る）
   // ままになる（全体のテストの 1 回目で、まれに落ちていた。2026-12-19 に PC を重くして再現した）。
   const outboxKey = outbox?.clientKey ?? null
-  const delivered = outboxKey !== null && shownMessages !== null && shownMessages.some((m) => m.clientKey === outboxKey)
+  // 届いたかは、描いたかではなく一覧（サーバーの今）で見る。隠している（K10）・削除済みで描かない行でも、届いていれば片づける
+  // （描いた行だけで見ると、別のタブで消された自分の文が隠れたまま「送っています…」が残り、返事の失敗で「送れませんでした」になる。
+  // レビューの指摘 4）。自分の行（削除済みでない）が届けば、cut を進めて全部描く（Q-488）ので、薄い行と入れかわる。
+  const delivered = outboxKey !== null && messages !== null && messages.some((m) => m.clientKey === outboxKey)
   useLayoutEffect(() => {
     if (delivered && outboxKey !== null) {
       forgetSentMessage(user.id, place, outboxKey)
@@ -2764,6 +2773,30 @@ export function MessagePane({
     return false
   }
 
+  // 新着の線を決める（Q-463・K3b）：候補より後ろの、ほかの人の行が描かれていれば、その時の本当の位置で決める。
+  // 見ていなければ線を引き、見ていれば引かない（このあとの既読の確かめで、描いた行まで既読になる）。どちらでも候補は消す。
+  // 描かれていない（K10 で隠している）間は、候補を持ち越す。候補のあとに読んだ分は、線の場所から外す（読んだ所の後に引く）。
+  function decideUnreadLine() {
+    const cand = lineCandRef.current
+    if (cand === null || state.status !== 'ready') {
+      return
+    }
+    const base = Math.max(cand, readUpToRef.current)
+    const drawnUpTo = cutRef.current ?? Infinity
+    const drawnNew = state.messages.some((m) => m.seq > base && m.seq <= drawnUpTo && m.userId !== user.id && !m.deleted)
+    if (!drawnNew) {
+      // 読んだ所より後ろに、ほかの人の描いた行がない：隠しているなら持ち越す。もう読み終えていれば候補を消す。
+      if (!state.messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
+        lineCandRef.current = null
+      }
+      return
+    }
+    lineCandRef.current = null
+    if (!isWatching()) {
+      setUnreadLineAfter((prev) => prev ?? base)
+    }
+  }
+
   // 描き直したあと：新しい行も大きさを見張り、見ている物を保つ（一覧・薄いメッセージ・途中の印・頼み・隠れる/出る〔concealed〕が変わったとき。fixlist 11）。
   // 行は見えるかを計らずに全部見張る（行が多いと、描き直しのたびに全部の箱を計ることになるため）。
   useLayoutEffect(() => {
@@ -2778,7 +2811,9 @@ export function MessagePane({
       }
     }
     keepViewRef.current?.settle()
-    // 描く関数（hiding・syncCut）は描くたびに作り直すので、依存には入れない（中で読む値は、ここに並べたものから決まる）。
+    // 保つしくみが位置を決めたあとに、新着の線を決める（K5 → K3b の順。既読〔K3〕は、このあとの useEffect）。
+    decideUnreadLine()
+    // 描く関数（hiding・syncCut・decideUnreadLine）は描くたびに作り直すので、依存には入れない（中で読む値は、ここに並べたものから決まる）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, shownOutbox, viewVersion, concealed, cutState])
 
@@ -3179,6 +3214,8 @@ export function MessagePane({
 
   // 「新しいメッセージ ↓」を出すか：隠す間（cut がある）で、隠している後ろに削除済みでない行があり、枠が見えている。
   // {bottom} の頼みを待っている間は、もうすぐ一番下へ行くので出さない（fixlist 4）。
+  // 捨てた知らせを読むのは、知らせた時と同じ一覧のまま、途中を出している間だけ（レビューの指摘 3）。
+  const newerNoteShown = newerNote !== null && newerNote === flags.listGen && state.status === 'ready' && state.hasNewer
   const showNewNotice = cutState !== null && !quietCut && !concealed && !frameHidden && messages !== null && hasHiddenReal(messages, cutState)
 
   // 「最新のメッセージへ」（途中を出している間。入力欄・「参加する」のすぐ上。F-19）。
@@ -3762,7 +3799,7 @@ export function MessagePane({
       <div className="msg-new-wrap">
         <p role="status" className="visually-hidden">
           {showNewNotice ? '新しいメッセージがあります。' : ''}
-          {newerNote ? '読み込みをやめました。もう一度押せます' : ''}
+          {newerNoteShown ? '読み込みをやめました。もう一度押せます' : ''}
         </p>
         {showNewNotice && (
           <button

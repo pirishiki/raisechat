@@ -252,6 +252,10 @@ export function createKeepView(deps: KeepViewDeps) {
     setFollowing(false)
   }
 
+  // ブラウザーが端に寄せた（クランプ）か：次の 3 つがそろった時だけ。
+  //   ① 人の入力が最近ない（1 秒より前）＝人が動かしたのではない
+  //   ② 覚えた時より中身が縮んだ＝寄せられる理由がある
+  //   ③ 今、上か下の端にいる（0.5px は丸めの分）＝寄せられた先
   function isClamp(): boolean {
     return (
       now() - lastInput > INPUT_RECENT_MS &&
@@ -369,6 +373,8 @@ export function createKeepView(deps: KeepViewDeps) {
           // (d) 戻しきれたあと、部品が見えなくなったら選び直す。
           const r = use.el.getBoundingClientRect()
           const f = frame.getBoundingClientRect()
+          // 頼みで出した行（kept）は、枠の中に少しでも見えている間は保つ（移った先を人が動かすまで同じ所に）。
+          // ふつうの部品は「枠の上の端にかかっている行」なので、上の端から外れたら選び直す（上の端の行で覚える決まり）。
           const gone = rec.kept ? r.bottom <= f.top || r.top >= f.bottom : !(r.top <= f.top + 1 && f.top - 1 < r.bottom)
           if (gone) {
             needRepick = true
@@ -401,6 +407,7 @@ export function createKeepView(deps: KeepViewDeps) {
     ownMark = null
     const prev = lastKnown
     lastKnown = st
+    // 自分が書いた値（印）の出来事か：ブラウザーは小数の位置を丸めて返すので、1px 未満の差は自分の書き込みと見る。
     if (mark !== null && Math.abs(st - mark) < 1) {
       settle()
       return
@@ -468,6 +475,8 @@ export function createKeepView(deps: KeepViewDeps) {
     if (e.type === 'touchstart' || e.type === 'pointerdown') {
       lastInput = t
       const pt = (e as PointerEvent).pointerType
+      // 新しい入力にするのは：枠そのものを押した（＝スクロールバー。行の中の文やボタンを押しただけではスクロールしない）・
+      // 指・ペン（触れたら動かし始める）。マウスで行の中を押した・選んだだけは、スクロールの始まりにしない。
       if (e.target === frame || e.type === 'touchstart' || pt === 'touch' || pt === 'pen') {
         markNewInput()
       }

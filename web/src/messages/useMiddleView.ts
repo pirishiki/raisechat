@@ -24,7 +24,8 @@ export type NewerPress = {
   start: (gen: number) => void
   dropped: (gen: number) => boolean
   beforeInsert: () => void
-  announceDropped: () => void
+  // 捨てた知らせ。listGen：知らせた時の一覧の入れかえの回数（一覧が入れかわったら、その知らせはもう出さない）。
+  announceDropped: (listGen: number) => void
   clear: (gen: number) => void
 }
 
@@ -449,9 +450,11 @@ export function useMiddleLoads({
       }
       // 押したあとに人が動かし始めた（新しい入力に続いて自分のでない scroll）：返事は使わず、副作用も何も走らせない。
       // ボタンは押せる形に戻り、もう一度押すと同じ範囲を読み直す（抜けも二重もない。Q-487）。失敗の返事でも先にこれを見る。
-      if (newerPress.dropped(gen)) {
+      // ただし、待つ間に途中を出し終えた・世代が進んだ（「最新のメッセージへ」など）ときは、押せるボタンがもうないので
+      // 知らせない（下の「使わない」の道へ。レビューの指摘 2）。
+      if (flags.middle && flags.generation === gen && newerPress.dropped(gen)) {
         flags.endPage('newer', gen, 'idle')
-        newerPress.announceDropped()
+        newerPress.announceDropped(flags.listGen)
         return
       }
       // 待っている間に、最新を読み直した（読み直しの最中もふくむ。もう途中ではない）。この返事は使わない。
