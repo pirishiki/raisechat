@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pirishiki/raisechat/server/internal/lockorder"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
+	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -1064,9 +1064,7 @@ func TestEditAPINotifyAfterCommit(t *testing.T) {
 	h := edxNewHolder(t, `SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE`, e.pub)
 	ch := h.start(t, "編集", func() *httptest.ResponseRecorder { return edxEditBase(t, e, a, e.pub, m.ID, "直した", 0) })
 	edxWantNone(t, e, "確定する前", tab)
-	if err := h.tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	h.commit(t)
 	edxOK(t, edxRecv(t, "編集", ch), true)
 
 	// 知らせを受けた時点で、DB に確定している：その番号の 1 つ前から聞くと、その変化が入っている。
@@ -1136,62 +1134,79 @@ func TestEditAPINotifyNoneWhenNothingChanged(t *testing.T) {
 // | 削除とチャンネルの削除          | 削除が先           | 410 channel_deleted                                       | DB 5 ③ |
 // =====================================================================
 
+// edxHolder は、鍵を持つ tx（lockorder.Holder）と、始めた呼び出しの返事の札。
+// 始めた順に鍵を通るのは、lockorder の決まりを満たすときだけ（本体は internal/lockorder。L-85）。
 type edxHolder struct {
-	tx      pgx.Tx
-	pid     int
-	pool    *pgxpool.Pool
-	waiting int
+	lk   *lockorder.Holder
+	rets []<-chan struct{} // 始めた呼び出しが返ったら閉じる口（落とす前に、全部が返るのを待つ。テストが返事を受け取ったかに左右されない）
 }
 
 func edxNewHolder(t *testing.T, lockSQL string, args ...any) *edxHolder {
 	t.Helper()
 	ctx := context.Background()
-	pool := memLockPool(t)
-	tx, err := pool.Begin(ctx)
+	lk, err := lockorder.Open(ctx, testdb.URL(t), memLockPool(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	var pid int
-	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
+	h := &edxHolder{lk: lk}
+	t.Cleanup(func() { lk.Close(context.Background()) })
+	if _, err := lk.Tx.Exec(ctx, lockSQL, args...); err != nil {
+		h.fail(t, "鍵をかけられません: %v", err)
 	}
-	if _, err := tx.Exec(ctx, lockSQL, args...); err != nil {
-		t.Fatalf("鍵をかけられません: %v", err)
-	}
-	return &edxHolder{tx: tx, pid: pid, pool: pool}
+	return h
 }
 
-func (h *edxHolder) blocked(t *testing.T) int {
+// fail は、鍵を持つ tx を戻して、始めた呼び出しが全部返るのを待ってから落とす（呼び出しは t を使うので、
+// 返る前に落とすと、テストが終わったあとに t を使って panic になる。L-85）。
+func (h *edxHolder) fail(t *testing.T, format string, args ...any) {
 	t.Helper()
-	return wsCount(t, h.pool, `
-		WITH RECURSIVE chain(pid) AS (
-			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
-			UNION
-			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
-		) SELECT count(*) FROM chain`, h.pid)
+	h.lk.Close(context.Background())
+	lockorder.Drain(testwait.Context(t).Done(), h.rets...) // 見切り（合否ではない）まで
+	t.Fatalf(format, args...)
 }
 
-// start は、呼び出しを始め、その呼び出しが鍵を待ち始めたことが見えるまで待つ。
+// start は、呼び出しを始め、その呼び出しが鍵を待ち始めたことが見えるまで待つ。lockorder の決まりに外れたら落とす。
 func (h *edxHolder) start(t *testing.T, label string, run func() *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	h.waiting++
+	ctx := context.Background()
+	if err := h.lk.CanStart(); err != nil {
+		h.fail(t, "%s: %v", label, err)
+	}
 	ch := make(chan *httptest.ResponseRecorder, 1)
-	go func() { ch <- run() }()
+	ret := make(chan struct{})
+	h.rets = append(h.rets, ret)
+	go func() {
+		ch <- run()
+		close(ret)
+	}()
 	// 合否は時間で決めない（Q-268）。待ちが見えるまでくり返し見る。見切りは止まりつづけないためだけ。
 	until := time.Now().Add(testwait.GiveUp)
-	for h.blocked(t) < h.waiting {
+	for {
+		seen, err := h.lk.Seen(ctx)
+		if err != nil {
+			h.fail(t, "%s: %v", label, err)
+		}
+		if seen {
+			return ch
+		}
 		select {
 		case r := <-ch:
-			t.Fatalf("%s: 鍵を待つはずなのに、待たずに終わった（%d）", label, r.Code)
+			h.fail(t, "%s: 鍵を待つはずなのに、待たずに終わった（%d）", label, r.Code)
 		default:
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見えないまま見切り（%v。合否ではない）に来ました", label, testwait.GiveUp)
+			h.fail(t, "%s: 鍵を待つ状態が見えないまま見切り（%v。合否ではない）に来ました", label, testwait.GiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return ch
+}
+
+// commit は、lockorder の決まり (b) を確かめてから、鍵を持つ tx を確定する。
+func (h *edxHolder) commit(t *testing.T) {
+	t.Helper()
+	if err := h.lk.Commit(context.Background()); err != nil {
+		h.fail(t, "鍵を持つ tx を確定できません: %v", err)
+	}
 }
 
 func edxRecv(t *testing.T, label string, ch <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -1229,9 +1244,7 @@ func TestEditAPIOrderEditAndDelete(t *testing.T) {
 				chD = h.start(t, "削除", del)
 				chE = h.start(t, "編集", edit)
 			}
-			if err := h.tx.Commit(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			h.commit(t)
 			re, rd := edxRecv(t, "編集", chE), edxRecv(t, "削除", chD)
 			edxNoContent(t, rd, "削除")
 			if editFirst {
@@ -1253,12 +1266,10 @@ func TestEditAPIOrderOwnerDeleteAndTransfer(t *testing.T) {
 	m := edxSend(t, e, b, e.pub, "b の文")
 	h := edxNewHolder(t, `SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE`, e.wid)
 	ch := h.start(t, "オーナーの削除", func() *httptest.ResponseRecorder { return edxDelete(t, e, owner, e.pub, m.ID) })
-	if _, err := h.tx.Exec(context.Background(), `UPDATE workspaces SET owner_id = $1 WHERE id = $2`, a.id, e.wid); err != nil {
+	if _, err := h.lk.Tx.Exec(context.Background(), `UPDATE workspaces SET owner_id = $1 WHERE id = $2`, a.id, e.wid); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	h.commit(t)
 	wsWantError(t, edxRecv(t, "オーナーの削除", ch), http.StatusForbidden, "not_allowed")
 	edxWantUntouched(t, e, "譲るが先", e.pub, m.ID, edxRow{"b の文", false, false, 0}, 0)
 }
@@ -1269,9 +1280,7 @@ func TestEditAPIOrderEditAndKick(t *testing.T) {
 	m := edxSend(t, e, a, e.pub, "a の文")
 	h := edxNewHolder(t, `UPDATE workspace_members SET status = 'kicked' WHERE workspace_id = $1 AND user_id = $2`, e.wid, a.id)
 	ch := h.start(t, "編集", func() *httptest.ResponseRecorder { return edxEditBase(t, e, a, e.pub, m.ID, "キックと同時", 0) })
-	if err := h.tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	h.commit(t)
 	wsWantError(t, edxRecv(t, "編集", ch), http.StatusNotFound, "not_found")
 	edxWantUntouched(t, e, "キックが先", e.pub, m.ID, edxRow{"a の文", false, false, 0}, 0)
 }

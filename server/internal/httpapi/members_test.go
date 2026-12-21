@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/lockorder"
+	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -1894,17 +1896,21 @@ func TestMembersOrderedSameKeyCommittedWhileWaiting(t *testing.T) {
 //
 // memRace は、同時に送るだけで、どちらが先に鍵を取るかは運まかせ（t.Logf で見るだけでは、重なりが 0 回でも通ってしまう）。
 // ここでは、テストの DB に直接つないだまとまり（tx）で、決めた行に鍵をかけたまま、HTTP の呼び出しを 1 つずつ始め、
-// 「その呼び出しの DB のつなぎが鍵を待っている」ことを pg_stat_activity で確かめてから、tx を確定する。
+// 「その呼び出しの DB のつなぎが鍵を待っている」ことを pg_blocking_pids で確かめてから、tx を確定する。
 // 待ちが見切り（testwait）まで見えなければ、テストを落とす（重なりが 0 回なら合格にしない）。
-// 鍵を待つ呼び出しは、始めた順に並ぶ（行の鍵の待ちは、先に待った呼び出しが先に鍵を取る）ので、始める順が、鍵を取る順になる。
+// 始めた順に鍵を通るのは、lockorder の決まり（待つ step は 2 つまで・鍵を持つ tx が書きかえるなら 1 つまで・
+// 2 つ目は 1 つ目に止められている）を満たすときだけ。決まりとそのしくみの本体は internal/lockorder（L-85）。
+// 外れた呼び出しは、memOrdered が理由つきで落とす。
 
-// memLockPool は、鍵を持つ tx と待ちの確認に使う、テスト専用のつなぎ先の束（サーバーの束とは別。サーバー側のつなぎを食わないため）。
+// memLockPool は、待ちの確認に使う、テスト専用のつなぎ先の束（サーバーの束とは別。サーバー側のつなぎを食わないため）。
+// 鍵を持つ tx は、lockorder.Open が、その tx だけの新しいつなぎで開く。
 func memLockPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return newTestPool(t)
 }
 
-// memLockWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数。
+// memLockWaiters は、holderPid の tx がかけた鍵に、つながって待っているつなぎの数（待たないこと・待ちが 1 つ見えることを
+// 確かめる所が使う。順には頼らない。順を決めて流すのは memOrdered と internal/lockorder）。
 // DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
 func memLockWaiters(t *testing.T, pool *pgxpool.Pool, holderPid int) int {
 	t.Helper()
@@ -1926,50 +1932,76 @@ type memStep struct {
 
 // memOrdered は、lock で tx に鍵をかけさせ、steps を上から順に始め、waits のものは待ちが見えてから次へ進み、
 // beforeCommit（なくてもよい）で tx から書き込んでから確定し、全部の返事を、steps と同じ並びで返す。
+// lockorder の決まりに外れたら、落とす（3 つ目の待つ step は始めない。書きかえたのに 2 つ待っていたら確定しない）。
 func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pgx.Tx) error, steps []memStep, beforeCommit func(ctx context.Context, tx pgx.Tx) error) []*httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
 	pool := memLockPool(t)
-	tx, err := pool.Begin(ctx)
+	h, err := lockorder.Open(ctx, testdb.URL(t), pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 途中で落ちても、待っている呼び出しを解いて、テストが止まらないようにする。
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	var holderPid int
-	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPid); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock(ctx, tx); err != nil {
-		t.Fatalf("%s: 鍵をかけられません: %v", label, err)
-	}
+	t.Cleanup(func() { h.Close(context.Background()) })
 
 	res := make([]*httptest.ResponseRecorder, len(steps))
 	chans := make([]chan *httptest.ResponseRecorder, len(steps))
-	waiting := 0
+	// fail は、鍵を持つ tx を戻して、始めた呼び出しが全部返るのを待ってから落とす。
+	// 呼び出しは t を使うので、返る前に落とすと、テストが終わったあとに t を使って panic になる（L-85）。
+	fail := func(format string, args ...any) {
+		t.Helper()
+		h.Close(ctx)
+		var left []<-chan *httptest.ResponseRecorder
+		for _, ch := range chans {
+			if ch != nil {
+				left = append(left, ch)
+			}
+		}
+		lockorder.Drain(testwait.Context(t).Done(), left...) // 見切り（合否ではない）まで
+		t.Fatalf(format, args...)
+	}
+	if err := lock(ctx, h.Tx); err != nil {
+		fail("%s: 鍵をかけられません: %v", label, err)
+	}
+
 	for i, s := range steps {
+		if s.waits {
+			// 決まり (a)：3 つ目の待つ step は、始める前に断る。
+			if err := h.CanStart(); err != nil {
+				fail("%s: 「%s」: %v", label, s.name, err)
+			}
+		}
 		ch := make(chan *httptest.ResponseRecorder, 1)
 		chans[i] = ch
 		go func(run func() *httptest.ResponseRecorder) { ch <- run() }(s.run)
 		if s.waits {
-			waiting++
 			// 合否は時間で決めない（Q-268）。待ちが見えるまでくり返し見る。見切りは止まりつづけないためだけ。
 			until := time.Now().Add(testwait.GiveUp)
-			for memLockWaiters(t, pool, holderPid) < waiting {
+			for {
+				// 決まり (c)(d)：見えた待ちが、この step のつなぎ 1 つで、2 つ目なら 1 つ目に止められているか。
+				seen, err := h.Seen(ctx)
+				if err != nil {
+					fail("%s: 「%s」: %v", label, s.name, err)
+				}
+				if seen {
+					break
+				}
 				if time.Now().After(until) {
-					t.Fatalf("%s: 「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（重なりが起きていない）", label, s.name, testwait.GiveUp)
+					fail("%s: 「%s」が鍵を待つのが見えないまま見切り（%v。合否ではない）に来ました（重なりが起きていない）", label, s.name, testwait.GiveUp)
 				}
 				// 呼び出しが先に終わった＝待たずに終わった（鍵を取っていない）。待ちが見えるのを待たず、すぐ落とす。
 				select {
 				case r := <-ch:
-					t.Fatalf("%s: 「%s」は鍵を待つはずなのに、待ちが見える前にもう返事が出ました（%d）", label, s.name, r.Code)
+					chans[i] = nil
+					fail("%s: 「%s」は鍵を待つはずなのに、待ちが見える前にもう返事が出ました（%d）", label, s.name, r.Code)
 				default:
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
 			select {
 			case r := <-ch:
-				t.Fatalf("%s: 「%s」は鍵を待つはずなのに、もう返事が出ました（%d）", label, s.name, r.Code)
+				chans[i] = nil
+				fail("%s: 「%s」は鍵を待つはずなのに、もう返事が出ました（%d）", label, s.name, r.Code)
 			default:
 			}
 			continue
@@ -1978,16 +2010,17 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		case res[i] = <-ch:
 			chans[i] = nil
 		case <-testwait.After(): // 見切り（合否ではない）
-			t.Fatalf("%s: 「%s」は鍵に関係なく終わるはずなのに、見切り（%v。合否ではない）まで終わりません", label, s.name, testwait.GiveUp)
+			fail("%s: 「%s」は鍵に関係なく終わるはずなのに、見切り（%v。合否ではない）まで終わりません", label, s.name, testwait.GiveUp)
 		}
 	}
 	if beforeCommit != nil {
-		if err := beforeCommit(ctx, tx); err != nil {
-			t.Fatalf("%s: tx の書き込みに失敗: %v", label, err)
+		if err := beforeCommit(ctx, h.Tx); err != nil {
+			fail("%s: tx の書き込みに失敗: %v", label, err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("%s: tx を確定できません: %v", label, err)
+	// 決まり (b)：書きかえたのに 2 つ待っていたら、確定しない。
+	if err := h.Commit(ctx); err != nil {
+		fail("%s: tx を確定できません: %v", label, err)
 	}
 	for i, ch := range chans {
 		if ch == nil {
@@ -1995,8 +2028,10 @@ func memOrdered(t *testing.T, label string, lock func(ctx context.Context, tx pg
 		}
 		select {
 		case res[i] = <-ch:
+			chans[i] = nil
 		case <-testwait.After(): // 見切り（合否ではない）
-			t.Fatalf("%s: 「%s」が、鍵を渡したあとも見切り（%v。合否ではない）まで終わりません", label, steps[i].name, testwait.GiveUp)
+			// 残りの呼び出しも、返るのを待ってから落とす（fail）。
+			fail("%s: 「%s」が、鍵を渡したあとも見切り（%v。合否ではない）まで終わりません", label, steps[i].name, testwait.GiveUp)
 		}
 		if res[i].Code >= 500 {
 			t.Errorf("%s: 「%s」の返事が %d（サーバーの失敗）: %s", label, steps[i].name, res[i].Code, res[i].Body.String())

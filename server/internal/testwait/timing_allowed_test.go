@@ -104,17 +104,19 @@ var timingAllowed = []timingAllow{
 	{"internal/invite/service_test.go", "TestScene1CreateAndList", "add", 1, reasonDateValue + "。リンクの期限が「作る前の時刻＋7 日」の前後 2 分以内かを見る（DB の時計と手元の時計のずれの分。期限の値の確かめで、速さの上限ではない）"},
 	{"internal/invite/service_review_test.go", "waitLocked", "sleep", 1, reasonPollGap},
 
+	// --- lockorder（L-85：鍵の順を決める道具の共通の部品） ---
+	{"internal/lockorder/lockorder_test.go", "loWaitSeen", "sleep", 1, reasonPollGap},
+	{"internal/lockorder/lockorder_test.go", "TestLoTwoConnsForOneStepRefused", "sleep", 1, reasonPollGap + "。2 つの待ちが見えるまで"},
 	// --- membership ---
 	{"internal/membership/membership_test.go", "TestStatusAndKickedAt", "add", 1, reasonDateValue + "。キックされた日時（1 時間前）を作って DB に入れる"},
 	{"internal/membership/membership_test.go", "holder.noWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
 	{"internal/membership/membership_test.go", "holder.waitBlocked", "sleep", 1, reasonPollGap},
 
 	// --- message ---
-	{"internal/message/attachment_scene_test.go", "atcWaitBlocked", "sleep", 1, reasonPollGap},
 	{"internal/message/cleanup_lease_test.go", "TestCleanupLoopRunsAtStart", "sleep", 1, reasonPollGap + "（起動したら片づけが動くまで。見切りは testwait）"},
 	{"internal/message/dm_send_test.go", "dmsWaitFor", "sleep", 1, reasonPollGap},
 	{"internal/message/edit_scene_test.go", "edHolder.noWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
-	{"internal/message/edit_scene_test.go", "edHolder.start", "sleep", 1, reasonPollGap},
+	{"internal/message/edit_scene_test.go", "edHolder.waitSeen", "sleep", 1, reasonPollGap + "。start と atcStart が使う（L-85）"},
 	{"internal/message/public_test.go", "TestPubSendWhileDeleting", "sleep", 1, reasonPollGap + "（5 件入るまで。見切りは testwait）"},
 	{"internal/message/public_test.go", "TestPubSendWhileLeaving", "sleep", 1, reasonPollGap + "（5 件入るまで。見切りは testwait）"},
 	{"internal/message/service_review_test.go", "TestSendGoesThroughWhenKickIsRolledBack", "sleep", 1, reasonPollGap},

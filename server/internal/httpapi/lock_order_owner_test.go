@@ -24,7 +24,7 @@ import (
 //
 // 順番の作り方：テスト用のつなぎ（holder）で workspaces の行に FOR NO KEY UPDATE の鍵を持たせたまま、
 // 本物の HTTP の呼び出しを、決めた順に 1 つずつ始める。それぞれが鍵を待っていること（pg_blocking_pids）を見てから次を始めるので、
-// 始めた順＝鍵を取る順になる。holder を確定すると、先に始めたほうから進む。
+// 始めた順＝鍵を取る順になる（internal/lockorder の決まりを満たすときだけ。L-85）。holder を確定すると、先に始めたほうから進む。
 // 結果は返事だけでなく、DB の行（owner_id・deleted_at・revoked_at・行の数・conversation_members・status）まで確かめる。
 // 道具は memOrdered・memLockWorkspace・memEnv など、同じパッケージの members_test.go のものを使う。
 // このファイルで足す名前は lkw で始める。
