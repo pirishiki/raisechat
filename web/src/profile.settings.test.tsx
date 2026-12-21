@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { hangUntilAbort, networkDown, server500, settle } from './test/editWorld.tsx'
 import { browserBack, currentLocation, renderApp } from './test/helpers.tsx'
 import {
@@ -363,14 +364,24 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
   it('[S11c] 20 秒たっても返事がなければ、届かなかったものとして扱う（押せないまま止まらない）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
-    s.w.on(SAVE, hangUntilAbort)
+    // 保存を送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    s.w.on(SAVE, freezing(hangUntilAbort))
     fireEvent.change(nameBox(), { target: { value: '新しい名前' } })
-    fireEvent.click(saveButton())
-    await within(section()).findByRole('button', { name: T.SAVING })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 100)
+    const clock = await freezeWhen(async () => {
+      fireEvent.click(saveButton())
+      await within(section()).findByRole('button', { name: T.SAVING })
     })
-    expect(await within(section()).findByText(T.SAVE_NETWORK)).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    expect(within(section()).getByRole('button', { name: T.SAVING })).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで、もう届かなかった形になっている（時計を戻す前に見る）。
+    expect(within(section()).getByText(T.SAVE_NETWORK)).toBeInTheDocument()
+    clock.resume()
     expect(saveButton()).toBeInTheDocument()
     expect(isInert(saveButton())).toBe(false)
     expect(nameBox()).toHaveValue('新しい名前')

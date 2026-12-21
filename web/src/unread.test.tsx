@@ -1,6 +1,8 @@
 import { act, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, pending, type Handler } from './test/helpers.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { UNREAD_RETRY_STEPS_MS } from './unread/context.ts'
 import {
   advance,
   channelNav,
@@ -411,27 +413,30 @@ describe('未読の読み直しが失敗したとき（F-41「数え方」）', 
     await waitFor(() => expect(document.title).toBe('(3) RaiseChat'))
     const base = w.unreadCalls()
 
-    // ここから、サーバーが失敗し続ける。
+    // ここから、サーバーが失敗し続ける。最初の失敗で製品が 2 秒の待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。
     w.unreadHandler = failure
-    push({ type: 'message', workspace_id: 4, conversation_id: 30, seq: 1 })
-    await waitFor(() => expect(w.unreadCalls()).toBe(base + 1))
+    const clock = await freezeWhen(async () => {
+      push({ type: 'message', workspace_id: 4, conversation_id: 30, seq: 1 })
+      await waitFor(() => expect(w.unreadCalls()).toBe(base + 1))
+    }, { timer: UNREAD_RETRY_STEPS_MS[0], site: 'UnreadProvider.tsx' })
 
     // 失敗のあいだも、前の印はそのまま。
     expect(within(channelNav()).getByRole('link', { name: /random（未読あり）$/ })).toHaveClass('ws-unread')
     expect(within(dmNav()).getByRole('link', { name: '鈴木 次郎（未読 3 件）' })).toBeInTheDocument()
     expect(document.title).toBe('(3) RaiseChat')
 
-    // 2 秒たつ前は、まだ聞かない。2 秒をこえたら、もう一度聞く。
-    await advance(1000)
+    // 2 秒の 1ms 前は、まだ聞かない。2 秒ちょうどで、もう一度聞く。
+    await advance(clock.left(UNREAD_RETRY_STEPS_MS[0]) - 1)
     expect(w.unreadCalls()).toBe(base + 1)
-    await advance(1200)
-    await waitFor(() => expect(w.unreadCalls()).toBe(base + 2))
+    await advance(1)
+    expect(w.unreadCalls()).toBe(base + 2)
 
     // 続けて失敗すると、次は 4 秒あける。
-    await advance(3000)
+    await advance(UNREAD_RETRY_STEPS_MS[1] - 1)
     expect(w.unreadCalls()).toBe(base + 2)
-    await advance(1200)
-    await waitFor(() => expect(w.unreadCalls()).toBe(base + 3))
+    await advance(1)
+    expect(w.unreadCalls()).toBe(base + 3)
+    clock.resume()
     expect(within(channelNav()).getByRole('link', { name: /random（未読あり）$/ })).toHaveClass('ws-unread')
 
     // 直ったら、今の中身に替わり、もう聞かない。

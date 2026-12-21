@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { at, connect, findBox, jiroUser, mk, push, settle, type WMsg } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
+import { RETRY_DELAYS_MS } from './lib/roster.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
 import {
   T,
   jiro2P,
@@ -189,11 +191,24 @@ describe('profile の知らせ（F-03「すぐ届く知らせ」・2.1・Q-199�
       delete s.w.overrides['GET /api/users/profiles?ids=2']
       return json(401, { code: 'unauthorized', message: 'ログインしてください' })
     })
-    push(profileNotice(2))
-    await waitFor(() => expect(calls).toBe(1))
+    const reads0 = s.reads.length
+    // 401 のあと、製品が読み直しの待ちを置いた瞬間に印をつけ、待ちのちょうど前後で見る（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      push(profileNotice(2))
+      await waitFor(() => expect(calls).toBe(1))
+    }, { timer: RETRY_DELAYS_MS[0], site: 'roster.tsx' })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000)
+      await vi.advanceTimersByTimeAsync(clock.left(RETRY_DELAYS_MS[0]) - 1)
     })
+    // 待ちの 1ms 前は、まだ読み直さない（早く読み直す作りを見逃さない）。
+    expect(s.reads.length).toBe(reads0)
+    expect(nameButton('次郎改')).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 待ちちょうどで、読み直す（時計を戻す前に見る）。
+    expect(s.reads.length).toBe(reads0 + 1)
+    clock.resume()
     await waitName('次郎改')
   })
 })

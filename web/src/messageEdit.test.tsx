@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import {
   DELETE,
@@ -480,15 +481,28 @@ describe('保存できなかったとき（F-13「画面に出す文」・C-05�
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const w = await open()
     let attempt = 0
-    w.on('POST /api/workspaces/3/conversations/7/messages/2/edit', (body, signal) => (++attempt === 1 ? hangUntilAbort(body, signal) : undefined))
+    w.on('POST /api/workspaces/3/conversations/7/messages/2/edit', (body, signal) => (++attempt === 1 ? freezing(hangUntilAbort)(body, signal) : undefined))
 
     const row = rowWith('本文2')
     const box = await startEdit(user, row)
     await replaceText(user, box, '返事がない文')
-    await user.click(saveButton(row))
-    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    // 保存を送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    const clock = await freezeWhen(async () => {
+      await user.click(saveButton(row))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    // 20 秒の 1ms 前は、まだ失敗を出さない（20 秒より早く切れる作りを見逃さない）。
+    expect(screen.queryByText(T.SAVE_FAILED)).not.toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで失敗を出す（時計を戻す前に見る）。
+    expect(screen.getByText(T.SAVE_FAILED)).toBeInTheDocument()
+    clock.resume()
 
-    expect(await screen.findByText(T.SAVE_FAILED)).toBeInTheDocument()
     expect(box).toHaveValue('返事がない文')
     await user.click(saveButton(row))
     expect(await findRowWith('返事がない文')).toHaveTextContent(T.EDITED)
@@ -775,13 +789,24 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const w = await open()
     let attempt = 0
-    w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', (body, signal) => (++attempt === 1 ? hangUntilAbort(body, signal) : undefined))
+    w.on('POST /api/workspaces/3/conversations/7/messages/2/delete', (body, signal) => (++attempt === 1 ? freezing(hangUntilAbort)(body, signal) : undefined))
 
     const dialog = await openConfirm(user, rowWith('本文2'))
-    await user.click(within(dialog).getByRole('button', { name: '削除する' }))
-    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
-
-    expect(await within(dialog).findByText(T.DELETE_FAILED)).toBeInTheDocument()
+    // 削除を送った瞬間に印をつけ、20 秒のちょうど前後で見る（上の保存と同じ形）。
+    const clock = await freezeWhen(async () => {
+      await user.click(within(dialog).getByRole('button', { name: '削除する' }))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    // 20 秒の 1ms 前は、まだ失敗を出さない。
+    expect(within(dialog).queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで失敗を出す（時計を戻す前に見る）。
+    expect(within(dialog).getByText(T.DELETE_FAILED)).toBeInTheDocument()
+    clock.resume()
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }))
     await expectSeqs([1, 3])
   })

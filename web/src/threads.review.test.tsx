@@ -5,6 +5,7 @@ import { resetOutboxInFlight } from './messages/outbox.ts'
 import { connect, networkDown, push, server500 } from './test/editWorld.tsx'
 import { allowFocusLoss } from './test/focusWatch.ts'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
 import { jumpTo, pressBack } from './test/LocationProbe.tsx'
 import {
   T,
@@ -529,24 +530,49 @@ describe('RV-8 閉じたスレッドの文が隠れたままにならない・�
     const w = await open()
     await draftThenClose(user, '聞き直しが増えない書きかけ')
     let n = 0
-    w.on(REPLIES_2, (b, s) => {
+    // 最初の確かめの失敗は、本流の行が出るまで返さずにおく（失敗の瞬間からスレッドを開いて閉じ終えるまでを、
+    // 止めたまま行うため。読み込みの途中で止めると、読み込みの 1ms 以上の待ちが流れずに止まる）。
+    let release: () => void = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    w.on(REPLIES_2, async (b, s) => {
       n++
+      if (n === 1) {
+        await firstHeld
+        // 最初の確かめが失敗した瞬間に印をつける（画面設計書 5・L-73）。
+        freezeNow()
+      }
       return networkDown(b, s)
     })
     // 開いたときの確かめが聞けず、聞き直しを待つ（1 本目）。
     await reloadAt('/w/3/c/7')
     await waitFor(() => expect(n).toBe(1))
-    // 待っている間に、スレッドを開いて閉じる（閉じたときに、同じ親をもう一度確かめる）。
-    await openThread(user, mainRowWith('本文2'))
-    await closeThread(user)
-    await settle()
+    const row = await waitFor(() => mainRowWith('本文2'))
+    // 失敗を返す。手順はすぐ終わり、印がついた瞬間に止まる（印から止めるまでに時間がたたない）。
+    const clock = await freezeWhen(async () => {
+      release()
+    })
+    // 待っている間に、止めたまま、スレッドを開いて閉じる（閉じたときに、同じ親をもう一度確かめる）。
+    // 止めないと、開いて閉じる間に本物の時間で 2 秒が過ぎ、待っていた 1 本目が先に動いてしまう。
+    await clock.run(async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await openThread(user, row)
+      await closeThread(user)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    })
     const before = n
 
     // 最初の聞き直しの間（2 秒）を過ぎても、聞くのは 1 回だけ（待っていた 1 本目はやめている）。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_100)
+      await vi.advanceTimersByTimeAsync(clock.left(2_100))
     })
     expect(n - before).toBe(1)
+    clock.resume()
   })
 
   it('RV-8g 確かめが、聞き直しても変わらない断り（403）だった：聞き直さない。枠も出ない', async () => {

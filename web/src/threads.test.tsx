@@ -6,6 +6,7 @@ import { resetOutboxInFlight } from './messages/outbox.ts'
 import { at, ch, connect, hangUntilAbort, networkDown, push, server500, stubNarrowScreen } from './test/editWorld.tsx'
 import { browserBack, currentLocation, json, pending, renderApp } from './test/helpers.tsx'
 import { pressBack } from './test/LocationProbe.tsx'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
   DELETE,
   EDIT,
@@ -764,16 +765,27 @@ describe('SND：返信を送る', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const w = await open({ messages: trange(1, 3) })
-    w.on(POST_KEY, hangUntilAbort)
+    // 送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    w.on(POST_KEY, freezing(hangUntilAbort))
     await openOf(user)
-    await sendReply(user, '返事がない返信')
-    expect(within(await within(threadColumn()).findByRole('listitem', { name: '送信中のメッセージ' })).getByText(T.SENDING)).toBeInTheDocument()
+    const sending = () => within(within(threadColumn()).getByRole('listitem', { name: '送信中のメッセージ' })).getByText(T.SENDING)
+    const clock = await freezeWhen(async () => {
+      await sendReply(user, '返事がない返信')
+      await within(threadColumn()).findByRole('listitem', { name: '送信中のメッセージ' })
+    })
+    expect(sending()).toBeInTheDocument()
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
     })
-
-    await waitFor(() => expect(within(thinInThread()).getByRole('alert')).toHaveTextContent(T.FAILED))
+    expect(sending()).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで、もう送れなかった形になっている（時計を戻す前に見る）。
+    expect(within(thinInThread()).getByRole('alert')).toHaveTextContent(T.FAILED)
+    clock.resume()
   })
 
   it('SND-11 「もう一度送る」は、同じ合言葉・同じ本文・同じ返信先で送る。表示は「送っています…」に戻り、2 回押しても送るのは 1 回（合計 2 回）', async () => {

@@ -20,7 +20,7 @@ export type RosterEntry = Profile
 // 1 回に読む人数の上限（サーバーの決まり）。
 const BATCH = 100
 // 読み直しの間隔（失敗したとき）。
-const RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000]
+export const RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000]
 
 export class Roster {
   private entries = new Map<number, RosterEntry>()

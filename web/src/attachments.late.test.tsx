@@ -2,7 +2,9 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setExpectedUser } from './api/client.ts'
+import { UPLOAD_STALL_MS } from './api/attachments.ts'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { freezeWhen } from './test/frozenOpen.ts'
 import { FakeXHR, file, makeAttachWorld, previewOf, queryPreview, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
 import { findBox } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
@@ -65,13 +67,24 @@ it('[L2] 送り終えたあと 30 秒返事がなく失敗にしたあとで成�
   selectFiles([file('slow.png', 'image/png')])
   await waitUploads(1)
   const x = aw.xhrs()[0] as FakeXHR
-  sentAll(x)
+  // 送り終えた瞬間に、製品が「30 秒進まない」の待ちを置き直す（rearm）。その瞬間に印をつけ、30 秒のちょうど前後で見る
+  // （画面設計書 5・L-73・Q-563。送り始めの待ちは印の前に置かれているので、見張りに入らない）。
+  const clock = await freezeWhen(async () => {
+    sentAll(x)
+  }, { timer: UPLOAD_STALL_MS, site: 'attachments.ts' })
 
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(31_000)
+    await vi.advanceTimersByTimeAsync(clock.left(UPLOAD_STALL_MS) - 1)
   })
-  expect(await screen.findByRole('button', { name: 'slow.png をもう一度アップロード' })).toBeInTheDocument()
+  // 30 秒の 1ms 前は、まだ失敗にしない（30 秒より早く切れる作りを見逃さない）。
+  expect(screen.queryByRole('button', { name: 'slow.png をもう一度アップロード' })).toBeNull()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  // 30 秒ちょうどで失敗にする（時計を戻す前に見る）。返事は捨てない。
+  expect(screen.getByRole('button', { name: 'slow.png をもう一度アップロード' })).toBeInTheDocument()
   expect(x.aborted).toBe(false)
+  clock.resume()
 
   const a = aw.finish(x)
 

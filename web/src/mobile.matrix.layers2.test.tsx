@@ -2,6 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { realArmTime } from './test/armTime.ts'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { ARM_MS } from './lib/useArmed.ts'
 import { currentLocation, json, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { FakeXHR, file, installBrowserStubs, previewNames, selectFiles, fileInput, uploadCount, T } from './test/attachWorld.tsx'
 import {
@@ -1073,54 +1075,66 @@ describe('4.8 重なりの表の続き：ログアウトの確かめ（S-08 の�
 describe('2 章 Q-316（0.5 秒の決まり）：ログアウトの確かめ（S-08）とその他', () => {
   // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
   realArmTime()
-  it('ログアウトの確かめ（S-08） × 2 回押し（開いてから 0.5 秒の少し前）：「ログアウトする」の押しを受けない', async () => {
+  // 製品が 0.5 秒の待ちを置いた瞬間（開いた瞬間）に印をつけて、境目のちょうど前後（ARM_MS − 1 と ARM_MS）で押す（L-73・Q-557・Q-563）。
+  it('ログアウトの確かめ（S-08） × 2 回押し（開いてから 0.5 秒の 1ms 前）：「ログアウトする」の押しを受けない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openLogoutS08()
-    await vi.advanceTimersByTimeAsync(300)
+    const clock = await freezeWhen(() => openLogoutS08(), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS) - 1)
     fireEvent.click(screen.getByRole('button', { name: 'ログアウトする' }))
+    clock.resume()
     await vi.advanceTimersByTimeAsync(30)
     expect(countPosts(/\/api\/logout$/)).toBe(0)
   })
 
   it('ログアウトの確かめ（S-08） × 2 回押し（開いてから 0.5 秒ちょうど）：「ログアウトする」の押しを受ける', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openLogoutS08()
-    await vi.advanceTimersByTimeAsync(500)
+    const clock = await freezeWhen(() => openLogoutS08(), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS))
     fireEvent.click(screen.getByRole('button', { name: 'ログアウトする' }))
+    clock.resume()
     await waitFor(() => expect(countPosts(/\/api\/logout$/)).toBe(1))
   })
 
-  it('S-08 保存していない変更の確かめ × 2 回押し（開いてから 0.5 秒の少し前）：「移る」の押しを受けない', async () => {
+  it('S-08 保存していない変更の確かめ × 2 回押し（開いてから 0.5 秒の 1ms 前）：「移る」の押しを受けない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openDirty()
-    await vi.advanceTimersByTimeAsync(300)
+    const clock = await freezeWhen(() => openDirty(), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS) - 1)
     fireEvent.click(screen.getByRole('button', { name: '移る' }))
+    clock.resume()
     await vi.advanceTimersByTimeAsync(30)
-    await waitFor(() => expect(currentLocation()).toBe('/me'))
+    // 「まだ移っていない」は waitFor で見ない（移る途中でも、最初の 1 回で通ってしまう）。行き先に移っていないことを
+    // その場で見て（Q-269 の .not. の形）、時間がたっても移らず、確かめが開いたまま（押しを受けていない）ことも見る。
+    expect(currentLocation()).not.toBe('/w/3/c/9')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(currentLocation()).not.toBe('/w/3/c/9')
+    expect(screen.getByRole('button', { name: '移る' })).toBeInTheDocument()
   })
 
   it('S-08 保存していない変更の確かめ × 2 回押し（開いてから 0.5 秒ちょうど）：「移る」の押しを受ける', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openDirty()
-    await vi.advanceTimersByTimeAsync(500)
+    const clock = await freezeWhen(() => openDirty(), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS))
     fireEvent.click(screen.getByRole('button', { name: '移る' }))
+    clock.resume()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/9'))
   })
 
-  it('@channel の確かめ（本流） × 2 回押し（開いてから 0.5 秒の少し前）：「送る」の押しを受けない', async () => {
+  it('@channel の確かめ（本流） × 2 回押し（開いてから 0.5 秒の 1ms 前）：「送る」の押しを受けない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openLay(chMain)
-    await vi.advanceTimersByTimeAsync(300)
+    const clock = await freezeWhen(() => openLay(chMain), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS) - 1)
     fireEvent.click(within(screen.getByRole('group', { name: GROUP })).getByRole('button', { name: '送る' }))
+    clock.resume()
     await vi.advanceTimersByTimeAsync(30)
     expect(countPosts(/\/messages$/)).toBe(0)
   })
 
   it('@channel の確かめ（本流） × 2 回押し（開いてから 0.5 秒ちょうど）：「送る」の押しを受ける', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openLay(chMain)
-    await vi.advanceTimersByTimeAsync(500)
+    const clock = await freezeWhen(() => openLay(chMain), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS))
     fireEvent.click(within(screen.getByRole('group', { name: GROUP })).getByRole('button', { name: '送る' }))
+    clock.resume()
     await waitFor(() => expect(countPosts(/\/messages$/)).toBe(1))
   })
 })

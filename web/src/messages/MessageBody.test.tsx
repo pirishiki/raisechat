@@ -1,6 +1,29 @@
 import { render } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MessageBody } from './MessageBody.tsx'
+
+// 本文を読んだ回数を数える（Q-559）。MessageBody は、覚えがない本文のときだけ react-markdown の Markdown を
+// 関数として呼んで読む（覚えがあれば呼ばない）。中身は本物のまま、呼ばれた回数と本文だけを控える。
+const parsed = vi.hoisted(() => ({ bodies: [] as string[] }))
+vi.mock('react-markdown', async (importOriginal) => {
+  const real = await importOriginal<typeof import('react-markdown')>()
+  return {
+    ...real,
+    default: (options: Parameters<typeof real.default>[0]) => {
+      parsed.bodies.push(String(options.children ?? ''))
+      return real.default(options)
+    },
+  }
+})
+
+// このテストが使った CPU 時間（ミリ秒。Q-560）。経過時間と違い、CI が混んでほかの仕事を待たされた分は入らない。
+// 数えるのはこのプロセス全体（テストは 1 ファイルずつ別のプロセスで動く。vitest の forks）。
+function cpuMs(run: () => void): number {
+  const before = process.cpuUsage()
+  run()
+  const used = process.cpuUsage(before)
+  return (used.user + used.system) / 1000
+}
 import { bodyCacheSize } from '../lib/bodyCache.ts'
 import { logoutMarkKey, resetTabGuard } from '../lib/tabGuard.ts'
 import { consumeLogoutMark, forgetUserInTab } from '../lib/tabMemory.ts'
@@ -460,13 +483,14 @@ describe('メッセージ本文のマークダウン（F-15）', () => {
 
   // ---- 質問 13：深い入れ子・長い文（Q-106） ----
   describe('13. 深い入れ子・長い文（Q-106）', () => {
-    // 例外を投げず、3 秒以内に終わり、入れ子が 10 段をこえない。
+    // 例外を投げず、CPU 時間で 3 秒以内に終わり（Q-560）、入れ子が 10 段をこえない。
     function heavy(body: string) {
-      const started = performance.now()
-      const result = show(body)
-      const elapsed = performance.now() - started
-      expect(elapsed).toBeLessThan(3000)
-      return result
+      let result: ReturnType<typeof show> | undefined
+      const used = cpuMs(() => {
+        result = show(body)
+      })
+      expect(used, `CPU 時間 ${used}ms`).toBeLessThan(3000)
+      return result!
     }
 
     it('13-1 > を 4,000 個並べた行', () => {
@@ -797,33 +821,37 @@ describe('メッセージ本文のマークダウン（F-15）', () => {
       expect(root.textContent).toBe(body)
     })
 
-    it('E-4 4,000 文字以内の重い本文を 50 件並べても、合計 5 秒以内', () => {
+    it('E-4 4,000 文字以内の重い本文を 50 件並べても、CPU 時間で合計 5 秒以内（Q-560）', () => {
       const heavies = ['- '.repeat(2000), 'a_*'.repeat(1333), '> - '.repeat(1000), '1. '.repeat(1300)]
       const bodies = Array.from({ length: 50 }, (_, i) => heavies[i % 4] + (i % 4 === 1 ? '' : ''))
       for (const b of bodies) expect(b.length).toBeLessThanOrEqual(4000)
-      const started = performance.now()
-      render(
-        <ul>
-          {bodies.map((b, i) => (
-            <li key={i}>
-              <MessageBody body={b} />
-            </li>
-          ))}
-        </ul>,
-      )
-      expect(performance.now() - started).toBeLessThan(5000)
+      const used = cpuMs(() => {
+        render(
+          <ul>
+            {bodies.map((b, i) => (
+              <li key={i}>
+                <MessageBody body={b} />
+              </li>
+            ))}
+          </ul>,
+        )
+      })
+      expect(used, `CPU 時間 ${used}ms`).toBeLessThan(5000)
     })
 
-    it('E-5 同じ本文の 2 回目の render は、1 回目より速い（1/2 以下、または十分に短い）', () => {
+    it('E-5 同じ本文の 2 回目は、読み直さない（覚えた結果を使う。Q-106・Q-559）', () => {
+      // 前のテストの覚えに当たらないよう、このテストだけの本文にする。
       const body = '> - '.repeat(900) + '一意' + Math.random()
-      const t0 = performance.now()
+      parsed.bodies.length = 0
       const first = show(body)
-      const t1 = performance.now() - t0
+      // 1 回目は読む（読まずに文字のまま出す形だと、2 回目の確かめが意味を持たないので、ここで止める）。
+      const firstReads = parsed.bodies.length
+      expect(firstReads, '1 回目に本文を読んでいない').toBeGreaterThan(0)
       first.container.remove()
-      const t2s = performance.now()
-      show(body)
-      const t2 = performance.now() - t2s
-      expect(t2 <= t1 / 2 || t2 < 30, `1 回目 ${t1}ms・2 回目 ${t2}ms`).toBe(true)
+      const second = show(body)
+      expect(parsed.bodies.length, '2 回目に本文を読み直した').toBe(firstReads)
+      // 覚えた結果でも、見える中身は 1 回目と同じ。
+      expect(second.root.innerHTML).toBe(first.root.innerHTML)
     })
   })
 

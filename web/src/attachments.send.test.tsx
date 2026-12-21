@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
-import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { resetAttachmentUploadsForTest, VIDEO_MEASURE_WAIT_MS } from './lib/attachmentUploads.ts'
+import { UPLOAD_STALL_MS } from './api/attachments.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import {
   FakeXHR,
@@ -149,13 +151,22 @@ describe('種類・大きさ・縦横・個数（F-16）', () => {
   it('[A4] 動画の縦横が 5 秒たっても測れないときは、待たずに、縦横なしでアップロードを始める（「最大 5 秒待つ」）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const aw = await open()
-    selectFiles([file('slow.mp4', 'video/mp4')])
-    await waitFor(() => expect(aw.pendingVideos()).toBeGreaterThan(0))
+    // 製品が 5 秒の待ちを置いた瞬間に印をつけ、5 秒のちょうど前後で見る（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      selectFiles([file('slow.mp4', 'video/mp4')])
+      await waitFor(() => expect(aw.pendingVideos()).toBeGreaterThan(0))
+    }, { timer: VIDEO_MEASURE_WAIT_MS, site: 'attachmentUploads.ts' })
     expect(aw.xhrs()).toHaveLength(0)
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_100)
+      await vi.advanceTimersByTimeAsync(clock.left(VIDEO_MEASURE_WAIT_MS) - 1)
     })
+    expect(aw.xhrs()).toHaveLength(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(aw.xhrs()).toHaveLength(1)
+    clock.resume()
 
     await waitUploads(1)
     const x = aw.xhrs()[0] as FakeXHR
@@ -585,23 +596,29 @@ describe('アップロードの失敗と「もう一度」（F-16「アップロ
   it('[E3] 30 秒のあいだ少しも進まないと、失敗にして「もう一度」を出す。少しでも進めば、数え直す', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const aw = await open()
-    const x = await pickImage(aw, 'stall.png')
+    // 製品が「30 秒進まない」の待ちを置いた瞬間（アップロードを始めた瞬間）に印をつける（画面設計書 5・L-73・Q-563）。
+    // 印から数えないと、本物の時間で 30 秒が過ぎ、進み具合を知らせる前に失敗になってしまう。
+    let x: FakeXHR | undefined
+    const clock = await freezeWhen(async () => {
+      x = await pickImage(aw, 'stall.png')
+    }, { timer: UPLOAD_STALL_MS, site: 'attachments.ts' })
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(clock.left(UPLOAD_STALL_MS) - 10_000)
     })
-    x.progress(10, 1000)
+    x!.progress(10, 1000)
+    // 最後に進んでから 30 秒の 1ms 前は、まだ失敗にしない（進んだので数え直した）。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS - 1)
     })
-    // 最後に進んでから 20 秒しかたっていないので、まだ失敗にしない。
     expect(screen.queryByRole('button', { name: 'stall.png をもう一度アップロード' })).not.toBeInTheDocument()
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(11_000)
+      await vi.advanceTimersByTimeAsync(1)
     })
 
-    expect(await screen.findByRole('button', { name: 'stall.png をもう一度アップロード' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'stall.png をもう一度アップロード' })).toBeInTheDocument()
+    clock.resume()
     expect(within(previewOf('stall.png')).getByText(/アップロードできませんでした。/)).toBeInTheDocument()
   })
 
@@ -1063,17 +1080,28 @@ describe('ログインが切れていた・人が変わっていた（F-02・C-1
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const aw = await open()
-    aw.sendHook = (body, signal) => hangUntilAbort(body, signal) as Promise<Response>
+    // 送る頼みを受けた瞬間（＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    aw.sendHook = freezing((body, signal) => hangUntilAbort(body, signal) as Promise<Response>)
     await user.type(await findBox(), '返事がない')
     await pickDone(aw, 'wait20.png')
-    await user.click(sendButton())
-    await screen.findByRole('listitem', { name: '送信中のメッセージ' })
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    const clock = await freezeWhen(async () => {
+      await user.click(sendButton())
+      await screen.findByRole('listitem', { name: '送信中のメッセージ' })
     })
 
-    const thin = await screen.findByRole('listitem', { name: '送れなかったメッセージ' })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    // 20 秒の 1ms 前は、まだ送信中のまま（20 秒より早く切れる作りを見逃さない）。
+    expect(screen.getByRole('listitem', { name: '送信中のメッセージ' })).toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: '送れなかったメッセージ' })).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで、送れなかったメッセージになる（時計を戻す前に見る）。
+    const thin = screen.getByRole('listitem', { name: '送れなかったメッセージ' })
+    clock.resume()
     expect(thin.querySelectorAll('img, video, svg').length).toBeGreaterThan(0)
   })
 })

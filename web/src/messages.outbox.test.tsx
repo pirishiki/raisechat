@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
   json,
   loggedIn,
@@ -348,18 +349,28 @@ describe('送れなかったとき（C-07・F-11「送れなかったとき」�
   it('20 秒返事がないときも、同じ形になる', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    stubServer(base({ [POST]: hangUntilAbort }))
+    // 送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    stubServer(base({ [POST]: freezing(hangUntilAbort) }))
     renderApp('/w/3/c/7')
 
-    const box = await typeAndSend(user, '返事がない文')
-    expect(within(await findThin()).getByText(SENDING)).toBeInTheDocument()
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    let box: HTMLElement | undefined
+    const clock = await freezeWhen(async () => {
+      box = await typeAndSend(user, '返事がない文')
+      expect(within(await findThin()).getByText(SENDING)).toBeInTheDocument()
     })
 
-    await waitFor(() => expect(within(thin()).getByRole('alert')).toBeInTheDocument())
-    expectFailedForm(box, '返事がない文')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    expect(within(thin()).getByText(SENDING)).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで、もう送れなかった形になっている（時計を戻す前に見る）。
+    expect(within(thin()).getByRole('alert')).toBeInTheDocument()
+    clock.resume()
+    expectFailedForm(box!, '返事がない文')
   })
 
   it('「もう一度送る」は、同じ合言葉・同じ本文で POST する。表示は「送っています…」に戻る。連打しても POST は 1 回', async () => {

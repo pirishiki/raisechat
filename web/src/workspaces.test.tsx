@@ -2,6 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
   currentLocation,
   json,
@@ -900,16 +901,29 @@ describe('送れなかったとき（C-07）', () => {
       const server = stubServer({
         'GET /api/me': loggedIn,
         'GET /api/workspaces': listOf(),
-        [NEW_WORKSPACE]: (body, signal) => (++attempt === 1 ? hangUntilAbort(body, signal) : json(201, { workspace: team, general_conversation_id: 7 })),
+        // 1 回目を送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+        // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+        [NEW_WORKSPACE]: (body, signal) =>
+          ++attempt === 1 ? freezing(hangUntilAbort)(body, signal) : json(201, { workspace: team, general_conversation_id: 7 }),
         'GET /api/workspaces/3': detailOf(3, '開発チーム'),
       })
       renderApp('/workspaces/new')
 
-      const input = await createWorkspace(user, '開発チーム')
+      let input: HTMLElement | undefined
+      const clock = await freezeWhen(async () => {
+        input = await createWorkspace(user, '開発チーム')
+      })
       expect(screen.getByRole('button', { name: '作っています…' })).toHaveAttribute('aria-disabled', 'true')
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
-
-      expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+      })
+      expect(screen.getByRole('button', { name: '作っています…' })).toHaveAttribute('aria-disabled', 'true')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      // 20 秒ちょうどで、もう送れなかった形になっている（時計を戻す前に見る）。
+      expect(screen.getByRole('alert')).toHaveTextContent(NETWORK_ALERT)
+      clock.resume()
       expect(input).toHaveValue('開発チーム')
       expect(screen.getByRole('button', { name: '作る' })).toBeEnabled()
 

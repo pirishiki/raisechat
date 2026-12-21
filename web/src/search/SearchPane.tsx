@@ -16,6 +16,7 @@ import { MessageBody } from '../messages/MessageBody.tsx'
 import { useRealtime } from '../realtime/context.ts'
 import { readSearchMemory, writeSearchMemory, type SearchMemoryEntry } from './searchMemory.ts'
 import { splitSearchWords } from './searchWords.ts'
+import { RETRY_STEPS_MS } from './retrySteps.ts'
 
 // 検索の結果の画面（画面設計書 S-06・機能定義書 F-19）。メインの画面の、会話の列の場所に出す（Q-222）。
 //
@@ -26,9 +27,6 @@ import { splitSearchWords } from './searchWords.ts'
 // searchFocus：一覧の列で空のまま Enter（「探す言葉」へフォーカス）。
 // searchSubmitted：「検索」を押して移った。条件が空でもサーバーに送り、断りの文を出す（開いただけのときは送らない。S-06・A11）。
 export type SearchLocationState = { searchFrom?: 'list'; searchFocus?: 'input'; searchSubmitted?: boolean } | null
-
-// 読み直しに失敗したとき、もう一度聞くまでに待つ長さ（機能定義書 2.1「取り直しに失敗したとき」）。
-const RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
 
 // プライベートチャンネルの、選ぶ箱の名前に付ける文（S-06）。
 const PRIVATE_MARK = '（プライベート）'
