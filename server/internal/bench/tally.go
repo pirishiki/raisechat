@@ -45,9 +45,17 @@ func NewTally(start time.Time, warmup time.Duration, expected ...int) *Tally {
 // Add は、返事 1 つを数える。速さは「打つはずだった時刻（planned）」から返事（done）まで。
 // 遅れて打った分も遅さに入れる（返事を待ってから打つ形で、遅い数字が隠れるのを防ぐ）。
 func (t *Tally) Add(planned, done time.Time, status int, err error) {
-	if planned.Before(t.from) {
+	t.AddSince(planned, planned, done, status, err)
+}
+
+// AddSince は、数えるか（温まりの前は数えない）を window で決め、速さは origin から done まで（V10）。
+// 順に打つ操作の 2 つ目からは、window に「その回の打つはずの時刻」、origin に「前の操作が終わった時刻」を渡す
+// （温まりの境目で、同じ回の操作が行ごとに入ったり入らなかったりしないように）。
+func (t *Tally) AddSince(window, origin, done time.Time, status int, err error) {
+	if window.Before(t.from) {
 		return
 	}
+	planned := origin
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {

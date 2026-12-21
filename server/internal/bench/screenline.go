@@ -242,6 +242,12 @@ func (s *ScreenLine) timeout(g int, kind string) {
 
 // collapseLocked は、崩れたにする（理由は最初の 1 つ。一度立ったら消えない）。その線はもう使わない。
 func (s *ScreenLine) collapseLocked(why string) {
+	if s.ctx.Err() != nil {
+		// 片づけ（線の ctx が終わったあと）に起きた崩れは、自分で止めたので崩れたにしない（V7。表 F の × C）。
+		s.state = lineTD
+		s.newGenLocked()
+		return
+	}
 	first := !s.collapsed
 	s.collapsed = true
 	if s.reason == "" {

@@ -50,8 +50,11 @@ type RosterTab struct {
 	waiting bool
 	since   time.Time
 	flushes int
-	// wg は、置いた待ちと動いている flush の数。Wait は OnDrop を呼び終えてから返る。
-	wg sync.WaitGroup
+	pages   int
+	// running は、置いた待ちと動いている flush の数。足すのは止める合図を見たのと同じ鍵の中だけ。
+	// Wait は 0 になるまで idle で待ち、OnDrop を呼び終えてから返る（V2）。
+	running int
+	idle    *sync.Cond
 }
 
 // NewRosterTab は、名簿のまねを作る。ctx か fetch が nil なのは呼ぶ側のまちがいなので panic。
@@ -69,6 +72,7 @@ func NewRosterTab(ctx context.Context, ids []int64, fetch func(c context.Context
 		o.Now = time.Now
 	}
 	r := &RosterTab{ctx: ctx, ids: append([]int64(nil), ids...), fetch: fetch, o: o}
+	r.idle = sync.NewCond(&r.mu)
 	// 止める合図で、まだ始めていない flush（置いた待ち）を打ち切りに数える。
 	context.AfterFunc(ctx, func() {
 		r.mu.Lock()
@@ -76,10 +80,18 @@ func NewRosterTab(ctx context.Context, ids []int64, fetch func(c context.Context
 		if r.waiting {
 			r.waiting = false
 			r.dropLocked()
-			r.wg.Done()
+			r.doneLocked()
 		}
 	})
 	return r
+}
+
+// doneLocked は、置いた待ち・flush が 1 つ終わった（鍵の中で呼ぶ）。
+func (r *RosterTab) doneLocked() {
+	r.running--
+	if r.running == 0 {
+		r.idle.Broadcast()
+	}
 }
 
 func (r *RosterTab) dropLocked() {
@@ -101,7 +113,7 @@ func (r *RosterTab) OnResync() {
 	}
 	r.waiting = true
 	r.since = r.o.Now()
-	r.wg.Add(1)
+	r.running++
 	r.o.After0(r.onTimer)
 }
 
@@ -116,8 +128,8 @@ func (r *RosterTab) onTimer() {
 		// 止める合図の AfterFunc より先に鳴った：ここで打ち切りに数える。
 		r.waiting = false
 		r.dropLocked()
+		r.doneLocked()
 		r.mu.Unlock()
-		r.wg.Done()
 		return
 	}
 	r.waiting = false
@@ -125,7 +137,11 @@ func (r *RosterTab) onTimer() {
 	r.since = time.Time{}
 	r.flushes++
 	r.mu.Unlock()
-	defer r.wg.Done()
+	defer func() {
+		r.mu.Lock()
+		r.doneLocked()
+		r.mu.Unlock()
+	}()
 	c := context.WithValue(r.ctx, rosterSinceKey{}, since)
 	for i := 0; i < len(r.ids); i += rosterBatch {
 		if r.ctx.Err() != nil {
@@ -136,13 +152,29 @@ func (r *RosterTab) onTimer() {
 			return
 		}
 		end := min(i+rosterBatch, len(r.ids))
+		r.mu.Lock()
+		r.pages++
+		r.mu.Unlock()
 		// 最後のページだけ、速さ（起点から flush の終わりまで）を数える印をつける。
 		_ = r.fetch(context.WithValue(c, rosterLastKey{}, end == len(r.ids)), r.ids[i:end])
 	}
 }
 
-// Wait は、置いた待ちと flush が全部終わるまで待つ（OnDrop を呼び終えてから返る）。
-func (r *RosterTab) Wait() { r.wg.Wait() }
+// Wait は、置いた待ちと flush が全部終わるまで待つ（OnDrop を呼び終えてから返る。V2。何人同時に呼んでもよい）。
+func (r *RosterTab) Wait() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for r.running > 0 {
+		r.idle.Wait()
+	}
+}
+
+// Pages は、打ったページ（HTTP）の数（V9）。
+func (r *RosterTab) Pages() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pages
+}
 
 // Flushes は、始めた flush の数。
 func (r *RosterTab) Flushes() int {

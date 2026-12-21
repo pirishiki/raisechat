@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +25,23 @@ const (
 
 // rowLine は、線の崩れの行の名前（聞き直しの待ちが短い行）。
 const rowLine = "線"
+
+// abortKind は、返事 1 つが「打ち切った」か（表 J の End。V3）。
+type abortKind int
+
+const (
+	abortNone      abortKind = iota // 打ち切っていない（成功か失敗）
+	abortStopped                    // 止める合図で切れた
+	abortRestarted                  // 打ち直しでやめた
+)
+
+// 時刻の区切り（V3）。返事は打ち始め、返事でない失敗は起きた時刻で、どこに入るかを決める。
+const (
+	zonePrep    = iota // start より前（準備）
+	zoneWarm           // start〜from（温まり）
+	zoneMeasure        // from〜片づけの始まり（測る）
+	zoneAfter          // 片づけの始まり以後
+)
 
 // WatchFail は、記録した失敗 1 つ（Q-571 の ②）。
 type WatchFail struct {
@@ -64,26 +82,38 @@ type watchKey struct {
 type runWatch struct {
 	now func() time.Time
 
-	mu       sync.Mutex
-	phase    int
-	start    time.Time
-	from     time.Time // start + warmup（ここから「測る」）
-	inFlight map[string]int
-	total    int
-	cells    map[watchKey]*watchCell
-	first    *watchFail
-	prep     *watchFail
+	mu     sync.Mutex
+	phase  int
+	start  time.Time
+	from   time.Time // start + warmup（ここから「測る」）
+	stopAt time.Time // 片づけの始まり（Stop の at。0 ならまだ）
+	// prepUntil は、準備の終わり（start と、Measure までに打ち始めた読みの最後の時刻のあと、の遅いほう）。
+	// maxBegan は、Begin で取った時刻の最大。どちらも、区切りを Begin と End で同じに決めるため
+	// （Begin の時刻を鍵の中で取り、区切りの時刻は、それまでに打ち始めた読みより後に置く。再レビューの指摘 3）。
+	prepUntil  time.Time
+	maxBegan   time.Time
+	prepBumped bool
+	stopBumped bool
+	inFlight   map[string]int
+	total      int
+	cells      map[watchKey]*watchCell
+	first      *watchFail
+	prep       *watchFail
 	// fails は、測るの段の失敗（聞き直しの目安に使う）。
 	fails []watchFail
 	// errs は、測るの段の失敗の「行・種類・エラーの文」ごとの数。
 	errs map[string]int
+	// cut・measured は、行ごとの「測るの段に打って止める合図で切れた数」「測るの段に打ち始めた数」（V3・V5・V9）。
+	cut      map[string]int
+	measured map[string]int
 }
 
 func newRunWatch(now func() time.Time) *runWatch {
 	if now == nil {
 		now = time.Now
 	}
-	return &runWatch{now: now, inFlight: map[string]int{}, cells: map[watchKey]*watchCell{}, errs: map[string]int{}}
+	return &runWatch{now: now, inFlight: map[string]int{}, cells: map[watchKey]*watchCell{}, errs: map[string]int{},
+		cut: map[string]int{}, measured: map[string]int{}}
 }
 
 // Measure は、準備を終えて温まりに入る。2 回目からは何もしない。
@@ -95,48 +125,106 @@ func (w *runWatch) Measure(start time.Time, warmup time.Duration) {
 	}
 	w.phase = watchMeasure
 	w.start, w.from = start, start.Add(warmup)
+	w.prepUntil = start
+	if !w.maxBegan.IsZero() && !w.maxBegan.Before(start) {
+		// Measure の前に打ち始めた読みは、Begin のとき準備に数えたので、End でも準備のままにする。
+		w.prepUntil = w.maxBegan.Add(time.Nanosecond)
+		w.prepBumped = true
+	}
 }
 
-// Stop は、片づけに入る。2 回目からは何もしない（Measure の前に呼んでも片づけに入る）。
-func (w *runWatch) Stop(time.Time) {
+// Stop は、片づけに入り、at を片づけの始まりとして覚える。2 回目からは何もしない（Measure の前に呼んでも片づけに入る）。
+func (w *runWatch) Stop(at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.phase == watchStopped {
+		return
+	}
 	w.phase = watchStopped
+	w.stopAt = at
+	if !w.maxBegan.IsZero() && !w.maxBegan.Before(at) {
+		// 呼ぶ側が at を取ったあと、鍵を取るまでに打ち始めた読みは、Begin のとき測るに数えたので、片づけの始まりはその後にする。
+		w.stopAt = w.maxBegan.Add(time.Nanosecond)
+		w.stopBumped = true
+	}
 }
 
-// Begin は、その行の返事待ちを +1 し、打ち始めの時刻を返す（打った数は End で足す）。
-func (w *runWatch) Begin(row string) time.Time {
-	at := w.now()
+// countsAt は、時刻 t に打ち始めた読みを行（Tally）に数えてよいか（片づけの始まり以後は数えない。表 G の D・再レビューの指摘 2）。
+func (w *runWatch) countsAt(t time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.zoneLocked(t) != zoneAfter
+}
+
+// zoneLocked は、時刻 t がどの区切りか（V3）。Measure の前は、片づけの始まりより前なら準備。
+func (w *runWatch) zoneLocked(t time.Time) int {
+	if !w.stopAt.IsZero() && !t.Before(w.stopAt) {
+		return zoneAfter
+	}
+	switch {
+	case w.start.IsZero() || t.Before(w.prepUntil):
+		return zonePrep
+	case t.Before(w.from):
+		return zoneWarm
+	}
+	return zoneMeasure
+}
+
+// Begin は、その行の返事待ちを +1 し、打ち始めの時刻を返す。打った数は、この時刻の秒に足す（V3。返事がなくても出る）。
+func (w *runWatch) Begin(row string) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// 時刻は鍵の中で取る（Stop・Measure と区切りの前後が入れかわらないように）。
+	at := w.now()
+	// 区切りを打ち始めの最後より後に置いたので、区切りのあとに打ち始めた読みが、同じ時刻（ns）で区切りより前に見えないよう寄せる。
+	// 寄せるのは、区切りを後ろへずらした（bumped）ときだけ（ずらしは打ち始めの最後の 1ns 後までなので、時刻のずれは 1ns 以下）。
+	if w.stopBumped && w.phase == watchStopped && at.Before(w.stopAt) {
+		at = w.stopAt
+	} else if w.prepBumped && w.phase == watchMeasure && at.Before(w.prepUntil) {
+		at = w.prepUntil
+	}
+	if at.After(w.maxBegan) {
+		w.maxBegan = at
+	}
 	w.inFlight[row]++
 	w.total++
-	if c := w.cellLocked(row, at); c != nil {
+	z := w.zoneLocked(at)
+	if z == zoneWarm || z == zoneMeasure {
+		c := w.cellLocked(row, at)
+		c.started++
 		c.maxInFlight = max(c.maxInFlight, w.inFlight[row])
+	}
+	if z == zoneMeasure {
+		w.measured[row]++
 	}
 	return at
 }
 
-// End は、返事 1 つ。aborted（止める合図で切れた・打ち直しでやめた）は失敗に数えない。
-func (w *runWatch) End(row string, began, end time.Time, status int, err error, aborted bool) {
+// End は、返事 1 つ。どこに入るかは打ち始め（began）で決める（V3：測るの段に打った読みは、返事が片づけの間でも数える）。
+// abort のある返事（止める合図で切れた・打ち直しでやめた）は失敗に数えない。
+func (w *runWatch) End(row string, began, end time.Time, status int, err error, abort abortKind) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.inFlight[row] > 0 {
 		w.inFlight[row]--
 		w.total--
 	}
-	c := w.cellLocked(row, end)
-	if c != nil {
+	z := w.zoneLocked(began)
+	// 1 秒ごとの様子の成功・失敗・速さは返事の秒に足す（打った時刻が温まり・測るの読みだけ）。
+	var c *watchCell
+	if z == zoneWarm || z == zoneMeasure {
+		c = w.cellLocked(row, end)
 		c.maxInFlight = max(c.maxInFlight, w.inFlight[row])
 	}
-	// 打った数は、返事が来たときに打ち始めの秒へ足す（表 J。返事のない読みは返事待ちの数に出る）。
-	if sc := w.cellLocked(row, began); sc != nil {
-		sc.started++
-	}
-	if aborted {
+	if abort != abortNone {
+		if abort == abortStopped && z == zoneMeasure {
+			// 測るの段に打って、片づけで打ち切った読み：速さに入らないので、別に数えて目立たせる。
+			w.cut[row]++
+		}
 		return
 	}
-	if !slices.Contains(okStatuses, status) {
+	// 失敗は、status が期待のものでない（0 もふくむ）か、エラーがある（形が合わないなど。V4）。
+	if err != nil || !slices.Contains(okStatuses, status) {
 		if c != nil {
 			c.failed++
 		}
@@ -144,7 +232,7 @@ func (w *runWatch) End(row string, began, end time.Time, status int, err error, 
 		if err != nil {
 			msg = err.Error()
 		}
-		w.failLocked(row, failKind(status, err), msg, end)
+		w.failLocked(row, failKind(status, err), msg, end, z)
 		return
 	}
 	if c != nil {
@@ -157,15 +245,18 @@ func (w *runWatch) End(row string, began, end time.Time, status int, err error, 
 func (w *runWatch) Fail(row, kind string, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if c := w.cellLocked(row, at); c != nil {
-		c.failed++
+	z := w.zoneLocked(at)
+	if z == zoneWarm || z == zoneMeasure {
+		w.cellLocked(row, at).failed++
 	}
-	w.failLocked(row, kind, "", at)
+	w.failLocked(row, kind, "", at, z)
 }
 
 // failKind は、失敗の種類の文字（表 J）。
 func failKind(status int, err error) string {
 	switch {
+	case errors.Is(err, errBadShape):
+		return "形が合わない"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "期限切れ"
 	case status == 0:
@@ -175,15 +266,15 @@ func failKind(status int, err error) string {
 	}
 }
 
-// failLocked は、段ごとの失敗の行き先（表 J）：準備は PrepFail だけ、温まりは 1 秒ごとの様子だけ、測るは崩れた。
-func (w *runWatch) failLocked(row, kind, msg string, at time.Time) {
+// failLocked は、区切りごとの失敗の行き先（表 J）：準備は PrepFail だけ、温まりは 1 秒ごとの様子だけ、測るは崩れた。
+func (w *runWatch) failLocked(row, kind, msg string, at time.Time, z int) {
 	f := watchFail{WatchFail: WatchFail{Row: row, Kind: kind, InFlight: w.total, Err: msg}, at: at}
-	switch {
-	case w.phase == watchPrep:
+	switch z {
+	case zonePrep:
 		if w.prep == nil {
 			w.prep = &f
 		}
-	case w.phase == watchMeasure && !at.Before(w.from):
+	case zoneMeasure:
 		if w.first == nil {
 			w.first = &f
 		}
@@ -192,11 +283,8 @@ func (w *runWatch) failLocked(row, kind, msg string, at time.Time) {
 	}
 }
 
-// cellLocked は、1 秒ごとの様子に足す所（温まり・測るの段だけ。ほかは nil）。
+// cellLocked は、1 秒ごとの様子の 1 マス（入れるかは呼ぶ側が区切りで決める。秒は start からの経過の切り捨て）。
 func (w *runWatch) cellLocked(row string, at time.Time) *watchCell {
-	if w.phase != watchMeasure || at.Before(w.start) {
-		return nil
-	}
 	k := watchKey{sec: int(at.Sub(w.start) / time.Second), row: row}
 	c := w.cells[k]
 	if c == nil {
@@ -320,4 +408,27 @@ func (w *runWatch) Errors() map[string]int {
 		out[k] = v
 	}
 	return out
+}
+
+// CutInMeasure は、行ごとの「測るの段に打って、止める合図で切れた数」（写し。V3）。
+func (w *runWatch) CutInMeasure() map[string]int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return maps.Clone(w.cut)
+}
+
+// MeasuredStarts は、行ごとの「測るの段に打ち始めた数」（写し。V5・V9）。
+func (w *runWatch) MeasuredStarts() map[string]int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return maps.Clone(w.measured)
+}
+
+// String は、失敗 1 つを項目の名前つきで（summary.md 用。V15）。
+func (f WatchFail) String() string {
+	s := fmt.Sprintf("時刻 %v・行 %s・種類 %s・返事待ち %d", f.At, f.Row, f.Kind, f.InFlight)
+	if f.Err != "" {
+		s += "・文 " + f.Err
+	}
+	return s
 }

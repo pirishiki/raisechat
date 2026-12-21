@@ -4,7 +4,7 @@ package bench
 // `CheckWaveDo(do []string) error`・`MarkSeedUsed(dir, run string) error`・`CheckSeedUnused(dir string) error`。
 // 1 マス 1 本。テストの名前は H-場面。
 //   - 1 回の -do に s2・s7・s8 のうち 2 つ以上 → 測る前に止める（エラー）。s1・s3〜s6 は数えない（今のまま）。
-//   - 種をまいたあと 1 回目の s2・s7・s8 → 測る（CheckSeedUnused が nil）。終わったら MarkSeedUsed で seed.json に使った回を書く。
+//   - 種をまいたあと 1 回目の s2・s7・s8 → 測る（CheckSeedUnused が nil）。種を書きかえ始める前に MarkSeedUsed で seed.json に使った回を書く（表 H）。
 //   - 使った種（seed.json の `used_by` が空でない）で s2・s7・s8 → 測らずに止める（エラー。「種をまき直してください」）。
 //
 // 時間にも DB にも触らない。seed.json は t.TempDir() の中に、テストが書く。
@@ -140,7 +140,7 @@ func TestCheckSeedUnused_Used(t *testing.T) {
 	}
 }
 
-// 終わったら使った回を書く：MarkSeedUsed のあと、CheckSeedUnused はエラー。seed.json のほかの項目は変わらない。
+// 書きかえ始める前に使った回を書く：MarkSeedUsed のあと、CheckSeedUnused はエラー。seed.json のほかの項目は変わらない。
 func TestMarkSeedUsed(t *testing.T) {
 	for _, run := range []string{"s2", "s7", "s8"} {
 		t.Run("H-mark-"+run, func(t *testing.T) {

@@ -163,7 +163,8 @@ func (t *screenTab) wait() {
 
 // fetches は、そのタブが打った HTTP の数。
 func (t *screenTab) fetches() int {
-	n := t.unread.Fetches() + t.pane.Fetches() + t.wsTab.Fetches() + t.list.Fetches()
+	// 名簿はページ（HTTP）の数で数える（V9）。
+	n := t.unread.Fetches() + t.pane.Fetches() + t.wsTab.Fetches() + t.list.Fetches() + t.roster.Pages()
 	if t.reads != nil {
 		n += t.reads.Posts()
 	}
@@ -252,7 +253,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		if byRead && !since.IsZero() {
 			row = rowUnreadRead
 		}
-		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/unread", nil, row)
+		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/unread", nil, row, nil)
 		wt.tally(row, c, since, began, end, status, err)
 		return err
 	}, JitterOptions{WidthMs: wt.s.JitterMs, Rand: wt.d.Rand, Sleep: wt.d.Sleep, OnDrop: drop})
@@ -264,7 +265,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 	if watching {
 		path := fmt.Sprintf("/api/workspaces/%d/conversations/%d/read", st.WorkspaceID, st.ConversationID)
 		t.reads = NewReadSender(wt.tabCtx, func(c context.Context, seq int64) error {
-			status, _, began, end, err := wt.do(c, tok, http.MethodPost, path, map[string]any{"seq": seq}, rowRead)
+			status, _, began, end, err := wt.do(c, tok, http.MethodPost, path, map[string]any{"seq": seq}, rowRead, nil)
 			// 既読の送信の速さは、呼んだ時刻（打ち始め）から返事まで（K4）。
 			wt.tally(rowRead, c, began, began, end, status, err)
 			return err
@@ -328,10 +329,10 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 	})
 
 	latest := func(row, path string) *LatestTab {
-		return NewLatestTab(wt.tabCtx, func(c context.Context, since time.Time) error {
-			status, _, began, end, err := wt.do(c, tok, http.MethodGet, path, nil, row)
-			wt.tally(row, c, since, began, end, status, err)
-			return err
+		return NewLatestTab(wt.tabCtx, func(c context.Context, since time.Time) func(bool) {
+			status, _, began, end, err := wt.do(c, tok, http.MethodGet, path, nil, row, nil)
+			// 数えるかは、LatestTab が鍵の中で決めた counted で決める（V1・表 B2）。
+			return func(counted bool) { wt.tallyLatest(row, c, counted, since, began, end, status, err) }
 		}, wt.d.Now)
 	}
 	t.wsTab = latest(rowWorkspace, fmt.Sprintf("/api/workspaces/%d", st.WorkspaceID))
@@ -344,7 +345,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		for i, id := range ids {
 			parts[i] = strconv.FormatInt(id, 10)
 		}
-		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/users/profiles?ids="+strings.Join(parts, ","), nil, rowRoster)
+		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/users/profiles?ids="+strings.Join(parts, ","), nil, rowRoster, nil)
 		// 速さは flush の最後のページだけ（起点は flush を始めた理由の resync。表 I）。途中のページは成否だけ。
 		since := time.Time{}
 		if RosterLast(c) {
@@ -370,54 +371,101 @@ func statusOf(err error) int {
 }
 
 // getJSON は、会話の列の 1 ページを読む。期待しない status は statusError、形が読めなければ errBadShape。
+// 形の確かめは do の中で、回の記録に返事を渡す前にする（成功と失敗の両方に入れないため。V4）。
 func (wt *waveTabs) getJSON(c context.Context, tok, path string, parse func([]byte) error) error {
-	status, body, _, _, err := wt.do(c, tok, http.MethodGet, path, nil, rowPane)
+	status, _, _, _, err := wt.do(c, tok, http.MethodGet, path, nil, rowPane, func(status int, body []byte) error {
+		if !slices.Contains(okStatuses, status) {
+			// status の失敗は回の記録が status で見る。
+			return nil
+		}
+		if parse(body) != nil {
+			// 返事は 200 でも、形が読めなければ画面は失敗として扱う。
+			return errBadShape
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(okStatuses, status) {
 		return statusError{status}
 	}
-	if err := parse(body); err != nil {
-		// 返事は 200 でも、形が読めなければ画面は失敗として扱う（回の記録にも失敗として渡す）。
-		wt.watch.Fail(rowPane, "形が合わない", wt.d.Now())
-		return err
-	}
 	return nil
 }
 
-// abortKind は、読み 1 回が「止める合図で切れた」か「打ち直しでやめた」か（N3：両方なら止める合図を先に見る）。
-func (wt *waveTabs) abortKind(c context.Context, err error) (stopped, restarted bool) {
+// classify は、読み 1 回が「止める合図で切れた」か「打ち直しでやめた」か（N3：両方なら止める合図を先に見る）。
+// どちらも、エラーが本当に取り消し（context.Canceled）のときだけ（返事が届いてからやめられた読みは、成功・失敗のまま。V1）。
+func (wt *waveTabs) classify(c context.Context, err error) (stopped, restarted bool) {
 	// 止める合図はタブの ctx で見る（読みの ctx は打ち直しでもやめられるため）。決まりは S2 の表 1 と同じ s2Stopped。
 	if s2Stopped(wt.tabCtx, err) {
 		return true, false
 	}
-	return false, c.Err() != nil && errors.Is(context.Cause(c), ErrRestarted)
+	// 本物の HTTP（net/http）は、理由をつけて止めた読みに、その理由（ErrRestarted）を包んだエラーを返す
+	// （context.Canceled は包まない。2026-12-22 の S7 の測りで確かめた）。どちらの形でも「取り消し」と見る。
+	restarted = c.Err() != nil && errors.Is(context.Cause(c), ErrRestarted) &&
+		(errors.Is(err, ErrRestarted) || errors.Is(err, context.Canceled))
+	return false, restarted
 }
 
 // do は、HTTP を 1 本（期限は画面と同じ 20 秒）打ち、回の記録に打ち始めと返事を渡す。
-func (wt *waveTabs) do(c context.Context, tok, method, path string, body any, row string) (int, []byte, time.Time, time.Time, error) {
+// check は返事の形の確かめ（nil なら見ない）。回の記録に渡す前に見て、合わなければ err にする（V4）。
+func (wt *waveTabs) do(c context.Context, tok, method, path string, body any, row string,
+	check func(status int, body []byte) error) (int, []byte, time.Time, time.Time, error) {
 	wt.inflight.Add(1)
-	wt.watch.Begin(row)
-	began := wt.d.Now()
+	// 打ち始めの時刻は回の記録と同じもの（打った数を、その秒に足すため。V3）。
+	began := wt.watch.Begin(row)
 	rctx, cancel := context.WithTimeout(c, screenRequestWait)
 	status, resp, err := wt.d.Do(rctx, tok, method, path, body)
 	cancel()
 	end := wt.d.Now()
-	stopped, restarted := wt.abortKind(c, err)
-	wt.watch.End(row, began, end, status, err, stopped || restarted)
+	if err == nil && check != nil {
+		err = check(status, resp)
+	}
+	abort := abortNone
+	switch stopped, restarted := wt.classify(c, err); {
+	case stopped:
+		abort = abortStopped
+	case restarted:
+		abort = abortRestarted
+	}
+	wt.watch.End(row, began, end, status, err, abort)
 	wt.inflight.Add(-1)
 	return status, resp, began, end, err
 }
 
-// tally は、読み 1 回を行に数える（countS2Read の決まり。打ち直しでやめた読みは「やめた」に 1 で、行には入れない）。
+// tally は、読み 1 回を行に数える（countS2Read の決まり）。打ち直す形の読みは tallyLatest。
 func (wt *waveTabs) tally(row string, c context.Context, since, began, end time.Time, status int, err error) {
-	stopped, restarted := wt.abortKind(c, err)
-	if restarted {
-		wt.restarts.Add(1)
+	// 片づけに入ってから打ち始めた読みは、行に数えない（表 G の D。返事が成功でも失敗でも）。
+	if !wt.watch.countsAt(began) {
 		return
 	}
+	stopped, _ := wt.classify(c, err)
 	countS2Read(wt.rows.Load().t[row], &wt.aborted, stopped, since, began, end, status, err)
+}
+
+// tallyLatest は、打ち直す形の読み 1 回を数える（表 B2）。counted は LatestTab が鍵の中で決めた「数える読みか」。
+func (wt *waveTabs) tallyLatest(row string, c context.Context, counted bool, since, began, end time.Time, status int, err error) {
+	if !wt.watch.countsAt(began) {
+		return
+	}
+	stopped, restarted := wt.classify(c, err)
+	t := wt.rows.Load().t[row]
+	switch {
+	case stopped:
+		// 止める合図を先に見る（N3）。
+		wt.aborted.Add(1)
+	case counted:
+		countS2Read(t, &wt.aborted, false, since, began, end, status, err)
+	case restarted:
+		// FX-取り消し：返事の前にやめた。
+		wt.restarts.Add(1)
+	case err != nil || !slices.Contains(okStatuses, status):
+		// FX-失敗：返事は失敗で届いていた。打ち直しに紛れさせず、失敗として数える（崩れた）。
+		countS2Read(t, &wt.aborted, false, since, began, end, status, err)
+	default:
+		// FX-成功：返事は成功で届いたが、鍵を取る前に打ち直された。新しい読みが同じ起点に答えるので、やめたに 1。
+		wt.restarts.Add(1)
+	}
 }
 
 // measure は、準備を終えて、行の入れ物を入れかえ（start・warmup）、回の記録を温まりに進め、線ごとの数を控える。
@@ -512,6 +560,19 @@ func (wt *waveTabs) expect(typ string, want int) (bad int) {
 		}
 	}
 	return bad
+}
+
+// droppedTotal は、measure のときの控えを引いた、捨てた知らせ（dropped:*）の理由ごとの、全部の線の合計（V8）。
+func (wt *waveTabs) droppedTotal() map[string]int {
+	out := map[string]int{}
+	for _, d := range wt.diffs() {
+		for k, v := range d {
+			if strings.HasPrefix(k, "dropped:") && v > 0 {
+				out[k] += v
+			}
+		}
+	}
+	return out
 }
 
 // seenMax は、measure のときの控えを引いた typ の数の、線ごとの最大。

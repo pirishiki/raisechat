@@ -17,7 +17,9 @@ type ReadSender struct {
 	mu    sync.Mutex
 	sent  int64
 	posts int
-	wg    sync.WaitGroup
+	// running は、戻っていない POST の数。足すのは止める合図を見たのと同じ鍵の中だけ（V2）。
+	running int
+	idle    *sync.Cond
 }
 
 // NewReadSender は、既読を送る部品を作る。ctx か post が nil なのは呼ぶ側のまちがいなので panic。done は nil でよい。
@@ -28,7 +30,9 @@ func NewReadSender(ctx context.Context, post func(c context.Context, seq int64) 
 	if post == nil {
 		panic("ReadSender: post が nil です")
 	}
-	return &ReadSender{ctx: ctx, post: post, done: done}
+	r := &ReadSender{ctx: ctx, post: post, done: done}
+	r.idle = sync.NewCond(&r.mu)
+	return r
 }
 
 // Request は、seq までを既読にしたいという頼み（会話の列の noteSeen のたびに呼ぶ）。
@@ -41,10 +45,17 @@ func (r *ReadSender) Request(seq int64) {
 	}
 	r.sent = seq
 	r.posts++
-	r.wg.Add(1)
+	r.running++
 	r.mu.Unlock()
 	go func() {
-		defer r.wg.Done()
+		defer func() {
+			r.mu.Lock()
+			r.running--
+			if r.running == 0 {
+				r.idle.Broadcast()
+			}
+			r.mu.Unlock()
+		}()
 		_ = r.post(r.ctx, seq)
 		// 画面は finally で未読を読み直す。止めたあとは未読も止まっているので呼ばない（U6）。
 		if r.ctx.Err() == nil && r.done != nil {
@@ -53,8 +64,14 @@ func (r *ReadSender) Request(seq int64) {
 	}()
 }
 
-// Wait は、打った POST が全部戻るまで待つ。post が ctx で戻ることが前提。
-func (r *ReadSender) Wait() { r.wg.Wait() }
+// Wait は、打った POST が全部戻るまで待つ（V2。何人同時に呼んでもよい）。post が ctx で戻ることが前提。
+func (r *ReadSender) Wait() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for r.running > 0 {
+		r.idle.Wait()
+	}
+}
 
 // Posts は、打った POST の数。
 func (r *ReadSender) Posts() int {

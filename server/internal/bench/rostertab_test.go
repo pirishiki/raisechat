@@ -647,3 +647,117 @@ func TestRosterTab_After0NilUsesDefault(t *testing.T) {
 		l70Within(t, "Wait", tab.Wait)
 	})
 }
+
+// ---- V2（Q-574）：Wait の形（鍵の中の「置いた待ちと flush の数」＋Cond）----
+
+// rsQuick は、0ms の待ちをすぐ別の流れで動かし、読みはすぐ返す名簿（数だけ数える）。
+func rsQuick(t *testing.T, n int) (*RosterTab, context.CancelFunc, *atomic.Int64) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var calls atomic.Int64
+	tab := NewRosterTab(ctx, rsRange(0, n), func(c context.Context, ids []int64) error {
+		calls.Add(1)
+		return nil
+	}, RosterOptions{After0: func(f func()) { go f() }, OnDrop: func() {}})
+	return tab, cancel, &calls
+}
+
+// Wait を何度も呼びながら OnResync を呼び続けても panic しない（-count で揺れを見る）。
+func TestRosterTab_V2_WaitAndResyncConcurrentNoPanic(t *testing.T) {
+	tab, cancel, calls := rsQuick(t, 250)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			for k := 0; k < 200; k++ {
+				tab.OnResync()
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for k := 0; k < 200; k++ {
+				tab.Wait()
+			}
+		}()
+	}
+	l70Within(t, "OnResync と Wait の並び", wg.Wait)
+	cancel()
+	l70Within(t, "Wait", tab.Wait)
+	if calls.Load() == 0 {
+		t.Fatalf("読みが 1 回も打たれていない")
+	}
+}
+
+// 止める合図のあとの Wait が返ったあと、flush も読みも増えない（Z2）。
+func TestRosterTab_V2_NoFlushAfterWaitReturnedAfterStop(t *testing.T) {
+	tab, cancel, calls := rsQuick(t, 250)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for k := 0; k < 300; k++ {
+				tab.OnResync()
+			}
+		}()
+	}
+	close(start)
+	cancel()
+	l70Within(t, "止める合図のあとの Wait", tab.Wait)
+	f0, n0 := tab.Flushes(), calls.Load()
+	l70Within(t, "OnResync の並び", wg.Wait)
+	l70Within(t, "もう一度 Wait", tab.Wait)
+	if tab.Flushes() != f0 || calls.Load() != n0 {
+		t.Fatalf("止める合図のあとの Wait が返ったあと、数が増えた（Flushes %d→%d・fetch %d→%d）", f0, tab.Flushes(), n0, calls.Load())
+	}
+}
+
+// 何人同時に Wait してよい：flush が終わったら全員が返る。
+func TestRosterTab_V2_ManyWaitersAllReturn(t *testing.T) {
+	h := rsNew(t, 150)
+	c1 := h.toR2() // flush 中（1 ページ目の返事待ち）
+	const n = 20
+	done := make(chan struct{}, n)
+	for i := 0; i < n; i++ {
+		go func() { h.tab.Wait(); done <- struct{}{} }()
+	}
+	h.ret(c1, nil)
+	h.ret(h.call(), nil) // 2 ページ目
+	for i := 0; i < n; i++ {
+		select {
+		case <-done:
+		case <-testwait.After():
+			h.fatalf("Wait が %d 人しか返らない", i)
+		}
+	}
+}
+
+// V9：Pages() は、打った名簿のページ（HTTP 1 本）の数。250 人なら 100・100・50 の 3 本。
+// 仮：設計書は「RosterTab.Pages()」とだけ書き、数え方（打ち始めか返事か）を決めていない。ここでは「打ち始めた数」と読んだ。
+func TestRosterTab_V9_PagesCountsStartedPages(t *testing.T) {
+	h := rsNew(t, 250)
+	if got := h.tab.Pages(); got != 0 {
+		h.errf("何も打っていないのに Pages が %d", got)
+	}
+	c := h.toR2()
+	if got := h.tab.Pages(); got != 1 {
+		h.errf("1 ページ目を打ったとき Pages が %d（1 のはず）", got)
+	}
+	// 残りのページも答えて flush を終わらせる（答えないまま終えると、テストのあとに fetch の見切りが鳴って落ちる）。
+	for page := 2; page <= 3; page++ {
+		h.ret(c, nil)
+		c = h.call()
+		if got := h.tab.Pages(); got != page {
+			h.errf("%d ページ目を打ったとき Pages が %d", page, got)
+		}
+	}
+	h.ret(c, nil)
+	h.wait()
+	if got := h.tab.Pages(); got != 3 {
+		h.errf("flush が終わったとき Pages が %d（250 人＝3 ページのはず）", got)
+	}
+}

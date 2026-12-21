@@ -13,11 +13,12 @@ var ErrRestarted = errors.New("LatestTab: 新しい知らせで読み直した�
 
 // LatestTab は、画面の「前の読みをやめて、すぐ読み直す」部品のまね（WorkspacePage・WorkspacesProvider の load。
 // currentRef.current?.abort() のあとに新しく聞く形）。DB 設計書 7.7「画面のまね（L-70）」の表 B。
-// 数えるのは fetch（呼ぶ側の関数）の中：fetch は、自分の ctx の理由が ErrRestarted なら「やめた」、
-// そうでなければ countS2Read の決まりで数える。LatestTab は「打った」「やめた」の数と、since（答えていない一番早い知らせの時刻）を持つ。
+// fetch（呼ぶ側の関数）は打って返事を受けるだけで、数える関数 record を返す。「数える読みか」は、fetch が戻ったあと
+// 鍵の中で 1 回で決め（その読みがまだ今の読みか）、鍵の外で record(counted) を呼ぶ（V1・表 B2）。
+// LatestTab は「打った」「やめた」の数と、since（答えていない一番早い知らせの時刻）を持つ。
 type LatestTab struct {
 	ctx   context.Context
-	fetch func(c context.Context, since time.Time) error
+	fetch func(c context.Context, since time.Time) (record func(counted bool))
 	now   func() time.Time
 
 	mu sync.Mutex
@@ -27,9 +28,10 @@ type LatestTab struct {
 	pending  time.Time
 	fetches  int
 	restarts int
-	// all は、打った読みの全部（やめた読みもふくむ）。Wait は全部が戻るまで待つ
-	// （やめた読みの数えが片づけのあとに足されないように。N4・N11）。
-	all sync.WaitGroup
+	// running は、戻っていない読みの数（やめた読みもふくむ）。足すのは止める合図を見たのと同じ鍵の中だけ。
+	// Wait は 0 になるまで idle で待つ（WaitGroup だと、0 のときの Add と Wait が重なって落ちるため。V2）。
+	running int
+	idle    *sync.Cond
 }
 
 type latestRead struct {
@@ -37,7 +39,7 @@ type latestRead struct {
 }
 
 // NewLatestTab は、打ち直す形のタブを作る。ctx か fetch が nil なのは呼ぶ側のまちがいなので panic。now が nil なら time.Now。
-func NewLatestTab(ctx context.Context, fetch func(c context.Context, since time.Time) error, now func() time.Time) *LatestTab {
+func NewLatestTab(ctx context.Context, fetch func(c context.Context, since time.Time) (record func(counted bool)), now func() time.Time) *LatestTab {
 	if ctx == nil {
 		panic("LatestTab: ctx が nil です")
 	}
@@ -47,7 +49,9 @@ func NewLatestTab(ctx context.Context, fetch func(c context.Context, since time.
 	if now == nil {
 		now = time.Now
 	}
-	return &LatestTab{ctx: ctx, fetch: fetch, now: now}
+	t := &LatestTab{ctx: ctx, fetch: fetch, now: now}
+	t.idle = sync.NewCond(&t.mu)
+	return t
 }
 
 // OnEvent は、読み直しの知らせを 1 つ受ける（受ける種類かは呼ぶ側が決める）。止める合図のあとは何もしない。
@@ -70,24 +74,42 @@ func (t *LatestTab) OnEvent() {
 	t.cur = r
 	t.fetches++
 	since := t.pending
-	t.all.Add(1)
+	t.running++
 	go func() {
-		defer t.all.Done()
-		_ = t.fetch(c, since)
+		record := t.fetch(c, since)
 		t.mu.Lock()
-		// 打ち直されていない読み（数える読み）が戻った：since の知らせに答えたので空にする。
-		// 打ち直された読みは、新しい読みがその知らせに答えるので、pending は残す。
-		if t.cur == r {
+		// 「数える読みか」はここで 1 回だけ決める（V1）。まだ今の読みなら、since の知らせに答えたので空にする。
+		// 返事のあと鍵を取る前に打ち直されていたら、新しい読みが同じ起点に答えるので、pending は残して数えない。
+		counted := t.cur == r
+		if counted {
 			t.cur = nil
 			t.pending = time.Time{}
 		}
 		t.mu.Unlock()
 		cancel(nil)
+		// 数えるのは鍵の外（呼ぶ側の数える関数が、ほかの鍵を取るため）。数え終わってから「戻った」にする
+		// （Wait のあとに数えが足されないように。N4）。
+		if record != nil {
+			record(counted)
+		}
+		t.mu.Lock()
+		t.running--
+		if t.running == 0 {
+			t.idle.Broadcast()
+		}
+		t.mu.Unlock()
 	}()
 }
 
-// Wait は、打った読みが全部（やめた読みもふくむ）戻るまで待つ。fetch が ctx で戻ることが前提。
-func (t *LatestTab) Wait() { t.all.Wait() }
+// Wait は、打った読みが全部（やめた読みもふくむ）戻って数え終わるまで待つ（V2。何人同時に呼んでもよい）。
+// fetch が ctx で戻ることが前提。止める合図のあとに呼べば、そのあと新しい読みは始まらない。
+func (t *LatestTab) Wait() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for t.running > 0 {
+		t.idle.Wait()
+	}
+}
 
 // Fetches は、打った読みの数（やめた読みもふくむ）。
 func (t *LatestTab) Fetches() int {

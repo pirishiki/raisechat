@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // 起こす側の行の名前（K5）。
@@ -24,10 +26,10 @@ const (
 	rowCount     = "知らせの数"
 )
 
-// s8Interval・s8Rounds は、S8 の回の間隔と数（Q-567）。
+// s8Interval・s8RoundCount は、S8 の回の間隔と数（Q-567）。
 const (
-	s8Interval = 10 * time.Second
-	s8Rounds   = 3
+	s8Interval   = 10 * time.Second
+	s8RoundCount = 3
 )
 
 // waveKind は、どの波を起こすか。
@@ -47,25 +49,65 @@ type waveAction struct {
 	ok    atomic.Int64
 }
 
-func newWaveAction(w *runWatch, row string, start time.Time) *waveAction {
-	return &waveAction{watch: w, row: row, tally: NewTally(start, warmup, okStatuses...)}
+func newWaveAction(w *runWatch, row string, start time.Time, warm time.Duration) *waveAction {
+	return &waveAction{watch: w, row: row, tally: NewTally(start, warm, okStatuses...)}
 }
 
-// fire は、1 本打つ（期限は画面と同じ 20 秒）。成功なら true。
+// fire は、1 本打つ（期限は画面と同じ 20 秒）。速さは打つはずの時刻から。成功なら true。
 func (a *waveAction) fire(ctx context.Context, planned time.Time, f func(c context.Context) (int, error)) bool {
-	a.watch.Begin(a.row)
-	began := time.Now()
+	return a.fireSince(ctx, planned, planned, f)
+}
+
+// fireSince は、1 本打つ。数えるか（温まりの前は数えない）は window、速さは origin から（V10）。
+func (a *waveAction) fireSince(ctx context.Context, window, origin time.Time, f func(c context.Context) (int, error)) bool {
+	began := a.watch.Begin(a.row)
 	rctx, cancel := context.WithTimeout(ctx, screenRequestWait)
 	status, err := f(rctx)
 	cancel()
 	end := time.Now()
-	a.watch.End(a.row, began, end, status, err, false)
-	a.tally.Add(planned, end, status, err)
+	a.watch.End(a.row, began, end, status, err, abortNone)
+	a.tally.AddSince(window, origin, end, status, err)
 	ok := err == nil && (status == http.StatusOK || status == http.StatusCreated || status == http.StatusNoContent)
 	if ok {
 		a.ok.Add(1)
 	}
 	return ok
+}
+
+// waveTiming は、回の時間の決まり（V17。0 の項目は既定＝本物の測りの値。テストは小さくする）。
+type waveTiming struct {
+	Warmup     time.Duration // 温まり（既定 5 秒）
+	Settle     time.Duration // 落ち着き（既定 3 秒）
+	Drain      time.Duration // 片づけの待ちの上限（既定 5 秒）
+	PrepCap    time.Duration // 準備の落ち着き待ちの上限（既定 60 秒）
+	S8Interval time.Duration // S8 の回の間隔（既定 10 秒）
+	StartDelay time.Duration // 準備が終わってから start まで（既定 1 秒）
+}
+
+func (t waveTiming) withDefaults() waveTiming {
+	def := func(v *time.Duration, d time.Duration) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&t.Warmup, warmup)
+	def(&t.Settle, settle)
+	def(&t.Drain, drainWait)
+	def(&t.PrepCap, prepCap)
+	def(&t.S8Interval, s8Interval)
+	def(&t.StartDelay, time.Second)
+	return t
+}
+
+// wavePlan は、DB を使う用意（prepareWave）の結果（V17）。本体（runWavePlan）は DB を見ない（Pool は DB の様子と鍵の見張りだけ）。
+type wavePlan struct {
+	WorkspaceID, ConversationID, SmallChannelID int64
+	Owner                                       SeededPerson
+	People                                      []SeededPerson
+	Partners                                    map[int64][]int64
+	Joiners, Leavers                            []SeededPerson
+	Pool                                        *pgxpool.Pool // nil なら DB の様子と鍵を見ない
+	LogPath                                     string
 }
 
 // waveLatest は、X1 の最初の読みの結果。
@@ -74,11 +116,11 @@ type waveLatest struct {
 	authors []int64 // 書いた人とメンション（重なりあり）
 }
 
-// readLatest は、大きいチャンネルの latest を 1 回読む（X1）。
-func readLatest(ctx context.Context, env Env, tok string, ws, conv int64) (waveLatest, error) {
+// readLatest は、大きいチャンネルの latest を 1 回読む（X1。起こす操作と同じく waveDeps.Do で打つ）。
+func readLatest(ctx context.Context, d waveDeps, tok string, ws, conv int64) (waveLatest, error) {
 	rctx, cancel := context.WithTimeout(ctx, screenRequestWait)
 	defer cancel()
-	status, body, err := env.Client.Do(rctx, http.MethodGet, messagesPath(ws, conv), tok, nil, "")
+	status, body, err := d.Do(rctx, tok, http.MethodGet, messagesPath(ws, conv), nil)
 	if err != nil || status != http.StatusOK {
 		return waveLatest{}, fmt.Errorf("大きいチャンネルを読めません（status %d）: %v", status, err)
 	}
@@ -137,9 +179,10 @@ func dmPartners(ctx context.Context, env Env) (map[int64][]int64, error) {
 
 // rosterOf は、名簿のまねが覚えている人（X4：50 件の書いた人とメンション＋自分＋DM の相手。重なりを除いて小さい順）。
 func rosterOf(self int64, authors, partners []int64) []int64 {
-	seen := map[int64]bool{self: true}
-	out := []int64{self}
-	for _, id := range append(append([]int64(nil), authors...), partners...) {
+	// 番号が 1 以上の人だけ（自分もふくめて同じ決まり。X4）。
+	seen := map[int64]bool{}
+	var out []int64
+	for _, id := range append(append([]int64{self}, authors...), partners...) {
 		if id > 0 && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
@@ -189,50 +232,84 @@ func S8(ctx context.Context, env Env, tabs int, duration time.Duration, jitterMs
 	return runWave(ctx, env, waveReconnect, tabs, duration, jitterMs, realWaveDeps(env))
 }
 
-// runWave は、S2・S7・S8 の共通の流れ（DB 設計書 7.7「L-70 つなぎ」の流れ 1〜5）。
-func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration time.Duration, jitterMs int, d waveDeps) (Result, error) {
+// checkWaveArgs は、DB や線にさわる前の確かめ（タブの数・ずらす幅）。
+func checkWaveArgs(tabs, jitterMs int) error {
 	if tabs <= 0 {
-		return Result{}, errors.New("タブの数は 1 以上にしてください")
+		return errors.New("タブの数は 1 以上にしてください")
 	}
 	// 幅は、線をつなぐ前に確かめる（決まりは旗と同じ関数）。
-	if err := CheckUnreadJitterMs(jitterMs); err != nil {
-		return Result{}, err
-	}
-	if len(env.Seed.People) == 0 || len(env.Seed.Channels) < 2 {
-		return Result{}, errors.New("種に人と、2 つ以上のチャンネルが要ります（-do seed でまき直す）")
-	}
-	names := map[waveKind]string{waveMessage: "S2 メッセージの波", waveList: "S7 一覧の波", waveReconnect: "S8 つなぎ直しの波"}
-	name := fmt.Sprintf("%s（%d 人 × %d タブ）", names[kind], len(env.Seed.People), tabs)
-	ws, conv := env.Seed.WorkspaceID, env.Seed.Channels[0]
-	owner := env.Seed.People[0]
-	ticks := int(duration / waveInterval)
+	return CheckUnreadJitterMs(jitterMs)
+}
 
-	// 1. 用意（X1・X4）。S7 の使い捨ての人は、回の数ずつ、入る・出る用とやめる用（表 H の最後の行）。
-	latest, err := readLatest(ctx, env, owner.Token, ws, conv)
+// runWave は、S2・S7・S8 の入り口：確かめ → DB を使う用意（prepareWave）→ 本体（runWavePlan）。
+func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration time.Duration, jitterMs int, d waveDeps) (Result, error) {
+	if err := checkWaveArgs(tabs, jitterMs); err != nil {
+		return Result{}, err
+	}
+	p, err := prepareWave(ctx, env, kind, int(duration/waveInterval))
 	if err != nil {
 		return Result{}, err
 	}
-	partners, err := dmPartners(ctx, env)
-	if err != nil {
-		return Result{}, err
+	return runWavePlan(ctx, p, kind, tabs, duration, jitterMs, d, waveTiming{})
+}
+
+// prepareWave は、DB を使う用意（流れ 1 のうち DB の分。X4・表 H の最後の行）：DM の相手と、S7 の使い捨ての人
+// （回の数ずつ、入る・出る用とやめる用）。
+func prepareWave(ctx context.Context, env Env, kind waveKind, ticks int) (wavePlan, error) {
+	if len(env.Seed.People) == 0 || len(env.Seed.Channels) < 2 {
+		return wavePlan{}, errors.New("種に人と、2 つ以上のチャンネルが要ります（-do seed でまき直す）")
 	}
-	var joiners, leavers []SeededPerson
+	owner := env.Seed.People[0]
+	p := wavePlan{
+		WorkspaceID: env.Seed.WorkspaceID, ConversationID: env.Seed.Channels[0], SmallChannelID: env.Seed.Channels[1],
+		Owner: owner, People: env.Seed.People, Pool: env.Pool, LogPath: env.LogPath,
+	}
+	var err error
+	if p.Partners, err = dmPartners(ctx, env); err != nil {
+		return wavePlan{}, err
+	}
 	if kind == waveList {
-		if joiners, err = extraPeople(ctx, env.Pool, ticks, ws, owner.ID); err != nil {
-			return Result{}, err
+		if p.Joiners, err = extraPeople(ctx, env.Pool, ticks, p.WorkspaceID, owner.ID); err != nil {
+			return wavePlan{}, err
 		}
-		if leavers, err = extraPeople(ctx, env.Pool, ticks, ws, owner.ID); err != nil {
-			return Result{}, err
+		if p.Leavers, err = extraPeople(ctx, env.Pool, ticks, p.WorkspaceID, owner.ID); err != nil {
+			return wavePlan{}, err
 		}
+	}
+	return p, nil
+}
+
+// runWavePlan は、S2・S7・S8 の共通の本体（DB 設計書 7.7「L-70 つなぎ」の流れ 1〜5 と「L-70 レビューの直し」）。
+// HTTP と線は d、時間は tm で差しかえられる（V17）。
+func runWavePlan(ctx context.Context, p wavePlan, kind waveKind, tabs int, duration time.Duration, jitterMs int, d waveDeps, tm waveTiming) (Result, error) {
+	if err := checkWaveArgs(tabs, jitterMs); err != nil {
+		return Result{}, err
+	}
+	if len(p.People) == 0 {
+		return Result{}, errors.New("種に人がいません（-do seed でまき直す）")
+	}
+	tm = tm.withDefaults()
+	names := map[waveKind]string{waveMessage: "S2 メッセージの波", waveList: "S7 一覧の波", waveReconnect: "S8 つなぎ直しの波"}
+	name := fmt.Sprintf("%s（%d 人 × %d タブ）", names[kind], len(p.People), tabs)
+	ws, conv := p.WorkspaceID, p.ConversationID
+	ticks := int(duration / waveInterval)
+	if kind == waveList && (len(p.Joiners) < ticks || len(p.Leavers) < ticks) {
+		return Result{}, fmt.Errorf("S7 の使い捨ての人が足りません（回の数 %d・入る人 %d・やめる人 %d）", ticks, len(p.Joiners), len(p.Leavers))
+	}
+
+	// 1. 用意（X1・X4）。
+	latest, err := readLatest(ctx, d, p.Owner.Token, ws, conv)
+	if err != nil {
+		return Result{}, err
 	}
 	setup := waveSetup{Start: latest.start, Tabs: tabs, JitterMs: jitterMs}
-	for _, p := range env.Seed.People {
-		setup.People = append(setup.People, wavePerson{Token: p.Token, Roster: rosterOf(p.ID, latest.authors, partners[p.ID])})
+	for _, person := range p.People {
+		setup.People = append(setup.People, wavePerson{Token: person.Token, Roster: rosterOf(person.ID, latest.authors, p.Partners[person.ID])})
 	}
 
 	// 2. つないで、準備の落ち着きを待つ。DB の様子は準備から見る（準備で崩れたときにも残すため）。
 	watch := newRunWatch(nil)
-	act := watchActivity(ctx, env.Pool)
+	act := watchActivity(ctx, p.Pool)
 	logFrom := time.Now()
 	wt, err := openWaveTabs(ctx, setup, watch, d)
 	if err != nil {
@@ -240,66 +317,75 @@ func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration tim
 		return Result{}, err
 	}
 	defer wt.shutdown()
-	if err := wt.ready(ctx, prepCap); err != nil {
-		wt.finish(drainWait)
+	if err := wt.ready(ctx, tm.PrepCap); err != nil {
+		wt.finish(tm.Drain)
 		stats := act.stop()
+		// Ctrl+C（ctx 切れ）は「準備で崩れた」と分ける（V6）。
+		suffix := "（準備で崩れた）"
+		if ctx.Err() != nil {
+			suffix = "（途中で止めた・準備の途中）"
+		}
 		return Result{
-			Name: name + "（準備で崩れた）", Partial: true,
+			Name: name + suffix, Partial: true,
 			Extra: map[string]any{"準備": err.Error(), "準備の失敗": watch.PrepFail(), "DB の様子": stats,
-				"線の崩れた理由": wt.collapseReasons(), "サーバーの記録": serverLogCounts(env, logFrom, time.Now())},
+				"線の崩れた理由": wt.collapseReasons(), "サーバーの記録": serverLogCounts(p.LogPath, logFrom, time.Now())},
 		}, nil
 	}
 
 	// 3. 測る。起こす側は open-loop（打つ時刻は start から決める）。
-	start := time.Now().Add(time.Second)
-	wt.measure(start, warmup)
-	locks := watchLocks(ctx, env.Pool)
+	start := time.Now().Add(tm.StartDelay)
+	wt.measure(start, tm.Warmup)
+	var locks *lockWatch
+	if p.Pool != nil {
+		locks = watchLocks(ctx, p.Pool)
+	}
 	var actions []*waveAction
 	var partial bool
+	var leaveJoined atomic.Int64
 	switch kind {
 	case waveMessage:
-		send := newWaveAction(watch, rowSend, start)
+		send := newWaveAction(watch, rowSend, start, tm.Warmup)
 		actions = append(actions, send)
 		partial = fireAll(ctx, Schedule(start, waveInterval, ticks), func(rctx context.Context, planned time.Time, i int) {
 			send.fire(rctx, planned, func(c context.Context) (int, error) {
-				st, _, err := env.Client.JSON(c, http.MethodPost, messagesPath(ws, conv), owner.Token,
+				st, _, err := d.Do(c, p.Owner.Token, http.MethodPost, messagesPath(ws, conv),
 					map[string]any{"body": "メッセージの波 " + strconv.Itoa(i), "client_key": newKey("s2")})
 				return st, err
 			})
 		})
 	case waveList:
-		join, leaveCh, leaveWS := newWaveAction(watch, rowJoin, start), newWaveAction(watch, rowLeaveCh, start), newWaveAction(watch, rowLeaveWS, start)
+		join := newWaveAction(watch, rowJoin, start, tm.Warmup)
+		leaveCh := newWaveAction(watch, rowLeaveCh, start, tm.Warmup)
+		leaveWS := newWaveAction(watch, rowLeaveWS, start, tm.Warmup)
 		actions = append(actions, join, leaveCh, leaveWS)
-		small := env.Seed.Channels[1]
+		small := p.SmallChannelID
 		partial = fireAll(ctx, Schedule(start, waveInterval, ticks), func(rctx context.Context, planned time.Time, i int) {
 			// 入る→出る→やめるを順に（Q-567）。入るに失敗しても出るは打つ（出るの失敗も数える）。
-			// 速さの起点：入るは打つはずの時刻（open-loop）、出る・やめるは前の操作が終わった時刻（順に打つので、前の操作の時間を足さない）。
-			j := joiners[i]
-			join.fire(rctx, planned, func(c context.Context) (int, error) {
-				st, _, err := env.Client.Do(c, http.MethodPost, convPath(ws, small, "/join"), j.Token, nil, "")
+			// 数えるか（温まりの前か）は 3 つともその回の打つはずの時刻で決め、速さの起点は、入るは打つはずの時刻、
+			// 出る・やめるは前の操作が終わった時刻（順に打つので、前の操作の時間を足さない。V10）。
+			j := p.Joiners[i]
+			joined := join.fire(rctx, planned, func(c context.Context) (int, error) {
+				st, _, err := d.Do(c, j.Token, http.MethodPost, convPath(ws, small, "/join"), nil)
 				return st, err
 			})
-			leaveCh.fire(rctx, time.Now(), func(c context.Context) (int, error) {
-				st, _, err := env.Client.Do(c, http.MethodPost, convPath(ws, small, "/leave"), j.Token, nil, "")
+			left := leaveCh.fireSince(rctx, planned, time.Now(), func(c context.Context) (int, error) {
+				st, _, err := d.Do(c, j.Token, http.MethodPost, convPath(ws, small, "/leave"), nil)
 				return st, err
 			})
-			l := leavers[i]
-			leaveWS.fire(rctx, time.Now(), func(c context.Context) (int, error) {
-				st, _, err := env.Client.JSON(c, http.MethodPost, fmt.Sprintf("/api/workspaces/%d/leave", ws), l.Token,
+			// 入っていないチャンネルから出ると本人だけに知らせる（F15）ので、期待の数は入れたあとに出た分だけ（V11）。
+			if joined && left {
+				leaveJoined.Add(1)
+			}
+			l := p.Leavers[i]
+			leaveWS.fireSince(rctx, planned, time.Now(), func(c context.Context) (int, error) {
+				st, _, err := d.Do(c, l.Token, http.MethodPost, fmt.Sprintf("/api/workspaces/%d/leave", ws),
 					map[string]any{"client_key": newKey("leave")})
 				return st, err
 			})
 		})
 	case waveReconnect:
-		var rounds []time.Time
-		for k := range s8Rounds {
-			at := start.Add(warmup + time.Duration(k)*s8Interval)
-			if at.Before(start.Add(duration)) {
-				rounds = append(rounds, at)
-			}
-		}
 		var reconnecting sync.WaitGroup
-		partial = fireAll(ctx, rounds, func(context.Context, time.Time, int) {
+		partial = fireAll(ctx, s8Rounds(start, duration, tm), func(context.Context, time.Time, int) {
 			// 全部の線を同時に閉じる（古い線を閉じ終わるまで待つ線があるので、線ごとに別の流れで）。
 			for _, l := range wt.lines {
 				reconnecting.Go(l.Reconnect)
@@ -314,8 +400,9 @@ func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration tim
 	}
 
 	// 4. 落ち着き → K9（落ち着きのあとは、起こした波の知らせが届き終わっている。ずれは崩れたと同じ扱いなので、
-	// 片づけに入る前＝測るの段のうちに記録する）→ 片づけ。
-	SleepWait(ctx, settle)
+	// 片づけに入る前＝測るの段のうちに記録する）→ 片づけ。途中で止めた回は K9 の期待の式を見ない（V6）。
+	SleepWait(ctx, tm.Settle)
+	stoppedEarly := partial || ctx.Err() != nil
 	check := map[string]any{}
 	expect := func(typ string, want int) {
 		bad := wt.expect(typ, want)
@@ -324,23 +411,31 @@ func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration tim
 			watch.Fail(rowCount, typ+" の数が期待とずれた", time.Now())
 		}
 	}
-	switch kind {
-	case waveMessage:
+	switch {
+	case stoppedEarly:
+		check["期待の式"] = "途中で止めたので見ない"
+	case kind == waveMessage:
 		expect("message", int(actions[0].ok.Load()))
-	case waveList:
-		expect("channels", int(actions[0].ok.Load()+actions[1].ok.Load()))
+	case kind == waveList:
+		expect("channels", int(actions[0].ok.Load()+leaveJoined.Load()))
 		expect("members", int(actions[2].ok.Load()))
-	case waveReconnect:
-		expect("hello", s8RoundsIn(start, duration))
+	case kind == waveReconnect:
+		expect("hello", s8RoundsIn(start, duration, tm))
 	}
 	// サーバー発の resync（知らせる相手を調べられなかった印）は、1 つでもあれば目立たせる（K9）。
 	if n := wt.seenMax("resync"); n > 0 {
 		check["サーバー発の resync（線ごとの最大）"] = n
 		watch.Fail(rowCount, "サーバー発の resync", time.Now())
 	}
-	lk := locks.stop()
+	// read・message_changed などの数と、捨てた知らせの数は、期待の式を置かず数だけ出す（K9・V8）。
+	seen := wt.seen()
+	dropped := wt.droppedTotal()
+	var lk LockStats
+	if locks != nil {
+		lk = locks.stop()
+	}
 	watch.Stop(time.Now())
-	collapsedLines := wt.finish(drainWait)
+	collapsedLines := wt.finish(tm.Drain)
 	stats := act.stop()
 	finished := time.Now()
 
@@ -351,16 +446,23 @@ func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration tim
 		name += "（崩れた＝線を越えた）"
 		note = "崩れた回なので、線とくらべない"
 	}
+	if stoppedEarly {
+		name += "（途中で止めた）"
+	}
 	rows := wt.rows.Load()
+	measured := watch.MeasuredStarts()
+	cut := watch.CutInMeasure()
 	var lines []Line
 	for _, r := range waveReadRows {
 		n := note
-		sum := rows.t[r].Summary()
-		// その回で起きない行は「対象外」（K5。たとえば S2 のワークスペース・一覧・名簿は hello の温まりの分しか動かない）。
-		if sum.OK == 0 && sum.Failed == 0 && sum.Untimed == 0 && len(sum.Others) == 0 {
+		// その回で起きない行は「対象外」（K5）。決めるのは測るの段に打ち始めた数（V5：全部やめた・打ち切った行は打たれている）。
+		if measured[r] == 0 {
 			n = joinNote(n, "測る間に打たれなかった（対象外）")
 		}
-		lines = append(lines, Line{Name: r, Summary: sum, Note: n})
+		if k := cut[r]; k > 0 {
+			n = joinNote(n, fmt.Sprintf("測る間に打って片づけで打ち切った %d 本は速さに入っていない", k))
+		}
+		lines = append(lines, Line{Name: r, Summary: rows.t[r].Summary(), Note: n})
 	}
 	for _, a := range actions {
 		lines = append(lines, Line{Name: a.row, Summary: a.tally.Summary(), Note: note})
@@ -368,50 +470,74 @@ func runWave(ctx context.Context, env Env, kind waveKind, tabs int, duration tim
 	if kind == waveReconnect {
 		rt := NewTally(time.Time{}, 0, http.StatusOK)
 		for _, l := range wt.lines {
-			for _, d := range l.ReconnectTimes() {
-				rt.Add(start, start.Add(d), http.StatusOK, nil)
+			for _, dur := range l.ReconnectTimes() {
+				rt.Add(start, start.Add(dur), http.StatusOK, nil)
 			}
 		}
 		lines = append(lines, Line{Name: rowReconnect, Summary: rt.Summary(), Note: note})
 	}
-	var tl strings.Builder
-	tl.WriteString("sec,row,started,ok,failed,max_in_flight,p95_ms\n")
-	for _, s := range watch.Timeline() {
-		fmt.Fprintf(&tl, "%d,%s,%d,%d,%d,%d,%.1f\n", s.Sec, s.Row, s.Started, s.OK, s.Failed, s.MaxInFlight, millis(s.P95))
+	measuredHTTP := 0
+	for _, v := range measured {
+		measuredHTTP += v
 	}
-	return Result{
+	res := Result{
 		Name:    name,
-		Partial: partial,
+		Partial: stoppedEarly,
 		Lines:   lines,
-		Locks:   &lk,
-		Files:   map[string][]byte{"timeline.csv": []byte(tl.String())},
+		Files:   map[string][]byte{"timeline.csv": timelineCSV(watch.Timeline())},
 		Extra: map[string]any{
 			"崩れた":      collapsed,
 			"最初の失敗":    watch.First(),
+			"準備の失敗":    watch.PrepFail(),
 			"失敗の文ごとの数": watch.Errors(),
-			"聞き直しの目安（画面なら打っていた）": watch.ScreenRetries(start.Add(duration).Add(settle)),
+			"聞き直しの目安（画面なら打っていた）": watch.ScreenRetries(start.Add(duration).Add(tm.Settle)),
 			"DB の様子": stats,
-			"サーバーの記録（WARN・ERROR）": serverLogCounts(env, logFrom, finished),
+			"サーバーの記録（WARN・ERROR）": serverLogCounts(p.LogPath, logFrom, finished),
 			"線の崩れた理由":             wt.collapseReasons(),
 			"崩れた線の数":              collapsedLines,
-			"打ち直しでやめた読み":          wt.restarts.Load(),
-			"打ち切った読み":             wt.aborted.Load(),
-			"打った HTTP（全タブ）":       wt.fetches(),
-			"知らせの数の確かめ（K9）":       check,
-			"/ws の線の数":            len(wt.lines),
+			"打ち直しでやめた読み（準備もふくむ）":  wt.restarts.Load(),
+			"打ち切った読み（準備もふくむ）":     wt.aborted.Load(),
+			"測る間に打って片づけで打ち切った読み（速さに入っていない）": cut,
+			"タブが打った HTTP（準備・片づけもふくむ）":       wt.fetches(),
+			"測る間に打った HTTP（全部の行）":            measuredHTTP,
+			"知らせの数の確かめ（K9）":                 check,
+			"知らせの数（測る間・線ごとの最小）":             seen,
+			"捨てた知らせ（測る間・全部の線の合計）":           dropped,
+			"/ws の線の数": len(wt.lines),
 		},
-	}, nil
+	}
+	if locks != nil {
+		res.Locks = &lk
+	}
+	return res, nil
+}
+
+// timelineCSV は、1 秒ごとの様子の CSV（頭の行つき）。
+func timelineCSV(tl []WatchSecond) []byte {
+	var b strings.Builder
+	b.WriteString("sec,row,started,ok,failed,max_in_flight,p95_ms\n")
+	for _, s := range tl {
+		fmt.Fprintf(&b, "%d,%s,%d,%d,%d,%d,%.1f\n", s.Sec, s.Row, s.Started, s.OK, s.Failed, s.MaxInFlight, millis(s.P95))
+	}
+	return []byte(b.String())
+}
+
+// s8Rounds は、S8 の回の時刻（start＋温まりから、間隔ごとに最大 s8RoundCount 回。-duration の中に入る回だけ）。
+func s8Rounds(start time.Time, duration time.Duration, tm waveTiming) []time.Time {
+	tm = tm.withDefaults()
+	var out []time.Time
+	for k := range s8RoundCount {
+		at := start.Add(tm.Warmup + time.Duration(k)*tm.S8Interval)
+		if at.Before(start.Add(duration)) {
+			out = append(out, at)
+		}
+	}
+	return out
 }
 
 // s8RoundsIn は、-duration の中に入る S8 の回の数。
-func s8RoundsIn(start time.Time, duration time.Duration) int {
-	n := 0
-	for k := range s8Rounds {
-		if start.Add(warmup + time.Duration(k)*s8Interval).Before(start.Add(duration)) {
-			n++
-		}
-	}
-	return n
+func s8RoundsIn(start time.Time, duration time.Duration, tm waveTiming) int {
+	return len(s8Rounds(start, duration, tm))
 }
 
 // convPath は、会話の下の道（/join・/leave など）。
@@ -428,11 +554,11 @@ func joinNote(a, b string) string {
 }
 
 // serverLogCounts は、子のサーバーの記録の WARN・ERROR の数（読めなければ、その理由）。
-func serverLogCounts(env Env, from, to time.Time) any {
-	if env.LogPath == "" {
+func serverLogCounts(path string, from, to time.Time) any {
+	if path == "" {
 		return "記録の場所が分かりません"
 	}
-	m, err := countServerLog(env.LogPath, from, to)
+	m, err := countServerLog(path, from, to)
 	if err != nil {
 		return "読めませんでした: " + err.Error()
 	}

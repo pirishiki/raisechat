@@ -755,3 +755,118 @@ func TestValidEvent(t *testing.T) {
 		})
 	}
 }
+
+// ---- V7（Q-574）：線の ctx が終わったあとに起きた崩れは、崩れたにせず TD にする（OnCollapse も呼ばない）----
+//
+// 片づけでは、先に ctx（止める合図）が終わり、そのあと線を閉じる。ctx が終わったあとに起きた
+// つなげない（T2 の待ちのあとの Dial の失敗）・hello の待ち（T0・T3）・無音（T1）・サーバーに閉じられた（T0・T1・T3）・
+// 次の回の重なり（T3 の Reconnect）は、崩れたに数えない。状態 T0・T1・T2・T3 × 出来事 × 「C が Close より先」。
+//
+// 【仮】`LineDeps.OnCollapse` の型は設計書に書かれていない（「線が OnCollapse で 1 回だけ runWatch.Fail("線", 理由の文字, 時刻) を呼ぶ」）。
+// ここでは `OnCollapse func(reason string, at time.Time)` と仮に置く。報告の「決まっていない所」に書いた。
+
+// slV7 は、OnCollapse を数える入れもの（slFx に OnCollapse をつけて作る）。
+type slV7 struct {
+	*slFx
+	mu2     sync.Mutex
+	reasons []string
+}
+
+func slNewV7(t *testing.T) *slV7 {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	fx := &slFx{t: t, label: t.Name(), ctx: ctx, cancel: cancel}
+	v := &slV7{slFx: fx}
+	fx.sl = NewScreenLine(ctx, LineDeps{
+		Dial:      fx.dial,
+		Now:       func() time.Time { return at(fx.nowNs.Load()) },
+		AfterFunc: fx.afterFunc,
+		Rand:      fx.rand,
+		OnCollapse: func(reason string, _ time.Time) {
+			v.mu2.Lock()
+			v.reasons = append(v.reasons, reason)
+			v.mu2.Unlock()
+		},
+	}, func(ev WSEvent) {
+		fx.mu.Lock()
+		fx.got = append(fx.got, ev)
+		fx.mu.Unlock()
+	})
+	t.Cleanup(cancel)
+	return v
+}
+
+func (v *slV7) collapseCalls() []string {
+	v.mu2.Lock()
+	defer v.mu2.Unlock()
+	return append([]string(nil), v.reasons...)
+}
+
+func TestScreenLine_V7_CollapseAfterCtxEndedIsNotCollapse(t *testing.T) {
+	type ev struct {
+		name string
+		run  func(v *slV7)
+	}
+	serverClose := ev{"E14 サーバーに閉じられた", func(v *slV7) { v.serverClose() }}
+	helloTimeout := ev{"E14b hello の待ちが終わる", func(v *slV7) { v.fireStale("hello") }}
+	silence := ev{"E14b 無音の待ちが終わる", func(v *slV7) { v.fireStale("silence") }}
+	dialFail := ev{"E16 待ちのあとのつなぎが失敗（つなげない）", func(v *slV7) {
+		v.mu.Lock()
+		v.dialErr = errSlDial
+		v.mu.Unlock()
+		v.fireStale("wait")
+	}}
+	overlap := ev{"E15 次の回の Reconnect の重なり", func(v *slV7) { v.sl.Reconnect(); v.settle() }}
+	cases := []struct {
+		state  string
+		events []ev
+	}{
+		{"T0", []ev{serverClose, helloTimeout}},
+		{"T1", []ev{serverClose, silence}},
+		{"T2", []ev{dialFail}},
+		{"T3", []ev{serverClose, helloTimeout, overlap}},
+	}
+	for _, c := range cases {
+		for _, e := range c.events {
+			t.Run(c.state+"×"+e.name+"×C が Close より先", func(t *testing.T) {
+				v := slNewV7(t)
+				v.reach(c.state)
+				v.cancel() // 線の ctx が終わる（片づけの始まり）。Close はまだ
+				e.run(v)
+				v.settle()
+				if collapsed, reason := v.sl.Collapsed(); collapsed {
+					v.errf("ctx が終わったあとの崩れを、崩れたに数えた（理由 %q）", reason)
+				}
+				if calls := v.collapseCalls(); len(calls) != 0 {
+					v.errf("OnCollapse が呼ばれた: %v", calls)
+				}
+				v.sl.Close() // そのあとの Close でも、崩れたは立たない・OnCollapse も呼ばれない
+				v.settle()
+				if collapsed, _ := v.sl.Collapsed(); collapsed || len(v.collapseCalls()) != 0 {
+					v.errf("Close のあとに崩れた・OnCollapse が出た: collapsed=%v calls=%v", collapsed, v.collapseCalls())
+				}
+			})
+		}
+	}
+}
+
+// 対照：ctx が終わる前の崩れは、崩れたに数え、OnCollapse を 1 回だけ呼ぶ（V7 が、ふつうの崩れまで消していないこと）。
+func TestScreenLine_V7_CollapseBeforeCtxEndedStillCounts(t *testing.T) {
+	v := slNewV7(t)
+	v.reach("T1")
+	v.serverClose()
+	v.settle()
+	if collapsed, _ := v.sl.Collapsed(); !collapsed {
+		t.Fatalf("ctx が生きている間の閉じられた線が崩れたにならない")
+	}
+	if calls := v.collapseCalls(); len(calls) != 1 {
+		t.Fatalf("OnCollapse が %d 回（1 回のはず）: %v", len(calls), calls)
+	}
+	// そのあと ctx を終えて片づけても、1 回のまま・崩れたは残る（一度立ったら消えない）。
+	v.cancel()
+	v.sl.Close()
+	v.settle()
+	if collapsed, _ := v.sl.Collapsed(); !collapsed || len(v.collapseCalls()) != 1 {
+		t.Fatalf("片づけで崩れたが消えた・OnCollapse が増えた: %v", v.collapseCalls())
+	}
+}

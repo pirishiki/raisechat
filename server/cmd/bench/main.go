@@ -359,7 +359,12 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	defer child.Stop()
 	childStarted := time.Now()
 
-	pool, err := db.Open(ctx, o.dbURL)
+	// 道具のつなぎには名前を付け、DB の様子・鍵の見張りから除く（子のサーバーのつなぎは変えない＝7.1。V12）。
+	toolURL, err := bench.ToolDBURL(o.dbURL)
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(ctx, toolURL)
 	if err != nil {
 		return err
 	}
@@ -369,7 +374,7 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	// 条件（7.5）：毎回同じ条件かを見られるように、規模・種・コミット・その回の前の DB の中身も書く。
 	base := map[string]string{
 		"規模": sf.Scale, "種の数": strconv.FormatInt(sf.Seed, 10), "種の人数": strconv.Itoa(len(sf.Seeded.People)),
-		"DB の接続": strconv.Itoa(o.conns), "GOMAXPROCS": strconv.Itoa(o.procs),
+		"DB の接続": strconv.Itoa(o.conns), "GOMAXPROCS": strconv.Itoa(o.procs), "道具の GOMAXPROCS": strconv.Itoa(runtime.GOMAXPROCS(0)),
 		"片道の遅れ": o.delay.String(), "Go の版": runtime.Version(), "この PC の CPU": strconv.Itoa(runtime.NumCPU()),
 		"コミット": commitID(ctx), "サーバーの作り": buildNote,
 		"片づけ": "添付の片づけ（1 分ごと）は、どの回とも重なる（本番と同じ）。ほかの片づけは子の起動の直後に 1 回",

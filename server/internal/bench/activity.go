@@ -2,10 +2,28 @@ package bench
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ToolAppName は、道具の DB のつなぎの application_name（DB の様子・鍵の見張りで、道具自身のつなぎを除く。V12）。
+const ToolAppName = "raisechat-bench-tool"
+
+// ToolDBURL は、つなぎ先に application_name=ToolAppName を付ける（もとの値があれば置きかえる）。
+// 名前の守り（CheckDBName など）は、付ける前の道で通しておく。
+func ToolDBURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+	}
+	q := u.Query()
+	q.Set("application_name", ToolAppName)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
 
 // ActivityStats は、測る間に見た DB のつなぎの様子（Q-571 の ③。DB 設計書 7.7）。
 type ActivityStats struct {
@@ -18,8 +36,14 @@ type ActivityStats struct {
 	MaxWait map[string]int
 }
 
+// String は、項目の名前つきで（summary.md 用。V15）。
+func (a ActivityStats) String() string {
+	return fmt.Sprintf("見た回数 %d・active の最大 %d・active の平均 %.2f・idle in transaction の最大 %d・待ちの種類ごとの最大 %v",
+		a.Samples, a.MaxActive, a.MeanActive, a.MaxIdleInTx, a.MaxWait)
+}
+
 // sampleActivity は、ctx が終わるまで lockPoll ごとに pg_stat_activity を読む。
-// 絞りこみは sampleLocks と同じ（測る DB・client backend・自分のつなぎは除く）。読めなかった回は数えない。
+// 絞りこみは sampleLocks と同じ（測る DB・client backend・自分のつなぎと道具のつなぎ〔ToolAppName〕は除く）。読めなかった回は数えない。
 func sampleActivity(ctx context.Context, pool *pgxpool.Pool) ActivityStats {
 	st := ActivityStats{MaxWait: map[string]int{}}
 	if pool == nil {
@@ -31,7 +55,8 @@ func sampleActivity(ctx context.Context, pool *pgxpool.Pool) ActivityStats {
 			`SELECT coalesce(state, ''), coalesce(wait_event_type, ''), count(*)
 			   FROM pg_stat_activity
 			  WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'
-			  GROUP BY 1, 2`)
+			    AND application_name <> $1
+			  GROUP BY 1, 2`, ToolAppName)
 		if err != nil {
 			continue
 		}

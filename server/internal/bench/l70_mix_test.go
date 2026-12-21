@@ -4,7 +4,9 @@ package bench
 // 部品ごとに、種を決めた乱数で出来事の列（知らせ・返事・止める合図・now・Request など）を並べかえて 200 通り以上流す。
 //   - 未読（now を足した UnreadTab）：長さ 4 までの起きうる並びを全部＋長さ 6・8 の乱数の並び。参照（鍵も goroutine もない順番の仕様）と
 //     1 出来事ごとに比べる（unreadtab_mix_test.go の形）。
-//   - LatestTab：知らせ・数える読みの返事・やめた読みの返事・止める合図の乱数の並び。since・Fetches・Restarts を参照と比べる。
+//   - LatestTab：知らせ・数える読みの返事・やめた読みの返事・止める合図・「返事のあと鍵の前の R」（表 B2 の FSg。V1）の乱数の並び。
+//     since・Fetches・Restarts・record の counted を参照と比べ、不変条件（同じ起点を 2 回数えない・数える読みは 1 本以下・
+//     本当の失敗は消えない・どの読みの record もちょうど 1 回）を毎回確かめる。
 //   - RosterTab：resync・待ちの終わり・ページの返事（成功・失敗）・止める合図の乱数の並び。
 //   - ReadSender：Request・返事（成功・失敗）・止める合図の乱数の並び。
 //   - PaneMimic：知らせ・読みの返事（成功・失敗）・止める合図の乱数の並び（サーバーの状態を持つ偽の相手）。
@@ -378,6 +380,9 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 	stopped := false
 	fetches, restarts := 0, 0
 	var trace []string
+	// V1：record(counted) の参照。返した時点で、その読みが数える読み（今の読みのまま返った）かを決める。
+	exp := map[*ltCall]bool{}
+	speedExp, failIssued := 0, 0
 	check := func(when string) {
 		t.Helper()
 		if got := h.tab.Fetches(); got != fetches {
@@ -390,6 +395,7 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 	// 返事待ちの全部を返す：やめた読み（FX）を先に、そのあと数える読み。
 	retOlds := func() {
 		for _, c := range olds {
+			exp[c] = false
 			h.retX(c)
 		}
 		olds = nil
@@ -398,7 +404,7 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 		var cand []string
 		cand = append(cand, "R", "R", "R", "C")
 		if live != nil {
-			cand = append(cand, "FS", "FS", "FF")
+			cand = append(cand, "FS", "FS", "FF", "FSg", "FSgF")
 		}
 		if len(olds) > 0 {
 			cand = append(cand, "FX", "FX")
@@ -441,6 +447,13 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 			if stopped {
 				err = live.c.Err()
 			}
+			exp[live] = true
+			switch {
+			case op == "FF" && !stopped:
+				failIssued++
+			case op == "FS" && !stopped:
+				speedExp++
+			}
 			h.ret(live, err)
 			// やめた読みの返事は、数える読みの返事と前後してよい。数える読みの返事を処理し終わるのを待ってから、次の出来事を入れる
 			// （処理が終わる前に次の知らせが来ると、参照と違う順番になるため）。
@@ -450,8 +463,39 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 				pending = 0
 			}
 			h.wait()
+		case "FSg", "FSgF":
+			// 表 B2 の FSg：返事を作ったあと、return する直前に R（鍵を取る前の R）。FSgF は返事が失敗のとき（FX-失敗）。
+			var err error
+			if op == "FSgF" {
+				err = errLtFail
+			}
+			if stopped {
+				err = live.c.Err()
+			}
+			ns += 10
+			if stopped {
+				exp[live] = true // 止める合図のあとの R は何もしない：返った読みがそのまま数える読み
+			} else {
+				exp[live] = false // R が先に鍵を取る：今の読みをやめて新しい読みを打つ（返った読みは FX-成功／FX-失敗）
+				if op == "FSgF" {
+					failIssued++
+				}
+				fetches++
+				restarts++
+			}
+			h.retHook(live, err, ns)
+			if stopped {
+				live = nil
+			} else {
+				c := h.call()
+				if !c.since.Equal(at(pending)) {
+					h.fatalf("FSg のあと：since が %v（at(%d) のはず。同じ起点を残す）。並び %v", c.since, pending, trace)
+				}
+				live = c
+			}
 		case "FX":
 			i := rng.IntN(len(olds))
+			exp[olds[i]] = false
 			h.retX(olds[i])
 			olds = append(olds[:i], olds[i+1:]...)
 		}
@@ -462,12 +506,46 @@ func ltMixRun(t *testing.T, seed uint64, steps int) {
 		var err error
 		if stopped {
 			err = live.c.Err()
+		} else {
+			speedExp++
 		}
+		exp[live] = true
 		h.ret(live, err)
 	}
 	retOlds()
 	h.cancel()
 	h.wait()
+	// V1 の不変条件：どの読みの record もちょうど 1 回・counted が参照どおり・同じ起点を 2 回数えない・本当の失敗は消えない。
+	h.awaitRecords(fetches)
+	if got := len(h.records()); got != fetches {
+		h.fatalf("V1：record が %d 回（読みは %d 回）。並び %v", got, fetches, trace)
+	}
+	seenRec := map[*ltCall]int{}
+	for _, r := range h.records() {
+		seenRec[r.call]++
+		if want, ok := exp[r.call]; ok && r.counted != want {
+			h.fatalf("V1：record の counted が %v（参照 %v）。並び %v", r.counted, want, trace)
+		}
+	}
+	for c, n := range seenRec {
+		if n != 1 {
+			h.fatalf("V1：1 つの読み（since %v）の record が %d 回。並び %v", c.since, n, trace)
+		}
+	}
+	tl := h.tally()
+	for i := range tl.SpeedSince {
+		for j := i + 1; j < len(tl.SpeedSince); j++ {
+			if tl.SpeedSince[i].Equal(tl.SpeedSince[j]) {
+				h.fatalf("V1：同じ起点 %v を 2 回数えた。並び %v", tl.SpeedSince[i], trace)
+			}
+		}
+	}
+	if tl.Speed != speedExp {
+		h.fatalf("V1：速さに数えた読みが %d（参照 %d）。並び %v", tl.Speed, speedExp, trace)
+	}
+	if tl.Fail != failIssued {
+		h.fatalf("V1：失敗が %d（本当の失敗は %d。消えた・増えた）。並び %v", tl.Fail, failIssued, trace)
+	}
 	// N4：止めたあとに知らせを入れても、数は変わらない。
 	f0, r0 := h.tab.Fetches(), h.tab.Restarts()
 	h.event(ns + 10)

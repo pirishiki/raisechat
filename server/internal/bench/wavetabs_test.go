@@ -43,6 +43,18 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
+// rwSumRow は、行 row の、1 秒ごとの様子の合計。
+func rwSumRow(tl []WatchSecond, row string) (started, ok, failed int) {
+	for _, s := range tl {
+		if s.Row == row {
+			started += s.Started
+			ok += s.OK
+			failed += s.Failed
+		}
+	}
+	return
+}
+
 // ---- 行の名前（設計書 K5） ----
 
 const (
@@ -272,12 +284,16 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 	default:
 	}
 	f.nowNs.Add(f.stepNs)
+	// 本物の net/http は、取り消し済みの ctx ではすぐエラー（止めた理由を包む）を返す（再レビューの指摘 4）。
+	if c.Err() != nil {
+		return 0, nil, fmt.Errorf("読み: %w", context.Cause(c))
+	}
 	if hold != nil {
 		hold.once.Do(func() { close(hold.arrived) })
 		select {
 		case <-hold.release:
 		case <-c.Done():
-			return 0, nil, fmt.Errorf("読み: %w", context.Cause(c))
+			return 0, nil, fmt.Errorf("読み: %w", context.Cause(c)) // 本物の HTTP（net/http）と同じに、止めた理由（context.Cause）だけを包む。理由をつけて止めると context.Canceled は包まない（2026-12-22 の S7 の測りで確かめた）
 		case <-testwait.After():
 			f.t.Errorf("止めた読みが放されなかった")
 		}
@@ -285,7 +301,7 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 	if f.blockAll.Load() {
 		select {
 		case <-c.Done():
-			return 0, nil, fmt.Errorf("読み: %w", context.Cause(c))
+			return 0, nil, fmt.Errorf("読み: %w", context.Cause(c)) // 本物の HTTP（net/http）と同じに、止めた理由（context.Cause）だけを包む。理由をつけて止めると context.Canceled は包まない（2026-12-22 の S7 の測りで確かめた）
 		case <-testwait.After():
 			f.t.Errorf("止めた読みが放されなかった")
 		}
@@ -749,8 +765,14 @@ func TestWaveTabs_ReadSentThenUnreadReadsAgain(t *testing.T) {
 	w.measure(f.now(), 0)
 	f.lastSeq.Store(12)
 	h := f.hold("unread")
+	// 会話の列の最初の読みも止める：既読の POST（とその送り終わり）が、未読が読み始めたあとに来るようにする。
+	// 止めないと、送り終わりが未読の読み始めより先に来たとき、表 A の WStart×now のとおり同じ読みにまとまり、
+	// 「送り終わりのもう 1 回」が別の読みにならない（決まりどおりの動きで、テストの順番の思いこみだった）。
+	ha := f.hold("after")
 	f.line(0).emit(wtMsg(11))
-	f.waitArrived(h) // 未読の読みが 1 本、止まっている
+	f.waitArrived(h) // 未読の読みが 1 本、止まっている（読み始めた）
+	f.waitArrived(ha)
+	ha.releaseNow()
 	f.waitKinds(1, "read")
 	h.releaseNow()
 	wtFinish(t, w, wtLong)
@@ -951,9 +973,25 @@ func TestWaveTabs_UnreadableReplyShapeIsFailure(t *testing.T) {
 	if f.rw.First() == nil || !f.rw.Collapsed() {
 		t.Errorf("形が読めない返事を失敗にしていない（問い 15）: First=%+v", f.rw.First())
 	}
+	// V4（Q-574）：種類は「形が合わない」。行の Tally は status 0（つながらないと同じ失敗）で、成功に入れない。
+	if first := f.rw.First(); first != nil && (first.Row != wtRowPane || first.Kind != "形が合わない") {
+		t.Errorf("First = {%q・%q}（{%s・形が合わない} のはず。V4）", first.Row, first.Kind, wtRowPane)
+	}
+	if s := wtTallyOf(w, wtRowPane); s.OK != 0 || s.Failed != 1 {
+		t.Errorf("行 %s: %+v（成功 0・失敗 1 のはず。200 のまま成功に入れない＝V4）", wtRowPane, s)
+	}
+	// 1 秒ごとの様子でも、成功と失敗の両方に入らない（失敗だけ）。
+	for _, sec := range f.rw.Timeline() {
+		if sec.Row == wtRowPane && (sec.OK != 0) {
+			t.Errorf("1 秒ごとの様子で、形が合わない返事が成功にも入った: %+v（V4）", sec)
+		}
+	}
+	if _, _, failed := rwSumRow(f.rw.Timeline(), wtRowPane); failed != 1 {
+		t.Errorf("1 秒ごとの様子の失敗が %d（1 のはず。V4）", failed)
+	}
 }
 
-// 打ち直しでやめた読みは「やめた」に数え、runWatch の失敗にしない。ワークスペース（打ち直す形）の読みを止めている間に、
+// 打ち直しでやめた読みは「やめた」に数え、runWatch の失敗にしない（表 B2 の FX-取り消し。理由が ErrRestarted のときだけ「やめた」を渡す）。ワークスペース（打ち直す形）の読みを止めている間に、
 // もう 1 つ channels が来る → 前の読みを ErrRestarted でやめ、すぐ新しい読み。
 func TestWaveTabs_RestartedReadIsNotAFailure(t *testing.T) {
 	f := wtNew(t)
@@ -979,6 +1017,93 @@ func TestWaveTabs_RestartedReadIsNotAFailure(t *testing.T) {
 	}
 	if s := wtTallyOf(w, wtRowWS); s.Failed != 0 || len(s.Others) != 0 || s.OK != 1 {
 		t.Errorf("行 %s: %+v（打ち直した読みの 1 件だけが速さ。やめた読みは数えない）", wtRowWS, s)
+	}
+	// 1 秒ごとの様子：やめた読みは、成功にも失敗にも入らない（打った数には入る＝V3）。
+	if started, ok, failed := rwSumRow(f.rw.Timeline(), wtRowWS); ok != 1 || failed != 0 || started < 2 {
+		t.Errorf("1 秒ごとの様子 %s：打った %d・成功 %d・失敗 %d（打った 2 以上・成功 1・失敗 0 のはず）", wtRowWS, started, ok, failed)
+	}
+}
+
+// 表 B2 の FX-成功（V1・Z1）：返事は成功で返ったが、鍵を取る前に打ち直された読み。行（Tally）にはやめたとして数えず、
+// runWatch の 1 秒ごとの様子には成功として出る（同じ起点には新しい読みが答える）。失敗にも崩れたにもしない。
+func TestWaveTabs_RestartedReadWithSuccessfulReply_B2_FXSuccess(t *testing.T) {
+	f := wtNew(t)
+	w := f.open(wtSetup(wtPeople(1), 1, 0))
+	f.hello(0)
+	f.waitKinds(1, wtKinds...)
+	if err := wtReady(t, w, 10*sec); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	f.rwMeasure()
+	w.measure(f.now(), 0)
+	var first atomic.Bool
+	f.override = func(c *wtCall) (bool, int, string, error) {
+		if c.kind == "workspace" && !first.Swap(true) {
+			// 最初の読みの返事を作ったあと、返す前に 2 つ目の channels（鍵を取る前の R）。返事は成功のまま返す。
+			f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
+			return true, 200, "{}", nil
+		}
+		return false, 0, "", nil
+	}
+	f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
+	f.waitKinds(3, "workspace") // hello・最初の読み・打ち直した読み
+	wtFinish(t, w, wtLong)
+	if f.rw.First() != nil || f.rw.Collapsed() {
+		t.Errorf("成功で返った読みを失敗にした: First=%+v", f.rw.First())
+	}
+	if s := wtTallyOf(w, wtRowWS); s.OK != 1 || s.Failed != 0 || len(s.Others) != 0 {
+		t.Errorf("行 %s: %+v（速さは新しい読みの 1 件だけ。同じ起点を 2 回数えない）", wtRowWS, s)
+	}
+	if n := wtRestartsOf(w); n != 1 {
+		t.Errorf("やめた数 %d（1 のはず）", n)
+	}
+	if _, ok, failed := rwSumRow(f.rw.Timeline(), wtRowWS); ok != 2 || failed != 0 {
+		t.Errorf("1 秒ごとの様子 %s：成功 %d・失敗 %d（返事が成功だった 2 本とも成功 2・失敗 0 のはず。Z1：行の数とずれるのは決まり）", wtRowWS, ok, failed)
+	}
+}
+
+// 表 B2 の FX-失敗（V1）：返事は失敗で返ったが、鍵を取る前に打ち直された読み。失敗に数える（崩れた。打ち直しに紛れて消えない）。
+func TestWaveTabs_RestartedReadWithFailedReply_B2_FXFailure(t *testing.T) {
+	f := wtNew(t)
+	w := f.open(wtSetup(wtPeople(1), 1, 0))
+	f.hello(0)
+	f.waitKinds(1, wtKinds...)
+	if err := wtReady(t, w, 10*sec); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	f.rwMeasure()
+	w.measure(f.now(), 0)
+	var first atomic.Bool
+	f.override = func(c *wtCall) (bool, int, string, error) {
+		if c.kind == "workspace" && !first.Swap(true) {
+			f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
+			return true, 500, "", nil
+		}
+		return false, 0, "", nil
+	}
+	f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
+	f.waitKinds(3, "workspace")
+	wtFinish(t, w, wtLong)
+	if p := f.rw.First(); p == nil || !f.rw.Collapsed() || p.Row != wtRowWS || p.Kind != "status 500" {
+		t.Errorf("本当の失敗が打ち直しに紛れて消えた: First=%+v Collapsed=%v", p, f.rw.Collapsed())
+	}
+	if s := wtTallyOf(w, wtRowWS); s.Others[500] != 1 || s.OK != 1 {
+		t.Errorf("行 %s: %+v（失敗 500 が 1・新しい読みの成功が 1 のはず）", wtRowWS, s)
+	}
+}
+
+// V9：「タブが打った HTTP」に、名簿のページもふくめる。
+func TestWaveTabs_V9_FetchesIncludesRosterPages(t *testing.T) {
+	f := wtNew(t)
+	w := f.open(wtSetup(wtPeople(1), 1, 0))
+	f.hello(0)
+	f.waitKinds(1, wtKinds...)
+	wtFinish(t, w, wtLong)
+	if f.count("profiles") == 0 {
+		t.Fatalf("名簿の読みが打たれていない（前提）")
+	}
+	if got, want := wtFetchesOf(w), len(f.allCalls()); got != want {
+		t.Errorf("fetches() = %d（打った HTTP の全部 %d のはず。名簿のページ %d 本をふくむ。V9）", got, want, f.count("profiles"))
 	}
 }
 

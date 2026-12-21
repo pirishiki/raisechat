@@ -14,6 +14,7 @@ package bench
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -356,4 +357,89 @@ func TestReadSender_SentSeqNeverGoesBack(t *testing.T) {
 		h.noCall(2)
 		h.wantDones(2)
 	})
+}
+
+// ---- V2（Q-574）：Wait の形（鍵の中の「戻っていない POST の数」＋Cond）----
+
+// rdQuick は、POST がすぐ返る ReadSender。
+func rdQuick(t *testing.T) (*ReadSender, context.CancelFunc, *atomic.Int64) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var posts atomic.Int64
+	s := NewReadSender(ctx, func(c context.Context, seq int64) error { posts.Add(1); return nil }, func() {})
+	return s, cancel, &posts
+}
+
+// Wait を何度も呼びながら Request を呼び続けても panic しない（-count で揺れを見る）。
+func TestReadSender_V2_WaitAndRequestConcurrentNoPanic(t *testing.T) {
+	s, cancel, posts := rdQuick(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			for k := 1; k <= 300; k++ {
+				s.Request(int64(k*8 + i))
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for k := 0; k < 300; k++ {
+				s.Wait()
+			}
+		}()
+	}
+	l70Within(t, "Request と Wait の並び", wg.Wait)
+	cancel()
+	l70Within(t, "Wait", s.Wait)
+	if posts.Load() == 0 {
+		t.Fatalf("POST が 1 回も打たれていない")
+	}
+}
+
+// 止める合図のあとの Wait が返ったあと、打った数が増えない（Z2）。
+func TestReadSender_V2_NoPostAfterWaitReturnedAfterStop(t *testing.T) {
+	s, cancel, posts := rdQuick(t)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			for k := 1; k <= 400; k++ {
+				s.Request(int64(k*8 + i))
+			}
+		}(i)
+	}
+	close(start)
+	cancel()
+	l70Within(t, "止める合図のあとの Wait", s.Wait)
+	p0, n0 := s.Posts(), posts.Load()
+	l70Within(t, "Request の並び", wg.Wait)
+	l70Within(t, "もう一度 Wait", s.Wait)
+	if s.Posts() != p0 || posts.Load() != n0 {
+		t.Fatalf("止める合図のあとの Wait が返ったあと、POST が増えた（Posts %d→%d・post %d→%d）", p0, s.Posts(), n0, posts.Load())
+	}
+}
+
+// 何人同時に Wait してよい：POST が戻ったら全員が返る。
+func TestReadSender_V2_ManyWaitersAllReturn(t *testing.T) {
+	h := rdNew(t)
+	h.request(5)
+	c := h.call()
+	const n = 20
+	done := make(chan struct{}, n)
+	for i := 0; i < n; i++ {
+		go func() { h.s.Wait(); done <- struct{}{} }()
+	}
+	c.ret <- nil
+	for i := 0; i < n; i++ {
+		select {
+		case <-done:
+		case <-testwait.After():
+			h.fatalf("Wait が %d 人しか返らない", i)
+		}
+	}
 }

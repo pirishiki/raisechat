@@ -180,7 +180,8 @@ func TestCountServerLog_ToInsideSecond(t *testing.T) {
 	}
 }
 
-// 時刻の形で始まらない空でない行は、時刻で絞れないので全部「（時刻のない行）」に数える（範囲の外の行のあとでも）。
+// 時刻の形で始まらない空でない行は、直前の時刻の行の時刻として範囲で絞る（Q-574 の V13。前は全部数えていた）。
+// 範囲の外の時刻の行のあとの続きは数えず、範囲の中の行のあとの続きは「（時刻のない行）」に数える。
 func TestCountServerLog_LinesWithoutTime(t *testing.T) {
 	inside := svTime(10, 0, 5, 0)
 	outside := svTime(11, 30, 0, 0)
@@ -192,7 +193,39 @@ func TestCountServerLog_LinesWithoutTime(t *testing.T) {
 		svLine(inside, "WARN 範囲の中 k=v"),
 		"panic: boom",
 	)
-	svWant(t, got, map[string]int{svNoTime: 4, "WARN 範囲の中": 1})
+	svWant(t, got, map[string]int{svNoTime: 1, "WARN 範囲の中": 1})
+}
+
+// V13：最初の時刻の行より前の時刻のない行は、範囲に入れる（消さない）。
+func TestCountServerLog_V13_LinesBeforeFirstTimeLineAreCounted(t *testing.T) {
+	inside := svTime(10, 0, 5, 0)
+	outside := svTime(11, 30, 0, 0)
+	got := svCount(t,
+		"panic: 前の回の続き",
+		"goroutine 1 [running]:",
+		svLine(outside, "ERROR 範囲の外 k=v"),
+		"main.main()",
+		svLine(inside, "WARN 範囲の中 k=v"),
+		"\t/app/main.go:10 +0x1d",
+	)
+	svWant(t, got, map[string]int{svNoTime: 3, "WARN 範囲の中": 1})
+}
+
+// V13：時刻のない行は、直前の時刻の行が範囲の外なら数えない（前の日・後の時刻のどちらでも）。
+func TestCountServerLog_V13_ContinuationFollowsPreviousTimeLine(t *testing.T) {
+	before := svTime(9, 0, 0, 0)
+	after := svTime(12, 0, 0, 0)
+	inside := svTime(10, 0, 5, 0)
+	got := svCount(t,
+		svLine(before, "WARN 範囲の前 k=v"),
+		"続き 1",
+		svLine(inside, "WARN 範囲の中 k=v"),
+		"続き 2",
+		"続き 3",
+		svLine(after, "WARN 範囲の後 k=v"),
+		"続き 4",
+	)
+	svWant(t, got, map[string]int{"WARN 範囲の中": 1, svNoTime: 2})
 }
 
 // 空の行は数えない。ファイルが空・行がないなら、何も数えない（エラーにしない）。
@@ -241,4 +274,16 @@ func TestCountServerLog_VeryLongLine(t *testing.T) {
 		svLine(tm, "WARN 次の行 k=v"),
 	)
 	svWant(t, got, map[string]int{"WARN 長い行": 1, "WARN 次の行": 1})
+}
+
+// V13：行の長さの上限なし。とても長い行（4 MB。時刻つきも時刻のない行も）のあとの行も数え落とさず、エラーにしない。
+func TestCountServerLog_V13_NoLineLengthLimit(t *testing.T) {
+	tm := svTime(10, 0, 5, 0)
+	long := strings.Repeat("x", 4*1024*1024)
+	got := svCount(t,
+		svLine(tm, "WARN 長い行 data="+long),
+		long, // 時刻のない長い行（直前の時刻の行の範囲の中）
+		svLine(tm, "WARN 次の行 k=v"),
+	)
+	svWant(t, got, map[string]int{"WARN 長い行": 1, svNoTime: 1, "WARN 次の行": 1})
 }

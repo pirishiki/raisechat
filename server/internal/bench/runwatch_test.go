@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,9 +76,9 @@ func (f *rwFx) begin(row string, nowMs int64) time.Time {
 }
 
 // end は、時計を end に合わせてから End を呼ぶ。
-func (f *rwFx) end(row string, beganMs, endMs int64, status int, err error, aborted bool) {
+func (f *rwFx) end(row string, beganMs, endMs int64, status int, err error, abort abortKind) {
 	f.set(endMs)
-	f.w.End(row, rwAt(beganMs), rwAt(endMs), status, err, aborted)
+	f.w.End(row, rwAt(beganMs), rwAt(endMs), status, err, abort)
 }
 
 func (f *rwFx) fail(row, kind string, atMs int64) {
@@ -137,7 +138,7 @@ func TestRunWatch_End_FailureKinds(t *testing.T) {
 			f := rwNew(t)
 			f.measure(rwStartMs, rwWarmMs)
 			f.begin("行", rwMeasMs)
-			f.end("行", rwMeasMs, rwMeasMs+50, c.status, c.err, false)
+			f.end("行", rwMeasMs, rwMeasMs+50, c.status, c.err, abortNone)
 			first := f.w.First()
 			if !c.wantFail {
 				if first != nil || f.w.Collapsed() {
@@ -178,7 +179,11 @@ func TestRunWatch_End_AbortedIsNotFailure(t *testing.T) {
 			f := rwNew(t)
 			f.measure(rwStartMs, rwWarmMs)
 			f.begin("行", rwMeasMs)
-			f.end("行", rwMeasMs, rwMeasMs+30, tc.status, tc.err, true)
+			abort := abortStopped
+			if errors.Is(tc.err, ErrRestarted) {
+				abort = abortRestarted
+			}
+			f.end("行", rwMeasMs, rwMeasMs+30, tc.status, tc.err, abort)
 			if f.w.First() != nil || f.w.Collapsed() {
 				t.Errorf("aborted を失敗に数えた: First=%+v Collapsed=%v", f.w.First(), f.w.Collapsed())
 			}
@@ -217,11 +222,11 @@ func TestRunWatch_FailureDestination_PhaseByEvent(t *testing.T) {
 		okEvent bool // 成功の End か
 	}
 	events := []event{
-		{"End 成功", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 200, nil, false) }, false, "", true},
-		{"End status 500", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 500, nil, false) }, true, "status 500", false},
-		{"End 期限切れ", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, context.DeadlineExceeded, false) }, true, "期限切れ", false},
-		{"End つながらない", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, errors.New("x"), false) }, true, "つながらない", false},
-		{"End aborted", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, context.Canceled, true) }, false, "", false},
+		{"End 成功", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 200, nil, abortNone) }, false, "", true},
+		{"End status 500", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 500, nil, abortNone) }, true, "status 500", false},
+		{"End 期限切れ", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, context.DeadlineExceeded, abortNone) }, true, "期限切れ", false},
+		{"End つながらない", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, errors.New("x"), abortNone) }, true, "つながらない", false},
+		{"End aborted", func(f *rwFx, row string, e int64) { f.end(row, e-50, e, 0, context.Canceled, abortStopped) }, false, "", false},
 		{"Fail", func(f *rwFx, row string, e int64) { f.fail(row, "線が崩れた", e) }, true, "線が崩れた", false},
 	}
 	for _, ph := range phases {
@@ -304,7 +309,7 @@ func TestRunWatch_FirstAndPrepFail_NilWhenNone(t *testing.T) {
 	}
 	f.measure(rwStartMs, rwWarmMs)
 	f.begin("行", rwMeasMs)
-	f.end("行", rwMeasMs, rwMeasMs+10, 200, nil, false)
+	f.end("行", rwMeasMs, rwMeasMs+10, 200, nil, abortNone)
 	if f.w.First() != nil || f.w.PrepFail() != nil || f.w.Collapsed() {
 		t.Fatal("成功だけなのに、First・PrepFail・Collapsed がある")
 	}
@@ -324,7 +329,7 @@ func TestRunWatch_First_At_IsFromStart(t *testing.T) {
 	g := rwNew(t)
 	g.measure(rwStartMs, rwWarmMs)
 	g.begin("行", rwStartMs+7_000)
-	g.end("行", rwStartMs+7_000, rwStartMs+7_250, 500, nil, false)
+	g.end("行", rwStartMs+7_000, rwStartMs+7_250, 500, nil, abortNone)
 	if p := g.w.First(); p == nil || p.At != l70Ms(7_250) {
 		t.Errorf("First = %+v（End の At は end の時刻＝ start から 7.25 秒のはず。問い 7）", p)
 	}
@@ -353,7 +358,7 @@ func TestRunWatch_InFlight_IsSumOfAllRows(t *testing.T) {
 		f.begin("A", rwMeasMs)
 		f.begin("A", rwMeasMs+1)
 		f.begin("B", rwMeasMs+2)
-		f.end("A", rwMeasMs, rwMeasMs+10, 500, nil, false)
+		f.end("A", rwMeasMs, rwMeasMs+10, 500, nil, abortNone)
 		// 3 本待ち → この End で 1 本減って 2 本。
 		if p := f.w.First(); p == nil || p.InFlight != 2 {
 			t.Errorf("First = %+v（InFlight は 2 のはず）", p)
@@ -365,8 +370,8 @@ func TestRunWatch_InFlight_IsSumOfAllRows(t *testing.T) {
 		f.begin("A", rwMeasMs)
 		f.begin("B", rwMeasMs+1)
 		f.begin("B", rwMeasMs+2)
-		f.end("B", rwMeasMs+1, rwMeasMs+5, 0, context.Canceled, true) // aborted で −1 → 2 本
-		f.fail("A", "線が崩れた", rwMeasMs+6)                              // Fail は変えない → InFlight 2
+		f.end("B", rwMeasMs+1, rwMeasMs+5, 0, context.Canceled, abortStopped) // aborted で −1 → 2 本
+		f.fail("A", "線が崩れた", rwMeasMs+6)                                      // Fail は変えない → InFlight 2
 		if p := f.w.First(); p == nil || p.InFlight != 2 {
 			t.Errorf("First = %+v（InFlight は 2 のはず）", p)
 		}
@@ -375,7 +380,7 @@ func TestRunWatch_InFlight_IsSumOfAllRows(t *testing.T) {
 		f := rwNew(t)
 		f.begin("A", rwPrepMs)
 		f.begin("B", rwPrepMs+1)
-		f.end("A", rwPrepMs, rwPrepMs+10, 500, nil, false)
+		f.end("A", rwPrepMs, rwPrepMs+10, 500, nil, abortNone)
 		f.measure(rwStartMs, rwWarmMs)
 		if p := f.w.PrepFail(); p == nil || p.InFlight != 1 {
 			t.Errorf("PrepFail = %+v（InFlight は 1 のはず）", p)
@@ -414,7 +419,7 @@ func TestRunWatch_Stop_SecondCallDoesNothing(t *testing.T) {
 	f.w.Stop(rwAt(rwStopMs + 60_000))
 	// 片づけに入ったまま。測るに戻らない。
 	f.fail("行", "x", rwStopMs+10)
-	f.end("行", rwStopMs, rwStopMs+10, 500, nil, false)
+	f.end("行", rwStopMs, rwStopMs+10, 500, nil, abortNone)
 	if f.w.First() != nil || f.w.Collapsed() {
 		t.Errorf("Stop のあとの失敗を数えた: First=%+v", f.w.First())
 	}
@@ -459,16 +464,16 @@ func TestRunWatch_Timeline_OrderAndSeconds(t *testing.T) {
 	f.measure(rwStartMs, rwWarmMs)
 	// 行 "b"：秒 3 に成功。
 	f.begin("b", rwStartMs+3_400)
-	f.end("b", rwStartMs+3_400, rwStartMs+3_500, 200, nil, false)
+	f.end("b", rwStartMs+3_400, rwStartMs+3_500, 200, nil, abortNone)
 	// 行 "a"：秒 3 に成功。
 	f.begin("a", rwStartMs+3_000)
-	f.end("a", rwStartMs+3_000, rwStartMs+3_900, 200, nil, false)
+	f.end("a", rwStartMs+3_000, rwStartMs+3_900, 200, nil, abortNone)
 	// 行 "a"：秒 1 に失敗。
 	f.begin("a", rwStartMs+1_000)
-	f.end("a", rwStartMs+1_000, rwStartMs+1_200, 500, nil, false)
+	f.end("a", rwStartMs+1_000, rwStartMs+1_200, 500, nil, abortNone)
 	// 行 "c"：秒 2 に打って、秒 3 に成功（打った数は began の秒、成功は end の秒）。
 	f.begin("c", rwStartMs+2_950)
-	f.end("c", rwStartMs+2_950, rwStartMs+3_050, 200, nil, false)
+	f.end("c", rwStartMs+2_950, rwStartMs+3_050, 200, nil, abortNone)
 
 	tl := f.w.Timeline()
 	var order []string
@@ -498,9 +503,9 @@ func TestRunWatch_Timeline_SecondIsTruncatedFromStart(t *testing.T) {
 	f := rwNew(t)
 	f.measure(rwStartMs, rwWarmMs)
 	f.begin("行", rwStartMs+1_900)
-	f.end("行", rwStartMs+1_900, rwStartMs+1_999, 200, nil, false)
+	f.end("行", rwStartMs+1_900, rwStartMs+1_999, 200, nil, abortNone)
 	f.begin("行", rwStartMs+2_000)
-	f.end("行", rwStartMs+2_000, rwStartMs+2_000, 200, nil, false)
+	f.end("行", rwStartMs+2_000, rwStartMs+2_000, 200, nil, abortNone)
 	tl := f.w.Timeline()
 	if s, ok := rwFind(tl, 1, "行"); !ok || s.OK != 1 {
 		t.Errorf("1.999 秒は秒 1 のはず: %+v", tl)
@@ -517,14 +522,15 @@ func TestRunWatch_Timeline_ZeroSecondsAreNotListed(t *testing.T) {
 	if len(f.w.Timeline()) != 0 {
 		t.Fatalf("何もないのに Timeline がある: %+v", f.w.Timeline())
 	}
-	// 打ち始めただけ（End なし）：MaxInFlight は 1 だが、打った・成功・失敗が 0 なので出さない。
+	// 打ち始めただけ（End なし）：V3（Q-574）で、打った数は Begin の秒に足す（返事がなくても出る）。成功・失敗は 0。
 	f.begin("行", rwStartMs+4_000)
-	if tl := f.w.Timeline(); len(tl) != 0 {
-		t.Errorf("Begin だけの秒を出した: %+v", tl)
+	if tl := f.w.Timeline(); len(tl) != 1 || tl[0].Sec != 4 || tl[0].Started != 1 || tl[0].OK != 0 || tl[0].Failed != 0 {
+		t.Errorf("Begin だけの秒：打った 1・成功 0・失敗 0 の 1 件のはずが %+v（V3：返事がなくても出る）", tl)
 	}
-	// 飛んだ秒（秒 1〜3 に何もない）も出さない。
+	// 飛んだ秒（秒 1〜3 に何もない）も出さない。返事待ちだけある秒（秒 4 の読みが秒 5・6 の間も戻らない）も出さない。
 	f.begin("行", rwStartMs+5_000)
-	f.end("行", rwStartMs+5_000, rwStartMs+5_010, 200, nil, false)
+	f.begin("行", rwStartMs+7_000)
+	f.end("行", rwStartMs+5_000, rwStartMs+5_010, 200, nil, abortNone)
 	for _, s := range f.w.Timeline() {
 		if s.Started == 0 && s.OK == 0 && s.Failed == 0 {
 			t.Errorf("0 の秒を出した: %+v", s)
@@ -536,16 +542,16 @@ func TestRunWatch_Timeline_ZeroSecondsAreNotListed(t *testing.T) {
 func TestRunWatch_Timeline_OnlyWarmAndMeasure(t *testing.T) {
 	f := rwNew(t)
 	f.begin("行", rwPrepMs)
-	f.end("行", rwPrepMs, rwPrepMs+10, 200, nil, false) // 準備
+	f.end("行", rwPrepMs, rwPrepMs+10, 200, nil, abortNone) // 準備
 	f.measure(rwStartMs, rwWarmMs)
 	f.begin("行", rwWarmAtMs)
-	f.end("行", rwWarmAtMs, rwWarmAtMs+10, 200, nil, false) // 温まり
+	f.end("行", rwWarmAtMs, rwWarmAtMs+10, 200, nil, abortNone) // 温まり
 	f.begin("行", rwMeasMs)
-	f.end("行", rwMeasMs, rwMeasMs+10, 200, nil, false) // 測る
+	f.end("行", rwMeasMs, rwMeasMs+10, 200, nil, abortNone) // 測る
 	f.set(rwStopMs)
 	f.w.Stop(rwAt(rwStopMs))
 	f.begin("行", rwCleanMs)
-	f.end("行", rwCleanMs, rwCleanMs+10, 200, nil, false) // 片づけ
+	f.end("行", rwCleanMs, rwCleanMs+10, 200, nil, abortNone) // 片づけ
 	_, ok, _ := rwSum(f.w.Timeline())
 	if ok != 2 {
 		t.Errorf("成功の合計 %d（温まりと測るの 2 だけのはず）: %+v", ok, f.w.Timeline())
@@ -562,13 +568,13 @@ func TestRunWatch_Timeline_MaxInFlight(t *testing.T) {
 	t3 := f.begin("m", rwStartMs+7_100)
 	// 行 n：秒 7 に 1 本だけ（行ごと：m の 3 本は混ざらない）。
 	tn := f.begin("n", rwStartMs+7_120)
-	f.end("m", rwStartMs+7_000, rwStartMs+7_200, 200, nil, false)
+	f.end("m", rwStartMs+7_000, rwStartMs+7_200, 200, nil, abortNone)
 	f.begin("m", rwStartMs+7_250) // 2→3 に戻る
-	f.end("m", rwStartMs+7_050, rwStartMs+7_300, 200, nil, false)
-	f.end("m", rwStartMs+7_100, rwStartMs+7_400, 200, nil, false)
-	f.end("n", rwStartMs+7_120, rwStartMs+7_500, 200, nil, false)
+	f.end("m", rwStartMs+7_050, rwStartMs+7_300, 200, nil, abortNone)
+	f.end("m", rwStartMs+7_100, rwStartMs+7_400, 200, nil, abortNone)
+	f.end("n", rwStartMs+7_120, rwStartMs+7_500, 200, nil, abortNone)
 	// 7_250 に打った m も秒 7 のうちに返す（返さないと秒 8 に返事待ちが 1 本残り、秒 8 の最大が 2 になる）。
-	f.end("m", rwStartMs+7_250, rwStartMs+7_600, 200, nil, false)
+	f.end("m", rwStartMs+7_250, rwStartMs+7_600, 200, nil, abortNone)
 	_, _, _ = t1, t2, t3
 	_ = tn
 	tl := f.w.Timeline()
@@ -580,7 +586,7 @@ func TestRunWatch_Timeline_MaxInFlight(t *testing.T) {
 	}
 	// 秒 8：Begin→End が 1 本だけ → 1。
 	f.begin("m", rwStartMs+8_000)
-	f.end("m", rwStartMs+8_000, rwStartMs+8_050, 200, nil, false)
+	f.end("m", rwStartMs+8_000, rwStartMs+8_050, 200, nil, abortNone)
 	if s, ok := rwFind(f.w.Timeline(), 8, "m"); !ok || s.MaxInFlight != 1 {
 		t.Errorf("秒 8 の m: %+v（MaxInFlight 1 のはず）", s)
 	}
@@ -594,13 +600,13 @@ func TestRunWatch_Timeline_P95(t *testing.T) {
 	base := int64(rwStartMs + 4_000)
 	for i := int64(1); i <= 20; i++ {
 		f.begin("行", base)
-		f.end("行", base, base+i, 200, nil, false)
+		f.end("行", base, base+i, 200, nil, abortNone)
 	}
 	// 速さに入らないもの：失敗（とても遅い）・aborted（とても遅い）。
 	f.begin("行", base)
-	f.end("行", base, base+900, 500, nil, false)
+	f.end("行", base, base+900, 500, nil, abortNone)
 	f.begin("行", base)
-	f.end("行", base, base+900, 0, context.Canceled, true)
+	f.end("行", base, base+900, 0, context.Canceled, abortStopped)
 	s, ok := rwFind(f.w.Timeline(), 4, "行")
 	if !ok {
 		t.Fatalf("秒 4 がない: %+v", f.w.Timeline())
@@ -646,7 +652,7 @@ func TestRunWatch_ScreenRetries_Boundary(t *testing.T) {
 				f.measure(rwStartMs, rwWarmMs)
 				if c.viaEnd {
 					f.setNs(fail)
-					f.w.End(c.row, at(fail-1), at(fail), 500, nil, false)
+					f.w.End(c.row, at(fail-1), at(fail), 500, nil, abortNone)
 				} else {
 					f.setNs(fail)
 					f.w.Fail(c.row, "x", at(fail))
@@ -683,12 +689,12 @@ func TestRunWatch_ScreenRetries_CountsOnlyMeasuringFailures(t *testing.T) {
 	f.measure(rwStartMs, rwWarmMs)
 	f.fail("温まりの行", "x", rwWarmAtMs)
 	f.begin("測る", rwMeasMs)
-	f.end("測る", rwMeasMs, rwMeasMs+10, 500, nil, false)
+	f.end("測る", rwMeasMs, rwMeasMs+10, 500, nil, abortNone)
 	f.fail("測る", "x", rwMeasMs+20)
 	f.begin("成功", rwMeasMs)
-	f.end("成功", rwMeasMs, rwMeasMs+10, 200, nil, false)
+	f.end("成功", rwMeasMs, rwMeasMs+10, 200, nil, abortNone)
 	f.begin("中止", rwMeasMs)
-	f.end("中止", rwMeasMs, rwMeasMs+10, 0, context.Canceled, true)
+	f.end("中止", rwMeasMs, rwMeasMs+10, 0, context.Canceled, abortStopped)
 	f.set(rwStopMs)
 	f.w.Stop(rwAt(rwStopMs))
 	f.fail("片づけの行", "x", rwCleanMs)
@@ -719,7 +725,7 @@ func TestRunWatch_Concurrent(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < n; j++ {
 				began := f.w.Begin("行")
-				f.w.End("行", began, rwAt(rwMeasMs), 200, nil, false)
+				f.w.End("行", began, rwAt(rwMeasMs), 200, nil, abortNone)
 				f.w.Fail("別", "x", rwAt(rwMeasMs))
 				_ = f.w.First()
 				_ = f.w.Timeline()
@@ -731,5 +737,322 @@ func TestRunWatch_Concurrent(t *testing.T) {
 	_, ok, failed := rwSum(f.w.Timeline())
 	if ok != g*n || failed != g*n {
 		t.Errorf("合計 成功 %d・失敗 %d（%d・%d のはず）", ok, failed, g*n, g*n)
+	}
+}
+
+// =====================================================================
+// Q-574・Q-575（V3・V4・V5・V9・Z3）：End の新しい形（abort abortKind）と、段を「打ち始め（began）」で決める形
+// =====================================================================
+//
+// 【読みとった前提と、決まっていない所（報告の「決まっていない所」）】
+//   - 仮：Timeline に、片づけの段に打ち始めた読み（began ≧ Stop の at）を入れるか。V3 の文は「began が start 以上なら、end が片づけの間でも足す」
+//     と「それ以後＝数えない」が食いちがう。ここでは「入れない」（既存の 片づけ のテストを残す）と仮に置いた。
+//   - 仮：Errors() の鍵の形は書かれていない。「行」「種類」「エラーの文（数字は #）」が全部 1 つの鍵に入ると読み、strings.Contains で見る。
+//   - 仮：CutInMeasure・MeasuredStarts は、鍵が行の名前。0 の行は map に出なくてよい（rwGet で見る）。
+
+func rwNs(msec int64) int64 { return msec * rwMs }
+
+// beginNs は、時計を ns に合わせて Begin する。
+func (f *rwFx) beginNs(row string, ns int64) time.Time {
+	f.setNs(ns)
+	return f.w.Begin(row)
+}
+
+// endNs は、began・end（どちらも ns）で End を呼ぶ。
+func (f *rwFx) endNs(row string, beganNs, endNs int64, status int, err error, abort abortKind) {
+	f.setNs(endNs)
+	f.w.End(row, at(beganNs), at(endNs), status, err, abort)
+}
+
+// V3：返事の段は、打ち始め（began）で決める。境目ちょうどと 1ns 前後。返事は片づけの間に返る（end は片づけの中）。
+//
+//	準備（began < start）→ PrepFail に最初の 1 つ（崩れたにしない）
+//	温まり（start ≦ began < from）→ 1 秒ごとの様子にだけ
+//	測る（from ≦ began < Stop の at）→ 崩れた・First
+//	片づけ（at ≦ began）→ 何もしない
+func TestRunWatch_V3_PhaseIsDecidedByBegan_Boundaries(t *testing.T) {
+	start, from, stop := rwNs(rwStartMs), rwNs(rwStartMs+rwWarmMs), rwNs(rwStopMs)
+	cases := []struct {
+		name      string
+		began     int64
+		wantPrep  bool
+		wantFirst bool
+	}{
+		{"start の 1ns 前（準備）", start - 1, true, false},
+		{"start ちょうど（温まり）", start, false, false},
+		{"from の 1ns 前（温まり）", from - 1, false, false},
+		{"from ちょうど（測る）", from, false, true},
+		{"Stop の at の 1ns 前（測る）", stop - 1, false, true},
+		{"Stop の at ちょうど（片づけ）", stop, false, false},
+		{"Stop の at の 1ns 後（片づけ）", stop + 1, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := rwNew(t)
+			f.measure(rwStartMs, rwWarmMs)
+			// 片づけの始まり以後に打ち始める読みは、Stop のあとに Begin する（本物の時間の順。Stop より先に Begin した読みは、
+			// 区切りを後ろへずらして測るに数える＝差分の再レビューの指摘 3。それは l70_review2_test.go で確かめる）。
+			if c.began >= stop {
+				f.setNs(stop)
+				f.w.Stop(at(stop))
+				f.beginNs("行", c.began)
+			} else {
+				f.beginNs("行", c.began)
+				// 準備の began は、Measure の前に打った読みのこと：Begin は Measure のあとでも began を引数で渡せる。
+				f.setNs(stop)
+				f.w.Stop(at(stop)) // 返事は片づけの間に返る
+			}
+			f.endNs("行", c.began, stop+rwNs(5_000), 500, nil, abortNone)
+			first, prep := f.w.First(), f.w.PrepFail()
+			if (first != nil) != c.wantFirst || f.w.Collapsed() != c.wantFirst {
+				t.Errorf("First=%+v・Collapsed=%v（%v のはず）", first, f.w.Collapsed(), c.wantFirst)
+			}
+			if (prep != nil) != c.wantPrep {
+				t.Errorf("PrepFail=%+v（あるか %v のはず）", prep, c.wantPrep)
+			}
+		})
+	}
+}
+
+// V3・Q-575：片づけの間に返った、測るの段に打った読みの失敗は、崩れた・First・Errors に入る。1 秒ごとの様子は end の秒（Z3：
+// Stop より後の秒）に出る。
+func TestRunWatch_V3_FailureReturnedDuringCleanupCountsAsMeasured(t *testing.T) {
+	f := rwNew(t)
+	f.measure(rwStartMs, rwWarmMs)
+	f.begin("行", rwMeasMs)
+	f.set(rwStopMs)
+	f.w.Stop(rwAt(rwStopMs))
+	f.end("行", rwMeasMs, rwStopMs+3_500, 500, nil, abortNone) // 片づけの 3.5 秒に返事（500）
+	if p := f.w.First(); p == nil || p.Row != "行" || p.Kind != "status 500" || !f.w.Collapsed() {
+		t.Fatalf("片づけの間に返った失敗が崩れたに入らない（Q-575）: First=%+v Collapsed=%v", p, f.w.Collapsed())
+	}
+	total := 0
+	for _, n := range f.w.Errors() {
+		total += n
+	}
+	if total != 1 {
+		t.Errorf("Errors の合計 %d（1 のはず）: %v", total, f.w.Errors())
+	}
+	// Z3：end の秒（start から 23 秒＝120000+3500−100000 の切り捨て）に失敗 1。
+	if s, ok := rwFind(f.w.Timeline(), 23, "行"); !ok || s.Failed != 1 {
+		t.Errorf("Stop より後の秒 23 に失敗 1 が出ない: %+v", f.w.Timeline())
+	}
+	// 打った数は Begin の秒（秒 10）。
+	if s, ok := rwFind(f.w.Timeline(), 10, "行"); !ok || s.Started != 1 {
+		t.Errorf("打った数が Begin の秒 10 に出ない: %+v", f.w.Timeline())
+	}
+}
+
+// V3・Z3：片づけの間に返った成功も、速さ・成功は end の秒に出る（began が温まり・測るのとき）。準備に打った読みは足さない。
+func TestRunWatch_V3_ReplyAfterStopIsPlacedAtEndSecond(t *testing.T) {
+	f := rwNew(t)
+	f.begin("準備", rwPrepMs) // 準備に打った読み
+	f.measure(rwStartMs, rwWarmMs)
+	f.begin("温まり", rwWarmAtMs)
+	f.begin("測る", rwMeasMs)
+	f.set(rwStopMs)
+	f.w.Stop(rwAt(rwStopMs))
+	f.end("準備", rwPrepMs, rwStopMs+1_000, 200, nil, abortNone)
+	f.end("温まり", rwWarmAtMs, rwStopMs+2_000, 200, nil, abortNone)
+	f.end("測る", rwMeasMs, rwStopMs+2_500, 200, nil, abortNone)
+	tl := f.w.Timeline()
+	if _, ok := rwFind(tl, 21, "準備"); ok {
+		t.Errorf("準備に打った読みの返事を足した: %+v", tl)
+	}
+	if s, ok := rwFind(tl, 22, "温まり"); !ok || s.OK != 1 {
+		t.Errorf("温まりに打った読みの成功が end の秒 22 に出ない: %+v", tl)
+	}
+	if s, ok := rwFind(tl, 22, "測る"); !ok || s.OK != 1 {
+		t.Errorf("測るに打った読みの成功が end の秒 22 に出ない: %+v", tl)
+	}
+}
+
+// V3：打った数は Begin の秒に足す（返事がなくても・End が別の秒でも）。段は Begin の時刻で決まり、準備・片づけの Begin は出ない。
+func TestRunWatch_V3_StartedCountedAtBeginSecond(t *testing.T) {
+	f := rwNew(t)
+	f.begin("準備", rwPrepMs)
+	f.measure(rwStartMs, rwWarmMs)
+	f.begin("行", rwStartMs+2_950) // 秒 2
+	f.begin("行", rwStartMs+2_990) // 秒 2・返事なし
+	f.end("行", rwStartMs+2_950, rwStartMs+4_100, 200, nil, abortNone)
+	f.set(rwStopMs)
+	f.w.Stop(rwAt(rwStopMs))
+	f.begin("片づけ", rwCleanMs)
+	tl := f.w.Timeline()
+	if s, ok := rwFind(tl, 2, "行"); !ok || s.Started != 2 {
+		t.Errorf("秒 2 の打った数が 2 でない: %+v", tl)
+	}
+	if s, ok := rwFind(tl, 4, "行"); !ok || s.OK != 1 || s.Started != 0 {
+		t.Errorf("秒 4：成功 1 だけ（打った数は Begin の秒）のはずが %+v", tl)
+	}
+	for _, row := range []string{"準備", "片づけ"} {
+		for _, s := range tl {
+			if s.Row == row {
+				t.Errorf("%s の Begin が 1 秒ごとの様子に出た: %+v", row, s)
+			}
+		}
+	}
+}
+
+// V3・V9：MeasuredStarts は、測るの段に打ち始めた数（行ごと）。境目ちょうどと 1ns 前後。
+func TestRunWatch_V3_MeasuredStarts_Boundaries(t *testing.T) {
+	start, from, stop := rwNs(rwStartMs), rwNs(rwStartMs+rwWarmMs), rwNs(rwStopMs)
+	f := rwNew(t)
+	f.beginNs("準備", start-5) // Measure の前
+	f.measure(rwStartMs, rwWarmMs)
+	f.beginNs("温まり", from-1)
+	f.beginNs("測る前", from-2)
+	f.beginNs("測る", from)
+	f.beginNs("測る", stop-1)
+	f.setNs(stop)
+	f.w.Stop(at(stop))
+	f.beginNs("片づけ", stop)
+	f.beginNs("片づけ", stop+1)
+	got := f.w.MeasuredStarts()
+	if rwGet(got, "測る") != 2 || rwGet(got, "温まり") != 0 || rwGet(got, "測る前") != 0 || rwGet(got, "準備") != 0 || rwGet(got, "片づけ") != 0 {
+		t.Errorf("MeasuredStarts = %v（測る 2 だけのはず）", got)
+	}
+}
+
+// V3：止める合図で切れた読み（abortStopped）のうち、測るの段に打った分だけ CutInMeasure に 1。打ち直しでやめた（abortRestarted）は入れない。
+// abort のある返事は失敗に数えない・崩れたにしない。
+func TestRunWatch_V3_CutInMeasure_OnlyStoppedAndOnlyMeasuredBegan(t *testing.T) {
+	start, from, stop := rwNs(rwStartMs), rwNs(rwStartMs+rwWarmMs), rwNs(rwStopMs)
+	_ = start
+	f := rwNew(t)
+	f.measure(rwStartMs, rwWarmMs)
+	f.beginNs("温まり", from-1)
+	f.beginNs("測る", from)
+	f.beginNs("測る", stop-1)
+	f.beginNs("やめた", from+5)
+	f.setNs(stop)
+	f.w.Stop(at(stop))
+	f.beginNs("片づけ", stop)
+	end := stop + rwNs(5_000)
+	f.endNs("温まり", from-1, end, 0, context.Canceled, abortStopped)
+	f.endNs("測る", from, end, 0, context.Canceled, abortStopped)
+	f.endNs("測る", stop-1, end, 0, context.Canceled, abortStopped)
+	f.endNs("やめた", from+5, end, 0, context.Canceled, abortRestarted)
+	f.endNs("片づけ", stop, end, 0, context.Canceled, abortStopped)
+	got := f.w.CutInMeasure()
+	if rwGet(got, "測る") != 2 || rwGet(got, "温まり") != 0 || rwGet(got, "やめた") != 0 || rwGet(got, "片づけ") != 0 {
+		t.Errorf("CutInMeasure = %v（測る 2 だけのはず。温まり・片づけに打った分と、やめた読みは入らない）", got)
+	}
+	if f.w.First() != nil || f.w.Collapsed() {
+		t.Errorf("abort のある返事を失敗に数えた: First=%+v", f.w.First())
+	}
+	if _, ok, failed := rwSum(f.w.Timeline()); ok != 0 || failed != 0 {
+		t.Errorf("abort の返事が成功 %d・失敗 %d に入った", ok, failed)
+	}
+}
+
+// V4：err が errBadShape の返事は、status が 200 でも失敗（種類は「形が合わない」）。成功に入れない。
+func TestRunWatch_V4_BadShapeIsFailureNotSuccess(t *testing.T) {
+	for _, status := range []int{200, 0, 500} {
+		t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
+			f := rwNew(t)
+			f.measure(rwStartMs, rwWarmMs)
+			f.begin("行", rwMeasMs)
+			f.end("行", rwMeasMs, rwMeasMs+20, status, errBadShape, abortNone)
+			p := f.w.First()
+			if p == nil || p.Kind != "形が合わない" || !f.w.Collapsed() {
+				t.Fatalf("形が合わない返事が失敗にならない: First=%+v Collapsed=%v", p, f.w.Collapsed())
+			}
+			if _, ok, failed := rwSum(f.w.Timeline()); ok != 0 || failed != 1 {
+				t.Errorf("1 秒ごとの様子：成功 %d・失敗 %d（0・1 のはず。両方に入れない）", ok, failed)
+			}
+			if rwGet(f.w.CutInMeasure(), "行") != 0 {
+				t.Errorf("CutInMeasure に入った")
+			}
+		})
+	}
+}
+
+// V4：err があれば（status が 200 でも）失敗。そのほかの err は status で種類を決める。
+func TestRunWatch_V4_ErrWith200IsFailure(t *testing.T) {
+	f := rwNew(t)
+	f.measure(rwStartMs, rwWarmMs)
+	f.begin("行", rwMeasMs)
+	f.end("行", rwMeasMs, rwMeasMs+20, 200, errors.New("本文が読めない"), abortNone)
+	if f.w.First() == nil || !f.w.Collapsed() {
+		t.Errorf("err つきの 200 を失敗にしない: First=%+v", f.w.First())
+	}
+}
+
+// Errors：測るの段の失敗を「行・種類・エラーの文」ごとに数える。文の数字は # にして、長い文は 160 文字で切る。
+func TestRunWatch_Errors_DigitsBecomeHashAndLongTextIsCut(t *testing.T) {
+	f := rwNew(t)
+	f.measure(rwStartMs, rwWarmMs)
+	for i, msg := range []string{"request 123 failed after 4567 ms", "request 456 failed after 8901 ms"} {
+		f.begin("行", rwMeasMs+int64(i))
+		f.end("行", rwMeasMs+int64(i), rwMeasMs+50, 0, errors.New(msg), abortNone)
+	}
+	long := strings.Repeat("x", 300)
+	f.begin("長い", rwMeasMs)
+	f.end("長い", rwMeasMs, rwMeasMs+50, 0, errors.New(long), abortNone)
+	// 準備・温まりの失敗は入れない。
+	f.begin("温まり", rwWarmAtMs)
+	f.end("温まり", rwWarmAtMs, rwWarmAtMs+5, 500, nil, abortNone)
+
+	errs := f.w.Errors()
+	var same string
+	for k, n := range errs {
+		if strings.ContainsAny(k, "0123456789") {
+			t.Errorf("鍵に数字が残った: %q", k)
+		}
+		// 仮：数字 1 つずつを # にするか、数字の並びを # 1 つにするかは書かれていない。桁数が同じ 2 つの文なので、どちらでも同じ鍵になる。
+		if strings.Contains(k, "request #") && strings.Contains(k, "failed after #") && strings.Contains(k, " ms") {
+			same = k
+			if n != 2 {
+				t.Errorf("数字だけちがう 2 つが別になった: %q → %d（2 のはず）", k, n)
+			}
+		}
+		if strings.Contains(k, "温まり") {
+			t.Errorf("温まりの失敗が Errors に入った: %q", k)
+		}
+		if strings.Contains(k, strings.Repeat("x", 161)) {
+			t.Errorf("長い文が 160 文字で切られていない（%d バイトの鍵）", len(k))
+		}
+	}
+	if same == "" {
+		t.Errorf("数字を # にした「request # failed after # ms」の形の鍵がない: %v", errs)
+	}
+	found := false
+	for k := range errs {
+		if strings.Contains(k, strings.Repeat("x", 160)) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("長い文の最初の 160 文字が残っていない: %v", errs)
+	}
+}
+
+// Errors は、返事でない失敗（Fail）をどう扱うかが書かれていない（Fail は「エラーの文」が空）。ここでは確かめない。
+// 仮：Fail の失敗も、行・種類で数えられる（エラーの文は空）。
+
+// V3：Fail は at で段を決める（返事ではないので began がない）。Stop の at の境目ちょうどと 1ns 前後。
+func TestRunWatch_V3_FailPhaseIsDecidedByAt_StopBoundary(t *testing.T) {
+	_, from, stop := rwNs(rwStartMs), rwNs(rwStartMs+rwWarmMs), rwNs(rwStopMs)
+	for _, c := range []struct {
+		name string
+		at   int64
+		want bool
+	}{
+		{"from の 1ns 前（温まり）", from - 1, false},
+		{"from ちょうど（測る）", from, true},
+		{"Stop の at の 1ns 前（測る）", stop - 1, true},
+		{"Stop の at ちょうど（片づけ）", stop, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := rwNew(t)
+			f.measure(rwStartMs, rwWarmMs)
+			f.setNs(stop)
+			f.w.Stop(at(stop))
+			f.w.Fail("線", "閉じられた", at(c.at))
+			if (f.w.First() != nil) != c.want || f.w.Collapsed() != c.want {
+				t.Errorf("First=%+v・Collapsed=%v（%v のはず）", f.w.First(), f.w.Collapsed(), c.want)
+			}
+		})
 	}
 }
