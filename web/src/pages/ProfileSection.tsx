@@ -28,6 +28,7 @@ import { Avatar } from '../components/Avatar.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
+import { PROFILE_REFRESH_RETRY_MS } from './profileRefreshRetry.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRoster } from '../lib/roster.tsx'
@@ -272,7 +273,7 @@ export function ProfileSection({ user }: { user: User }) {
           refreshTimerRef.current = setTimeout(() => {
             refreshTimerRef.current = null
             run(tries + 1)
-          }, 2000 * (tries + 1))
+          }, PROFILE_REFRESH_RETRY_MS * (tries + 1))
         }
       }
       void getMyProfile()

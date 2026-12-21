@@ -2,7 +2,9 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissLostEdit, moveEditToLost, readMessageDraft, writeEditDraft } from './lib/messageDrafts.ts'
+import { REFRESH_RETRY_STEPS_MS } from './messages/useMiddleView.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
+import { freezeWhen } from './test/frozenOpen.ts'
 import {
   CHANGED,
   EDIT,
@@ -235,11 +237,20 @@ describe('知らせ message_changed で、出ている一覧に当てる（2.1�
     w.on(`${MSGS}?changed_after=0`, () => (++attempt === 1 ? server500(undefined) : undefined))
 
     w.editExt(2, '2 回目で届く')
-    push(changedNotice(1))
-    await waitFor(() => expect(attempt).toBe(1))
+    // 失敗のあと、製品が 2 秒の待ちを置いた瞬間に印をつけ、2 秒のちょうど前後で見る（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      push(changedNotice(1))
+      await waitFor(() => expect(attempt).toBe(1))
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
     expect(seqsShown()).toEqual([1, 2, 3])
 
-    await vi.advanceTimersByTimeAsync(2100)
+    await vi.advanceTimersByTimeAsync(clock.left(REFRESH_RETRY_STEPS_MS[0]) - 1)
+    // 2 秒の 1ms 前は、まだ聞き直さない（2 秒より早く聞き直す作りを見逃さない）。
+    expect(attempt).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    // 2 秒ちょうどで、聞き直す（時計を戻す前に見る）。
+    expect(attempt).toBe(2)
+    clock.resume()
 
     expect(await findRowWith('2 回目で届く')).toHaveTextContent(T.EDITED)
     expect(attempt).toBeGreaterThanOrEqual(2)

@@ -30,6 +30,10 @@ const MAX_VIDEO_BYTES = 100 * 1024 * 1024
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 const VIDEO_TYPES = new Set(['video/mp4', 'video/webm'])
 
+// 動画の縦横を測るのを待つ長さ（最大 5 秒。測れなければ、縦横なしでアップロードを始める）。
+// テストも、この数から境目を作る（画面設計書 5 の T2）。
+export const VIDEO_MEASURE_WAIT_MS = 5000
+
 // 画面に出す文（F-16「断りの文」が本体）。
 export const MSG_UNSUPPORTED = 'この種類のファイルは添付できません。'
 export const MSG_TOO_MANY = '添付は 1 つのメッセージに 10 個までです。'
@@ -309,7 +313,7 @@ function measureVideo(file: File): Promise<{ width: number; height: number } | n
       video.removeAttribute('src')
       resolve(v)
     }
-    const timer = setTimeout(() => finish(null), 5000)
+    const timer = setTimeout(() => finish(null), VIDEO_MEASURE_WAIT_MS)
     video.preload = 'metadata'
     video.muted = true
     video.onloadedmetadata = () => {

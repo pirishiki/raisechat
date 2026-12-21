@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
 import {
   currentLocation,
   json,
@@ -326,18 +327,40 @@ describe('残りの長さ（F-24）', () => {
   it('開いている間に 1 分たつと残りが直り、期限が切れたリンクは一覧から消える', async () => {
     // 実際の時間でも進みながら、こちらからも時計を進められるようにする（既存のテストの流儀）。
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { handlers } = inviteServer([stored(1, TOKEN_1, 3660), stored(2, TOKEN_2, 30)])
-    stubServer(ownerBase(handlers))
-    await openSettings()
+    // 期限は、一覧を初めて読んだ瞬間から数える（画面設計書 5・L-73）。前は、開く前に期限を決めていたので、
+    // 開くのに本物の時間がかかると、30 秒のリンクが確かめる前に消えることがあった。
+    // 偽の時計は、一覧が出たあとで止める（読み込みの途中で止めると、読み込みの待ちが流れずに止まる）。
+    // 止めるまでのずれが 30 秒をこえる前に、テストの時間切れが来る。
+    const { table, handlers } = inviteServer([])
+    const list = handlers[LIST]!
+    let first = true
+    stubServer(
+      ownerBase({
+        ...handlers,
+        [LIST]: () => {
+          if (first) {
+            first = false
+            table.invites = [stored(1, TOKEN_1, 3660), stored(2, TOKEN_2, 30)]
+          }
+          return list()
+        },
+      }),
+    )
+    const clock = await freezeWhen(async () => {
+      await openSettings()
+      await screen.findByText('残り 2 時間')
+      freezeNow()
+    })
 
     // 1 時間 1 分：時間で出る（切り上げて 2 時間）。30 秒：1 時間未満。
-    expect(await screen.findByText('残り 2 時間')).toBeInTheDocument()
+    expect(screen.getByText('残り 2 時間')).toBeInTheDocument()
     expect(screen.getByText('残り 1 時間未満')).toBeInTheDocument()
     expect(linkValues()).toEqual([urlOf(TOKEN_1), urlOf(TOKEN_2)])
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(120_000)
     })
+    clock.resume()
 
     // 1 時間 1 分から 2 分たった（59 分）ので「1 時間未満」に変わる。30 秒のものは消える。
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))

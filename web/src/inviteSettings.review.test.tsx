@@ -2,6 +2,7 @@ import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, loggedIn, pending, renderApp, returnToTab, stubServer, taro, type Handler } from './test/helpers.tsx'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
 
 // 「かたまり 5：招待リンク」の、PR 前のレビューで見つかった穴をふさぐテスト（設定の画面の側）。
 // どれも、「まれにしか起きないが、起きると困る」場面：
@@ -497,24 +498,35 @@ describe('残りの長さの時計（F-24）', () => {
   it('期限が切れたリンクは、1 分ごとの直しを待たずに、切れたときに一覧から消える', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     // 本物のサーバーと同じように、聞かれたときの残りを答え、切れたものは返さない。
-    const start = Date.now()
+    // 20 秒は、一覧を初めて読んだ瞬間から数える（画面設計書 5・L-73）。前は、開く前に数え始めていたので、
+    // 開くのに本物の時間がかかると、確かめる前に切れることがあった。偽の時計は、一覧が出たあとで止める
+    // （読み込みの途中で止めると、読み込みの待ちが流れずに止まる。止めるまでのずれが 20 秒をこえる前に、テストの時間切れが来る）。
+    let start: number | null = null
     stubServer(
       ownerBase({
         [LIST]: () => {
+          if (start === null) {
+            start = Date.now()
+          }
           const left = 20 - Math.floor((Date.now() - start) / 1000)
           return json(200, { invites: [inviteOf(1, TOKEN_1), ...(left > 0 ? [inviteOf(2, TOKEN_2, left)] : [])] })
         },
       }),
     )
-    await openSettings()
-    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1), urlOf(TOKEN_2)]))
+    const clock = await freezeWhen(async () => {
+      await openSettings()
+      await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1), urlOf(TOKEN_2)]))
+      freezeNow()
+    })
 
     // 21 秒だけ進める（1 分ごとの直しは、まだ来ない）。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(21_000)
     })
 
-    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
+    // 時計を戻す前に見る（戻したあとに待つと、本物の時間で 1 分ごとの直しが来て、それで消えたのを見てしまう）。
+    expect(linkValues()).toEqual([urlOf(TOKEN_1)])
+    clock.resume()
   })
 })
 

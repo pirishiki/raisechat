@@ -46,6 +46,8 @@ import {
   type SearchWorld,
 } from './test/searchWorld.tsx'
 import { advance, connect, push } from './test/unreadWorld.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { RETRY_STEPS_MS } from './search/retrySteps.ts'
 
 // 「かたまり 16 画面②：検索の画面（S-06）」のテスト（結果を出したあとの変化・読み直し・知らせ）。
 // 根拠は、画面設計書の S-06「結果を出したあとの変化」と、機能定義書の F-19「結果の読み直し」・2.1、
@@ -282,24 +284,27 @@ describe('E9 読み直しの失敗', () => {
     const a = w.add(GENERAL, { body: '会議の元の本文' })
     const base = await live(w, undefined, 1)
     w.edit(a.id, '会議の新しい本文')
+    // 最初の読み直しが失敗し、製品が 2 秒の待ちを置いた瞬間に印をつけ、そこからは進めた分だけで、間のちょうど前後を見る（画面設計書 5・L-73・Q-563）。
     w.when(IDS_URL, handler, 3)
-    push(w.changedNotice(GENERAL))
-    await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    const clock = await freezeWhen(async () => {
+      push(w.changedNotice(GENERAL))
+      await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
     // 出ている分はそのまま。エラーの画面にしない。
     expect(cards()).toHaveLength(1)
     expect(screen.queryByText(S.FAILED)).toBeNull()
-    await advance(1_500)
-    expect(w.refreshCount()).toBe(base + 1)
-    await advance(600)
-    expect(w.refreshCount()).toBe(base + 2)
-    await advance(3_500)
-    expect(w.refreshCount()).toBe(base + 2)
-    await advance(600)
-    expect(w.refreshCount()).toBe(base + 3)
-    await advance(7_500)
-    expect(w.refreshCount()).toBe(base + 3)
-    await advance(600)
-    expect(w.refreshCount()).toBe(base + 4)
+    let expected = base + 1
+    let first = true
+    for (const wait of RETRY_STEPS_MS.slice(0, 3)) {
+      // 1 回目だけ、印から止めるまでに進んだ分を引く（2 回目からは、前の聞き直しの時刻から数える）。
+      await advance((first ? clock.left(wait) : wait) - 1)
+      first = false
+      expect(w.refreshCount()).toBe(expected)
+      await advance(1)
+      expected += 1
+      expect(w.refreshCount()).toBe(expected)
+    }
+    clock.resume()
     await waitFor(() => expect(cards()[0]?.textContent).toContain('会議の新しい本文'))
     // 成功したら、もう聞き直さない。
     await advance(120_000)
@@ -311,21 +316,25 @@ describe('E9 読み直しの失敗', () => {
     const w = makeSearchWorld()
     w.add(GENERAL, { body: '会議の話' })
     const base = await live(w, undefined, 1)
+    // 最初の読み直しが失敗し、製品が 2 秒の待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。2 回目からの間は、前の失敗の時刻から測る。
     w.when(IDS_URL, down, 7)
-    push(w.changedNotice(GENERAL))
-    await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    const clock = await freezeWhen(async () => {
+      push(w.changedNotice(GENERAL))
+      await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
     let expected = base + 1
-    // 待つ長さは、前に聞いた時刻から測る。今いるのは、最初は失敗した直後（前に聞いた時刻）、
-    // 2 回目からは、前に聞いた時刻の 1.5 秒あと（前の確かめで、聞く時刻の 1.5 秒前から 3 秒進めたため）。
-    let since = 0
-    for (const wait of [2, 4, 8, 16, 30, 30]) {
-      await advance(wait * 1000 - 1500 - since)
+    // 30 秒が上限なので、最後の間（30 秒）がもう 1 回続く。
+    let first = true
+    for (const wait of [...RETRY_STEPS_MS, RETRY_STEPS_MS.at(-1)!]) {
+      // 1 回目だけ、印から止めるまでに進んだ分を引く（2 回目からは、前の聞き直しの時刻から数える）。
+      await advance((first ? clock.left(wait) : wait) - 1)
+      first = false
       expect(w.refreshCount()).toBe(expected)
-      await advance(3000)
+      await advance(1)
       expected += 1
       expect(w.refreshCount()).toBe(expected)
-      since = 1500
     }
+    clock.resume()
   })
 
   it.each([
@@ -369,11 +378,16 @@ describe('E9 聞き直しの決まり（レビューで足した）', () => {
     const w = makeSearchWorld()
     w.add(GENERAL, { body: '会議の話' })
     const base = await live(w, undefined, 1)
+    // 読み直しが失敗し、製品が 2 秒の待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。
     w.when(IDS_URL, down, 1)
-    push(w.changedNotice(GENERAL))
-    await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
-    // 次に聞くのは 2 秒後。その前につなぎ直した。
-    await advance(500)
+    const clock = await freezeWhen(async () => {
+      push(w.changedNotice(GENERAL))
+      await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
+    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
+    // 次に聞くのは 2 秒後。その 1ms 前につなぎ直した。
+    await advance(clock.left(RETRY_STEPS_MS[0]) - 1)
+    expect(w.refreshCount()).toBe(base + 1)
+    clock.resume()
     push({ type: 'resync' })
     await waitFor(() => expect(w.refreshCount()).toBe(base + 2))
     // 打ち切ったので、2 秒後に、もう 1 回聞くことはない。

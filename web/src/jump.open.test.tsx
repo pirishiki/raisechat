@@ -42,6 +42,8 @@ import {
 import { ch } from './test/editWorld.tsx'
 import { jiroUser } from './test/threadWorld.tsx'
 import { connect, channelNav, push, unreadLines, advance } from './test/unreadWorld.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { JUMP_HIGHLIGHT_MS } from './messages/jumpHighlight.ts'
 
 // 「かたまり 16 画面①：検索の結果から会話の途中へ移る」のテスト（開いたとき・移り方・見た目）。
 // 根拠は設計書（features.md の F-19「途中を出している会話の列の細かいところ」・F-11・F-14・F-41・2.1、screen-design.md の S-05、
@@ -474,15 +476,20 @@ describe('E 移り方', () => {
     await waitMainRow(150)
     await advance(2000)
     // 検索の結果をもう一度押した形（場所の印 jumpNonce が変わる）。印のない同じ場所への移り（スレッドを開くなど）では作り直さない。
-    await goToAgain('/w/3/c/7?at=150')
-    const row = await waitMainRow(150)
+    // 目立たせの 3 秒の待ちを製品が置き直した瞬間に印をつける（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      await goToAgain('/w/3/c/7?at=150')
+      await waitMainRow(150)
+    }, { timer: JUMP_HIGHLIGHT_MS, site: 'MessagePane.tsx' })
+    const row = mainRow(150)
     expect(w.aroundCount()).toBe(2)
     expect(highlighted(row)).toBe(true)
-    // 1 回目からは 4 秒だが、2 回目からは 2 秒。まだ目立たせている。
-    await advance(2000)
+    // 1 回目から数えると 3 秒をこえているが、2 回目から数え直すので、3 秒の 1ms 前までは目立たせている。
+    await advance(clock.left(JUMP_HIGHLIGHT_MS) - 1)
     expect(highlighted(mainRow(150))).toBe(true)
-    await advance(1100)
+    await advance(1)
     expect(highlighted(mainRow(150))).toBe(false)
+    clock.resume()
     await back()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
@@ -586,15 +593,27 @@ describe('E 移り方', () => {
   it('J68 目立たせている間に別の at へ移る：前の目立たせは止まる（あとで別の行が光らない・消えない）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     makeJumpWorld({ count: 300 })
-    await openAt('/w/3/c/7?at=150')
-    await waitMainRow(150)
-    await advance(2000)
-    await goTo('/w/3/c/7?at=50')
-    await waitMainRow(50)
-    // 前の 3 秒（あと 1 秒）が生きていたら、ここで新しい目立たせを消してしまう。
-    await advance(1500)
+    // 前の行の目立たせの 3 秒の待ちを置いた時刻も、印で覚える（画面設計書 5・L-73・Q-563）。
+    const first = await freezeWhen(async () => {
+      await openAt('/w/3/c/7?at=150')
+      await waitMainRow(150)
+    }, { timer: JUMP_HIGHLIGHT_MS, site: 'MessagePane.tsx' })
+    // Date.now は偽の時計の時刻。
+    const firstAt = Date.now() - first.elapsed()
+    first.resume()
+    // 新しい行の目立たせの 3 秒の待ちを製品が置いた瞬間に印をつける。
+    const clock = await freezeWhen(async () => {
+      await goTo('/w/3/c/7?at=50')
+      await waitMainRow(50)
+    }, { timer: JUMP_HIGHLIGHT_MS, site: 'MessagePane.tsx' })
+    const secondAt = Date.now() - clock.elapsed()
+    // 新しい待ちを置いた時点で、前の 3 秒はまだ切れていない（切れていたら、止まるかを確かめられない）。
+    // 2 つの間を空けないので、前の待ちは、新しい 3 秒の間のどこかで切れる時刻にある。
+    expect(secondAt - firstAt).toBeLessThan(JUMP_HIGHLIGHT_MS)
+    // 前の 3 秒が生きていたら、この間に新しい目立たせを消してしまう。
+    await advance(clock.left(JUMP_HIGHLIGHT_MS) - 1)
     expect(highlighted(mainRow(50))).toBe(true)
-    await advance(1600)
+    await advance(1)
     expect(highlighted(mainRow(50))).toBe(false)
   })
 
@@ -620,12 +639,14 @@ describe('G 見た目・キーボード・読み上げ', () => {
   it('J80 3 秒たつと、背景と枠の線（data-highlight）を外す', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     makeJumpWorld({ count: 300 })
-    await openAt('/w/3/c/7?at=150')
-    const row = await waitMainRow(150)
-    expect(highlighted(row)).toBe(true)
-    await advance(2900)
+    // 目立たせの 3 秒の待ちを製品が置いた瞬間に印をつけて、3 秒のちょうど前後で見る（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      await openAt('/w/3/c/7?at=150')
+      await waitMainRow(150)
+    }, { timer: JUMP_HIGHLIGHT_MS, site: 'MessagePane.tsx' })
+    await advance(clock.left(JUMP_HIGHLIGHT_MS) - 1)
     expect(highlighted(mainRow(150))).toBe(true)
-    await advance(300)
+    await advance(1)
     expect(highlighted(mainRow(150))).toBe(false)
   })
 

@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, pending } from './test/helpers.tsx'
 import { stubNarrowScreen } from './test/editWorld.tsx'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
+import { UNREAD_RETRY_STEPS_MS } from './unread/context.ts'
 import {
   advance,
   becomeVisible,
@@ -296,18 +298,21 @@ describe('既読を送ったあとの太字・数字（F-41「既読を送ると
 
     await openApp()
     await within(channelNav()).findByRole('link', { name: /general（未読あり）$/ })
-    gate.resolve(w.openPage(7))
-    await waitFor(() => expect(w.reads()).toEqual([5]))
+    // 1 回目の既読が送れず、製品が 2 秒の待ちを置いた瞬間に印をつける。2 秒は、ここから数える（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      gate.resolve(w.openPage(7))
+      await waitFor(() => expect(w.reads()).toEqual([5]))
+      // 送れなかったあとの読み直しで、太字が戻る。
+      await waitFor(() => expect(w.unreadCalls()).toBeGreaterThan(unreadAtFirstPost))
+      await waitFor(() => expect(within(channelNav()).getByRole('link', { name: /general（未読あり）$/ })).toHaveClass('ws-unread'))
+    }, { timer: UNREAD_RETRY_STEPS_MS[0], site: 'UnreadProvider.tsx' })
 
-    // 送れなかったあとの読み直しで、太字が戻る。
-    await waitFor(() => expect(w.unreadCalls()).toBeGreaterThan(unreadAtFirstPost))
-    await waitFor(() => expect(within(channelNav()).getByRole('link', { name: /general（未読あり）$/ })).toHaveClass('ws-unread'))
-
-    // 2 秒たつ前は、まだ送り直さない。2 秒をこえたら、もう一度送る。
-    await advance(1000)
+    // 2 秒の 1ms 前は、まだ送り直さない。2 秒ちょうどで、もう一度送る。
+    await advance(clock.left(UNREAD_RETRY_STEPS_MS[0]) - 1)
     expect(w.reads()).toEqual([5])
-    await advance(1200)
-    await waitFor(() => expect(w.reads()).toEqual([5, 5]))
+    await advance(1)
+    expect(w.reads()).toEqual([5, 5])
+    clock.resume()
 
     // 送れたら、太字は消えたまま。もう送らない。
     await waitFor(() => expect(within(channelNav()).getByRole('link', { name: /general$/ })).not.toHaveClass('ws-unread'))
@@ -766,22 +771,26 @@ describe('既読を送れなかったとき、読み直しの答えを待たず�
     push(notice(6))
     await waitFor(() => expect(w.reads()).toEqual([5, 6]))
 
-    // 新しい 6 が先に失敗し、そのあと古い 5 も失敗する。
-    second.resolve(json(500, { code: 'internal', message: 'x' }))
-    await settle(30)
+    // 新しい 6 が先に失敗し、そのあと古い 5 も失敗する。6 の失敗で製品が 2 秒の待ちを置いた瞬間に印をつける
+    // （画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      second.resolve(json(500, { code: 'internal', message: 'x' }))
+    }, { timer: UNREAD_RETRY_STEPS_MS[0], site: 'UnreadProvider.tsx' })
+    await advance(0)
     first.resolve(json(500, { code: 'internal', message: 'x' }))
-    await settle(30)
+    await advance(0)
 
     // 待ちは 1 回目の失敗の長さ（2 秒）。古い 5 の失敗では、待ちを足さない・長くしない。
-    await advance(1000)
+    await advance(clock.left(UNREAD_RETRY_STEPS_MS[0]) - 1)
     expect(w.reads()).toEqual([5, 6])
-    await advance(1200)
-    await waitFor(() => expect(w.reads()).toEqual([5, 6, 6]))
-    // 送り直しも送れなかった。次の待ちは 4 秒（2 回目の失敗の長さ）。それより早くは送らない。
-    await advance(3000)
+    await advance(1)
     expect(w.reads()).toEqual([5, 6, 6])
-    await advance(1500)
-    await waitFor(() => expect(w.reads()).toEqual([5, 6, 6, 6]))
+    // 送り直しも送れなかった。次の待ちは 4 秒（2 回目の失敗の長さ）。それより早くは送らない。
+    await advance(UNREAD_RETRY_STEPS_MS[1] - 1)
+    expect(w.reads()).toEqual([5, 6, 6])
+    await advance(1)
+    expect(w.reads()).toEqual([5, 6, 6, 6])
+    clock.resume()
     await advance(60_000)
     expect(w.reads()).toEqual([5, 6, 6, 6])
   })
@@ -815,12 +824,24 @@ describe('既読を送れなかったとき、読み直しの答えを待たず�
     watch.focus = false
     await advance(2500)
     expect(w.reads()).toEqual([5, 6])
-    // 古い 5 の失敗が、いまごろ届く。
-    first.resolve(json(500, { code: 'internal', message: 'x' }))
-    await settle(30)
+    // 古い 5 の失敗が、いまごろ届く。届いた瞬間に印をつけて時計を止める（L-73・画面設計書 5）。
+    // まちがった作り（古い失敗で 2 秒の間を空け直す）は、この瞬間から 2 秒の待ちを置く。本物の時間で待つと、
+    // CI が重いときにその 2 秒が切れて、まちがった作りでも通ってしまうので、止めた時計の上で確かめる。
+    const unreadBefore = w.unreadCalls()
+    const clock = await freezeWhen(async () => {
+      first.resolve(json(500, { code: 'internal', message: 'x' }))
+      freezeNow()
+    })
+    // 失敗の処理を流す（2 秒より十分短い）。
+    await advance(30)
+    // 古い失敗の処理が終わったことを、その場で確かめる（製品は失敗を扱ったあと、finally で一覧を読み直す）。
+    // 終わる前にフォーカスを戻すと、まちがった作り（古い失敗で間を空け直す）でも先に送ってしまい、通ってしまう。
+    expect(w.unreadCalls()).toBeGreaterThan(unreadBefore)
 
-    // フォーカスが戻ったら、間を空けずに 6 を送る。
+    // フォーカスが戻ったら、間を空けずに 6 を送る（偽の時計を進めずに、その場で送っている）。
     gainFocus()
-    await waitFor(() => expect(w.reads()).toEqual([5, 6, 6]), { timeout: 1000 })
+    await advance(0)
+    expect(w.reads()).toEqual([5, 6, 6])
+    clock.resume()
   })
 })

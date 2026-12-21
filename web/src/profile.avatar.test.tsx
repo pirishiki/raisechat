@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { jiroUser, mk } from './test/editWorld.tsx'
 import { currentLocation, renderApp } from './test/helpers.tsx'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
+import { AVATAR_RESPONSE_WAIT_MS, AVATAR_UPLOAD_STALL_MS } from './api/profiles.ts'
 import {
   MB5,
   T,
@@ -187,51 +189,82 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
   it('[A06c] 30 秒のあいだ少しも進まないときは、届かなかったものとして同じ文と「もう一度」', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
-    const x = await pick(s)
+    // 製品が「30 秒進まない」の待ちを置いた瞬間（選んで送り始めた瞬間）に印をつけ、30 秒のちょうど前後で見る（A06d と同じ。画面設計書 5・L-73・Q-563）。
+    let x: FakeXHR | undefined
+    const clock = await freezeWhen(async () => {
+      x = await pick(s)
+    }, { timer: AVATAR_UPLOAD_STALL_MS, site: 'profiles.ts' })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_000)
+      await vi.advanceTimersByTimeAsync(clock.left(AVATAR_UPLOAD_STALL_MS) - 1)
     })
-    expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
+    // 30 秒の 1ms 前は、まだ失敗にしない（30 秒より早く切れる作りを見逃さない）。
+    expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
+    expect(x!.aborted).toBe(false)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 30 秒ちょうどで、届かなかったものとする（時計を戻す前に見る）。
+    expect(x!.aborted).toBe(true)
+    expect(within(section()).getByText(T.UP_NETWORK)).toBeInTheDocument()
+    clock.resume()
     expect(retryButton()).toBeInTheDocument()
-    expect(x.aborted).toBe(true)
   })
 
   it('[A06d] 進んでいる間は、30 秒をこえても失敗にしない（進むたびに数え直す）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
-    const x = await pick(s)
+    // 製品が「30 秒進まない」の待ちを置いた瞬間（選んで送り始めた瞬間）に印をつける（画面設計書 5・L-73・Q-563）。
+    // 印から数えないと、本物の時間で 30 秒が過ぎ、進む前に失敗になる。
+    let x: FakeXHR | undefined
+    const clock = await freezeWhen(async () => {
+      x = await pick(s)
+    }, { timer: AVATAR_UPLOAD_STALL_MS, site: 'profiles.ts' })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(clock.left(AVATAR_UPLOAD_STALL_MS) - 10_000)
     })
-    x.progress(50, 100)
+    x!.progress(50, 100)
+    // 進んでから 30 秒の 1ms 前は、まだ失敗にしない（進むたびに数え直す）。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(AVATAR_UPLOAD_STALL_MS - 1)
     })
     expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
     expect(within(section()).getByText(T.UPLOADING)).toBeInTheDocument()
-    expect(x.aborted).toBe(false)
+    expect(x!.aborted).toBe(false)
+    // 30 秒ちょうどで、届かなかったものとする。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(x!.aborted).toBe(true)
+    clock.resume()
   })
 
   it('[A06e] 送り終えたあとは、サーバーが作るのを 30 秒をこえて待つ。120 秒たっても返事がなければ、届かなかったものとする', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
-    const x = await pick(s)
+    // 選んだ瞬間に印をつける（画面設計書 5・L-73）。印から数えないと、送り終える前に本物の時間で 30 秒が過ぎうる。
+    let x: FakeXHR | undefined
+    const clock = await freezeWhen(async () => {
+      freezeNow()
+      x = await pick(s)
+    })
     // 送り終えた（本文を全部送った。ここから先は進み具合の知らせが来ない）。
     act(() => {
-      x.upload.emit('load')
+      x!.upload.emit('load')
     })
+    // 送り終えてから 120 秒の 1ms 前は、まだ待つ（30 秒をこえても失敗にしない）。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(AVATAR_RESPONSE_WAIT_MS - 1)
     })
     expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
-    expect(x.aborted).toBe(false)
+    expect(x!.aborted).toBe(false)
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(61_000)
+      await vi.advanceTimersByTimeAsync(1)
     })
+    // xhr はやめる（サーバーは呼び出しが切られたのを見て、新しい画像を使わない。Q-230）。
+    expect(x!.aborted).toBe(true)
+    clock.resume()
     expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
     expect(retryButton()).toBeInTheDocument()
-    // xhr はやめる（サーバーは呼び出しが切られたのを見て、新しい画像を使わない。Q-230）。
-    expect(x.aborted).toBe(true)
   })
 
   it('[A07] 「もう一度」は、同じファイルをもう一度送る。成功すれば、失敗の文と「もう一度」は消えて、見本が替わる', async () => {

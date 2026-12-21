@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { connect, findBox, networkDown, push, settle } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { PROFILE_REFRESH_RETRY_MS } from './pages/profileRefreshRetry.ts'
 import {
   T,
   fileInputOfProfile,
@@ -207,12 +209,23 @@ describe('読み込み中・読み直しの失敗（F-03「ほかのタブで変
       return undefined as unknown as Response
     })
     const before = getCount(s)
-    push(profileNotice(1))
-    await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    // 失敗のあと、製品が読み直しの待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。印から数えないと、
+    // 本物の時間で待ちが過ぎ、「まだ古い値」を確かめる前に読み直しが済んでしまう。
+    const clock = await freezeWhen(async () => {
+      push(profileNotice(1))
+      await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    }, { timer: PROFILE_REFRESH_RETRY_MS, site: 'ProfileSection.tsx' })
     expect(nameBox()).toHaveValue('山田 太郎')
+    // 待ちの 1ms 前はまだ読まない。ちょうどで、もう一度読む。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(clock.left(PROFILE_REFRESH_RETRY_MS) - 1)
     })
+    expect(getCount(s)).toBe(before + 1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(getCount(s)).toBe(before + 2)
+    clock.resume()
     await waitFor(() => expect(nameBox()).toHaveValue('新しい値'))
     expect(getCount(s)).toBe(before + 2)
   })
