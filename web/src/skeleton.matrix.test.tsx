@@ -965,22 +965,39 @@ function convDefs(d: Driver): Defs {
     c.gates[1].open()
     await expectLoaded(c)
   })
-  def(RF, C7, '何もしない（「もう一度試す」か、つながったときに読む）。仮の行は出さない・読み込みを増やさない', async () => {
+  def(RF, C7, d.kind === 'thread'
+    ? '何もしない（本流の新着の知らせは、スレッドの列には関係がない）。仮の行は出さない・読み込みを増やさない'
+    : '0〜0.2 秒ずらして、自分で読み直す（Q-510・Q-519）→ 読み込み中（仮の行）。読めたら本文', async () => {
     // つなぐ（hello）と読み直しが始まるので、つなぐのは、最初の読み込みを止めている間に済ませる。
-    const c = await launch(d, [H('network')])
+    const c = await launch(d, [H('network'), H('ok')])
+    if (d.kind === 'thread') {
+      await connect()
+      c.gates[0].open()
+      await screen.findByText(d.failedText)
+      await settleFor(80)
+      const before = fetchCalls(d.re)
+      const watch = watchGaps()
+      noticeMessage()
+      // ずらす長さ（最長 0.2 秒）より長く待っても、読み直さない。
+      await settleFor(300)
+      watch.stop()
+      expect(watch.seen.skeletonEver).toBe(false)
+      expect(fetchCalls(d.re)).toBe(before)
+      expect(screen.getByText(d.failedText)).toBeInTheDocument()
+      return
+    }
     await connect()
     c.gates[0].open()
     await screen.findByText(d.failedText)
     await settleFor(80)
     await screen.findByText(d.failedText)
     const before = fetchCalls(d.re)
-    const watch = watchGaps()
     noticeMessage()
-    await settleFor(80)
-    watch.stop()
-    expect(watch.seen.skeletonEver).toBe(false)
-    expect(fetchCalls(d.re)).toBe(before)
-    expect(screen.getByText(d.failedText)).toBeInTheDocument()
+    // ずらす長さは 0〜0.2 秒（Q-519）。0.2 秒を過ぎるまでに読み直しが 1 回だけ始まる。
+    await waitFor(() => expect(fetchCalls(d.re)).toBe(before + 1), { timeout: 1000 })
+    await expectSkeleton(d.kind)
+    c.gates[1].open()
+    await expectLoaded(c)
   })
   def(RF, C8, '読み込み中（仮の行）へ（送った返事が届くと読み直す）', async () => {
     const c = await openF(d, [N('network'), H('ok')], { send: 'hold' })
@@ -1867,5 +1884,60 @@ describe('Q-403：読み込み中の、メッセージの枠の Tab の止まり
         expect(frame).not.toHaveAttribute('role')
       })
     }
+  }
+})
+
+// ---- PR ②の前のレビューで見つけたもの（12-22。Q-533・Q-534）----
+// 新着の知らせ：本流はメッセージの知らせ、スレッドの列は返信が入った時の変わったものの知らせ。
+function noticeFor(d: Driver): void {
+  if (d.kind === 'thread') {
+    push({ type: 'message_changed', workspace_id: 3, conversation_id: 8, change: 1 })
+  } else {
+    noticeMessage()
+  }
+}
+describe('読めなかった・読み込み中に届いた新着の知らせで読み直す（Q-533・Q-534）', () => {
+  it('スレッドの列が読めなかった間に、返信の知らせが来た：0〜0.2 秒ずらして読み直す（Q-533）', async () => {
+    const d = threadDriver
+    const c = await launch(d, [H('network'), H('ok')])
+    await connect()
+    c.gates[0].open()
+    await screen.findByText(d.failedText)
+    await settleFor(80)
+    const before = fetchCalls(d.re)
+    noticeFor(d)
+    await waitFor(() => expect(fetchCalls(d.re)).toBe(before + 1), { timeout: 1000 })
+    await expectSkeleton(d.kind)
+    c.gates[1].open()
+    await expectLoaded(c)
+  }, 30000)
+
+  for (const d of [convDriver, threadDriver]) {
+    it(`${d.table}：開いた読み込みの最中に新着の知らせが来て、読み込みが失敗した：ずらして 1 回読み直す（Q-534）`, async () => {
+      const c = await launch(d, [H('500'), H('ok')])
+      await connect()
+      await settleFor(40)
+      noticeFor(d)
+      await settleFor(40)
+      const before = fetchCalls(d.re)
+      c.gates[0].open()
+      await waitFor(() => expect(fetchCalls(d.re)).toBe(before + 1), { timeout: 1000 })
+      await settleFor(300)
+      // 1 回だけ（続けて読み直さない）。
+      expect(fetchCalls(d.re)).toBe(before + 1)
+      c.gates[1].open()
+      await expectLoaded(c)
+    }, 30000)
+
+    it(`${d.table}：開いた読み込みが失敗しても、その間に知らせが来ていなければ、読み直さない（「もう一度試す」を待つ）`, async () => {
+      const c = await launch(d, [H('500'), H('ok')])
+      await connect()
+      await settleFor(40)
+      const before = fetchCalls(d.re)
+      c.gates[0].open()
+      await screen.findByRole('button', { name: RETRY })
+      await settleFor(300)
+      expect(fetchCalls(d.re)).toBe(before)
+    }, 30000)
   }
 })

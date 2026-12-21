@@ -12,8 +12,6 @@ export const LOAD_NEAR_PX = 80
 export const MIN_FIX_PX = 1
 // 自分のでない scroll が止まってから、動きが終わったとみなすまで（Q-469）。
 export const MOTION_IDLE_MS = 400
-// 端に寄った scroll を、人の入力のすぐあとと読む時間（クランプの見分け）。
-export const INPUT_RECENT_MS = 1000
 // 早く鳴ったタイマーを置き直す時の下限。
 export const TIMER_MIN_MS = 4
 // スクロールを起こす入力のあと、scroll が来なければ待ちを解くまで（Q-476）。

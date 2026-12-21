@@ -3,7 +3,6 @@ import { createFakeFrame, installFakeLayout, uniformRows, type FakeFrame } from 
 import {
   AT_BOTTOM_PX,
   INPUT_HOLD_MS,
-  INPUT_RECENT_MS,
   LOAD_NEAR_PX,
   MIN_FIX_PX,
   MOTION_IDLE_MS,
@@ -49,7 +48,6 @@ describe('しきい値（名前と値。Q-489 イ：AT_BOTTOM_PX は 2）', () =
     expect(LOAD_NEAR_PX).toBe(80)
     expect(MIN_FIX_PX).toBe(1)
     expect(MOTION_IDLE_MS).toBe(400)
-    expect(INPUT_RECENT_MS).toBe(1000)
     expect(TIMER_MIN_MS).toBe(4)
     expect(INPUT_HOLD_MS).toBe(100)
   })

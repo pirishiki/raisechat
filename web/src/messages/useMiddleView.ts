@@ -371,7 +371,6 @@ export function useMiddleLoads({
     if (
       current.status !== 'ready' ||
       !current.hasOlder ||
-      current.messages.length === 0 ||
       flags.isPageLoading('older') ||
       flags.latestLoading
     ) {
@@ -380,7 +379,11 @@ export function useMiddleLoads({
     const gen = flags.beginPage('older')
     const signal = abortRef.current?.signal
     try {
-      const result = await loadPage({ kind: 'before', seq: current.messages[0].seq }, signal)
+      // どこより古い分を読むか。ふつうは出ている一番古い行より前。
+      // 出ている行が全部消されて 0 件になったとき（Q-526 ①）は、知っている一番新しい番号（syncedSeqRef）の次より前を読む。
+      // その番号以下でいま出ていない行は、消されたか、まだ読んでいない古い分なので、古い分だけが返る（消された行は返らない）。
+      const beforeSeq = current.messages.length > 0 ? current.messages[0].seq : syncedSeqRef.current + 1
+      const result = await loadPage({ kind: 'before', seq: beforeSeq }, signal)
       if (signal?.aborted === true) {
         flags.endPage('older', gen, null)
         return
@@ -407,7 +410,7 @@ export function useMiddleLoads({
       // 画面が消えてやめたときは、見た目を変えない。待つ間に最新を読み直していたら、endPage が何もしない。
       flags.endPage('older', gen, isAbortError(err) ? null : 'error')
     }
-  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown])
+  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown, syncedSeqRef])
 
   // 読み足し・最新の読み直しが、通信ではなく、会話が読めなくなった理由で断られた。
   // 開いている会話のほかの読み込みと同じ出し方にする（F-11「読み込めなかったとき」。F-19）。

@@ -6,7 +6,6 @@
 // 書くのは toBottom・手順 2（頼みの行を出す）・手順 4（戻す）だけで、どれも canWrite() を見てから書く。
 import {
   INPUT_HOLD_MS,
-  INPUT_RECENT_MS,
   MIN_FIX_PX,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
@@ -55,16 +54,24 @@ type Rec = {
   prev: Mark | null
   // 覚えた時の scrollTop（書いたら読み返した値に取り直す＝N18）。
   base: number
-  // 覚えた時の scrollHeight（クランプの見分けに使う。書くのは選んだ時と戻しきれた時だけ）。
+  // 覚えた時の scrollHeight（クランプの見分けに使う。書くのは、選んだ時と、戻す手順を通った時は毎回。
+  // クランプの回も新しくする：古い値を残すと、あとで人が 1 回で端へ着いた時をクランプと読みまちがえるため）。
   scrollHeight: number
   // 頼みで出した行そのものを保っているか（N3）。
   kept: boolean
+  // ブラウザーに寄せられた所で覚えたか（Q-525）。寄せられたら、寄せられた所を新しい「見ている所」として保ち、
+  // 寄せる前の所へは戻らない（あとで場所ができた時に、人の操作なしに画面が動かないため）。
+  // 寄せられて一番下にいるのは、人が着いたのではないので、人が動かすまで「一番下に着いた」にしない（Q-489 ア）。
+  pushed: boolean
 }
 
 // スクロールを起こすキー。
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 // 入力欄の中のキーは数えない。押す部品の上の Space・Enter も数えない。
+// 指で「下へ進めようとした」と読むまでの動き（px）。出だしのぶれを数えないため（Q-532）。
+const TOUCH_SLOP_PX = 10
+
 function isScrollKey(e: KeyboardEvent): boolean {
   if (!SCROLL_KEYS.has(e.key)) {
     return false
@@ -92,8 +99,9 @@ export function createKeepView(deps: KeepViewDeps) {
   let ownMark: number | null = null
   // 最後に知っている位置（最後の scroll の出来事で読んだ値）。
   let lastKnown = readTop(frame)
-  let lastInput = -Infinity
   let lastWheel: { sign: number; t: number } | null = null
+  // 指で動かし始めた所の高さ（Q-532）。下へ進めようとしたかを、始めた所からの向きで見る。
+  let dragStartY: number | null = null
   // 枠が隠れていた印（手順 1 で立て、出た最初の settle で消す＝N35）。
   let hiddenFlag = false
   // 押した新しい分の頼み（Q-485・Q-487）。読み込みが始まった時に立て、その世代の終わりに消す。
@@ -238,27 +246,36 @@ export function createKeepView(deps: KeepViewDeps) {
       base: readTop(frame),
       scrollHeight: frame.scrollHeight,
       kept,
+      pushed: false,
     }
   }
 
   // 選び直し：一番下で（途中を出していないか、今ついていくなら）ついていく。そうでなければ今の部品を覚える。
-  function repick() {
-    if (atBottom(frame) && (!deps.isMiddle() || following)) {
+  // クランプの回（clamp が真）は、一番下でも「ついていく」にせず、今の部品を覚える（Q-489 ア。手順 6 と同じ決まり）。
+  // 覚えていた部品が縮んで見えなくなった（中身が枠より低くなるほど縮んだ、など）時に、選び直しの道から
+  // 「ついていく」になり、隠した行を描いて既読にしてしまわないため。
+  function repick(clamp = false) {
+    if (!clamp && atBottom(frame) && (!deps.isMiddle() || following)) {
       rec = null
       setFollowing(true)
       return
     }
     remember(pickPart(frame, body), false)
+    if (clamp && rec !== null) {
+      // 寄せられた所で覚えた（Q-525）。人が動かすまで、一番下にいても「着いた」にしない。
+      rec.pushed = true
+    }
     setFollowing(false)
   }
 
-  // ブラウザーが端に寄せた（クランプ）か：次の 3 つがそろった時だけ。
-  //   ① 人の入力が最近ない（1 秒より前）＝人が動かしたのではない
-  //   ② 覚えた時より中身が縮んだ＝寄せられる理由がある
-  //   ③ 今、上か下の端にいる（0.5px は丸めの分）＝寄せられた先
+  // ブラウザーが端に寄せた（クランプ）か：次の 2 つがそろった時。
+  //   ① 覚えた時より中身が縮んだ＝寄せられる理由がある
+  //   ② 今、上か下の端にいる（0.5px は丸めの分）＝寄せられた先
+  // 人の入力のすぐあと（1 秒以内）でも、クランプと読む（Q-523）。前は入力から 1 秒は人の動きと読んだため、
+  // ホイールのすぐあとに中身が縮むと「人が一番下に着いた」になり、隠した行を描いて既読にした。
+  // 人が下へ行きたかったなら、もう一度下へ動かせば着く（Q-512）。
   function isClamp(): boolean {
     return (
-      now() - lastInput > INPUT_RECENT_MS &&
       rec !== null &&
       frame.scrollHeight < rec.scrollHeight &&
       (fromTop(frame) <= 0.5 || fromBottom(frame) <= 0.5)
@@ -301,6 +318,16 @@ export function createKeepView(deps: KeepViewDeps) {
         rec.base = readTop(frame)
       }
     }
+    placeAndRestore(opts, shown)
+    // 出た時の既読の確かめは、頼み・戻すが済んで、本当の位置になってから（Q-518）。
+    // 戻す前に確かめると、隠れている間に一番下になっていた位置を「見ている」と読み、見ていない行まで既読にする。
+    if (shown) {
+      deps.onShown()
+    }
+  }
+
+  // settle の 2〜6（頼み・出た時のついていく・戻す・選び直し・一番下に着いた）。
+  function placeAndRestore(opts: { human?: boolean; clamp?: boolean }, shown: boolean) {
     // 2. 頼み。
     let placed = false
     if (pending !== null && pending.kind === 'row') {
@@ -324,12 +351,9 @@ export function createKeepView(deps: KeepViewDeps) {
     if (pending !== null && pending.kind === 'bottom' && canWrite()) {
       toBottom()
     }
-    // 3. 出た：ついていくなら一番下へ。どちらでも既読を確かめる。
-    if (shown) {
-      if (following && canWrite()) {
-        toBottom()
-      }
-      deps.onShown()
+    // 3. 出た：ついていくなら一番下へ（既読の確かめは、settle の最後＝戻したあと）。
+    if (shown && following && canWrite()) {
+      toBottom()
     }
     if (following || placed) {
       if (following && opts.human && !atBottom(frame)) {
@@ -341,13 +365,14 @@ export function createKeepView(deps: KeepViewDeps) {
     // 4. 戻す。
     let clampHit = false
     let needRepick = rec === null || (opts.human === true && !shown)
+    // クランプかどうかは、書ける・書けない（人の入力の直後の待ち）に関係なく先に決める（Q-523）。
+    // 待ちの間に決めないと、手順 6 が「一番下に着いた」と読み、隠していた行を描いてしまうため。
+    if (!needRepick && rec !== null && (opts.clamp === true || isClamp())) {
+      // クランプ：寄せられた分を「人が動かした」と読まないよう、計る前に base を今に取り直す。
+      rec.base = readTop(frame)
+      clampHit = true
+    }
     if (!needRepick && rec !== null && canWrite()) {
-      const clamp = opts.clamp === true || isClamp()
-      if (clamp) {
-        // クランプ：寄せられた分を「人が動かした」と読まないよう、計る前に base を今に取り直す。
-        rec.base = readTop(frame)
-        clampHit = true
-      }
       const use = [rec.part, rec.next, rec.prev].find((m) => m !== null && isShown(m.el)) ?? null
       if (use === null) {
         needRepick = true
@@ -359,12 +384,13 @@ export function createKeepView(deps: KeepViewDeps) {
           rec.base = read
           const left = distOf(frame, use.el) - use.dist
           if (Math.abs(left) >= MIN_FIX_PX) {
-            // 端で止まって戻しきれなかった：距離も scrollHeight も前のまま残す。
+            // 端で止まって戻しきれなかった＝寄せられた：止まった所を新しい「見ている所」として覚え直す（Q-525）。
             clampHit = true
-          } else if (!clampHit) {
+            needRepick = true
+          } else {
             rec.scrollHeight = frame.scrollHeight
           }
-        } else if (!clampHit) {
+        } else {
           rec.scrollHeight = frame.scrollHeight
         }
         if (use !== rec.part) {
@@ -382,12 +408,17 @@ export function createKeepView(deps: KeepViewDeps) {
         }
       }
     }
-    // 5. 選び直し（待っている間は、人の scroll のたびに毎回）。
-    if (needRepick) {
-      repick()
+    // 待ちの間（書けない）に寄せられた時も、寄せられた所で覚え直す（書ける時の「戻しきれなかった」と同じ結果。Q-525）。
+    if (clampHit && !canWrite()) {
+      needRepick = true
     }
-    // 6. 一番下に着いた（クランプの回は飛ばす＝Q-489 ア）。
-    if (!clampHit && !following && rec !== null && !rec.kept && !deps.isMiddle() && atBottom(frame)) {
+    // 5. 選び直し（待っている間は、人の scroll のたびに毎回）。寄せられた所で覚えていて、人が動かしたのでない選び直し
+    //    （覚えた行が見えなくなった、など）は、寄せられたままとして選ぶ（Q-525）。
+    if (needRepick) {
+      repick(clampHit || (opts.human !== true && rec !== null && rec.pushed))
+    }
+    // 6. 一番下に着いた（クランプの回と、寄せられた所で覚えている間は飛ばす＝Q-489 ア・Q-525）。
+    if (!clampHit && !following && rec !== null && !rec.kept && !rec.pushed && !deps.isMiddle() && atBottom(frame)) {
       rec = null
       setFollowing(true)
     }
@@ -446,6 +477,40 @@ export function createKeepView(deps: KeepViewDeps) {
     armTimer()
   }
 
+  // 指の高さ。1 本の指のときだけ（2 本指はピンチなので、動かす向きを読まない）。取れなければ null。
+  function touchY(e: Event): number | null {
+    const touches = (e as TouchEvent).touches
+    return touches !== undefined && touches.length === 1 ? touches[0].clientY : null
+  }
+
+  // 操作を受けた要素から枠までの間に、まだ下へ動ける別のスクロールする物があるか。
+  // あれば、その操作はその物を動かすので、枠の「一番下で下へ」にはしない。
+  function innerCanScrollDown(target: EventTarget | null): boolean {
+    let el = target instanceof Element ? target : null
+    while (el !== null && el !== frame) {
+      if (el instanceof HTMLElement && el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
+        const oy = getComputedStyle(el).overflowY
+        if (oy === 'auto' || oy === 'scroll' || el instanceof HTMLTextAreaElement) {
+          return true
+        }
+      }
+      el = el.parentElement
+    }
+    return false
+  }
+
+  // もう一番下にいる人が、下へのホイール・↓ などのキー・指で下へ進めようとした・スクロールバーを押した（Q-512・Q-532）：
+  // 位置は動かないので scroll の出来事は来ないが、「手で一番下に着いた」に入れて「ついていく」にする
+  // （寄せられて一番下にいる間〔Q-525〕も、人が下へ行こうとした操作に従う）。
+  // 頼みで出した行を保っている間（kept）と、途中を出している間は、手順 6 と同じく着いたことにしない。
+  function downAtBottom() {
+    if (following || rec === null || rec.kept || deps.isMiddle() || !atBottom(frame)) {
+      return
+    }
+    rec = null
+    setFollowing(true)
+  }
+
   function onInput(e: Event) {
     if (disposed) {
       return
@@ -460,36 +525,56 @@ export function createKeepView(deps: KeepViewDeps) {
         markNewInput()
       }
       lastWheel = { sign: sign === 0 ? (prev?.sign ?? 0) : sign, t }
-      lastInput = t
       holdForInput()
+      // 枠の中の、まだ下へ動ける別のスクロールする物（編集中の長い文の欄など）の上で回したら、枠への操作ではない。
+      if (dy > 0 && !innerCanScrollDown(e.target)) {
+        downAtBottom()
+      }
       return
     }
     if (e.type === 'keydown') {
-      if (isScrollKey(e as KeyboardEvent)) {
-        lastInput = t
+      const k = e as KeyboardEvent
+      if (isScrollKey(k)) {
         markNewInput()
         holdForInput()
+        if (k.key === 'ArrowDown' || k.key === 'PageDown' || k.key === 'End' || (k.key === ' ' && !k.shiftKey)) {
+          downAtBottom()
+        }
       }
       return
     }
     if (e.type === 'touchstart' || e.type === 'pointerdown') {
-      lastInput = t
       const pt = (e as PointerEvent).pointerType
       // 新しい入力にするのは：枠そのものを押した（＝スクロールバー。行の中の文やボタンを押しただけではスクロールしない）・
       // 指・ペン（触れたら動かし始める）。マウスで行の中を押した・選んだだけは、スクロールの始まりにしない。
       if (e.target === frame || e.type === 'touchstart' || pt === 'touch' || pt === 'pen') {
         markNewInput()
       }
+      // 指は、動かし始めた高さを覚える（touchmove で向きを見る）。
+      if (e.type === 'touchstart') {
+        dragStartY = touchY(e)
+      }
+      // マウスでスクロールバー（枠そのもの）を押した：もう一番下なら「着いた」（Q-532）。
+      // つまみを引いている間は、ブラウザーがページへ pointermove を渡さないので、押した時に決める。
+      // 上へ引いて動かせば、そのあとの scroll で、ふつうの「人が動かした」になる。
+      if (e.type === 'pointerdown' && e.target === frame && pt === 'mouse') {
+        downAtBottom()
+      }
       return
     }
     if (e.type === 'touchmove') {
-      lastInput = t
       holdForInput()
+      // 指を上へ動かした＝中身を下（新しい側）へ進めようとした。もう一番下なら「着いた」（Q-532）。
+      const y = touchY(e)
+      // 指のぶれ（上へ戻ろうとした出だしに少し上へ動く）を数えないよう、TOUCH_SLOP_PX より動いた時だけ。
+      if (dragStartY !== null && y !== null && dragStartY - y >= TOUCH_SLOP_PX && !innerCanScrollDown(e.target)) {
+        downAtBottom()
+      }
       return
     }
     if (e.type === 'pointermove') {
-      if ((e as PointerEvent).buttons !== 0) {
-        lastInput = t
+      const p = e as PointerEvent
+      if (p.buttons !== 0) {
         markNewInput()
         holdForInput()
       }

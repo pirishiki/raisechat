@@ -133,6 +133,8 @@ function hasHiddenReal(list: Message[], after: number): boolean {
 // 本流とスレッドの列は別々に変化を覚えているので、知らせ（message_changed）がまだ来ていなくても、
 // 本流で直した親がスレッドの列にすぐ出るように、返信を送った・消したら本流の「返信 〇〇 件」がすぐ変わるようにする。
 const LOCAL_CHANGES_EVENT = 'raisechat:local-message-changes'
+// 一覧を読めなかった間に新着の知らせが来たとき、読み直しを 0〜この値ミリ秒ずらす（Q-519）。
+const NOTICE_RETRY_JITTER_MS = 200
 type LocalChanges = { from: string; userId: number; conversationId: number; messages: Message[] }
 
 function announceLocalChanges(detail: LocalChanges): void {
@@ -457,6 +459,10 @@ export function MessagePane({
   // cut：描く行の最後の seq（null なら全部描く）。書くのは下の syncCut 1 つだけ。画面は state の cut で描く。
   const [cutState, setCut] = useState<number | null>(null)
   const cutRef = useRef<number | null>(null)
+  // 画面に描き終えた cut（いま画面に出ている描き方の cut。null なら全部描いてある）。描き直しのあとの layout effect の先頭で書く。
+  // 既読と「ここから未読」の線は、こちらで決める（Q-518）。cutRef は「次に描く」値で、syncCut が書いてから描き直しが
+  // 終わるまでの間は、まだ描いていない行まで入っている。その間に既読を確かめても、描いていない行を入れないため。
+  const drawnCutRef = useRef<number | null>(null)
   // 隠したまま知らせを出さない（{bottom} の頼みを待っている間。fixlist 4）。
   const [quietCut, setQuietCut] = useState(false)
   // 前回の syncCut の hiding() と、一覧を丸ごと入れかえた回数。
@@ -571,10 +577,37 @@ export function MessagePane({
   // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
   // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
   const resyncDuringLoadRef = useRef(false)
+  // 開いたときの読み込みの最中に、新着の知らせ（本流のメッセージ・スレッドの列の返信）が来た。
+  // 読み込みが失敗したら、ずらして 1 回読み直す（エラーの画面で届いた知らせと同じ扱い。Q-510・Q-519・Q-534）。
+  const noticeDuringLoadRef = useRef(false)
+  // 知らせで読み直すときの、ずらした待ち（Q-519）。続けて来た知らせは、同じ 1 回にまとめる。
+  const noticeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 待ちのあとに呼ぶ、一番新しい retryOnSignal の写し（下で入れる。読み込みの処理が、あとで作る関数を呼ぶため）。
+  const retryOnSignalRef = useRef<() => void>(() => {})
+  // ずらして読み直す。待つ間に、ほかの合図で読み直しが始まっていれば、retryOnSignal が今の状態で決める
+  // （読み込み中なら、読み込みのあとに 1 回取り直すだけ）。
+  const scheduleNoticeRetry = useCallback(() => {
+    if (noticeRetryTimerRef.current !== null) {
+      return
+    }
+    noticeRetryTimerRef.current = setTimeout(
+      () => {
+        noticeRetryTimerRef.current = null
+        retryOnSignalRef.current()
+      },
+      Math.floor(Math.random() * NOTICE_RETRY_JITTER_MS),
+    )
+  }, [])
   // ---- 開いたときの読み込み（新しい 50 件。移る先があれば、そのまわり） ----
   useEffect(() => {
     const controller = new AbortController()
     resyncDuringLoadRef.current = false
+    noticeDuringLoadRef.current = false
+    // 読み込み直す＝前の会話・前の状態で立てた、ずらした読み直しの待ちは要らない（会話を移った直後に、前の待ちが鳴らないため）。
+    if (noticeRetryTimerRef.current !== null) {
+      clearTimeout(noticeRetryTimerRef.current)
+      noticeRetryTimerRef.current = null
+    }
     // 一覧を読み直す。これより前に頼んだ古い分・読み足しの返事は使わない（新しい一覧に、古い一覧の続きが混ざるため）。
     // 待っている印も下ろす（捨てる返事を待って、ボタンが押しても何もしない、にしない）。
     flags.newGeneration()
@@ -668,11 +701,17 @@ export function MessagePane({
           }
           if (failure === 'network' && resyncDuringLoadRef.current) {
             // 待つ間につながり直していた。通信は戻ったので、同じところをもう 1 回読む。
+            // 新着の知らせの印（noticeDuringLoadRef）は、読み直しの始めで消える。読み直しが新しい中身を読むので、欠けない。
             resyncDuringLoadRef.current = false
             setReloadCount((n) => n + 1)
             return
           }
           flags.replaceList({ status: 'error', failure })
+          if (noticeDuringLoadRef.current) {
+            // 読み込みの間に新着の知らせが来ていた。エラーの画面で届いた知らせと同じく、ずらして 1 回読み直す（Q-534）。
+            noticeDuringLoadRef.current = false
+            scheduleNoticeRetry()
+          }
         }
       })
       .catch((err: unknown) => {
@@ -688,9 +727,13 @@ export function MessagePane({
           return
         }
         flags.replaceList({ status: 'error', failure: 'network' })
+        if (noticeDuringLoadRef.current) {
+          noticeDuringLoadRef.current = false
+          scheduleNoticeRetry()
+        }
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef, scheduleNoticeRetry])
 
   const retry = useCallback(() => {
     flags.replaceList({ status: 'loading' })
@@ -891,7 +934,9 @@ export function MessagePane({
       return
     }
     if (stateRef.current.status !== 'ready') {
-      // 一覧を読めなかった・会話が見つからない。「もう一度試す」が、新しいところまで読む。
+      // 一覧を読めなかった間は、ここでは読み直さない。Q-510 の合図（新着の知らせ・窓やタブに戻った）は、その合図の所で
+      // 読み直す（retryOnSignal）。ここで読み直すと、「取り消す」など Q-510 の合図でない取り直しでも、
+      // 「もう一度試す」を押す前に勝手に読み直してしまうため。自分の送信が送れた時は、送れた所で読み込み直す。
       return
     }
     if (refreshingRef.current) {
@@ -1035,16 +1080,33 @@ export function MessagePane({
     }
   }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags])
 
+  // Q-510 の合図（新着の知らせ・窓やタブに戻った）で取り直す：一覧を読めなかった（error）間は、「もう一度試す」を
+  // 押してもらうのを待たずに一覧ごと読み直す（別のタブで書いた自分の文が見えないままにしない）。会話が見つからない間は読まない。
+  const retryOnSignal = useCallback(() => {
+    if (stateRef.current.status === 'error') {
+      retry()
+      return
+    }
+    void refreshNew()
+  }, [stateRef, retry, refreshNew])
+
   useEffect(() => {
     refreshNewRef.current = refreshNew
   }, [refreshNew])
+  useEffect(() => {
+    retryOnSignalRef.current = retryOnSignal
+  }, [retryOnSignal])
 
-  // この画面が消えたら、待っている「もう一度聞く」をやめる。
+  // この画面が消えたら、待っている「もう一度聞く」と、知らせでのずらした読み直しをやめる。
   useEffect(() => {
     return () => {
       if (refreshRetryTimerRef.current !== null) {
         clearTimeout(refreshRetryTimerRef.current)
         refreshRetryTimerRef.current = null
+      }
+      if (noticeRetryTimerRef.current !== null) {
+        clearTimeout(noticeRetryTimerRef.current)
+        noticeRetryTimerRef.current = null
       }
     }
   }, [])
@@ -1064,7 +1126,20 @@ export function MessagePane({
   // 知らせにメッセージの中身は入っていない（Q-36）。中身は、いつもの読み方（続けて読めた番号の先を聞く）で取る。
   const { subscribe } = useRealtime()
   useEffect(() => {
-    return subscribe((event) => {
+    // 新着の知らせ（本流のメッセージ・スレッドの列の返信）を受けた。一覧を読めなかった間は、ずらして読み直す（Q-510・Q-519）。
+    // 読み込み中なら、失敗したときに読み直せるよう印を付ける（Q-534）。ふつうのときは、取り直す。
+    const onNotice = (kind: RefreshKind) => {
+      const status = stateRef.current.status
+      if (status === 'error') {
+        scheduleNoticeRetry()
+        return
+      }
+      if (status === 'loading') {
+        noticeDuringLoadRef.current = true
+      }
+      void refreshNew(kind)
+    }
+    const unsubscribe = subscribe((event) => {
       if (event.type === 'resync') {
         if (stateRef.current.status === 'error') {
           // 一覧を読めなかったままのところへ、「つながった」の知らせが来た。
@@ -1087,7 +1162,12 @@ export function MessagePane({
           (changeCursorRef.current === null || event.change > changeCursorRef.current)
         ) {
           // 変わったものだけを聞く。返信が入ったときも、この知らせだけが来る（本流の通し番号は聞き直さない。Q-114）。
-          void refreshNew('changes')
+          if (parentId !== null) {
+            // スレッドの列では、これが新しい返信の知らせ。本流の新着の知らせと同じに扱う（読めなかった間も読み直す。Q-533）。
+            onNotice('changes')
+          } else {
+            void refreshNew('changes')
+          }
         }
         return
       }
@@ -1104,10 +1184,15 @@ export function MessagePane({
         event.conversationId === conversationId &&
         event.seq > syncedSeqRef.current
       ) {
-        void refreshNew()
+        // 一覧を読めなかった間は、大ぜいに同時に届く知らせなので 0〜0.2 秒ずらして読み直す
+        // （サーバーが戻った時に、全員が一度に読みに来ないため。Q-519）。
+        onNotice('full')
       }
     })
-  }, [subscribe, refreshNew, retry, workspaceId, conversationId, parentId, stateRef])
+    return () => {
+      unsubscribe()
+    }
+  }, [subscribe, refreshNew, retry, scheduleNoticeRetry, workspaceId, conversationId, parentId, stateRef])
 
   // 同じ会話のもう 1 つの列（本流とスレッドの列）で、自分が変えたメッセージ。覚えて当て、変わったものを聞き直す
   // （親の「返信 〇〇 件」・スレッドの列の親を、知らせを待たずに今の形にする）。
@@ -1133,7 +1218,7 @@ export function MessagePane({
 
   // タブに戻ったときも、新しい分を取り直す（知らせが届かなかったときのための、二重の守り）。
   useEffect(() => {
-    const run = () => void refreshNew()
+    const run = () => retryOnSignal()
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         run()
@@ -1145,7 +1230,7 @@ export function MessagePane({
       window.removeEventListener('focus', run)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [refreshNew])
+  }, [retryOnSignal])
 
   // ---- 古い分・新しい分の読み足し・最新のメッセージへ・送れたあとの読み直し（F-19。中身は useMiddleView.ts） ----
   const { loadOlder, loadNewer, goLatest, latestAfterOwn, afterOwnSend } = useMiddleLoads({
@@ -1524,6 +1609,9 @@ export function MessagePane({
     if (!flags.middle) {
       followBottomRef.current('press')
     }
+    // 「送信」と同じに、自分で入力欄へ移す（Q-522）。押してもボタンにフォーカスが移らないブラウザー（Safari）では、
+    // ボタンが消えた時の行き先の決まり（useVanishWatch）が働かず、フォーカスがメッセージの枠に残るため。
+    focusNoScroll(inputRef.current)
     void deliver(user.id, workspaceId, place, {
       body: current.body,
       clientKey: current.clientKey,
@@ -2062,13 +2150,20 @@ export function MessagePane({
   }
 
   // 古い分を読んで出てきたら、1 回だけ、見える場所まで送る（フォーカスは動かさない）。
+  // ほかの会話から戻って、覚えてあった編集の欄が開き直したときも同じ（Q-513。最初から読み込んだ範囲にある時も、
+  // 一番下ではなく編集の行を見せる。フォーカスは動かさない＝Q-515）。
+  // 移る先（検索の結果・通知）があるときは、人が選んだ移る先を見せる（編集の行へは送らない）。
   const scrolledToRef = useRef<number | null>(null)
+  const restoredEditIdRef = useRef<number | null>(initialDraft.edit?.messageId ?? null)
   useLayoutEffect(() => {
-    if (myLookup === 'found' && editTargetShown && edit !== null && scrolledToRef.current !== edit.messageId) {
+    const restored = edit !== null && restoredEditIdRef.current === edit.messageId && (flags.jumpSeq ?? initialJump) === null
+    if ((myLookup === 'found' || restored) && editTargetShown && edit !== null && scrolledToRef.current !== edit.messageId) {
       scrolledToRef.current = edit.messageId
       // 編集の行を保つ（K6 の次の行）。人が押した時ではないので auto：動いている最中なら止まってから出す。
       keepViewRef.current?.keepRow(edit.messageId, 'nearest', 'auto')
     }
+    // 移る先・覚えてあった編集の文は、開いたときだけ決まる（flags と initialJump は読むだけ）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myLookup, editTargetShown, edit])
 
   // ---- 削除（F-13・A-01） ----
@@ -2663,6 +2758,8 @@ export function MessagePane({
 
   // ---- スクロール ----
 
+  // 枠が隠れている間に決まった、移った先へのフォーカスの移し（枠が出た時に動かす。Q-517）。
+  const jumpFocusLaterRef = useRef<(() => void) | null>(null)
   // 保つしくみを作る（K5）。枠と中身の箱はこの画面の間ずっとあるので、mount の 1 回だけ作り、片づけで外す
   // （StrictMode の 2 回目の mount でも、前のものを捨てて作り直すので、タイマー・聞き手を二重にしない＝N11）。
   useLayoutEffect(() => {
@@ -2692,7 +2789,13 @@ export function MessagePane({
       rowEl: (id) => frame.querySelector<HTMLElement>(`[data-msg-id="${id}"]`),
       onVersion: () => setViewVersion((n) => n + 1),
       // 隠れていた枠が出た：既読を確かめ直す（K3）。
-      onShown: () => checkReadRef.current(),
+      onShown: () => {
+        checkReadRef.current()
+        // 隠れている間に移った先が決まっていたら、出た今、そこへフォーカスを移す（Q-517）。
+        const later = jumpFocusLaterRef.current
+        jumpFocusLaterRef.current = null
+        later?.()
+      },
       onHidden: (hidden) => setFrameHidden(hidden),
     })
     keepViewRef.current = kv
@@ -2785,7 +2888,7 @@ export function MessagePane({
       return
     }
     const base = Math.max(cand, readUpToRef.current)
-    const drawnUpTo = cutRef.current ?? Infinity
+    const drawnUpTo = drawnCutRef.current ?? Infinity
     const drawnNew = state.messages.some((m) => m.seq > base && m.seq <= drawnUpTo && m.userId !== user.id && !m.deleted)
     if (!drawnNew) {
       // 読んだ所より後ろに、ほかの人の描いた行がない：隠しているなら持ち越す。もう読み終えていれば候補を消す。
@@ -2803,6 +2906,8 @@ export function MessagePane({
   // 描き直したあと：新しい行も大きさを見張り、見ている物を保つ（一覧・薄いメッセージ・途中の印・頼み・隠れる/出る〔concealed〕が変わったとき。fixlist 11）。
   // 行は見えるかを計らずに全部見張る（行が多いと、描き直しのたびに全部の箱を計ることになるため）。
   useLayoutEffect(() => {
+    // この描き直しで画面に出した cut（state の値）を、描き終えた cut として覚える（Q-518）。
+    drawnCutRef.current = cutState
     if (syncCut()) {
       return
     }
@@ -2872,15 +2977,29 @@ export function MessagePane({
       return
     }
     const row = showJumpTarget()
-    if (!mayTakeFocus()) {
-      // 待つ間に、人が入力欄・別の所へ移った。見せるだけで、フォーカスは動かさない。
+    const missing = jumpView?.missing === true
+    const rowId = row?.dataset.msgId ?? null
+    const move = () => {
+      if (!mayTakeFocus()) {
+        // 待つ間に、人が入力欄・別の所へ移った。見せるだけで、フォーカスは動かさない。
+        return
+      }
+      if (missing) {
+        missingRef.current?.focus({ preventScroll: true })
+      } else if (rowId !== null) {
+        // 描き直しで行の部品が替わっていてもよいように、その時に探す。
+        listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${rowId}"]`)?.focus({ preventScroll: true })
+      }
+    }
+    const list = listRef.current
+    if (list !== null && list.clientHeight === 0) {
+      // 枠が隠れている（スマホの幅でスレッドを出している間など）：見えない所へフォーカスを入れない。
+      // 枠が出た時に、移った先へ移す（Q-517。見えない所でキーボードの操作が進まないため）。
+      jumpFocusLaterRef.current = move
       return
     }
-    if (jumpView?.missing === true) {
-      missingRef.current?.focus({ preventScroll: true })
-    } else {
-      row?.focus({ preventScroll: true })
-    }
+    jumpFocusLaterRef.current = null
+    move()
     // 状態が ready に変わったとき・出し直しの合図が変わったときだけ動かす（行の中身が変わるたびには動かさない）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpNonce, listReady])
@@ -2912,7 +3031,7 @@ export function MessagePane({
       return
     }
     // 既読にするのは描いた行まで（隠している新着は、描いて見えるまで既読にしない。ほかの端末の未読を消さないため。N30）。
-    const drawnUpTo = cutRef.current ?? Infinity
+    const drawnUpTo = drawnCutRef.current ?? Infinity
     const seq = Math.min(seenAfterRef.current, seenChangesRef.current, drawnUpTo)
     if (seq <= 0) {
       return
@@ -3562,7 +3681,9 @@ export function MessagePane({
         )}
       </>
     )
-  } else if (state.messages.length === 0 && outboxItem === null && newerBox === null) {
+  } else if (state.messages.length === 0 && outboxItem === null && newerBox === null && !state.hasOlder) {
+    // 古い分がある間は「まだメッセージがありません」にしない（Q-526 ①）。読み込んだ分が全部消されて 0 件になっても、
+    // さらに古いメッセージはある。ここで文だけにすると、古い分を読むボタンも、スクロールで読む道もなくなるため。
     content = (
       <>
         <p className="sub">
