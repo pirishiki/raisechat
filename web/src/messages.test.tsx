@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
   currentLocation,
   json,
@@ -1168,14 +1169,29 @@ describe('届かなかったとき（C-07）', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       let attempt = 0
       const server = stubServer(
-        base({ [POST]: (body, signal) => (++attempt === 1 ? hangUntilAbort(body, signal) : json(201, { message: msg(1) })), ...emptyAfter(0) }),
+        // 1 回目を送った瞬間（偽のサーバーが頼みを受けた瞬間＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+        // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+        base({ [POST]: (body, signal) => (++attempt === 1 ? freezing(hangUntilAbort)(body, signal) : json(201, { message: msg(1) })), ...emptyAfter(0) }),
       )
       renderApp('/w/3/c/7')
 
-      const box = await typeAndClick(user, '返事がない文')
-      const waiting = await findThinMessage()
-      expect(within(waiting).getByText('送っています…')).toBeInTheDocument()
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+      let box: HTMLElement | undefined
+      let waiting: HTMLElement | undefined
+      const clock = await freezeWhen(async () => {
+        box = await typeAndClick(user, '返事がない文')
+        waiting = await findThinMessage()
+      })
+      expect(within(waiting!).getByText('送っています…')).toBeInTheDocument()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+      })
+      expect(within(waiting!).getByText('送っています…')).toBeInTheDocument()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      // 20 秒ちょうどで、もう「送っています…」ではない（時計を戻す前に見る）。
+      expect(screen.queryByText('送っています…')).toBeNull()
+      clock.resume()
 
       const thin = await findFailedThin()
       expect(within(thin).getByText('返事がない文')).toBeInTheDocument()

@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { json, loggedIn, pending, renderApp, stubServer, type Handler, type Handlers } from './test/helpers.tsx'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { REFRESH_RETRY_STEPS_MS } from './messages/useMiddleView.ts'
 
 // 「かたまり 4：すぐ届く（WebSocket）」の画面のテスト（C-06・F-11 の「届き方」「読み方」・2.1）。
 // 設計書（features.md の 2.1・F-11、screen-design.md の「いつもと違う状態」）と、画面の約束だけを見て書いている。
@@ -324,20 +326,24 @@ describe('取り直しに失敗したとき（2.1「取り直しに失敗した�
     await connect()
     await waitFor(() => expect(server.count(afterKey(2))).toBe(1))
 
-    push(notice(3))
-    await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
+    // 失敗のあと、製品が 2 秒の待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      push(notice(3))
+      await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
 
     // 失敗のあいだも、出ている分は消えない・エラーも出ない。
     expect(seqsShown()).toEqual([1, 2])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
-    // 2 秒たつ前は、まだ聞かない。
-    await advance(1000)
+    // 2 秒の 1ms 前は、まだ聞かない。
+    await advance(clock.left(REFRESH_RETRY_STEPS_MS[0]) - 1)
     expect(server.count(afterKey(2))).toBe(2)
 
-    // 2 秒をこえたら、もう一度聞く。
-    await advance(1500)
-    await waitFor(() => expect(server.count(afterKey(2))).toBe(3))
+    // 2 秒ちょうどで、もう一度聞く。
+    await advance(1)
+    expect(server.count(afterKey(2))).toBe(3)
+    clock.resume()
     await expectSeqs([1, 2, 3])
 
     // 成功したら、もう聞かない。
@@ -358,17 +364,21 @@ describe('取り直しに失敗したとき（2.1「取り直しに失敗した�
     await connect()
     await waitFor(() => expect(server.count(afterKey(2))).toBe(1))
 
-    push(notice(3))
-    await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
-    await advance(2100)
-    await waitFor(() => expect(server.count(afterKey(2))).toBe(3))
-
-    // 2 回目の失敗のあと、4 秒たつ前は聞かない。
-    await advance(2500)
+    // 1 回目の失敗のあと、製品が 2 秒の待ちを置いた瞬間に印をつける（画面設計書 5・L-73・Q-563）。
+    const clock = await freezeWhen(async () => {
+      push(notice(3))
+      await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
+    await advance(clock.left(REFRESH_RETRY_STEPS_MS[0]))
     expect(server.count(afterKey(2))).toBe(3)
 
-    await advance(2000)
-    await waitFor(() => expect(server.count(afterKey(2))).toBe(4))
+    // 2 回目の失敗のあと、4 秒の 1ms 前は聞かない。4 秒ちょうどで聞く。
+    await advance(REFRESH_RETRY_STEPS_MS[1] - 1)
+    expect(server.count(afterKey(2))).toBe(3)
+
+    await advance(1)
+    expect(server.count(afterKey(2))).toBe(4)
+    clock.resume()
     await expectSeqs([1, 2, 3])
   })
 

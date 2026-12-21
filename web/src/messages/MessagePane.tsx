@@ -102,6 +102,7 @@ import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { REFRESH_RETRY_STEPS_MS, type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
 
@@ -279,9 +280,6 @@ function changeErrorMessage(err: ApiError, fallback: string): string {
   }
   return actionErrorMessage(err, fallback)
 }
-
-// 検索の結果から移った先を、目立たせておく長さ（F-19「出し方」）。
-const JUMP_HIGHLIGHT_MS = 3000
 
 export function MessagePane({
   user,

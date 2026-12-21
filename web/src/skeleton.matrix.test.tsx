@@ -3,6 +3,7 @@ import { act, cleanup, configure, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json } from './test/helpers.tsx'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
   channelNav,
   connect,
@@ -1715,19 +1716,33 @@ describe('仮の行の見分け・出す場所（2 章・Q-349・Q-400）', () =
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const timeout = (await import('./api/client.ts')).REQUEST_TIMEOUT_MS
-      start('/w/3/c/8', {
-        prepare: (mw) => {
-          mw.w.overrides[MSG(8)] = (_body, signal) =>
-            new Promise<Response>((_resolve, reject) => {
-              signal?.addEventListener('abort', () => reject(new DOMException('やめました', 'AbortError')))
-            })
-        },
+      // 会話を読みに行った瞬間に印をつけ、20 秒のちょうど前後で見る（画面設計書 5・L-73）。
+      // 手順が先に終わっても（仮の行は、読みに行くより先に出ることがある）、印がつくまで待ってから止まる。
+      const clock = await freezeWhen(async () => {
+        start('/w/3/c/8', {
+          prepare: (mw) => {
+            mw.w.overrides[MSG(8)] = freezing(
+              (_body: unknown, signal?: AbortSignal | null) =>
+                new Promise<Response>((_resolve, reject) => {
+                  signal?.addEventListener('abort', () => reject(new DOMException('やめました', 'AbortError')))
+                }),
+            )
+          },
+        })
+        await expectSkeleton('conversation')
       })
-      await expectSkeleton('conversation')
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(timeout)
+        await vi.advanceTimersByTimeAsync(clock.left(timeout) - 1)
       })
-      await screen.findByText(UNREACHABLE)
+      // 時計を止めている間は waitFor が終わらないので、待たずにその場で見る（早すぎたら、すぐ落ちる）。
+      expect(screen.queryByText(UNREACHABLE)).toBeNull()
+      expect(document.querySelectorAll('[data-skeleton="conversation"]')).toHaveLength(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      // 20 秒ちょうどで、もう読めなかった形になっている（時計を戻す前に見る）。
+      expect(screen.getByText(UNREACHABLE)).toBeInTheDocument()
+      clock.resume()
       expect(screen.getByRole('button', { name: RETRY })).toBeInTheDocument()
       await expectNoSkeleton()
     } finally {

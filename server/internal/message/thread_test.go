@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/lockorder"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
@@ -1602,79 +1603,92 @@ const (
 	thrDeleteLockQuery = "UPDATE conversations SET last_change%"
 )
 
-// thrWaitingCount は、holderPid の tx がかけた鍵に、つながって待っている問い合わせの数を返す（pattern が空でなければ、その文の始まりのものだけ）。
-// DB 全体で数えると、同時に走るほかのパッケージのテストの鍵待ちを拾って揺れるため、pg_blocking_pids でたどれるものだけを数える。
-func thrWaitingCount(t *testing.T, pool *pgxpool.Pool, holderPid int, pattern string) int {
+// thrPidWaitsOn は、つなぎ pid が、いま pattern に合う文を流しているか（その step が、会話の行の鍵を取る文で待っているか）。
+// 鍵を持つ tx からたどった全部で数えると、前の step の文に当たって、別の鍵で待つ step を見逃すため、pid 1 つで見る。
+func thrPidWaitsOn(t *testing.T, pool *pgxpool.Pool, pid int, pattern string) bool {
 	t.Helper()
-	return tCount(t, pool, `
-		WITH RECURSIVE chain(pid) AS (
-			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
-			UNION
-			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
-		) SELECT count(*) FROM chain c JOIN pg_stat_activity a ON a.pid = c.pid
-		  WHERE $2 = '' OR a.query LIKE $2`, holderPid, pattern)
+	return tCount(t, pool, `SELECT count(*) FROM pg_stat_activity WHERE pid = $1 AND ($2 = '' OR query LIKE $2)`, pid, pattern) > 0
 }
 
 // thrOrdered は、同時の動きを「どちらが先か」を決めて動かす（運に任せない）：
-//  1. テスト自身が、会話の行に鍵をかけて持つ（返信も削除も、最初に取る鍵）。
+//  1. テスト自身が、会話の行に鍵をかけて持つ（返信も削除も、最初に取る鍵）。鍵を持つ tx は lockorder.Holder。
 //  2. steps を上から順に 1 つずつ始め、そのたびに、その操作が会話の行の鍵を待って止まったことを
-//     pg_stat_activity で確かめてから、次を始める（見えなければ落とす。待たずに終わっても落とす）。
-//  3. 鍵を放す（確定）。鍵の待ち行列は先に来たものからなので、steps の上から順に 1 つずつ決まる。
+//     pg_blocking_pids で確かめてから、次を始める（見えなければ落とす。待たずに終わっても落とす）。
+//  3. 鍵を放す（確定）。始めた順に 1 つずつ決まるのは、lockorder の決まり（待つ操作は 2 つまで・2 つ目は 1 つ目に
+//     止められている など）を満たすときだけ（本体は internal/lockorder。L-85）。外れたら落とす。
 //  4. 全部の操作が終わるのを待つ。
 //
 // 返信も削除も会話の行の鍵を取る作りになっていないと、2 で待ちが見えず（または待たずに終わって）落ちる。
 func thrOrdered(t *testing.T, pool *pgxpool.Pool, convID int64, steps ...thrStep) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
-	defer cancel()
-	tx, err := pool.Begin(ctx)
+	ctx := context.Background()
+	h, err := lockorder.Open(ctx, pool.Config().ConnString(), pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var holderPid int
-	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPid); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { h.Close(context.Background()) })
+	dones := make([]<-chan struct{}, 0, len(steps))
+	// fail は、鍵を持つ tx を戻して、始めた操作が返るのを待ってから落とす（操作を残さない。L-85）。
+	fail := func(format string, args ...any) {
+		t.Helper()
+		h.Close(context.Background())
+		// 見切りは、落とすこの時から数える（関数の初めから数えると、もう切れていて、待たずに落ちるため）。
+		lockorder.Drain(testwait.Context(t).Done(), dones...) // 見切り（合否ではない）まで
+		t.Fatalf(format, args...)
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE`, convID); err != nil {
-		t.Fatal(err)
+	if _, err := h.Tx.Exec(ctx, `SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE`, convID); err != nil {
+		fail("鍵をかけられません: %v", err)
 	}
 
-	dones := make([]chan struct{}, len(steps))
-	for i, s := range steps {
+	for _, s := range steps {
+		if err := h.CanStart(); err != nil {
+			fail("%s: %v", s.name, err)
+		}
 		done := make(chan struct{})
-		dones[i] = done
+		dones = append(dones, done)
 		go func(run func()) {
 			defer close(done)
 			run()
 		}(s.run)
 
-		waiting := false
+		seen := false
+		stepCtx := testwait.Context(t)           // 見切り（合否ではない）。step ごとに数える
 		until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
-		for !waiting && time.Now().Before(until) {
+		for {
 			select {
 			case <-done:
-				t.Fatalf("%s が、鍵を待たずに終わった", s.name)
+				fail("%s が、鍵を待たずに終わった", s.name)
 			default:
 			}
-			if thrWaitingCount(t, pool, holderPid, s.lockQuery) > 0 && thrWaitingCount(t, pool, holderPid, "") >= i+1 {
-				waiting = true
-			} else {
-				time.Sleep(20 * time.Millisecond)
+			if !seen {
+				// lockorder の決まり (c)(d)：見えた待ちが、この操作のつなぎ 1 つで、2 つ目なら 1 つ目に止められているか。
+				if seen, err = h.Seen(stepCtx); err != nil {
+					if stepCtx.Err() != nil {
+						// 見る問い合わせが、step の見切りで打ち切られた（下の見切りと同じ意味。文をそろえる）。
+						fail("%s が、会話の行の鍵を待つ状態にならなかった（%v）", s.name, err)
+					}
+					fail("%s: %v", s.name, err)
+				}
 			}
-		}
-		if !waiting {
-			t.Fatalf("%s が、会話の行の鍵を待つ状態にならなかった", s.name)
+			// この step のつなぎが待っている文が、会話の行の鍵を取る文か（別の鍵で待っているのではないか）も見る。
+			if seen && thrPidWaitsOn(t, pool, h.Last(), s.lockQuery) {
+				break
+			}
+			if time.Now().After(until) {
+				fail("%s が、会話の行の鍵を待つ状態にならなかった", s.name)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+	if err := h.Commit(ctx); err != nil {
+		fail("鍵を持つ tx を確定できません: %v", err)
 	}
 	for i, done := range dones {
 		select {
 		case <-done:
-		case <-testwait.After():
-			t.Fatalf("%s が、鍵を放したあとも終わらない", steps[i].name)
+		case <-testwait.After(): // 見切り（合否ではない）
+			// 残りの操作も、返るのを待ってから落とす（fail。返った操作の口は閉じているので、待たずに過ぎる）。
+			fail("%s が、鍵を放したあとも終わらない", steps[i].name)
 		}
 	}
 }

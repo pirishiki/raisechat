@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
+import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { FakeXHR, file, makeAttachWorld, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
 import { findBox } from './test/editWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
@@ -1032,12 +1033,26 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
   it('返事の結果ごとの決まり：20 秒返事がない × 画面がまだその場所にある：今までどおり（枠には出さない）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = open('/w/3/c/8')
-    s.on(LEAVE_8, hangUntilAbort)
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
-    await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 100)
+    // 抜ける頼みを受けた瞬間（＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
+    // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
+    s.on(LEAVE_8, freezing(hangUntilAbort))
+    const leave = await screen.findByRole('button', { name: 'チャンネルから抜ける' })
+    const clock = await freezeWhen(async () => {
+      await s.user.click(leave)
+      await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
     })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    // 20 秒の 1ms 前は、まだ返事待ち（「抜けています…」）のまま（20 秒より早く切れる作りを見逃さない）。
+    expect(screen.getByRole('button', { name: '抜けています…' })).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで切れて、ボタンが元に戻る（時計を戻す前に見る）。
+    expect(screen.queryByRole('button', { name: '抜けています…' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
+    clock.resume()
     await settleFor(80)
     expect(frameOf()).toBeNull()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
@@ -1047,13 +1062,25 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
   it('返事の結果ごとの決まり：20 秒返事がない × 画面ごと移ったあと：共通の枠に出す。後ろは「少ししてから、もう一度試してください。」', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = open('/w/3/c/8')
-    s.on(LEAVE_8, hangUntilAbort)
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
-    await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
-    await pushTo(E0)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 100)
+    // 上と同じ形で、頼みを受けた瞬間に印をつける。
+    s.on(LEAVE_8, freezing(hangUntilAbort))
+    const leave = await screen.findByRole('button', { name: 'チャンネルから抜ける' })
+    const clock = await freezeWhen(async () => {
+      await s.user.click(leave)
+      await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
+      await pushTo(E0)
     })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
+    })
+    // 20 秒の 1ms 前は、まだ何も出ない。
+    expect(frameOf()).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    // 20 秒ちょうどで、共通の枠に出る（時計を戻す前に見る）。
+    expect(noticeTexts()).toEqual([leaveText(8, GENERIC)])
+    clock.resume()
     await expectTexts([leaveText(8, GENERIC)])
   })
 })

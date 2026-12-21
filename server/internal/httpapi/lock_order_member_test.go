@@ -27,7 +27,8 @@ import (
 // 作りの中身は見ずに、返事と DB の行で確かめる。
 //
 // 順の作り方（members_test.go の memOrdered を使う）：テストが、人の行（または会話の行）に鍵を持つ tx を用意して止め、
-// 呼び出しを「始める順」に並べる。待ち行列は先に待ったほうが先に鍵を取るので、始める順が、鍵を取る順になる。
+// 呼び出しを「始める順」に並べる。始める順が鍵を取る順になるのは、internal/lockorder の決まり（待つ step は 2 つまで・
+// 鍵を持つ tx が書きかえるなら 1 つまで・2 つ目は 1 つ目に止められている）を満たすときだけ（L-85）。外れたら memOrdered が落とす。
 // 待つはずの呼び出しが待たずに終わる＝その呼び出しが鍵を取っていない、なので、テストが落ちる（鍵の取りちがいを見分けるため）。
 // 待ちは pg_blocking_pids（その tx に止められているつなぎ）で見る（DB 全体の wait_event を数えない）。時間は測らない（5 秒の見切りだけ）。
 //
@@ -316,16 +317,27 @@ func TestLkmLeaveAndRejoin(t *testing.T) {
 //   - 送信 → やめる → 入り直し：送信は入る（201）。やめて、入り直す。メッセージは残る。
 //   - やめる → 入り直し → 送信：入り直したあとの送信なので入る（201）。
 //   - やめる → 送信 → 入り直し：送信の時点では、やめている。断られる（メッセージは入らない）。そのあと入り直す。
+//
+// 3 つを同時に待たせない（L-85・Q-556）。3 人が同じ行を待つと、前の人が行を書きかえて確定したとき、残りの 2 人が新しい版を
+// 取り合い、始めた順に通らない（CI で、入り直しが送信を追いこした）。そこで、場面ごとに「2 人目が、1 人目の書きかえのあとの
+// 行を読む」組を重ねて流し、残る 1 つを別の鍵を持つ tx で 1 人で流す（どの step も、鍵を待つことは今どおり確かめる）。
+//   - 送信・やめる・入り直し：送信を 1 人で → やめる・入り直しを重ねる（入り直しが、やめたあとの行を読む）
+//   - やめる・入り直し・送信：やめる・入り直しを重ねる（入り直しが、やめたあとの行を読む）→ 送信を 1 人で
+//     （入り直し・送信は重ねられない：送信は鍵を取る前に、鍵なしで今のメンバーかを確かめるので、やめたあと・入り直しの
+//     確定の前に始めた送信は、鍵を待たずに 404 で断られる。それは正しい動きで、この場面の「入り直したあとの送信」ではない）
+//   - やめる・送信・入り直し：やめる・送信を重ねる（送信が、やめたあとの行を読んで断られる）→ 入り直しを 1 人で
+//
+// 分けたので、1 人で流す step が、重ねた 2 人と同時に待つ場面はない（PostgreSQL の決まりでは、その順は決まらないため）。
 func TestLkmRejoinAndSend(t *testing.T) {
 	base := newMemEnv(t)
 	cases := []struct {
 		name     string
-		order    []string
-		sendWant bool // 送信が入るはずか
+		groups   [][]string // 上から順に、1 つの鍵を持つ tx で流すまとまり（どれも 2 つまで）
+		sendWant bool       // 送信が入るはずか
 	}{
-		{"送信・やめる・入り直し", []string{"send", "leave", "join"}, true},
-		{"やめる・入り直し・送信", []string{"leave", "join", "send"}, true},
-		{"やめる・送信・入り直し", []string{"leave", "send", "join"}, false},
+		{"送信・やめる・入り直し", [][]string{{"send"}, {"leave", "join"}}, true},
+		{"やめる・入り直し・送信", [][]string{{"leave", "join"}, {"send"}}, true},
+		{"やめる・送信・入り直し", [][]string{{"leave", "send"}, {"join"}}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -337,14 +349,16 @@ func TestLkmRejoinAndSend(t *testing.T) {
 				"leave": func() *httptest.ResponseRecorder { return e.leave(t, p) },
 				"join":  func() *httptest.ResponseRecorder { return e.join(t, p, link) },
 			}
-			var steps []memStep
-			for _, n := range c.order {
-				steps = append(steps, memStep{n, true, fns[n]})
-			}
-			res := memOrdered(t, c.name, lkmMemberLock(e.wid, p.id, "NO KEY UPDATE"), steps, nil)
 			got := map[string]*httptest.ResponseRecorder{}
-			for i, n := range c.order {
-				got[n] = res[i]
+			for _, g := range c.groups {
+				var steps []memStep
+				for _, n := range g {
+					steps = append(steps, memStep{n, true, fns[n]})
+				}
+				res := memOrdered(t, c.name, lkmMemberLock(e.wid, p.id, "NO KEY UPDATE"), steps, nil)
+				for i, n := range g {
+					got[n] = res[i]
+				}
 			}
 			memWant(t, got["leave"], "やめる", http.StatusOK, "", "")
 			lkmAlready(t, got["join"], "入り直し", false)

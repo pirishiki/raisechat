@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, returnToTab } from './test/helpers.tsx'
+import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
 import {
   begin,
   browserBack,
@@ -1194,31 +1195,42 @@ describe('4.8 時間で変わるもの（足りなかったマス）', () => {
   })
 
   // S-07：招待リンクの一覧（期限が切れたら、切れたときに一覧から消す）。
+  // 期限は、一覧を初めて読んだ瞬間から seconds 秒あと（画面設計書 5・L-73）。前は、開く前に期限を決めていたので、
+  // 開くのに本物の時間がかかると、残りの秒が 1 つ減って期限が早まった。
+  // 偽の時計は、一覧が出たあとで止める（読み込みの途中で止めると、読み込みの待ちが流れずに止まる）。
+  // 境目は期限の時刻から数えるので、止めるまでにずれても正しい（ずれが 90 秒をこえる前に、テストの時間切れが来る）。
   async function settingsWithExpiringInvite(seconds: number) {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const expiresAt = Date.now() + seconds * 1000
-    const view = () => {
-      const remaining = Math.floor((expiresAt - Date.now()) / 1000)
-      return { id: 1, token: TOKEN, expires_at: new Date(expiresAt).toISOString(), remaining_seconds: remaining }
+    let expiresAt: number | null = null
+    const view = (at: number) => {
+      const remaining = Math.floor((at - Date.now()) / 1000)
+      return { id: 1, token: TOKEN, expires_at: new Date(at).toISOString(), remaining_seconds: remaining }
     }
-    const s = begin([E0, '/w/3/settings'], {
-      index: 1,
-      world: { owner: true },
-      prepare: () => {
-        hook((key) => {
-          if (key === 'GET /api/workspaces/3/invites') {
-            return json(200, { invites: Date.now() < expiresAt ? [view()] : [] })
-          }
-          if (key === 'GET /api/workspaces/3/members') {
-            return json(200, { members: [taroM] })
-          }
-          return undefined
-        })
-      },
+    let s: ReturnType<typeof begin> | undefined
+    const clock = await freezeWhen(async () => {
+      s = begin([E0, '/w/3/settings'], {
+        index: 1,
+        world: { owner: true },
+        prepare: () => {
+          hook((key) => {
+            if (key === 'GET /api/workspaces/3/invites') {
+              if (expiresAt === null) {
+                expiresAt = Date.now() + seconds * 1000
+              }
+              return json(200, { invites: Date.now() < expiresAt ? [view(expiresAt)] : [] })
+            }
+            if (key === 'GET /api/workspaces/3/members') {
+              return json(200, { members: [taroM] })
+            }
+            return undefined
+          })
+        },
+      })
+      await screen.findByRole('heading', { name: '開発チーム の設定' })
+      await screen.findAllByRole('button', { name: '無効にする' })
+      freezeNow()
     })
-    await screen.findByRole('heading', { name: '開発チーム の設定' })
-    await screen.findAllByRole('button', { name: '無効にする' })
-    return { s, expiresAt }
+    return { s: s!, expiresAt: expiresAt!, clock }
   }
 
   const advance = (ms: number) =>
@@ -1227,18 +1239,21 @@ describe('4.8 時間で変わるもの（足りなかったマス）', () => {
     })
 
   it('時間（S-07 の招待リンクの期限ちょうど）：期限の 1 つ前は一覧に残り、期限ちょうどで、切れたものとして一覧から消える', async () => {
-    const { expiresAt } = await settingsWithExpiringInvite(90)
-    // 期限の 1 秒前：まだ使えるので残る。
-    await advance(expiresAt - Date.now() - 1000)
+    const { expiresAt, clock } = await settingsWithExpiringInvite(90)
+    // 期限の 1ms 前：まだ使えるので残る。
+    await advance(expiresAt - Date.now() - 1)
     expect(screen.queryAllByRole('button', { name: '無効にする' })).toHaveLength(1)
     // 期限ちょうど：「切れたときに一覧から消す」。（時計の 1 分の刻みを 1 回またぐ分まで進めて待つ）
-    await advance(1000)
+    await advance(1)
     await advance(60_000)
+    clock.resume()
     await waitFor(() => expect(screen.queryAllByRole('button', { name: '無効にする' })).toHaveLength(0))
   })
 
   it('時間（S-07 の招待リンクの期限ちょうど）：確かめを出していたら、確かめも閉じる', async () => {
-    const { s, expiresAt } = await settingsWithExpiringInvite(90)
+    const { s, expiresAt, clock } = await settingsWithExpiringInvite(90)
+    // 確かめを開く間は、本物の時間でも進むに戻す（開く手順が止まらないように。ここは期限をこえた後だけを見る）。
+    clock.resume()
     await s.user.click(screen.getAllByRole('button', { name: '無効にする' })[0] as HTMLElement)
     await screen.findByText('このリンクを無効にしますか？ 渡した相手は入れなくなります。')
     await advance(expiresAt - Date.now() + 60_000)

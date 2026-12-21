@@ -2,6 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { realArmTime } from './test/armTime.ts'
+import { freezeWhen } from './test/frozenOpen.ts'
+import { ARM_MS } from './lib/useArmed.ts'
 import { currentLocation, inertLeft, json, reachableOutside, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
 import { installBrowserStubs } from './test/attachWorld.tsx'
 import {
@@ -674,11 +676,14 @@ for (const ov of ALL.filter((o) => o.act !== undefined && o.sent !== undefined))
   describe(`2 章 Q-316（0.5 秒の決まり）：${ov.row}`, () => {
     // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
     realArmTime()
-    it(`${ov.row} × 2 回押し（開いてから 0.5 秒の少し前）：元に戻せないボタンの押しを受けない`, async () => {
+    // 製品が 0.5 秒の待ちを置いた瞬間（開いた瞬間）に印をつけて、境目のちょうど前後（ARM_MS − 1 と ARM_MS）で押す（L-73・Q-557・Q-563）。
+    // 開く手順にかかった本物の時間は、開いてからの時間に入らない。
+    it(`${ov.row} × 2 回押し（開いてから 0.5 秒の 1ms 前）：元に戻せないボタンの押しを受けない`, async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
-      await openOv(ov)
-      await vi.advanceTimersByTimeAsync(300)
+      const clock = await freezeWhen(() => openOv(ov), { timer: ARM_MS, site: 'useArmed.ts' })
+      await vi.advanceTimersByTimeAsync(clock.left(ARM_MS) - 1)
       fireEvent.click(ov.act!())
+      clock.resume()
       await vi.advanceTimersByTimeAsync(30)
       expect(api!.count(ov.sent!)).toBe(0)
       expect(ov.isOpen() || screen.queryByRole('button', { name: /しています…/ }) === null).toBe(true)
@@ -686,9 +691,10 @@ for (const ov of ALL.filter((o) => o.act !== undefined && o.sent !== undefined))
 
     it(`${ov.row} × 2 回押し（開いてから 0.5 秒ちょうど）：元に戻せないボタンの押しを受ける`, async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
-      await openOv(ov)
-      await vi.advanceTimersByTimeAsync(500)
+      const clock = await freezeWhen(() => openOv(ov), { timer: ARM_MS, site: 'useArmed.ts' })
+      await vi.advanceTimersByTimeAsync(clock.left(ARM_MS))
       fireEvent.click(ov.act!())
+      clock.resume()
       await waitFor(() => expect(api!.count(ov.sent!)).toBe(1))
     })
   })
@@ -937,20 +943,23 @@ describe('ワークスペースの一覧（4.3）：選ぶ（2 本に分けた�
 describe('画像を大きく見る幕の 0.5 秒（2 章 Q-316）', () => {
   // この describe だけ、本物の 0.5 秒（Q-331 ⑤）。
   realArmTime()
-  it('画像を大きく見る × 2 回押し（開いてから 0.5 秒の少し前）：幕を押しても閉じない', async () => {
+  // 製品が 0.5 秒の待ちを置いた瞬間（開いた瞬間）に印をつけて、境目のちょうど前後で押す（L-73・Q-557・Q-563）。
+  it('画像を大きく見る × 2 回押し（開いてから 0.5 秒の 1ms 前）：幕を押しても閉じない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openOv(viewer)
-    await vi.advanceTimersByTimeAsync(300)
+    const clock = await freezeWhen(() => openOv(viewer), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS) - 1)
     fireEvent.click(screen.getByRole('dialog', { name: /^photo\.png/ }))
+    clock.resume()
     await vi.advanceTimersByTimeAsync(30)
     expect(viewer.isOpen()).toBe(true)
   })
 
   it('画像を大きく見る × 2 回押し（開いてから 0.5 秒ちょうど）：幕を押すと閉じる', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await openOv(viewer)
-    await vi.advanceTimersByTimeAsync(500)
+    const clock = await freezeWhen(() => openOv(viewer), { timer: ARM_MS, site: 'useArmed.ts' })
+    await vi.advanceTimersByTimeAsync(clock.left(ARM_MS))
     fireEvent.click(screen.getByRole('dialog', { name: /^photo\.png/ }))
+    clock.resume()
     await waitFor(() => expect(viewer.isOpen()).toBe(false))
   })
 })
