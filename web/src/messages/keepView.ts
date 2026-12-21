@@ -7,6 +7,7 @@
 import {
   INPUT_HOLD_MS,
   MIN_FIX_PX,
+  innerCanScrollDown,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
   atBottom,
@@ -483,22 +484,6 @@ export function createKeepView(deps: KeepViewDeps) {
     return touches !== undefined && touches.length === 1 ? touches[0].clientY : null
   }
 
-  // 操作を受けた要素から枠までの間に、まだ下へ動ける別のスクロールする物があるか。
-  // あれば、その操作はその物を動かすので、枠の「一番下で下へ」にはしない。
-  function innerCanScrollDown(target: EventTarget | null): boolean {
-    let el = target instanceof Element ? target : null
-    while (el !== null && el !== frame) {
-      if (el instanceof HTMLElement && el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
-        const oy = getComputedStyle(el).overflowY
-        if (oy === 'auto' || oy === 'scroll' || el instanceof HTMLTextAreaElement) {
-          return true
-        }
-      }
-      el = el.parentElement
-    }
-    return false
-  }
-
   // もう一番下にいる人が、下へのホイール・↓ などのキー・指で下へ進めようとした・スクロールバーを押した（Q-512・Q-532）：
   // 位置は動かないので scroll の出来事は来ないが、「手で一番下に着いた」に入れて「ついていく」にする
   // （寄せられて一番下にいる間〔Q-525〕も、人が下へ行こうとした操作に従う）。
@@ -527,7 +512,7 @@ export function createKeepView(deps: KeepViewDeps) {
       lastWheel = { sign: sign === 0 ? (prev?.sign ?? 0) : sign, t }
       holdForInput()
       // 枠の中の、まだ下へ動ける別のスクロールする物（編集中の長い文の欄など）の上で回したら、枠への操作ではない。
-      if (dy > 0 && !innerCanScrollDown(e.target)) {
+      if (dy > 0 && !innerCanScrollDown(frame, e.target)) {
         downAtBottom()
       }
       return
@@ -567,7 +552,7 @@ export function createKeepView(deps: KeepViewDeps) {
       // 指を上へ動かした＝中身を下（新しい側）へ進めようとした。もう一番下なら「着いた」（Q-532）。
       const y = touchY(e)
       // 指のぶれ（上へ戻ろうとした出だしに少し上へ動く）を数えないよう、TOUCH_SLOP_PX より動いた時だけ。
-      if (dragStartY !== null && y !== null && dragStartY - y >= TOUCH_SLOP_PX && !innerCanScrollDown(e.target)) {
+      if (dragStartY !== null && y !== null && dragStartY - y >= TOUCH_SLOP_PX && !innerCanScrollDown(frame, e.target)) {
         downAtBottom()
       }
       return

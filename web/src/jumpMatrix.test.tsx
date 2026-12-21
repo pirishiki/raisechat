@@ -726,12 +726,11 @@ for (const m of MODES) {
       await waitNoParam(s.atKey)
     })
 
-    it(`M-${T}L2E1-R3 通信の失敗：「もう一度試す」で読み直すと、待つ間の発言が出る`, async () => {
+    it(`M-${T}L2E1-R3 通信の失敗：読み込みの間に新着の知らせが来ていたので、「もう一度試す」を待たずにずらして読み直し（Q-534）、待つ間の発言が出る`, async () => {
       const s = await makeScene(m, 'L2', 'R3', { count: m.N2.L2 })
       const n = await ev1(s)
       await s.release()
-      await s.user.click(s.retryButton())
-      await waitFor(() => expect(s.seqs().at(-1)).toBe(n))
+      await waitFor(() => expect(s.seqs().at(-1)).toBe(n), { timeout: 3000 })
       expect(contiguous(s.seqs())).toBe(true)
     })
 
@@ -815,11 +814,14 @@ for (const m of MODES) {
       await expectSeqs(s, without(rng(lo, m.N2.L2), [A + 10]))
     })
 
-    it(`M-${T}L2E2-R3 通信の失敗：読み直したときに当たっている`, async () => {
+    it(`M-${T}L2E2-R3 通信の失敗：読み直したときに当たっている${T === '' ? '' : '（スレッドの列では、変わったものの知らせが返信の知らせなので、ずらして自分で読み直す。Q-533・Q-534）'}`, async () => {
       const s = await makeScene(m, 'L2', 'R3')
       await ev2(s, [A], [A + 10])
       await s.release()
-      await s.user.click(s.retryButton())
+      if (T === '') {
+        // 本流の変わったものの知らせは新着ではないので、「もう一度試す」で読み直す。
+        await s.user.click(s.retryButton())
+      }
       await expectEdits(s, [A], [A + 10])
       // 読み直すと、消えた行のぶん、後ろに 1 件多く入る（前 25 件・後ろ 25 件、数えるのは出す行だけ）。
       await expectSeqs(s, without(rng(lo, hi + 1), [A + 10]))
