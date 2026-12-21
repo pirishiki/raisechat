@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/db"
+	"github.com/pirishiki/raisechat/server/internal/lockorder"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
@@ -193,69 +194,111 @@ func edRecv(t *testing.T, label string, ch <-chan edOut) edOut {
 	}
 }
 
-// edHolder は、行に鍵をかけたままの tx。ほかの呼び出しが、この tx のせいで待っているかを、
-// PostgreSQL の「誰が誰を待たせているか」（pg_blocking_pids）で数える。
-// 数えるのは、この tx につながる待ちだけなので、ほかのテスト・ほかのパッケージの鍵待ちとは混ざらない。
+// edHolder は、行に鍵をかけたままの tx（lockorder.Holder）。ほかの呼び出しが、この tx のせいで待っているかを、
+// PostgreSQL の「誰が誰を待たせているか」（pg_blocking_pids）で見る。
+// 見るのは、この tx につながる待ちだけなので、ほかのテスト・ほかのパッケージの鍵待ちとは混ざらない。
+// 始めた順に鍵を通るのは、lockorder の決まりを満たすときだけ（本体は internal/lockorder。L-85）。外れたら落とす。
+// tx は、鍵をかける・書くのに使う（Commit は断られる。確定は commit で）。
 type edHolder struct {
-	tx      pgx.Tx
-	pid     int
-	pool    *pgxpool.Pool
-	waiting int
+	tx   lockorder.Tx
+	lk   *lockorder.Holder
+	rets []<-chan struct{} // 見張る呼び出しが返ったら閉じる口（落とす前に、全部が返るのを待つ）
+}
+
+// edWatch は、呼び出しの返事の札 in を見張りに足し、同じ返事を受け取れる札を返す（呼ぶ側は、返した札だけを使う）。
+// 呼び出しが返ったら閉じる口を別に持つので、落とす前の待ちは、テストが返事をもう受け取ったかどうかに左右されない
+// （受け取り済みの札を待って見切りまで止まる・始めた呼び出しを待たずに落とす、の両方を防ぐ。L-85）。
+// 型ごとに使えるよう、メソッドでなく関数にする（添付の送信の返事など、edOut でない札もある）。
+func edWatch[T any](h *edHolder, in <-chan T) <-chan T {
+	out := make(chan T, 1)
+	ret := make(chan struct{})
+	h.rets = append(h.rets, ret)
+	go func() {
+		v := <-in
+		out <- v
+		close(ret)
+	}()
+	return out
 }
 
 func edNewHolder(t *testing.T, pool *pgxpool.Pool, lockSQL string, args ...any) *edHolder {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
+	// 鍵を持つ tx は、その tx だけの新しいつなぎで開く（確定の前の確かめ (b) の数に、前の tx の分が混ざらないため）。
+	lk, err := lockorder.Open(ctx, pool.Config().ConnString(), pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	var pid int
-	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { lk.Close(context.Background()) })
+	h := &edHolder{tx: lk.Tx, lk: lk}
+	if _, err := h.tx.Exec(ctx, lockSQL, args...); err != nil {
+		h.fail(t, "鍵をかけられません: %v", err)
 	}
-	if _, err := tx.Exec(ctx, lockSQL, args...); err != nil {
-		t.Fatalf("鍵をかけられません: %v", err)
-	}
-	return &edHolder{tx: tx, pid: pid, pool: pool}
+	return h
 }
 
-// blocked は、この tx に（直接か、待っている呼び出しを経由して）待たされている接続の数。
-func (h *edHolder) blocked(t *testing.T) int {
+// fail は、鍵を持つ tx を戻して、start で始めた呼び出しが返るのを待ってから落とす（呼び出しを残さない。L-85）。
+func (h *edHolder) fail(t *testing.T, format string, args ...any) {
 	t.Helper()
-	return tCount(t, h.pool, `
-		WITH RECURSIVE chain(pid) AS (
-			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
-			UNION
-			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
-		) SELECT count(*) FROM chain`, h.pid)
+	h.lk.Close(context.Background())
+	lockorder.Drain(testwait.Context(t).Done(), h.rets...) // 見切り（合否ではない）まで
+	t.Fatalf(format, args...)
 }
 
 // start は、呼び出しを始め、それが鍵を待ち始めたことが見えるまで待つ（見えなければ落とす。順番が決まらないため）。
 func (h *edHolder) start(t *testing.T, label string, run func() <-chan edOut) <-chan edOut {
 	t.Helper()
-	h.waiting++
-	ch := run()
-	until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
-	for h.blocked(t) < h.waiting {
+	h.begin(t, label)
+	ch := edWatch(h, run())
+	h.waitSeen(t, label, func() (string, bool) {
 		select {
 		case r := <-ch:
-			t.Fatalf("%s: 鍵を待つはずなのに、待たずに終わった（err = %v）", label, r.err)
+			return fmt.Sprintf("err = %v", r.err), true
 		default:
+			return "", false
+		}
+	})
+	return ch
+}
+
+// begin は、次の待つ step を始めてよいかを確かめる（lockorder の決まり (a)：3 つ目は始めない）。
+func (h *edHolder) begin(t *testing.T, label string) {
+	t.Helper()
+	if err := h.lk.CanStart(); err != nil {
+		h.fail(t, "%s: %v", label, err)
+	}
+}
+
+// waitSeen は、始めた待つ step の待ちが見えるまで、くり返し見る（lockorder の決まり (c)(d) に外れたら落とす）。
+// finished は、その step がもう返事を出したか（出たら、その中身の説明）。待たずに終わった＝鍵を取っていない、なので落とす。
+func (h *edHolder) waitSeen(t *testing.T, label string, finished func() (string, bool)) {
+	t.Helper()
+	until := time.Now().Add(testwait.GiveUp) // 見切り（合否ではない）
+	for {
+		seen, err := h.lk.Seen(context.Background())
+		if err != nil {
+			h.fail(t, "%s: %v", label, err)
+		}
+		if seen {
+			return
+		}
+		if what, done := finished(); done {
+			h.fail(t, "%s: 鍵を待つはずなのに、待たずに終わった（%s）", label, what)
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, testwait.GiveUp)
+			h.fail(t, "%s: 鍵を待つ状態が見切り（合否ではない）の %v たっても見えません", label, testwait.GiveUp)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return ch
 }
 
 // noWait は、この tx が鍵を持つ間に走っている呼び出し ch が、鍵を待たずに終わることを確かめて、返事を返す。
 // 合否は時間で決めない（Q-268）。終わるまで、この tx に止められているつなぎを見つづけ、見えたらすぐ落とす。
+// noWait の呼び出しは、待つ step に数えない（待たないことを確かめるだけ。同じ tx で何回続けてもよい）。
+// 落とすときは、鍵を持つ tx を戻し、ch の呼び出しが返るのを待ってから落とす（fail）。
 func (h *edHolder) noWait(t *testing.T, label string, ch <-chan edOut) edOut {
 	t.Helper()
+	ch = edWatch(h, ch)
 	giveUp := testwait.After()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -264,28 +307,31 @@ func (h *edHolder) noWait(t *testing.T, label string, ch <-chan edOut) edOut {
 		case r := <-ch:
 			return r
 		case <-tick.C:
-			if n := h.blocked(t); n > 0 {
-				t.Fatalf("%s: この tx の鍵を待っています（待ち %d）", label, n)
+			n, err := h.lk.Count(context.Background())
+			if err != nil {
+				h.fail(t, "%s: %v", label, err)
+			}
+			if n > 0 {
+				h.fail(t, "%s: この tx の鍵を待っています（待ち %d）", label, n)
 			}
 		case <-giveUp:
-			t.Fatalf("%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
+			h.fail(t, "%s: 見切り（合否ではない）の %v たっても終わりません（鍵の待ちは見えないので、別の理由で止まっている）", label, testwait.GiveUp)
 			return edOut{}
 		}
 	}
 }
 
+// commit は、lockorder の決まり (b) を確かめてから確定する（書きかえたのに 2 つ待っていたら、確定せずに落とす）。
 func (h *edHolder) commit(t *testing.T) {
 	t.Helper()
-	if err := h.tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := h.lk.Commit(context.Background()); err != nil {
+		h.fail(t, "鍵を持つ tx を確定できません: %v", err)
 	}
 }
 
 func (h *edHolder) rollback(t *testing.T) {
 	t.Helper()
-	if err := h.tx.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	h.lk.Close(context.Background())
 }
 
 func edLockConv(convID int64) (string, int64) {

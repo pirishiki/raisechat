@@ -30,7 +30,8 @@ import (
 //     人の行の残りの組み合わせ（TestLkxSharedLockDoesNotWaitMore）。鍵を強くしすぎる取りちがいを落とす
 //
 // 順の作り方は lock_order_member_test.go と同じ（memOrdered：待ちが見えてから次を始める）。時間では合否を決めない。
-// 待ちは memLockWaiters（pg_blocking_pids でたどれるものだけ）で数える。
+// memOrdered の待ちは internal/lockorder（pg_blocking_pids でたどれるつなぎ）で見る。始めた順に通るのは、その決まりを満たすときだけ（L-85）。
+// このファイルで自分で待ちを数える所（memLockWaiters）は、順に頼らない（待たないこと・待ちが 1 つ見えることを確かめるだけ）。
 // 名前は、ほかと重ならないよう、すべて lkx（テストは TestLkx）で始める。
 
 // lkxCall は、ctx つきで 1 回呼ぶ（打ち切りのテストで、呼び出しに ctx を渡すため）。

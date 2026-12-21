@@ -53,6 +53,8 @@ var (
 	// 止めるときに止まるのが正しく、途中で切られても、期限のあとに次の片づけが取り直す。
 	directTxAllowed = []exempt{
 		{"internal/auth/service.go", "Service.Cleanup", 1, "期限の切れた札を消す定期的な片づけ。呼び出しではなく、切られても次の回に消す"},
+		{"internal/lockorder/lockorder.go", "Holder.Close", 1, "テストだけが使う、鍵の順を決める道具の部品（L-85）。鍵を持つ tx を戻して、待っている呼び出しを解く。呼び出しではない"},
+		{"internal/lockorder/lockorder.go", "Holder.Commit", 1, "テストだけが使う、鍵の順を決める道具の部品（L-85）。確定の前の確かめ (b) のあとで、鍵を持つ tx を確定する。呼び出しではない"},
 		{"internal/message/cleanup.go", "Service.CleanupAvatarUploads", 1, "保存しなかったアバターの定期的な片づけ。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupStuckUploads", 1, "入れ終わらないまま 1 時間たった添付の定期的な片づけ（Q-287）。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUnsent", 1, "送らなかった添付の定期的な片づけ。切られても次の回に消す"},

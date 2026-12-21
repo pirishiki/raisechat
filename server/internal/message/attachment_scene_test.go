@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -1439,22 +1440,23 @@ func (e atcEnv) goSend(user int64, ids []int64) chan atcSendOut {
 	return ch
 }
 
-func atcWaitBlocked(t *testing.T, h *edHolder, ch chan atcSendOut, what string) {
+// atcStart は、送信を始め、それが h の鍵を待ち始めたのが見えるまで待つ（見方は edHolder と同じ lockorder の決まり）。
+// 始める前に、始めてよいかを確かめる（決まり (a)）。送信は h の見張りに足すので、落とすときは返るのを待ってから落とす。
+func atcStart(t *testing.T, h *edHolder, e atcEnv, user int64, ids []int64, what string) <-chan atcSendOut {
 	t.Helper()
-	until := time.Now().Add(testwait.GiveUp)
-	for h.blocked(t) < 1 {
-		if len(ch) > 0 {
-			r := <-ch
-			t.Fatalf("%s: 鍵を待つはずなのに、待たずに終わった（err = %v）。添付の行に鍵（FOR UPDATE）をかけて読んでいない", what, r.err)
+	h.begin(t, what)
+	ch := edWatch(h, (<-chan atcSendOut)(e.goSend(user, ids)))
+	h.waitSeen(t, what, func() (string, bool) {
+		if len(ch) == 0 {
+			return "", false
 		}
-		if time.Now().After(until) {
-			t.Fatalf("%s: 鍵を待つ状態が見切り（合否ではない）まで見えません", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		r := <-ch
+		return fmt.Sprintf("err = %v。添付の行に鍵（FOR UPDATE）をかけて読んでいない", r.err), true
+	})
+	return ch
 }
 
-func atcRecv(t *testing.T, ch chan atcSendOut, what string) atcSendOut {
+func atcRecv(t *testing.T, ch <-chan atcSendOut, what string) atcSendOut {
 	t.Helper()
 	select {
 	case r := <-ch:
@@ -1472,8 +1474,7 @@ func TestAttachSendAfterRowDeletedWhileWaiting(t *testing.T) {
 	a := e.png(t, e.w.a)
 	key := e.objKey(t, a.ID)
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM attachments WHERE id = $1 FOR UPDATE`, a.ID)
-	ch := e.goSend(e.w.a, []int64{a.ID})
-	atcWaitBlocked(t, h, ch, "送信")
+	ch := atcStart(t, h, e, e.w.a, []int64{a.ID}, "送信")
 	if _, err := h.tx.Exec(context.Background(), `DELETE FROM attachments WHERE id = $1`, a.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1494,8 +1495,7 @@ func TestAttachSendWinsWhenLockReleased(t *testing.T) {
 	e.lockQueue(t)
 	a := e.png(t, e.w.a)
 	h := edNewHolder(t, e.pool, `SELECT 1 FROM attachments WHERE id = $1 FOR UPDATE`, a.ID)
-	ch := e.goSend(e.w.a, []int64{a.ID})
-	atcWaitBlocked(t, h, ch, "送信")
+	ch := atcStart(t, h, e, e.w.a, []int64{a.ID}, "送信")
 	h.rollback(t)
 	r := atcRecv(t, ch, "送信")
 	if r.err != nil {

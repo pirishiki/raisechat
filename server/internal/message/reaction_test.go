@@ -462,8 +462,9 @@ func rxGoAdd(svc *Service, w edWorld, user, msgID int64, emoji string) <-chan ed
 }
 
 // S9：19 種類の状態から、2 つの新しい種類を 2 人が同時に付ける → 20 種類で止まり、片方だけが断られる。
-// 順番を決めて確かめる：会話の行に鍵をかけた tx を 1 つ置き、1 人目の呼び出しが鍵を待つのを pg_stat_activity で見てから、
-// 2 人目を始め、それも待つのを見てから、鍵を放す。鍵は先に待った順に渡るので、先に待ったほうが 20 種類目になり、あとのほうが断られる。
+// 順番を決めて確かめる：会話の行に鍵をかけた tx を 1 つ置き、1 人目の呼び出しが鍵を待つのを pg_blocking_pids で見てから、
+// 2 人目を始め、それも待つのを見てから、鍵を放す。鍵は先に待った順に渡る（internal/lockorder の決まりを満たすときだけ。L-85）ので、
+// 先に待ったほうが 20 種類目になり、あとのほうが断られる。
 func TestReactionKindLimitRace(t *testing.T) {
 	for _, bFirst := range []bool{true, false} {
 		name := "後の人が先に付ける"
@@ -1106,7 +1107,7 @@ func TestReactionAllReadPaths(t *testing.T) {
 // --- S21 ---
 
 // S21：削除と付けるが同時 → 順番を決めて確かめる。会話の行に鍵をかけた tx を置き、2 つの呼び出しが鍵を待つのを
-// pg_stat_activity で見てから放す（先に待ったほうが先に決まる）。
+// pg_blocking_pids で見てから放す（先に待ったほうが先に決まる。internal/lockorder の決まりを満たすときだけ。L-85）。
 //
 //	付けるが先：付けるは成功し、そのあとの削除がリアクションを全部消す。
 //	削除が先　：付けるは ErrMessageDeleted で断られ、行は入らない。
