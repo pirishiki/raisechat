@@ -275,6 +275,9 @@ func (h *Holder) Commit(ctx context.Context) error {
 			return fmt.Errorf("決まり (b)：鍵を持つ tx が表の強い鍵（AccessExclusiveLock。TRUNCATE・表の作り替えなど）を %d つ持っているのに、待つ step が %d つあります", strong, len(h.waiters))
 		}
 	}
+	// 印は確定を頼む前につける。確定が通信切れなどで失敗しても、Close は印を見て
+	// Rollback を送らず、つなぎ（自分の pool）を閉じるだけになる。つなぎが閉じると
+	// PostgreSQL がその tx を取り消すので、書いた行は残らない（取り消しの送り漏れではない）。
 	h.done = true
 	return h.tx.Commit(ctx)
 }
