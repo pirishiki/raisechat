@@ -80,6 +80,31 @@ type WSEvent struct {
 	Type           string `json:"type"`
 	ConversationID int64  `json:"conversation_id"`
 	Seq            int64  `json:"seq"`
+	// 画面のまね（L-70）の絞りこみに使う（realtime.Event の json の名前と同じ）。
+	WorkspaceID int64 `json:"workspace_id"`
+	Change      int64 `json:"change"`
+	UserID      int64 `json:"user_id"`
+}
+
+// ValidEvent は、画面の parseServerEvent（web/src/realtime/connection.ts:110-162）と同じに、その種類で要る番号が
+// 1 以上かを見る（画面は、合わない知らせ・知らない種類を使わない）。hello・ping・resync は番号を見ない。
+// notify の中身（notify の項目）は道具が受け取らないので、番号だけを見る（中身の形はまねない＝X7）。
+func ValidEvent(ev WSEvent) bool {
+	switch ev.Type {
+	case "hello", "ping", "resync":
+		return true
+	case "message", "read":
+		return ev.WorkspaceID >= 1 && ev.ConversationID >= 1 && ev.Seq >= 1
+	case "message_changed":
+		return ev.WorkspaceID >= 1 && ev.ConversationID >= 1 && ev.Change >= 1
+	case "channels", "members":
+		return ev.WorkspaceID >= 1
+	case "notify":
+		return ev.WorkspaceID >= 1 && ev.ConversationID >= 1
+	case "profile":
+		return ev.UserID >= 1
+	}
+	return false
 }
 
 // WS は、/ws の線 1 本。

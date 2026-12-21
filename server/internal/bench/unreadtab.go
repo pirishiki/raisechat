@@ -45,12 +45,17 @@ type UnreadTab struct {
 	// "start"：眠らない道で最初の鍵を取る直前。"again"：もう 1 回を見て鍵を外した直後。
 	gapHookForTest func(gap string)
 
-	// 鍵が守るのは running・again・fetches だけ。眠りと打つ順番は、係が 1 本で決める。
+	// 鍵が守るのは running・again・fetches・fetching・wake だけ。眠りと打つ順番は、係が 1 本で決める。
 	mu      sync.Mutex
 	running bool
 	again   bool
 	fetches int
 	idle    *sync.Cond
+	// fetching は、係が今 fetch を打っている途中か（OnEventNow が「起こす」か「もう 1 回」かを決める）。
+	fetching bool
+	// wake は、今の係の眠りに渡した子の ctx をやめる関数（OnEventNow が眠りを起こす。L-70・表 A）。
+	// 係を動かすたびに作り直すので、前の回の「起こす」が次の回の眠りを終わらせない。
+	wake context.CancelFunc
 }
 
 // NewUnreadTab は、止めない・ずらさないタブを作る。fetch は GET /api/unread を 1 回打つ処理。
@@ -106,8 +111,39 @@ func (t *UnreadTab) OnEvent(eventType string) {
 		t.again = true
 		return
 	}
+	t.startLocked(false)
+}
+
+// OnEventNow は、ずらさずすぐ読む頼み（画面の UnreadProvider の load と同じ。read の知らせ・既読の送り終わり。
+// DB 設計書 7.7「画面のまね（L-70）」の表 A・Q-569）。種類は見ない。
+//   - 止まっている：眠らずに今読む（乱数も呼ばない）。
+//   - 係が動いていて fetch の前（眠り中・眠らない道の隙間・again の境目）：眠りを起こし、again も立てる
+//     （again は読み始めに倒すので、これから始める読みに入る＝読みは 1 回だけ）。眠っていない所で起こしても何も起きない。
+//   - fetch の途中：again（終わったあとすぐもう 1 回）。
+//   - 止める合図のあと：何もしない（Q-458）。
+func (t *UnreadTab) OnEventNow() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx.Err() != nil {
+		return
+	}
+	if !t.running {
+		t.startLocked(true)
+		return
+	}
+	t.again = true
+	if !t.fetching {
+		t.wake()
+	}
+}
+
+// startLocked は、係を 1 本動かす（鍵を持ったまま呼ぶ）。now なら眠らない道を通る。
+// 眠りには、タブの ctx から作った子の ctx を渡す（OnEventNow がこれをやめて起こす）。
+func (t *UnreadTab) startLocked(now bool) {
 	t.running = true
-	go t.loop()
+	sctx, cancel := context.WithCancel(t.ctx)
+	t.wake = cancel
+	go t.loop(sctx, cancel, now)
 }
 
 // pick は、眠る長さを決める。幅 0 なら乱数を呼ばない。範囲の外の値は端に寄せる（剰余にしない）。
@@ -120,14 +156,24 @@ func (t *UnreadTab) pick() time.Duration {
 }
 
 // loop は、係の 1 本の流れ（DB 設計書 7.7 の表）。
-func (t *UnreadTab) loop() {
-	if d := t.pick(); d > 0 {
-		if !t.sleep(t.ctx, d) {
-			// 眠りの途中で止める合図：受けた知らせに答える読みを始めなかったので、打ち切りに 1 回。
+func (t *UnreadTab) loop(sctx context.Context, release context.CancelFunc, now bool) {
+	// 子の ctx は、係が終わるときに必ず片づける（起こされずに終わった回の ctx を残さない）。
+	defer release()
+	var d time.Duration
+	if !now {
+		d = t.pick()
+	}
+	if d > 0 {
+		if !t.sleep(sctx, d) {
 			t.mu.Lock()
-			t.finishLocked(true)
+			if t.ctx.Err() != nil {
+				// 眠りの途中で止める合図：受けた知らせに答える読みを始めなかったので、打ち切りに 1 回。
+				t.finishLocked(true)
+				t.mu.Unlock()
+				return
+			}
+			// タブの ctx は生きている＝OnEventNow に起こされた。打ち切りではないので、そのまま読む（表 A の WS×now）。
 			t.mu.Unlock()
-			return
 		}
 	} else if t.gapHookForTest != nil {
 		t.gapHookForTest("start")
@@ -143,10 +189,12 @@ func (t *UnreadTab) loop() {
 		// 打ち始めに印を倒す：ここまでに来た知らせは、この読みに入る。
 		t.again = false
 		t.fetches++
+		t.fetching = true
 		t.mu.Unlock()
 		// 失敗しても、画面のように間を空けて聞き直すことはしない（測る回の中では、失敗は Tally が数える）。
 		_ = t.fetch(t.ctx)
 		t.mu.Lock()
+		t.fetching = false
 		// 「もう 1 回を見る」「止める合図を見る」「止まる」は同じ 1 回の鍵の中でする
 		// （鍵を外すと、その間に来た知らせが、読まれず数えられずに消えるため）。
 		if !t.again {

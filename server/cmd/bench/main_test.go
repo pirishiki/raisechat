@@ -15,7 +15,7 @@ import (
 func good() options {
 	return options{
 		dbURL: "postgres://raisechat:raisechat-local@127.0.0.1:5435/raisechat_bench?sslmode=disable", redisURL: "redis://127.0.0.1:6381/0",
-		do: "seed,s1,s2,s3,s4", scale: "normal", senders: "1,10,50", tabs: "1,3", wsCounts: "50,200,600",
+		do: "seed,s1,s2,s3,s4", scale: "normal", senders: "1,10,50", tabs: "3", wsCounts: "50,200,600",
 		conns: 10, procs: 1, reacts: 10, delay: 0, duration: 30 * time.Second, hold: 30 * time.Second,
 		listen: "127.0.0.1:8095",
 	}
@@ -31,7 +31,11 @@ func TestValidate_Accepts(t *testing.T) {
 		"max":         func(o *options) { o.scale = "max" },
 		"遅れあり":        func(o *options) { o.delay = 5 * time.Millisecond },
 		"送る人 100":     func(o *options) { o.senders = "1,10,50,100" },
-		"空白つきの数":      func(o *options) { o.tabs = " 1 , 3 " },
+		"空白つきの数":      func(o *options) { o.tabs = " 3 " },
+		// 表 H・Q-572：s7・s8 は 1 つだけなら通る。s2・s7・s8 を測らないなら -tabs 1 つで通る。
+		"一覧の波":            func(o *options) { o.do = "seed,s7" },
+		"つなぎ直しの波":         func(o *options) { o.do = "s8,s1" },
+		"波なしでタブ 1":        func(o *options) { o.do = "s1"; o.tabs = "1" },
 		"長さが下限ちょうどより長い":   func(o *options) { o.duration = 8*time.Second + time.Millisecond },
 		"-only が当たる":      func(o *options) { o.only = "login" },
 		"待ち受けが localhost": func(o *options) { o.listen = "localhost:8095" },
@@ -61,8 +65,15 @@ func TestValidate_Accepts(t *testing.T) {
 // TestValidate_Rejects は、まちがった指定を、DB に触る前に断ること（黙って何もしない・消してから止まる、をなくす）。
 func TestValidate_Rejects(t *testing.T) {
 	cases := map[string]func(*options){
-		"大文字の手順":      func(o *options) { o.do = "S1" },
-		"知らない手順":      func(o *options) { o.do = "s7" },
+		"大文字の手順": func(o *options) { o.do = "S1" },
+		"知らない手順": func(o *options) { o.do = "s9" },
+		// 表 H・Q-572：種の既読を書きかえる回は 1 回の実行で 1 つだけ。-tabs は 1 つの数だけ（測らないときも確かめる）。
+		"波を 2 つ":      func(o *options) { o.do = "s2,s7" },
+		"波を 3 つ":      func(o *options) { o.do = "s2,s7,s8" },
+		"同じ波を 2 回":    func(o *options) { o.do = "s8,s8" },
+		"s2 でタブ 2 つ":  func(o *options) { o.tabs = "1,3" },
+		"s7 でタブ 2 つ":  func(o *options) { o.do = "s7"; o.tabs = "3,3" },
+		"波なしでもタブ 2 つ": func(o *options) { o.do = "s1"; o.tabs = "1,3" },
 		"リアクション 0":    func(o *options) { o.reacts = 0 },
 		"手順が空":        func(o *options) { o.do = "" },
 		"scale のまちがい": func(o *options) { o.scale = "large" },
@@ -128,12 +139,12 @@ func TestValidate_JitterSameRuleAsCheck(t *testing.T) {
 	}
 }
 
-// TestAddStepConds は、結果の条件に「未読の揺らし（ms）」を書くのは、名前が s2- で始まる回だけ（表 3 の最後の行）。
+// TestAddStepConds は、結果の条件に「未読の揺らし（ms）」を書くのは、名前が s2-・s7-・s8- で始まる回だけ（表 3 の最後の行・L-70）。
 func TestAddStepConds(t *testing.T) {
 	const key = "未読の揺らし（ms）"
 	t.Run("s2 の回は、ずらす幅を書く", func(t *testing.T) {
 		for _, jitter := range []int{0, 2, 200, 1000} {
-			for _, name := range []string{"s2-tabs1", "s2-tabs3", "s2-tabs10"} {
+			for _, name := range []string{"s2-tabs1", "s2-tabs3", "s2-tabs10", "s7-tabs3", "s8-tabs1"} {
 				o := good()
 				o.jitter = jitter
 				conds := map[string]string{"規模": "normal"}
@@ -150,7 +161,7 @@ func TestAddStepConds(t *testing.T) {
 	t.Run("ほかの回は書かない", func(t *testing.T) {
 		for _, name := range []string{
 			"s1-senders1", "s1-senders50", "s3", "s4-ws50", "s4-ws600", "s5-reply-senders10", "s6-react10-senders1",
-			"seed", "", "s2", "s2tabs1", "S2-tabs1", "xs2-tabs1", " s2-tabs1", "s20-tabs1",
+			"seed", "", "s2", "s2tabs1", "S2-tabs1", "xs2-tabs1", " s2-tabs1", "s20-tabs1", "s7", "s70-tabs1", "s8tabs1",
 		} {
 			o := good()
 			o.jitter = 200
@@ -205,6 +216,25 @@ func TestNeedsMeasure(t *testing.T) {
 		}
 		if !needsMeasure(map[string]bool{"seed": true, s: true}) || !needsMeasure(map[string]bool{s: true}) {
 			t.Errorf("-do %s は測るはず", s)
+		}
+	}
+}
+
+// TestWaveStep は、種の既読を書きかえる回（s2・s7・s8）を見つけること（表 H・Q-572。validate で 1 つだけにしてある）。
+func TestWaveStep(t *testing.T) {
+	cases := []struct {
+		steps map[string]bool
+		want  string
+	}{
+		{map[string]bool{"seed": true, "s1": true, "s3": true, "s4": true, "s5": true, "s6": true}, ""},
+		{map[string]bool{}, ""},
+		{map[string]bool{"s1": true, "s2": true}, "s2"},
+		{map[string]bool{"s7": true, "s3": true}, "s7"},
+		{map[string]bool{"s8": true}, "s8"},
+	}
+	for _, c := range cases {
+		if got := waveStep(c.steps); got != c.want {
+			t.Errorf("waveStep(%v) = %q（%q のはず）", c.steps, got, c.want)
 		}
 	}
 }

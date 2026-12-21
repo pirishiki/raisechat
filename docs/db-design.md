@@ -1055,11 +1055,15 @@ Expire と親の取り消しが同時（別の流れ）のときは、どちら�
 | 回 | 中身 | 見るもの |
 | --- | --- | --- |
 | S1 V-02 | 大きいチャンネルに、同時に送る人を 1・10・50（max は 100 も）にして、1 人 2 秒に 1 通、30 秒。種の全員が /ws に 1 本ずつつなぐ（配る所が全員に配る重さを入れる）。届くまでを見る人は、送らない人（最後の人）。全員が送るときは、見るためだけの人を 1 人足してワークスペースに入れる（結果に「足した」と書く） | 送信の返事の 50%・95%・最大。ほかの人の /ws に届くまでの時間。DB の鍵の待ち（7.5） |
-| S2 未読の波 | 大きいチャンネルに 1 秒に 1 通。全員が /ws につなぎ（1 人 1 タブと 3 タブ）、知らせ（message・message_changed・read・channels・members・resync）を受けるたびに GET /api/unread を打つ。画面と同じく、1 タブで同時は 1 本、重なったら終わったあとに 1 回だけ打ち直す。知らせを受けたら、旗 `-jitter` の幅（既定 200ms。0 でずらさない）の乱数だけ待ってから打つ（機能定義書 F-41「読み直しをずらす」のまね。S2 は既読を打たないので、届く知らせは message だけ。そのため道具は、すぐ読む知らせとずらす知らせを分けない＝Q-490。既読を打つ測りを足すときは見直す。画面の「失敗している間は聞き直しの段だけが読む時を決める」〔Q-493〕もまねしない：S2 は失敗 0 で測る前提で、失敗は数として結果に出るため）。速さは、読み直しのきっかけの知らせが届いた時刻から、返事まで（まとめられて待った時間もふくむ＝画面に新しい数が出るまで）。送り終えたら、打っている読み直しが終わるのを最大 5 秒待ち、それでも終わらない分と、待っていてまだ打っていない分は、読み 1 回ごとに「打ち切った」に数える（つながらないに入れない。止める合図より前に本当に失敗した読みは、つながらないに入れる。打っている途中に切られた読みと、そのあとに受けていたもう 1 回の読みは別の 2 回。止めたあとに届いた知らせは数えない＝Q-458）。知らせの時刻がない読み（読み終わりとほぼ同時に来た知らせの、もう 1 回の読み）は、速さに入れず、成否だけを数える（Q-491）。数え方の全部の組み合わせは 7.7 の「S2 の数え方・片づけ・旗・入口の表」 | 未読の返事の 50%・95%・最大。速さを測らない成功の数。その間の送信の返事。遅くて閉じられた線（ReasonSlow）の数 |
+| S2 未読の波 | **L-70 のあと（Q-567）は「メッセージの波」：未読のほかに、会話の列・既読の送信・ワークスペース・一覧・名簿のまねも動く（決まりの本体は 7.7 の「画面のまね（L-70）」。この行の残りの文は、未読の部品の決まりとして今も使う。ただし Q-490 の「すぐ読む知らせとずらす知らせを分けない」は、Q-569 で置きかえた）。** 大きいチャンネルに 1 秒に 1 通。全員が /ws につなぎ（1 人 1 タブと 3 タブ）、知らせ（message・message_changed・read・channels・members・resync）を受けるたびに GET /api/unread を打つ。画面と同じく、1 タブで同時は 1 本、重なったら終わったあとに 1 回だけ打ち直す。知らせを受けたら、旗 `-jitter` の幅（既定 200ms。0 でずらさない）の乱数だけ待ってから打つ（機能定義書 F-41「読み直しをずらす」のまね。S2 は既読を打たないので、届く知らせは message だけ。そのため道具は、すぐ読む知らせとずらす知らせを分けない＝Q-490。既読を打つ測りを足すときは見直す。画面の「失敗している間は聞き直しの段だけが読む時を決める」〔Q-493〕もまねしない：S2 は失敗 0 で測る前提で、失敗は数として結果に出るため）。速さは、読み直しのきっかけの知らせが届いた時刻から、返事まで（まとめられて待った時間もふくむ＝画面に新しい数が出るまで）。送り終えたら、打っている読み直しが終わるのを最大 5 秒待ち、それでも終わらない分と、待っていてまだ打っていない分は、読み 1 回ごとに「打ち切った」に数える（つながらないに入れない。止める合図より前に本当に失敗した読みは、つながらないに入れる。打っている途中に切られた読みと、そのあとに受けていたもう 1 回の読みは別の 2 回。止めたあとに届いた知らせは数えない＝Q-458）。知らせの時刻がない読み（読み終わりとほぼ同時に来た知らせの、もう 1 回の読み）は、速さに入れず、成否だけを数える（Q-491）。数え方の全部の組み合わせは 7.7 の「S2 の数え方・片づけ・旗・入口の表」 | 未読の返事の 50%・95%・最大。速さを測らない成功の数。その間の送信の返事。遅くて閉じられた線（ReasonSlow）の数 |
 | S3 受け口 | 49 の受け口を 1 つずつ、1 秒に 5 回・10 秒。書く操作は、使い捨ての相手・会話を測る前に用意して当てる（キック・譲る・削除など）。チャンネルを作る・招待リンクを作るなど、ワークスペースごとの上限（チャンネル 100・使える招待リンク 10）に当たる操作は、測る前に新しいワークスペースを作ってそこで当てる（種データのワークスペースは、チャンネルがもう 100 ある）。チャンネルへの招待は、プライベートチャンネルで当てる（パブリックには招待の仕組みがない）。49 の受け口と `server.go` の受け口が 1 対 1 かは、テスト（`TestS3CoversAllRoutes`）で見る。ログインはパスワードの計算を含めて測る | 受け口ごとの 50%・95%・最大の表（遅い順） |
 | S4 /ws の数 | /ws につなぐ線を 50・200・600 本にして 30 秒保つ | サーバーのメモリー（子のプロセスの使う量。つなぐ前・保つ間に 1 秒ごとに読んだ最大・保ったあと） |
 | S5 返信の送信（L-65・Q-391） | S1 と同じ人数・間隔で、測る前に最初の人が送った 1 通（的）のスレッドへ返信する。既定の `-do` には入れない（`-do s5`） | 送信の返事（返信は `message_changed` で知らせ、返事に知らせの番号がないので、届くまでは測らない） |
 | S6 リアクションが続く中の送信（L-65・Q-391） | S1 と同じに送る間、使い捨ての人（`-reacts` × 2 人）が、的のメッセージに 1 人 2 秒に 1 回、👍 を付ける・外すを交互に打つ（全体で 1 秒に `-reacts` 回。既定 10）。1 人の付ける・外すが重なると「何も変えない」になり鍵を取らないので、重ならない間隔にする。既定の `-do` には入れない（`-do s6`） | 送信の返事・ほかの人に届くまで・リアクションの返事・会話の行の鍵の待ち |
+| S7 一覧の波（L-70・Q-567） | S2 と同じ画面のまねを全員 × tabs で動かし、1 秒に 1 回、使い捨ての非オーナーが種の小さいパブリックチャンネル（`Channels[1]`）に入る→出る（channels が全員へ）、別の使い捨ての非オーナーがワークスペースをやめる（members が全員へ）を順に打つ。既定の `-do` には入れない（`-do s7`） | 部品ごとの読み直し（7.7「画面のまね」の K5 の行）・操作の返事・崩れたか |
+| S8 つなぎ直しの波（L-70・Q-567・Q-568） | 同じ画面のまねを動かし、10 秒ごとに 3 回、道具が全部の線を同時に閉じ、線ごとに 1000ms ×（0.5〜1）待ってつなぎ直す（hello で全部の部品が読み直す）。既定の `-do` には入れない（`-do s8`） | 閉じてから hello まで・部品ごとの読み直し・崩れたか |
+
+S2・S7・S8 は種の既読と使い捨ての人を書きかえるので、1 つの種で 1 回だけ測る（7.7「画面のまね」の表 H）。失敗・閉じられた線が 1 つでもあれば「崩れた」として速さを線とくらべず、崩れた回でも 1 秒ごとの様子・最初の失敗・DB の様子・サーバーの記録の失敗の数・画面なら打っていた聞き直しの目安を残す（Q-570・Q-571）。
 
 待ちの内訳は、同じ回を条件だけ変えてくらべる：
 
@@ -1168,6 +1172,31 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 - 打ち切った読みは、どの回も 0。速さを測らない成功（Q-491）も 0（温まりの 5 秒の間の読みは、どの数にも入らない）。閉じられた線も 0。
 - 結果のフォルダー（Git に入れない）：`server/bench-results/` の `20261219-205829`（遅れ 0・ずらさない）・`20261219-210103`（遅れ 0・ずらす）・`20261219-210336`・`20261219-210842`（5ms・ずらさない）・`20261219-210609`・`20261219-211116`（5ms・ずらす）。
 
+#### L-70：画面のまね全部の波（2026-12-22）
+
+S2 を「画面のまね全部」（未読・会話の列・既読の送信・ワークスペース・一覧・名簿。7.7「画面のまね（L-70）」）に置きかえ、一覧の波（S7）とつなぎ直しの波（S8）を足して測った。50 人 × 3 タブ（線 150 本）・遅れ 0・DB の接続 10（既定）・GOMAXPROCS 1・ずらす幅 200ms。回ごとに種をまき直した（表 H・Q-572）。測る間は、もう一方の作業用フォルダー（列 1）のテスト・ビルド・開発のサーバーを止めた（列 1 の画面の Vite だけは動いたまま。開いて操作はしていない）。前の S2（未読だけ）の数とは、道具が変わったので並べない（K13）。
+
+| 行（95%・ms） | S2 メッセージの波 | S7 一覧の波（崩れなかった回） | S8 つなぎ直しの波 |
+| --- | --- | --- | --- |
+| 未読（知らせ起点） | **570.5** | **640.0** | 410.4 |
+| 未読（既読起点） | 251.0 | 対象外 | 対象外 |
+| 会話の列 | **673.1** | 対象外 | **502.7** |
+| ワークスペース | 対象外 | **591.4** | 304.2 |
+| ワークスペース一覧 | 対象外 | 489.3 | 297.7 |
+| 名簿 | 対象外 | 対象外 | 290.9 |
+| 既読の送信（書く操作・線 300） | **311.7** | 対象外 | 対象外 |
+| 起こした操作（書く操作・線 300） | 送信 199.9 | 入る 497.3（起点の直す前の回） | — |
+| つなぎ直し（閉じてから hello まで。待ち 0.5〜1 秒をふくむ） | — | — | 1,246.4 |
+
+- **3 つとも、線（読み直し 500ms・書く操作 300ms。Q-378）を越えた行がある**。L-70 の直し（未読のずらしを部品にして、ほかの読み直しにも使う）は次の PR で入れる（Q-565）。
+- S2：メッセージ 1 通ごとに、全員の会話の列（after → changes）と未読が読み、見ているタブは既読を送り、その read の知らせで同じ人のほかのタブの未読がずらさずにすぐ読む（F14 を確かめた：既読起点の未読が 3,750 回）。HTTP は 30 秒で 22,078 本。
+- S7：channels・members のたびに、全員のワークスペース（と members なら一覧）が前の読みをやめて打ち直す。やめた読みは 3,800〜5,500 回。**3 回のうち 2 回は崩れた**が、原因は道具の側（下の注）。崩れなかった回の数で線を越えたと見る（Q-573）。
+- S8：3 回とも全部の線が hello まで戻った（K9 の hello の数が全部の線で期待どおり）。1 回のつなぎ直しの波で、全員の全部の部品が 1 回ずつ読む。会話の列だけが線をわずかに越えた。
+- どの回も、サーバーの記録の WARN・ERROR は 0、DB の鍵の待ちは 0。知らせの数の確かめ（K9）は全部の線で期待どおり（波は本当に起きた）。DB の様子：state='active' は一度に最大 7（平均 1.2〜1.4。S8 は 4・0.13）、'idle in transaction'（取引の途中で止まっているつなぎ）は一度に最大 10（S8 は 8）。
+- **S7 の崩れ（道具の側。Q-573）**：失敗は全部「127.0.0.1:8095 への新しいつなぎを断られた」（`connectex: … actively refused it`）。打ち直しでやめた読みは、道具（HTTP/1.1）では線を閉じるので、張り直しが一度に集まり、この PC（Windows）の待ち受けの列（200 ほど）があふれた（X6）。画面（HTTP/2）は線を残して読みだけやめる。サーバーの側は、やめた読みを「呼び出しが途中で打ち切られました」（INFO）として、やめた数とほぼ同じ 3,799〜5,498 行書いていた（F10 を確かめた）。道具の直しは後回し（要件定義書の L-87）。
+- 測る途中で直した道具のまちがい：① S7 の「出る」「やめる」の速さを、その 1 秒の打つはずの時刻から数えていた（前の操作の時間が入る）→ 前の操作が終わった時刻から（表の「入る」より下の S7 の書く操作の数は、直したあとの崩れた回のものなので線とくらべない）② 失敗のエラーの文を記録していなかった → `WatchFail.Err` と「失敗の文ごとの数」を足した。
+- 結果のフォルダー（Git に入れない）：`server/bench-results/` の `20261222-051436`（S2）・`20261222-051657`（S7 1 回目・崩れた）・`20261222-052017`（S7 2 回目・崩れなかった）・`20261222-052256`（S7 3 回目・崩れた・エラーの文あり）・`20261222-052529`（S8）。
+
 ### 7.7 作るときの名前（テストから呼ぶ形。パッケージ `internal/bench`）
 
 | 名前 | 決まり |
@@ -1190,7 +1219,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | `UnreadTab` | 画面の未読の読み直し（web/src/unread/UnreadProvider.tsx）のまね（Q-490）。`OnEvent(eventType string)`：知らせの種類が message・message_changed・read・channels・members・resync のどれかなら読み直す。ほかの種類は何もしない。止める合図（ctx の終わり）のあとは、鍵の中で最初に見て何もしない（Q-458）。タブごとに係が 1 本だけ動く：係は、ずらす長さ（0〜幅−1 の整数 ms。幅 0 では乱数を呼ばない）だけ眠ってから打ち、眠りと打つ間に来た知らせは「もう 1 回」の印 1 つにまとめる（打ち始めに印を倒すので、その分は今の読みに入る）。打っている途中に来たら、終わったあとに、ずらさずすぐ 1 回だけ打ち直す（途中に何回来ても 1 回。Q-451）。打った結果が失敗でも聞き直さない（画面の失敗の段はまねない）。止める合図で、打たずに終わる読み（眠り中・打つ直前・もう 1 回が残っていた）は、`OnDrop` を 1 回呼ぶ（係が止まる前に、鍵の中で。`OnDrop` の中でタブの関数を呼んではいけない）。「もう 1 回を見る」「止める合図を見る」「止まる」は同じ 1 回の鍵の中でする（あいだに知らせが入って消えないように）。`Wait()` は係が止まるまで待つ（何人が同時に呼んでもよい。`fetch` が ctx で戻ることが前提）。`Fetches()` は打った回数。`NewUnreadTab(fetch)` は止めない・ずらさない形、`NewUnreadTabContext(ctx, fetch)` は ctx で止まる・ずらさない形（ctx か fetch が nil なら panic） |
 | `NewUnreadTabJitter(ctx, fetch, JitterOptions{WidthMs, Rand, Sleep, OnDrop}) (*UnreadTab, error)` | ずらす形。型は `WidthMs int`・`Rand func(n int) int`（0〜n−1 を返す。n は幅）・`Sleep func(ctx context.Context, d time.Duration) bool`（`SleepWait` と同じ形）・`OnDrop func()`。テスト用に、項目 `gapHookForTest func(gap string)` を持つ（nil なら何もしない）：鍵の外の隙間で、眠らない道の最初の鍵を取る直前に `"start"`、もう 1 回を見て鍵を外した直後（次の鍵の前）に `"again"` で呼ぶ。テストはこの中で出来事を入れて、隙間を決まった順番で作る（係と同じ鍵を取る `OnEvent` を入れられるように、鍵は持たせない）。ctx か fetch が nil、`WidthMs` が 0 未満か 1000 より大きいとエラー。`Rand` が nil なら math/rand/v2 の `rand.N`（返した値が範囲の外なら端に寄せる。剰余にしない）、`Sleep` が nil なら `SleepWait`、`OnDrop` が nil なら数えない。テストは `Rand`・`Sleep`・`fetch` を差しかえ、時間で待たない（差しかえた眠りは「false を返すのは ctx が終わったときだけ」を確かめる） |
 | `DelayProxy` | 7.4 の遅らせる中継。`NewDelayProxy(listen, target string, oneWay time.Duration, wait func(context.Context, time.Duration) bool)`。両方向とも、受け取った中身を順番を変えずにそのまま渡す。読んだかたまりごとに、渡す前に `wait(ctx, oneWay)` を呼ぶ（oneWay が 0 なら呼ばない）。かたまりごとの遅れは並んで進む（前のかたまりの遅れが終わる前に、次のかたまりの `wait` も始まる。順に待つと、何回かに分かれて届く大きい返事ほど遅れが足されるため）。`wait` が false（止める合図）を返したら、その線を閉じる。`Addr()` は待ち受けている所、`Close()` で全部の線を閉じて待ち受けをやめる（`wait` に渡す ctx も、`Close()` で終わる）。相手（target）につながらないときは、受けた線を閉じる |
-| `S2(ctx, env, tabs, duration, jitterMs)` | 未読の波。`jitterMs` は旗 `-jitter` の値（S2 の先頭、線をつなぐ前に `CheckUnreadJitterMs` で検査する）。タブを作る・つなぐ・数える・片づけるのは `s2Tabs`（`openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps)`・`finish(wait) (closed int)`・`shutdown()`・`fetches()`。`s2Deps` は `dial`・`fetch`・`now`・`sleep`〔nil なら UnreadTab の既定〕で、S2 は本物の `DialWS`・`Client.Do`〔requestWait の期限つき〕を渡す）。片づけ（`shutdown`）は 1 回だけ動き、どの戻り方（途中の失敗もふくむ）でも、止める合図 → 全タブの `Wait` → `finish` の待ちの goroutine の終わり → 線を全部閉じる、の順にする。つなぐのに失敗したら `openS2Tabs` が自分で片づけてからエラーを返す。遅くて閉じられた線は、`finish` が片づけの前に数える。「未読の揺らし（ms）」は `cmd/bench` が結果の条件に書く（`Conditions` は main.go がまとめて入れるため）。旗は `cmd/bench` の `options.jitter`（`flag.IntVar`、既定 200）で、`validate` が 0 か 2〜1000 だけを通す（s2 を測らないときも）。読み 1 回の数え方（下の表 1 の 1 行）は `countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, began, end time.Time, status int, err error)` に分け、タブの fetch はそれを呼ぶだけにする（`stopped` は `s2Stopped(c, err)`：止める合図が出ていて失敗の原因が `context.Canceled` のとき。表 1 のテストも同じ関数を呼ぶ。`since` は知らせの時刻で、ないときは時刻の 0。`began` は読みを始めた時刻、`end` は返事の時刻） |
+| `S2(ctx, env, tabs, duration, jitterMs)`・`S7(…)`・`S8(…)` | メッセージの波・一覧の波・つなぎ直しの波（L-70。中は共通の `runWave`）。`jitterMs` は旗 `-jitter` の値（先頭、線をつなぐ前に `CheckUnreadJitterMs` で検査する）。タブを作る・つなぐ・数える・片づけるのは `waveTabs`（7.7「画面のまね（L-70）」の「L-70 つなぎ」の表 L。L-70 より前の、未読だけを読む `s2Tabs` は置きかえた＝K14）。片づけ（`shutdown`）は 1 回だけ動き、どの戻り方（途中の失敗もふくむ）でも、止める合図 → 全タブの部品の `Wait` → `finish` の待ちの goroutine の終わり → 線を全部閉じる、の順にする。つなぐのに失敗したら `openWaveTabs` が自分で片づけてからエラーを返す。崩れた線は、`finish` が片づけの前に数える。「未読の揺らし（ms）」は `cmd/bench` が結果の条件に書く（`Conditions` は main.go がまとめて入れるため。s2-・s7-・s8- の回）。旗は `cmd/bench` の `options.jitter`（`flag.IntVar`、既定 200）で、`validate` が 0 か 2〜1000 だけを通す（s2 を測らないときも）。読み 1 回の数え方（下の表 1 の 1 行）は `countS2Read(unread *Tally, aborted *atomic.Int64, stopped bool, since, began, end time.Time, status int, err error)` に分け、タブの部品はそれを呼ぶだけにする（`stopped` は、止める合図が出ていて失敗の原因が `context.Canceled` のとき。表 1 のテストも同じ関数を呼ぶ。`since` は知らせの時刻で、ないときは時刻の 0。`began` は読みを始めた時刻、`end` は返事の時刻） |
 | `S1`〜`S6(ctx, env, …) (Result, error)` の途中で止める | ctx が終わったら、新しく打つのをやめ、打っている途中のものを待ってから、`Result.Partial = true` で返す（エラーにしない） |
 
 #### `UnreadTab` の状態と出来事の表（Q-456・Q-458・Q-490）
@@ -1374,7 +1403,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 
 #### 表 1：S2 の読みの返事の数え方（32 マス）
 
-打ち切りかどうかは「止める合図が出ていて、この読みの失敗の原因がその合図（`errors.Is(err, context.Canceled)`）か」で決める（`openS2Tabs` の中の fetch が `stopped` として `countS2Read` に渡す）。止める合図より前に本当に失敗した読みは、合図が読み終わりより先に来ても、つながらない（Failed）に入れる。
+打ち切りかどうかは「止める合図が出ていて、この読みの失敗の原因がその合図（`errors.Is(err, context.Canceled)`）か」で決める（`waveTabs` の部品の読みが `stopped` として `countS2Read` に渡す。L-70 より前は `openS2Tabs` の fetch）。止める合図より前に本当に失敗した読みは、合図が読み終わりより先に来ても、つながらない（Failed）に入れる。
 
 | 番号 | 返事 | warmup | 止める合図 | pending | 数え方 |
 | --- | --- | --- | --- | --- | --- |
@@ -1431,7 +1460,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | P-newtab | NewUnreadTabJitter が失敗する | 起きない：幅は openS2Tabs の先頭の CheckUnreadJitterMs で確かめ、ctx も fetch も nil でないため。念のため、作ったものを shutdown で片づけてからエラーを返す |
 | P-recancel | stopTabs が defer・shutdown から何度も呼ばれる | cancel は何度呼んでも同じ。shutdown は sync.Once なので 2 回目以降は何もしない |
 
-- テスト：`s2tabs_test.go` が 9 行（P-newtab は起きないので除く）を 1 行 1 本で確かめる（テストの名前は番号のまま。P-dialN は読み中と眠り中の 2 本で、眠り中は `s2Deps.sleep` の偽の眠りで毎回作る）。S2 は、本物の線（`DialWS`）と読み（`Client.Do`）を `s2Deps` にして `openS2Tabs` に渡し、送り終えたら `finish(drainWait)` を 1 回だけ呼ぶ（2 回目は、自分で閉じた線も「閉じられた線」に数えてしまうので呼ばない。S2 そのものは DB とサーバーが要るので、片づけの道はこの部品で確かめる）。P-parent は「親の ctx を切っても、係が知らせで読む」、P-close5 は「線を閉じ始めたとき、どのタブも読んでいない・止める合図が出ている・finish の待ちの goroutine が終わっている」、P-twice は「2 回目のあと、1 回目のタブの読みが増えない」、P-slow は「サーバーに閉じられた線だけを数え、自分で閉じた線は数えない」で見る。
+- テスト：`wavetabs_test.go` が 9 行（P-newtab は起きないので除く）を 1 行 1 本で確かめる（L-70 で `s2Tabs` を `waveTabs` に置きかえたので、表の「タブ」は screenTab、「線」は ScreenLine と読みかえる。テストの名前は番号のまま。P-dialN は読み中と眠り中の 2 本で、眠り中は `waveDeps.Sleep` の偽の眠りで毎回作る）。S2・S7・S8 は、本物の線（`DialWS`）と読み（`Client.Do`）を `waveDeps` にして `openWaveTabs` に渡し、測り終えたら `finish(drainWait)` を 1 回だけ呼ぶ（2 回目は、自分で閉じた線も「閉じられた線」に数えてしまうので呼ばない。S2 そのものは DB とサーバーが要るので、片づけの道はこの部品で確かめる）。P-parent は「親の ctx を切っても、係が知らせで読む」、P-close5 は「線を閉じ始めたとき、どのタブも読んでいない・止める合図が出ている・finish の待ちの goroutine が終わっている」、P-twice は「2 回目のあと、1 回目のタブの読みが増えない」、P-slow は「サーバーに閉じられた線だけを数え、自分で閉じた線は数えない」で見る。
 
 
 
@@ -1451,7 +1480,7 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 | s2 を測らないとき | 同じ検査をする（-reacts と同じ。打ちまちがいを黙って通さない） |
 
 - 受けた値は、結果の条件（conds）に「未読の揺らし（ms）」として、名前が `s2-` で始まる回だけ書く（`addStepConds`。main.go が r.Conditions を丸ごと置きかえるので、S2 の中では書かない。`main_test.go` で s2 の回と、ほかの回〔書かない〕を確かめる）。
-- 決まり（0 か 2〜1000）は `bench.CheckUnreadJitterMs` 1 つにして、旗の `validate` と `S2`（`openS2Tabs`）の両方が呼ぶ（入口ごとにずれないように。PR 前のレビューの指摘 7）。
+- 決まり（0 か 2〜1000）は `bench.CheckUnreadJitterMs` 1 つにして、旗の `validate` と `S2`・`S7`・`S8`（`runWave`・`openWaveTabs`）が呼ぶ（入口ごとにずれないように。PR 前のレビューの指摘 7）。
 
 #### 表 4：入口
 
@@ -1477,3 +1506,315 @@ L-65 の PR-1（接続の既定 10 本・未読を 1 つの文・送信の鍵の
 - UnreadTab（`NewUnreadTabJitter`）は部品なので幅 1 も受ける（いつも 0 で眠らない）。1 を断るのは、人が打つ入口（旗と S2）だけ。
 
 テストの決まり：時間で待つ書き方（`time.Sleep` など）は使わない（要件定義書の Q-276・`testwait/timing_rules_test.go`）。時刻は引数で渡し、待つ所は `wait` の差しかえで確かめる。`Seed` のテストは、テスト用の DB（`testdb.URL`）で `Custom` の小さい形を使い、表を空にしない。
+
+#### 画面のまね（L-70。Q-565〜Q-571）
+
+S2・S7・S8 が使う「画面の読み直しのまね」の決まりの本体。部品の表・状態と出来事の表は 1 マス 1 本のテストにする。段 2（軸の不足の確かめ）は 2 回で閉じた（CLAUDE.md の止まる条件）。閉じたあとに見つかった場面は、そのつどユーザーに聞く。
+
+#### L-70 0-1 作りの決まり
+
+##### 根本
+
+- K1 まねは画面のコードと同じ形（部品の表＝下の 1-1。元の行を書く）。ただし「うまくいっている間の動き」だけ（K12）。
+- K2 重なりの扱いは画面にある 3 種類：まとめる形（未読・会話の列＝`UnreadTab`）、打ち直す形（WorkspacePage・WorkspacesProvider＝新しい `LatestTab`）、並んで走る形（名簿＝新しい `rosterMimic`）。
+- K3 知らせの受け方（connection.ts:110-150・:270-295 のうち、うまくいっている間の分）：hello より前の知らせは捨てる。hello で全部の部品に resync を配る。ping は捨てる。番号の項目（workspace_id・conversation_id・seq・change・user_id のうち、その種類で要るもの）が 1 以上の整数でない知らせは捨てる（isId）。道具の `WSEvent` に `workspace_id`・`change`・`user_id` を足す。
+- K4 速さの数え方（その行ごと）：答えていない知らせのうち一番早い時刻（pending）から、その知らせを含む読みの最後の返事まで。
+  - まとめる形：読み始めに pending を取って空にする（今の S2 と同じ）。
+  - 打ち直す形：読み始めには空にしない。やめた読みの返事は数えず「やめた」に 1。数える読みが終わったときに pending を使い、空にする。
+  - 名簿：flush を始めた理由の resync の時刻から、その flush の最後の返事まで。
+  - 既読の送信：POST を呼んだ時刻から返事まで（書く操作の往復）。
+  - 未読は、pending の一番早い知らせが read か（既読の知らせ起点）、それ以外か（message など起点）で、別の行にする（read 起点は速く出て、混ぜると 50% が下がるため）。
+- K5 結果は行ごと：未読（知らせ起点）・未読（既読起点）・会話の列・ワークスペース・ワークスペース一覧・名簿・既読の送信・起こした操作（送信・入る・出る・やめる）・S8 のつなぎ直し（閉じてから hello まで）。読み直しの線は 500ms、書く操作（送信・既読・入る・出る・やめる）は 300ms（Q-378）。その回で起きない行は「対象外」と書く（S2 ではワークスペース・一覧・名簿は hello の温まりの分しか動かない）。
+- K6 既読（Q-569 の決まりはそのまま）：1 人につき最初のタブだけが見ている。見ているタブの会話の列は、noteSeen のたび（after を最後まで読んだ時・changes を最後まで読んだ時。MessagePane:962・:1004。画面はそのあとの描き直しの effect で checkRead＝:2930-2932）に、min(seenAfter, seenChanges) が送った番号より大きければ既読を送る。送った番号は**呼んだ時に**進める（UnreadProvider:256）。返事を待たずに重ねて送る（重ね送り）。送り終えたら（成功でも失敗でも）その人のそのタブの未読を「すぐ読む」（:306-309）。cutRef は一番下についていく間は null（:2729-2731）なので、描いた行の上限はない。
+- K7 未読の「すぐ読む」（`UnreadTab.OnEventNow`）：read の知らせ・既読の送り終わりで使う。止まっている・眠らない道の隙間なら眠らずに今読む（乱数も呼ばない）、眠り中なら眠りを起こして今読む（打ち切りではない。OnDrop を呼ばない）、読み中なら again、止める合図のあとは何もしない（UnreadProvider.tsx:90-104）。Q-490 の「すぐ読む知らせとずらす知らせを分けない」を置きかえる。
+- K8 波を起こす側は本物の受け口を打つ：S2＝種の最初の人が 1 秒に 1 通送る（送った人のタブも、自分の message で after を読む：画面は送信の返事で読めた番号を進めない＝syncedSeqRef が進むのは :591・:948 だけ、を確かめた）。S7＝使い捨ての非オーナーが種の小さいパブリックチャンネル（Channels[1]）に入る→出る（channels）、別の使い捨ての非オーナーがワークスペースをやめる（members）。S8＝道具が全部の線を閉じてつなぎ直す（Q-568）。
+- K9 波が本当に起きたかを確かめる（期待の式）：各タブが測る間に受けた数 ＝ S2 の message は「成功した送信の数」、S7 の channels は「成功した入る・出るの数」・members は「成功したやめるの数」、S8 の hello は「回の数＋1（最初）」。ずれたタブが 1 つでもあれば結果に目立たせる（崩れたの印と同じ扱い）。read・message_changed・サーバー発の resync は期待の式を置かず、数だけ出す（サーバー発の resync は Broadcast＝知らせる相手を調べられなかった印なので、1 つでも出たら目立たせる）。
+- K10 崩れたかの決め方（Q-570）：測る間（温まりのあと〜片づけの前）に、どの行でも失敗（4xx・5xx・つながらない・画面と同じ 20 秒の期限切れ＝REQUEST_TIMEOUT_MS）が 1 つ、サーバーに閉じられた線が 1 本、hello を 20 秒待っても来ない線が 1 本、25 秒何も来ない線が 1 本、S8 のつなぎ直しの失敗が 1 回でもあれば「崩れた」。崩れた回の速さは結果に出すが「線とくらべない」と書く。
+- K11 崩れた回でも残す記録（Q-571）：① 1 秒ごとの様子（行ごとの打った数・成功・失敗・返事待ち・その 1 秒の 95%）② 最初の失敗（時刻・行・種類・その時の返事待ち）③ DB の様子（0.05 秒ごとに pg_stat_activity：state='active' の数・wait_event_type ごとの数・idle in transaction の数。今の鍵の見張り sampleLocks を広げる）④ 子のサーバーの記録ファイルの Warn・Error を文ごとに数える ⑤ 画面なら打っていたはずの聞き直し（目安）＝失敗ごとに、その部品の画面の聞き直しの段（未読・会話の列・WorkspacePage は 2 秒、/ws のつなぎ直しは 1 秒×0.5〜1）のあと 1 本、を数え、測る間に入る分を出す。
+- K12 失敗のあとはまねない（Q-570）：失敗した読みのあと、その部品は「うまくいっている間の決まり」で動き続ける（again があれば読む・次の知らせで読む）。画面の聞き直しの待ち・again を捨てる動き（UnreadProvider:143-146）・既読の送り直しの待ち（:277-297）・閉じられた線のつなぎ直し（connection.ts:297-309）はまねない。崩れた回の数は線とくらべないので、まねないことで答えは変わらない。
+- K13 種は 1 回だけ使う：S2・S7・S8 は既読を書きかえ、使い捨ての人を減らすので、1 つの種で 1 回だけ。`seed.json` に「使った回」を書き、使ったあとの種では S2・S7・S8 を断る（種をまき直す）。種まきの決まり（7.3）は今のまま。前の S2 の数（未読だけ）とは並べない（F11 を取り消す）。
+- K14 S2 は「画面のまね全部」（未読だけの S2 は残さない）。
+
+##### 例外（理由つき）
+
+- X1 会話の列の最初の読み込みはまねない（全タブが同じ瞬間に開く形は現実にない）。道具が測る前に 1 回だけ大きいチャンネルの latest を読み、全タブの読めた番号・変わった番号（last_change。:614 で null にならない）・seenAfter・seenChanges の始まりにする。続けて見ているタブの最初の既読を送り終え、そのあとの read の知らせと未読の読み直しが落ち着くのを待ってから温まりを始める（hello の波と最初の既読が温まりに食いこまないように）。
+- X2 全員が general を一番下で開いている（X3 と合わせて上限の形）。
+- X3 1 人 1 タブが見ている（Q-569。利用のしかたの仮定で、上限の形）。
+- X4 名簿の覚えている人 ＝ 最初に読んだ 50 件に出る人（書いた人・本文のメンション〔seed.go:195 は 20 件に 1 件〕）＋自分＋その人の DM の相手。メンションの候補（MentionSuggest）・リアクションの人は入れない（種にない・開いた時だけ）。Max（200 人）で 100 人を超えたら、画面と同じく 100 人ずつ順に読む。
+- X5 S8 は道具の側で切る（Q-568。DB の接続は温まったまま）。
+- X6 打ち直しでやめた読み：道具（HTTP/1.1）は線を閉じて張り直す。画面（HTTP/2）は線を残す。手元の張り直しの重さは数に混ざる（7.6 に書く）。S2 ではやめる読みは起きない（ワークスペース・一覧は message で読まない）。
+- X7 まねない知らせ・読み：profile・notify・見回り（WorkspacePage:1429-1463）・一覧にない会話の確かめ（:1554）・開いた時だけの窓（Q-566）。
+- X8 別のワークスペースの知らせは、種がワークスペース 1 つなので測りでは起こせない（絞りこみは道具のテストで確かめる）。
+- X9 道具と子のサーバーは同じ PC で動く（今までの測りと同じ）。タブ 600 本の goroutine の重さが数に混ざる。CPU の使い方を結果の条件に書く。
+- X10 道具の /ws の URL に `?user=` を付けない（connection.ts:171。人が変わった確かめ C-11 を通らないだけで、重さはほぼ同じ）。
+
+#### L-70 0-2 守る決まり（不変条件）
+
+- N1 まとめる形の部品は、同じタブで同時に打つ読みが 1 本以下。打ち直す形は、数える読みが 1 本以下（やめた読みの返事は、来ても数えず結果も使わない＝世代の番号で見分ける。画面の `controller.signal.aborted` と同じ）。名簿は並んでよい。既読の送信は並んでよい。
+- N2 止める合図の前に受けた知らせは、どの部品でも、そのあとの読みに入るか「打ち切った」に 1 回数えられる（黙って消えない）。既読の頼みも、送るか「打ち切った」に数える。
+- N3 同じ読みを 2 回数えない。止める合図で切れた → 打ち切った。打ち直しで切れた → やめた。両方なら止める合図を先に見る。
+- N4 片づけのあと数は変わらない。測り終えたあとに届いた hello・知らせ・返事は数えない。
+- N5 部品の絞りこみは画面と同じ（1-1 の表）。
+- N6 会話の列の読めた番号・変わった番号・seenAfter・seenChanges は返事でだけ進む。送った既読の番号は呼んだ時に進む（失敗でも戻さない＝K12。画面は戻すが、崩れた回なので答えは変わらない）。
+- N7 種のデータは 7.2 の守りのまま。K13 のとおり、S2・S7・S8 は種の既読と使い捨ての人を書きかえるので、使った種は使い直さない。
+- N8 S8 のつなぎ直しの待ちは 1000ms ×（0.5〜1）の乱数。
+- N9 道具が自分で閉じた線は「閉じられた線」に数えない。
+- N10 知らせを受ける処理は、鍵を持ったまま HTTP を待たない。
+- N11 片づけ（Wait）は、全部の部品（未読・会話の列・打ち直す形・名簿の flush・既読の送信）の読みの終わりを待つ。上限は今と同じ drainWait（5 秒）で、越えた分は打ち切った。
+
+#### L-70 0-3 前提の事実
+
+| 番号 | 事実 | 確かめたか |
+| --- | --- | --- |
+| F1 | 会話の列の読み（MessagePane:883-1034）：full は after を 50 件ずつ→changes（cursor は読み込みのあと null にならない :614）→ changes の last_seq が seenAfter より先なら after をもう 1 周（:1008）。changes だけの頼みは changes から | 確かめた |
+| F2 | 会話の列の重なり：refreshAgain の 1 回（:895-897・:1017）。ずらしなし | 確かめた |
+| F3 | WorkspacePage（:324-325・:491-497） | 確かめた |
+| F4 | WorkspacesProvider（:24-25・:88-93） | 確かめた |
+| F5 | 名簿（roster.tsx:98-140）：resync で 0ms 後に flush、100 人ずつ順、flush 中に頼まれると 2 本目 | 確かめた |
+| F6 | channels・members の相手（channel.go:324-339・members.go:205-210）。知らせる相手を調べられないとき全員へ resync（channel.go:335・realtime.go:356・profile.go:192） | 確かめた |
+| F7 | hello・ping・isId（connection.ts:110-150・:270-295）。hello 20 秒・無音 25 秒（:79・:82）。サーバーの ping は 10 秒ごと（realtime.go:38） | 確かめた |
+| F8 | 開いた時だけの窓はまねない（Q-566） | 決めた |
+| F9 | Render のデプロイで線は全部切れ、全員がすぐつなぎ直す | 確かめた（render.com） |
+| F10 | 打ち直しでやめた読み：Go の http.Client は HTTP/1.1 の線を閉じ、サーバーはその読みの ctx を止める | 確かめた（2026-12-22 の S7：子のサーバーの記録の msgCancelled が、やめた読みの数とほぼ同じ。7.6） |
+| F11 | （取り消し：K13） | — |
+| F12 | 既読（MessagePane:556-566・:2905-2932、UnreadProvider:249-310、unread.go:70-110）：checkRead は描き直しの effect。送った番号は呼んだ時に進む。サーバーは変わったときだけ本人の全部の線へ read を、返事より先に出す | 確かめた |
+| F13 | 未読の load は待ちを消して今読む・読み中なら again（UnreadProvider:90-104）。read は load（:208-209） | 確かめた |
+| F14 | 見ている人のタブは、read の知らせでずらしが打ち切られる | コードから。測りで確かめる |
+| F15 | S7：オーナーはやめられない・入っていないチャンネルから出ると本人だけに知らせる・チャンネルは 100 まで（種で満杯）→ 種の Channels[1]（パブリック。seed.go:113）を使う | 確かめた |
+| F16 | /ws につなぐたび DB を 2 回読む（realtime.go:90・:189） | 担当が読んだ |
+| F17 | 種の既読の始まり：偶数の人は last−5、奇数の人は 0（seed.go:168-182） | 確かめた |
+| F21 | サーバーは 1 本の線に hello を 1 回だけ送る（realtime.go:208・hub.go:16） | 確かめた |
+| F18 | 種の札は 30 日＋7 日なので、測る間に期限切れで閉じられることはない（7.3） | 確かめた（7.3） |
+| F19 | 画面の呼び出しの期限は 20 秒（client.ts:77）。画面の聞き直しの段はどれも 2 秒から（REFRESH・RELOAD・UNREAD_RETRY_STEPS_MS）、つなぎ直しは 1 秒から | 確かめた |
+| F20 | 2 回目の担当の「送った人のタブは送信の返事で読めた番号を進める」は誤り（syncedSeqRef を書くのは :591・:948・useMiddleView だけ） | 確かめた |
+
+#### L-70 1 軸（閉じた）
+
+##### 1-1 部品の表（まねる中身）
+
+| 部品 | 受ける知らせ（絞りこみ） | 重なり | 打つもの | 元の行 |
+| --- | --- | --- | --- | --- |
+| 未読 | message・message_changed・channels・members・resync＝ずらす（OnEvent）／read＝すぐ（OnEventNow） | まとめる（幅 200） | GET /api/unread | UnreadProvider:199-210・:90-175 |
+| 会話の列 | message（同じ会話・seq ＞ 読めた）＝full／message_changed（同じ会話・change ＞ 変わった）＝changes／resync＝full | まとめる（幅 0） | after の続き → changes の続き → もう 1 周 | MessagePane:883-1034・:1064-1109 |
+| 既読の送信 | 会話の列の noteSeen のたび（見ているタブだけ） | 並ぶ（重ね送り） | POST …/read | MessagePane:2905-2932・UnreadProvider:249-310 |
+| ワークスペース | channels・members（同じワークスペース）・resync | 打ち直す | GET /api/workspaces/{id} | WorkspacePage:324-325・:489-497 |
+| ワークスペース一覧 | members・resync | 打ち直す | GET /api/workspaces | WorkspacesProvider:24-25・:88-93 |
+| 名簿 | resync | 並ぶ（0ms でまとめる） | GET /api/users/profiles?ids=（100 人ずつ順） | roster.tsx:98-140・:213-222 |
+
+##### 1-2 状態
+
+- A 未読（`UnreadTab`）：今の 14 状態（W0・WStart・WS・WR・WRa・WG・WStartx・WSx・WRx・WRax・WGx・WD・＋表の残り）。
+- B 打ち直す形（`LatestTab`）：L0 止まっている／L1 打っている（pending なし＝その読みの前に来た知らせは読みに入っている）／L1p 打っている・読み始めたあとに知らせが来た／LD 止める合図のあと。
+- C 名簿：R0 なにもない／R1 0ms の待ち／R2 flush 中／R2w flush 中で 0ms の待ちがある／RD 止める合図のあと。
+- D 既読：送った番号（sent）と送る番号（want）の大小 × 返事待ちの本数（0／1 以上）× 止める合図の前／後。
+- E 会話の列の絞りこみ：読めた番号・変わった番号と知らせの番号の大小（中の読みは A と同じ UnreadTab）。
+- F 線（`screenLine`）：T0 hello 前／T1 つながっている／T2 S8 で閉じて待っている／T3 S8 でつないでいる（hello 前）／TC 崩れた（閉じられた・期限切れ・つなげない）／TD 片づけ中。
+- G 回：W 温まり中／M 測っている／S 落ち着き待ち／D 片づけ中。
+
+##### 1-3 出来事
+
+E1 message（同じ会話・seq ＞ 読めた）／E2 message（seq ≦ 読めた）／E2b message（別の会話）／E3 message_changed（change ＞ 変わった）／E4 message_changed（≦）／E5 channels（同じワークスペース）／E6 members（同じ）／E7 別のワークスペース（X8）／E8 hello／E8b hello 前の知らせ／E8c サーバー発の resync／E9 read／E9b ping・profile・notify・知らない種類・番号が 1 未満／E10 読みの成功／E11 読みの失敗／E12 止める合図／E13 Wait／E14 サーバーに閉じられた／E14b hello 20 秒・無音 25 秒／E15 S8 の閉じる合図／E15b S8 の待ちが終わる／E16 つなぎ直しの失敗／E17 既読の返事（成功・失敗）／E18 やめた読みの返事が遅れて届く／E19 0ms の待ちが終わる（名簿）。
+
+F：種の人（全員 tabs 本・最初のタブだけ見ている）・送る人（種の最初の人＝オーナー。タブを持つ）・使い捨ての人（非オーナー・タブなし）。
+G：温まり 5 秒・落ち着き 3 秒・片づけ 5 秒・S8 の回 10 秒ごと 3 回・つなぎ直しの待ち 0.5〜1 秒・画面の期限 20 秒・hello 20 秒・無音 25 秒・ping 10 秒。
+
+#### L-70 3 全マス
+
+○＝起きる。結果のあとの → は次の状態。「起きない」には理由。
+
+##### 表 A：未読（`UnreadTab`）に足す列「now（OnEventNow）」
+
+| 状態 | now の結果 |
+| --- | --- |
+| W0 止まっている | running=true、係を動かす。乱数を呼ばず眠らない → WStart（幅が 0 でなくても眠らない。U7 は OnEvent の眠りの決まりのまま） |
+| WStart 眠らない道の最初の鍵の前 | again=true（これから始める読みに入る。読み始めに倒すので 2 本にならない）→ WStart |
+| WS 眠り中 | 起こす合図を立てる → 眠りが「起こされた」で戻る → 鍵の中で ctx が生きていれば again=false・fetches+1 で読む → WR。OnDrop は呼ばない。起こす合図は running を始めるたびに作り直す（前の回の合図が次の眠りを終わらせない） |
+| WS で眠りが「過ぎた」と now が同時 | 読みは 1 回だけ（先に鍵を取ったほうが読みを始め、あとは again＝読みに入っている扱いで倒される） |
+| WR 読み中・again なし | again=true → WRa（画面 UnreadProvider:94-97 と同じ） |
+| WRa | again のまま → WRa |
+| WG again の境目 | again=true（次の鍵で読む読みに入る）→ WG |
+| WStartx・WSx・WRx・WRax・WGx・WD（止める合図のあと） | 何もしない（Q-458 と同じ。U6） |
+
+眠りの関数の形（`JitterOptions.Sleep`）は変えない。起こすのは、眠りに渡す ctx（タブの ctx から係を動かすたびに作る子）をやめる形にする（「L-70 作るときの名前」の `UnreadTab.OnEventNow`）。眠りが false で戻ったとき、タブの ctx が生きていれば「起こされた」、終わっていれば「止める合図」と見分ける。
+
+##### 表 B：打ち直す形（`LatestTab`）
+
+出来事：R＝受ける知らせ、O＝ほかの知らせ、FS＝数える読みの成功、FF＝数える読みの失敗、FX＝やめた読みの返事（E18）、C＝止める合図、Wt＝Wait。
+
+| 状態＼出来事 | R | O | FS | FF | FX | C | Wt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| L0 | pending が空なら今の時刻。世代+1、新しい読みを打つ → L1（その読みの前に来た知らせは全部入る） | 何もしない | 起きない（読んでいない） | 起きない | ○ 数えない・結果も使わない（L0 に戻っていても、前の世代の返事は来うる） | → LD | すぐ返る |
+| L1 | 今の読みの ctx をやめ（やめた +1。その読みの返事は FX になる）、世代+1、新しい読みを打つ。pending は残す → L1 | 何もしない | pending から返事までを速さに、pending を空 → L0 | 失敗を数え（崩れた）、pending を空 → L0 | ○ 数えない | 今の読みの ctx をやめる（数えるのは返事のとき）→ LDr | 打った読みが全部（やめた読みもふくむ）戻るまで待つ（N4・N11） |
+| L1p（L1 で、読み始めたあとに来た R は必ず打ち直しになるので、L1p は起きない） | 起きない：打ち直す形は R を受けたらその場で打ち直すので、「打っている途中に来た知らせを持っている」状態がない（段 4：L1 で R → 打ち直し、L1 で R が 2 つ続く → 2 回打ち直し、L1 で O → 何もしない、の 3 つの時系列で、読み始めたあとの知らせを持ったまま返事を待つ道がないことを確かめた） | — | — | — | — | — | — |
+| LDr 止める合図のあと・数える読みの返事待ち | 何もしない | 何もしない | 今の S2 の countS2Read と同じ決まりで数える（s2Stopped＝合図が出ていて原因が Canceled なら打ち切った。返事がもう届いていて成功で戻ったら、ふつうに成功として数える）→ LD | 同じ決まり（Canceled なら打ち切った、それ以外は失敗）→ LD | 数えない | 何もしない | 打った読みが全部（やめた読みもふくむ）戻るまで待つ（N4・N11） |
+| LD | 何もしない | 何もしない | 起きない（数える読みがない。段 4：L0→C→LD と、L1→C→LDr→返事→LD の 2 つで、LD に来たときに数える読みが残っていないことを確かめた） | 起きない（同上） | 数えない | 何もしない | すぐ返る |
+
+##### 表 C：名簿
+
+| 状態＼出来事 | resync | 0ms の待ちが終わる（E19） | flush の 1 本の返事（成功） | 失敗 | C | Wt |
+| --- | --- | --- | --- | --- | --- | --- |
+| R0 | 覚えた人を pending に、0ms の待ちを置く（起点の時刻を覚える）→ R1 | 起きない（待ちがない） | 起きない | 起きない | → RD | すぐ返る |
+| R1 | pending に足すだけ（待ちは 1 つ。起点は早いほう）→ R1 | flush を始める（pending を取って空に、100 人ずつ順に打つ）→ R2 | 起きない | 起きない | 待ちをやめ、打ち切った +1（始めなかった flush。UnreadTab の OnDrop と同じ）→ RD | 待ちが終わり flush が終わるまで待つ |
+| R2 | pending に足し、0ms の待ちを置く（画面は flush 中を見ない）→ R2w | 起きない | 次の 100 人があれば打つ。なければ速さを数える → R0 | 失敗を数える（崩れた）。画面はその人たちを覚え直して聞き直すが、まねない（K12）→ 残りの 100 人も打つ／なければ R0 | 今の読みの ctx をやめる（その読みは返事のとき countS2Read の決まりで数える。残りの 100 人は打たない＝打ち切った +1）→ RD | flush が終わるまで待つ |
+| R2w | pending に足す → R2w | 2 本目の flush を始める（並ぶ）→ R2（本数 2） | 1 本目を進める → R2w | 同上 | 待ちをやめ（始めなかった 2 本目＝打ち切った +1）、1 本目は R2 の C と同じ → RD | 全部終わるまで待つ |
+| RD | 何もしない | 起きない（C で待ちをやめた） | countS2Read の決まりで数える（C の前に打っていた読みの返事） | 同じ | 何もしない | 打っている読みが終わるまで待つ |
+
+##### 表 D：既読の送信（見ているタブだけ）
+
+| 状態＼出来事 | noteSeen で want ＞ sent | noteSeen で want ≦ sent | 返事（成功） | 返事（失敗） | C | Wt |
+| --- | --- | --- | --- | --- | --- | --- |
+| 返事待ち 0・止める前 | sent=want、POST を打つ（呼んだ時刻を覚える）→ 返事待ち 1 | 何もしない | 起きない | 起きない | → 止めた | すぐ返る |
+| 返事待ち 1 以上・止める前 | sent=want、もう 1 本 POST（重ね送り）→ 返事待ち +1 | 何もしない | 速さを数え、未読を now → 返事待ち −1 | 失敗を数える（崩れた）。sent は戻さない（K12・N6）。未読を now（画面の finally と同じ）→ −1 | 打っている POST の ctx をやめる（数えるのは返事のとき）→ 止めた | 全部終わるまで待つ |
+| 止めた | 何もしない（止める合図の直前に成功した会話の列の読みが、あとから noteSeen を呼ぶことはある。そのときも送らない） | 何もしない | countS2Read の決まりで数える（C の前に打った POST）。未読は now しない（未読も止まっている＝U6） | 同じ | 何もしない | 打っている POST が終わるまで待つ |
+
+##### 表 E：会話の列の絞りこみ（中の読みは表 A の幅 0）
+
+| 出来事 | 結果 |
+| --- | --- |
+| E1 message・同じ会話・seq ＞ 読めた | needAfter=true、OnEvent |
+| E2 message・seq ≦ 読めた | 何もしない |
+| E2b message・別の会話 | 何もしない（WorkspacePage の DM の並べ替えは読まないので、まねない） |
+| E3 message_changed・同じ会話・change ＞ 変わった | OnEvent（needAfter は立てない＝changes から） |
+| E4 message_changed・≦ | 何もしない |
+| E8・E8c resync | needAfter=true、OnEvent |
+| E9 read・E5・E6 | 何もしない |
+| 読みの中 | needAfter なら after を has_newer が false か 0 件まで（読めた番号を進める・最後に noteSeen after）→ changes を has_more が false か 0 件まで（変わった番号を進める・最後に noteSeen changes）→ changes の last_seq ＞ seenAfter なら needAfter=true でもう 1 周。止める合図を続きの前に見る。失敗した読みはそこで止める（needAfter は戻す＝画面 :939 と同じ。聞き直しの待ちはまねない） |
+
+##### 表 F：線（`screenLine`）
+
+| 状態＼出来事 | E8 hello | ふつうの知らせ | E9b | E14 閉じられた | E14b 期限 | E15 S8 閉じる | E15b 待ち終わり | E16 つなげない | C 片づけ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T0 hello 前 | hello の数 +1、全部の部品に resync → T1 | 捨てる（E8b） | 捨てる | 崩れた（閉じられた +1）→ TC | 崩れた（hello が来ない +1）→ TC | 閉じる（自分で閉じた。数えない）→ T2 | 起きない | 起きない | 閉じる → TD |
+| T1 | 起きない：サーバーは 1 本の線に hello を 1 回だけ送る（realtime.go の hello は登録のあと 1 回） | 種類ごとに数え、部品に配る | 捨てる | 崩れた → TC | 崩れた（無音）→ TC | 閉じる → T2 | 起きない | 起きない | 閉じる → TD |
+| T2 S8 で閉じて待っている | 起きない（線がない） | 起きない（閉じた線の知らせは捨てる＝画面の release と同じ） | 起きない | 起きない（自分で閉じた） | 起きない | 起きない（回は 10 秒ごと、待ちは最大 1 秒。待ちが終わる前に次の回は来ない） | つなぐ → T3 | 起きない | 待ちをやめる → TD |
+| T3 つないでいる | つなぎ直しの速さ（閉じてから hello まで）を数え、全部の部品に resync → T1 | 捨てる | 捨てる | 崩れた → TC | 崩れた → TC | ○（段 4 で直した：つなぎが重くて hello まで 10 秒より長くかかると次の回が来る。hello の期限は 20 秒なので T3 のまま次の回になりうる）→ 崩れた（次の回までにつなぎ直せなかった +1）→ TC | 起きない | 崩れた（つなげない +1）→ TC | つなぎをやめる → TD |
+| TC 崩れた | 何もしない（その線はもう使わない。つなぎ直さない＝K12） | 何もしない | 何もしない | 何もしない | 何もしない | 何もしない（つなぎ直さない） | 起きない | 起きない | → TD |
+| TD | 数えない | 数えない | — | 数えない（N9） | 数えない | 何もしない | 何もしない | 数えない | 何もしない |
+
+部品は、線が T2・T3・TC の間も、打っている HTTP の読みを止めない（画面と同じ）。
+
+##### 表 G：回（S2・S7・S8 共通）
+
+| 状態＼出来事 | 失敗・崩れた | 知らせ | 読みの返事 | 時間 |
+| --- | --- | --- | --- | --- |
+| 準備（X1 の最初の読み・最初の既読・落ち着き待ち） | 測らずに止める（準備で崩れたら、その回は「準備で崩れた」と書いて終わる） | 数えない | 数えない | 最初の既読の read と未読が全タブで終わったら温まりへ |
+| W 温まり | 数えない（1 秒ごとの様子には出す） | 数えない（K9 の期待の式は M の間の数で見る） | 数えない | 5 秒で M |
+| M 測っている | 崩れたに印・最初の失敗を記録 | 数える | 数える | 送り終えたら S |
+| S 落ち着き | 同上 | 数える（M の間に起こした波の分） | 数える | 3 秒で D |
+| D 片づけ | 数えない | 数えない（N4） | 打ち切った | drainWait 5 秒まで待つ |
+
+##### 表 H：種と入り口
+
+| 場面 | 結果 |
+| --- | --- |
+| 種をまいたあと 1 回目の s2・s7・s8 | 測る。種を書きかえ始める前に seed.json の `used_by` に回の名前を書く（途中で止めた・道具が落ちたときも、使った種で測り直さないように） |
+| 使った種で s2・s7・s8 | 測らずに止める（「種をまき直してください」） |
+| 1 回の -do に s2・s7・s8 のうち 2 つ以上 | 測る前に止める |
+| -tabs に 2 つ以上の数 | 測る前に止める（s2・s7・s8 の 2 回目が使った種を測るため。s2・s7・s8 を測らないときも確かめる＝-reacts と同じ。Q-572）。既定の -tabs は 3 |
+| s2・s7・s8 と、s1・s3〜s6 を同じ -do に入れた | 書いた順にかかわらず、s1・s3〜s6 を全部測ったあとに s2・s7・s8 を測る（Q-572） |
+| s1・s3〜s6 | 今のまま（既読を書きかえない。使った種でも測る） |
+| S7 の使い捨ての人が足りない | 測る前に必要な数（ -duration の秒数）を作る（extraPeople）。足りなくなることは起きない（作る数を先に決めるため） |
+
+##### L-70 作るときの名前（パッケージ `internal/bench`。テストから呼ぶ形）
+
+| 名前 | 決まり |
+| --- | --- |
+| `UnreadTab.OnEventNow()` | 表 A。種類を見ない（呼ぶ側が read・既読の送り終わりのときに呼ぶ）。眠りを起こすのは、眠りに渡す ctx（タブの ctx から作った子）をやめる形にする。眠りが false で戻ったとき、タブの ctx が生きていれば「起こされた」＝読む（OnDrop を呼ばない）、終わっていれば今までどおり打ち切り（OnDrop）。子の ctx は係を動かすたびに作り直す。`JitterOptions.Sleep` の形は変えない（差しかえた眠りの決まり「false を返すのは渡した ctx が終わったときだけ」もそのまま） |
+| `ErrRestarted` | 打ち直す形が前の読みをやめるときの理由（`context.Cause`）。止める合図は `context.Canceled` のまま |
+| `NewLatestTab(ctx, fetch func(c context.Context, since time.Time) error, now func() time.Time) *LatestTab` | 表 B。ctx・fetch が nil なら panic、now が nil なら time.Now。`OnEvent()`：止める合図のあとは何もしない。前の読みがあれば `ErrRestarted` でやめ、すぐ新しい読みを打つ。`since` は答えていない一番早い知らせの時刻（打ち直しても残す）。fetch は自分で数える：`errors.Is(context.Cause(c), ErrRestarted)` なら「やめた」、そうでなければ countS2Read の決まり。返した fetch が打ち直されていなければ（数える読みなら）since を空にする。`Wait()`・`Fetches()`（打った数）・`Restarts()`（やめた数） |
+| `NewRosterTab(ctx, ids []int64, fetch func(c context.Context, ids []int64) error, o RosterOptions{After0 func(func()), Now func() time.Time, OnDrop func()}) *RosterTab` | 表 C。`OnResync()`：pending に ids を足し、0ms の待ちがなければ `After0` で置く（nil なら `time.AfterFunc(0, …)`）。待ちが終わったら flush を 1 本動かす（pending を取って空に、100 人ずつ順に fetch。flush 中でも次の待ちを置く＝並ぶ）。fetch には flush を始めた理由の resync の時刻を `RosterSince(c)` で渡す。`Wait()`・`Flushes()`。止める合図のとき、まだ始めていない flush は `OnDrop` を 1 回ずつ |
+| `NewReadSender(ctx, post func(c context.Context, seq int64) error, done func()) *ReadSender` | 表 D。`Request(seq)`：止める合図のあと・seq ≦ 送った番号なら何もしない。そうでなければ送った番号を seq にし、POST を goroutine で打つ（重ね送り）。POST が戻ったら（成功・失敗とも）、止める合図の前なら `done()`（＝その人のそのタブの未読の OnEventNow）。`Wait()`・`Posts()`・`SentSeq()` |
+| `NewPaneMimic(ctx, c PaneStart, d PaneDeps) *PaneMimic` | 表 E。`PaneStart{WorkspaceID, ConversationID, SyncedSeq, ChangeCursor, SeenAfter, SeenChanges int64}`。`PaneDeps{After func(c, seq int64) (AfterPage, error); Changes func(c, cursor int64) (ChangesPage, error); OnSeen func(want int64)}`。`AfterPage{LastMessageSeq int64 /*0 件なら 0*/; Count int; HasNewer bool; LastSeq int64}`・`ChangesPage{MaxChangeSeq int64; Count int; HasMore bool; LastSeq int64}`。`OnEvent(ev WSEvent)`：表 E の絞りこみのあと、中の `UnreadTab`（幅 0）の OnEvent("message") を呼ぶ。読みの中で noteSeen のたび `OnSeen(min(seenAfter, seenChanges))` を呼ぶ（nil なら呼ばない＝見ていないタブ）。`Wait()`・`Fetches()`（after・changes の HTTP の数）・`Synced()`・`Cursor()` |
+| `WSEvent` | `Type`・`WorkspaceID`（`workspace_id`）・`ConversationID`・`Seq`・`Change`（`change`）・`UserID`（`user_id`）。`ValidEvent(ev) bool`：画面の parseServerEvent（connection.ts:110-150）と同じに、その種類で要る番号が 1 以上でなければ false |
+| `NewScreenLine(ctx, d LineDeps, on func(WSEvent)) *ScreenLine` | 表 F。`LineDeps{Dial func(c context.Context, on func(WSEvent), closed func(error)) (s2Line, error); Now func() time.Time; AfterFunc func(time.Duration, func()) (stop func() bool); Rand func(n int) int; HelloTimeout, SilenceTimeout time.Duration /*0 なら 20 秒・25 秒*/}`。`Open() error`：つなぐ（T0）。hello で `on(WSEvent{Type:"resync"})`、hello 前・ping・`ValidEvent` が false は捨てる、ふつうの知らせは種類ごとに数えて on に渡す。`Reconnect()`：S8 の 1 回（自分で閉じ、1000×(0.5〜1)ms 待ってつなぐ。T3 のまま呼ばれたら崩れた）。`Collapsed() (bool, string)`・`Counts() map[string]int`・`ReconnectTimes() []time.Duration`・`Close()`（TD。2 回呼んでよい） |
+| `runWatch` | 表 G と Q-571 の ①②⑤。下の「L-70 つなぎ」の表 J |
+| `CheckWaveDo(do []string) error`・`MarkSeedUsed(dir, run string) error`・`CheckSeedUnused(dir string) error` | 表 H。s2・s7・s8 のうち 2 つ以上を 1 回の -do に入れたらエラー。使った種（seed.json の `used_by` が空でない）ならエラー |
+| `sampleActivity(ctx, pool) ActivityStats`・`watchActivity(ctx, pool) *activityWatch`（`stop() ActivityStats`） | Q-571 の ③。`lockPoll`（0.05 秒）ごとに pg_stat_activity を読む（測る DB・`client backend`・自分のつなぎは除く。sampleLocks と同じ絞りこみ）。`ActivityStats{Samples int; MaxActive int /*state='active'*/; MeanActive float64; MaxIdleInTx int /*state='idle in transaction'*/; MaxWait map[string]int /*wait_event_type ごとの、一度に待っていた数の最大。空の型は数えない*/}`。読めなかった回は数えない（Samples に入れない）。pool が nil なら何もせず空を返す |
+| `countServerLog(path string, from, to time.Time) (map[string]int, error)` | Q-571 の ④。子のサーバーの記録（slog の既定の形「2006/01/02 15:04:05 LEVEL 文 key=value…」、時刻は手元の時刻で秒まで）を読み、WARN と ERROR の行を「LEVEL 文」ごとに数える。文は LEVEL のあとから、最初の「 名前=」（名前は英字・数字・_・.）の前まで。時刻が from の秒の頭〜to のあいだの行だけ。時刻の形で始まらない空でない行（panic の続きなど）は、時刻で絞れないので全部 `（時刻のない行）` に数える。ファイルが読めなければエラー |
+
+##### L-70 決まりの補い（テストを先に書いた担当の問いへの答え）
+
+| 問い | 決まり |
+| --- | --- |
+| 打ち直す形の数え方は外から見えるか | 数えるのは fetch（呼ぶ側の関数）の中。`LatestTab` は「打った」「やめた」の数だけを持つ。テストは fetch に渡る ctx の理由（`ErrRestarted`／`context.Canceled`）と `since` で確かめる |
+| 名簿の止める合図と OnDrop | `OnDrop` は「止める合図で、最後まで打たずに終わった flush」1 本ごとに 1 回（まだ始めていない flush も、途中のページで止めた flush も 1 回。打っていた途中のページそのものは、返事のとき countS2Read の決まりで数える）。最後のページを打っている途中で止めたときは、残りのページがないので OnDrop は呼ばない。`Wait()` は OnDrop を呼び終えてから返る（U5 と同じ） |
+| 名簿の古いタイマー | 0ms の待ちが鳴ったとき、鍵の中で止める合図を見て、止まっていれば flush を始めない（そのときの OnDrop は、止める合図のときに数え済み） |
+| `ReadSender` の送った番号の始まり | 0（画面の sentRef は空から始まる）。`NewReadSender` は 0 から始める。X1 の最初の既読は、この部品で送る |
+| `AfterPage`・`ChangesPage` の値 | `LastMessageSeq`：そのページの最後のメッセージの seq（0 件なら 0）。`MaxChangeSeq`：そのページの change_seq の最大（0 件なら 0）。`LastSeq`：サーバーの返事の `last_seq`（いつもある。0 も値として使う）。noteSeen は seenAfter・seenChanges を `max` で進め、`OnSeen` には `min(seenAfter, seenChanges)` を渡す（MessagePane:529-541・:2912） |
+| 会話の列の「もう 1 回」と needAfter | 読み直し 1 回の中：needAfter なら after の続き → changes の続き → changes の last_seq ＞ seenAfter なら needAfter を立てて同じ読み直しの中でもう 1 周（画面の do-while）。読んでいる途中に知らせが来たら、中の UnreadTab の again で、終わったあとにもう 1 回の読み直し（その回は needAfter が立っていれば after から、立っていなければ changes から）。画面の refreshAgain と同じ |
+| 線の数え方の名前 | `Counts()` のキーは知らせの `type` の文字そのまま（hello も "hello"）。捨てた知らせは "dropped:" ＋ 理由（"before-hello"・"ping"・"invalid"・"unused"＝notify・profile）で数える。notify・profile は部品に渡さない（X7） |
+| 線の崩れた理由の文字 | "closed"（サーバーに閉じられた）・"hello-timeout"・"silence"・"dial"（つなげない）・"round-overlap"（次の回までにつなぎ直せない）。一度立ったら消えない（TD を通っても残る） |
+| つなげない（E16）が起きる所 | `Open()` のつなぎ・`Reconnect()` の待ちが終わったあとのつなぎ（T3 で Dial がエラーを返した時） |
+| 古い線の知らせ | 自分で閉じた線・崩れた線から届いた知らせ・閉じた合図は、線の世代の番号で見分けて捨てる（画面の release と同じ） |
+| `ValidEvent` と notify | connection.ts:110-162 と同じ：hello・ping・resync は番号を見ない。message・read は workspace_id・conversation_id・seq、message_changed は workspace_id・conversation_id・change、channels・members は workspace_id、notify は workspace_id・conversation_id（中身の形は道具が受け取らないので見ない）、profile は user_id が 1 以上。知らない種類は false。notify・profile は部品が受けても何もしない（X7） |
+| 種の `seed.json` の「使った回」 | 項目 `used_by`（文字の並び）。`MarkSeedUsed` は足す（読めない・ないファイルはエラー）。`CheckSeedUnused` は、ない・読めないファイルはエラー（CheckSeeded と同じく測らない）、`used_by` が空でなければ「種をまき直してください」のエラー。`CheckWaveDo` は -do の s2・s7・s8 を数え（同じ名前を 2 回書いても 2 と数える）、2 以上ならエラー |
+| `runWatch` | 型と引数は作るときに決め、決めたらこの表に書く（テストはそのとき足す） |
+
+##### L-70 つなぎ（S2・S7・S8 の作り。Q-572 のあと）
+
+S2・S7・S8 は同じ「タブの集まり」（`waveTabs`）で動く。今の `s2Tabs`（未読だけ）は `waveTabs` に置きかえる（K14）。表 2 の片づけの道（P-normal〜P-recancel）は、「タブ」を `screenTab`（全部の部品）、「線」を `ScreenLine` と読みかえて、そのまま `waveTabs` の決まりにする。「閉じられた線」は `Collapsed()` が true の線（理由は問わない。自分で閉じた線は数えない＝N9）。
+
+###### 表 I：タブ 1 つ（`screenTab`）の配り方
+
+線（`ScreenLine`）から来た知らせ（hello は線が resync にして渡す）を、次のとおり部品に配る。配るのは線の on の中で、鍵を持ったまま HTTP を待たない（N10）。
+
+| 知らせ | 未読 | 会話の列 | ワークスペース | 一覧 | 名簿 |
+| --- | --- | --- | --- | --- | --- |
+| message・message_changed・channels・members | 起点の時刻を置き（空のときだけ。起点の種類は「知らせ」）、`OnEvent(type)` | `OnEvent(ev)`（絞りこみは部品の中＝表 E） | channels・members で workspace_id が同じなら `OnEvent()` | members なら `OnEvent()` | — |
+| resync | 同上（起点の種類は「知らせ」） | `OnEvent(ev)` | `OnEvent()` | `OnEvent()` | `OnResync()` |
+| read | 起点の時刻を置き（空のときだけ。起点の種類は「既読」）、`OnEventNow()` | `OnEvent(ev)`（何もしない） | — | — | — |
+| ほか（線が渡すのは上だけ） | — | — | — | — | — |
+
+- 既読の送信（`ReadSender`）は 1 人の最初のタブ（タブの番号 0）だけが持つ。会話の列の `OnSeen(want)` → `Request(want)`。送り終わり（`done`）→ そのタブの未読の `OnEventNow()`（起点の時刻は置かない）。番号 1 以降のタブは `OnSeen` が nil。
+- 未読の読み 1 回：読み始めに起点の時刻と種類を取って空にし、GET /api/unread。数えるのは countS2Read の決まりで、起点の種類が「既読」なら「未読（既読起点）」、それ以外は「未読（知らせ起点）」の行。起点の時刻がない読み（もう 1 回の読み・送り終わりの読み）は「未読（知らせ起点）」の行に AddUntimed。
+- 会話の列の読み 1 回：`PaneDeps.Now`・`Count`・`OnDrop` を足す（下の表 K）。after は GET …/messages?after=N、changes は GET …/messages?changed_after=N（画面と同じ）。返事の `messages[].seq`・`messages[].change_seq`・`has_newer`／`has_more`・`last_seq` から `AfterPage`・`ChangesPage` を作る（形が読めない返事は失敗：行の Tally には status 0〔つながらないと同じ失敗。200 のまま入れると成功に数えてしまうため〕、runWatch には `Fail(行, "形が合わない")`）。
+- ワークスペースは GET /api/workspaces/{id}、一覧は GET /api/workspaces、名簿は GET /api/users/profiles?ids=（カンマでつなぐ）、既読は POST …/conversations/{c}/read（中身 `{"seq": N}`）。
+- 打ち直す形の読み：`errors.Is(context.Cause(c), ErrRestarted)` なら「やめた」に 1（runWatch には失敗として渡さない）。そうでなければ countS2Read の決まり（起点＝`since`）。
+- 名簿の読み 1 本：`RosterLast(c)` が true（その flush の最後のページ）なら起点（`RosterSince(c)`）から返事までを速さに、false なら成否だけ（AddUntimed）。
+- どの HTTP も期限は画面と同じ 20 秒（`screenRequestWait`。K10）。
+
+###### 表 J：回の記録（`runWatch`。表 G・Q-571）
+
+`newRunWatch(now func() time.Time) *runWatch`（now が nil なら time.Now）。段は「準備」（Measure を呼ぶ前）→「温まり」（start〜start+warmup）→「測る」（start+warmup〜Stop）→「片づけ」（Stop のあと）。
+
+| 呼び方 | 決まり |
+| --- | --- |
+| `Measure(start time.Time, warmup time.Duration)` | 準備を終える。2 回目からは何もしない |
+| `Begin(row string) time.Time` | その行の返事待ちを +1 し、今の時刻を返す（打ち始め） |
+| `End(row string, began, end time.Time, status int, err error, aborted bool)` | 返事待ちを −1。aborted（止める合図で切れた・打ち直しでやめた）は失敗に数えない。status が okStatuses にない（0 もふくむ）ときは失敗：種類は、期限切れ（`context.DeadlineExceeded`）なら「期限切れ」、status 0 なら「つながらない」、ほかは「status 500」の形。1 秒ごとの様子に足すのは段が温まり・測るのとき（秒は start からの経過を切り捨て。打った数は began の秒、成功・失敗・速さは end の秒） |
+| `Fail(row, kind string, at time.Time)` | 返事でない失敗（線が崩れた・知らせの数が期待とずれた・サーバー発の resync）。返事待ちは変えない |
+| 失敗の行き先 | 準備の段 → `PrepFail()` に最初の 1 つ（崩れたにはしない）。温まり → 1 秒ごとの様子にだけ出す。測る → 崩れた（`Collapsed()` が true）・最初の 1 つを `First()` に。片づけ → 何もしない（N4） |
+| `Stop(at time.Time)` | 片づけに入る。2 回目からは何もしない |
+| `First()`・`PrepFail()` | `*WatchFail{At time.Duration /*start から。準備なら負もある*/; Row, Kind string; InFlight int /*そのときの全部の行の返事待ちの合計*/; Err string /*返事の失敗のエラーの文。返事でない失敗は空*/}`。なければ nil |
+| `Errors() map[string]int` | 測るの段の失敗を「行・種類・エラーの文」ごとに数えた写し（文の数字は # にして、長い文は 160 文字で切る。道具とサーバーのどちらの失敗かを見分けるため。2026-12-22 の S7 で足した） |
+| `Timeline() []WatchSecond` | `WatchSecond{Sec int; Row string; Started, OK, Failed, MaxInFlight int; P95 time.Duration}`。秒の小さい順、同じ秒は行の名前の順。打った・成功・失敗のどれも 0 の秒は出さない。MaxInFlight は、その秒に Begin・End したときの、その行の返事待ちの最大 |
+| `ScreenRetries(end time.Time) map[string]int` | ⑤ 目安：測るの段の失敗（End・Fail の両方）ごとに、その行の画面の聞き直しの最初の待ち（行「線」は 500ms＝1000ms×0.5 の短いほう、ほかは 2 秒）を足した時刻が end 以前なら、その行に 1 |
+| 同時に呼ぶ | どれも同時に呼んでよい（鍵 1 つ） |
+
+###### 表 K：部品に足すもの（呼ぶ側が使わなければ今のまま）
+
+| 部品 | 足すもの | 決まり |
+| --- | --- | --- |
+| `PaneDeps` | `Now func() time.Time`（nil なら time.Now）・`Count func(c context.Context, since, began, end time.Time, err error)`・`OnDrop func()` | 起点の時刻：表 E で読み直しを頼んだ（OnEvent で読む）とき、空なら今の時刻。読み直し 1 回（read の do-while 全体）の始めに起点を取って空にし、終わり（成功・失敗・止める合図）で `Count`（nil なら呼ばない）。`OnDrop` は中の UnreadTab の OnDrop（止める合図で、打たずに終わった読み直し） |
+| `RosterLast(c context.Context) bool` | 名簿の fetch に渡す ctx の印 | その flush の最後のページなら true |
+
+###### 表 L：`waveTabs` の作り方と片づけ
+
+`openWaveTabs(ctx context.Context, s waveSetup, w *runWatch, d waveDeps) (*waveTabs, error)`
+
+- `waveSetup{Start PaneStart; People []wavePerson; Tabs int; JitterMs int}`・`wavePerson{Token string; Roster []int64}`。
+- `waveDeps{Dial func(c, token string, on func(WSEvent), closed func(error)) (s2Line, error); Do func(c, token, method, path string, body any) (int, []byte, error); Now func() time.Time; Sleep func(c, d time.Duration) bool; Rand func(n int) int; AfterFunc func(d time.Duration, f func()) (stop func() bool)}`。Do・Dial は nil なら panic。ほかは nil なら既定（time.Now・SleepWait・rand.N・time.AfterFunc）。AfterFunc は線（ScreenLine）の hello・無音・つなぎ直しの待ちだけに使う（名簿の 0ms の待ちは本物の待ち）。Now・Sleep は ready の時間の計りにも使う。
+- 人ごとに Tabs 本、タブを作ってから（名簿に入れてから）線を Open する。Open が失敗したら、作ったものを shutdown してエラー（P-dial1・P-dialN）。幅の確かめ（CheckUnreadJitterMs）は先頭で、線をつなぐ前。
+- 行の入れ物：準備の間は「捨てる入れ物」（どの返事も数えない）。`measure(start time.Time, warm time.Duration)` で、行ごとの Tally（start・warm）を新しく作って入れかえ、`runWatch.Measure(start, warm)` を呼び（S2・S7・S8 は warm に warmup＝5 秒を渡す）、そのときの線ごとの `Counts()` を控える（K9 の差の始まり）。
+- `ready(ctx, cap time.Duration) error`（X1 の落ち着き待ち）：全部の線が hello を受け（`Counts()["hello"] ≥ 1`）、全部の部品の返事待ちが 0 の状態が `quietFor`（1.5 秒＝ずらす幅の上限 1 秒＋0.5 秒）続いたら nil。cap を過ぎた・崩れた線がある・`runWatch.PrepFail()` があるならエラー（準備で崩れた）。ctx が切れたら ctx のエラー。見る間隔は 0.05 秒（眠りは `waveDeps.Sleep`、時刻は `waveDeps.Now`）。
+- 線が崩れたら（閉じられた・hello が来ない・無音・つなげない・次の回までにつなぎ直せない）、線が `LineDeps.OnCollapse` で 1 回だけ `runWatch.Fail("線", 理由の文字, 時刻)` を呼ぶ（行き先は表 J のとおり段で決まる）。
+- `finish(wait) (collapsed int)`・`shutdown()`：表 2 と同じ順。数えるのは `Collapsed()` の線。
+- `seen() map[string]int`：全部の線の `Counts()` から、measure のときの控えを引いた最小（K9 で、どのタブも期待どおりかを見る）と、ずれた線の数を返す `expect(typ string, want int) (bad int)`。
+
+###### S2・S7・S8 の流れ（共通は `runWave`）
+
+1. 用意：大きいチャンネルの latest を、種の最初の人で 1 回読む（X1）。読めた番号＝最後のメッセージの seq（0 件なら 0）、変わった番号＝last_change、seenAfter・seenChanges＝読めた番号。名簿の人（X4）は、その 50 件の書いた人（`user.id`）とメンション（`mentions[].id`）＋自分＋DM の相手（種の DM の会話の人を DB で読む）。S7 は使い捨ての人を、入る・出る用と、やめる用に、それぞれ回の数（-duration の秒数）だけ作る（extraPeople でワークスペースに入れる）。
+2. `openWaveTabs` → `ready(ctx, prepCap)`（prepCap は 60 秒）。エラーなら「準備で崩れた」と書いた結果を返す（速さの行は出さない）。
+3. `measure(start)`。起こす側を open-loop で打つ（S2＝送信 1 秒に 1 通・S7＝1 秒に 1 回「入る→出る→やめる」を順に・S8＝start+warmup から 10 秒ごとに全部の線の `Reconnect()` を同時に。-duration の中に入る回だけ）。
+4. 落ち着き（settle）→ `runWatch.Stop` → `finish(drainWait)` → K9 の確かめ（S2：message の差＝成功した送信の数。S7：channels の差＝成功した入る・出るの数、members の差＝成功したやめるの数。S8：hello の差＝回の数。どの回も、サーバー発の resync が 1 つでもあれば目立たせる）。ずれは `runWatch.Fail("知らせの数", …)` で崩れたにする。
+5. 結果：行は K5（その回で動かない行は「対象外」と Note に書く）。崩れた回は名前に「（崩れた＝線を越えた）」を付け、どの行の Note にも「線とくらべない」と書く。Extra に、最初の失敗・準備の失敗・聞き直しの目安・DB の様子・サーバーの記録の数・線の崩れた理由ごとの数・やめた読みの数・打ち切った数・K9 の結果。1 秒ごとの様子は、別のファイル `timeline.csv`（`Result.Files`。Write が dir に書く）。

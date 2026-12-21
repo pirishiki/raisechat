@@ -1,7 +1,7 @@
 package bench
 
 // 確かめる前提：DB 設計書 7.7 の表 1 の前提「止める合図で切れた読みの err は errors.Is(err, context.Canceled)」。
-// openS2Tabs の fetch は、この前提で「止める合図で切れた読み」と「本当の失敗（期限切れなど）」を見分ける。
+// waveTabs の部品の読み（L-70 より前は openS2Tabs の fetch）は、この前提で「止める合図で切れた読み」と「本当の失敗（期限切れなど）」を見分ける。
 // Client.Do に、(a) 返事を待っている間・(b) 本文を読んでいる途中に cancel したときは Canceled、
 // (c) 期限切れ（DeadlineExceeded）のときは Canceled ではないことを、本物の HTTP の線で確かめる。
 //

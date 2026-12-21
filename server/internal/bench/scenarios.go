@@ -36,6 +36,8 @@ type Env struct {
 	// Pool は、測る DB への別のつなぎ（中継を通さない）。鍵の待ちを見る・使い捨ての相手を用意するのに使う。
 	Pool  *pgxpool.Pool
 	Child *Child
+	// LogPath は、子のサーバーの記録のファイル（S2・S7・S8 が WARN・ERROR を数える。Q-571 の ④）。
+	LogPath string
 }
 
 // ws パス
@@ -281,73 +283,6 @@ func closeAll(lines []*WS) {
 	for _, l := range lines {
 		l.Close()
 	}
-}
-
-// S2 は、未読の波：大きいチャンネルに 1 秒に 1 通。全員が tabs 本ずつ /ws につなぎ、
-// 知らせを受けるたびに画面と同じ形で GET /api/unread を打つ（7.4）。jitterMs は、知らせから打つまでずらす幅
-// （旗 -jitter。0 でずらさない。Q-454・Q-490）。
-// 速さは、読み直しのきっかけの知らせが届いた時刻から、読み直しの返事まで（まとめられて待った時間・ずらした時間もふくむ。
-// 画面に新しい数が出るまでの遅れ。PR 前のレビューの指摘 14）。
-func S2(ctx context.Context, env Env, tabs int, duration time.Duration, jitterMs int) (Result, error) {
-	if tabs <= 0 {
-		return Result{}, fmt.Errorf("タブの数は 1 以上にしてください")
-	}
-	// 幅は、線をつなぐ前に 1 回だけ確かめる（つないでから断ると、半端につないだ線が残るため。決まりは旗と同じ関数）。
-	if err := CheckUnreadJitterMs(jitterMs); err != nil {
-		return Result{}, err
-	}
-	people := env.Seed.People
-	conv := env.Seed.Channels[0]
-	start := time.Now().Add(2 * time.Second)
-	unread := NewTally(start, warmup, okStatuses...)
-	tokens := make([]string, 0, len(people))
-	for _, p := range people {
-		tokens = append(tokens, p.Token)
-	}
-	// タブを作る・つなぐ・数える・片づけるのは s2Tabs（表 2）。ここは本物の線と読みを渡すだけ。
-	st, err := openS2Tabs(ctx, tokens, tabs, jitterMs, unread, s2Deps{
-		dial: func(c context.Context, tok string, on func(WSEvent)) (s2Line, error) {
-			w, err := env.Client.DialWS(c, tok, on)
-			if err != nil {
-				return nil, err
-			}
-			return w, nil
-		},
-		fetch: func(c context.Context, tok string) (int, error) {
-			rctx, cancel := context.WithTimeout(c, requestWait)
-			defer cancel()
-			status, _, err := env.Client.Do(rctx, http.MethodGet, "/api/unread", tok, nil, "")
-			return status, err
-		},
-	})
-	if err != nil {
-		return Result{}, err
-	}
-	// どの戻り方でも片づける（finish のあとに呼んでも、sync.Once なので何もしない）。
-	defer st.shutdown()
-	sender := people[0]
-	send := NewTally(start, warmup, okStatuses...)
-	locks := watchLocks(ctx, env.Pool)
-	partial := fireAll(ctx, Schedule(start, waveInterval, int(duration/waveInterval)), func(rctx context.Context, planned time.Time, i int) {
-		status, _, err := env.Client.JSON(rctx, http.MethodPost, messagesPath(env.Seed.WorkspaceID, conv), sender.Token,
-			map[string]any{"body": "未読の波 " + strconv.Itoa(i), "client_key": newKey("s2")})
-		send.Add(planned, time.Now(), status, err)
-	})
-	SleepWait(ctx, settle)
-	lk := locks.stop()
-	// 上限（drainWait）を過ぎても終わらない読みだけを打ち切り、「打ち切った」に数える（つながらないとは分ける。指摘 3）。
-	closed := st.finish(drainWait)
-	return Result{
-		Name:    fmt.Sprintf("S2 未読の波（%d 人 × %d タブ）", len(people), tabs),
-		Partial: partial,
-		Lines: []Line{
-			{Name: "未読の読み直し（知らせから返事まで）", Summary: unread.Summary(),
-				Note: fmt.Sprintf("打った回数 %d・測り終えて打ち切った %d（打たずに止めた分もふくむ）", st.fetches(), st.aborted.Load())},
-			{Name: "送信の返事（波の間）", Summary: send.Summary()},
-		},
-		Locks: &lk,
-		Extra: map[string]any{"/ws の線の数": len(st.lines), "測る間に閉じられた線（遅くて閉じられた ReasonSlow など）": closed},
-	}, nil
 }
 
 // S4 は、/ws の線を n 本つないで hold のあいだ保ち、サーバーのメモリーを測る（7.4）。
