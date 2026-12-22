@@ -435,20 +435,36 @@ func (wt *waveTabs) do(c context.Context, tok, method, path string, body any, ro
 
 // tally は、読み 1 回を行に数える（countS2Read の決まり）。打ち直す形の読みは tallyLatest。
 func (wt *waveTabs) tally(row string, c context.Context, since, began, end time.Time, status int, err error) {
+	stopped, _ := wt.classify(c, err)
 	// 片づけに入ってから打ち始めた読みは、行に数えない（表 G の D。返事が成功でも失敗でも）。
+	// 打ち切った読みの数は、片づけの分もふくめて数える（タブが打った HTTP の数と同じ範囲にする＝Q-577）。
 	if !wt.watch.countsAt(began) {
+		if stopped {
+			wt.aborted.Add(1)
+		}
 		return
 	}
-	stopped, _ := wt.classify(c, err)
 	countS2Read(wt.rows.Load().t[row], &wt.aborted, stopped, since, began, end, status, err)
 }
 
 // tallyLatest は、打ち直す形の読み 1 回を数える（表 B2）。counted は LatestTab が鍵の中で決めた「数える読みか」。
 func (wt *waveTabs) tallyLatest(row string, c context.Context, counted bool, since, began, end time.Time, status int, err error) {
+	stopped, restarted := wt.classify(c, err)
+	// 片づけに入ってから打ち始めた読みは行に数えない。打ち切った・打ち直しでやめた数は、片づけの分もふくめる（Q-577）。
 	if !wt.watch.countsAt(began) {
+		// 下の switch と同じ順で見る。数える読み（counted）と失敗の返事は、片づけの分は行に入れないので何もしない。
+		switch {
+		case stopped:
+			wt.aborted.Add(1)
+		case counted:
+		case restarted:
+			wt.restarts.Add(1)
+		case err != nil || !slices.Contains(okStatuses, status):
+		default:
+			wt.restarts.Add(1)
+		}
 		return
 	}
-	stopped, restarted := wt.classify(c, err)
 	t := wt.rows.Load().t[row]
 	switch {
 	case stopped:

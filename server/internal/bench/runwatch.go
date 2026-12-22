@@ -86,19 +86,21 @@ type runWatch struct {
 	phase  int
 	start  time.Time
 	from   time.Time // start + warmup（ここから「測る」）
-	stopAt time.Time // 片づけの始まり（Stop の at。0 ならまだ）
-	// prepUntil は、準備の終わり（start と、Measure までに打ち始めた読みの最後の時刻のあと、の遅いほう）。
+	stopAt time.Time // 片づけの始まり（Stop が鍵の中で読んだ時刻。0 ならまだ。Q-576）
+	// prepUntil は、準備の終わり（ふつうは start。Measure までに打ち始めた読みが start 以後なら、その最後の 1ns 後＝late）。
 	// maxBegan は、Begin で取った時刻の最大。どちらも、区切りを Begin と End で同じに決めるため
 	// （Begin の時刻を鍵の中で取り、区切りの時刻は、それまでに打ち始めた読みより後に置く。再レビューの指摘 3）。
 	prepUntil  time.Time
 	maxBegan   time.Time
 	prepBumped bool
 	stopBumped bool
-	inFlight   map[string]int
-	total      int
-	cells      map[watchKey]*watchCell
-	first      *watchFail
-	prep       *watchFail
+	// late は、Measure を呼んだとき、start をもう過ぎていた印（準備の区切りを後ろへずらした。結果に出す＝Q-576）。
+	late     bool
+	inFlight map[string]int
+	total    int
+	cells    map[watchKey]*watchCell
+	first    *watchFail
+	prep     *watchFail
 	// fails は、測るの段の失敗（聞き直しの目安に使う）。
 	fails []watchFail
 	// errs は、測るの段の失敗の「行・種類・エラーの文」ごとの数。
@@ -108,6 +110,7 @@ type runWatch struct {
 	measured map[string]int
 }
 
+// newRunWatch の now は、Begin・Stop の鍵の中で呼ぶ。now の中で runWatch の鍵を取る関数を渡すと止まる（テストの時計は atomic だけ）。
 func newRunWatch(now func() time.Time) *runWatch {
 	if now == nil {
 		now = time.Now
@@ -127,26 +130,39 @@ func (w *runWatch) Measure(start time.Time, warmup time.Duration) {
 	w.start, w.from = start, start.Add(warmup)
 	w.prepUntil = start
 	if !w.maxBegan.IsZero() && !w.maxBegan.Before(start) {
-		// Measure の前に打ち始めた読みは、Begin のとき準備に数えたので、End でも準備のままにする。
+		// start（ふつうは 1 秒先）をもう過ぎていて、そのあとに打ち始めた読みがある。その読みは Begin のとき準備に数えたので、
+		// End でも準備のままにするため区切りをずらす。ずらした間の失敗は準備に回るので、黙らずに準備の失敗と印で出す（Q-576）。
 		w.prepUntil = w.maxBegan.Add(time.Nanosecond)
 		w.prepBumped = true
+		w.late = true
+		w.failLocked("回", "始まりに間に合わなかった", "", start, zonePrep)
 	}
 }
 
-// Stop は、片づけに入り、at を片づけの始まりとして覚える。2 回目からは何もしない（Measure の前に呼んでも片づけに入る）。
-func (w *runWatch) Stop(at time.Time) {
+// Late は、Measure を呼んだとき start をもう過ぎていたか（Q-576。結果の名前に出す）。
+func (w *runWatch) Late() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.late
+}
+
+// Stop は、片づけに入り、鍵の中で読んだ時刻を片づけの始まりとして覚えて返す。2 回目からは何もしない（Measure の前に呼んでも片づけに入る）。
+// 時刻を呼ぶ側から受け取らないのは、呼ぶ側が時刻を取ってから鍵を取るまでの間に起きたことと、区切りが食いちがわないため（Q-576）。
+func (w *runWatch) Stop() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.phase == watchStopped {
-		return
+		return w.stopAt
 	}
 	w.phase = watchStopped
-	w.stopAt = at
-	if !w.maxBegan.IsZero() && !w.maxBegan.Before(at) {
-		// 呼ぶ側が at を取ったあと、鍵を取るまでに打ち始めた読みは、Begin のとき測るに数えたので、片づけの始まりはその後にする。
+	w.stopAt = w.now()
+	if !w.maxBegan.IsZero() && !w.maxBegan.Before(w.stopAt) {
+		// それまでに打ち始めた読みと同じ時刻（ns）になったときだけ、片づけの始まりを 1ns 後ろへ。Begin も鍵の中で同じ時計を読むので、
+		// maxBegan が鍵の中の時刻を越えるのは、時計が同じ値を返したときだけ（ずれは 1ns。テストの時計はこのかぎりでない）。
 		w.stopAt = w.maxBegan.Add(time.Nanosecond)
 		w.stopBumped = true
 	}
+	return w.stopAt
 }
 
 // countsAt は、時刻 t に打ち始めた読みを行（Tally）に数えてよいか（片づけの始まり以後は数えない。表 G の D・再レビューの指摘 2）。

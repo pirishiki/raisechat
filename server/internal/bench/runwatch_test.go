@@ -70,6 +70,17 @@ func (f *rwFx) measure(startMs, warmupMs int64) {
 	f.w.Measure(rwAt(startMs), l70Ms(int(warmupMs)))
 }
 
+// stop・stopNs は、時計をその時刻に合わせて Stop を呼ぶ（Stop は鍵の中で時計を読む＝Q-576）。
+func (f *rwFx) stop(ms int64) {
+	f.set(ms)
+	f.w.Stop()
+}
+
+func (f *rwFx) stopNs(ns int64) {
+	f.setNs(ns)
+	f.w.Stop()
+}
+
 func (f *rwFx) begin(row string, nowMs int64) time.Time {
 	f.set(nowMs)
 	return f.w.Begin(row)
@@ -239,7 +250,7 @@ func TestRunWatch_FailureDestination_PhaseByEvent(t *testing.T) {
 				}
 				if ph.name == "片づけ" {
 					f.set(rwStopMs)
-					f.w.Stop(rwAt(rwStopMs))
+					f.stop(rwStopMs)
 				}
 				ev.run(f, "行", ph.endMs)
 				if ph.name == "準備" {
@@ -414,9 +425,9 @@ func TestRunWatch_Stop_SecondCallDoesNothing(t *testing.T) {
 	f := rwNew(t)
 	f.measure(rwStartMs, rwWarmMs)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.set(rwStopMs + 60_000)
-	f.w.Stop(rwAt(rwStopMs + 60_000))
+	f.stop(rwStopMs + 60_000)
 	// 片づけに入ったまま。測るに戻らない。
 	f.fail("行", "x", rwStopMs+10)
 	f.end("行", rwStopMs, rwStopMs+10, 500, nil, abortNone)
@@ -434,7 +445,7 @@ func TestRunWatch_Stop_KeepsEarlierRecords(t *testing.T) {
 	f.measure(rwStartMs, rwWarmMs)
 	f.fail("行", "x", rwMeasMs)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	if f.w.First() == nil || !f.w.Collapsed() || len(f.w.Timeline()) != 1 {
 		t.Errorf("Stop で前の記録が消えた: First=%+v・Timeline=%+v", f.w.First(), f.w.Timeline())
 	}
@@ -549,7 +560,7 @@ func TestRunWatch_Timeline_OnlyWarmAndMeasure(t *testing.T) {
 	f.begin("行", rwMeasMs)
 	f.end("行", rwMeasMs, rwMeasMs+10, 200, nil, abortNone) // 測る
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.begin("行", rwCleanMs)
 	f.end("行", rwCleanMs, rwCleanMs+10, 200, nil, abortNone) // 片づけ
 	_, ok, _ := rwSum(f.w.Timeline())
@@ -696,7 +707,7 @@ func TestRunWatch_ScreenRetries_CountsOnlyMeasuringFailures(t *testing.T) {
 	f.begin("中止", rwMeasMs)
 	f.end("中止", rwMeasMs, rwMeasMs+10, 0, context.Canceled, abortStopped)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.fail("片づけの行", "x", rwCleanMs)
 	got := f.w.ScreenRetries(rwAt(rwCleanMs + 60_000))
 	want := map[string]int{"測る": 2}
@@ -793,14 +804,12 @@ func TestRunWatch_V3_PhaseIsDecidedByBegan_Boundaries(t *testing.T) {
 			// 片づけの始まり以後に打ち始める読みは、Stop のあとに Begin する（本物の時間の順。Stop より先に Begin した読みは、
 			// 区切りを後ろへずらして測るに数える＝差分の再レビューの指摘 3。それは l70_review2_test.go で確かめる）。
 			if c.began >= stop {
-				f.setNs(stop)
-				f.w.Stop(at(stop))
+				f.stopNs(stop)
 				f.beginNs("行", c.began)
 			} else {
 				f.beginNs("行", c.began)
 				// 準備の began は、Measure の前に打った読みのこと：Begin は Measure のあとでも began を引数で渡せる。
-				f.setNs(stop)
-				f.w.Stop(at(stop)) // 返事は片づけの間に返る
+				f.stopNs(stop) // 返事は片づけの間に返る
 			}
 			f.endNs("行", c.began, stop+rwNs(5_000), 500, nil, abortNone)
 			first, prep := f.w.First(), f.w.PrepFail()
@@ -821,7 +830,7 @@ func TestRunWatch_V3_FailureReturnedDuringCleanupCountsAsMeasured(t *testing.T) 
 	f.measure(rwStartMs, rwWarmMs)
 	f.begin("行", rwMeasMs)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.end("行", rwMeasMs, rwStopMs+3_500, 500, nil, abortNone) // 片づけの 3.5 秒に返事（500）
 	if p := f.w.First(); p == nil || p.Row != "行" || p.Kind != "status 500" || !f.w.Collapsed() {
 		t.Fatalf("片づけの間に返った失敗が崩れたに入らない（Q-575）: First=%+v Collapsed=%v", p, f.w.Collapsed())
@@ -851,7 +860,7 @@ func TestRunWatch_V3_ReplyAfterStopIsPlacedAtEndSecond(t *testing.T) {
 	f.begin("温まり", rwWarmAtMs)
 	f.begin("測る", rwMeasMs)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.end("準備", rwPrepMs, rwStopMs+1_000, 200, nil, abortNone)
 	f.end("温まり", rwWarmAtMs, rwStopMs+2_000, 200, nil, abortNone)
 	f.end("測る", rwMeasMs, rwStopMs+2_500, 200, nil, abortNone)
@@ -876,7 +885,7 @@ func TestRunWatch_V3_StartedCountedAtBeginSecond(t *testing.T) {
 	f.begin("行", rwStartMs+2_990) // 秒 2・返事なし
 	f.end("行", rwStartMs+2_950, rwStartMs+4_100, 200, nil, abortNone)
 	f.set(rwStopMs)
-	f.w.Stop(rwAt(rwStopMs))
+	f.stop(rwStopMs)
 	f.begin("片づけ", rwCleanMs)
 	tl := f.w.Timeline()
 	if s, ok := rwFind(tl, 2, "行"); !ok || s.Started != 2 {
@@ -904,8 +913,7 @@ func TestRunWatch_V3_MeasuredStarts_Boundaries(t *testing.T) {
 	f.beginNs("測る前", from-2)
 	f.beginNs("測る", from)
 	f.beginNs("測る", stop-1)
-	f.setNs(stop)
-	f.w.Stop(at(stop))
+	f.stopNs(stop)
 	f.beginNs("片づけ", stop)
 	f.beginNs("片づけ", stop+1)
 	got := f.w.MeasuredStarts()
@@ -925,8 +933,7 @@ func TestRunWatch_V3_CutInMeasure_OnlyStoppedAndOnlyMeasuredBegan(t *testing.T) 
 	f.beginNs("測る", from)
 	f.beginNs("測る", stop-1)
 	f.beginNs("やめた", from+5)
-	f.setNs(stop)
-	f.w.Stop(at(stop))
+	f.stopNs(stop)
 	f.beginNs("片づけ", stop)
 	end := stop + rwNs(5_000)
 	f.endNs("温まり", from-1, end, 0, context.Canceled, abortStopped)
@@ -1047,8 +1054,7 @@ func TestRunWatch_V3_FailPhaseIsDecidedByAt_StopBoundary(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := rwNew(t)
 			f.measure(rwStartMs, rwWarmMs)
-			f.setNs(stop)
-			f.w.Stop(at(stop))
+			f.stopNs(stop)
 			f.w.Fail("線", "閉じられた", at(c.at))
 			if (f.w.First() != nil) != c.want || f.w.Collapsed() != c.want {
 				t.Errorf("First=%+v・Collapsed=%v（%v のはず）", f.w.First(), f.w.Collapsed(), c.want)

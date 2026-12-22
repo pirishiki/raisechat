@@ -19,6 +19,11 @@ func ToolDBURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("DB のつなぎ先を読めません: %w", err)
 	}
+	// 「host=… dbname=…」の形（キーワード形式）は url.Parse が通してしまい、後ろに ?application_name を付けた壊れた文字になる。
+	// 道具は URL の形だけを使うので、それ以外は黙って壊さずにエラーにする（再レビュー 2 回目の指摘 7）。
+	if u.Scheme != "postgres" && u.Scheme != "postgresql" || u.Host == "" && u.Query().Get("host") == "" {
+		return "", fmt.Errorf("DB のつなぎ先が postgres:// の形ではありません")
+	}
 	q := u.Query()
 	q.Set("application_name", ToolAppName)
 	u.RawQuery = q.Encode()

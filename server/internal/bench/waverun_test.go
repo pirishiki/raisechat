@@ -82,6 +82,7 @@ type wrServer struct {
 	plan wavePlan
 
 	mu       sync.Mutex
+	bcMu     sync.Mutex // broadcast を 1 本の順にする鍵
 	lines    []*wrLine
 	calls    []wrCall
 	opN      map[string]int  // 入る・出る用の人ごとの呼び出しの数
@@ -172,6 +173,9 @@ func (s *wrServer) dial(_ context.Context, token string, on func(WSEvent), close
 
 // broadcast は、全員の（閉じていない）線へ知らせを届ける。
 func (s *wrServer) broadcast(ev WSEvent) {
+	// 本物のハブは知らせを 1 本の順で出すので、重なった 2 つの送り（n と n+1）が線ごとに逆の順で届かないようにする（再レビュー 2 回目の指摘 4）。
+	s.bcMu.Lock()
+	defer s.bcMu.Unlock()
 	s.mu.Lock()
 	ls := append([]*wrLine(nil), s.lines...)
 	s.mu.Unlock()

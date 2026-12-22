@@ -90,6 +90,8 @@ type wtLine struct {
 	closedCb   func(error)
 	closed     atomic.Bool
 	closeCalls atomic.Int64
+	// emitMu は、同じ線に知らせを同時に渡さない鍵（本物の線は 1 本の読み手が順に渡す。再レビュー 2 回目の指摘 4）。
+	emitMu sync.Mutex
 }
 
 func (l *wtLine) Closed() bool { return l.closed.Load() }
@@ -116,7 +118,11 @@ func (l *wtLine) serverClose() {
 	l.closedCb(errWtServerClose)
 }
 
-func (l *wtLine) emit(ev WSEvent) { l.on(ev) }
+func (l *wtLine) emit(ev WSEvent) {
+	l.emitMu.Lock()
+	defer l.emitMu.Unlock()
+	l.on(ev)
+}
 
 // ---- 偽の HTTP ----
 
@@ -271,6 +277,12 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 		deadlineOK: f.deadlineOK(c), ctxErrAtEntry: c.Err()}
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
+	// 取り消し済みの ctx の読みは、サーバーに届かないので止めどころ（hold）を取らない（取ると、その止めどころが届かないまま残る）。
+	if call.ctxErrAtEntry != nil {
+		f.mu.Unlock()
+		f.nowNs.Add(f.stepNs)
+		return 0, nil, fmt.Errorf("読み: %w", context.Cause(c))
+	}
 	var hold *wtHold
 	for _, h := range f.holds {
 		if h.kind == call.kind && !h.taken.Swap(true) {

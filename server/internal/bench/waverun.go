@@ -434,7 +434,7 @@ func runWavePlan(ctx context.Context, p wavePlan, kind waveKind, tabs int, durat
 	if locks != nil {
 		lk = locks.stop()
 	}
-	watch.Stop(time.Now())
+	watch.Stop()
 	collapsedLines := wt.finish(tm.Drain)
 	stats := act.stop()
 	finished := time.Now()
@@ -448,6 +448,11 @@ func runWavePlan(ctx context.Context, p wavePlan, kind waveKind, tabs int, durat
 	}
 	if stoppedEarly {
 		name += "（途中で止めた）"
+	}
+	if watch.Late() {
+		// 測るの始まりに間に合わなかった回（Q-576）。区切りをずらしたので、始まりの近くの失敗は準備に回っている。
+		name += "（始まりに間に合わなかった）"
+		note = joinNote(note, "測るの始まりに間に合わなかった回なので、線とくらべない")
 	}
 	rows := wt.rows.Load()
 	measured := watch.MeasuredStarts()
@@ -492,11 +497,11 @@ func runWavePlan(ctx context.Context, p wavePlan, kind waveKind, tabs int, durat
 			"失敗の文ごとの数": watch.Errors(),
 			"聞き直しの目安（画面なら打っていた）": watch.ScreenRetries(start.Add(duration).Add(tm.Settle)),
 			"DB の様子": stats,
-			"サーバーの記録（WARN・ERROR）": serverLogCounts(p.LogPath, logFrom, finished),
-			"線の崩れた理由":             wt.collapseReasons(),
-			"崩れた線の数":              collapsedLines,
-			"打ち直しでやめた読み（準備もふくむ）":  wt.restarts.Load(),
-			"打ち切った読み（準備もふくむ）":     wt.aborted.Load(),
+			"サーバーの記録（WARN・ERROR）":           serverLogCounts(p.LogPath, logFrom, finished),
+			"線の崩れた理由":                       wt.collapseReasons(),
+			"崩れた線の数（片づけもふくむ）":               collapsedLines,
+			"打ち直しでやめた読み（準備・片づけもふくむ）":        wt.restarts.Load(),
+			"打ち切った読み（準備・片づけもふくむ）":           wt.aborted.Load(),
 			"測る間に打って片づけで打ち切った読み（速さに入っていない）": cut,
 			"タブが打った HTTP（準備・片づけもふくむ）":       wt.fetches(),
 			"測る間に打った HTTP（全部の行）":            measuredHTTP,
