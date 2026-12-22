@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { renderApp } from './test/helpers.tsx'
-import { J, LATEST_URL, frame, mainIds, queryMainRow, replyIds } from './test/jumpWorld.tsx'
+import { AFTER, J, LATEST_URL, type JumpCall, frame, mainIds, queryMainRow, replyIds } from './test/jumpWorld.tsx'
 import {
   NOTICE,
   addSilently,
@@ -26,7 +26,7 @@ import {
   fireResize,
   type Kit,
 } from './test/hideWorld.tsx'
-import { EVENTS, STATES, TABLE, allCells, cellTitle, runCell } from './test/hideMatrix.tsx'
+import { EVENTS, STATES, TABLE, allCells, cellTitle } from './test/hideMatrix.tsx'
 import { makeJumpWorld } from './test/jumpWorld.tsx'
 import { jiroUser, rep, tmk, trange } from './test/threadWorld.tsx'
 import { connect, unreadLines, watch } from './test/unreadWorld.tsx'
@@ -601,9 +601,12 @@ describe('スレッドの列にも、本流とは別に知らせが出る（K10�
 describe('状態 × 出来事の表：空きがない', () => {
   const cells = allCells()
 
-  it('表は、状態 8 行 × 出来事 16 列の全マスが埋まっている（空欄と「起きない」を区別する）', () => {
-    expect(STATES.map((s) => s.id)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5a', 'S5b', 'S5c', 'S6'])
-    expect(EVENTS).toHaveLength(16)
+  it('表は、状態 25 行 × 出来事 40 列の全マスが埋まっている（空欄と「起きない」を区別する）', () => {
+    expect(STATES.map((s) => s.id)).toEqual([
+      'S1', 'S2', 'S3', 'S4', 'S5a', 'S5b', 'S5c', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12',
+      'S13', 'S14', 'S15', 'S16', 'S16b', 'S17', 'S18', 'S19', 'S20', 'S21', 'S22',
+    ])
+    expect(EVENTS).toHaveLength(40)
     for (const s of STATES) {
       expect(Object.keys(TABLE[s.id]).sort(), `${s.id} の行`).toEqual(EVENTS.map((e) => e.id).sort())
       for (const e of EVENTS) {
@@ -613,8 +616,8 @@ describe('状態 × 出来事の表：空きがない', () => {
     expect(cells).toHaveLength(STATES.length * EVENTS.length)
   })
 
-  it('起こりえないマスは、全部に理由が書いてある。理由は 1 マスごとに、時系列か決まりの名前を含む', () => {
-    const todos = cells.filter((c) => c.kind === 'todo')
+  it('起こりえないマスと後回しのマスは、全部に理由が書いてある。理由は 1 マスごとに、時系列か決まりの名前を含む', () => {
+    const todos = cells.filter((c) => c.kind === 'todo' || c.kind === 'later')
     expect(todos.length).toBeGreaterThan(0)
     for (const c of todos) {
       expect(c.reason.length, `${c.state}×${c.event} の理由`).toBeGreaterThan(30)
@@ -634,22 +637,26 @@ describe('状態 × 出来事の表：空きがない', () => {
     const t = cells.filter((c) => c.kind === 'test').length
     const d = cells.filter((c) => c.kind === 'todo').length
     const o = cells.filter((c) => c.kind === 'other').length
-    expect(t + d + o).toBe(128)
+    const l = cells.filter((c) => c.kind === 'later').length
+    expect(t + d + o + l).toBe(1000)
+    // 表の本体（hideMatrixTable.ts）から数えた数：テスト 720・起こりえない 208・別のファイル 4・後回し 68
+    expect([t, d, o, l]).toEqual([720, 208, 4, 68])
+  })
+
+  it('全マスのテストは、状態ごとのファイル（hideMatrix.s*.pane.test.tsx）が、全部の状態を 1 回ずつ受け持つ', () => {
+    const owned: string[] = []
+    for (const [path, src] of Object.entries(testSources)) {
+      if (!/hideMatrix\.s\d+[a-z]?(-s\d+)?\.pane\.test\.tsx$/.test(path)) {
+        continue
+      }
+      const m = /registerStates\(\[([^\]]*)\]\)/.exec(src)
+      owned.push(...(m?.[1] ?? '').split(',').map((s) => s.trim().replace(/'/g, '')).filter((s) => s !== ''))
+    }
+    expect(owned.sort()).toEqual(STATES.map((s) => s.id).sort())
   })
 })
 
-describe('状態 × 出来事の表：1 マス 1 本', () => {
-  for (const c of allCells()) {
-    const name = `${cellTitle(c.state, c.event)} ${STATES.find((s) => s.id === c.state)?.name} × ${EVENTS.find((e) => e.id === c.event)?.name}`
-    if (c.kind === 'todo') {
-      it.todo(`${name}：起こりえない — ${c.reason}`)
-    } else if (c.kind === 'test') {
-      it(`${name}：${TABLE[c.state][c.event]}`, async () => {
-        await runCell(c.state, c.event)
-      }, 60000)
-    }
-  }
-})
+// 1 マス 1 本のテストは、状態ごとに分けた hideMatrix.s*.pane.test.tsx にある（同時に走らせる。Q-508）。
 
 // ---- くり返し（出来事を乱数で並べる）----
 // 毎回確かめる決まり：
@@ -667,13 +674,16 @@ function rng(seed: number): () => number {
   }
 }
 
-describe('くり返し：出来事を乱数で並べて、不変条件 4 つを毎回確かめる', () => {
-  const STEPS = 12
+describe('くり返し：出来事を乱数で並べて、不変条件（N1〜N15）を毎回確かめる', () => {
+  const STEPS = 14
   for (const seed of [11, 23, 37, 41]) {
     it(`seed ${seed}：${STEPS} 手`, async () => {
+      const { pushMessage } = await import('./test/hideWorld.tsx')
       const rand = rng(seed)
-      const { w, f } = await openMain(80, { messages: othersRows(80), readSeq: 50 })
-      const FIRST = 31 // 最初に描かれる一番古い行（新しい 50 件）
+      // 45 は初めはない（N14：境目より前の番号の行が、あとから届く場面のため。届いたら描く）。
+      const { w, f } = await openMain(80, { messages: othersRows(80).filter((m) => m.seq !== 45), readSeq: 50 })
+      let lateIn = false
+      const FIRST = 30 // 最初に描かれる一番古い行（新しい 50 件。45 がない分、30 から）
       const tombstones = new Set<number>()
       const everDrawn = new Set<number>(mainIds())
       let reading = false
@@ -705,6 +715,13 @@ describe('くり返し：出来事を乱数で並べて、不変条件 4 つを�
         const hiddenReal = a.some((s) => cut !== null && s > cut && !tombstones.has(s))
         const shouldShow = reading && cut !== null && visible && hiddenReal
         await waitFor(() => expect(noticeBtn(f) !== null, `③ 知らせ ${shouldShow ? '出る' : '出ない'}：${where}`).toBe(shouldShow), { timeout: 3000 })
+        // N12 送った既読の番号は戻らない・N13 ほかの会話の出来事で、この会話の既読を変えない（ほかの会話の既読は 1 つも送らない）
+        const allReads = w.readSeqs()
+        allReads.reduce((p, c) => {
+          expect(c, `N12 既読の番号は戻らない：${where}`).toBeGreaterThanOrEqual(p)
+          return Math.max(p, c)
+        }, 0)
+        expect(w.readSeqs(8), `N13 ほかの会話の既読は送らない：${where}`).toEqual([])
         // ④ 既読は描いた行まで
         const reads = w.readSeqs()
         if (reads.length > 0) {
@@ -777,10 +794,60 @@ describe('くり返し：出来事を乱数で並べて、不変条件 4 つを�
           }
           fireResize()
           visible = !visible
-        } else {
+        } else if (r < 0.92) {
           const seq = nextSeq()
           log.push(`取り直し${seq}`)
           addSilently(w, seq)
+          await resync(w)
+        } else if (r < 0.96) {
+          // N13：ほかの会話（8）の新着の知らせ。この会話の描く行・知らせ・既読は変わらない。
+          log.push('ほかの会話の新着')
+          pushMessage(5000, 8)
+          await settleFor(60)
+        } else if (!lateIn) {
+          // N14（Q-501）：境目より前の番号（45）の行が、あとから届く。届き方は「取り直しの返事の中」（送ったあとの取り直しで、
+          // 自分の行より前に、ほかの人の行が入る形）。描く（知らせは出さない）。
+          lateIn = true
+          log.push('遅れて 45（取り直しの返事の中）')
+          let used = false
+          const afterCalls: string[] = []
+          const row45 = tmk(45, { user: jiroUser })
+          w.base.msgs.push(row45)
+          w.when(
+            AFTER,
+            async () => {
+              // 規則の関数が受け取るのは、要求の本体だけ（GET は空）。呼び出しの中身（URL）は w.lastCall から取る。
+              const call: JumpCall = w.lastCall
+              used = true
+              afterCalls.push(call.url)
+              const res = await w.dispatchDefault(call)
+              const body = (await res.json()) as { messages: unknown[] }
+              body.messages = [JSON.parse(JSON.stringify({ ...row45, reply_count: 0, last_reply_at: null })), ...body.messages]
+              return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            },
+            1,
+          )
+          await resync(w)
+          expect(used, 'N14 の準備：取り直しの返事に 45 を入れた').toBe(true)
+          if (process.env.HM_TRACE === '1') {
+            // 切り分けの記録：取り直しの URL・一覧にまぜた結果（45 が入ったか）。
+            console.log(
+              'N14 記録',
+              `seed ${seed}`,
+              '差しこんだ呼び出し',
+              JSON.stringify(afterCalls),
+              'after= の全呼び出し',
+              JSON.stringify(w.queries().filter((q) => q.startsWith('after='))),
+              '描いている行の 43〜47',
+              JSON.stringify(mainIds().filter((id) => id >= 43 && id <= 47)),
+              'cut',
+              cut,
+              'ほかの未読を隠している',
+              reading,
+            )
+          }
+        } else {
+          log.push('取り直し（何も足さない）')
           await resync(w)
         }
         await check(`${i + 1} 手目`)
@@ -800,6 +867,146 @@ describe('くり返し：出来事を乱数で並べて、不変条件 4 つを�
       expect(mainIds().at(-1), '② 一番下へ戻したら、サーバーの一番新しい行まで描かれる').toBe(last)
     }, 120000)
   }
+})
+
+// N15：本流とスレッドの列は、それぞれ別に隠して、別に知らせる。出来事を乱数で並べ、毎回、列ごとに ①（先頭からの続き）・②（落ちない）・③（知らせ）を確かめる。
+describe('くり返し：本流とスレッドの列を乱数で並べて、列ごとに別に隠す（N15）', () => {
+  const STEPS = 14
+  for (const seed of [5, 17, 29]) {
+    it(`seed ${seed}：${STEPS} 手`, async () => {
+      const rand = rng(seed)
+      const { w, mainF, threadF } = await openThreadWorld(60)
+      type Col = { f: typeof mainF; reading: boolean; cut: number | null; drawn: Set<number> }
+      const main: Col = { f: mainF, reading: false, cut: null, drawn: new Set(mainIds()) }
+      const thread: Col = { f: threadF, reading: false, cut: null, drawn: new Set(replyIds()) }
+      const aliveMain = (): number[] => w.base.msgs.filter((m) => m.parent_id === null && (!m.deleted || w.base.liveReplies(m.id).length > 0)).sort((a, b) => a.seq - b.seq).map((m) => m.id)
+      const aliveReplies = (): { id: number; seq: number }[] =>
+        w.base.liveReplies(10).map((m) => ({ id: m.id, seq: m.seq }))
+      const log: string[] = []
+      const check = async (step: string) => {
+        await settleFor(60)
+        const where = `seed ${seed} / ${log.join(' → ')} / ${step}`
+        // 本流：先頭（最初に描いた行）からの続き（cut まで）。
+        const mids = mainIds()
+        const mainAlive = aliveMain()
+        const mainStart = mids[0] ?? 1
+        const mainCut = main.cut
+        expect(mids, `N15 ① 本流が先頭からの続き：${where}`).toEqual(mainAlive.filter((id) => id >= mainStart && (mainCut === null || id <= mainCut)))
+        mids.forEach((id) => main.drawn.add(id))
+        for (const id of main.drawn) {
+          if (mainAlive.includes(id)) {
+            expect(mids, `N2 本流の描いた行が落ちた ${id}：${where}`).toContain(id)
+          }
+        }
+        // スレッドの列：先頭からの続き（cut の返信の seq まで）。
+        const rids = replyIds()
+        const rep = aliveReplies()
+        const cutSeq = thread.cut
+        const startIdx = rep.findIndex((r) => r.id === rids[0])
+        const wantReplies = rep.filter((r, i) => (rids.length === 0 ? false : i >= startIdx) && (cutSeq === null || r.seq <= cutSeq)).map((r) => r.id)
+        expect(rids, `N15 ① スレッドの列が先頭からの続き：${where}`).toEqual(wantReplies)
+        rids.forEach((id) => thread.drawn.add(id))
+        // ③ 知らせは、列ごとに別（片方の出来事で、もう片方の知らせは変わらない）。
+        const mainHidden = main.cut !== null && mainAlive.some((id) => id > (main.cut as number))
+        const threadHidden = thread.cut !== null && rep.some((r) => r.seq > (thread.cut as number))
+        await waitFor(() => expect(noticeBtn(mainF) !== null, `N15 ③ 本流の知らせ：${where}`).toBe(main.reading && mainHidden), { timeout: 3000 })
+        await waitFor(() => expect(noticeBtn(threadF) !== null, `N15 ③ スレッドの列の知らせ：${where}`).toBe(thread.reading && threadHidden), { timeout: 3000 })
+      }
+      await check('初め')
+      for (let i = 0; i < STEPS; i++) {
+        const r = rand()
+        if (r < 0.2) {
+          const seq = nextSeq()
+          log.push(`本流に他人${seq}`)
+          await arriveOther(w, seq)
+        } else if (r < 0.4) {
+          log.push('スレッドに他人の返信')
+          await replyArrives(w)
+        } else if (r < 0.5) {
+          log.push('本流を上へ')
+          if (!main.reading) {
+            humanTo(mainF, 300)
+            main.reading = true
+            main.cut = Math.max(...aliveMain())
+          } else {
+            humanTo(mainF, 200 + Math.floor(rand() * 200))
+          }
+        } else if (r < 0.6) {
+          log.push('スレッドを上へ')
+          if (!thread.reading) {
+            humanTo(threadF, 300)
+            thread.reading = true
+            thread.cut = Math.max(...aliveReplies().map((x) => x.seq))
+          } else {
+            humanTo(threadF, 200 + Math.floor(rand() * 200))
+          }
+        } else if (r < 0.7) {
+          log.push('本流を下へ')
+          humanBottom(mainF)
+          main.reading = false
+          main.cut = null
+        } else if (r < 0.8) {
+          log.push('スレッドを下へ')
+          humanBottom(threadF)
+          thread.reading = false
+          thread.cut = null
+        } else if (r < 0.9) {
+          const btn = noticeBtn(mainF)
+          if (btn === null) {
+            continue
+          }
+          log.push('本流の知らせを押す')
+          fireEvent.click(btn)
+          main.reading = false
+          main.cut = null
+        } else {
+          const btn = noticeBtn(threadF)
+          if (btn === null) {
+            continue
+          }
+          log.push('スレッドの知らせを押す')
+          fireEvent.click(btn)
+          thread.reading = false
+          thread.cut = null
+        }
+        await check(`${i + 1} 手目`)
+      }
+      humanBottom(mainF)
+      humanBottom(threadF)
+      main.reading = false
+      main.cut = null
+      thread.reading = false
+      thread.cut = null
+      log.push('終わりに両方下へ')
+      await check('終わり')
+      expect(mainIds().at(-1), 'N2 本流：一番新しい行まで描かれる').toBe(aliveMain().at(-1))
+      expect(replyIds().at(-1), 'N2 スレッドの列：一番新しい返信まで描かれる').toBe(aliveReplies().at(-1)?.id)
+    }, 120000)
+  }
+})
+
+// Q-526 ①：開いている一覧の新しい側が全部消されて 0 件になっても、古い分がまだあるなら「まだメッセージがありません」にしない。
+describe('0 件になっても古い分があるなら、読み込むボタンを出す（Q-526 ①）', () => {
+  it('開いた最新 50 件が全部ほかの人に消された → 「さらに古いメッセージを読み込む」が出て、「まだメッセージがありません」は出ない', async () => {
+    const { w } = await openMain(80)
+    // 決まりの根拠：F-11「見ている所を保つ」の「古い分」。会話が空なのではなく、まだ読んでいない古い分があるだけ。
+    for (let i = 31; i <= 80; i++) w.base.deleteExt(i)
+    await pushChanged(w)
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: J.OLDER }).length).toBeGreaterThan(0))
+    expect(screen.queryByText(/まだメッセージがありません/)).toBeNull()
+  })
+
+  // 0 件のときは、知っている一番新しい番号の次より前を読む（useMiddleView.ts の loadOlder。Q-526 ①）。
+  // 前は「messages.length === 0 なら何もしない」で、出たボタンを押しても黙って何もしなかった。
+  it('開いた最新 50 件が全部消された → 出てきた「さらに古いメッセージを読み込む」を押すと、古い行が出る', async () => {
+    const { w } = await openMain(80)
+    for (let i = 31; i <= 80; i++) w.base.deleteExt(i)
+    await pushChanged(w)
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: J.OLDER }).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByRole('button', { name: J.OLDER })[0]!)
+    await waitFor(() => expect(mainIds().length).toBeGreaterThan(0), { timeout: 2000 })
+    expect(mainIds().every((id) => id <= 30)).toBe(true)
+  })
 })
 
 // PR 前のレビューの指摘 1：新着の「ここから未読」の線は、届いた時には決めず、描いたあとの位置で決める（Q-463・K3b）。
