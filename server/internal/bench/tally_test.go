@@ -321,3 +321,76 @@ func TestTally_ConcurrentAddAndSummary(t *testing.T) {
 		t.Fatalf("OK = %d", s.OK)
 	}
 }
+
+// ---- V10・Z7（Q-574）：Tally.AddSince(window, origin, done, status, err) ----
+// 温まりかどうかは window（その回の打つはずの時刻 planned）で決め、速さは origin（前の操作が終わった時刻）から done まで。
+// Add(planned, done, …) は AddSince(planned, planned, done, …) と同じ。
+
+// 温まりの境目：window が start+warmup ちょうどなら数える・1ns 前なら数えない。origin は境目に関係しない（Z7：2 つの時系列）。
+func TestTally_AddSince_V10_WindowDecidesWarmupOriginDecidesLatency(t *testing.T) {
+	const lat = int64(7 * ms)
+	cases := []struct {
+		name       string
+		window     int64
+		origin     int64
+		wantCounts bool
+	}{
+		{"window がちょうど境目・origin は同じ", warmEnd(), warmEnd(), true},
+		{"window が境目の 1ns 前・origin は同じ", warmEnd() - 1, warmEnd() - 1, false},
+		// 時系列 1：window は温まりの中・origin は温まりのあと（origin だけで決めると数えてしまう）
+		{"window が温まりの中・origin が温まりのあと", warmEnd() - 1, warmEnd() + int64(2*ms), false},
+		// 時系列 2：window は温まりのあと・origin は温まりの中（origin だけで決めると数えない）
+		{"window が温まりのあと・origin が温まりの中", warmEnd(), warmEnd() - int64(3*ms), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tl := NewTally(at(tallyStart), tallyWarmup, okStatus)
+			done := max(c.window, c.origin) + lat
+			tl.AddSince(at(c.window), at(c.origin), at(done), okStatus, nil)
+			s := tl.Summary()
+			if c.wantCounts {
+				if s.OK != 1 {
+					t.Fatalf("数えるはずが OK=%d", s.OK)
+				}
+				want := done - c.origin
+				if int64(s.P50) != want || int64(s.Max) != want {
+					t.Errorf("速さは done - origin = %d のはずが P50 %d・Max %d（done - window ではない）", want, int64(s.P50), int64(s.Max))
+				}
+			} else if s.OK != 0 || s.Failed != 0 || len(s.Others) != 0 {
+				t.Fatalf("温まりなのでどの数にも入らないはずが %+v", s)
+			}
+		})
+	}
+}
+
+// 失敗・期待しない返事も、window で温まりを決める。
+func TestTally_AddSince_V10_FailureAndOthersFollowWindow(t *testing.T) {
+	tl := NewTally(at(tallyStart), tallyWarmup, okStatus)
+	// 温まり（window が 1ns 前）：失敗も期待しない返事も数えない。
+	tl.AddSince(at(warmEnd()-1), at(warmEnd()+int64(ms)), at(warmEnd()+int64(2*ms)), 0, errors.New("x"))
+	tl.AddSince(at(warmEnd()-1), at(warmEnd()-1), at(warmEnd()+int64(2*ms)), 500, nil)
+	if s := tl.Summary(); s.Failed != 0 || len(s.Others) != 0 {
+		t.Fatalf("温まりの失敗・返事を数えた: %+v", s)
+	}
+	// 境目ちょうど：数える。
+	tl.AddSince(at(warmEnd()), at(warmEnd()-int64(ms)), at(warmEnd()+int64(2*ms)), 0, errors.New("x"))
+	tl.AddSince(at(warmEnd()), at(warmEnd()), at(warmEnd()+int64(2*ms)), 500, nil)
+	if s := tl.Summary(); s.Failed != 1 || s.Others[500] != 1 {
+		t.Fatalf("境目ちょうどの失敗 1・500 が 1 のはずが %+v", s)
+	}
+}
+
+// Add は AddSince(planned, planned, …) と同じ。
+func TestTally_AddSince_V10_AddIsAddSinceWithPlannedTwice(t *testing.T) {
+	a := NewTally(at(tallyStart), tallyWarmup, okStatus)
+	b := NewTally(at(tallyStart), tallyWarmup, okStatus)
+	for i := int64(0); i < 20; i++ {
+		planned := warmEnd() - 5 + i
+		done := planned + (i+1)*int64(ms)
+		a.Add(at(planned), at(done), okStatus, nil)
+		b.AddSince(at(planned), at(planned), at(done), okStatus, nil)
+	}
+	if sa, sb := a.Summary(), b.Summary(); sa.OK != sb.OK || sa.P50 != sb.P50 || sa.P95 != sb.P95 || sa.Max != sb.Max {
+		t.Fatalf("Add と AddSince(planned, planned) が違う: %+v / %+v", sa, sb)
+	}
+}

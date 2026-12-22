@@ -32,7 +32,8 @@ func sampleLocks(ctx context.Context, pool *pgxpool.Pool) LockStats {
 			`SELECT count(*) FILTER (WHERE wait_event_type = 'Lock'),
 			        count(*) FILTER (WHERE state <> 'idle')
 			   FROM pg_stat_activity
-			  WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`).
+			  WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'
+			    AND application_name <> $1`, ToolAppName).
 			Scan(&waiting, &active)
 		if err != nil {
 			continue

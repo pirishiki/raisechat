@@ -25,8 +25,10 @@ type Result struct {
 	Lines      []Line
 	Locks      *LockStats
 	Extra      map[string]any
-	Started    time.Time
-	Finished   time.Time
+	// Files は、result.json・summary.md のほかに同じフォルダーへ書くファイル（名前 → 中身。S2・S7・S8 の 1 秒ごとの様子など）。
+	Files    map[string][]byte
+	Started  time.Time
+	Finished time.Time
 }
 
 type jsonLine struct {
@@ -44,6 +46,13 @@ type jsonLine struct {
 
 // Write は、dir に result.json と summary.md を書く。
 func (r Result) Write(dir string) error {
+	// 名前を全部確かめてから書き始める（断ったときに、半端なフォルダーを残さないため。V14）。
+	for name := range r.Files {
+		// 名前はフォルダーの中の 1 つのファイルだけ（道の区切り・上のフォルダー・決まったファイルの上書きは断る）。
+		if name == "" || filepath.Base(name) != name || name == "." || name == ".." || name == "result.json" || name == "summary.md" {
+			return fmt.Errorf("結果のファイルの名前 %q は使えません", name)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -61,6 +70,11 @@ func (r Result) Write(dir string) error {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "result.json"), b, 0o644); err != nil {
 		return err
+	}
+	for name, body := range r.Files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(filepath.Join(dir, "summary.md"), []byte(r.Markdown()), 0o644)
 }

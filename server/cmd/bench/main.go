@@ -47,17 +47,17 @@ func main() {
 	flag.StringVar(&o.bin, "bin", filepath.Join(os.TempDir(), "raisechat-bench"), "組み立てたサーバーの exe を置くフォルダー")
 	flag.StringVar(&o.scale, "scale", "normal", "種データの規模（normal＝50 人・max＝200 人）")
 	flag.Int64Var(&o.seed, "seed", 1, "種データの形を決める数（同じなら同じ形）")
-	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1・s2・s3・s4・s5・s6 をカンマでつなぐ。s5＝返信の送信・s6＝リアクションが続く中の送信。既定には入れない）")
+	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1〜s8 をカンマでつなぐ。s5＝返信の送信・s6＝リアクションが続く中の送信・s7＝一覧の波・s8＝つなぎ直しの波は既定に入れない。s2・s7・s8 は 1 つの種で 1 回だけ・1 回の実行に 1 つだけ＝Q-572）")
 	flag.IntVar(&o.reacts, "reacts", 10, "S6 の、全体で 1 秒に打つリアクションの回数")
-	flag.IntVar(&o.jitter, "jitter", 200, "S2 で、知らせを受けてから未読を読み直すまでずらす幅（整数の ms。0 でずらさない。0 か 2〜1000。Q-454）")
+	flag.IntVar(&o.jitter, "jitter", 200, "S2・S7・S8 で、知らせを受けてから未読を読み直すまでずらす幅（整数の ms。0 でずらさない。0 か 2〜1000。Q-454）")
 	flag.StringVar(&o.senders, "senders", "1,10,50", "S1 の送る人の数")
-	flag.StringVar(&o.tabs, "tabs", "1,3", "S2 の 1 人のタブの数")
+	flag.StringVar(&o.tabs, "tabs", "3", "S2・S7・S8 の 1 人のタブの数（1 つだけ。1 タブと 3 タブをくらべるときは、種をまき直して 2 回動かす。Q-572）")
 	flag.StringVar(&o.wsCounts, "ws", "50,200,600", "S4 の /ws の本数")
 	flag.StringVar(&o.only, "only", "", "S3 で、名前にこの文字を含む受け口だけを測る")
 	flag.IntVar(&o.conns, "conns", db.DefaultMaxConns, "サーバーの DB の接続の数（既定はサーバーの既定と同じ。Q-389・Q-398）")
 	flag.IntVar(&o.procs, "procs", 1, "サーバーの GOMAXPROCS（本番に寄せるなら 1）")
 	flag.DurationVar(&o.delay, "delay", 0, "DB・Redis までの片道の遅れ（例：1ms・5ms）")
-	flag.DurationVar(&o.duration, "duration", 30*time.Second, "S1・S2・S5・S6 の長さ")
+	flag.DurationVar(&o.duration, "duration", 30*time.Second, "S1・S2・S5〜S8 の長さ")
 	flag.DurationVar(&o.hold, "hold", 30*time.Second, "S4 で線を保つ長さ")
 	flag.StringVar(&o.listen, "listen", "127.0.0.1:8095", "子のサーバーの待ち受け")
 	flag.Parse()
@@ -75,7 +75,7 @@ func main() {
 }
 
 // knownSteps は、-do に書ける手順の名前。
-var knownSteps = map[string]bool{"seed": true, "s1": true, "s2": true, "s3": true, "s4": true, "s5": true, "s6": true}
+var knownSteps = map[string]bool{"seed": true, "s1": true, "s2": true, "s3": true, "s4": true, "s5": true, "s6": true, "s7": true, "s8": true}
 
 // seedFile は、種まきの結果のファイル（seed.json）の中身。条件をそろえて比べるため、規模と種の数も書く。
 type seedFile struct {
@@ -94,12 +94,18 @@ func validate(o options) (map[string]bool, error) {
 		return nil, err
 	}
 	steps := map[string]bool{}
+	var list []string
 	for _, s := range strings.Split(o.do, ",") {
 		s = strings.TrimSpace(s)
 		if !knownSteps[s] {
-			return nil, fmt.Errorf("-do に知らない手順 %q があります（seed・s1・s2・s3・s4・s5・s6 をカンマでつなぐ）", s)
+			return nil, fmt.Errorf("-do に知らない手順 %q があります（seed・s1〜s8 をカンマでつなぐ）", s)
 		}
 		steps[s] = true
+		list = append(list, s)
+	}
+	// 種の既読を書きかえる回（s2・s7・s8）は、1 回の実行で 1 つだけ（表 H・Q-572）。
+	if err := bench.CheckWaveDo(list); err != nil {
+		return nil, err
 	}
 	if o.scale != "normal" && o.scale != "max" {
 		return nil, fmt.Errorf("-scale は normal か max にしてください（%q）", o.scale)
@@ -108,6 +114,11 @@ func validate(o options) (map[string]bool, error) {
 		if _, err := ints(f.v); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.name, err)
 		}
+	}
+	// -tabs に 2 つ以上の数があると、2 回目が使った種を測る（表 H・Q-572）。s2・s7・s8 を測らないときも確かめる
+	// （-reacts と同じく、あとで足したときに初めて知ることがないように）。
+	if tabs, _ := ints(o.tabs); len(tabs) != 1 {
+		return nil, fmt.Errorf("-tabs は 1 つの数にしてください（%q。1 タブと 3 タブをくらべるときは、種をまき直して 2 回動かす。Q-572）", o.tabs)
 	}
 	if o.conns <= 0 || o.procs <= 0 {
 		return nil, errors.New("-conns と -procs は 1 以上にしてください")
@@ -167,6 +178,12 @@ func run(ctx context.Context, o options) error {
 	// seed.json が、いまの DB の種と同じかを確かめる（別の回の seed.json で、ない人の札を打たないため）。
 	if err := checkSeedMatches(ctx, o.dbURL, sf.Seeded); err != nil {
 		return err
+	}
+	// 種の既読を書きかえる回（s2・s7・s8）は、まだ使っていない種でだけ測る（表 H・K13）。
+	if wave := waveStep(steps); wave != "" {
+		if err := bench.CheckSeedUnused(o.out); err != nil {
+			return err
+		}
 	}
 	// 送る人の数を使う手順（S1・S5・S6）は、種の人数より多くは選べない（測る前に断る。L-65 で S5・S6 を足した）。
 	if steps["s1"] || steps["s5"] || steps["s6"] {
@@ -342,17 +359,22 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 	defer child.Stop()
 	childStarted := time.Now()
 
-	pool, err := db.Open(ctx, o.dbURL)
+	// 道具のつなぎには名前を付け、DB の様子・鍵の見張りから除く（子のサーバーのつなぎは変えない＝7.1。V12）。
+	toolURL, err := bench.ToolDBURL(o.dbURL)
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(ctx, toolURL)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	env := bench.Env{Client: bench.NewClient("http://" + o.listen), Seed: sf.Seeded, Pool: pool, Child: child}
+	env := bench.Env{Client: bench.NewClient("http://" + o.listen), Seed: sf.Seeded, Pool: pool, Child: child, LogPath: logPath}
 
 	// 条件（7.5）：毎回同じ条件かを見られるように、規模・種・コミット・その回の前の DB の中身も書く。
 	base := map[string]string{
 		"規模": sf.Scale, "種の数": strconv.FormatInt(sf.Seed, 10), "種の人数": strconv.Itoa(len(sf.Seeded.People)),
-		"DB の接続": strconv.Itoa(o.conns), "GOMAXPROCS": strconv.Itoa(o.procs),
+		"DB の接続": strconv.Itoa(o.conns), "GOMAXPROCS": strconv.Itoa(o.procs), "道具の GOMAXPROCS": strconv.Itoa(runtime.GOMAXPROCS(0)),
 		"片道の遅れ": o.delay.String(), "Go の版": runtime.Version(), "この PC の CPU": strconv.Itoa(runtime.NumCPU()),
 		"コミット": commitID(ctx), "サーバーの作り": buildNote,
 		"片づけ": "添付の片づけ（1 分ごと）は、どの回とも重なる（本番と同じ）。ほかの片づけは子の起動の直後に 1 回",
@@ -427,11 +449,6 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 			list = append(list, step{fmt.Sprintf("s1-senders%d", k), func(c context.Context) (bench.Result, error) { return bench.S1(c, env, k, o.duration) }})
 		}
 	}
-	if steps["s2"] {
-		for _, t := range tabs {
-			list = append(list, step{fmt.Sprintf("s2-tabs%d", t), func(c context.Context) (bench.Result, error) { return bench.S2(c, env, t, o.duration, o.jitter) }})
-		}
-	}
 	if steps["s5"] {
 		for _, k := range senders {
 			list = append(list, step{fmt.Sprintf("s5-reply-senders%d", k), func(c context.Context) (bench.Result, error) { return bench.S5(c, env, k, o.duration) }})
@@ -449,6 +466,18 @@ func measure(ctx context.Context, o options, sf seedFile, steps map[string]bool)
 		for _, n := range wsCounts {
 			list = append(list, step{fmt.Sprintf("s4-ws%d", n), func(c context.Context) (bench.Result, error) { return bench.S4(c, env, n, o.hold) }})
 		}
+	}
+	// 種の既読を書きかえる回は、書いた順にかかわらず、ほかの回を全部測ったあと（表 H・Q-572）。-tabs は 1 つだけ（validate）。
+	waves := map[string]func(context.Context, bench.Env, int, time.Duration, int) (bench.Result, error){"s2": bench.S2, "s7": bench.S7, "s8": bench.S8}
+	if wave := waveStep(steps); wave != "" {
+		run, t := waves[wave], tabs[0]
+		list = append(list, step{fmt.Sprintf("%s-tabs%d", wave, t), func(c context.Context) (bench.Result, error) {
+			// 種を書きかえ始める前に「使った」と書く（途中で止めた・落ちたときも、使った種で測り直さないように。表 H）。
+			if err := bench.MarkSeedUsed(o.out, wave); err != nil {
+				return bench.Result{}, err
+			}
+			return run(c, env, t, o.duration, o.jitter)
+		}})
 	}
 	for _, s := range list {
 		if err := do(s.name, s.f); err != nil {
@@ -537,10 +566,20 @@ func needsMeasure(steps map[string]bool) bool {
 	return false
 }
 
-// addStepConds は、回ごとに足す条件（DB 設計書 7.7 の表 3 の最後の行）。S2 の回（名前が s2- で始まる）だけ、
-// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454）。r.Conditions は main がまとめて入れるので、S2 の中では書かない。
+// addStepConds は、回ごとに足す条件（DB 設計書 7.7 の表 3 の最後の行）。S2・S7・S8 の回（名前が s2-・s7-・s8- で始まる）だけ、
+// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454。S7・S8 も同じ未読のまねを使う＝L-70）。r.Conditions は main がまとめて入れるので、回の中では書かない。
 func addStepConds(conds map[string]string, name string, o options) {
-	if strings.HasPrefix(name, "s2-") {
+	if strings.HasPrefix(name, "s2-") || strings.HasPrefix(name, "s7-") || strings.HasPrefix(name, "s8-") {
 		conds["未読の揺らし（ms）"] = strconv.Itoa(o.jitter)
 	}
+}
+
+// waveStep は、-do に入っている、種の既読を書きかえる回（s2・s7・s8）の名前（なければ空。validate で 1 つだけにしてある）。
+func waveStep(steps map[string]bool) string {
+	for _, w := range []string{"s2", "s7", "s8"} {
+		if steps[w] {
+			return w
+		}
+	}
+	return ""
 }

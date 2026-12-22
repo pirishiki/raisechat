@@ -19,3 +19,6 @@ Thumbs.db
 
 # 速さを測った結果（DB 設計書の 7.5。手元の PC の数字なので入れない。まとめは 7.6 に書く）
 server/bench-results/
+
+# Windows で go build したときにできる実行ファイル（リポジトリに入れない。L-70 で 24MB の bench.exe を入れかけた）
+*.exe

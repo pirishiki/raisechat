@@ -101,7 +101,7 @@ func k2Rows() []k2Row {
 	return rows
 }
 
-// k2Stopped は、openS2Tabs の fetch が countS2Read に渡す stopped と同じ決まり（設計書の表 1 の前提）：
+// k2Stopped は、waveTabs の部品の読み（L-70 より前は openS2Tabs の fetch）が countS2Read に渡す stopped と同じ決まり（設計書の表 1 の前提）：
 // 止める合図が出ていて、失敗の原因がその合図（errors.Is(err, context.Canceled)）。
 // 写しがずれないように、本体の s2Stopped を、止める合図の出た ctx・出ていない ctx で呼ぶ。
 func k2Stopped(row k2Row) bool {
