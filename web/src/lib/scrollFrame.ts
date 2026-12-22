@@ -12,8 +12,6 @@ export const LOAD_NEAR_PX = 80
 export const MIN_FIX_PX = 1
 // 自分のでない scroll が止まってから、動きが終わったとみなすまで（Q-469）。
 export const MOTION_IDLE_MS = 400
-// 端に寄った scroll を、人の入力のすぐあとと読む時間（クランプの見分け）。
-export const INPUT_RECENT_MS = 1000
 // 早く鳴ったタイマーを置き直す時の下限。
 export const TIMER_MIN_MS = 4
 // スクロールを起こす入力のあと、scroll が来なければ待ちを解くまで（Q-476）。
@@ -42,6 +40,22 @@ export function fromTop(frame: HTMLElement): number {
 
 export function atBottom(frame: HTMLElement): boolean {
   return fromBottom(frame) <= AT_BOTTOM_PX
+}
+
+// 操作を受けた要素から枠までの間に、まだ下へ動ける別のスクロールする物（編集中の長い文の欄など）があるか（Q-532）。
+// あれば、その操作はその物を動かすので、枠の「一番下で下へ」にはしない。読むのは枠の中の別の物の位置だけ（枠は読まない）。
+export function innerCanScrollDown(frame: HTMLElement, target: EventTarget | null): boolean {
+  let el = target instanceof Element ? target : null
+  while (el !== null && el !== frame) {
+    if (el instanceof HTMLElement && el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
+      const oy = getComputedStyle(el).overflowY
+      if (oy === 'auto' || oy === 'scroll' || el instanceof HTMLTextAreaElement) {
+        return true
+      }
+    }
+    el = el.parentElement
+  }
+  return false
 }
 
 // 見える要素か（部品に選ぶ・「消えた」の見分けの両方でこれを使う）。

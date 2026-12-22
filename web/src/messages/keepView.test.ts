@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createFakeClock, createFakeFrame, installFakeLayout, uniformRows, type FakeClock, type FakeFrame, type RowSpec } from '../test/fakeFrame.ts'
-import { INPUT_HOLD_MS, INPUT_RECENT_MS, MIN_FIX_PX, MOTION_IDLE_MS, TIMER_MIN_MS, pickPart } from '../lib/scrollFrame.ts'
+import { INPUT_HOLD_MS, MIN_FIX_PX, MOTION_IDLE_MS, TIMER_MIN_MS, pickPart } from '../lib/scrollFrame.ts'
 import { createKeepView } from './keepView.ts'
+
+// 前は「入力から 1 秒以内の端の scroll は人の動き」と読んでいた（今は Q-523 で、入力のすぐあとでもクランプと読む）。
+// 下のテストで「入力から十分たってから」の形を作るのに、その長さを使う。
+const INPUT_RECENT_MS = 1000
 
 // 見ている所を保つしくみ（messages/keepView.ts。K5・K4・K6）のテスト。React に頼らない作りなので、偽の枠・偽の時計の上で全部動かす。
 //
@@ -18,7 +22,7 @@ import { createKeepView } from './keepView.ts'
 //     だから「待ちの間に中身が変わった」場合、待ちが終わっても戻さない。このテストは待ちの間・終わったあとの「書き込みの本数 0」だけを確かめ、
 //     見ていた物の最後の位置は確かめない（作る側が別の読みなら、ここを足す前に仕様を直す）。
 //  3. 時間の端（MOTION_IDLE_MS・INPUT_HOLD_MS の ちょうど）は「今 ≥ holdUntil で待ちが終わる」（a-v25 の canWrite の書き方どおり）。
-//  4. INPUT_RECENT_MS ちょうど（1000ms）は、仕様が「以内」とだけ書いて含むか決めていないので、テストにしない（it.todo）。999 は人・1001 はクランプ。
+//  4. 入力からの時間では、クランプか人かを分けない（Q-523）。999ms でも 1001ms でもクランプ。
 //  5. keepRow(id, how, 'press')・followBottom('press') で、頼みが置かれる前に待ちを解く（ownAction）ので、press は待ちの間でもその場で出る。
 //  6. 頼みの {row} で行が今の一覧（hasRow）にあるが DOM にまだない時は、DOM に現れた次の settle() で出す（手順 2）。
 //  7. 隠れた枠に対する書き込み（toBottom など）は scrollTop に書く試み自体は起きてよい（偽の枠は効かせず、writes には記録する）。「書かない」は確かめない。
@@ -984,7 +988,7 @@ describe('3. 境目', () => {
     })
   })
 
-  describe('INPUT_RECENT_MS（1000）：端にちょうど止まった scroll を、クランプか人かに分ける', () => {
+  describe('Q-523：端にちょうど止まった scroll は、人の入力のすぐあとでもクランプと読む', () => {
     // 一番上の端までの scroll：入力のない scroll が端にちょうど止まり、scrollHeight が rec より小さい形（中身が縮んで寄せられた）を作る。
     function clampScene(inputAgoMs: number): Env {
       const e = makeEnv({ rows: [{ id: 1, spec: 400 }, ...uniformRows(20, 100).slice(1)] })
@@ -997,11 +1001,11 @@ describe('3. 境目', () => {
       return e
     }
 
-    it('入力の 999ms あと：人の動きとみなす（待ちを延ばす）', () => {
+    it('入力の 999ms あと：クランプとみなす（待ちを延ばさない。Q-523）', () => {
       const e = clampScene(999)
       e.fake.clamp()
       e.fake.flushScroll()
-      expect(e.kv.inHold()).toBe(true)
+      expect(e.kv.inHold()).toBe(false)
     })
 
     it('入力の 1001ms あと：クランプとみなす（待ちを延ばさない）', () => {
@@ -1011,7 +1015,6 @@ describe('3. 境目', () => {
       expect(e.kv.inHold()).toBe(false)
     })
 
-    it.todo('入力のちょうど 1000ms あと：仕様は「INPUT_RECENT_MS 以内」とだけ書き、1000 ちょうどを含むか決めていない。作る側が決めたら足す')
   })
 
   describe('MIN_FIX_PX（1）：戻す差が 1 未満なら書かない', () => {
@@ -1448,19 +1451,21 @@ describe('4. fixlist の番号ごと', () => {
       expect(e.kv.following()).toBe(false)
     })
 
-    it('rec も残る：中身が元に戻ると、縮む前に見ていた行 8 の −70（730px 上）へ戻る', () => {
+    it('Q-525 A：中身が元に戻っても、縮む前の所（行 8 の −70・730px 上）へは戻らず、寄せられた所（行 8 の今の位置）を保つ', () => {
       const e = shrinkToFit()
       e.fake.clamp()
       e.fake.flushScroll()
       e.kv.settle()
+      const top8 = e.fake.topOf(row(e, 8))
       for (let id = 1; id <= 20; id += 1) {
         if (id !== 8) {
           e.fake.setHeight(row(e, id), 100)
         }
       }
       e.kv.settle()
-      expect(e.fake.topOf(row(e, 8))).toBeCloseTo(-70, 0)
-      expect(e.fake.fromBottom()).toBeCloseTo(730, 0)
+      expect(e.fake.topOf(row(e, 8)), '寄せられた所で見えていた行 8 は、同じ所のまま').toBeCloseTo(top8, 0)
+      expect(e.fake.fromBottom(), '縮む前の 730px 上へは戻らない').not.toBeCloseTo(730, 0)
+      expect(e.kv.following(), '人が動かすまで「ついていく」にしない').toBe(false)
     })
 
     it('人が一番下まで手で動かした場合（入力あり）は、これまでどおり「ついていく」になる', () => {
@@ -1785,5 +1790,123 @@ describe('本物のアプリで見つけたもの：古い分のボタンの行�
     e.fake.flushScroll()
     e.clock.advance(1000)
     expect(e.fake.topOf(first)).toBeCloseTo(before, 0)
+  })
+})
+
+// ---- PR ②の前のレビューで見つけたもの（12-22）----
+describe('寄せられたあとの、人が一番下へ行く操作（Q-525・Q-532）', () => {
+  // 行 8 だけ残して全部縮め、一番下へ寄せられた形（S10 と同じ）。寄せられた所で覚えている。
+  function pushedAtBottom(): Env {
+    const e = sMem()
+    run(e, 1000 + 100)
+    for (let id = 1; id <= 20; id += 1) {
+      if (id !== 8) {
+        e.fake.setHeight(row(e, id), 0)
+      }
+    }
+    expect(e.fake.clamp(), '準備：寄せられる').toBe(true)
+    e.fake.flushScroll()
+    e.kv.settle()
+    expect(e.kv.following(), '準備：覚えている').toBe(false)
+    run(e, 1000)
+    return e
+  }
+  // 上の端で寄せられた形。中身は縮んだまま。
+  function clampedAtTop(): Env {
+    const e = makeEnv({ rows: [{ id: 1, spec: 400 }, ...uniformRows(20, 100).slice(1)] })
+    human(e, 1550)
+    run(e, MOTION_IDLE_MS + 1000 + 100)
+    shrinkBelow(e)
+    e.fake.clamp()
+    e.fake.flushScroll()
+    e.kv.settle()
+    expect(e.kv.following(), '準備：覚えている').toBe(false)
+    run(e, 1000)
+    resetCounts(e)
+    return e
+  }
+  // ys：触れている指の高さ（2 つなら 2 本指）。
+  function touchAt(e: Env, type: 'touchstart' | 'touchmove', ...ys: number[]): void {
+    const ev = new Event(type, { bubbles: true })
+    Object.assign(ev, { touches: ys.map((clientY) => ({ clientY })) })
+    e.fake.frame.dispatchEvent(ev)
+  }
+
+  it('上の端で寄せられたあと、End を 1 回押して一番下へ着いた：クランプと読まず「ついていく」になる', () => {
+    const e = clampedAtTop()
+    key(e, 'End')
+    e.fake.userScrollTo(0)
+    e.fake.flushScroll()
+    e.kv.settle()
+    expect(e.kv.following(), '人が一番下へ行った').toBe(true)
+  })
+
+  it('上の端で寄せられたあと、スクロールバーの溝を押して一番下へ着いた（待ちなし）：人の動きを書き戻さない', () => {
+    const e = clampedAtTop()
+    pointer(e, 'pointerdown')
+    e.fake.userScrollTo(0)
+    e.fake.flushScroll()
+    e.kv.settle()
+    expect(e.fake.writes, '人の動きを書き戻さない').toEqual([])
+    expect(e.fake.fromBottom(), '一番下のまま').toBeLessThanOrEqual(0.5)
+    expect(e.kv.following()).toBe(true)
+  })
+
+  it('寄せられて一番下にいる間に、指を上へ動かした（下へ進めようとした）：一番下に着いた（Q-532）', () => {
+    const e = pushedAtBottom()
+    touchAt(e, 'touchstart', 300)
+    touchAt(e, 'touchmove', 200)
+    expect(e.kv.following()).toBe(true)
+  })
+
+  it('寄せられて一番下にいる間に、指を下へ動かした（上へ戻ろうとした）：着いたにしない', () => {
+    const e = pushedAtBottom()
+    touchAt(e, 'touchstart', 200)
+    touchAt(e, 'touchmove', 300)
+    expect(e.kv.following()).toBe(false)
+  })
+
+  it('寄せられて一番下にいる間に、指が少しだけ（10px 未満）上へぶれた：着いたにしない（上へ戻ろうとした出だしのぶれ）', () => {
+    const e = pushedAtBottom()
+    touchAt(e, 'touchstart', 300)
+    touchAt(e, 'touchmove', 295)
+    expect(e.kv.following()).toBe(false)
+  })
+
+  it('寄せられて一番下にいる間に、2 本指で動かした（ピンチ）：向きを読まず、着いたにしない', () => {
+    const e = pushedAtBottom()
+    touchAt(e, 'touchstart', 300, 400)
+    touchAt(e, 'touchmove', 200, 450)
+    expect(e.kv.following()).toBe(false)
+  })
+
+  it('寄せられて一番下にいる間に、スクロールバー（枠そのもの）をマウスで押した：一番下に着いた（Q-532。つまみを引く間は pointermove が来ないので押した時に決める）', () => {
+    const e = pushedAtBottom()
+    pointer(e, 'pointerdown')
+    expect(e.kv.following()).toBe(true)
+  })
+
+  it('寄せられて一番下にいる間に、行の中をマウスで押した（文を選ぶなど）：着いたにしない', () => {
+    const e = pushedAtBottom()
+    pointer(e, 'pointerdown', { onFrame: false })
+    expect(e.kv.following()).toBe(false)
+  })
+
+  it('寄せられて一番下にいる間に、まだ下へ動ける編集の欄の上でホイールを下へ回した：枠の操作ではないので着いたにしない', () => {
+    const e = pushedAtBottom()
+    const box = document.createElement('textarea')
+    // 高さ 0 の要素として中身の一番下に置く（行の高さを変えないため）。
+    box.dataset.h = '0'
+    e.fake.body.appendChild(box)
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 300 })
+    Object.defineProperty(box, 'clientHeight', { configurable: true, value: 100 })
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 0 })
+    box.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true }))
+    expect(e.kv.following()).toBe(false)
+    // 欄が一番下まで動いたあとなら、枠の操作になる。
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 200 })
+    run(e, 1000)
+    box.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true }))
+    expect(e.kv.following()).toBe(true)
   })
 })

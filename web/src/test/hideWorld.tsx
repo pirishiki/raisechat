@@ -238,8 +238,9 @@ export async function openMiddle(count = 150, at = 75): Promise<{ w: JumpWorld; 
 
 // スレッドの列：本流は 1〜30（親 10 は太郎）、親 10 に返信 1〜30 件（次郎）。
 export const THREAD_PARENT = 10
-export async function openThreadWorld(replies = 30): Promise<{ w: JumpWorld; mainF: FakeFrame; threadF: FakeFrame }> {
+export async function openThreadWorld(replies = 30, prepare?: (w: JumpWorld) => void): Promise<{ w: JumpWorld; mainF: FakeFrame; threadF: FakeFrame }> {
   const w = makeJumpWorld({ count: 30 })
+  prepare?.(w)
   for (let i = 1; i <= replies; i++) {
     w.base.msgs.push(rep(1000 + i, THREAD_PARENT))
   }
