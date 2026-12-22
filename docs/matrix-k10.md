@@ -3,7 +3,7 @@
 この文書は、F-11「上を読んでいる間の新着（K10）」の決まりが、どの状態でどの出来事が起きても守られるかを、1 マス 1 本のテストにするための表です。
 
 - 決まりの本体は機能定義書（features.md）の F-11「上を読んでいる間の新着（K10）」と「見ている所を保つ」です。この文書は決まりを書き直さず、名前で指します。
-- テストは `web/src/test/hideMatrix.tsx`（表のデータと手順）と `web/src/hideNotice.pane.test.tsx`（全マスのテスト）にあります。
+- テストは `web/src/test/hideMatrixTable.ts`（表のデータ）・`web/src/test/hideMatrix.tsx`（手順）・`web/src/hideMatrix.s*.pane.test.tsx`（状態ごとに分けた全マスのテスト。Q-508）・`web/src/hideNotice.pane.test.tsx`（表の形と、順番を混ぜるテスト）にあります。`web/src/hideMatrix.layoutCheck.pane.test.tsx` は、テストの道具「偽の枠」が高さを覚えても答えが変わらないことを、S3・S10・S13 の 8 つの出来事の列で確かめます（L-102・Q-539）。
 - 後回しの記録 L-83（要件定義書）の分を足すときに、この文書を作りました（Q-502・Q-505〜Q-507）。
 
 ## 0. 作りの決まり・守る決まり・前提の事実

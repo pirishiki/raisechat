@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { createFakeClock, createFakeFrame, installFakeLayout, uniformRows, type FakeFrame } from './fakeFrame.ts'
+import {
+  createFakeClock,
+  createFakeFrame,
+  installFakeLayout,
+  layoutMismatchCount,
+  poisonHeightForTest,
+  setLayoutCheckForTest,
+  uniformRows,
+  type FakeFrame,
+} from './fakeFrame.ts'
 
 // 偽の枠の道具（test/fakeFrame.ts）そのものの正しさを、数え方が合っているかで確かめる。
 // 道具がまちがっていると、そのあとの keepView のテストが「作るものの誤り」と「道具の誤り」の見分けがつかなくなるため、先に確かめる。
@@ -241,6 +250,144 @@ describe('隠れる・出る・隠れた要素', () => {
     expect(other.getBoundingClientRect().height).toBe(0)
     expect(other.getClientRects()).toHaveLength(0)
     other.remove()
+  })
+})
+
+// L-102：高さを覚える形にしたので、覚えたあとに DOM が変わったら、次に読んだ時（同じ同期の中でも）新しい高さになるか。
+// どれも「1 回読んで覚えさせる → 変える → すぐ読む」。変わる種類ごとに 1 本。
+describe('高さの覚え（L-102）：変わったら、すぐ次の読みで新しい高さ', () => {
+  it('行を足す・消す・入れかえる', () => {
+    const f = setup({ rows: uniformRows(5, 100) })
+    expect(f.frame.scrollHeight).toBe(500)
+    f.addRow(6, 100)
+    expect(f.frame.scrollHeight).toBe(600)
+    f.removeEl(f.rowEl(1)!)
+    expect(f.frame.scrollHeight).toBe(500)
+    const other = document.createElement('div')
+    other.dataset.h = '300'
+    expect(f.topOf(f.rowEl(3)!)).toBe(f.topOf(f.rowEl(2)!) + 100)
+    f.rowEl(2)!.replaceWith(other)
+    expect(f.frame.scrollHeight).toBe(700)
+    expect(f.topOf(f.rowEl(3)!) - f.topOf(other)).toBe(300)
+  })
+
+  it('display:none・hidden・position:absolute の付け外し', () => {
+    const f = setup({ rows: uniformRows(10, 100) })
+    const row = f.rowEl(4)!
+    expect(f.frame.scrollHeight).toBe(1000)
+    row.style.display = 'none'
+    expect(f.frame.scrollHeight).toBe(900)
+    row.style.display = ''
+    expect(f.frame.scrollHeight).toBe(1000)
+    row.hidden = true
+    expect(f.frame.scrollHeight).toBe(900)
+    row.hidden = false
+    expect(f.frame.scrollHeight).toBe(1000)
+    row.style.position = 'absolute'
+    expect(f.frame.scrollHeight).toBe(900)
+    row.style.position = ''
+    expect(f.frame.scrollHeight).toBe(1000)
+  })
+
+  it('深い葉の data-h・data-pad・data-flow の変化（行の高さも、下の行の位置も変わる）', () => {
+    const f = setup({ rows: [{ id: 1, spec: { parts: [60, 90] } }, ...uniformRows(6, 100).slice(1)] })
+    const row = f.rowEl(1)!
+    const parts = Array.from(row.children) as HTMLElement[]
+    expect(row.getBoundingClientRect().height).toBe(150)
+    expect(f.topOf(f.rowEl(2)!) - f.topOf(row)).toBe(150)
+    parts[1].dataset.h = '190'
+    expect(row.getBoundingClientRect().height).toBe(250)
+    // 一番下が原点なので、行 1 が伸びると行 1 の上の端が上へ動く（行 2 は動かない）。
+    expect(f.topOf(f.rowEl(2)!) - f.topOf(row)).toBe(250)
+    row.dataset.pad = '10'
+    expect(row.getBoundingClientRect().height).toBe(260)
+    row.dataset.flow = 'row'
+    expect(row.getBoundingClientRect().height).toBe(10 + 190)
+    parts[0].setAttribute('data-h', '400')
+    expect(row.getBoundingClientRect().height).toBe(10 + 400)
+  })
+
+  it('外で作って変えた要素を入れる・外へ出して変えて戻す', () => {
+    // 枠を低くして、中身の高さがそのまま scrollHeight に出るようにする。
+    const f = setup({ clientHeight: 100, rows: uniformRows(5, 100) })
+    expect(f.frame.scrollHeight).toBe(500)
+    const row = f.rowEl(3)!
+    row.remove()
+    expect(f.frame.scrollHeight).toBe(400)
+    // 外にある間の変化は見張りに入らない。戻したときの「入った」で全部忘れるので、新しい高さになる。
+    row.dataset.h = '250'
+    f.body.insertBefore(row, f.rowEl(4)!)
+    expect(f.frame.scrollHeight).toBe(650)
+    expect(row.getBoundingClientRect().height).toBe(250)
+  })
+
+  it('setHeight（道具の書き方）と、枠から枠へ移す', () => {
+    const f = setup({ rows: uniformRows(5, 100) })
+    const g = createFakeFrame({ clientHeight: 100, rows: uniformRows(3, 100) })
+    expect(f.frame.scrollHeight).toBe(500)
+    expect(g.frame.scrollHeight).toBe(300)
+    f.setHeight(f.rowEl(1)!, 180)
+    expect(f.frame.scrollHeight).toBe(580)
+    g.body.appendChild(f.rowEl(1)!)
+    expect(f.frame.scrollHeight).toBe(500)
+    expect(g.frame.scrollHeight).toBe(480)
+    g.frame.remove()
+    g.destroy()
+  })
+
+  it('変えたあと、読む前に変化の知らせが届けられても（マイクロタスクのあと）新しい高さ', async () => {
+    // 知らせが届けられると、その分は takeRecords() から消える。届けられた時にも忘れないと、古い高さが残る
+    // （表のテスト全部を FAKE_LAYOUT_CHECK=1 で流して、覚えた 600・本当は 22600 で見つかった形）。
+    const f = setup({ clientHeight: 100, rows: uniformRows(5, 100) })
+    expect(f.frame.scrollHeight).toBe(500)
+    f.addRow(6, 100)
+    f.rowEl(1)!.dataset.h = '300'
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(f.frame.scrollHeight).toBe(800)
+  })
+
+  it('属性を消す（removeAttribute・delete dataset）と、既定の高さに戻る', () => {
+    const f = setup({ clientHeight: 100, defaultLeaf: 30, rows: uniformRows(3, 100) })
+    expect(f.frame.scrollHeight).toBe(300)
+    f.rowEl(1)!.removeAttribute('data-h')
+    expect(f.frame.scrollHeight).toBe(230)
+    delete f.rowEl(2)!.dataset.h
+    expect(f.frame.scrollHeight).toBe(160)
+  })
+
+  it('destroy のあとも、道具の読み出しは今の高さを返す（見張りを止めたら覚えを使わない）', () => {
+    const f = setup({ clientHeight: 100, rows: uniformRows(5, 100) })
+    expect(f.scrollHeight()).toBe(500)
+    f.destroy()
+    f.rowEl(1)!.dataset.h = '400'
+    expect(f.scrollHeight()).toBe(800)
+  })
+})
+
+// 確かめの形（setLayoutCheckForTest）そのものが、覚えのまちがいを本当に見つけるか。
+// これがないと、確かめが黙って切れていても、hideMatrix.layoutCheck.pane.test.tsx は通ってしまう。
+describe('高さの覚えの確かめの形（L-102）', () => {
+  afterEach(() => {
+    setLayoutCheckForTest(null)
+  })
+
+  it('覚えた高さがちがうと、確かめの形では投げて、くいちがいを 1 つ数える', () => {
+    const f = setup({ clientHeight: 100, rows: uniformRows(3, 100) })
+    expect(f.frame.scrollHeight).toBe(300)
+    const before = layoutMismatchCount()
+    poisonHeightForTest(f.rowEl(2)!, 999)
+    setLayoutCheckForTest(true)
+    expect(() => f.rowEl(2)!.getBoundingClientRect()).toThrow(/覚えた高さ 999 と数え直した高さ 100/)
+    expect(layoutMismatchCount()).toBe(before + 1)
+  })
+
+  it('確かめの形でなければ、覚えた高さをそのまま使う（確かめの形が切れていると、まちがいが見えない）', () => {
+    const f = setup({ clientHeight: 100, rows: uniformRows(3, 100) })
+    expect(f.frame.scrollHeight).toBe(300)
+    poisonHeightForTest(f.rowEl(2)!, 999)
+    // FAKE_LAYOUT_CHECK=1 で流していても、ここは確かめない形にして見る。
+    setLayoutCheckForTest(false)
+    expect(f.rowEl(2)!.getBoundingClientRect().height).toBe(999)
   })
 })
 
