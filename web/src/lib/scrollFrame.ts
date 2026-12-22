@@ -42,8 +42,6 @@ export function atBottom(frame: HTMLElement): boolean {
   return fromBottom(frame) <= AT_BOTTOM_PX
 }
 
-// 見える要素か（部品に選ぶ・「消えた」の見分けの両方でこれを使う）。
-// つながっていて、箱があり、高さがあり、自分から上（枠まで）に position: absolute / fixed がないもの。
 // 操作を受けた要素から枠までの間に、まだ下へ動ける別のスクロールする物（編集中の長い文の欄など）があるか（Q-532）。
 // あれば、その操作はその物を動かすので、枠の「一番下で下へ」にはしない。読むのは枠の中の別の物の位置だけ（枠は読まない）。
 export function innerCanScrollDown(frame: HTMLElement, target: EventTarget | null): boolean {
@@ -60,6 +58,8 @@ export function innerCanScrollDown(frame: HTMLElement, target: EventTarget | nul
   return false
 }
 
+// 見える要素か（部品に選ぶ・「消えた」の見分けの両方でこれを使う）。
+// つながっていて、箱があり、高さがあり、自分から上（枠まで）に position: absolute / fixed がないもの。
 export function isShown(el: Element): boolean {
   if (!el.isConnected || el.getClientRects().length === 0) {
     return false

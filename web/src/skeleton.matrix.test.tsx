@@ -130,7 +130,7 @@ configure({ asyncUtilTimeout: 3000 })
 
 // 'middle'：読めたが、まだ新しい側がある（途中を出す返事。has_newer が true）。
 // 'parentGone'：スレッドの親が消され、返信もない（親は deleted で、返信は 0 件）。
-type Out = 'ok' | 'middle' | 'parentGone' | 'network' | '500' | '404' | '410' | 'kicked'
+type Out = 'ok' | 'middle' | 'parentGone' | 'network' | '500' | '404' | '410' | 'kicked' | 'userChanged'
 type Gate = ReturnType<typeof gate>
 type StepSpec = { hold: boolean; out: Out }
 type UserEv = ReturnType<typeof userEvent.setup>
@@ -169,6 +169,8 @@ function answer(out: Out, ok: () => Response): Response | Promise<Response> {
       return json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
     case 'kicked':
       return json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' })
+    case 'userChanged':
+      return json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。画面を確かめ直します' })
   }
 }
 
@@ -1928,6 +1930,17 @@ describe('読めなかった・読み込み中に届いた新着の知らせで�
   }, 30000)
 
   for (const d of [convDriver, threadDriver]) {
+    it(`${d.table}：別の人に替わって読めなかった（user_changed）間に新着の知らせが来ても、読み直さない（同じに断られるので、通信を出さない）`, async () => {
+      const c = await launch(d, [H('userChanged'), H('ok')])
+      await connect()
+      c.gates[0].open()
+      await settleFor(120)
+      const before = fetchCalls(d.re)
+      noticeFor(d)
+      await settleFor(400)
+      expect(fetchCalls(d.re)).toBe(before)
+    }, 30000)
+
     it(`${d.table}：開いた読み込みの最中に新着の知らせが来て、読み込みが失敗した：ずらして 1 回読み直す（Q-534）`, async () => {
       const c = await launch(d, [H('500'), H('ok')])
       await connect()

@@ -705,7 +705,7 @@ export function MessagePane({
             return
           }
           flags.replaceList({ status: 'error', failure })
-          if (noticeDuringLoadRef.current) {
+          if (noticeDuringLoadRef.current && failure === 'network') {
             // 読み込みの間に新着の知らせが来ていた。エラーの画面で届いた知らせと同じく、ずらして 1 回読み直す（Q-534）。
             noticeDuringLoadRef.current = false
             scheduleNoticeRetry()
@@ -1082,7 +1082,11 @@ export function MessagePane({
   // 押してもらうのを待たずに一覧ごと読み直す（別のタブで書いた自分の文が見えないままにしない）。会話が見つからない間は読まない。
   const retryOnSignal = useCallback(() => {
     if (stateRef.current.status === 'error') {
-      retry()
+      // 読み直すのは通信の失敗の時だけ。ログインが切れた・別の人に替わった（userChanged・loggedOut）は、
+      // 読み直しても同じに断られるので、知らせや窓に戻るたびに通信を出さない（その知らせの画面のまま）。
+      if (stateRef.current.failure === 'network') {
+        retry()
+      }
       return
     }
     void refreshNew()
@@ -1129,7 +1133,10 @@ export function MessagePane({
     const onNotice = (kind: RefreshKind) => {
       const status = stateRef.current.status
       if (status === 'error') {
-        scheduleNoticeRetry()
+        // 通信の失敗の時だけ読み直す（retryOnSignal と同じ）。
+        if (stateRef.current.failure === 'network') {
+          scheduleNoticeRetry()
+        }
         return
       }
       if (status === 'loading') {
