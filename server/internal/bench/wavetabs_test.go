@@ -194,8 +194,11 @@ type wtFx struct {
 	lastSeq  atomic.Int64
 	blockAll atomic.Bool
 	inflight atomic.Int64
-	// override は、既定の返事を置きかえる（handled が true なら、その返事を使う）。
+	// override は、既定の返事を置きかえる（handled が true なら、その返事を使う）。読み書きは mu の中（setOverride）。
 	override func(c *wtCall) (handled bool, status int, body string, err error)
+	// wt・held は、偽の眠りが「止めていない読みが終わるまで」待つため（held は止めどころ・blockAll で止めている読みの数）。
+	wt   atomic.Pointer[waveTabs]
+	held atomic.Int64
 
 	notify chan struct{}
 	bg     sync.WaitGroup
@@ -251,9 +254,31 @@ func (f *wtFx) sleep(c context.Context, d time.Duration) bool {
 	if f.sleepFn != nil {
 		return f.sleepFn(c, d)
 	}
+	f.settle(c)
 	f.nowNs.Add(int64(d))
 	runtime.Gosched()
 	return c.Err() == nil
+}
+
+// settle は、止めていない読み（タブが打って、偽の HTTP がまだ返していないもの）が返るまで待つ。
+// 偽の時計は眠りのたびに進むので、待たないと、-race などで遅い CI では、読みの途中のまま ready の 10 秒（偽の時間）が
+// 過ぎてしまう（2026-12-23 の PR #58 の CI で出た）。上限は見切り（testwait.After）で、合否には使わない。
+func (f *wtFx) settle(c context.Context) {
+	w := f.wt.Load()
+	if w == nil {
+		return
+	}
+	giveUp := testwait.After()
+	for w.inflight.Load() > f.held.Load() {
+		select {
+		case <-c.Done():
+			return
+		case <-giveUp:
+			return
+		default:
+			runtime.Gosched()
+		}
+	}
 }
 
 // deadlineOK は、ctx に「作ったあとの時刻 + 20 秒」の期限がついているか（K10。画面と同じ 20 秒）。
@@ -264,6 +289,13 @@ func (f *wtFx) deadlineOK(c context.Context) bool {
 		return false
 	}
 	return !dl.Before(f.startedAt.Add(screenRequestWait)) && !dl.After(time.Now().Add(screenRequestWait))
+}
+
+// setOverride は、既定の返事の置きかえを差しかえる（タブの読みと同時に起きるので鍵の中で）。
+func (f *wtFx) setOverride(fn func(c *wtCall) (bool, int, string, error)) {
+	f.mu.Lock()
+	f.override = fn
+	f.mu.Unlock()
 }
 
 func (f *wtFx) do(c context.Context, token, method, path string, body any) (int, []byte, error) {
@@ -302,6 +334,8 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 	}
 	if hold != nil {
 		hold.once.Do(func() { close(hold.arrived) })
+		f.held.Add(1)
+		defer f.held.Add(-1)
 		select {
 		case <-hold.release:
 		case <-c.Done():
@@ -311,6 +345,8 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 		}
 	}
 	if f.blockAll.Load() {
+		f.held.Add(1)
+		defer f.held.Add(-1)
 		select {
 		case <-c.Done():
 			return 0, nil, fmt.Errorf("読み: %w", context.Cause(c)) // 本物の HTTP（net/http）と同じに、止めた理由（context.Cause）だけを包む。理由をつけて止めると context.Canceled は包まない（2026-12-22 の S7 の測りで確かめた）
@@ -318,8 +354,11 @@ func (f *wtFx) do(c context.Context, token, method, path string, body any) (int,
 			f.t.Errorf("止めた読みが放されなかった")
 		}
 	}
-	if f.override != nil {
-		if handled, st, body, err := f.override(call); handled {
+	f.mu.Lock()
+	ov := f.override
+	f.mu.Unlock()
+	if ov != nil {
+		if handled, st, body, err := ov(call); handled {
 			return st, []byte(body), err
 		}
 	}
@@ -460,6 +499,7 @@ func (f *wtFx) tryOpen(s waveSetup) (*waveTabs, error) {
 	f.t.Helper()
 	w, err := openWaveTabs(f.parent, s, f.rw, f.deps())
 	if err == nil {
+		f.wt.Store(w)
 		f.t.Cleanup(w.shutdown)
 	}
 	return w, err
@@ -488,8 +528,56 @@ func wtFinish(t *testing.T, w *waveTabs, wait time.Duration) (closed int) {
 func wtReady(t *testing.T, w *waveTabs, capD time.Duration) error {
 	t.Helper()
 	var err error
-	l70Within(t, "ready", func() { err = w.ready(testwait.Context(t), capD) })
+	l70Within(t, "ready", func() {
+		// 偽の時計では、ready が「打っている読みが 0」を見ている間にも、部品が次の読みを打つ手前にいることがある
+		// （知らせを受けて動き出したが、まだ HTTP を打っていない）。部品が全部休むまで、ready をやり直す
+		// （2026-12-23 に負荷の下で、ready のあとに会話の列の読みが始まって落ちた）。部品が休まなければ l70Within が落とす。
+		for {
+			err = w.ready(testwait.Context(t), capD)
+			if err != nil || !wtBusy(w) {
+				return
+			}
+			runtime.Gosched()
+		}
+	})
 	return err
+}
+
+// wtBusy は、どれかのタブの部品が動いているか（読みの途中・次の読みの手前・眠りの途中）。
+func wtBusy(w *waveTabs) bool {
+	for _, t := range w.tabs {
+		for _, u := range []*UnreadTab{t.unread, t.pane.tab} {
+			u.mu.Lock()
+			busy := u.running
+			u.mu.Unlock()
+			if busy {
+				return true
+			}
+		}
+		for _, l := range []*LatestTab{t.wsTab, t.list} {
+			l.mu.Lock()
+			busy := l.running > 0
+			l.mu.Unlock()
+			if busy {
+				return true
+			}
+		}
+		t.roster.mu.Lock()
+		busy := t.roster.running > 0
+		t.roster.mu.Unlock()
+		if busy {
+			return true
+		}
+		if t.reads != nil {
+			t.reads.mu.Lock()
+			busy := t.reads.running > 0
+			t.reads.mu.Unlock()
+			if busy {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func wtEmpty(s Summary) bool {
@@ -704,8 +792,12 @@ func TestWaveTabs_ReplyShapesFeedPaneAndRead(t *testing.T) {
 	w := f.open(wtSetup(wtPeople(1), 1, 0))
 	f.hello(0)
 	f.waitKinds(1, wtKinds...)
+	// hello の読み直しが終わってから数え始める（終わる前に知らせを届けると、会話の列の 2 周目が混ざる。2026-12-23 に負荷の下で出た）。
+	if err := wtReady(t, w, 10*sec); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
 	base := len(f.allCalls())
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		switch c.path {
 		case "/api/workspaces/7/conversations/9/messages?after=10":
 			return true, 200, `{"messages":[{"seq":11,"change_seq":0},{"seq":12,"change_seq":0}],"has_newer":true,"last_seq":12}`, nil
@@ -717,7 +809,7 @@ func TestWaveTabs_ReplyShapesFeedPaneAndRead(t *testing.T) {
 			return true, 200, `{"messages":[],"has_more":false,"last_seq":12}`, nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(wtMsg(11))
 	f.waitKinds(1, "read")
 	wtFinish(t, w, wtLong)
@@ -920,12 +1012,12 @@ func TestWaveTabs_FailureReachesTallyAndRunWatch(t *testing.T) {
 	}
 	f.rwMeasure()
 	w.measure(f.now(), 0)
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "workspace" {
 			return true, 500, "", nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
 	wtFinish(t, w, wtLong)
 	if s := wtTallyOf(w, wtRowWS); s.Others[500] != 1 || s.OK != 0 {
@@ -950,12 +1042,12 @@ func TestWaveTabs_ConnectionErrorIsFailure(t *testing.T) {
 		t.Fatalf("ready: %v", err)
 	}
 	w.measure(f.now(), 0)
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "unread" {
 			return true, 0, "", errors.New("接続できない（偽）")
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(wtMsg(11))
 	wtFinish(t, w, wtLong)
 	if s := wtTallyOf(w, wtRowUnread); s.Failed != 1 {
@@ -974,12 +1066,12 @@ func TestWaveTabs_UnreadableReplyShapeIsFailure(t *testing.T) {
 	}
 	f.rwMeasure()
 	w.measure(f.now(), 0)
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "after" {
 			return true, 200, `{"messages": 形が合わない`, nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(wtMsg(11))
 	wtFinish(t, w, wtLong)
 	if f.rw.First() == nil || !f.rw.Collapsed() {
@@ -1049,14 +1141,14 @@ func TestWaveTabs_RestartedReadWithSuccessfulReply_B2_FXSuccess(t *testing.T) {
 	f.rwMeasure()
 	w.measure(f.now(), 0)
 	var first atomic.Bool
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "workspace" && !first.Swap(true) {
 			// 最初の読みの返事を作ったあと、返す前に 2 つ目の channels（鍵を取る前の R）。返事は成功のまま返す。
 			f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
 			return true, 200, "{}", nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
 	f.waitKinds(3, "workspace") // hello・最初の読み・打ち直した読み
 	wtFinish(t, w, wtLong)
@@ -1086,13 +1178,13 @@ func TestWaveTabs_RestartedReadWithFailedReply_B2_FXFailure(t *testing.T) {
 	f.rwMeasure()
 	w.measure(f.now(), 0)
 	var first atomic.Bool
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "workspace" && !first.Swap(true) {
 			f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
 			return true, 500, "", nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
 	f.waitKinds(3, "workspace")
 	wtFinish(t, w, wtLong)
@@ -1264,12 +1356,12 @@ func TestWaveTabs_Ready_ErrorWhenALineCollapsed(t *testing.T) {
 // 準備の失敗（runWatch.PrepFail）があればエラー（準備で崩れた）。
 func TestWaveTabs_Ready_ErrorWhenPrepFailed(t *testing.T) {
 	f := wtNew(t)
-	f.override = func(c *wtCall) (bool, int, string, error) {
+	f.setOverride(func(c *wtCall) (bool, int, string, error) {
 		if c.kind == "unread" {
 			return true, 500, "", nil
 		}
 		return false, 0, "", nil
-	}
+	})
 	w := f.open(wtSetup(wtPeople(1), 1, 0))
 	f.hello(0)
 	f.waitKinds(1, wtKinds...)
