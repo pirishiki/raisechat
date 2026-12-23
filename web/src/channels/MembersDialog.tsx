@@ -7,6 +7,8 @@ import { isAbortError } from '../api/client.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -59,53 +61,52 @@ export function MembersDialog({
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
   useCloseOnMove(onMoved)
-  // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
-  const currentRef = useRef<AbortController | null>(null)
+  // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
 
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchChannelMembers(workspaceId, conversationId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchChannelMembers(workspaceId, conversationId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
           loadedRef.current = true
           setState({ status: 'ready', list: result.data })
-          return
+          return 'ok'
         }
         const err = result.error
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
           // もう読めない（抜けた・削除された）。窓を閉じて、外側に、チャンネルの一覧を読み直してもらう。
           onChanged()
           onClose()
-          return
+          return 'stop'
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける。
         const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+        // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+        // 読めなかった画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+        return rereadOutcome(loadedRef.current, err)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, conversationId, onChanged, onClose])
+  const reader = useSpreadReader({ part: 'channelMembers', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
-  }, [load])
+  }, [load, workspaceId, conversationId])
 
   // 開いたら、フォーカスを見出しへ移す（読み上げる道具が、何の窓かを読む）。
   useEffect(() => {
@@ -137,10 +138,10 @@ export function MembersDialog({
         event.type === 'resync' ||
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   async function handleInvite(person: Person) {
     if (invitingRef.current.has(person.id)) {
@@ -185,7 +186,7 @@ export function MembersDialog({
         headingRef.current?.focus()
         onChanged()
         // 一覧を聞いている途中だったら、聞き直す（途中の答えは、招待の前のものかもしれない）。
-        if (currentRef.current !== null || !loadedRef.current) {
+        if (reader.busy || !loadedRef.current) {
           load()
         }
         return

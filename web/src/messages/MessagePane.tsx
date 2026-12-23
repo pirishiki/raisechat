@@ -70,6 +70,8 @@ import { loadFailureMessage, loadFailureOf } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { useRealtime } from '../realtime/context.ts'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
 import { MessageBody } from './MessageBody.tsx'
 import { EditBox } from './MessageEditParts.tsx'
@@ -107,7 +109,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
-import { REFRESH_RETRY_STEPS_MS, type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
 import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
@@ -140,8 +142,8 @@ function hasHiddenReal(list: Message[], after: number): boolean {
 // 本流とスレッドの列は別々に変化を覚えているので、知らせ（message_changed）がまだ来ていなくても、
 // 本流で直した親がスレッドの列にすぐ出るように、返信を送った・消したら本流の「返信 〇〇 件」がすぐ変わるようにする。
 const LOCAL_CHANGES_EVENT = 'raisechat:local-message-changes'
-// 一覧を読めなかった間に新着の知らせが来たとき、読み直しを 0〜この値ミリ秒ずらす（Q-519）。
-const NOTICE_RETRY_JITTER_MS = 200
+// 大ぜいに同時に届く知らせでの読み直しを、0 以上この値未満のミリ秒ずらす（Q-580・Q-584）。
+const PANE_SPREAD_MAX_MS = 100
 type LocalChanges = { from: string; userId: number; conversationId: number; messages: Message[] }
 
 function announceLocalChanges(detail: LocalChanges): void {
@@ -585,37 +587,29 @@ export function MessagePane({
   // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
   // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
   const resyncDuringLoadRef = useRef(false)
-  // 開いたときの読み込みの最中に、新着の知らせ（本流のメッセージ・スレッドの列の返信）が来た。
+  // 開いたときの読み込みの最中に、新着の知らせ（本流のメッセージ・スレッドの列の返信）が来た・窓やタブに戻った。
   // 読み込みが失敗したら、ずらして 1 回読み直す（エラーの画面で届いた知らせと同じ扱い。Q-510・Q-519・Q-534）。
   const noticeDuringLoadRef = useRef(false)
-  // 知らせで読み直すときの、ずらした待ち（Q-519）。続けて来た知らせは、同じ 1 回にまとめる。
-  const noticeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // 待ちのあとに呼ぶ、一番新しい retryOnSignal の写し（下で入れる。読み込みの処理が、あとで作る関数を呼ぶため）。
-  const retryOnSignalRef = useRef<() => void>(() => {})
-  // ずらして読み直す。待つ間に、ほかの合図で読み直しが始まっていれば、retryOnSignal が今の状態で決める
-  // （読み込み中なら、読み込みのあとに 1 回取り直すだけ）。
-  const scheduleNoticeRetry = useCallback(() => {
-    if (noticeRetryTimerRef.current !== null) {
-      return
-    }
-    noticeRetryTimerRef.current = setTimeout(
-      () => {
-        noticeRetryTimerRef.current = null
-        retryOnSignalRef.current()
-      },
-      Math.floor(Math.random() * NOTICE_RETRY_JITTER_MS),
-    )
-  }, [])
+  // いつ取り直すか（知らせではずらす・1 本ずつ・失敗の聞き直し・片づけ）は、共通の部品（lib/spreadReader.ts）が持つ。
+  // 取り直しの中身（readNew）は下で入れる（開いたときの読み込みが、あとで作る関数より先に、この部品を使うため）。
+  const readNewRef = useRef<(signal: AbortSignal) => Promise<ReadOutcome>>(() => Promise.resolve('ok'))
+  const newReader = useSpreadReader({
+    part: parentId === null ? 'messages' : 'thread',
+    max: PANE_SPREAD_MAX_MS,
+    read: useCallback((signal: AbortSignal) => readNewRef.current(signal), []),
+    nowWhileReading: 'again',
+  })
+  // 今の待ちが切れた時、まだ「読めなかった」の画面なら、一覧ごと読み直すか（Q-510 の知らせ・つなぎ直しで頼まれた）。
+  // 印がなければ読み直さない（取り直しの聞き直しの待ちが残っていただけで、「もう一度試す」を押す前に勝手に読まない）。
+  const rereadErrorRef = useRef(false)
   // ---- 開いたときの読み込み（新しい 50 件。移る先があれば、そのまわり） ----
   useEffect(() => {
     const controller = new AbortController()
     resyncDuringLoadRef.current = false
     noticeDuringLoadRef.current = false
-    // 読み込み直す＝前の会話・前の状態で立てた、ずらした読み直しの待ちは要らない（会話を移った直後に、前の待ちが鳴らないため）。
-    if (noticeRetryTimerRef.current !== null) {
-      clearTimeout(noticeRetryTimerRef.current)
-      noticeRetryTimerRef.current = null
-    }
+    rereadErrorRef.current = false
+    // 今から一覧ごと読むので、前に立てた取り直しの待ちは要らない（この読み込みは、待ちを立てた知らせより後に始まる）。
+    newReader.dropWait()
     // 一覧を読み直す。これより前に頼んだ古い分・読み足しの返事は使わない（新しい一覧に、古い一覧の続きが混ざるため）。
     // 待っている印も下ろす（捨てる返事を待って、ボタンが押しても何もしない、にしない）。
     flags.newGeneration()
@@ -707,19 +701,8 @@ export function MessagePane({
             // 読み込みの間に、自分の送信が送れていた。次の読み込みは最新にする（afterOwnSend と同じ）。
             settleJump()
           }
-          if (failure === 'network' && resyncDuringLoadRef.current) {
-            // 待つ間につながり直していた。通信は戻ったので、同じところをもう 1 回読む。
-            // 新着の知らせの印（noticeDuringLoadRef）は、読み直しの始めで消える。読み直しが新しい中身を読むので、欠けない。
-            resyncDuringLoadRef.current = false
-            setReloadCount((n) => n + 1)
-            return
-          }
+          // 待つ間に来た知らせの分の読み直しは、この画面を出したあとで決める（下の「読めなかったあと」）。
           flags.replaceList({ status: 'error', failure })
-          if (noticeDuringLoadRef.current && failure === 'network') {
-            // 読み込みの間に新着の知らせが来ていた。エラーの画面で届いた知らせと同じく、ずらして 1 回読み直す（Q-534）。
-            noticeDuringLoadRef.current = false
-            scheduleNoticeRetry()
-          }
         }
       })
       .catch((err: unknown) => {
@@ -729,19 +712,26 @@ export function MessagePane({
         if (flags.takeLatestAfterLoad()) {
           settleJump()
         }
-        if (resyncDuringLoadRef.current) {
-          resyncDuringLoadRef.current = false
-          setReloadCount((n) => n + 1)
-          return
-        }
         flags.replaceList({ status: 'error', failure: 'network' })
-        if (noticeDuringLoadRef.current) {
-          noticeDuringLoadRef.current = false
-          scheduleNoticeRetry()
-        }
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef, scheduleNoticeRetry])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef, newReader])
+
+  // 読めなかったあと：読み込みの間に、つなぎ直していた・新着の知らせが来ていたら、「もう一度試す」を待たずに、ずらして
+  // 1 回読み直す（Q-534）。印は、「読めなかった」を画面に出したここで見る（失敗の返事の所で見ると、返事から画面に出る
+  // までの間に来た知らせの印を、だれも見ないまま残す）。読み直すのは通信の失敗の時だけ（Q-537）。
+  useLayoutEffect(() => {
+    if (state.status !== 'error') {
+      return
+    }
+    const signaled = resyncDuringLoadRef.current || noticeDuringLoadRef.current
+    resyncDuringLoadRef.current = false
+    noticeDuringLoadRef.current = false
+    if (signaled && state.failure === 'network') {
+      rereadErrorRef.current = true
+      newReader.soon()
+    }
+  }, [state, newReader])
 
   const retry = useCallback(() => {
     flags.replaceList({ status: 'loading' })
@@ -917,45 +907,48 @@ export function MessagePane({
   }, [takeParent, flags])
 
   // ---- 新しい分の取り直し ----
-  // 取り直しの最中かどうか。最中にもう一度頼まれたら、終わったあとにもう 1 回だけ動かす。
-  const refreshingRef = useRef(false)
-  const refreshAgainRef = useRef(false)
   // 開いたときの読み込みの最中に、取り直しを頼まれたか。読み込みが終わったら、取り直す。
   // 読み込みは、頼まれる前の DB の中身を読んでいるかもしれない。頼みを捨てると、その間に入ったメッセージが出ない。
   const refreshAfterLoadRef = useRef(false)
-  // 取り直しに失敗したあとの、もう一度聞くためのタイマーと、続けて失敗した回数。
-  const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const refreshFailuresRef = useRef(0)
-  // タイマーから呼ぶための、一番新しい refreshNew の写し（下で入れる）。
-  const refreshNewRef = useRef<() => Promise<void>>(async () => {})
   // 次の回で、新しい分（通し番号の先）も聞くか。変わったものだけを頼まれたときは立てない。
   // スレッドの列では、変わったものの中に「親が変わった・この親への新しい返信」があったときにも立てる
   // （返信は message_changed でしか知らせが来ないので、それを見て返信の新しい分を取り直す。F-14「ほかの画面へ届ける」）。
   const needAfterRef = useRef(false)
 
-  const refreshNew = useCallback(async (kind: RefreshKind = 'full') => {
+  // 取り直しを頼まれた。今すぐ部品に頼めるなら true。
+  const wantRefresh = useCallback((kind: RefreshKind): boolean => {
     if (kind === 'full') {
       needAfterRef.current = true
     }
     if (stateRef.current.status === 'loading') {
       refreshAfterLoadRef.current = true
-      return
+      return false
     }
-    if (stateRef.current.status !== 'ready') {
-      // 一覧を読めなかった間は、ここでは読み直さない。Q-510 の合図（新着の知らせ・窓やタブに戻った）は、その合図の所で
-      // 読み直す（retryOnSignal）。ここで読み直すと、「取り消す」など Q-510 の合図でない取り直しでも、
-      // 「もう一度試す」を押す前に勝手に読み直してしまうため。自分の送信が送れた時は、送れた所で読み込み直す。
-      return
+    // 一覧を読めなかった間は、ここでは読み直さない。Q-510 の合図（新着の知らせ・窓やタブに戻った）は、その合図の所で
+    // 読み直す（retryOnSignal・onNotice）。ここで読み直すと、「取り消す」など Q-510 の合図でない取り直しでも、
+    // 「もう一度試す」を押す前に勝手に読み直してしまうため。自分の送信が送れた時は、送れた所で読み込み直す。
+    return stateRef.current.status === 'ready'
+  }, [stateRef])
+  // 自分の合図（送れた・タブに戻った・自分の編集など）での取り直し：待たずに読む。
+  const refreshNew = useCallback(async (kind: RefreshKind = 'full'): Promise<void> => {
+    if (wantRefresh(kind)) {
+      await newReader.now()
     }
-    if (refreshingRef.current) {
-      refreshAgainRef.current = true
-      return
+  }, [wantRefresh, newReader])
+
+  // 1 回の取り直し。
+  const readNew = useCallback(async (signal: AbortSignal): Promise<ReadOutcome> => {
+    const status = stateRef.current.status
+    if (status === 'loading') {
+      // 待つ間に、一覧ごとの読み込みが始まっていた。読めたあとに取り直す。
+      refreshAfterLoadRef.current = true
+      return 'ok'
     }
-    refreshingRef.current = true
-    // 待っている「もう一度聞く」があれば、今聞くので、やめる。
-    if (refreshRetryTimerRef.current !== null) {
-      clearTimeout(refreshRetryTimerRef.current)
-      refreshRetryTimerRef.current = null
+    if (status !== 'ready') {
+      if (status === 'error' && rereadErrorRef.current) {
+        retry()
+      }
+      return 'ok'
     }
     // この回の結果。retry は、間を空けてもう一度聞く失敗（届かない・サーバーの中の失敗）。
     let outcome: 'ok' | 'retry' | 'stop' = 'ok'
@@ -973,120 +966,106 @@ export function MessagePane({
       return err.kind === 'network' || err.status >= 500 ? 'retry' : 'stop'
     }
     try {
-      do {
-        refreshAgainRef.current = false
-        outcome = 'ok'
-        // 1 回に 50 件まで。まだ先があれば、続きを聞く。
-        // 聞けなかったときは、印を戻す（間を空けてもう一度聞くとき、新しい分も聞き直す）。
-        // 途中を出している間は、新しい分を最新まで読み続けない（間が抜けるので、足さない。F-19・Q-235）。
-        // 変わったもの（編集・削除・返信の数・リアクション）だけを聞く。呼ぶ所（知らせ・つなぎ直し・タブに戻った・
-        // 自分の編集など）が多いので、1 か所のここで止める。
-        const wantAfter = needAfterRef.current && !flags.middle
-        needAfterRef.current = false
-        while (wantAfter) {
-          const signal = abortRef.current?.signal
-          const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
-          if (signal?.aborted === true) {
-            outcome = 'stop'
-            return
-          }
-          if (!result.ok) {
-            needAfterRef.current = true
-            outcome = failedWith(result.error)
-            break
-          }
-          const { messages, hasNewer, parent, lastSeq } = result.data
-          if (parent !== undefined) {
-            takeParent(parent)
-          }
-          if (messages.length > 0) {
-            syncedSeqRef.current = messages[messages.length - 1].seq
-            flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
-            // ほかの人のメッセージが届いた。線を引くかは描いたあとに決める（Q-463。decideUnreadLine）。ここでは
-            // 「自分が読んだところ」を候補として覚えるだけ（線が引かれた時の場所は、今までどおりその後＝Q-159）。
-            if (parentId === null && countsUnreadRef.current) {
-              const base = readUpToRef.current
-              if (messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
-                lineCandRef.current = lineCandRef.current ?? base
-              }
+      // 1 回に 50 件まで。まだ先があれば、続きを聞く。
+      // 聞けなかったときは、印を戻す（間を空けてもう一度聞くとき、新しい分も聞き直す）。
+      // 途中を出している間は、新しい分を最新まで読み続けない（間が抜けるので、足さない。F-19・Q-235）。
+      // 変わったもの（編集・削除・返信の数・リアクション）だけを聞く。呼ぶ所（知らせ・つなぎ直し・タブに戻った・
+      // 自分の編集など）が多いので、1 か所のここで止める。
+      const wantAfter = needAfterRef.current && !flags.middle
+      needAfterRef.current = false
+      while (wantAfter) {
+        const result = await loadPage({ kind: 'after', seq: syncedSeqRef.current }, signal)
+        if (signal.aborted) {
+          return 'stop'
+        }
+        if (!result.ok) {
+          needAfterRef.current = true
+          outcome = failedWith(result.error)
+          break
+        }
+        const { messages, hasNewer, parent, lastSeq } = result.data
+        if (parent !== undefined) {
+          takeParent(parent)
+        }
+        if (messages.length > 0) {
+          syncedSeqRef.current = messages[messages.length - 1].seq
+          flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, messages) } : prev))
+          // ほかの人のメッセージが届いた。線を引くかは描いたあとに決める（Q-463。decideUnreadLine）。ここでは
+          // 「自分が読んだところ」を候補として覚えるだけ（線が引かれた時の場所は、今までどおりその後＝Q-159）。
+          if (parentId === null && countsUnreadRef.current) {
+            const base = readUpToRef.current
+            if (messages.some((m) => m.seq > base && m.userId !== user.id && !m.deleted)) {
+              lineCandRef.current = lineCandRef.current ?? base
             }
-          }
-          if (!hasNewer || messages.length === 0) {
-            // 本流を、新しいほうの端まで読み終えた（Q-153）。
-            if (parentId === null) {
-              noteSeen('after', lastSeq)
-            }
-            break
           }
         }
-        // 続けて、覚えた番号より後に変わったもの（編集・削除）を聞く（Q-93）。1 回に 50 件まで、まだ先があれば続ける。
-        // 新しい分の取り直しと同じ時に動かす（つながった・タブに戻った・知らせを受けた、のどれでも、変化も取りこぼさない）。
-        while (outcome === 'ok' && changeCursorRef.current !== null) {
-          const signal = abortRef.current?.signal
-          const cursor: number = changeCursorRef.current
-          const result = await fetchChanges(workspaceId, conversationId, cursor, signal)
-          if (signal?.aborted === true) {
-            outcome = 'stop'
-            return
+        if (!hasNewer || messages.length === 0) {
+          // 本流を、新しいほうの端まで読み終えた（Q-153）。
+          if (parentId === null) {
+            noteSeen('after', lastSeq)
           }
-          if (!result.ok) {
-            outcome = failedWith(result.error)
-            break
+          break
+        }
+      }
+      // 続けて、覚えた番号より後に変わったもの（編集・削除）を聞く（Q-93）。1 回に 50 件まで、まだ先があれば続ける。
+      // 新しい分の取り直しと同じ時に動かす（つながった・タブに戻った・知らせを受けた、のどれでも、変化も取りこぼさない）。
+      while (outcome === 'ok' && changeCursorRef.current !== null) {
+        const cursor: number = changeCursorRef.current
+        const result = await fetchChanges(workspaceId, conversationId, cursor, signal)
+        if (signal.aborted) {
+          return 'stop'
+        }
+        if (!result.ok) {
+          outcome = failedWith(result.error)
+          break
+        }
+        const { messages: changed, hasMore, lastSeq: changesLastSeq } = result.data
+        if (changed.length > 0) {
+          rememberChanges(knownRef.current, changed)
+          changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
+          // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
+          moveClosedThreadRef.current(changed.filter((m) => m.parentId === null && isGoneParent(m)).map((m) => m.id))
+          applyKnownToList()
+          // スレッドの列：親が変わった（返信が入った・消えた・直された）か、まだ出ていない返信が入っていたら、
+          // 返信の新しい分を取り直す。ほかの親への返信だけなら、聞かない（F-14「ほかの画面へ届ける」）。
+          // 途中を出している間は、返信を足さない（F-14「ほかの画面へ届ける」の例外。F-19）。
+          if (
+            parentId !== null &&
+            !flags.middle &&
+            changed.some(
+              (m) => m.id === parentId || (m.parentId === parentId && !m.deleted && m.seq > syncedSeqRef.current),
+            )
+          ) {
+            needAfterRef.current = true
           }
-          const { messages: changed, hasMore, lastSeq: changesLastSeq } = result.data
-          if (changed.length > 0) {
-            rememberChanges(knownRef.current, changed)
-            changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
-            // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
-            moveClosedThreadRef.current(changed.filter((m) => m.parentId === null && isGoneParent(m)).map((m) => m.id))
-            applyKnownToList()
-            // スレッドの列：親が変わった（返信が入った・消えた・直された）か、まだ出ていない返信が入っていたら、
-            // 返信の新しい分を取り直す。ほかの親への返信だけなら、聞かない（F-14「ほかの画面へ届ける」）。
-            // 途中を出している間は、返信を足さない（F-14「ほかの画面へ届ける」の例外。F-19）。
-            if (
-              parentId !== null &&
-              !flags.middle &&
-              changed.some(
-                (m) => m.id === parentId || (m.parentId === parentId && !m.deleted && m.seq > syncedSeqRef.current),
-              )
-            ) {
+        }
+        if (!hasMore || changed.length === 0) {
+          // 変わったものを、最後まで読み終えた（Q-153）。
+          if (parentId === null) {
+            noteSeen('changes', changesLastSeq)
+            // 返信だけが入ったとき（知らせは message_changed だけ）は、本流の新しい分を聞かないので、
+            // 本流の「出し終えた」番号が進まず、一番下を見ていても既読にならない（Q-154）。
+            // 変わったものの番号が本流の番号より先なら、本流の新しい分も 1 回聞く（新しい分がなくても、番号が進む）。
+            if (changesLastSeq !== null && changesLastSeq > seenAfterRef.current && !flags.middle) {
               needAfterRef.current = true
             }
           }
-          if (!hasMore || changed.length === 0) {
-            // 変わったものを、最後まで読み終えた（Q-153）。
-            if (parentId === null) {
-              noteSeen('changes', changesLastSeq)
-              // 返信だけが入ったとき（知らせは message_changed だけ）は、本流の新しい分を聞かないので、
-              // 本流の「出し終えた」番号が進まず、一番下を見ていても既読にならない（Q-154）。
-              // 変わったものの番号が本流の番号より先なら、本流の新しい分も 1 回聞く（新しい分がなくても、番号が進む）。
-              if (changesLastSeq !== null && changesLastSeq > seenAfterRef.current && !flags.middle) {
-                needAfterRef.current = true
-              }
-            }
-            break
-          }
+          break
         }
-        // 頼まれ直した・新しい分を聞く印が立った（上の返信の見つけ方）。もう 1 回まわす。
-        // 聞けなかった回は、ここで止めて、間を空けてからもう一度聞く（下の finally）。
-      } while (refreshAgainRef.current || (outcome === 'ok' && needAfterRef.current))
+      }
     } catch (err) {
       // 呼び出しをやめたときは、何もしない。思わぬ失敗は、間を空けてもう一度聞く。
-      outcome = isAbortError(err) || abortRef.current?.signal.aborted === true ? 'stop' : 'retry'
-    } finally {
-      refreshingRef.current = false
-      if (outcome === 'ok') {
-        refreshFailuresRef.current = 0
-      } else if (outcome === 'retry' && abortRef.current?.signal.aborted !== true) {
-        const step = Math.min(refreshFailuresRef.current, REFRESH_RETRY_STEPS_MS.length - 1)
-        refreshFailuresRef.current += 1
-        refreshRetryTimerRef.current = setTimeout(() => {
-          refreshRetryTimerRef.current = null
-          void refreshNewRef.current()
-        }, REFRESH_RETRY_STEPS_MS[step])
-      }
+      return isAbortError(err) || signal.aborted ? 'stop' : 'retry'
     }
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags])
+    if (outcome === 'ok' && needAfterRef.current) {
+      // 新しい分を聞く印が立った（上の返信の見つけ方・途中で来た新着の知らせ）。終わったあとに、待たずにもう 1 回。
+      newReader.soon()
+    }
+    return outcome
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags, retry, newReader])
+  useLayoutEffect(() => {
+    readNewRef.current = readNew
+  }, [readNew])
 
   // Q-510 の合図（新着の知らせ・窓やタブに戻った）で取り直す：一覧を読めなかった（error）間は、「もう一度試す」を
   // 押してもらうのを待たずに一覧ごと読み直す（別のタブで書いた自分の文が見えないままにしない）。会話が見つからない間は読まない。
@@ -1099,29 +1078,12 @@ export function MessagePane({
       }
       return
     }
+    if (stateRef.current.status === 'loading') {
+      // 読み込みの途中に戻った。その読み込みが失敗したら、知らせのときと同じに 1 回読み直す（Q-590）。
+      noticeDuringLoadRef.current = true
+    }
     void refreshNew()
   }, [stateRef, retry, refreshNew])
-
-  useEffect(() => {
-    refreshNewRef.current = refreshNew
-  }, [refreshNew])
-  useEffect(() => {
-    retryOnSignalRef.current = retryOnSignal
-  }, [retryOnSignal])
-
-  // この画面が消えたら、待っている「もう一度聞く」と、知らせでのずらした読み直しをやめる。
-  useEffect(() => {
-    return () => {
-      if (refreshRetryTimerRef.current !== null) {
-        clearTimeout(refreshRetryTimerRef.current)
-        refreshRetryTimerRef.current = null
-      }
-      if (noticeRetryTimerRef.current !== null) {
-        clearTimeout(noticeRetryTimerRef.current)
-        noticeRetryTimerRef.current = null
-      }
-    }
-  }, [])
 
   // 開いたときの読み込みが終わったとき、その間に頼まれていた取り直しを動かす。
   const listStatus = state.status
@@ -1138,6 +1100,12 @@ export function MessagePane({
   // 知らせにメッセージの中身は入っていない（Q-36）。中身は、いつもの読み方（続けて読めた番号の先を聞く）で取る。
   const { subscribe } = useRealtime()
   useEffect(() => {
+    // 大ぜいに同時に届く知らせでの取り直し：ずらして読む（Q-580）。
+    const refreshSoon = (kind: RefreshKind) => {
+      if (wantRefresh(kind)) {
+        newReader.soon()
+      }
+    }
     // 新着の知らせ（本流のメッセージ・スレッドの列の返信）を受けた。一覧を読めなかった間は、ずらして読み直す（Q-510・Q-519）。
     // 読み込み中なら、失敗したときに読み直せるよう印を付ける（Q-534）。ふつうのときは、取り直す。
     const onNotice = (kind: RefreshKind) => {
@@ -1145,27 +1113,29 @@ export function MessagePane({
       if (status === 'error') {
         // 通信の失敗の時だけ読み直す（retryOnSignal と同じ）。
         if (stateRef.current.failure === 'network') {
-          scheduleNoticeRetry()
+          rereadErrorRef.current = true
+          newReader.soon()
         }
         return
       }
       if (status === 'loading') {
         noticeDuringLoadRef.current = true
       }
-      void refreshNew(kind)
+      refreshSoon(kind)
     }
     const unsubscribe = subscribe((event) => {
       if (event.type === 'resync') {
         if (stateRef.current.status === 'error') {
           // 一覧を読めなかったままのところへ、「つながった」の知らせが来た。
-          // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、読み直す。
-          retry()
+          // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、ずらして読み直す。
+          rereadErrorRef.current = true
+          newReader.soon()
           return
         }
         if (stateRef.current.status === 'loading') {
           resyncDuringLoadRef.current = true
         }
-        void refreshNew()
+        refreshSoon('full')
         return
       }
       if (event.type === 'message_changed') {
@@ -1181,7 +1151,7 @@ export function MessagePane({
             // スレッドの列では、これが新しい返信の知らせ。本流の新着の知らせと同じに扱う（読めなかった間も読み直す。Q-533）。
             onNotice('changes')
           } else {
-            void refreshNew('changes')
+            refreshSoon('changes')
           }
         }
         return
@@ -1199,15 +1169,14 @@ export function MessagePane({
         event.conversationId === conversationId &&
         event.seq > syncedSeqRef.current
       ) {
-        // 一覧を読めなかった間は、大ぜいに同時に届く知らせなので 0〜0.2 秒ずらして読み直す
-        // （サーバーが戻った時に、全員が一度に読みに来ないため。Q-519）。
+        // 大ぜいに同時に届く知らせなので、読めなかった間も、ずらして読む（全員が一度に読みに来ないため。Q-519・Q-580）。
         onNotice('full')
       }
     })
     return () => {
       unsubscribe()
     }
-  }, [subscribe, refreshNew, retry, scheduleNoticeRetry, workspaceId, conversationId, parentId, stateRef])
+  }, [subscribe, wantRefresh, newReader, workspaceId, conversationId, parentId, stateRef])
 
   // 同じ会話のもう 1 つの列（本流とスレッドの列）で、自分が変えたメッセージ。覚えて当て、変わったものを聞き直す
   // （親の「返信 〇〇 件」・スレッドの列の親を、知らせを待たずに今の形にする）。
@@ -1268,7 +1237,6 @@ export function MessagePane({
     newerPressRef,
     staleRef,
     refreshNew,
-    refreshNewRef,
     setJumpView,
     settleJump,
     goLatestRef,

@@ -2,7 +2,7 @@ package bench
 
 // 確かめる決まり：DB 設計書 7.7「L-70 つなぎ」の表 K の `PaneDeps` に足すもの（`Now`・`Count`・`OnDrop`）。
 //   - 起点の時刻：表 E で読み直しを頼んだ（OnEvent で読む）とき、空なら今の時刻（空のときだけ置く）。
-//   - 読み直し 1 回（read の do-while 全体）の始めに起点を取って空にし、終わり（成功・失敗・止める合図）で Count を 1 回。
+//   - 読み直し 1 回（after の続き → changes の続き）の始めに起点を取って空にし、終わり（成功・失敗・止める合図）で Count を 1 回。
 //     after の続き・changes の続き・もう 1 周があっても Count は 1 回。
 //   - 読み中に来た知らせの起点は、次の読み直しへ（読み始めに空にしたあとに置かれるため）。
 //   - Count が nil でも動く。Now が nil なら time.Now。
@@ -177,26 +177,30 @@ func TestPaneCount_OneRead_CountedOnce(t *testing.T) {
 	h.wantCount(0, 100, 100, 400, false)
 }
 
-// after の続き・changes の続き・もう 1 周があっても、Count は 1 回（HTTP は 6 本）。
-func TestPaneCount_ManyPagesAndSecondLap_StillOneCount(t *testing.T) {
+// after・changes に続きのページがあっても、Count は 1 回（HTTP は 4 本）。変わったものの番号が本流より先だったときの
+// 「もう 1 回」は、画面と同じく別の読み直しなので、Count も別（知らせから始まったのではないので、起点はない＝速さに入れない）。
+func TestPaneCount_ManyPagesIsOneCount_FollowUpIsAnother(t *testing.T) {
 	h := pcNew(t, pcOpts{})
 	h.setMs(100)
 	h.ev("message", 11, 0)
-	// 1 周目：after 2 ページ → changes 2 ページ（last_seq 40 が seenAfter 30 より先 → もう 1 周）。
+	// 1 周目：after 2 ページ → changes 2 ページ（last_seq 40 が seenAfter 30 より先 → もう 1 回）。
 	h.retAfter(h.next("after", 10), AfterPage{LastMessageSeq: 20, Count: 10, HasNewer: true, LastSeq: 30})
 	h.retAfter(h.next("after", 20), AfterPage{LastMessageSeq: 25, Count: 5, HasNewer: false, LastSeq: 30})
 	h.retChanges(h.next("changes", 3), ChangesPage{MaxChangeSeq: 4, Count: 1, HasMore: true, LastSeq: 30})
 	h.retChanges(h.next("changes", 4), ChangesPage{MaxChangeSeq: 4, Count: 0, HasMore: false, LastSeq: 40})
-	// 2 周目。
-	h.retAfter(h.next("after", 25), AfterPage{Count: 0, LastSeq: 40})
+	c := h.next("after", 25)
 	h.setMs(900)
+	h.retAfter(c, AfterPage{Count: 0, LastSeq: 40})
 	h.retChanges(h.next("changes", 4), ChangesPage{Count: 0, LastSeq: 40})
 	h.wait()
 	h.wantNoMoreCalls()
-	if n := len(h.countList()); n != 1 {
-		t.Fatalf("Count が %d 回（HTTP が 6 本あっても 1 回のはず）", n)
+	if n := len(h.countList()); n != 2 {
+		t.Fatalf("Count が %d 回（知らせの読みと、もう 1 回で 2 回のはず）", n)
 	}
-	h.wantCount(0, 100, 100, 900, false)
+	h.wantCount(0, 100, 100, 100, false)
+	if c := h.countList()[1]; !c.since.IsZero() {
+		t.Errorf("もう 1 回の起点が %v（知らせではないので、なしのはず）", c.since)
+	}
 }
 
 // changes だけの読み（message_changed）も Count 1 回。起点は知らせの時刻。

@@ -418,7 +418,7 @@ describe('未読の読み直しが失敗したとき（F-41「数え方」）', 
     const clock = await freezeWhen(async () => {
       push({ type: 'message', workspace_id: 4, conversation_id: 30, seq: 1 })
       await waitFor(() => expect(w.unreadCalls()).toBe(base + 1))
-    }, { timer: UNREAD_RETRY_STEPS_MS[0], site: 'UnreadProvider.tsx' })
+    }, { timer: UNREAD_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
 
     // 失敗のあいだも、前の印はそのまま。
     expect(within(channelNav()).getByRole('link', { name: /random（未読あり）$/ })).toHaveClass('ws-unread')

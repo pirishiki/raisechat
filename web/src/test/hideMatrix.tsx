@@ -1768,7 +1768,7 @@ async function checkPhase(ctx: Ctx, ph: Phase, probe: Probe, snap: Snap, announc
   // C7・C8：結果
   if (kind === 'D') {
     await waitFor(() => probe.rows.forEach((id) => expect(ids(), at(`C8 ${id} が描かれている`)).toContain(id)), { timeout: 4000 })
-    // 読み直しが出来事のあとに遅れて始まる形（読めなかった間の新着は 0〜0.2 秒ずらす＝Q-519）では、
+    // 読み直しが出来事のあとに遅れて始まる形（読めなかった間の新着は 0〜99ms ずらす＝Q-584）では、
     // 描くのを待つ間に枠が作り直される。位置（C4）を古い枠で測らないよう、描けたあとに測り直す。
     if (queryFrame() !== ctx.f.frame) {
       refreshFrame(ctx)

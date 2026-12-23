@@ -196,7 +196,7 @@ describe('profile の知らせ（F-03「すぐ届く知らせ」・2.1・Q-199�
     const clock = await freezeWhen(async () => {
       push(profileNotice(2))
       await waitFor(() => expect(calls).toBe(1))
-    }, { timer: RETRY_DELAYS_MS[0], site: 'roster.tsx' })
+    }, { timer: RETRY_DELAYS_MS[0], site: 'spreadReader.ts' })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(clock.left(RETRY_DELAYS_MS[0]) - 1)
     })
@@ -218,7 +218,7 @@ describe('profile の知らせ（F-03「すぐ届く知らせ」・2.1・Q-199�
 // ======================================================================
 
 describe('版の番号（F-03「名簿」・Q-208）', () => {
-  it('[R05] 古い版の返事があとから届いても、新しい名前を古いものに戻さない（版が大きいときだけ書き換える）', async () => {
+  it('[R05] 読んでいる途中に次の知らせが来たら、並べて読まず、終わってからもう 1 回読む。最後は新しい名前になる（Q-585）', async () => {
     const s = await openChat()
     let armed = true
     let release: () => void = () => {}
@@ -241,10 +241,13 @@ describe('版の番号（F-03「名簿」・Q-208）', () => {
     await waitFor(() => expect(n).toBe(1))
     s.changeExt(2, { display_name: 'C名' })
     push(profileNotice(2))
-    await waitName('C名')
+    await settle(50)
+    expect(n).toBe(1)
     armed = false
     release()
+    await waitName('C名')
     await settle(150)
+    expect(n).toBe(2)
     expect(nameButton('C名')).not.toBeNull()
     expect(nameButton('B名')).toBeNull()
   })

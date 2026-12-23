@@ -24,6 +24,8 @@ import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
@@ -143,18 +145,14 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
 
   // ワークスペースと、チャンネルの一覧を読む。開いたとき・「もう一度試す」のほかに、後ろでも読み直す
   // （チャンネルを削除した・channels の知らせが届いた・タブに戻ってきた）。
-  // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
-  const currentRef = useRef<AbortController | null>(null)
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchWorkspace(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  // 設定の画面を 1 回でも読めたか。
+  const loadedRef = useRef(false)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchWorkspace(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok && result.data.isOwner) {
           clearSettingsDemoted(user.id, workspaceId)
           // 「見つかりません」は、後ろの読み直し（つながり直し・知らせ）で聞き直さない（Q-313・Q-314）。
@@ -165,6 +163,8 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
               : { status: 'ready', detail: result.data },
           )
           setStamp((n) => n + 1)
+          loadedRef.current = true
+          return 'ok'
         } else if (!result.ok && result.error.kind === 'http' && (result.error.code === 'kicked' || result.error.code === 'left')) {
           // メンバーでなくなった（キック・やめた）。どの状態からでも、退出の画面にする（U-09・Q-311）。
           const reason = result.error.code
@@ -182,20 +182,27 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           setState((prev) =>
             prev.status === 'ready' || prev.status === 'demoted' || prev.status === 'left' ? prev : { status: 'error', failure },
           )
+          // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+          return rereadOutcome(loadedRef.current, result.error)
         }
+        return 'stop'
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setState((prev) =>
           prev.status === 'ready' || prev.status === 'demoted' || prev.status === 'left'
             ? prev
             : { status: 'error', failure: 'network' },
         )
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, user.id, rememberedDemoted])
+  const reader = useSpreadReader({ part: 'settings', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
   // 「オーナーではなくなった」を出したら、タブに覚える（読み込み直しても同じ画面にする。Q-312）。
   const demotedName = state.status === 'demoted' ? state.name : null
@@ -205,18 +212,18 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     }
   }, [demotedName, user.id, workspaceId])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
   }, [load])
 
   // 操作が「見つかりません」と断られた（オーナーでなくなっていた）。開いている間に変わったなら、そのことを出す（Q-87）。
   const onNotFound = useCallback(() => {
     setState((prev) => notOwnerState(prev, null))
-  }, [])
+    setState((prev) => notOwnerState(prev, draft, null))
+    // 断られる前に始めた読み込みが飛んでいると、その答え（まだオーナー）で設定の画面に戻ってしまう。捨てて読み直す。
+    load()
+  }, [load])
   // メンバーのまとまりが、オーナーでなくなっていたと気づいた。読み直して、今の様子に合わせる。
   const onLostOwnership = useCallback(() => load(), [load])
   // この画面で、オーナーを譲れた（A-02）。画面ごと「譲りました」に変える。
@@ -237,13 +244,15 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     load()
   }, [load])
   const retry = useCallback(() => {
+    loadedRef.current = false
     setState({ status: 'loading' })
     load()
   }, [load])
   // 読めなかったまま止まっているときは、このタブに戻ってきたときに、自分から読み直す。
   useRetryOnReturn(state.status === 'error', retry)
   // 読めているときも、タブに戻ってきたら、後ろで読み直す（ほかのタブで作った・削除したチャンネルを合わせる）。
-  useRetryOnReturn(state.status === 'ready', load)
+  // 読み込み中も、今から読み直す（戻る前に始めた読みが届かなかったときに、「もう一度試す」のまま止まらない。Q-590）。
+  useRetryOnReturn(state.status === 'ready' || state.status === 'loading', load)
 
   // チャンネルが作られた・削除された・人が入った・抜けたときは、すぐ届く知らせで読み直す（Q-56）。
   const { subscribe } = useRealtime()
@@ -254,10 +263,10 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
         event.type === 'resync' ||
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   const onDeleted = useCallback(
     (conversationId: number) => {

@@ -329,7 +329,6 @@ export function useMiddleLoads({
   newerPressRef,
   staleRef,
   refreshNew,
-  refreshNewRef,
   setJumpView,
   settleJump,
   goLatestRef,
@@ -358,7 +357,6 @@ export function useMiddleLoads({
   newerPressRef: { current: NewerPress }
   staleRef: RefObject<() => void>
   refreshNew: () => Promise<void>
-  refreshNewRef: RefObject<() => Promise<void>>
   setJumpView: Dispatch<SetStateAction<JumpView | null>>
   settleJump: () => void
   goLatestRef: { current: (focusList: boolean) => Promise<void> }
@@ -499,7 +497,7 @@ export function useMiddleLoads({
         }
         settleJump()
         // 途中の間に足さなかった知らせを読み落とさないよう、1 回取り直す（F-19）。
-        void refreshNewRef.current()
+        void refreshNew()
       }
     } catch (err) {
       if (err instanceof FlagsMisuseError) {
@@ -525,7 +523,7 @@ export function useMiddleLoads({
     mergeKnown,
     noteSeen,
     settleJump,
-    refreshNewRef,
+    refreshNew,
   ])
 
   // ---- 最新のメッセージへ（途中を出している間。F-19「最新のメッセージへ」・Q-240） ----
@@ -641,7 +639,7 @@ export function useMiddleLoads({
         }
         // 待つ間に届いた知らせ（新しい発言・編集・削除・つなぎ直し）・送れた発言は、この返事に入っていないことがある
         // （途中の間は、知らせを受けても新しい分を聞かない）。読めたら、いつも 1 回取り直す（F-19「読み込みの返事を待つ間」）。
-        void refreshNewRef.current()
+        void refreshNew()
       } catch (err) {
         if (err instanceof FlagsMisuseError) {
           throw err
@@ -676,7 +674,7 @@ export function useMiddleLoads({
       setJumpView,
       knownRef,
       settleJump,
-      refreshNewRef,
+      refreshNew,
     ],
   )
   useEffect(() => {

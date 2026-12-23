@@ -970,7 +970,7 @@ function convDefs(d: Driver): Defs {
   })
   def(RF, C7, d.kind === 'thread'
     ? '何もしない（本流の新着の知らせは、スレッドの列には関係がない）。仮の行は出さない・読み込みを増やさない'
-    : '0〜0.2 秒ずらして、自分で読み直す（Q-510・Q-519）→ 読み込み中（仮の行）。読めたら本文', async () => {
+    : '0〜99ms ずらして、自分で読み直す（Q-510・Q-519・Q-584）→ 読み込み中（仮の行）。読めたら本文', async () => {
     // つなぐ（hello）と読み直しが始まるので、つなぐのは、最初の読み込みを止めている間に済ませる。
     const c = await launch(d, [H('network'), H('ok')])
     if (d.kind === 'thread') {
@@ -996,7 +996,7 @@ function convDefs(d: Driver): Defs {
     await screen.findByText(d.failedText)
     const before = fetchCalls(d.re)
     noticeMessage()
-    // ずらす長さは 0〜0.2 秒（Q-519）。0.2 秒を過ぎるまでに読み直しが 1 回だけ始まる。
+    // ずらす長さは 0〜99ms（Q-584）。0.2 秒を過ぎるまでに読み直しが 1 回だけ始まる。
     await waitFor(() => expect(fetchCalls(d.re)).toBe(before + 1), { timeout: 1000 })
     await expectSkeleton(d.kind)
     c.gates[1].open()
@@ -1914,7 +1914,7 @@ function noticeFor(d: Driver): void {
   }
 }
 describe('読めなかった・読み込み中に届いた新着の知らせで読み直す（Q-533・Q-534）', () => {
-  it('スレッドの列が読めなかった間に、返信の知らせが来た：0〜0.2 秒ずらして読み直す（Q-533）', async () => {
+  it('スレッドの列が読めなかった間に、返信の知らせが来た：0〜99ms ずらして読み直す（Q-533・Q-584）', async () => {
     const d = threadDriver
     const c = await launch(d, [H('network'), H('ok')])
     await connect()
