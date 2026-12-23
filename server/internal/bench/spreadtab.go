@@ -23,8 +23,9 @@ type SpreadTab struct {
 	tab *UnreadTab
 	now func() time.Time
 
-	mu      sync.Mutex
-	pending time.Time
+	// pending（まだ答えていない、いちばん早い知らせの時刻）は、中の UnreadTab の鍵の中だけで触る（onEvent の mark と OnStart）。
+	// since（今の読みの起点）は、読みを始める係が置いて、同じ係が読む。
+	pending, since time.Time
 }
 
 // NewSpreadTab は、ずらす形の部品を作る。fetch の since は、その読みが答える、いちばん早い知らせの時刻（なければ 0）。
@@ -37,14 +38,9 @@ func NewSpreadTab(ctx context.Context, fetch func(c context.Context, since time.
 		now = time.Now
 	}
 	t := &SpreadTab{now: now}
-	tab, err := NewUnreadTabJitter(ctx, func(c context.Context) error {
-		// 読み始めに起点を取って空にする（まとめる形の数え方＝K4）。このあとに来た知らせは、次の読みの起点になる。
-		t.mu.Lock()
-		since := t.pending
-		t.pending = time.Time{}
-		t.mu.Unlock()
-		return fetch(c, since)
-	}, o)
+	// 読み始めに起点を取って空にする（まとめる形の数え方＝K4）。このあとに来た知らせは、次の読みの起点になる。
+	o.OnStart = func() { t.since, t.pending = t.pending, time.Time{} }
+	tab, err := NewUnreadTabJitter(ctx, func(c context.Context) error { return fetch(c, t.since) }, o)
 	if err != nil {
 		panic(err)
 	}
@@ -54,13 +50,12 @@ func NewSpreadTab(ctx context.Context, fetch func(c context.Context, since time.
 
 // OnEvent は、読み直しの知らせを 1 つ受ける（受ける種類かは呼ぶ側が決める）。
 func (t *SpreadTab) OnEvent() {
-	t.mu.Lock()
-	if t.pending.IsZero() {
-		t.pending = t.now()
-	}
-	t.mu.Unlock()
 	// 中の UnreadTab が受ける種類に合わせて "resync" で渡す。
-	t.tab.OnEvent("resync")
+	t.tab.onEvent("resync", func() {
+		if t.pending.IsZero() {
+			t.pending = t.now()
+		}
+	})
 }
 
 // Wait は、読みが止まるまで待つ。

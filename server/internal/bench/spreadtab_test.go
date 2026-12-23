@@ -5,6 +5,7 @@ package bench
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -222,47 +223,205 @@ func TestSpread_StopCountsDropped(t *testing.T) {
 	})
 }
 
-// タブの集まりで、ずらす幅が部品に正しく渡る：眠る長さの範囲が、会話の列 0〜・未読 半分〜・ほか 0〜全部。
-// 続けて来た channels で、ワークスペースの読みは、ずらす幅があれば 1 回にまとまり、打ち直しは 0。
-func TestWaveTabs_SpreadReachesEveryPart(t *testing.T) {
-	f := wtNew(t)
-	gate := make(chan struct{})
-	slept := make(chan time.Duration, 32)
-	f.sleepFn = func(c context.Context, d time.Duration) bool {
-		slept <- d
-		select {
-		case <-gate:
-			return true
-		case <-c.Done():
-			return false
+// もう 1 回が残っているときの止める合図：切れた読み（呼ぶ側が数える）とは別に、始めなかったもう 1 回を 1 回数える。
+// 名簿の最後のページの途中なら、残りのページはないので、もう 1 回がなければ数えない。
+func TestSpread_StopWhileReading(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ids   int
+		again bool
+		want  int64
+	}{
+		{"一覧・もう 1 回なし", 0, false, 0},
+		{"一覧・もう 1 回あり", 0, true, 1},
+		{"名簿の最後のページ・もう 1 回なし", 100, false, 0},
+		{"名簿の最後のページ・もう 1 回あり", 100, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := spNew(t)
+			c, stop := context.WithCancel(testwait.Context(t))
+			var on, wait func()
+			if tc.ids == 0 {
+				tab := NewSpreadTab(c, func(c context.Context, _ time.Time) error { return f.read(c, spRead{}) }, f.now, f.options())
+				on, wait = tab.OnEvent, tab.Wait
+			} else {
+				r := NewSpreadRoster(c, rsRange(0, tc.ids), func(c context.Context, _ []int64) error { return f.read(c, spRead{}) }, f.now, f.options())
+				on, wait = r.OnResync, r.Wait
+			}
+			on()
+			spTake(t, "眠り", f.sleeps) <- true
+			spTake(t, "読み", f.reads)
+			if tc.again {
+				on()
+			}
+			stop()
+			l70Within(t, "Wait", wait)
+			if n := f.dropped.Load(); n != tc.want {
+				t.Errorf("打ち切り %d（%d のはず）", n, tc.want)
+			}
+			if len(f.reads) != 0 {
+				t.Error("止めたあとに読みが始まった")
+			}
+		})
+	}
+}
+
+// 失敗した読みのあとも、途中に来た知らせの分は、もう 1 回読む。
+func TestSpreadTab_FailureKeepsAgain(t *testing.T) {
+	f := spNew(t)
+	tab := NewSpreadTab(testwait.Context(t), func(c context.Context, since time.Time) error {
+		return f.read(c, spRead{since: since})
+	}, f.now, f.options())
+	f.clock.Store(10)
+	tab.OnEvent()
+	spTake(t, "眠り", f.sleeps) <- true
+	r := spTake(t, "読み", f.reads)
+	f.clock.Store(20)
+	tab.OnEvent()
+	r.answer <- context.DeadlineExceeded
+	again := spTake(t, "もう 1 回", f.reads)
+	if again.since.Unix() != 20 {
+		t.Errorf("もう 1 回の起点 %d（20 のはず）", again.since.Unix())
+	}
+	again.answer <- nil
+	l70Within(t, "Wait", tab.Wait)
+}
+
+// 知らせと読み始めが重なっても、起点のない読みは打たれない（起点を置くのと「もう 1 回」の印は、同じ鍵の中）。
+func TestSpreadTab_NoReadWithoutSince(t *testing.T) {
+	var missing atomic.Int64
+	tab := NewSpreadTab(testwait.Context(t), func(_ context.Context, since time.Time) error {
+		if since.IsZero() {
+			missing.Add(1)
 		}
+		return nil
+	}, nil, JitterOptions{})
+	// いくつもの流れから同時に知らせて、読み始めと重なる所を多く作る。
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100000 {
+				tab.OnEvent()
+			}
+		})
 	}
-	d := f.deps()
-	d.Rand = func(n int) int { return n - 1 } // いつも上の端
-	w, err := openWaveTabs(f.parent, wtSetup(wtPeople(1), 1, 200), f.rw, d)
-	if err != nil {
-		t.Fatal(err)
+	l70Within(t, "知らせ", wg.Wait)
+	l70Within(t, "Wait", tab.Wait)
+	if n := missing.Load(); n != 0 {
+		t.Errorf("起点のない読みが %d 回（0 のはず）", n)
 	}
-	t.Cleanup(w.shutdown)
+}
+
+// タブの集まりで、ずらす範囲が正しい部品に渡り、読みが正しい行に数えられる（Q-584）。眠りを 1 つずつ起こして、次に何が読まれるかで見分ける。
+// 使うのは見ていないタブ（既読を送ると、その送り終わりで未読の眠りが起きてしまうため）。
+func TestWaveTabs_SpreadReachesEveryPart(t *testing.T) {
+	ends := map[string][2]time.Duration{ // 200 のときの下の端・上の端
+		"after": {0, 99 * time.Millisecond}, "unread": {100 * time.Millisecond, 199 * time.Millisecond},
+		"workspace": {0, 199 * time.Millisecond}, "list": {0, 199 * time.Millisecond}, "profiles": {0, 199 * time.Millisecond},
+	}
+	rows := map[string]string{"after": rowPane, "unread": rowUnreadMsg, "workspace": rowWorkspace, "list": rowList, "profiles": rowRoster}
+	for name, tc := range map[string]struct {
+		end  int
+		rand func(n int) int
+	}{
+		// 0 は眠らずに読むので、下の端は 1 で見る（どの部品も、下の端 + 1ms）。
+		"下の端": {0, func(int) int { return 1 }},
+		"上の端": {1, func(n int) int { return n - 1 }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := wtNew(t)
+			type nap struct {
+				d    time.Duration
+				wake chan struct{}
+			}
+			naps := make(chan nap, 32)
+			f.sleepFn = func(c context.Context, d time.Duration) bool {
+				n := nap{d, make(chan struct{})}
+				naps <- n
+				select {
+				case <-n.wake:
+					return true
+				case <-c.Done():
+					return false
+				}
+			}
+			d := f.deps()
+			d.Rand = tc.rand
+			w, err := openWaveTabs(f.parent, wtSetup(wtPeople(1), 2, 200), f.rw, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(w.shutdown)
+			w.measure(f.now(), 0)
+			f.hello(1)
+			var got []nap
+			for range 5 {
+				got = append(got, spTake(t, "部品の眠り", naps))
+			}
+			// 眠りの間に続けて来た channels は、ワークスペースの 1 回の読みにまとまる。
+			for range 5 {
+				f.line(1).emit(WSEvent{Type: "channels", WorkspaceID: 7})
+			}
+			f.nowNs.Add(int64(40 * time.Millisecond))
+			seen := map[string]time.Duration{}
+			for _, n := range got {
+				close(n.wake)
+				f.waitUntil("起こした部品の読み", func() bool {
+					for k := range ends {
+						if _, ok := seen[k]; !ok && f.count(k) > 0 {
+							seen[k] = n.d
+							return true
+						}
+					}
+					return false
+				})
+			}
+			for k, e := range ends {
+				want := e[tc.end]
+				if tc.end == 0 {
+					want += time.Millisecond
+				}
+				if seen[k] != want {
+					t.Errorf("%s は %v 眠った（%v のはず）", k, seen[k], want)
+				}
+			}
+			for _, tab := range w.tabs {
+				l70Within(t, "部品の読みの終わり", tab.wait)
+			}
+			for k, row := range rows {
+				s := wtTallyOf(w, row)
+				if s.OK != 1 || s.Untimed != 0 || s.Failed != 0 || s.Max < 40*time.Millisecond {
+					t.Errorf("行「%s」：成功 %d・速さなし %d・失敗 %d・最大 %v（1・0・0・40ms 以上のはず）", row, s.OK, s.Untimed, s.Failed, s.Max)
+				}
+				if n := f.count(k); n != 1 {
+					t.Errorf("%s の読み %d 回（1 回のはず）", k, n)
+				}
+			}
+			if n := wtRestartsOf(w); n != 0 {
+				t.Errorf("打ち直しでやめた読み %d（0 のはず）", n)
+			}
+			wtFinish(t, w, wtLong)
+		})
+	}
+}
+
+// -jitter 0 では、直す前の形のまま（名簿は並んで走り、ワークスペース・一覧はすぐ打ち直す）。
+func TestWaveTabs_ZeroJitterKeepsOldForms(t *testing.T) {
+	f := wtNew(t)
+	f.blockAll.Store(true)
+	w := f.open(wtSetup(wtPeople(1), 1, 0))
 	f.hello(0)
-	count := map[time.Duration]int{}
-	for range 5 {
-		count[spTake(t, "部品の眠り", slept)]++
+	f.waitKinds(1, "profiles", "workspace", "list")
+	f.line(0).emit(WSEvent{Type: "resync"})
+	f.waitKinds(2, "profiles", "workspace", "list") // 1 本目が返る前に、2 本目が打たれる
+	if err := f.callsOf("profiles")[0].ctx.Err(); err != nil {
+		t.Errorf("名簿の 1 本目が終わってから 2 本目が打たれた（並んで走るはず）: %v", err)
 	}
-	// 会話の列 99・未読 199・ワークスペース 199・一覧 199・名簿 199。
-	if count[99*time.Millisecond] != 1 || count[199*time.Millisecond] != 4 {
-		t.Errorf("眠る長さ %v（99ms が 1・199ms が 4 のはず）", count)
+	if n := f.sleeps.Load(); n != 0 {
+		t.Errorf("ずらす幅 0 なのに %d 回眠った", n)
 	}
-	for range 5 {
-		f.line(0).emit(WSEvent{Type: "channels", WorkspaceID: 7})
-	}
-	close(gate)
-	f.waitKinds(1, wtKinds...)
-	wtFinish(t, w, wtLong)
-	if n := f.count("workspace"); n != 1 {
-		t.Errorf("ワークスペースの読み %d 回（眠りの間の知らせは 1 回にまとまるはず）", n)
-	}
-	if n := w.restarts.Load(); n != 0 {
-		t.Errorf("打ち直しでやめた読み %d（0 のはず）", n)
+	wtFinish(t, w, 0)
+	if n := wtRestartsOf(w); n != 2 {
+		t.Errorf("打ち直しでやめた読み %d（ワークスペースと一覧の 2 のはず）", n)
 	}
 }

@@ -117,6 +117,9 @@ type screenTab struct {
 	// pending は、未読のまだ答えていない知らせのうち、いちばん早い時刻。byRead は、その知らせが read か。
 	pending time.Time
 	byRead  bool
+	// since・sinceRead は、今の読みの起点（take が置く）。
+	since     time.Time
+	sinceRead bool
 }
 
 // mark は、未読の起点を置く（空のときだけ）。
@@ -128,24 +131,28 @@ func (t *screenTab) mark(now time.Time, byRead bool) {
 	}
 }
 
-// take は、未読の読み始めに起点を取って空にする。
-func (t *screenTab) take() (time.Time, bool) {
+// take は、未読の読み始めに起点を取って空にする（未読の部品の鍵の中で呼ばれる＝JitterOptions.OnStart）。
+func (t *screenTab) take() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p, r := t.pending, t.byRead
+	t.since, t.sinceRead = t.pending, t.byRead
 	t.pending, t.byRead = time.Time{}, false
-	return p, r
+}
+
+// taken は、今の読みの起点。
+func (t *screenTab) taken() (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.since, t.sinceRead
 }
 
 // on は、線から来た知らせを部品に配る（表 I）。鍵を持ったまま HTTP を待たない（部品は自分の流れで打つ）。
 func (t *screenTab) on(now func() time.Time, ev WSEvent) {
 	switch ev.Type {
 	case "message", "message_changed", "channels", "members", "resync":
-		t.mark(now(), false)
-		t.unread.OnEvent(ev.Type)
+		t.unread.onEvent(ev.Type, func() { t.mark(now(), false) })
 	case "read":
-		t.mark(now(), true)
-		t.unread.OnEventNow()
+		t.unread.onEventNow(func() { t.mark(now(), true) })
 	}
 	t.pane.OnEvent(ev)
 	switch ev.Type {
@@ -267,8 +274,10 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		return JitterOptions{MinMs: r.MinMs, WidthMs: r.WidthMs, Rand: wt.d.Rand, Sleep: wt.d.Sleep, OnDrop: drop}
 	}
 
+	uo := jitter(unreadRange)
+	uo.OnStart = t.take
 	unread, err := NewUnreadTabJitter(wt.tabCtx, func(c context.Context) error {
-		since, byRead := t.take()
+		since, byRead := t.taken()
 		row := rowUnreadMsg
 		if byRead && !since.IsZero() {
 			row = rowUnreadRead
@@ -276,7 +285,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/unread", nil, row, nil)
 		wt.tally(row, c, since, began, end, status, err)
 		return err
-	}, jitter(unreadRange))
+	}, uo)
 	if err != nil {
 		return nil, err
 	}
