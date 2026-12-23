@@ -210,6 +210,11 @@ var timingAllowed = []timingAllow{
 	{"internal/bench/wavetabs_test.go", "wtFx.deadlineOK", "add", 2, reasonDateValue + "。HTTP の ctx の期限が「テストの始まり＋20 秒」以上・「今＋20 秒」以下かを、時刻の前後だけでくらべる（待たない）"},
 	{"internal/bench/wavetabs_test.go", "wtFx.sleep", "durpass", 2, "待ちではない。偽の眠り：渡された長さだけ偽の時計を進めて、すぐ返す（本物の時間は待たない）"},
 	{"internal/bench/wavetabs_test.go", "wtReady", "durpass", 1, "ready の上限を渡す。時間は偽の時計（偽の眠りが進める）で計るので、本物の時間は待たない。短い上限はエラーになる道を作るため"},
+	// --- L-88（待ちと答えの内訳。Q-592）のテスト ---
+	{"internal/bench/wavesplit_test.go", "TestWaveSplit_CountsSameReadsAsRow", "add", 4, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
+	{"internal/bench/wavesplit_test.go", "TestWaveSplit_StoppedAndRestartedAreNotCounted", "add", 7, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
+	{"internal/bench/wavesplit_test.go", "TestWaveSplit_TextSkipsEmptyRows", "add", 3, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
+	{"internal/bench/wavesplit_test.go", "newSplitTabs", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（newWaveRows）"},
 	// --- Q-574・Q-575（L-70 のレビューの直し）のテスト ---
 	{"internal/bench/tally_test.go", "TestTally_AddSince_V10_AddIsAddSinceWithPlannedTwice", "durpass", 2, reasonValueOnly + "。集計の温まりの長さ（NewTally）と、AddSince へ渡す時刻（ゼロ時点からの ns）の作り方。待たない"},
 	{"internal/bench/tally_test.go", "TestTally_AddSince_V10_FailureAndOthersFollowWindow", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},

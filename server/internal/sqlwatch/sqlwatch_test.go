@@ -36,7 +36,8 @@ func TestFuncName(t *testing.T) {
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members":            "Service.Members",
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members.func1":      "Service.Members",
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members.func2.3":    "Service.Members",
-		"github.com/pirishiki/raisechat/server/internal/workspace.listDMs":                     "listDMs",
+		"github.com/pirishiki/raisechat/server/internal/workspace.activeMembers":               "activeMembers",
+		"github.com/pirishiki/raisechat/server/internal/workspace.activeMembers.1":             "activeMembers",
 		"github.com/pirishiki/raisechat/server/internal/message.Service.Readers":               "Service.Readers",
 		"github.com/pirishiki/raisechat/server/internal/profile.(*Service).OpenAvatar.func1.1": "Service.OpenAvatar",
 	}
@@ -64,6 +65,11 @@ func TestCallerKey(t *testing.T) {
 		{"テストのファイル", []runtime.Frame{pgxFrame, {Function: m + "httpapi.memSnap", File: "/x/server/internal/httpapi/members_test.go"}, {Function: m + "channel.(*Service).Members", File: "/x/server/internal/channel/service.go"}}, "", false},
 		{"部品", []runtime.Frame{{Function: m + "membership.Read", File: "/x/server/internal/membership/membership.go"}, {Function: m + "channel.(*Service).Join", File: "/x/server/internal/channel/service.go"}}, "", false},
 		{"マイグレーション", []runtime.Frame{{Function: m + "db.Migrate", File: "/x/server/internal/db/db.go"}}, "", false},
+		{"見張り自身は、何段あっても飛ばす", []runtime.Frame{{Function: m + "sqlwatch.check", File: "/x/server/internal/sqlwatch/sqlwatch.go"}, {Function: m + "sqlwatch.Tracer.TraceQueryStart", File: "/x/server/internal/sqlwatch/sqlwatch.go"}, pgxFrame, {Function: m + "channel.(*Service).Members", File: "/x/server/internal/channel/service.go"}}, "channel/service.go:Service.Members", true},
+		{"確定の入り口（db/tx.go）は、頼んだ関数を見る", []runtime.Frame{pgxFrame, {Function: m + "db.ExecToEnd", File: "/x/server/internal/db/tx.go"}, {Function: m + "auth.(*Service).Login", File: "/x/server/internal/auth/service.go"}}, "auth/service.go:Service.Login", true},
+		{"確定の入り口を、テストが使った", []runtime.Frame{{Function: m + "db.ExecToEnd", File: "/x/server/internal/db/tx.go"}, {Function: m + "auth.TestLogin", File: "/x/server/internal/auth/service_test.go"}}, "", false},
+		{"cmd の下のプログラム", []runtime.Frame{pgxFrame, {Function: "main.run", File: "/x/server/cmd/server/main.go"}}, "cmd/server/main.go:run", true},
+		{"internal・cmd の外のアプリの関数も、黙って通さない", []runtime.Frame{{Function: "github.com/pirishiki/raisechat/server/tools.Send", File: "/x/server/tools/send.go"}}, "/x/server/tools/send.go:Send", true},
 		{"アプリの外だけ", []runtime.Frame{pgxFrame}, "", false},
 	}
 	for _, c := range cases {
@@ -102,6 +108,8 @@ func TestPermitted(t *testing.T) {
 		{"手伝いの関数を、持ち主から無名関数を通して呼んだ", []string{"channel/service.go:queryPeople", "channel/service.go:Service.Members", "httpapi/channel.go:channelHandlers.members"}, true},
 		{"手伝いの関数を、ほかの関数から呼んだ", []string{"channel/service.go:queryPeople", "channel/service.go:Service.Join"}, false},
 		{"手伝いの関数だけ", []string{"channel/service.go:queryPeople"}, false},
+		{"定数の答えを読む手伝いを、Via の関数から呼んだ", []string{"message/mention.go:applyMentionRows", "message/edit.go:readOneWith"}, true},
+		{"定数の答えを読む手伝いを、ほかの関数から呼んだ", []string{"message/mention.go:applyMentionRows", "message/edit.go:Service.Edit"}, false},
 		{"一覧にない関数が送った", []string{"channel/service.go:Service.Join"}, false},
 		{"一覧にない関数が、一覧の関数から呼ばれて送った（送った関数で決める）", []string{"channel/service.go:Service.Join", "channel/service.go:AccessOf"}, false},
 		{"空", nil, false},

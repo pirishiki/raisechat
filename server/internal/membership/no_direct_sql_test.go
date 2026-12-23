@@ -48,6 +48,26 @@ func containsWatched(s string) bool { return watchCount(s) > 0 }
 // reOpensPool は、DB へのつなぎを作る呼び出し。
 var reOpensPool = regexp.MustCompile(`\b(pgxpool\.New|pgxpool\.NewWithConfig|pgx\.Connect|pgx\.ConnectConfig)\(`)
 
+// rePgConn は、pgx の下の層（PgConn）を使う所。状態を見るだけのもの（TxStatus・PID・IsClosed）は当てない。
+var rePgConn = regexp.MustCompile(`\.PgConn\(\)(\s*$|\.[^TPI]|\.(T[^x]|P[^I]|I[^s])|[^.])`)
+
+func TestPgConnIsCaught(t *testing.T) {
+	for src, want := range map[string]bool{
+		"c.PgConn().Exec(ctx, sql)":        true,
+		"c.PgConn().ExecParams(ctx, sql)":  true,
+		"c.PgConn().Prepare(ctx, n, s, p)": true,
+		"pc := c.PgConn()\n":               true,
+		"send(c.PgConn(), sql)":            true,
+		"st := c.PgConn().TxStatus()":      false,
+		"c.PgConn().PID()":                 false,
+		"c.PgConn().IsClosed()":            false,
+	} {
+		if got := rePgConn.MatchString(src); got != want {
+			t.Errorf("%q: 当たり %v、ほしいのは %v", src, got, want)
+		}
+	}
+}
+
 // scanPoolOpens は、1 つの .go ファイルの中で、DB へのつなぎを作るのに、同じ宣言の中で sqlwatch.Attach を
 // 呼んでいない宣言の名前を返す（② の見張りの付け忘れ。テストのファイルも見る）。
 // pgxpool.New・pgx.Connect・pgx.ConnectConfig は Attach（pgxpool.Config に付ける）を付けられないので、いつも落とす
@@ -468,6 +488,9 @@ func TestNoDirectMembershipSQL(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if rePgConn.Match(src) {
+				found = append(found, rel+": PgConn() から直接送っている（動いた SQL の見張り② に届かない。pgx の Query・Exec・SendBatch を使うこと）")
+			}
 			hits, err := scanGoSource(path, src)
 			if err != nil {
 				return err
@@ -545,8 +568,13 @@ func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls map[string]string)
 				found = append(found, key+": Helpers の "+h+" という関数がない")
 				continue
 			}
-			if !strings.Contains(decls[key], " "+short(h)+" ") {
-				found = append(found, key+": Helpers の "+h+" を、この関数が呼んでいない（Helpers を消すこと）")
+			// 定数のときは、その定数を使う Via の関数が呼んでいればよい。
+			called := false
+			for _, owner := range append([]string{key}, a.Via...) {
+				called = called || strings.Contains(decls[owner], " "+short(h)+" ")
+			}
+			if !called {
+				found = append(found, key+": Helpers の "+h+" を、この関数（定数なら Via の関数）が呼んでいない（Helpers を消すこと）")
 			}
 		}
 	}
