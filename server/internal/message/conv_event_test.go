@@ -518,6 +518,11 @@ type convEventWorld struct {
 func convEventBase(t *testing.T) *convEventWorld {
 	t.Helper()
 	svc, ws, pool := tOpen(t)
+	return convEventBaseOn(t, svc, ws, pool)
+}
+
+func convEventBaseOn(t *testing.T, svc *Service, ws *workspace.Service, pool *pgxpool.Pool) *convEventWorld {
+	t.Helper()
 	store := storage.NewMemory()
 	svc.SetStore(store)
 	w := &convEventWorld{svc: svc, ws: ws, pool: pool, ch: channel.NewService(pool),
@@ -1492,78 +1497,65 @@ func convEventE13(t *testing.T, r *convEventRunner) {
 
 // E14 チャンネルが作られる・DM が始まる（まだない番号を読んでいた）。
 func convEventE14(t *testing.T, r *convEventRunner) {
+	svc, ws, pool := tOpenAlone(t, "e14")
 	for _, dm := range []bool{false, true} {
-		w := convEventBase(t)
+		w := convEventBaseOn(t, svc, ws, pool)
 		name := map[bool]string{false: "チャンネル", true: "DM"}[dm]
 		viewers := []int64{w.owner.id, w.me.id}
 		if dm {
 			viewers = []int64{w.me.id, w.author.id}
 		}
-		// 次の会話の番号は、ほかのテストも使うので、当たるまでやり直す。
-		done := false
-		for try := 0; try < 200 && !done; try++ {
-			var guess int64
-			convEventOK(t, w.pool.QueryRow(context.Background(),
-				`SELECT COALESCE(pg_sequence_last_value(pg_get_serial_sequence('conversations', 'id')::regclass), 0) + 1`).Scan(&guess))
-			w.convID = guess
-			args := []convEventArgs{{name: "全部", before: math.MaxInt64, around: 1, tParent: 1, tBefore: math.MaxInt64, tAround: 1}}
-			var before []convEventSnap
-			for _, v := range viewers {
-				before = append(before, convEventTake(w.svc, v, w.wsID, guess, args[0]))
-			}
-			var got int64
-			if dm {
-				d, err := w.ws.StartDM(context.Background(), w.me.id, w.wsID, w.author.id)
-				convEventOK(t, err)
-				got = d.ConversationID
-			} else {
-				got = w.newChannel(t, false)
-			}
-			if got != guess {
-				// DM は 2 人に 1 つなので、次の回のために別の相手にする。
-				if dm {
-					w.author = w.member(t, "相手")
-					viewers[1] = w.author.id
+		// 自分だけの表なので、次の会話の番号は、ほかのテストに取られない。
+		guess := tNextConversationID(t, w.pool)
+		w.convID = guess
+		args := []convEventArgs{{name: "全部", before: math.MaxInt64, around: 1, tParent: 1, tBefore: math.MaxInt64, tAround: 1}}
+		var before []convEventSnap
+		for _, v := range viewers {
+			before = append(before, convEventTake(w.svc, v, w.wsID, guess, args[0]))
+		}
+		var got int64
+		if dm {
+			d, err := w.ws.StartDM(context.Background(), w.me.id, w.wsID, w.author.id)
+			convEventOK(t, err)
+			got = d.ConversationID
+		} else {
+			got = w.newChannel(t, false)
+		}
+		if got != guess {
+			t.Fatalf("作った会話の番号 = %d、読んでいた番号は %d", got, guess)
+		}
+		i := 0
+		// run は前を読み直すので、「作る前」の返事は、上で読んだものに差し替える。
+		r.run(t, "E14", convEventScene{name: name, w: w, viewers: viewers, args: args,
+			event: func(t *testing.T) {},
+			expect: func(t *testing.T, e convEventExp) {
+				was := before[i]
+				i++
+				for k, x := range was {
+					want := "見つからない"
+					if x.Err != want {
+						t.Errorf("作る前の %s：期待 %s / 実際 %q", convEventReadNames[k], want, x.Err)
+					}
 				}
-				continue
-			}
-			done = true
-			i := 0
-			// run は前を読み直すので、「作る前」の返事は、上で読んだものに差し替える。
-			r.run(t, "E14", convEventScene{name: name, w: w, viewers: viewers, args: args,
-				event: func(t *testing.T) {},
-				expect: func(t *testing.T, e convEventExp) {
-					was := before[i]
-					i++
-					for k, x := range was {
-						want := "見つからない"
-						if x.Err != want {
-							t.Errorf("作る前の %s：期待 %s / 実際 %q", convEventReadNames[k], want, x.Err)
-						}
+				for k := range e.s {
+					x := convEventRead{Messages: []Message{}}
+					if k >= convEventTOpen && k <= convEventTAround {
+						x = convEventRead{Err: "メッセージが見つからない"}
 					}
-					for k := range e.s {
-						x := convEventRead{Messages: []Message{}}
-						if k >= convEventTOpen && k <= convEventTAround {
-							x = convEventRead{Err: "メッセージが見つからない"}
-						}
-						joined := dm || e.viewer == w.owner.id
-						if (k == convEventOpen || k == convEventAround) && joined {
-							x.ReadSeq = new(int64)
-						}
-						if (k == convEventOpen || k == convEventAround) && dm {
-							p := w.author
-							if e.viewer == w.author.id {
-								p = w.me
-							}
-							x.DMPartner = &DMPartner{ID: p.id, LoginID: p.login, DisplayName: p.name, Active: true}
-						}
-						e.s[k] = x
+					joined := dm || e.viewer == w.owner.id
+					if (k == convEventOpen || k == convEventAround) && joined {
+						x.ReadSeq = new(int64)
 					}
-				}})
-		}
-		if !done {
-			t.Fatal("次の会話の番号が当たりませんでした")
-		}
+					if (k == convEventOpen || k == convEventAround) && dm {
+						p := w.author
+						if e.viewer == w.author.id {
+							p = w.me
+						}
+						x.DMPartner = &DMPartner{ID: p.id, LoginID: p.login, DisplayName: p.name, Active: true}
+					}
+					e.s[k] = x
+				}
+			}})
 	}
 }
 

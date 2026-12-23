@@ -31,7 +31,6 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/storage"
-	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -51,6 +50,10 @@ type convViewerEnv struct {
 func convViewerOpen(t *testing.T) *convViewerEnv {
 	t.Helper()
 	svc, ws, pool := tOpen(t)
+	return convViewerEnvOf(svc, ws, pool)
+}
+
+func convViewerEnvOf(svc *Service, ws *workspace.Service, pool *pgxpool.Pool) *convViewerEnv {
 	store := storage.NewMemory()
 	svc.SetStore(store)
 	return &convViewerEnv{svc: svc, ws: ws, ch: channel.NewService(pool), inv: invite.NewService(pool), pool: pool}
@@ -1032,15 +1035,16 @@ func convViewerGrid() map[string]map[string]convViewerCell {
 	g["V9"]["人1b"] = convViewerCell{why: "起きない：会話がまだないので、DM の本人という状態を作れない"}
 	g["V9"]["人2"] = convViewerCell{why: "起きない：のぞく相手の会話がまだない。パブリックができたあとに読めることは、表 3 の E14 の場面"}
 	g["V9"]["人4"] = convViewerCell{why: "起きない：できたばかりの会話は削除されていない。削除は作ったあとの別の出来事（V8）"}
-	g["V9"]["人3"] = convViewerCell{run: func(t *testing.T, e *convViewerEnv) {
+	g["V9"]["人3"] = convViewerCell{run: func(t *testing.T, _ *convViewerEnv) {
+		e := convViewerEnvOf(tOpenAlone(t, "v9_3")) // 会話の番号を、ほかのテストと取り合わない
 		w := convViewerNewWS(t, e)
 		u, x := w.member(t), w.member(t)
 		convViewerBorn(t, e, "プライベート", u, w.id, func() int64 { return w.channel(t, true) })
-		// DM は同じ 2 人だと前のものが返るので、毎回新しい相手と始める。
 		convViewerBorn(t, e, "ほかの 2 人の DM", u, w.id, func() int64 { return w.dm(t, x, w.member(t)) })
 	}}
-	for _, col := range []string{"人5", "人6"} {
-		g["V9"][col] = convViewerCell{run: func(t *testing.T, e *convViewerEnv) {
+	for col, name := range map[string]string{"人5": "v9_5", "人6": "v9_6"} {
+		g["V9"][col] = convViewerCell{run: func(t *testing.T, _ *convViewerEnv) {
+			e := convViewerEnvOf(tOpenAlone(t, name))
 			w := convViewerNewWS(t, e)
 			var u int64
 			if col == "人5" {
@@ -1055,27 +1059,15 @@ func convViewerGrid() map[string]map[string]convViewerCell {
 	return g
 }
 
-// convViewerBorn は、まだない番号を読んでから、その番号の会話ができるようにして、もう一度読む。
-// 番号は選べないので、次に使われそうな番号を先にまとめて読み、作った会話がその中に入るまでくり返す
-// （ほかのテストが同じ時に会話を作ると、番号が先へ進むため）。
+// convViewerBorn は、まだない番号を読んでから、その番号の会話を作り、もう一度読む。e は自分だけの表（tOpenAlone）のもの。
 func convViewerBorn(t *testing.T, e *convViewerEnv, label string, user, wsID int64, create func() int64) {
 	t.Helper()
-	const ahead = 20
-	ctx := testwait.Context(t)
-	for ctx.Err() == nil {
-		var last int64
-		convViewerMust(t, "今の番号", e.pool.QueryRow(ctx,
-			`SELECT COALESCE(pg_sequence_last_value(pg_get_serial_sequence('conversations', 'id')::regclass), 0)`).Scan(&last))
-		for id := last + 1; id <= last+ahead; id++ {
-			e.check(t, label+"・できる前", "開", convViewerTg{user: user, ws: wsID, fix: convViewerEmpty(id)}, convViewerNotFound)
-		}
-		id := create()
-		if id > last && id <= last+ahead {
-			e.checkAll(t, label+"・できたあと", convViewerTg{user: user, ws: wsID, fix: convViewerEmpty(id)}, convViewerNotFound)
-			return
-		}
+	next := tNextConversationID(t, e.pool)
+	e.checkAll(t, label+"・できる前", convViewerTg{user: user, ws: wsID, fix: convViewerEmpty(next)}, convViewerNotFound)
+	if id := create(); id != next {
+		t.Fatalf("作った会話の番号 = %d、読んでいた番号は %d", id, next)
 	}
-	t.Fatal("読んだ番号の範囲に、会話を作れませんでした")
+	e.checkAll(t, label+"・できたあと", convViewerTg{user: user, ws: wsID, fix: convViewerEmpty(next)}, convViewerNotFound)
 }
 
 // convViewerReadRacesKick は、V5 の例外：DM の既読が確かめを通ったあとにキックが確定すると、行が残るので進むことがある。
