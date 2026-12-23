@@ -2285,6 +2285,7 @@ function WorkspaceView({
                 openStartedDm(id, person)
               }}
               onWorkspaceStale={load}
+              opener={() => startDmButtonRef.current}
             />
           )}
         </Fragment>

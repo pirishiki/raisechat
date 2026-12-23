@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigationType } from 'react-router'
 
 // 画面ごと移った（戻る・進む・通知・切り替え）ら、重なり（確かめ・窓）を閉じる（画面の動きの決まり U-05 ④・Q-315）。
@@ -32,4 +32,24 @@ export function useCloseOnMove(onMove: () => void): void {
     }
     onMoveRef.current()
   }, [location.key, navigationType])
+}
+
+// 開いてから、画面ごと移ったか（移った先を描くのと同じ描き直しで true になる）。
+// 後ろを暗くした窓の inert（lib/useInertOutside.ts）が使う。上の useCloseOnMove が使う側へ「閉じて」と言うのは、
+// 移った先を描いたあとなので、それまで inert が残ると、移った先の画面が自分のフォーカスを置けない
+// （スレッドを開いたときの返信の入力欄など。inert の中への focus() は効かない）。そこで、inert は移った先を描くのと同時に外す。
+// 窓そのものは、すぐあとに閉じる（それまではフォーカスを持っていて、移った先が置かなければ、閉じたあとの決まり〔Q-335〕で移す）。
+export function useMovedAway(): boolean {
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const [seenKey, setSeenKey] = useState(location.key)
+  const [moved, setMoved] = useState(false)
+  if (location.key !== seenKey) {
+    setSeenKey(location.key)
+    // 置き換え（REPLACE）は、移ったに数えない（上と同じ）。
+    if (navigationType !== 'REPLACE') {
+      setMoved(true)
+    }
+  }
+  return moved
 }

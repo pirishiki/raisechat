@@ -1238,6 +1238,14 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
     expect(short, 'useInertOutside(窓の ref) を呼ぶ').toEqual([])
   })
 
+  it('①-2 aria-modal を書いたファイルは、窓の数だけ <ModalLayer> の中に描く（列の中に描くと、列が隠れたとき画面のどこも押せなくなる。Q-604）', () => {
+    const count = (text: string, re: RegExp) => (code(text).match(re) ?? []).length
+    const wrong = modalFiles
+      .filter(([, text]) => count(text, /<ModalLayer\b/g) < count(text, MODAL) || (code(text).match(/<ModalLayer\b[\s\S]*?<\/ModalLayer>/g) ?? []).join('').match(MODAL)?.length !== count(text, MODAL) || count(text, /\bcreatePortal\b/g) > 0)
+      .map(([path]) => path)
+    expect(wrong, '窓は components/ModalLayer.tsx の <ModalLayer> の中に描く（createPortal をじかに使わない）').toEqual([])
+  })
+
   it('② useInertOutside に渡す ref は、そのファイルで要素に付けている。2 つ目の引数に false をそのまま書かない', () => {
     const problems: string[] = []
     for (const [path, text] of modalFiles) {

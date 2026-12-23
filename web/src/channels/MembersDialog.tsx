@@ -14,6 +14,7 @@ import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 「プライベートチャンネルへの招待」の窓（F-23・Q-60。画面設計書の S-05）。
@@ -226,137 +227,143 @@ export function MembersDialog({
   }
 
   return (
-    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose()
-        }
-      }}
-    >
+    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。窓は列の外に描く（ModalLayer）。
+    <ModalLayer>
       <div
-        className="dialog"
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="members-dialog-heading"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation()
+        className="dialog-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            // ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。閉じたあとの戻し先から、外されないように。
+            e.preventDefault()
             onClose()
-            return
-          }
-          if (e.key !== 'Tab') {
-            return
-          }
-          // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
-          const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
-          if (buttons.length === 0) {
-            e.preventDefault()
-            return
-          }
-          const first = buttons[0]
-          const last = buttons[buttons.length - 1]
-          const active = document.activeElement
-          if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
-            e.preventDefault()
-            last.focus()
-          } else if (!e.shiftKey && active === last) {
-            e.preventDefault()
-            first.focus()
           }
         }}
       >
-        <h2 id="members-dialog-heading" ref={headingRef} tabIndex={-1}>
-          #{channelName} のメンバー
-        </h2>
-        {error !== null && (
-          <p role="alert" className="alert-box">
-            {error}
-          </p>
-        )}
-        {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
-        <p role="status" className="sub status-line">
-          {notice}
-        </p>
-
-        {state.status === 'loading' && (
-          <p role="status" className="sub">
-            読み込んでいます…
-          </p>
-        )}
-        {state.status === 'error' && (
-          <>
+        <div
+          className="dialog"
+          ref={dialogRef}
+          role="dialog"
+          // 窓の中の文字を押したとき、フォーカスを窓に残す（body に落ちると、Esc が窓に届かない）。Tab の止まり場所にはしない。
+          tabIndex={-1}
+          aria-modal="true"
+          aria-labelledby="members-dialog-heading"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              onClose()
+              return
+            }
+            if (e.key !== 'Tab') {
+              return
+            }
+            // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
+            const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+            if (buttons.length === 0) {
+              e.preventDefault()
+              return
+            }
+            const first = buttons[0]
+            const last = buttons[buttons.length - 1]
+            const active = document.activeElement
+            if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
+              e.preventDefault()
+              last.focus()
+            } else if (!e.shiftKey && active === last) {
+              e.preventDefault()
+              first.focus()
+            }
+          }}
+        >
+          <h2 id="members-dialog-heading" ref={headingRef} tabIndex={-1}>
+            #{channelName} のメンバー
+          </h2>
+          {error !== null && (
             <p role="alert" className="alert-box">
-              {loadFailureMessage(state.failure)}
+              {error}
             </p>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                // このボタンは、押すと消える。フォーカスを、見出しへ移す。
-                headingRef.current?.focus()
-                setState({ status: 'loading' })
-                load()
-              }}
-            >
-              もう一度試す
-            </button>
-          </>
-        )}
-        {state.status === 'ready' && (
-          <>
-            <h3 id="members-in-heading">入っている人（{state.list.members.length} 人）</h3>
-            <ul className="person-list" aria-labelledby="members-in-heading">
-              {state.list.members.map((p) => (
-                <li key={p.id} className="person-row">
-                  <span className="person-name person-chip">
-                    <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
-                    <span>
-                      <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <h3 id="members-candidates-heading">招待できる人</h3>
-            {state.list.candidates.length === 0 ? (
-              <p className="sub">招待できる人はいません。</p>
-            ) : (
-              <ul className="person-list" aria-labelledby="members-candidates-heading">
-                {state.list.candidates.map((p) => {
-                  const inviting = invitingIds.includes(p.id)
-                  const nameId = `candidate-name-${p.id}`
-                  return (
-                    <li key={p.id} className="person-row">
-                      <span id={nameId} className="person-name person-chip">
-                        <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
-                        <span>
-                          <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
-                        </span>
+          )}
+          {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
+          <p role="status" className="sub status-line">
+            {notice}
+          </p>
+
+          {state.status === 'loading' && (
+            <p role="status" className="sub">
+              読み込んでいます…
+            </p>
+          )}
+          {state.status === 'error' && (
+            <>
+              <p role="alert" className="alert-box">
+                {loadFailureMessage(state.failure)}
+              </p>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  // このボタンは、押すと消える。フォーカスを、見出しへ移す。
+                  headingRef.current?.focus()
+                  setState({ status: 'loading' })
+                  load()
+                }}
+              >
+                もう一度試す
+              </button>
+            </>
+          )}
+          {state.status === 'ready' && (
+            <>
+              <h3 id="members-in-heading">入っている人（{state.list.members.length} 人）</h3>
+              <ul className="person-list" aria-labelledby="members-in-heading">
+                {state.list.members.map((p) => (
+                  <li key={p.id} className="person-row">
+                    <span className="person-name person-chip">
+                      <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
+                      <span>
+                        <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
                       </span>
-                      {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-                      <button
-                        type="button"
-                        className="secondary"
-                        aria-describedby={nameId}
-                        aria-disabled={inviting}
-                        onClick={() => void handleInvite(p)}
-                      >
-                        {inviting ? '招待しています…' : '招待する'}
-                      </button>
-                    </li>
-                  )
-                })}
+                    </span>
+                  </li>
+                ))}
               </ul>
-            )}
-          </>
-        )}
-        <button type="button" className="secondary" onClick={onClose}>
-          閉じる
-        </button>
+              <h3 id="members-candidates-heading">招待できる人</h3>
+              {state.list.candidates.length === 0 ? (
+                <p className="sub">招待できる人はいません。</p>
+              ) : (
+                <ul className="person-list" aria-labelledby="members-candidates-heading">
+                  {state.list.candidates.map((p) => {
+                    const inviting = invitingIds.includes(p.id)
+                    const nameId = `candidate-name-${p.id}`
+                    return (
+                      <li key={p.id} className="person-row">
+                        <span id={nameId} className="person-name person-chip">
+                          <PersonAvatar userId={p.id} displayName={p.displayName} loginId={p.loginId} size={24} />
+                          <span>
+                            <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
+                          </span>
+                        </span>
+                        {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+                        <button
+                          type="button"
+                          className="secondary"
+                          aria-describedby={nameId}
+                          aria-disabled={inviting}
+                          onClick={() => void handleInvite(p)}
+                        >
+                          {inviting ? '招待しています…' : '招待する'}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </>
+          )}
+          <button type="button" className="secondary" onClick={onClose}>
+            閉じる
+          </button>
+        </div>
       </div>
-    </div>
+    </ModalLayer>
   )
 }
