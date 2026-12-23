@@ -639,7 +639,10 @@ describe('同じ形のほかの画面（Q-548）', () => {
     await user.click(within(screen.getByRole('region', { name: '招待リンク' })).getByRole('button', { name: '新しいリンクを作る' }))
     await leave()
     await s.answer(0, json(status, inviteBody))
-    expect(screen.queryAllByText('『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。')).toHaveLength(shown ? 1 : 0)
+    const notes = screen.queryAllByText('『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。')
+    expect(notes).toHaveLength(shown ? 1 : 0)
+    // 失敗ではないので、赤い枠にしない。
+    expect(notes.filter((n) => n.parentElement?.classList.contains('alert-box'))).toHaveLength(0)
   })
 
   describe('ワークスペース：前に作ったものが返ったとき（Q-601）', () => {
@@ -673,6 +676,22 @@ describe('同じ形のほかの画面（Q-548）', () => {
       expect(screen.getByText(NOTE)).toBeInTheDocument()
       await settle()
       await waitFor(() => expect(currentLocation()).toBe('/me'))
+    })
+
+    it('離れたあとに失敗した赤い知らせが残っているとき：やり直して前のものが返ったら、赤くない知らせに差しかわる', async () => {
+      const user = userEvent.setup()
+      const s = start(PAGE.call)
+      await openPage(PAGE)
+      await press(user, PAGE, 'a')
+      await leave()
+      await s.answer(0, null)
+      expect(screen.getByText(/^『a』を作れませんでした。/).parentElement).toHaveClass('alert-box')
+      await comeBack(PAGE)
+      await press(user, PAGE, 'a')
+      await s.answer(1, made(200))
+      expect(await screen.findByText(NOTE)).toBeInTheDocument()
+      expect(screen.getByText(NOTE).parentElement).not.toHaveClass('alert-box')
+      expect(screen.queryByText(/^『a』を作れませんでした。/)).toBeNull()
     })
 
     it('新しくできたとき（201）は、何も知らせない', async () => {
