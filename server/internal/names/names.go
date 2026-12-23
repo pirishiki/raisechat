@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"golang.org/x/text/unicode/norm"
@@ -55,6 +56,27 @@ func Clean(s string) string {
 // CountChars は、見た目の 1 文字を 1 と数える（C-09。絵文字も、家族の絵文字のようにつながったものも 1）。
 func CountChars(s string) int {
 	return uniseg.GraphemeClusterCount(s)
+}
+
+// CutRunes は、文字の番号の数が limit をこえる文を、limit をこえない一番うしろの「見た目の 1 文字」の境目で切る。
+// 番号で切ると、つながった絵文字（家族・肌の色つきなど）の途中で切れて、別の絵文字や四角に見えるため（L-27）。
+// cut は、切ったか。最初の 1 文字だけで limit をこえるとき（印をわざと重ねた文字）は、空にせず、番号で切る。
+func CutRunes(s string, limit int) (out string, cut bool) {
+	if utf8.RuneCountInString(s) <= limit {
+		return s, false
+	}
+	count, end := 0, 0
+	for g := uniseg.NewGraphemes(s); g.Next(); {
+		count += len(g.Runes())
+		if count > limit {
+			break
+		}
+		_, end = g.Positions()
+	}
+	if end == 0 {
+		return string([]rune(s)[:limit]), true
+	}
+	return s[:end], true
 }
 
 // Check は、名前（Clean で直したあと）が決まりに合うかを確かめ、合わないときはその理由を返す。

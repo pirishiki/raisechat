@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
+	"github.com/pirishiki/raisechat/server/internal/names"
 )
 
 // メンション（機能定義書の F-18・F-42、要件定義書の Q-165〜Q-170）。
@@ -378,7 +378,7 @@ func channelMemberIDs(ctx context.Context, tx pgx.Tx, workspaceID, conversationI
 }
 
 // NotifyText は、ブラウザの通知に出す本文の始め（F-42。Q-165）。
-// メンションの「@ユーザー ID」は「@表示名」に直し（今いる宛先だけ）、NotifyTextMaxChars 文字までにする。
+// メンションの「@ユーザー ID」は「@表示名」に直し（今いる宛先だけ）、NotifyTextMaxChars 文字までにする（絵文字の途中では切らない）。
 // マークダウンの記号はそのまま出す。
 // 本文がなく添付だけのとき（F-16 の添付だけのメッセージ）は、空の通知にならないよう「（画像 1 件・動画 1 件）」を返す。
 func NotifyText(m Message) string {
@@ -387,10 +387,10 @@ func NotifyText(m Message) string {
 	}
 	body := m.Body
 	if len(m.Mentions) > 0 {
-		names := make(map[string]string, len(m.Mentions))
+		displayNames := make(map[string]string, len(m.Mentions))
 		for _, u := range m.Mentions {
 			if u.Active {
-				names[u.LoginID] = u.DisplayName
+				displayNames[u.LoginID] = u.DisplayName
 			}
 		}
 		var b strings.Builder
@@ -405,7 +405,7 @@ func NotifyText(m Message) string {
 				for k, c := range word {
 					word[k] = lowerASCII(c)
 				}
-				if name, ok := names[string(word)]; ok {
+				if name, ok := displayNames[string(word)]; ok {
 					b.WriteString("@")
 					b.WriteString(name)
 					i = end
@@ -417,11 +417,11 @@ func NotifyText(m Message) string {
 		}
 		body = b.String()
 	}
-	if utf8.RuneCountInString(body) <= NotifyTextMaxChars {
-		return body
+	text, cut := names.CutRunes(body, NotifyTextMaxChars)
+	if cut {
+		return text + "…"
 	}
-	runes := []rune(body)
-	return string(runes[:NotifyTextMaxChars]) + "…"
+	return text
 }
 
 // attachmentNotifyText は、添付だけのメッセージの通知の本文（「（画像 2 件）」「（画像 1 件・動画 1 件）」）。
