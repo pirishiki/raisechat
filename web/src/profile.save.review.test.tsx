@@ -403,6 +403,31 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     expect(nameBox()).toHaveValue('山田 太郎')
   })
 
+  it.each([
+    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), T.SAVE_SERVER],
+    ['届かない', () => { throw new TypeError('Failed to fetch') }, T.SAVE_NETWORK],
+    ['欄の断り', () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }), '保存できませんでした。書き換える前の値：使えない文字があります'],
+  ])('RV6e：元の値へ打ち直して離れようとしたあと、保存が失敗（%s）したら、画面に残って理由を見せる。もう一度押せば移れる', async (_n, fail, text) => {
+    const user = userEvent.setup()
+    const s = await enterFromChat(user)
+    let open = () => {}
+    const wait = new Promise<void>((r) => { open = r })
+    s.w.on(SAVE, () => wait.then(fail))
+    await replaceName(user, '新しい名前')
+    await user.click(saveButton())
+    await within(section()).findByRole('button', { name: T.SAVING })
+    await replaceName(user, '山田 太郎')
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await settle()
+    open()
+    expect(await within(section()).findByText(text)).toBeInTheDocument()
+    await settle()
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
+    expect(confirmText()).not.toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await waitArrived()
+  })
+
   it('RV6c：保存が失敗したときも、返事のあとに確かめが出る', async () => {
     const user = userEvent.setup()
     const s = await enterFromChat(user)

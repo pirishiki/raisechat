@@ -19,7 +19,10 @@ export function useFocusWhenGone(fallback: RefObject<HTMLElement | null>) {
       insideRef.current = true
     },
     onBlur: (event: FocusEvent) => {
-      insideRef.current = event.currentTarget.contains(event.relatedTarget)
+      // 別の窓・タブへ移っただけのときも onBlur が起きるが、このページの中のフォーカスの場所（activeElement）は変わらない。
+      // そのときは、まだ中にあると数える（戻ってきたときに、欄が消えていたら困るため）。
+      insideRef.current =
+        event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target
     },
   }
 }

@@ -45,14 +45,15 @@ export function writeTab(userId: number, name: string, raw: string): boolean {
     return true
   }
   // 本体と、「書いたときのログアウトの回数」（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）の、
-  // 両方を書けて、はじめて「書けた」とする。回数を書けないと、読み込み直したあとに、古いものと見なされて消える。
+  // 両方を書けて、はじめて「書けた」とする。回数を書けないと 0 回と見なされ、一度でもログアウトしたことのある人の分は、
+  // 読み込み直したあとに、古いものとして消える（一度もなければ、0 回のままで正しい）。
   const put = () => {
     try {
       window.sessionStorage.setItem(name, raw)
     } catch {
       return false
     }
-    return noteWritten(userId, name)
+    return noteWritten(userId, name) || logoutCount(userId) === 0
   }
   const drop = () => {
     try {

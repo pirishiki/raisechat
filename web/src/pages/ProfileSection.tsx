@@ -396,13 +396,29 @@ export function ProfileSection({ user }: { user: User }) {
   })
   // 保存の返事を待っている間は、確かめを出さずに保存が終わるのを待つ（下の効果で、終わったら決める）。
   // 保存中に「移る」で保存前の画像を消すと、保存と消すのが先着の争いになり、「移ると消えます」なのに保存されることがあるため。
-  const leaving = blocker.state === 'blocked' && !saving
+  // 変えた欄がないときも出さない（下の効果が、移るか残るかをすぐ決める。一瞬だけ出すと、フォーカスが窓へ移ってから行き場をなくす）。
+  const leaving = blocker.state === 'blocked' && !saving && dirty
+  // 最後の保存が失敗したか。止めている移動の保存が終わったときに 1 回だけ見る。
+  const saveFailedRef = useRef(false)
   useEffect(() => {
-    // 保存が終わって、もう変えた欄がなければ（全部保存できた）、確かめずにそのまま移る。
-    if (blocker.state === 'blocked' && !saving && !dirty) {
-      leaveFromRef.current = null
-      blocker.proceed()
+    if (saving) {
+      return
     }
+    const failed = saveFailedRef.current
+    saveFailedRef.current = false
+    if (blocker.state !== 'blocked' || dirty) {
+      return
+    }
+    leaveFromRef.current = null
+    if (failed) {
+      // 保存は失敗したが、待つ間に元の値へ打ち直した・使えなくなった画像を戻したので、変えた欄はない。
+      // そのまま移ると、失敗の理由がどこにも出ない。この画面に残って見せる（もう一度押せば、確かめなしで移れる）。
+      blocker.reset()
+      releaseAllPlaceClaims()
+      return
+    }
+    // 保存が終わって、もう変えた欄がない（全部保存できた）：確かめずにそのまま移る。
+    blocker.proceed()
   }, [blocker, saving, dirty])
 
   function closeLeave() {
@@ -631,6 +647,7 @@ export function ProfileSection({ user }: { user: User }) {
       }
       return
     }
+    saveFailedRef.current = !res.ok
     setSaving(false)
     if (res.ok) {
       const p = res.data

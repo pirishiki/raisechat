@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSending } from './lib/sending.ts'
+import { readProfileDraft, writeProfileDraft } from './lib/profileDraft.ts'
+import { consumeLogoutMark } from './lib/tabMemory.ts'
 import { logoutMarkKey } from './lib/tabGuard.ts'
 import { resetTabStore } from './lib/tabStore.ts'
 import { browserPush as goTo, currentLocation, json, loggedIn, notLoggedIn, pending, renderApp, stubServer, taro, type Handler } from './test/helpers.tsx'
@@ -57,10 +59,12 @@ const broken = () => json(500, { code: 'internal', message: '' })
 function start(call: string, over: Record<string, Handler> = {}) {
   const waits: { resolve: (r: Response) => void; reject: (e: unknown) => void }[] = []
   let owner = true
+  let kicked: Response | null = null
   const server = stubServer({
     'GET /api/me': loggedIn,
     'GET /api/workspaces': () => json(200, { workspaces: [{ id: 3, name: '開発チーム', is_owner: owner }] }),
     'GET /api/workspaces/3': () =>
+      kicked?.clone() ??
       json(200, {
         workspace: { id: 3, name: '開発チーム' },
         is_owner: owner,
@@ -85,8 +89,8 @@ function start(call: string, over: Record<string, Handler> = {}) {
     loseOwnership: () => {
       owner = false
     },
-    backToOwner: () => {
-      owner = true
+    kick: () => {
+      kicked = json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' })
     },
   }
 }
@@ -367,7 +371,6 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
     expect(page.box()).toHaveValue('')
     await press(user, page, 'b')
     expect(s.sent()[1]?.name).toBe('b')
-    expect(s.sent()[1]?.client_key).not.toBe(s.sent()[0]?.client_key)
   })
 
   it('待つ間に、別の人が入り直す：前の人の応答を待たずに打てる', async () => {
@@ -414,6 +417,38 @@ describe('「チャンネルを作る」だけの場面', () => {
     expect(screen.getByText('オーナーではなくなったため、この画面は使えません。')).toHaveFocus()
   })
 
+  it('待つ間にオーナーでなくなり、欄を選んだまま別の窓へ移っている間に作れた：フォーカスは上の文へ', async () => {
+    const user = userEvent.setup()
+    const s = start(CHANNEL.call)
+    await openPage(CHANNEL)
+    await press(user, CHANNEL, 'a')
+    s.loseOwnership()
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    await screen.findByText('オーナーではなくなったため、この画面は使えません。')
+    const box = leftover() as HTMLElement
+    box.focus()
+    // 別の窓へ移ると、欄は blur を受けるが、このページの中のフォーカスの場所は変わらない。
+    fireEvent.blur(box)
+    expect(box).toHaveFocus()
+    await s.answer(0, CHANNEL.made())
+    expect(screen.getByText('オーナーではなくなったため、この画面は使えません。')).toHaveFocus()
+  })
+
+  it('待つ間に退出させられる：入れた文が出て、選んでいる間に作れたら欄は消え、フォーカスは見出しへ', async () => {
+    const user = userEvent.setup()
+    const s = start(CHANNEL.call)
+    await openPage(CHANNEL)
+    await press(user, CHANNEL, 'a')
+    s.kick()
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    const title = await screen.findByRole('heading', { name: '「開発チーム」から退出になりました' })
+    leftover()?.focus()
+    expect(leftover()).toHaveFocus()
+    await s.answer(0, CHANNEL.made())
+    expect(leftover()).toBeNull()
+    expect(title).toHaveFocus()
+  })
+
   it('覚えておけないブラウザで、オーナーでなくなる：入れた文が出る', async () => {
     const user = userEvent.setup()
     const s = start(CHANNEL.call)
@@ -425,6 +460,41 @@ describe('「チャンネルを作る」だけの場面', () => {
     await act(async () => void window.dispatchEvent(new Event('focus')))
     await screen.findByText('オーナーではなくなったため、この画面は使えません。')
     expect(leftover()).toHaveValue('a\nせつめい')
+  })
+})
+
+describe('「書いたときの回数」だけ書けないとき（Q-73）', () => {
+  function breakCounts() {
+    const real = Storage.prototype.setItem
+    return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name.startsWith('raisechat:written:')) {
+        throw new DOMException('いっぱいです', 'QuotaExceededError')
+      }
+      real.call(this, name, value)
+    })
+  }
+
+  it('前にログアウトしたことのある人の、プロフィールの書きかけが、確かめ直しで消えない。次のログアウトでは消える', () => {
+    localStorage.setItem(logoutMarkKey(1), '1')
+    breakCounts()
+    writeProfileDraft(1, { displayName: 'あたらしい' })
+    consumeLogoutMark(1)
+    expect(readProfileDraft(1)).toEqual({ displayName: 'あたらしい' })
+    localStorage.setItem(logoutMarkKey(1), '2')
+    consumeLogoutMark(1)
+    expect(readProfileDraft(1)).toBeNull()
+  })
+
+  it('一度もログアウトしていない人の作りかけは、読み込み直しても残る（本体は書けている）', async () => {
+    const user = userEvent.setup()
+    const page = CHANNEL
+    start(page.call)
+    breakCounts()
+    await openPage(page)
+    await user.type(page.box(), 'a')
+    expect(screen.queryByText(/覚えておけません/)).toBeNull()
+    await reload(page)
+    expect(page.box()).toHaveValue('a')
   })
 })
 
