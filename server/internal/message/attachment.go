@@ -565,11 +565,21 @@ func attachmentDest(a *Attachment) []any {
 	return []any{&a.ID, &a.Kind, &a.ContentType, &a.SizeBytes, &a.FileName, &a.Width, &a.Height}
 }
 
-// attachmentRowsSQL は、メッセージ（$1 の番号の並び）に付いた添付を、付けた順（position の順）に読む。
-const attachmentRowsSQL = `SELECT a.message_id, ` + attachmentColumns + `
+// attachmentPartSQL は、メッセージ（ids の並び）に付いた添付を、順を決めずに読む。並びは attachmentOrder。
+func attachmentPartSQL(ids string) string {
+	return `SELECT a.message_id, a.position, ` + attachmentColumns + `
    FROM attachments a
-  WHERE a.message_id = ANY($1)
-  ORDER BY a.message_id, a.position, a.id`
+  WHERE a.message_id = ANY(` + ids + `)`
+}
+
+// attachmentOrder は、1 つのメッセージの中の添付の並び（付けた順。同じ position はないが、順を必ず 1 つに決めるため番号も見る）。
+const attachmentOrder = `a.position, a.id`
+
+// attachmentRowsSQL は、添付を 1 行ずつ、並びの順に読む文。
+func attachmentRowsSQL(ids string) string {
+	return `SELECT a.message_id, ` + attachmentColumns + ` FROM (` + attachmentPartSQL(ids) + `) a
+  ORDER BY a.message_id, ` + attachmentOrder
+}
 
 // messageIDs は、並びのメッセージの番号を返す。
 func messageIDs(list []Message) []int64 {
@@ -610,7 +620,7 @@ func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) erro
 	if len(list) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, attachmentRowsSQL, messageIDs(list))
+	rows, err := tx.Query(ctx, attachmentRowsSQL("$1"), messageIDs(list))
 	if err != nil {
 		return fmt.Errorf("添付を読めません: %w", err)
 	}

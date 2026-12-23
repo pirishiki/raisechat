@@ -505,7 +505,7 @@ func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversation
 // 答えは、送った順に読む：まず first が、before で足した文の答えを読み、そのあとこの関数が 5 つの文の答えを読む。
 // first がエラーを返したら、そこでやめてそのエラーを返す（残りの答えは読み捨てる）。リアクションが、鍵を取ったあとの文を
 // 返事の読み込みと 1 回で送るのに使う（会話の行の鍵を持つ間の往復を減らす。L-65・Q-397）。before・first は nil でよい。
-// 5 つの文を足すのと読むのを同じ関数にしているのは、メンションの表示の文（mentionRowsSQL）を「送ってよい関数」（sqlwatch の Via）を
+// 5 つの文を足すのと読むのを同じ関数にしているのは、メンションの表示の文（mentionPartSQL）を「送ってよい関数」（sqlwatch の Via）を
 // 1 つに決めるため（Batch の文は、答えを読む関数が送った関数として確かめられる）。
 func readOneWith(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64,
 	before func(b *pgx.Batch), first func(br pgx.BatchResults) error) (Message, error) {
@@ -515,10 +515,10 @@ func readOneWith(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messa
 		before(b)
 	}
 	b.Queue(selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID)
-	b.Queue(reactionRowsSQL, ids, viewerID, MaxReactionNames)
-	b.Queue(mentionRowsSQL, ids)
-	b.Queue(replyMentionsSQL, ids, viewerID)
-	b.Queue(attachmentRowsSQL, ids)
+	b.Queue(reactionRowsSQL("$1", "$2", "$3"), ids, viewerID, MaxReactionNames)
+	b.Queue(mentionPartSQL("$1")+mentionRowsOrder, ids)
+	b.Queue(replyMentionsSQL("$1", "$2"), ids, viewerID)
+	b.Queue(attachmentRowsSQL("$1"), ids)
 	br := tx.SendBatch(ctx, b)
 	// 途中で返っても、残りの答えを読み捨てて接続を次に使える形にする（Close のエラーは、下で読んだときのエラーと同じ）。
 	defer func() { _ = br.Close() }()
@@ -599,45 +599,15 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID, conversationID, 
 
 // Changes は、会話の「変わった回数」の番号 after より後に編集・削除されたメッセージを、番号の小さい順に 50 件まで返す（Q-93）。
 // 消されたものも返す（Deleted が true。本文は空）。画面は、それを一覧から外す。
+// スレッドの返信も、ここに入る（ParentID つき）。返信が入った・消えた親も、版が進むので入る（Q-114）。
 func (s *Service) Changes(ctx context.Context, userID, workspaceID, conversationID, after int64) (ChangePage, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	got, err := s.readConversation(ctx, userID, workspaceID, conversationID, 0, readChanges, after)
 	if err != nil {
-		return ChangePage{}, fmt.Errorf("トランザクションを始められません: %w", err)
-	}
-	defer func() { _ = db.Rollback(ctx, tx) }()
-	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
 		return ChangePage{}, err
 	}
+	list := got.messages
 
-	// スレッドの返信も、ここに入る（ParentID つき）。返信が入った・消えた親も、版が進むので入る（Q-114）。
-	// 「change_seq > 0」は、結果を変えない（$2 は 0 以上）。部分索引 messages_change_idx（WHERE change_seq > 0）を
-	// 使えるようにするための条件。同じ文を何度も使うと、$2 の値を見ない計画になり、$2 からは索引の条件を証明できないため。
-	rows, err := tx.Query(ctx,
-		selectOne+` WHERE m.conversation_id = $1 AND m.change_seq > $2 AND m.change_seq > 0 ORDER BY m.change_seq ASC LIMIT $3`,
-		conversationID, after, ChangePageSize+1)
-	if err != nil {
-		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
-	}
-	list, err := collectMessages(rows)
-	if err != nil {
-		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
-	}
-	// 区切りで外す 1 件にも付くが、数は 51 件までなので、そのままにする。
-	if err := attachDetails(ctx, tx, userID, list); err != nil {
-		return ChangePage{}, err
-	}
-	// 一番新しい通し番号も同じ瞬間に読む（画面が既読にする範囲を決めるのに使う。Q-153）。
-	var lastChange, lastSeq int64
-	if err := tx.QueryRow(ctx, `SELECT last_change, last_seq FROM conversations WHERE id = $1`, conversationID).
-		Scan(&lastChange, &lastSeq); err != nil {
-		return ChangePage{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
-	}
-	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
-	if err := db.CommitOrStop(ctx, tx); err != nil {
-		return ChangePage{}, fmt.Errorf("読み込みを終えられません: %w", err)
-	}
-
-	page := ChangePage{Messages: list, LastChange: lastChange, LastSeq: lastSeq}
+	page := ChangePage{Messages: list, LastChange: got.lastChange, LastSeq: got.lastSeq}
 	if len(list) > ChangePageSize {
 		// 返信を消すと、返信と親の 2 行が同じ番号になる（Q-114）。区切りがその 2 行の間に来ると、画面は
 		// 「返った一番大きい番号より後」を聞き直すので、もう片方を取りこぼす。区切りの次の行（多く読んだ 1 件）と

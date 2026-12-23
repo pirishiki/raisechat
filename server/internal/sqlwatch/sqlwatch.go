@@ -76,7 +76,7 @@ var Allowed = map[string]Allow{
 	"workspace/dm.go:Service.People":       {1, "DM を始める相手の一覧（ワークスペースの今のメンバー全員）。鍵なしの理由は DB 設計書の 5「鍵をかけずに読むところ」", nil, nil},
 	"workspace/dm.go:dmListSQL":            {1, "DM の一覧で、相手が今のメンバーかの印を、会話ごとにまとめて付ける（何件もの会話を 1 回で並べる）。ワークスペースを開く 1 つの文に入れて使うので定数にした（Q-593）。見る人の席は membership.SeatSQL で読む", []string{"workspace/service.go:Service.Get"}, nil},
 	"workspace/members.go:Service.Members": {1, "ワークスペースのメンバーの一覧（今のメンバー全員）", nil, nil},
-	"message/service.go:Service.readIn":    {1, "DM の既読の画面で、相手が今のメンバーかを、相手の名前と一緒に 1 回で読む表示の印（門番ではない。鍵なしの理由は DB 設計書の 5）", nil, nil},
+	"message/convread.go:dmPartnerSQL":     {1, "会話の列を開いたとき、DM の相手が今のメンバーかを、相手の名前と一緒に付ける表示の印（門番ではない。鍵なしの理由は DB 設計書の 5）。会話の列の 1 つの文に入れて使う（Q-593）", []string{"message/convread.go:Service.readConversation"}, nil},
 
 	// ---- 知らせ・メンションの宛先（全員から選ぶ。鍵なしの理由は DB 設計書の 5「鍵をかけずに読むところ」） ----
 	"channel/service.go:audienceOf":       {1, "チャンネルの変化を知らせる相手（ワークスペースの今のメンバーのうち、そのチャンネルを見られる全員。プライベートはオーナーも入れるので owner_id を読む）", nil, nil},
@@ -84,7 +84,7 @@ var Allowed = map[string]Allow{
 	"message/service.go:Service.Readers":  {1, "新しいメッセージを知らせる相手（会話を読める今のメンバー全員）", nil, nil},
 	"message/mention.go:resolveMentions":  {1, "@名前 を、会話に入っている今のメンバーの中から選ぶ（何人かの名前を 1 回で引く。宛先の選び方は F-42）", nil, nil},
 	"message/mention.go:channelMemberIDs": {1, "@channel の宛先（会話に入っている今のメンバー全員）", nil, nil},
-	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, []string{"message/mention.go:applyMentionRows"}},
+	"message/mention.go:mentionPartSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions・まとめて送る readOneWith（L-65。readOne とリアクションが使う）・会話の列を 1 つの文で読む readConversation（Q-593）が使うので、部品にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith", "message/convread.go:Service.readConversation"}, []string{"message/mention.go:applyMentionRows"}},
 
 	// ---- ワークスペースをまたいで、その人のものを選んで並べる読み込み（範囲外。Q-270・DB 設計書の 5） ----
 	"profile/profile.go:visibleSQL":     {1, "プロフィールを見られるか＝同じワークスペースに今いる人か（Q-206）。ほかの問い合わせの WHERE に入れる条件なので、部品の関数には分けられない", []string{"profile/profile.go:Service.List", "profile/profile.go:Service.OpenAvatar"}, nil},
@@ -93,8 +93,7 @@ var Allowed = map[string]Allow{
 	"workspace/service.go:Service.List": {1, "入っているワークスペースを、入った順に並べる一覧（オーナーかの印も一緒に読む。F-02）", nil, nil},
 
 	// ---- 1 人分を、ほかの表と同じ瞬間に 1 つの問い合わせで決めるもの（部品に分けると、その良さが崩れる） ----
-	"channel/service.go:AccessOf":         {1, "会話を読めるかの決まりの本体（削除・パブリック・入っているか・今のメンバーかを 1 つの問い合わせで決める。message もこれで見る）", nil, nil},
-	"message/lockfree.go:entryCheck":      {1, "編集・削除・リアクションの入り口の確かめ。会話を読めるか（AccessOf と同じ決まり）と、メッセージの今の状態を 1 つの問い合わせで同じ瞬間に読み、何も変えない操作を会話の行の鍵を取らずに済ませる（分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）", nil, nil},
+	"channel/service.go:AccessSQL":        {1, "会話を読めるかの決まりの本体（削除・パブリック・入っているか・今のメンバーかを 1 つの文で決める）。AccessOf のほか、メッセージも同じ瞬間に読む 2 つが、この文に列を足して使う：編集・削除・リアクションの入り口の確かめ（entryCheck。分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）と、会話の列を開く読み（readConversation。Q-593）", []string{"channel/service.go:AccessOf", "message/lockfree.go:entryCheck", "message/convread.go:Service.readConversation"}, nil},
 	"invite/service.go:Service.Preview":   {1, "招待リンクとメンバーの状態とワークスペースの名前を、1 つの問い合わせで同じ瞬間に読んで判定する（鍵は要らない。書きかえないため）", nil, nil},
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
 }
