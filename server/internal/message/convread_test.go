@@ -826,6 +826,82 @@ func TestConvReadAccessAgrees(t *testing.T) {
 	}
 }
 
+// Z10：DM の相手・宛先の人が、ほかのワークスペースにもいる。発言は 1 回、相手と宛先も 1 人だけ返り、
+// 「今のメンバーか」は、この会話のワークスペースで決まる（席を引く条件からワークスペースを落とすと、行が 2 つになるか、印がちがう）。
+func TestConvReadPeopleInOtherWorkspaces(t *testing.T) {
+	e := convShapeOpen(t)
+	ctx := context.Background()
+	for _, dm := range []bool{false, true} {
+		for _, here := range []string{"active", "left", "kicked"} {
+			for _, there := range []string{"active", "left", "kicked"} {
+				t.Run(fmt.Sprintf("DM %v・ここでは %s・ほかでは %s", dm, here, there), func(t *testing.T) {
+					w := e.channel(t)
+					if dm {
+						w = e.dmWorld(t)
+					}
+					made, err := e.ws.Create(ctx, w.owner, "二つ目", tKey())
+					if err != nil {
+						t.Fatal(err)
+					}
+					tJoinWorkspace(t, e.pool, made.Workspace.ID, w.other)
+					parent := w.send(w.owner, "親")
+					reply := w.reply(w.owner, parent, "返信")
+					w.mention(parent, false, w.other)
+					w.mention(reply, false, w.other)
+					w.bump(parent, reply)
+					set := func(ws int64, status string) {
+						w.exec(`UPDATE workspace_members SET status = $3 WHERE workspace_id = $1 AND user_id = $2`, ws, w.other, status)
+					}
+					set(w.wsID, here)
+					set(made.Workspace.ID, there)
+
+					for op := convShapeLatest; op <= convShapeChanges; op++ {
+						a := crAsk{op: op, user: w.owner, ws: w.wsID, conv: w.conv, par: parent}
+						want := []int64{parent}
+						switch {
+						case op == convShapeBefore || op == convShapeThreadBefore:
+							a.at = convViewerNoID
+						case op == convShapeAround || op == convShapeThreadAround:
+							a.at = w.seqOf(parent)
+						}
+						if op.thread() || op == convShapeChanges {
+							want = []int64{parent, reply}
+						}
+						got, err := crRead(ctx, e.svc, a)
+						if err != nil {
+							t.Fatalf("%s：%v", a, err)
+						}
+						var list []Message
+						var partner *DMPartner
+						switch p := got.(type) {
+						case Page:
+							list, partner = p.Messages, p.DMPartner
+						case ThreadPage:
+							list = append([]Message{p.Parent}, p.Messages...)
+						case ChangePage:
+							list = p.Messages
+						}
+						ids := []int64{}
+						for _, m := range list {
+							ids = append(ids, m.ID)
+							if len(m.Mentions) != 1 || m.Mentions[0].ID != w.other || m.Mentions[0].Active != (here == "active") {
+								t.Errorf("%s：発言 %d の宛先 = %+v、ほしいのは人 %d の 1 人だけで、メンバーか = %v", a, m.ID, m.Mentions, w.other, here == "active")
+							}
+						}
+						if !slices.Equal(ids, want) {
+							t.Errorf("%s：発言 = %v、ほしいのは %v", a, ids, want)
+						}
+						if dm && (op == convShapeLatest || op == convShapeAround) &&
+							(partner == nil || partner.ID != w.other || partner.Active != (here == "active")) {
+							t.Errorf("%s：相手 = %+v、ほしいのは人 %d で、メンバーか = %v", a, partner, w.other, here == "active")
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // Z6：引数の値を見ない計画でも、見る計画でも、答えが同じ。同じ接続（束は 1 本）で、値を変えて何回も読む。
 func TestConvReadPlans(t *testing.T) {
 	e := convShapeOpen(t)
