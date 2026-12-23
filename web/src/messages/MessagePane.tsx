@@ -577,12 +577,12 @@ export function MessagePane({
   // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
   // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
   const resyncDuringLoadRef = useRef(false)
-  // 開いたときの読み込みの最中に、新着の知らせ（本流のメッセージ・スレッドの列の返信）が来た。
+  // 開いたときの読み込みの最中に、新着の知らせ（本流のメッセージ・スレッドの列の返信）が来た・窓やタブに戻った。
   // 読み込みが失敗したら、ずらして 1 回読み直す（エラーの画面で届いた知らせと同じ扱い。Q-510・Q-519・Q-534）。
   const noticeDuringLoadRef = useRef(false)
   // いつ取り直すか（知らせではずらす・1 本ずつ・失敗の聞き直し・片づけ）は、共通の部品（lib/spreadReader.ts）が持つ。
   // 取り直しの中身（readNew）は下で入れる（開いたときの読み込みが、あとで作る関数より先に、この部品を使うため）。
-  const readNewRef = useRef<(signal: AbortSignal) => Promise<ReadOutcome>>(() => Promise.resolve('done'))
+  const readNewRef = useRef<(signal: AbortSignal) => Promise<ReadOutcome>>(() => Promise.resolve('ok'))
   const newReader = useSpreadReader({
     part: parentId === null ? 'messages' : 'thread',
     max: PANE_SPREAD_MAX_MS,
@@ -932,13 +932,13 @@ export function MessagePane({
     if (status === 'loading') {
       // 待つ間に、一覧ごとの読み込みが始まっていた。読めたあとに取り直す。
       refreshAfterLoadRef.current = true
-      return 'done'
+      return 'ok'
     }
     if (status !== 'ready') {
       if (status === 'error' && rereadErrorRef.current) {
         retry()
       }
-      return 'done'
+      return 'ok'
     }
     // この回の結果。retry は、間を空けてもう一度聞く失敗（届かない・サーバーの中の失敗）。
     let outcome: 'ok' | 'retry' | 'stop' = 'ok'
@@ -1068,6 +1068,10 @@ export function MessagePane({
       }
       return
     }
+    if (stateRef.current.status === 'loading') {
+      // 読み込みの途中に戻った。その読み込みが失敗したら、知らせのときと同じに 1 回読み直す（Q-590）。
+      noticeDuringLoadRef.current = true
+    }
     void refreshNew()
   }, [stateRef, retry, refreshNew])
 
@@ -1086,14 +1090,14 @@ export function MessagePane({
   // 知らせにメッセージの中身は入っていない（Q-36）。中身は、いつもの読み方（続けて読めた番号の先を聞く）で取る。
   const { subscribe } = useRealtime()
   useEffect(() => {
-    // 新着の知らせ（本流のメッセージ・スレッドの列の返信）を受けた。一覧を読めなかった間は、ずらして読み直す（Q-510・Q-519）。
-    // 読み込み中なら、失敗したときに読み直せるよう印を付ける（Q-534）。ふつうのときは、取り直す。
     // 大ぜいに同時に届く知らせでの取り直し：ずらして読む（Q-580）。
     const refreshSoon = (kind: RefreshKind) => {
       if (wantRefresh(kind)) {
         newReader.soon()
       }
     }
+    // 新着の知らせ（本流のメッセージ・スレッドの列の返信）を受けた。一覧を読めなかった間は、ずらして読み直す（Q-510・Q-519）。
+    // 読み込み中なら、失敗したときに読み直せるよう印を付ける（Q-534）。ふつうのときは、取り直す。
     const onNotice = (kind: RefreshKind) => {
       const status = stateRef.current.status
       if (status === 'error') {

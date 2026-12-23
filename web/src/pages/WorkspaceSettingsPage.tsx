@@ -267,7 +267,8 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   // 読めなかったまま止まっているときは、このタブに戻ってきたときに、自分から読み直す。
   useRetryOnReturn(state.status === 'error', retry)
   // 読めているときも、タブに戻ってきたら、後ろで読み直す（ほかのタブで作った・削除したチャンネルを合わせる）。
-  useRetryOnReturn(state.status === 'ready', load)
+  // 読み込み中も、今から読み直す（戻る前に始めた読みが届かなかったときに、「もう一度試す」のまま止まらない。Q-590）。
+  useRetryOnReturn(state.status === 'ready' || state.status === 'loading', load)
 
   // チャンネルが作られた・削除された・人が入った・抜けたときは、すぐ届く知らせで読み直す（Q-56）。
   const { subscribe } = useRealtime()

@@ -189,14 +189,14 @@ export function SearchPane({
     const current = resultRef.current
     const pending = refreshPendingRef.current
     if (current.status !== 'ready' || (!pending.all && pending.conversations.size === 0)) {
-      return 'done'
+      return 'ok'
     }
     refreshPendingRef.current = { all: false, conversations: new Set() }
     const targets = current.hits
       .filter((h) => pending.all || pending.conversations.has(h.conversation.id))
       .map((h) => h.message.id)
     if (targets.length === 0) {
-      return 'done'
+      return 'ok'
     }
     const run = runRef.current
     // 読めなかった分の頼みを戻す（待つ間に来た頼みと合わせる）。

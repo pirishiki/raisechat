@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router'
 import { OnceLink } from '../components/OnceLink.tsx'
 import type { User } from '../api/auth.ts'
@@ -124,11 +124,13 @@ type PreviewState =
 // lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。「届きません」のときだけ確かめ直す。
 function usePreview(token: string): { state: PreviewState; retry: () => void; lineBack: () => void; setUnusable: () => void } {
   const [state, setState] = useState<PreviewState>({ status: 'loading' })
-  // あとから届く合図から、今の状態を読むための写し。
+  // 今の状態の写し。画面に描く前でも正しいように、画面と同じ所（show）で一緒に書く
+  // （描いたあとに写すと、返事から描き直しまでの間に来た合図が、古い状態を見て捨てられる。Q-589）。
   const stateRef = useRef(state)
-  useLayoutEffect(() => {
-    stateRef.current = state
-  }, [state])
+  const show = useCallback((next: PreviewState) => {
+    stateRef.current = next
+    setState(next)
+  }, [])
 
   // 確かめている途中に、つながった・タブに戻った合図が来たら、その確かめは合図より前に始まっている。
   // 届かないまま終わったとき（stop）だけ、もう 1 回確かめる（合図を捨てると、通信が戻ったのに失敗の画面が残る）。
@@ -136,7 +138,9 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
   const read = useCallback(
     async (signal: AbortSignal): Promise<ReadOutcome> => {
       // 「聞けなかった」の画面からは、画面をそのままにしてボタンだけ「読み込んでいます…」にする（Q-305）。
-      setState((prev) => (prev.status === 'error' ? { ...prev, retrying: true } : prev))
+      if (stateRef.current.status === 'error') {
+        show({ ...stateRef.current, retrying: true })
+      }
       let failure: LoadFailure
       try {
         const result = await fetchInvitePreview(token, signal)
@@ -144,11 +148,11 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
           return 'stop'
         }
         if (result.ok) {
-          setState({ status: 'ready', preview: result.data })
+          show({ status: 'ready', preview: result.data })
           return 'done'
         }
         if (result.error.kind === 'http' && result.error.code === 'invite_unusable') {
-          setState({ status: 'unusable' })
+          show({ status: 'unusable' })
           return 'done'
         }
         // 届かない・サーバーの中の失敗・ログインが切れていた・人が変わっていた。
@@ -165,11 +169,11 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
         }
         failure = 'network'
       }
-      setState({ status: 'error', failure })
+      show({ status: 'error', failure })
       // 自分からは聞き直さない（「もう一度試す」を出している）。
       return failure === 'network' ? 'stop' : 'done'
     },
-    [token],
+    [token, show],
   )
   const reader = useSpreadReader({ part: 'invite', read })
   useEffect(() => {
@@ -181,10 +185,12 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
     if (reader.busy) {
       return
     }
-    setState((prev) => (prev.status === 'error' ? prev : { status: 'loading' }))
+    if (stateRef.current.status !== 'error') {
+      show({ status: 'loading' })
+    }
     void reader.now()
-  }, [reader])
-  const setUnusable = useCallback(() => setState({ status: 'unusable' }), [])
+  }, [reader, show])
+  const setUnusable = useCallback(() => show({ status: 'unusable' }), [show])
 
   // つながった合図は大ぜいに同時に届くので、ずらしてから確かめる。
   const lineBack = useCallback(() => {
@@ -196,6 +202,10 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
   // 「聞けなかった」のまま止まっているときは、このタブに戻ってきたときに、自分から聞き直す
   // （通信が戻ったのに、「もう一度試す」を押すまで、古い失敗を出したままにしない）。
   const onReturn = useCallback(() => {
+    if (stateRef.current.status === 'ready' || stateRef.current.status === 'unusable') {
+      // 答えが分かった直後（まだ描き直していない）。確かめ直さない（Q-313）。
+      return
+    }
     if (reader.busy) {
       reader.soon()
       return
