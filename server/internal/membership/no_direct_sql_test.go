@@ -545,8 +545,13 @@ func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls map[string]string)
 				found = append(found, key+": Helpers の "+h+" という関数がない")
 				continue
 			}
-			if !strings.Contains(decls[key], " "+short(h)+" ") {
-				found = append(found, key+": Helpers の "+h+" を、この関数が呼んでいない（Helpers を消すこと）")
+			// 定数のときは、その定数を使う Via の関数が呼んでいればよい。
+			called := false
+			for _, owner := range append([]string{key}, a.Via...) {
+				called = called || strings.Contains(decls[owner], " "+short(h)+" ")
+			}
+			if !called {
+				found = append(found, key+": Helpers の "+h+" を、この関数（定数なら Via の関数）が呼んでいない（Helpers を消すこと）")
 			}
 		}
 	}

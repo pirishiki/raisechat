@@ -253,9 +253,10 @@ func ActiveAmong(ctx context.Context, q RowsQuerier, workspaceID int64, userIDs 
 	return active, nil
 }
 
-// SeatSQL は、見る人（user）の、ワークスペース（workspace）での席を 1 行で読む SQL を返す。
+// SeatSQL は、見る人（$2）の、ワークスペース（$1）での席を 1 行で読む SQL。
 // ほかの表と同じ瞬間に、1 つの文で読むため（文の中の WITH に入れて使う。DB 設計書の 5.4・Q-593）。
-// workspace・user には、SQL の引数の名前（$1 など）だけを渡す（外から来た値を渡さない）。
+// 引数の番号は、$1 がワークスペース、$2 が見る人に決めてある（外から来た値や、逆の順を入れられないように、定数にした）。
+// テストのあいだ送った SQL を見る見張り（sqlwatch）は、この文字列をそのまま入れた所を、部品を使ったものとして通す。
 //
 // 列の名前と意味（Status・IsActive・OwnerID と同じ答えになる）：
 //   - seat_status：状態。行がなければ、1 行も返らない（ワークスペースがないときも同じ）
@@ -265,10 +266,8 @@ func ActiveAmong(ctx context.Context, q RowsQuerier, workspaceID int64, userIDs 
 //
 // 状態で絞らない。やめた人・キックされた人の行も返すので、呼ぶ側は seat_active を見てから、中身を出すこと。
 // 鍵はかけない（見るだけ）。書きこむ前の確かめには使わず、上の関数を使う。
-func SeatSQL(workspace, user string) string {
-	return `SELECT wm.status AS seat_status, wm.status = '` + StatusActive + `' AS seat_active,
-	        w.owner_id = ` + user + ` AS seat_owner, w.id AS workspace_id, w.name AS workspace_name
+const SeatSQL = `SELECT wm.status AS seat_status, wm.status = '` + StatusActive + `' AS seat_active,
+	        w.owner_id = $2 AS seat_owner, w.id AS workspace_id, w.name AS workspace_name
 	   FROM workspace_members wm
 	   JOIN workspaces w ON w.id = wm.workspace_id
-	  WHERE wm.workspace_id = ` + workspace + ` AND wm.user_id = ` + user
-}
+	  WHERE wm.workspace_id = $1 AND wm.user_id = $2`

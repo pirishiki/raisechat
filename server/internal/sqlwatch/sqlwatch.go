@@ -24,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // words は、見張る語。workspaces は、URL の道（/api/workspaces）の形を除いて、どこにあっても当てる
@@ -47,8 +49,9 @@ func Count(s string) int {
 //   - N：その関数・定数の中で、見張りに当たる文字列の数（① が数える。読み込みを足したら気づくため）
 //   - Why：部品を通さない訳
 //   - Via：定数のとき、その定数を SQL に入れて DB に送ってよい関数（② は、DB に送った関数で確かめるため）
-//   - Helpers：この関数が組み立てた SQL を、代わりに DB に送る手伝いの関数。手伝いの関数は、この関数から
-//     呼ばれたとき（呼び出しの積み重ねの外側に、この関数があるとき）だけ許す（ほかの関数が手伝いを使っても通さない）
+//   - Helpers：この関数（定数のときは Via の関数）が組み立てた SQL を、代わりに DB に送る・答えを読む手伝いの関数。
+//     持ち主の関数から呼ばれたとき（呼び出しの積み重ねの外側に、その関数があるとき）だけ許す（ほかの関数が手伝いを使っても通さない）。
+//     答えを読むだけの関数も要るのは、Batch の文が、答えを読む所で見張りに届くため（TraceBatchQuery）
 type Allow struct {
 	N       int
 	Why     string
@@ -80,7 +83,7 @@ var Allowed = map[string]Allow{
 	"message/service.go:Service.Readers":  {1, "新しいメッセージを知らせる相手（会話を読める今のメンバー全員）", nil, nil},
 	"message/mention.go:resolveMentions":  {1, "@名前 を、会話に入っている今のメンバーの中から選ぶ（何人かの名前を 1 回で引く。宛先の選び方は F-42）", nil, nil},
 	"message/mention.go:channelMemberIDs": {1, "@channel の宛先（会話に入っている今のメンバー全員）", nil, nil},
-	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, nil},
+	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, []string{"message/mention.go:applyMentionRows"}},
 
 	// ---- ワークスペースをまたいで、その人のものを選んで並べる読み込み（範囲外。Q-270・DB 設計書の 5） ----
 	"profile/profile.go:visibleSQL":     {1, "プロフィールを見られるか＝同じワークスペースに今いる人か（Q-206）。ほかの問い合わせの WHERE に入れる条件なので、部品の関数には分けられない", []string{"profile/profile.go:Service.List", "profile/profile.go:Service.OpenAvatar"}, nil},
@@ -98,8 +101,7 @@ var Allowed = map[string]Allow{
 // ignoredPackages は、② で呼び出し元として確かめないパッケージ（internal からの名前）。
 //   - membership：部品の本体
 //   - db：マイグレーション（表を作る・直す）
-//   - sqlwatch：この見張り
-var ignoredPackages = map[string]bool{"membership": true, "db": true, "sqlwatch": true}
+var ignoredPackages = map[string]bool{"membership": true, "db": true}
 
 // modulePrefix は、このアプリの関数の名前の頭。
 const modulePrefix = "github.com/pirishiki/raisechat/server/"
@@ -130,6 +132,11 @@ func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 			break
 		}
 		pkg := file[:max(strings.Index(file, "/"), 0)]
+		if pkg == "sqlwatch" {
+			// この見張り自身は、SQL を送った関数ではないので飛ばす。中の関数が何段あっても、送った関数が先頭になる
+			// （前は runtime.Callers の飛ばす段の数で決めていて、check を分けて 1 段ふえたとき、見張りが黙って全部を通していた）。
+			continue
+		}
 		if len(keys) == 0 && ignoredPackages[pkg] {
 			return nil, false
 		}
@@ -140,7 +147,7 @@ func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 
 // Permitted は、② で、呼び出しの積み重ね keys（CallerKeys の形）から送った SQL を許すかを返す。
 //   - 先頭（送った関数）が、一覧の関数か、定数の Via なら許す
-//   - 先頭が、一覧のある関数 E の Helpers なら、外側に E があるときだけ許す
+//   - 先頭が、一覧のある関数 E（定数なら、その Via の関数）の Helpers なら、外側に E があるときだけ許す
 func Permitted(keys []string) bool {
 	if len(keys) == 0 {
 		return false
@@ -153,7 +160,7 @@ func Permitted(keys []string) bool {
 		if !slices.Contains(a.Helpers, keys[0]) {
 			continue
 		}
-		if slices.Contains(keys[1:], key) {
+		if slices.Contains(keys[1:], key) || slices.ContainsFunc(a.Via, func(v string) bool { return slices.Contains(keys[1:], v) }) {
 			return true
 		}
 	}
@@ -230,12 +237,13 @@ func (Tracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatc
 func (Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // check は、送る SQL が見張りに当たるなら、送った関数が一覧にあるかを確かめる。
+// 部品の SQL（membership.SeatSQL）をそのまま入れた所は、部品を使ったものなので、除いてから数える。
 func check(sql string) {
-	if Count(sql) == 0 {
+	if Count(strings.ReplaceAll(sql, membership.SeatSQL, "")) == 0 {
 		return
 	}
 	pcs := make([]uintptr, 64)
-	n := runtime.Callers(2, pcs)
+	n := runtime.Callers(1, pcs)
 	it := runtime.CallersFrames(pcs[:n])
 	var frames []runtime.Frame
 	for {

@@ -298,7 +298,7 @@ func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, e
 	//     「やめた・キックされた」が「見つかりません」に変わる。
 	//   - 並びは、チャンネルと DM のそれぞれで付けた番号（ord）で、一番外側で決める（内側の並びは、つなぐと保たれない）。
 	rows, err := s.pool.Query(ctx,
-		`WITH me AS (`+membership.SeatSQL("$1", "$2")+`),
+		`WITH me AS (`+membership.SeatSQL+`),
 		 ch AS (
 		   SELECT row_number() OVER (ORDER BY c.is_general DESC, lower(c.name), c.name, c.id) AS ord,
 		          c.id, c.name, c.description, c.is_private, c.is_general, cm.user_id IS NOT NULL AS joined,

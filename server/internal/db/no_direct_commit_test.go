@@ -30,6 +30,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -194,7 +195,8 @@ func lastName(e ast.Expr) string {
 	return ""
 }
 
-// stringsOf は、式の中の文字列（つなぎ・同じファイルの定数の名前も）を集める。SQL を見るため。
+// stringsOf は、式の中の文字列（つなぎ・定数の名前も）を集める。SQL を見るため。
+// consts の名前は、同じパッケージの定数が「名前」、ほかのパッケージの定数が「パッケージの名前.名前」。
 func stringsOf(e ast.Expr, consts map[string]string) string {
 	switch x := e.(type) {
 	case *ast.BasicLit:
@@ -210,13 +212,59 @@ func stringsOf(e ast.Expr, consts map[string]string) string {
 		return stringsOf(x.X, consts)
 	case *ast.Ident:
 		return consts[x.Name]
+	case *ast.SelectorExpr:
+		if p, ok := x.X.(*ast.Ident); ok {
+			return consts[p.Name+"."+x.Sel.Name]
+		}
 	}
 	return ""
 }
 
-// fileConsts は、ファイルの、文字列の定数・変数（const x = "…"）を集める。
-func fileConsts(f *ast.File) map[string]string {
+// dirConsts は、フォルダーごとの、文字列の定数・変数（つないだ中身まで開いたもの）。
+// 定数が、あとのファイルや別のパッケージの定数を使っていても開けるよう、増えなくなるまでくり返す。
+type dirConsts map[string]map[string]string
+
+// lookup は、dir のファイルから見える名前（同じパッケージの「名前」と、ほかのパッケージの「パッケージの名前.名前」）を返す。
+func (dc dirConsts) lookup(dir string) map[string]string {
+	out := map[string]string{}
+	for d, m := range dc {
+		for name, s := range m {
+			if d == dir {
+				out[name] = s
+			} else {
+				out[filepath.Base(d)+"."+name] = s
+			}
+		}
+	}
+	return out
+}
+
+// newDirConsts は、フォルダー → 読んだファイル から、全部の定数を集める。
+func newDirConsts(files map[string][]*ast.File) dirConsts {
+	dc := dirConsts{}
+	for range 5 { // 定数が定数を使う深さ。いまは 2 段まで
+		next := dirConsts{}
+		for dir, list := range files {
+			known := dc.lookup(dir)
+			next[dir] = map[string]string{}
+			for _, f := range list {
+				for name, s := range fileConsts(f, known) {
+					next[dir][name] = s
+				}
+			}
+		}
+		dc = next
+	}
+	return dc
+}
+
+// fileConsts は、ファイルの、文字列の定数・変数（const x = "…"）を集める。known は、ほかのファイルの分かっている定数。
+func fileConsts(f *ast.File, known map[string]string) map[string]string {
 	m := map[string]string{}
+	all := maps.Clone(known)
+	if all == nil {
+		all = map[string]string{}
+	}
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)
 		if !ok {
@@ -229,7 +277,8 @@ func fileConsts(f *ast.File) map[string]string {
 			}
 			for i, n := range vs.Names {
 				if i < len(vs.Values) {
-					m[n.Name] = stringsOf(vs.Values[i], m)
+					m[n.Name] = stringsOf(vs.Values[i], all)
+					all[n.Name] = m[n.Name]
 				}
 			}
 		}
@@ -277,15 +326,19 @@ func isLevelErrOrWarn(e ast.Expr, imports map[string]string) bool {
 	return ok && p == "log/slog" && (name == "LevelError" || name == "LevelWarn")
 }
 
-// scanSource は、1 つの .go ファイルの中身を読み、4 つの検査に当たる所を返す。
-func scanSource(filename string, src []byte) ([]hit, error) {
+// scanSource は、1 つの .go ファイルの中身を読み、4 つの検査に当たる所を返す。known は、ほかのファイルの定数（なければ nil）。
+func scanSource(filename string, src []byte, known map[string]string) ([]hit, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filename, src, 0)
 	if err != nil {
 		return nil, err
 	}
 	imports := importNames(f)
-	consts := fileConsts(f)
+	consts := maps.Clone(known)
+	if consts == nil {
+		consts = map[string]string{}
+	}
+	maps.Copy(consts, fileConsts(f, known))
 	var hits []hit
 	for _, decl := range f.Decls {
 		fn := declName(decl)
@@ -403,6 +456,56 @@ func checkList(label string, list []exempt, seen map[string]int) []string {
 	return out
 }
 
+// readDirConsts は、root の下の、テストでない .go を全部読んで、フォルダーごとの定数を集める。
+func readDirConsts(root string) (dirConsts, error) {
+	files := map[string][]*ast.File{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		files[filepath.Dir(path)] = append(files[filepath.Dir(path)], f)
+		return nil
+	})
+	return newDirConsts(files), err
+}
+
+// プールへ直接送る書きこみは、文が、同じパッケージのほかのファイル・ほかのパッケージの定数にあっても見つける
+// （前は同じファイルの定数しか追わず、ほかのファイルへ移すと見つからなかった）。
+func TestPoolWriteThroughConstsElsewhere(t *testing.T) {
+	parse := func(src string) *ast.File {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	consts := newDirConsts(map[string][]*ast.File{
+		"internal/x": {parse("package x\nconst whole = head + ` WHERE id = $1`"), parse("package x\nconst head = `DELETE FROM a`\nconst read = `SELECT 1`")},
+		"internal/y": {parse("package y\nimport \"m/x\"\nconst Far = `WITH d AS (` + x.Gone + `) SELECT 1`\nconst Read = `SELECT 2`\nconst Del = `DELETE FROM b`")},
+		"internal/z": {parse("package z\nconst Other = 1"), parse("package z\nconst whole = `SELECT 3`")},
+	}).lookup("internal/x")
+	for arg, want := range map[string]int{"whole": 1, "`WITH a AS (` + whole + `) SELECT 1`": 1, "read": 0, "y.Read": 0, "z.whole": 0, "y.Del": 1} {
+		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+"func f() { _, _ = s.pool.Query(ctx, "+arg+") }\n"), consts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(hits) != want {
+			t.Errorf("%s: 当たり %v、ほしいのは %d 件", arg, hits, want)
+		}
+	}
+	far := newDirConsts(map[string][]*ast.File{
+		"internal/x": {parse("package x\nconst Gone = `DELETE FROM a RETURNING id`")},
+		"internal/y": {parse("package y\nconst Far = `WITH d AS (` + x.Gone + `) SELECT 1`")},
+	}).lookup("internal/w")
+	if got := far["y.Far"]; !reWriteSQL.MatchString(got) {
+		t.Errorf("別のパッケージの定数を使う定数を開けない: %q", got)
+	}
+}
+
 // TestNoDirectCommitOrCancelChecks は、server/ の下の、テストでない .go を全部読んで、3 つの検査をかける。
 func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 	root := filepath.Join("..", "..") // テストは internal/db で動くので、../.. が server/
@@ -410,8 +513,12 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 	seenCtx := map[string]int{}
 	seenSlog := map[string]int{}
 	seenStop := map[string]int{}
+	consts, err := readDirConsts(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -434,7 +541,7 @@ func TestNoDirectCommitOrCancelChecks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		hits, err := scanSource(path, src)
+		hits, err := scanSource(path, src, consts.lookup(filepath.Dir(path)))
 		if err != nil {
 			return err
 		}
@@ -542,7 +649,7 @@ func TestNoDirectCommitChecksCatches(t *testing.T) {
 		{"slog.Log を別名の水準で", "import l \"log/slog\"\nfunc f() { l.Log(ctx, l.LevelError, \"x\") }", checkSlogE},
 	}
 	for _, c := range bad {
-		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"))
+		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"), nil)
 		if err != nil {
 			t.Fatalf("%s: 読めない: %v", c.name, err)
 		}
@@ -579,7 +686,7 @@ func TestNoDirectCommitChecksCatches(t *testing.T) {
 		{"コメントの中の語", "// tx.Commit(ctx) slog.Error(\"x\") ctx.Err()\nfunc f() {}"},
 	}
 	for _, c := range good {
-		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"))
+		hits, err := scanSource("x.go", []byte("package x\n"+catchHeader+c.body+"\n"), nil)
 		if err != nil {
 			t.Fatalf("%s: 読めない: %v", c.name, err)
 		}
@@ -594,7 +701,7 @@ func TestNoDirectCommitChecksNameAndCount(t *testing.T) {
 	src := "package x\n" + catchHeader +
 		"func (s *Svc) Get() { _ = s.tx.Commit(ctx); _ = s.tx.Rollback(ctx) }\n" +
 		"func f() { slog.Error(\"a\"); slog.Warn(\"b\") }\n"
-	hits, err := scanSource("x.go", []byte(src))
+	hits, err := scanSource("x.go", []byte(src), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

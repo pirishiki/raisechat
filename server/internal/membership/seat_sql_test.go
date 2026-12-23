@@ -46,7 +46,7 @@ func TestSeatSQLAgreesWithFunctions(t *testing.T) {
 			var status, name string
 			var active, isOwner bool
 			var id int64
-			err := pool.QueryRow(ctx, membership.SeatSQL("$1", "$2"), c.ws, c.user).Scan(&status, &active, &isOwner, &id, &name)
+			err := pool.QueryRow(ctx, membership.SeatSQL, c.ws, c.user).Scan(&status, &active, &isOwner, &id, &name)
 			if !c.found {
 				if !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatalf("err = %v、1 行も返らないはず", err)

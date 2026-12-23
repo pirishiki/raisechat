@@ -212,7 +212,7 @@ var timingAllowed = []timingAllow{
 	{"internal/bench/wavetabs_test.go", "wtReady", "durpass", 1, "ready の上限を渡す。時間は偽の時計（偽の眠りが進める）で計るので、本物の時間は待たない。短い上限はエラーになる道を作るため"},
 	// --- L-88（待ちと答えの内訳。Q-592）のテスト ---
 	{"internal/bench/wavesplit_test.go", "TestWaveSplit_CountsSameReadsAsRow", "add", 4, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
-	{"internal/bench/wavesplit_test.go", "TestWaveSplit_StoppedAndRestartedAreNotCounted", "add", 3, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
+	{"internal/bench/wavesplit_test.go", "TestWaveSplit_StoppedAndRestartedAreNotCounted", "add", 7, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
 	{"internal/bench/wavesplit_test.go", "TestWaveSplit_TextSkipsEmptyRows", "add", 3, reasonDateValue + "。知らせ・打ち始め・返事の時刻を足し算で作り、待ちと答えに分けた数をくらべるだけ（待たない）"},
 	{"internal/bench/wavesplit_test.go", "newSplitTabs", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（newWaveRows）"},
 	// --- Q-574・Q-575（L-70 のレビューの直し）のテスト ---

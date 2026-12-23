@@ -60,7 +60,7 @@ func TestWaveSplit_CountsSameReadsAsRow(t *testing.T) {
 	}
 }
 
-// 止める合図で切れた読みと、打ち直されて数えない読みは、内訳にも入れない。
+// 止める合図で切れた読みと、打ち直されて数えない読みと、片づけに入ってから打ち始めた読みは、内訳にも入れない。
 func TestWaveSplit_StoppedAndRestartedAreNotCounted(t *testing.T) {
 	start := time.Now()
 	since, began, end := start.Add(time.Second), start.Add(2*time.Second), start.Add(3*time.Second)
@@ -74,7 +74,13 @@ func TestWaveSplit_StoppedAndRestartedAreNotCounted(t *testing.T) {
 	restarted := newSplitTabs(start, 0)
 	restarted.tallyLatest(rowList, context.Background(), false, since, began, end, http.StatusOK, nil)
 
-	for name, wt := range map[string]*waveTabs{"止める合図": stopped, "打ち直し": restarted} {
+	// 片づけの始まりより 1 秒あとに打ち始めて、成功した読み（2 つの形とも）。
+	after := newSplitTabs(start, 0)
+	stopAt := after.watch.Stop()
+	after.tally(rowList, context.Background(), since, stopAt.Add(time.Second), stopAt.Add(2*time.Second), http.StatusOK, nil)
+	after.tallyLatest(rowList, context.Background(), true, since, stopAt.Add(time.Second), stopAt.Add(2*time.Second), http.StatusOK, nil)
+
+	for name, wt := range map[string]*waveTabs{"止める合図": stopped, "打ち直し": restarted, "片づけ": after} {
 		r := wt.rows.Load()
 		if n := r.wait[rowList].Summary().OK + r.answer[rowList].Summary().OK; n != 0 {
 			t.Errorf("%s: 内訳に %d 件入った", name, n)

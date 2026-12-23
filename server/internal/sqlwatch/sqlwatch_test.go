@@ -64,6 +64,7 @@ func TestCallerKey(t *testing.T) {
 		{"テストのファイル", []runtime.Frame{pgxFrame, {Function: m + "httpapi.memSnap", File: "/x/server/internal/httpapi/members_test.go"}, {Function: m + "channel.(*Service).Members", File: "/x/server/internal/channel/service.go"}}, "", false},
 		{"部品", []runtime.Frame{{Function: m + "membership.Read", File: "/x/server/internal/membership/membership.go"}, {Function: m + "channel.(*Service).Join", File: "/x/server/internal/channel/service.go"}}, "", false},
 		{"マイグレーション", []runtime.Frame{{Function: m + "db.Migrate", File: "/x/server/internal/db/db.go"}}, "", false},
+		{"見張り自身は、何段あっても飛ばす", []runtime.Frame{{Function: m + "sqlwatch.check", File: "/x/server/internal/sqlwatch/sqlwatch.go"}, {Function: m + "sqlwatch.Tracer.TraceQueryStart", File: "/x/server/internal/sqlwatch/sqlwatch.go"}, pgxFrame, {Function: m + "channel.(*Service).Members", File: "/x/server/internal/channel/service.go"}}, "channel/service.go:Service.Members", true},
 		{"アプリの外だけ", []runtime.Frame{pgxFrame}, "", false},
 	}
 	for _, c := range cases {
@@ -102,6 +103,8 @@ func TestPermitted(t *testing.T) {
 		{"手伝いの関数を、持ち主から無名関数を通して呼んだ", []string{"channel/service.go:queryPeople", "channel/service.go:Service.Members", "httpapi/channel.go:channelHandlers.members"}, true},
 		{"手伝いの関数を、ほかの関数から呼んだ", []string{"channel/service.go:queryPeople", "channel/service.go:Service.Join"}, false},
 		{"手伝いの関数だけ", []string{"channel/service.go:queryPeople"}, false},
+		{"定数の答えを読む手伝いを、Via の関数から呼んだ", []string{"message/mention.go:applyMentionRows", "message/edit.go:readOneWith"}, true},
+		{"定数の答えを読む手伝いを、ほかの関数から呼んだ", []string{"message/mention.go:applyMentionRows", "message/edit.go:Service.Edit"}, false},
 		{"一覧にない関数が送った", []string{"channel/service.go:Service.Join"}, false},
 		{"一覧にない関数が、一覧の関数から呼ばれて送った（送った関数で決める）", []string{"channel/service.go:Service.Join", "channel/service.go:AccessOf"}, false},
 		{"空", nil, false},

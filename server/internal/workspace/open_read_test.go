@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -207,11 +208,19 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		}
 		return one(people)
 	}
-	exec := func(sql string, args ...any) error {
-		_, err := w.pool.Exec(ctx, sql, args...)
+	// 成功でも何も変わらなかったものは errSame にして、「起きた」に数えない。
+	errSame := errors.New("何も変わらなかった")
+	changed := func(yes bool, err error) error {
+		if err == nil && !yes {
+			return errSame
+		}
 		return err
 	}
-	// 出来事。断られるもの（やめた人の送信など）もそのまま試す。成功した数を返す。
+	exec := func(sql string, args ...any) error {
+		tag, err := w.pool.Exec(ctx, sql, args...)
+		return changed(tag.RowsAffected() > 0, err)
+	}
+	// 出来事。断られるもの（やめた人の送信など）もそのまま試す。本当に変わった数を返す。
 	ops := []struct {
 		name string
 		run  func() error
@@ -221,13 +230,20 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 			return err
 		}},
 		{"チャンネルを削除する", func() error { _, err := ch.Delete(ctx, owner(), w.wid, conv("channel")); return err }},
-		{"チャンネルに入る", func() error { _, err := ch.Join(ctx, one(people), w.wid, conv("channel")); return err }},
-		{"チャンネルから抜ける", func() error { id := conv("channel"); _, err := ch.Leave(ctx, in(id), w.wid, id); return err }},
+		{"チャンネルに入る", func() error {
+			already, err := ch.Join(ctx, one(people), w.wid, conv("channel"))
+			return changed(!already, err)
+		}},
+		{"チャンネルから抜ける", func() error {
+			id := conv("channel")
+			left, err := ch.Leave(ctx, in(id), w.wid, id)
+			return changed(left, err)
+		}},
 		{"チャンネルに招待する", func() error {
 			// 全員のチャンネルのほか（全員のチャンネルには、もうみんな入っている）。招待する人は、入っている人から選ぶ。
 			id := pick(`SELECT id FROM conversations WHERE workspace_id = $1 AND kind = 'channel' AND NOT is_general AND deleted_at IS NULL ORDER BY id`, w.wid)
-			_, err := ch.Invite(ctx, in(id), w.wid, id, one(people))
-			return err
+			already, err := ch.Invite(ctx, in(id), w.wid, id, one(people))
+			return changed(!already, err)
 		}},
 		{"DM を始める", func() error { _, err := w.svc.StartDM(ctx, one(people), w.wid, one(people)); return err }},
 		{"DM に送る", func() error {
@@ -241,28 +257,37 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		}},
 		// 先に始まった送信があとの番号を取った形・同じ時刻（どちらも、ふつうの操作だけでは毎回は作れないので、時刻を直す）。
 		{"番号の順と時刻の順を逆にする", func() error {
-			return exec(`UPDATE messages SET created_at = created_at - interval '1 hour'
-			              WHERE conversation_id = $1 AND seq = (SELECT max(seq) FROM messages WHERE conversation_id = $1)`, conv("dm"))
+			// 発言が 2 つ以上ある DM を選び、いちばん新しい番号の時刻を、どれよりも前にする。
+			id := pick(`SELECT c.id FROM conversations c WHERE c.workspace_id = $1 AND c.kind = 'dm'
+			              AND (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id) > 1 ORDER BY c.id`, w.wid)
+			return exec(`UPDATE messages SET created_at = (SELECT min(created_at) FROM messages WHERE conversation_id = $1) - interval '1 hour'
+			              WHERE conversation_id = $1 AND seq = (SELECT max(seq) FROM messages WHERE conversation_id = $1)`, id)
 		}},
 		{"時刻をそろえる", func() error {
-			return exec(`UPDATE messages SET created_at = '2026-01-01' WHERE conversation_id = $1`, conv("dm"))
+			return exec(`UPDATE messages SET created_at = '2026-01-01' WHERE conversation_id = $1 AND created_at <> '2026-01-01'`, conv("dm"))
 		}},
 		{"キックする", func() error { _, err := w.svc.Kick(ctx, owner(), w.wid, one(people), newKey(t)); return err }},
 		{"やめる", func() error { _, err := w.svc.Leave(ctx, one(people), w.wid, newKey(t)); return err }},
 		{"譲る", func() error { _, err := w.svc.TransferOwner(ctx, owner(), w.wid, one(people), newKey(t)); return err }},
 		{"リンクで入る・入り直す", func() error {
+			// 使ったリンクは無効にする。残すと、使えるリンクの上限（10 個）に当たり、途中からだれも入り直せなくなる。
+			// リンク作りと無効化は必ずできるはずなので、断られたらテストを落とす。
 			c, err := w.inv.Create(ctx, owner(), w.wid, newKey(t))
 			if err != nil {
-				return err
+				t.Fatalf("リンクを作れない: %v", err)
 			}
-			_, err = w.inv.Join(ctx, away(), c.Invite.Token)
-			return err
+			j, joinErr := w.inv.Join(ctx, away(), c.Invite.Token)
+			if err := w.inv.Revoke(ctx, owner(), w.wid, c.Invite.ID); err != nil {
+				t.Fatalf("リンクを無効にできない: %v", err)
+			}
+			return changed(!j.AlreadyMember, joinErr)
 		}},
 		{"表示名を変える", func() error {
-			return exec(`UPDATE users SET display_name = $2 WHERE id = $1`, one(people), fmt.Sprintf("名前%d", rnd.IntN(3)))
+			return exec(`UPDATE users SET display_name = $2 WHERE id = $1 AND display_name <> $2`, one(people), fmt.Sprintf("名前%d", rnd.IntN(3)))
 		}},
 	}
-	seen := map[string]int{}
+	const lateJoin = "後半（75 歩目から）の入り直し" // 途中から人が減る一方になっていないか
+	seen := map[string]int{lateJoin: 0}
 	for _, op := range ops {
 		seen[op.name] = 0
 	}
@@ -274,8 +299,11 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		}
 		if ops[i].run() == nil {
 			seen[ops[i].name]++
+			if i == 13 && step >= 75 {
+				seen[lateJoin]++
+			}
 		}
-		// 12 組（人 6 × ワークスペース 2）を、同時に読む（出来事はもう終わっているので、同時でも答えは変わらない）。
+		// 12 組（人 6 × ワークスペース 2）を、3 本ずつ同時に読む（出来事はもう終わっているので、同時でも答えは変わらない）。
 		type pair struct {
 			want, got       Detail
 			wantErr, gotErr error
@@ -283,8 +311,11 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		wids := []int64{w.wid, second.Workspace.ID}
 		pairs := make([]pair, len(wids)*len(people))
 		var wg sync.WaitGroup
+		slots := make(chan struct{}, 3) // 同時に読むのは 3 本まで（5 つの種が並んで動くので、DB の接続を使いすぎない）
 		for k := range pairs {
 			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
 				uid, wid := people[k%len(people)], wids[k/len(people)]
 				pairs[k].want, pairs[k].wantErr = openReadApart(ctx, w.pool, uid, wid)
 				pairs[k].got, pairs[k].gotErr = w.svc.Get(ctx, uid, wid)
@@ -327,6 +358,7 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 type openTracer struct {
 	mu   sync.Mutex
 	sqls []string
+	args []any // 最後の文に渡した値
 	rows int64 // 最後の文で、DB が返した行の数
 }
 
@@ -341,6 +373,9 @@ func (tr *openTracer) add(sql string) {
 
 func (tr *openTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	tr.add(data.SQL)
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.args = data.Args
 	return ctx
 }
 func (tr *openTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -416,7 +451,17 @@ func TestOpenReadSendsOneStatement(t *testing.T) {
 				t.Errorf("DB が %d 行返した、ほしいのは %d 行", tr.rows, c.rows)
 			}
 			if len(tr.sqls) != 1 {
-				t.Errorf("DB へ %d 回送った、ほしいのは 1 回:\n%s", len(tr.sqls), strings.Join(tr.sqls, "\n---\n"))
+				t.Fatalf("DB へ %d 回送った、ほしいのは 1 回:\n%s", len(tr.sqls), strings.Join(tr.sqls, "\n---\n"))
+			}
+			// 読むだけの文であること。送った文を、読むだけのまとまりの中でもう 1 度送り、DB に確かめさせる
+			// （書きこみや行の鍵がまざると、DB が断る。前は Get 自身が読むだけのまとまりで守っていた）。
+			tx, err := w.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, tr.sqls[0], tr.args...); err != nil {
+				t.Errorf("読むだけのまとまりで送れない文になった: %v", err)
 			}
 		})
 	}
@@ -520,14 +565,172 @@ func TestOpenReadCutAnywhere(t *testing.T) {
 	t.Logf("返事 %d バイトを %d か所で切った", total, cuts)
 }
 
-// 待っているあいだに相手が離れたとき：打ち切りだと分かるエラーを返す（「見つかりません」にしない。5.1 の D5）。
+// openHangConn は、決めたバイト数を読んだところで相手が離れる通信。離れたあと、pgx が通信を打ち切る（期限を過去にする）まで待ってから
+// 続きを読む。だから、打ち切りより先に答えが届ききってしまうことはない。
+type openHangConn struct {
+	net.Conn
+	h *openHang
+}
+
+type openHang struct {
+	left   atomic.Int64 // 負なら離れない
+	mu     sync.Mutex
+	leave  func()        // 離れる（読みの札を打ち切る）
+	halted chan struct{} // pgx が通信を打ち切ったら閉じる
+}
+
+func (h *openHang) arm(at int64, leave func()) {
+	h.mu.Lock()
+	h.leave, h.halted = leave, make(chan struct{})
+	h.mu.Unlock()
+	h.left.Store(at)
+}
+
+func (c *openHangConn) SetDeadline(at time.Time) error {
+	err := c.Conn.SetDeadline(at)
+	c.h.mu.Lock()
+	defer c.h.mu.Unlock()
+	if c.h.left.Load() == 0 && c.h.halted != nil {
+		close(c.h.halted)
+		c.h.halted = nil
+	}
+	return err
+}
+
+func (c *openHangConn) Read(b []byte) (int, error) {
+	left := c.h.left.Load()
+	if left == 0 {
+		c.h.mu.Lock()
+		leave, halted := c.h.leave, c.h.halted
+		c.h.mu.Unlock()
+		if halted != nil {
+			leave()
+			select {
+			case <-halted:
+			case <-testwait.After():
+				return 0, errors.New("テスト：離れたのに、通信が打ち切られない")
+			}
+		}
+	}
+	if left > 0 && int64(len(b)) > left {
+		b = b[:left]
+	}
+	n, err := c.Conn.Read(b)
+	if left > 0 {
+		c.h.left.Add(-int64(n))
+	}
+	return n, err
+}
+
+// openAcquireTracer は、接続を取りに行くたびに知らせる。
+type openAcquireTracer struct {
+	openTracer
+	started chan struct{}
+}
+
+func (tr *openAcquireTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	select {
+	case tr.started <- struct{}{}:
+	default:
+	}
+	return ctx
+}
+func (tr *openAcquireTracer) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
+}
+
+// V4：読む前・接続を待つ間・答えを読む途中のどこで相手が離れても、打ち切りだと分かるエラーを返す（「見つかりません」にしない。5.1 の D5）。
+// そのあとの読みも進む（束は 1 本だけなので、接続をつかんだままなら進まない）。
 func TestOpenReadCanceled(t *testing.T) {
 	w := newDMW(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if d, err := w.svc.Get(ctx, w.owner, w.wid); !errors.Is(err, context.Canceled) || !reflect.DeepEqual(d, Detail{}) {
-		t.Errorf("Get = %+v, %v、ほしいのは空と context.Canceled", d, err)
+	w.send(t, w.startDM(t, w.owner, w.member(t, "相手")), w.owner, "こんにちは")
+	canceled := func(t *testing.T, where string, d Detail, err error) {
+		t.Helper()
+		if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(d, Detail{}) {
+			t.Fatalf("%s：Get = %+v, %v、ほしいのは空と context.Canceled", where, d, err)
+		}
 	}
+	// 離れたあとも開ける。
+	open := func(t *testing.T, svc *Service) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
+		defer cancel()
+		if d, err := svc.Get(ctx, w.owner, w.wid); err != nil || len(d.Conversations) != 1 || len(d.DMs) != 1 {
+			t.Fatalf("離れたあとの読みが進まない: %+v, %v", d, err)
+		}
+	}
+
+	t.Run("読む前", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d, err := w.svc.Get(ctx, w.owner, w.wid)
+		canceled(t, "読む前", d, err)
+	})
+
+	t.Run("接続を待つ間", func(t *testing.T) {
+		tr := &openAcquireTracer{started: make(chan struct{}, 1)}
+		pool := openPoolWith(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1; cfg.ConnConfig.Tracer = tr })
+		held, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+		<-tr.started // 上の Acquire の分
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		type answer struct {
+			d   Detail
+			err error
+		}
+		done := make(chan answer, 1)
+		svc := NewService(pool)
+		go func() {
+			d, err := svc.Get(ctx, w.owner, w.wid)
+			done <- answer{d, err}
+		}()
+		select {
+		case <-tr.started: // 接続を取りに行った（1 本しかない接続はここが持っているので、必ず待つ）
+		case <-testwait.After():
+			t.Fatal("接続を取りに行かない")
+		}
+		cancel()
+		select {
+		case a := <-done:
+			canceled(t, "接続を待つ間", a.d, a.err)
+		case <-testwait.After():
+			t.Fatal("離れたのに、接続を待ちつづけている")
+		}
+		held.Release()
+		open(t, svc)
+	})
+
+	t.Run("答えを読む途中", func(t *testing.T) {
+		h := &openHang{}
+		h.left.Store(-1)
+		svc := NewService(openPoolWith(t, func(cfg *pgxpool.Config) {
+			cfg.MaxConns = 1
+			dial := cfg.ConnConfig.DialFunc
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &openHangConn{Conn: c, h: h}, nil
+			}
+		}))
+		for _, at := range []int64{0, 3, 40, 90, 150} { // 答えが来る前・行の頭・行の途中
+			open(t, svc) // 接続を作り、文の準備も済ませておく
+			ctx, cancel := context.WithCancel(context.Background())
+			h.arm(at, cancel)
+			d, err := svc.Get(ctx, w.owner, w.wid)
+			cancel()
+			if h.left.Load() != 0 {
+				t.Fatalf("%d バイトまで届かず、離れる場面にならなかった", at)
+			}
+			canceled(t, fmt.Sprintf("%d バイト読んだところ", at), d, err)
+			h.left.Store(-1)
+		}
+		open(t, svc)
+	})
 }
 
 // 行の組み立て（W6）：空の行は数えない・状態が先・知らない種類は黙って飛ばさない。
