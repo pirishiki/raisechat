@@ -289,7 +289,7 @@ describe('E9 読み直しの失敗', () => {
     const clock = await freezeWhen(async () => {
       push(w.changedNotice(GENERAL))
       await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
-    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
+    }, { timer: RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     // 出ている分はそのまま。エラーの画面にしない。
     expect(cards()).toHaveLength(1)
     expect(screen.queryByText(S.FAILED)).toBeNull()
@@ -321,7 +321,7 @@ describe('E9 読み直しの失敗', () => {
     const clock = await freezeWhen(async () => {
       push(w.changedNotice(GENERAL))
       await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
-    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
+    }, { timer: RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     let expected = base + 1
     // 30 秒が上限なので、最後の間（30 秒）がもう 1 回続く。
     let first = true
@@ -383,7 +383,7 @@ describe('E9 聞き直しの決まり（レビューで足した）', () => {
     const clock = await freezeWhen(async () => {
       push(w.changedNotice(GENERAL))
       await waitFor(() => expect(w.refreshCount()).toBe(base + 1))
-    }, { timer: RETRY_STEPS_MS[0], site: 'SearchPane.tsx' })
+    }, { timer: RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     // 次に聞くのは 2 秒後。その 1ms 前につなぎ直した。
     await advance(clock.left(RETRY_STEPS_MS[0]) - 1)
     expect(w.refreshCount()).toBe(base + 1)

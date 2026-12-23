@@ -1,4 +1,3 @@
 // 検索の結果の読み直しに失敗したとき、もう一度聞くまでに待つ長さ（機能定義書 2.1「取り直しに失敗したとき」）。
-// 画面の部品のファイル（SearchPane.tsx）から部品でないものを export すると、作りながら画面を直す仕組み（Fast Refresh）が
-// 効かなくなるので、ここに分けている。テストも、この数から境目を作る（画面設計書 5 の T2）。
-export const RETRY_STEPS_MS: readonly number[] = [2000, 4000, 8000, 16000, 30000]
+// どの画面も同じ段なので、本体は共通の部品（lib/spreadReader.ts）にある。テストが、検索の名前のまま読みこむための入り口。
+export { READ_RETRY_STEPS_MS as RETRY_STEPS_MS } from '../lib/spreadReader.ts'

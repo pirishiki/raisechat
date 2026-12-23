@@ -18,7 +18,7 @@ type Held = { signal: AbortSignal | null | undefined; answer: (res?: Response) =
 
 // key の読みだけ、hold を立てている間は、テストが返事を決めるまで待たせる。
 function world(key: string) {
-  const state = { hold: false, owner: true, held: [] as Held[] }
+  const state = { hold: false, owner: true, dms: [] as unknown[], held: [] as Held[] }
   const handlers: Record<string, () => Response> = {
     'GET /api/me': () => json(200, { user: taro }),
     'GET /api/workspaces': () => json(200, { workspaces: [{ id: 3, name: '開発チーム', is_owner: true }] }),
@@ -27,7 +27,7 @@ function world(key: string) {
         workspace: { id: 3, name: '開発チーム' },
         conversations: [channel(7, 'general', { is_general: true }), channel(9, 'dev', { is_private: true })],
         is_owner: state.owner,
-        dms: [],
+        dms: state.dms,
       }),
     'GET /api/workspaces/3/members': () =>
       json(200, { members: [{ id: 1, login_id: 'taro', display_name: taro.display_name, is_owner: true }] }),
@@ -62,6 +62,7 @@ const pane = async () => {
 }
 
 const SCREENS = [
+  { part: 'workspace', name: 'ワークスペースの画面（チャンネルと DM の一覧）', key: DETAIL, open: pane },
   { part: 'workspaces', name: '左端の一覧', key: 'GET /api/workspaces', open: settings },
   { part: 'settings', name: '設定の画面', key: DETAIL, open: settings },
   { part: 'members', name: '設定のメンバー', key: 'GET /api/workspaces/3/members', open: settings },
@@ -193,5 +194,48 @@ describe('設定の画面：断られたあとに、古い答えが届く', () =
     w.state.held[0].answer()
     await settle()
     expect(screen.getByText(/オーナーではなくなったため/)).toBeInTheDocument()
+  })
+})
+
+describe('ワークスペースの画面：DM の並び（Q-135）', () => {
+  const dm = (id: number, name: string) => ({ id, partner: { id: id + 100, login_id: 'u' + id, display_name: name, active: true } })
+  const order = () =>
+    [...document.querySelectorAll('a[href^="/w/3/c/"]')]
+      .map((a) => a.getAttribute('href'))
+      .filter((h) => h === '/w/3/c/21' || h === '/w/3/c/22')
+  const message = (id: number) => ({ type: 'message', workspace_id: 3, conversation_id: id, seq: 1 })
+
+  it('読んでいる途中に channels と DM の知らせが来ても、古い答えで並びを戻さない', async () => {
+    const w = world(DETAIL)
+    w.state.dms = [dm(21, '一郎'), dm(22, '二郎')]
+    await pane()
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    act(() => lastSocket().serverHello())
+    await settle()
+    expect(order()).toEqual(['/w/3/c/21', '/w/3/c/22'])
+    w.state.hold = true
+    push({ type: 'channels', workspace_id: 3 })
+    await waitFor(() => expect(w.state.held).toHaveLength(1))
+    push(message(22))
+    push({ type: 'channels', workspace_id: 3 })
+    await settle()
+    expect(order()).toEqual(['/w/3/c/22', '/w/3/c/21'])
+    // 1 本目は、二郎のメッセージより前の並びで答える。
+    w.state.held[0].answer()
+    await waitFor(() => expect(w.state.held).toHaveLength(2))
+    expect(order()).toEqual(['/w/3/c/22', '/w/3/c/21'])
+  })
+
+  it('ずらす待ちの間でも、DM の並べ替えはすぐする', async () => {
+    const w = world(DETAIL)
+    w.state.dms = [dm(21, '一郎'), dm(22, '二郎')]
+    await pane()
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    act(() => lastSocket().serverHello())
+    await settle()
+    setSpreadForTest((p) => (p === 'workspace' ? 199 : 0))
+    push({ type: 'channels', workspace_id: 3 })
+    push(message(22))
+    expect(order()).toEqual(['/w/3/c/22', '/w/3/c/21'])
   })
 })

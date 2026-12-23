@@ -11,12 +11,13 @@ import { carryFromList } from '../lib/narrow.ts'
 import { formatDateLine, formatTime } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useNameOf } from '../lib/roster.tsx'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { MessageAttachments } from '../messages/MessageAttachments.tsx'
 import { MessageBody } from '../messages/MessageBody.tsx'
 import { useRealtime } from '../realtime/context.ts'
 import { readSearchMemory, writeSearchMemory, type SearchMemoryEntry } from './searchMemory.ts'
 import { splitSearchWords } from './searchWords.ts'
-import { RETRY_STEPS_MS } from './retrySteps.ts'
 
 // 検索の結果の画面（画面設計書 S-06・機能定義書 F-19）。メインの画面の、会話の列の場所に出す（Q-222）。
 //
@@ -130,7 +131,8 @@ export function SearchPane({
   const [more, setMore] = useState<MoreState>({ status: 'idle' })
   // 続きを読んでいる途中か（画面の書き換えを待たずに見る写し。2 回押しを止める）。読み終わったら（loading でなくなったら）外す。
   const moreLoadingRef = useRef(false)
-  useEffect(() => {
+  // 結果を画面に出したあとの処理（下の layout effect）が見るので、それより先に外す。
+  useLayoutEffect(() => {
     if (more.status !== 'loading') {
       moreLoadingRef.current = false
     }
@@ -172,10 +174,6 @@ export function SearchPane({
   // 同時には 1 つだけ。待つ間に来た頼みは、返事のあとに、まとめてもう 1 回だけ読む（M1）。
   // all：出ている札の全部。それ以外は、会話の番号の組（その会話の札だけ）。
   const refreshPendingRef = useRef<{ all: boolean; conversations: Set<number> }>({ all: false, conversations: new Set() })
-  const refreshBusyRef = useRef(false)
-  const refreshAbortRef = useRef<AbortController | null>(null)
-  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const refreshFailuresRef = useRef(0)
   // 読み直しが「見つかりません」で、ワークスペースを読み直して、もう一度読んだ回数（続けて 1 回まで。読めたら 0 に戻す）。
   const refreshStaleRef = useRef(0)
   // 下の「フォーカスのある要素が外れたら」で使う。結果の枠の中で、最後にフォーカスがあった要素と、その札の番号。フォーカスのある要素が画面から外れると、ブラウザは
@@ -186,45 +184,26 @@ export function SearchPane({
   // 続きを足したあとのフォーカスの行き先（足した最初の札・足すものがなければ見出し）。次に描いたときに使う（S-06「続き」）。
   const moreFocusRef = useRef<{ firstId: number } | 'heading' | null>(null)
 
-  const stopRefresh = useCallback(() => {
-    refreshAbortRef.current?.abort()
-    refreshAbortRef.current = null
-    refreshBusyRef.current = false
-    refreshPendingRef.current = { all: false, conversations: new Set() }
-    refreshFailuresRef.current = 0
-    // 「見つかりません」のやり直しの回数も、新しい回で数え直す（前の回のやり直しが捨てられたまま 1 が残ると、
-    // 次の回の 404 でやり直さず、札が古いまま残るため）。
-    refreshStaleRef.current = 0
-    if (refreshTimerRef.current !== null) {
-      clearTimeout(refreshTimerRef.current)
-      refreshTimerRef.current = null
-    }
-  }, [])
-
-  const runRefreshRef = useRef<() => void>(() => {})
-  const runRefresh = useCallback(() => {
-    if (refreshBusyRef.current || refreshTimerRef.current !== null) {
-      return
-    }
+  // 札を 1 回読み直す。いつ読むか（知らせではずらす・1 本ずつ・失敗の聞き直し）は、共通の部品（lib/spreadReader.ts）が持つ。
+  const readRefresh = async (signal: AbortSignal): Promise<ReadOutcome> => {
     const current = resultRef.current
-    if (current.status !== 'ready') {
-      return
-    }
     const pending = refreshPendingRef.current
-    if (!pending.all && pending.conversations.size === 0) {
-      return
+    if (current.status !== 'ready' || (!pending.all && pending.conversations.size === 0)) {
+      return 'done'
     }
     refreshPendingRef.current = { all: false, conversations: new Set() }
     const targets = current.hits
       .filter((h) => pending.all || pending.conversations.has(h.conversation.id))
       .map((h) => h.message.id)
     if (targets.length === 0) {
-      return
+      return 'done'
     }
     const run = runRef.current
-    const controller = new AbortController()
-    refreshAbortRef.current = controller
-    refreshBusyRef.current = true
+    // 読めなかった分の頼みを戻す（待つ間に来た頼みと合わせる）。
+    const putBack = () => {
+      refreshPendingRef.current.all = refreshPendingRef.current.all || pending.all
+      for (const c of pending.conversations) refreshPendingRef.current.conversations.add(c)
+    }
 
     // 100 件ずつに分けて、同時には 1 つずつ読む（Q-252）。
     const chunks: number[][] = []
@@ -234,7 +213,7 @@ export function SearchPane({
     const readAll = async (): Promise<{ ok: true; found: Map<number, SearchHit>; asked: Set<number> } | { ok: false; error: ApiError }> => {
       const found = new Map<number, SearchHit>()
       for (const chunk of chunks) {
-        const res = await refreshSearchHits(workspaceId, chunk, controller.signal)
+        const res = await refreshSearchHits(workspaceId, chunk, signal)
         if (!res.ok) {
           return { ok: false, error: res.error }
         }
@@ -244,82 +223,78 @@ export function SearchPane({
       }
       return { ok: true, found, asked: new Set(targets) }
     }
-    void readAll().then((res) => {
-      if (controller.signal.aborted || run !== runRef.current) {
-        return
+    const res = await readAll()
+    if (signal.aborted) {
+      return 'stop'
+    }
+    if (!res.ok) {
+      const err = res.error
+      if (err.kind === 'http' && err.code === 'not_found') {
+        // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
+        // やめていれば、外側が画面ごと替える。まだメンバーだった（一時の食い違い）なら、待っていた読み直しを 1 回だけやり直す
+        // （黙って捨てると、札が古いまま残る）。続けて 2 回目の「見つかりません」なら、もう聞き直さない。
+        const retry = refreshStaleRef.current === 0
+        refreshStaleRef.current += 1
+        void Promise.resolve(onWorkspaceStale()).then(() => {
+          if (!retry || run !== runRef.current) {
+            return
+          }
+          putBack()
+          void refresher.now()
+        })
+        return 'stop'
       }
-      refreshAbortRef.current = null
-      refreshBusyRef.current = false
-      if (!res.ok) {
-        const err = res.error
-        if (err.kind === 'http' && err.code === 'not_found') {
-          // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
-          // やめていれば、外側が画面ごと替える。まだメンバーだった（一時の食い違い）なら、待っていた読み直しを 1 回だけやり直す
-          // （黙って捨てると、札が古いまま残る）。続けて 2 回目の「見つかりません」なら、もう聞き直さない。
-          const retry = refreshStaleRef.current === 0
-          refreshStaleRef.current += 1
-          void Promise.resolve(onWorkspaceStale()).then(() => {
-            if (!retry || run !== runRef.current) {
-              return
-            }
-            refreshPendingRef.current.all = refreshPendingRef.current.all || pending.all
-            for (const c of pending.conversations) refreshPendingRef.current.conversations.add(c)
-            runRefreshRef.current()
-          })
-          return
-        }
-        if (!isRetryableFailure(err)) {
-          // ログインが切れた・人が変わった（画面全体が切り替わる）・形が違う・断られたなど：聞き直しても変わらないので、
-          // 出ている分はそのままにして、聞き直さない。
-          return
-        }
-        // 届かない・サーバーの中の失敗・打ち切り：出ている分はそのままにして、間を空けて聞き直す（E9）。
-        refreshPendingRef.current.all = refreshPendingRef.current.all || pending.all
-        for (const c of pending.conversations) refreshPendingRef.current.conversations.add(c)
-        const step = Math.min(refreshFailuresRef.current, RETRY_STEPS_MS.length - 1)
-        refreshFailuresRef.current += 1
-        refreshTimerRef.current = setTimeout(() => {
-          refreshTimerRef.current = null
-          runRefreshRef.current()
-        }, RETRY_STEPS_MS[step])
-        return
+      if (!isRetryableFailure(err)) {
+        // ログインが切れた・人が変わった（画面全体が切り替わる）・形が違う・断られたなど：聞き直しても変わらないので、
+        // 出ている分はそのままにして、聞き直さない。
+        return 'stop'
       }
-      refreshFailuresRef.current = 0
-      refreshStaleRef.current = 0
-      // 今出ている札だけを、メッセージの番号で直す・外す（外した札は戻さない。M2）。
-      setResult((prev) => {
-        if (prev.status !== 'ready') {
-          return prev
-        }
-        let removed = false
-        const hits: SearchHit[] = []
-        for (const h of prev.hits) {
-          if (!res.asked.has(h.message.id)) {
-            hits.push(h)
+      // 届かない・サーバーの中の失敗・打ち切り：出ている分はそのままにして、間を空けて聞き直す（E9）。
+      putBack()
+      return 'retry'
+    }
+    refreshStaleRef.current = 0
+    // 今出ている札だけを、メッセージの番号で直す・外す（外した札は戻さない。M2）。
+    setResult((prev) => {
+      if (prev.status !== 'ready') {
+        return prev
+      }
+      let removed = false
+      const hits: SearchHit[] = []
+      for (const h of prev.hits) {
+        if (!res.asked.has(h.message.id)) {
+          hits.push(h)
+        } else {
+          const next = res.found.get(h.message.id)
+          if (next === undefined) {
+            removed = true
           } else {
-            const next = res.found.get(h.message.id)
-            if (next === undefined) {
-              removed = true
-            } else {
-              hits.push(next)
-            }
+            hits.push(next)
           }
         }
-        // 絞り込みの会話で探した結果が、全部外れた（会話が読めなくなった。E7）。
-        if (removed && hits.length === 0 && conditionsRef.current.conversation !== null) {
-          return { status: 'convNotFound' }
-        }
-        return { ...prev, hits }
-      })
-      // 待つ間に来た頼みを、1 回だけ読む。
-      runRefreshRef.current()
+      }
+      // 絞り込みの会話で探した結果が、全部外れた（会話が読めなくなった。E7）。
+      if (removed && hits.length === 0 && conditionsRef.current.conversation !== null) {
+        return { status: 'convNotFound' }
+      }
+      return { ...prev, hits }
     })
-  }, [workspaceId, onWorkspaceStale])
-  useLayoutEffect(() => {
-    runRefreshRef.current = runRefresh
-  }, [runRefresh])
+    // 待つ間に来た頼みは、部品がもう 1 回だけ読む。
+    return 'ok'
+  }
+  // 聞き直しを待つ間の知らせは、待ちを変えない（聞き直しがまとめて読む）。つなぎ直した合図だけが待ちを打ち切る（下の知らせの所）。
+  // 読んでいる途中の自分の合図は、前の読みを捨てずに、もう 1 回にする（捨てると、その読みが持っていった頼みが消える）。
+  const refresher = useSpreadReader({ part: 'searchHits', read: readRefresh, holdRetry: true, nowWhileReading: 'again' })
+  const stopRefresh = useCallback(() => {
+    refresher.cancel()
+    refreshPendingRef.current = { all: false, conversations: new Set() }
+    // 「見つかりません」のやり直しの回数も、新しい回で数え直す（前の回のやり直しが捨てられたまま 1 が残ると、
+    // 次の回の 404 でやり直さず、札が古いまま残るため）。
+    refreshStaleRef.current = 0
+  }, [refresher])
 
-  const requestRefresh = useCallback((target: 'all' | number) => {
+  // 結果の札の読み直しを頼む。when：知らせ（大ぜいに同時に届く）なら soon、自分の合図なら now。
+  const requestRefresh = useCallback((target: 'all' | number, when: 'soon' | 'now') => {
     const status = resultRef.current.status
     if (status === 'loading') {
       // 探している間：返事を出したあとで全部読み直す。
@@ -334,8 +309,12 @@ export function SearchPane({
     } else {
       refreshPendingRef.current.conversations.add(target)
     }
-    runRefreshRef.current()
-  }, [])
+    if (when === 'soon') {
+      refresher.soon()
+    } else {
+      void refresher.now()
+    }
+  }, [refresher])
 
   // ---- 場所の条件で探す・覚えを戻す ----
   const fromList = locationState?.searchFrom === 'list'
@@ -385,11 +364,7 @@ export function SearchPane({
               // 前後の空白は、分けるときに落ちる（trim() は BOM も落として、サーバーとずれるので使わない）。
               words: splitSearchWords(cond.q),
             })
-            if (dirtyWhileWaitingRef.current) {
-              dirtyWhileWaitingRef.current = false
-              refreshPendingRef.current.all = true
-              // 結果を画面に出したあとで読む（下の effect）。
-            }
+            // 探す間に知らせが来ていたら、結果を画面に出したあとで読み直す（下の「結果を出したあと」）。
             return
           }
           const err = res.error
@@ -464,7 +439,7 @@ export function SearchPane({
       listRef.current?.querySelector<HTMLAnchorElement>(`[data-msg-id="${restored.clickedId}"] .search-card-link`)?.focus({ preventScroll: true })
       // 戻したあとで、全部読み直す（離れていた間に消された・読めなくなったものを残さない）。
       refreshPendingRef.current.all = true
-      runRefreshRef.current()
+      void refresher.now()
       return
     }
     restoreRef.current = null
@@ -496,10 +471,20 @@ export function SearchPane({
     } else if (result.status !== 'ready') {
       pendingFocusRef.current = null
     }
-    if (result.status === 'ready' && refreshPendingRef.current.all) {
-      runRefreshRef.current()
+    if (result.status !== 'ready') {
+      return
     }
-  }, [result])
+    // 探す間・続きを読む間に来た知らせの分。印は、結果を画面に出したここで見る（返事の所で見ると、
+    // 返事が届いてから画面に出るまでの間に来た知らせの印を、だれも見ないまま残す）。
+    if (dirtyWhileWaitingRef.current && !moreLoadingRef.current) {
+      dirtyWhileWaitingRef.current = false
+      refreshPendingRef.current.all = true
+    }
+    // もう待ちがあれば、その読みがまとめて読む。
+    if (refreshPendingRef.current.all && !refresher.waiting) {
+      void refresher.now()
+    }
+  }, [result, refresher])
 
   // 戻したとき、押した札が前と同じ高さに来るようにスクロールする（人がスクロールするまで保つ。L3）。
   function keepRestored() {
@@ -561,15 +546,33 @@ export function SearchPane({
   useEffect(() => {
     const onShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
-        requestRefresh('all')
+        requestRefresh('all', 'now')
       }
     }
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
   }, [requestRefresh])
 
+  // ---- 発言した人の選ぶ箱の一覧（G3） ----
+  // 読めなかったら「読み込んでいます…」のまま、間を空けて読み直す（S-05 の一覧の列と同じ）。
+  // 繰り返すのは、届かない・サーバーの中の失敗だけ（見つからない・ログインが切れた・形が違うなどは、聞き直しても変わらない）。
+  const readPeople = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchPeople(workspaceId, signal).then((res): ReadOutcome => {
+      if (signal.aborted) {
+        return 'stop'
+      }
+      if (!res.ok) {
+        return isRetryableFailure(res.error) ? 'retry' : 'stop'
+      }
+      setPeople(res.data)
+      return 'ok'
+    })
+  const peopleReader = useSpreadReader({ part: 'searchPeople', read: readPeople })
+  useEffect(() => {
+    void peopleReader.now()
+  }, [peopleReader])
+
   // ---- 知らせ（S-06「結果を出したあとの変化」） ----
-  const loadPeopleRef = useRef<() => void>(() => {})
   useEffect(() => {
     // 続きを待っている間に結果を直す知らせが来たら、足したあとで全部を読み直す（足した分は、知らせの前の中身のことがある。F2c）。
     const markWhileMore = () => {
@@ -579,20 +582,18 @@ export function SearchPane({
     }
     return subscribe((event) => {
       if (event.type === 'resync') {
-        // 聞き直しを待っている間なら、待ちを打ち切ってすぐ読む（通信が戻ったので。間の数え方は最初からにする）。
-        if (refreshTimerRef.current !== null) {
-          clearTimeout(refreshTimerRef.current)
-          refreshTimerRef.current = null
-          refreshFailuresRef.current = 0
+        // 聞き直しを待っている間なら、待ちを打ち切り、ずらして読む（通信が戻ったので。間の数え方は最初からにする）。
+        if (refresher.retrying) {
+          refresher.cancel()
         }
-        requestRefresh('all')
+        requestRefresh('all', 'soon')
         markWhileMore()
-        loadPeopleRef.current()
+        peopleReader.soon()
         return
       }
       if (event.type === 'profile') {
         // 名前・アバターは名簿が直す（札・DM の名前は nameOf で読む）。選ぶ箱の人の名前を読み直す。
-        loadPeopleRef.current()
+        peopleReader.soon()
         return
       }
       if (!('workspaceId' in event) || event.workspaceId !== workspaceId) {
@@ -603,7 +604,7 @@ export function SearchPane({
         const current = resultRef.current
         const shown = current.status === 'ready' && current.hits.some((h) => h.conversation.id === event.conversationId)
         if (shown) {
-          requestRefresh(event.conversationId)
+          requestRefresh(event.conversationId, 'soon')
         } else if (current.status === 'loading') {
           dirtyWhileWaitingRef.current = true
         }
@@ -611,61 +612,15 @@ export function SearchPane({
         return
       }
       if (event.type === 'channels' || event.type === 'members') {
-        requestRefresh('all')
+        requestRefresh('all', 'soon')
         markWhileMore()
         if (event.type === 'members') {
-          loadPeopleRef.current()
+          peopleReader.soon()
         }
       }
       // message（新しい発言）は、足さない（E5）。
     })
-  }, [subscribe, workspaceId, requestRefresh, more.status])
-
-  // ---- 発言した人の選ぶ箱の一覧（G3） ----
-  const peopleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const peopleFailuresRef = useRef(0)
-  const peopleAbortRef = useRef<AbortController | null>(null)
-  const loadPeople = useCallback(() => {
-    peopleAbortRef.current?.abort()
-    if (peopleTimerRef.current !== null) {
-      clearTimeout(peopleTimerRef.current)
-      peopleTimerRef.current = null
-    }
-    const controller = new AbortController()
-    peopleAbortRef.current = controller
-    void fetchPeople(workspaceId, controller.signal).then((res) => {
-      if (controller.signal.aborted) {
-        return
-      }
-      peopleAbortRef.current = null
-      if (res.ok) {
-        peopleFailuresRef.current = 0
-        setPeople(res.data)
-        return
-      }
-      // 読めなかったら「読み込んでいます…」のまま、間を空けて読み直す（S-05 の一覧の列と同じ）。
-      // 繰り返すのは、届かない・サーバーの中の失敗だけ（見つからない・ログインが切れた・形が違うなどは、聞き直しても変わらない）。
-      if (!isRetryableFailure(res.error)) {
-        return
-      }
-      const step = Math.min(peopleFailuresRef.current, RETRY_STEPS_MS.length - 1)
-      peopleFailuresRef.current += 1
-      peopleTimerRef.current = setTimeout(() => {
-        peopleTimerRef.current = null
-        loadPeopleRef.current()
-      }, RETRY_STEPS_MS[step])
-    })
-  }, [workspaceId])
-  useLayoutEffect(() => {
-    loadPeopleRef.current = loadPeople
-  }, [loadPeople])
-  useEffect(() => {
-    loadPeople()
-    return () => {
-      peopleAbortRef.current?.abort()
-      if (peopleTimerRef.current !== null) clearTimeout(peopleTimerRef.current)
-    }
-  }, [loadPeople])
+  }, [subscribe, workspaceId, requestRefresh, refresher, peopleReader, more.status])
 
   // ---- 選ぶ箱 ----
   const conversationIds = new Set<number>([...joinedChannels, ...otherChannels, ...dms].map((c) => c.id))
@@ -739,6 +694,8 @@ export function SearchPane({
       }
       moreAbortRef.current = null
       if (!res.ok) {
+        // 足すものがない。出ている札の分は、知らせの所でもう頼んである。
+        dirtyWhileWaitingRef.current = false
         const err = res.error
         if (err.kind === 'http' && err.code === 'not_found' && conditions.conversation === null) {
           setMore({ status: 'idle' })
@@ -773,11 +730,7 @@ export function SearchPane({
       if (resultRef.current.status === 'ready') {
         moreFocusRef.current = added.length > 0 ? { firstId: added[0].message.id } : 'heading'
       }
-      // 続きを待つ間に、結果を直す知らせが来ていたら、足した分も読み直す（足したあとで全部）。
-      if (dirtyWhileWaitingRef.current) {
-        dirtyWhileWaitingRef.current = false
-        refreshPendingRef.current.all = true
-      }
+      // 続きを待つ間に、結果を直す知らせが来ていたら、足した分も読み直す（足したあとで全部。上の「結果を出したあと」）。
     })
   }
   useLayoutEffect(() => {

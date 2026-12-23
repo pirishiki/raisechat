@@ -83,6 +83,11 @@ export class SpreadReader {
     return this.reading !== null
   }
 
+  // 次に読む時が決まっているか（ずらす待ち・聞き直しの待ち）。
+  get waiting(): boolean {
+    return this.wait !== null
+  }
+
   // 失敗のあとの聞き直しを待っているか。
   get retrying(): boolean {
     return this.wait?.kind === 'retry'
@@ -101,6 +106,11 @@ export class SpreadReader {
   // 片づけの終わり：待ちを消し、読みをやめる。やめた読みの後始末には任せず、印もここで全部下ろす
   // （任せると、付け直したあとも「読んでいる」のままになり、次の知らせが印だけで終わる）。
   dispose(): void {
+    this.cancel()
+  }
+
+  // 待ちと読みを捨てて、最初の状態に戻す（読む相手が替わったとき。画面には付いたまま）。
+  cancel(): void {
     this.clearWait()
     this.reading?.controller.abort()
     this.reading = null
