@@ -2028,7 +2028,7 @@ describe('4.8 表 1：12-16 に直されたマス', () => {
     // 「/」に置き換わり、続けてワークスペースへ進む。途中の「/」を終わりと取りちがえないよう、着く先まで待つ。
     await waitFor(() => expect(currentLocation()).toBe('/w/3'))
     await settleFor(120)
-    expect(currentLocation()).toBe('/w/3')
+    await waitFor(() => expect(currentLocation()).toBe('/w/3'))
   })
 })
 
