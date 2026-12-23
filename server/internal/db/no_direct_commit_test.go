@@ -20,7 +20,7 @@ package db_test
 // 一覧にない当たり・数がちがう行・理由が空の行・もう当たらない行は、どれも落ちる。
 // 一覧の中身は、いまは空。製品のコードを直す人が、当たったものに理由をつけて足す（理由は、読む人が納得できる 1 文）。
 //
-// 見張りの限り：型を読まないので、(a) プールを別の名前の変数に入れて Exec する形（名前に pool も db も含まない）、(b) 札を別の名前
+// 見張りの限り：型を読まないので、(a) プールを別の名前の変数に入れて Exec する形（名前に pool も db も含まない）、(a2) 送る文を、関数の中の変数や Sprintf・関数の返り値で組み立てる形、(b) 札を別の名前
 // （ctx で終わらない名前）に入れて Err() を呼ぶ形、(c) 別名をつけた logger の変数名が log を含まない形は、見つからない。
 // import の別名（context を c として読むなど）は、import の文を見て同じものとして扱う。
 
@@ -221,7 +221,7 @@ func stringsOf(e ast.Expr, consts map[string]string) string {
 }
 
 // dirConsts は、フォルダーごとの、文字列の定数・変数（つないだ中身まで開いたもの）。
-// 定数が、あとのファイルや別のパッケージの定数を使っていても開けるよう、増えなくなるまでくり返す。
+// 定数が、あとのファイルや別のパッケージの定数を使っていても開けるよう、変わらなくなるまでくり返す。
 type dirConsts map[string]map[string]string
 
 // lookup は、dir のファイルから見える名前（同じパッケージの「名前」と、ほかのパッケージの「パッケージの名前.名前」）を返す。
@@ -232,7 +232,8 @@ func (dc dirConsts) lookup(dir string) map[string]string {
 			if d == dir {
 				out[name] = s
 			} else {
-				out[filepath.Base(d)+"."+name] = s
+				// 同じ名前のパッケージが 2 つあれば（cmd/bench と internal/bench）、両方をつなぐ。どちらかの書きこみを見落とさない。
+				out[filepath.Base(d)+"."+name] += " " + s
 			}
 		}
 	}
@@ -242,7 +243,7 @@ func (dc dirConsts) lookup(dir string) map[string]string {
 // newDirConsts は、フォルダー → 読んだファイル から、全部の定数を集める。
 func newDirConsts(files map[string][]*ast.File) dirConsts {
 	dc := dirConsts{}
-	for range 5 { // 定数が定数を使う深さ。いまは 2 段まで
+	for range 20 { // 定数が定数を使う深さの上限（いまは 2 段。同じ名前どうしで、いつまでも変わりつづけるのを止める）
 		next := dirConsts{}
 		for dir, list := range files {
 			known := dc.lookup(dir)
@@ -253,7 +254,11 @@ func newDirConsts(files map[string][]*ast.File) dirConsts {
 				}
 			}
 		}
+		same := maps.EqualFunc(dc, next, func(a, b map[string]string) bool { return maps.Equal(a, b) })
 		dc = next
+		if same {
+			break
+		}
 	}
 	return dc
 }
@@ -338,7 +343,17 @@ func scanSource(filename string, src []byte, known map[string]string) ([]hit, er
 	if consts == nil {
 		consts = map[string]string{}
 	}
-	maps.Copy(consts, fileConsts(f, known))
+	// 別名をつけて import したパッケージの定数も、別名で見つける。
+	for name, p := range imports {
+		if base := p[strings.LastIndex(p, "/")+1:]; base != name {
+			for key, s := range known {
+				if rest, ok := strings.CutPrefix(key, base+"."); ok {
+					consts[name+"."+rest] = s
+				}
+			}
+		}
+	}
+	maps.Copy(consts, fileConsts(f, consts))
 	var hits []hit
 	for _, decl := range f.Decls {
 		fn := declName(decl)
@@ -496,6 +511,10 @@ func TestPoolWriteThroughConstsElsewhere(t *testing.T) {
 		if len(hits) != want {
 			t.Errorf("%s: 当たり %v、ほしいのは %d 件", arg, hits, want)
 		}
+	}
+	aliased, err := scanSource("x.go", []byte("package x\nimport why \"m/y\"\nfunc f() { _, _ = s.pool.Exec(ctx, why.Del) }\n"), consts)
+	if err != nil || len(aliased) != 1 {
+		t.Errorf("別名で import した定数: 当たり %v・%v、ほしいのは 1 件", aliased, err)
 	}
 	far := newDirConsts(map[string][]*ast.File{
 		"internal/x": {parse("package x\nconst Gone = `DELETE FROM a RETURNING id`")},

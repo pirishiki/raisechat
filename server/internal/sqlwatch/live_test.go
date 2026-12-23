@@ -41,8 +41,14 @@ func TestTracerCatchesForReal(t *testing.T) {
 	}{
 		{"一覧にない関数が 1 文を送る", one(watched), "workspace/unlisted.go:unlistedSend"},
 		{"一覧にない関数が Batch で送る", func(ctx context.Context, pool *pgxpool.Pool) error { return unlistedBatch(ctx, pool, watched) }, "workspace/unlisted.go:unlistedBatch"},
+		{"確定の入り口（db.ExecToEnd）を通す", func(ctx context.Context, pool *pgxpool.Pool) error { return unlistedToEnd(ctx, pool, watched) }, "workspace/unlisted.go:unlistedToEnd"},
+		{"先に準備する", func(ctx context.Context, pool *pgxpool.Pool) error { return unlistedPrepare(ctx, pool, watched) }, "workspace/unlisted.go:unlistedPrepare"},
+		{"COPY で入れる（0 行）", unlistedCopy, "workspace/unlisted.go:unlistedCopy"},
 		{"見張る語のない文", one(`SELECT 1`), ""},
 		{"部品の SQL をそのまま使う", one(`WITH me AS (`+membership.SeatSQL+`) SELECT seat_status FROM me`, 0, 0), ""},
+		{"部品の SQL のうしろに条件を足す", one(`WITH me AS (`+membership.SeatSQL+` OR true LIMIT 1) SELECT seat_status FROM me`, 0, 0), "workspace/unlisted.go:unlistedSend"},
+		{"部品の SQL のうしろに鍵を足す", one(membership.SeatSQL+` FOR UPDATE OF wm`, 0, 0), "workspace/unlisted.go:unlistedSend"},
+		{"部品の SQL を、条件の中で使う", one(`SELECT 1 WHERE EXISTS (`+membership.SeatSQL+`)`, 0, 0), "workspace/unlisted.go:unlistedSend"},
 		{"部品の SQL のほかにも、メンバーの行を読む", one(`WITH me AS (`+membership.SeatSQL+`) SELECT seat_status FROM me, workspace_members`, 0, 0), "workspace/unlisted.go:unlistedSend"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

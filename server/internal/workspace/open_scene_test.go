@@ -1118,8 +1118,36 @@ func openRows() []openRow {
 		looks, looks, looks, looks, looks,
 	}}
 
+	// --- 21. ほかの 2 人の DM が始まる・発言が入る・相手がやめる ---
+	// 見る人には関係のない DM。始まっても、発言が入っても、相手がやめても、見る人（オーナーでも）の DM の一覧には出ない。
+	theirDM := func(t *testing.T, w *openW) {
+		want, wantErr := w.openWant(t)
+		step := func(label string) {
+			t.Helper()
+			w.openCheck(t, label, w.viewer, want, wantErr)
+		}
+		step("前")
+		dm := w.startDM(t, w.dave, w.eve)
+		step("ほかの 2 人の DM が始まる")
+		w.send(t, dm, w.dave, "2 人だけの話")
+		w.send(t, w.dmAB, w.bob, "2 人だけの返事")
+		step("ほかの 2 人の DM に発言が入る")
+		// 本人の一覧には出ている（出来事が本当に起きた）。
+		mine, err := w.svc.Get(ctx, w.dave, w.wid)
+		openMust(t, "dave が開く", err)
+		openDMOf(t, &mine, dm)
+		w.leave(t, w.eve)
+		if wantErr == nil {
+			openConv(t, &want, w.general).MemberCount-- // 変わるのは、全員のチャンネルの人数だけ
+		}
+		step("ほかの 2 人の、片方がやめる")
+	}
+	othersDM := openRow{event: "ほかの2人のDMが始まる・発言が入る・相手がやめる", cells: [openCols]func(*testing.T, *openW){
+		theirDM, theirDM, theirDM, theirDM, theirDM,
+	}}
+
 	return []openRow{kickSelf, leaveSelf, join, toMe, fromMe, created, deleted, chIn, chOut, other,
-		dmStart, dmBoth, dmMsg, dmDel, edit, chMsg, read, partner, rename, look}
+		dmStart, dmBoth, dmMsg, dmDel, edit, chMsg, read, partner, rename, look, othersDM}
 }
 
 // openSeedGoneMessage は、見る人がいなくなったあとの DM に、相手の発言を 1 つ用意し、番号と合言葉を返す。
@@ -1160,13 +1188,13 @@ func TestOpenMatrix(t *testing.T) {
 			})
 		}
 	}
-	// 20 の出来事 × 5 つの状態。空きのマスや、同じ名前のマスがあれば、ここで分かる。
-	if len(rows) != 20 || len(defined) != 100 {
-		t.Errorf("マス = %d（出来事 %d）、ほしいのは 100（出来事 20）", len(defined), len(rows))
+	// 21 の出来事 × 5 つの状態。空きのマスや、同じ名前のマスがあれば、ここで分かる。
+	if len(rows) != 21 || len(defined) != 105 {
+		t.Errorf("マス = %d（出来事 %d）、ほしいのは 105（出来事 21）", len(defined), len(rows))
 	}
 	// -run で 1 マスに絞ったとき（名前に / がある）は、動かした数は数えない。
-	if !strings.Contains(flag.Lookup("test.run").Value.String(), "/") && ran != 100 {
-		t.Errorf("動かしたマス = %d、ほしいのは 100", ran)
+	if !strings.Contains(flag.Lookup("test.run").Value.String(), "/") && ran != 105 {
+		t.Errorf("動かしたマス = %d、ほしいのは 105", ran)
 	}
 }
 

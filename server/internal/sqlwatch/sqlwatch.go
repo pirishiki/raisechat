@@ -5,7 +5,8 @@
 //   - ② 動いた SQL の見張り（Tracer）：テストのあいだ DB に送った SQL を見て、呼び出し元の関数で確かめる。
 //     文字列をどう組み立てても（つなぎ・定数・Sprintf・実行中に作る）、送った SQL そのものを見るので見つかる。
 //
-// どちらもすり抜けられるのは「わざと組み立てた SQL で、しかもテストが一度も通らない処理」だけ。
+// どちらもすり抜けられるのは「わざと組み立てた SQL で、しかもテストが一度も通らない処理」と、
+// 「一覧で許した関数が、わざと組み立てた別の SQL を送る」もの（② は関数ごとに許すため）だけ。
 // そこは決まり（表・列の名前を文字列の中で分けて書かない）と、PR 前のレビューで守る（Q-273）。
 // DB の権限で止める作り（アプリの利用者から表を読む権限を外す）は、一覧・宛先なども全部作り直しになるので採らない。
 package sqlwatch
@@ -98,10 +99,20 @@ var Allowed = map[string]Allow{
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
 }
 
-// ignoredPackages は、② で呼び出し元として確かめないパッケージ（internal からの名前）。
+// ignored は、② で呼び出し元として確かめないファイルか（SQL を送った関数がここにあれば、見ない）。
 //   - membership：部品の本体
-//   - db：マイグレーション（表を作る・直す）
-var ignoredPackages = map[string]bool{"membership": true, "db": true}
+//   - db/db.go：マイグレーション（表を作る・直す）
+func ignored(file string) bool {
+	return strings.HasPrefix(file, "membership/") || file == "db/db.go"
+}
+
+// passThrough は、② で呼び出し元を探すとき、飛ばして外側を見るファイルか（頼まれた SQL を代わりに送るだけの所）。
+//   - sqlwatch：この見張り自身。中の関数が何段あっても、送った関数が先頭になる
+//     （前は runtime.Callers の飛ばす段の数で決めていて、check を分けて 1 段ふえたとき、見張りが黙って全部を通していた）
+//   - db の、db.go のほか：確定の入り口（db.ExecToEnd・ScanToEnd・ExecOrStop など）。飛ばさないと、ここを通した SQL が全部すり抜ける
+func passThrough(file string) bool {
+	return strings.HasPrefix(file, "sqlwatch/") || (strings.HasPrefix(file, "db/") && !ignored(file))
+}
 
 // modulePrefix は、このアプリの関数の名前の頭。
 const modulePrefix = "github.com/pirishiki/raisechat/server/"
@@ -121,23 +132,18 @@ func CallerKey(frames []runtime.Frame) (key string, ok bool) {
 // 先頭が確かめないもの（テストのファイル・部品・マイグレーション）か、アプリの関数がないときは ok=false。
 func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 	for _, f := range frames {
-		if !strings.HasPrefix(f.Function, modulePrefix) {
+		// cmd の下のプログラムの関数は、名前が "main." で始まる。
+		if !strings.HasPrefix(f.Function, modulePrefix) && !strings.HasPrefix(f.Function, "main.") {
 			continue // pgx・標準の関数は飛ばす
 		}
 		if strings.HasSuffix(f.File, "_test.go") {
 			break // テストのファイルから外は見ない（先頭なら、テストが自分で読む SQL なので見ない）
 		}
 		file := filepath(f.File)
-		if file == "" {
-			break
-		}
-		pkg := file[:max(strings.Index(file, "/"), 0)]
-		if pkg == "sqlwatch" {
-			// この見張り自身は、SQL を送った関数ではないので飛ばす。中の関数が何段あっても、送った関数が先頭になる
-			// （前は runtime.Callers の飛ばす段の数で決めていて、check を分けて 1 段ふえたとき、見張りが黙って全部を通していた）。
+		if passThrough(file) {
 			continue
 		}
-		if len(keys) == 0 && ignoredPackages[pkg] {
+		if len(keys) == 0 && ignored(file) {
 			return nil, false
 		}
 		keys = append(keys, file+":"+funcName(f.Function))
@@ -167,18 +173,21 @@ func Permitted(keys []string) bool {
 	return false
 }
 
-// filepath は、ファイルの絶対の道から、internal からの道を返す（internal の外なら ""）。
+// filepath は、ファイルの絶対の道から、internal からの道を返す。cmd の下なら "cmd/…"、
+// どちらでもなければ道をそのまま返す（一覧にないので、② が止める。黙って通さない）。
 func filepath(full string) string {
 	full = strings.ReplaceAll(full, "\\", "/")
-	i := strings.LastIndex(full, "/internal/")
-	if i < 0 {
-		return ""
+	if i := strings.LastIndex(full, "/internal/"); i >= 0 {
+		return full[i+len("/internal/"):]
 	}
-	return full[i+len("/internal/"):]
+	if i := strings.LastIndex(full, "/cmd/"); i >= 0 {
+		return full[i+1:]
+	}
+	return full
 }
 
-// reClosure は、関数の中の無名関数の印（.func1・.func2.3 など）。
-var reClosure = regexp.MustCompile(`(\.func\d+)+(\.\d+)*$`)
+// reClosure は、関数の中の無名関数の印（.func1・.func2.3・.1 など）。
+var reClosure = regexp.MustCompile(`(\.func\d+|\.\d+)+$`)
 
 // funcName は、"github.com/.../channel.(*Service).Members.func1" を "Service.Members" にする。
 func funcName(full string) string {
@@ -236,10 +245,37 @@ func (Tracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatc
 // TraceBatchEnd は、何もしない。
 func (Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+// 先に準備した文（Prepare）と、まとめて入れる COPY（CopyFrom）も見る。準備した文は、送るときに名前しか届かないので、準備のときに見る。
+var (
+	_ pgx.PrepareTracer  = Tracer{}
+	_ pgx.CopyFromTracer = Tracer{}
+)
+
+// TracePrepareStart は、文を準備する前に呼ばれる（pgx がふつうの文を自分で準備するときも）。
+func (Tracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	check(data.SQL)
+	return ctx
+}
+
+// TracePrepareEnd は、何もしない。
+func (Tracer) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+
+// TraceCopyFromStart は、COPY で入れる前に呼ばれる。SQL の代わりに、表と列の名前で見る。
+func (Tracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	check("COPY " + strings.Join(data.TableName, ".") + " (" + strings.Join(data.ColumnNames, ", ") + ")")
+	return ctx
+}
+
+// TraceCopyFromEnd は、何もしない。
+func (Tracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
+
+// seatPart は、部品の SQL を正しく使った形（WITH 名前 AS (部品) だけ）。うしろに条件や鍵を足した形・別の所に入れた形は、これに当たらない。
+const seatPart = "AS (" + membership.SeatSQL + ")"
+
 // check は、送る SQL が見張りに当たるなら、送った関数が一覧にあるかを確かめる。
-// 部品の SQL（membership.SeatSQL）をそのまま入れた所は、部品を使ったものなので、除いてから数える。
+// 部品の SQL（membership.SeatSQL）を seatPart の形で入れた所は、部品を使ったものなので、除いてから数える。
 func check(sql string) {
-	if Count(strings.ReplaceAll(sql, membership.SeatSQL, "")) == 0 {
+	if Count(strings.ReplaceAll(sql, seatPart, "AS ()")) == 0 {
 		return
 	}
 	pcs := make([]uintptr, 64)
@@ -262,10 +298,12 @@ func check(sql string) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			_, _ = f.WriteString(msg)
-			_ = f.Close()
+			_, werr := f.WriteString(msg)
+			if cerr := f.Close(); werr == nil && cerr == nil {
+				return
+			}
 		}
-		return
+		// 書けなかったら、黙って通さずに、下で止める。
 	}
 	// t を持たない所で呼ばれるので、テストのプログラムごと止める（go test はそのパッケージを FAIL にする）。
 	_, _ = fmt.Fprint(os.Stderr, msg)

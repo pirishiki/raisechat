@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -245,7 +246,16 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 			already, err := ch.Invite(ctx, in(id), w.wid, id, one(people))
 			return changed(!already, err)
 		}},
-		{"DM を始める", func() error { _, err := w.svc.StartDM(ctx, one(people), w.wid, one(people)); return err }},
+		{"DM を始める", func() error {
+			// もう始めてある DM を開いただけなら、何も変わらない。始めた人の印の数で見る。
+			opened := func() int64 {
+				return pick(`SELECT count(*) FROM conversation_members cm JOIN conversations c ON c.id = cm.conversation_id
+				              WHERE c.workspace_id = $1 AND cm.opened_dm`, w.wid)
+			}
+			before := opened()
+			_, err := w.svc.StartDM(ctx, one(people), w.wid, one(people))
+			return changed(opened() != before, err)
+		}},
 		{"DM に送る", func() error {
 			id := conv("dm")
 			_, err := w.msg.Send(ctx, in(id), w.wid, id, "本文", newKey(t))
@@ -286,7 +296,13 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 			return exec(`UPDATE users SET display_name = $2 WHERE id = $1 AND display_name <> $2`, one(people), fmt.Sprintf("名前%d", rnd.IntN(3)))
 		}},
 	}
-	const lateJoin = "後半（75 歩目から）の入り直し" // 途中から人が減る一方になっていないか
+	const join, lateJoin = "リンクで入る・入り直す", "後半（75 歩目から）に入る・入り直す" // 途中から人が減る一方になっていないか
+	joinAt := slices.IndexFunc(ops, func(op struct {
+		name string
+		run  func() error
+	}) bool {
+		return op.name == join
+	})
 	seen := map[string]int{lateJoin: 0}
 	for _, op := range ops {
 		seen[op.name] = 0
@@ -295,11 +311,11 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		// 入り直しを多めにする（やめる・キックで、だれもいなくなるのを防ぐ）。
 		i := rnd.IntN(len(ops) + 3)
 		if i >= len(ops) {
-			i = 13
+			i = joinAt
 		}
 		if ops[i].run() == nil {
 			seen[ops[i].name]++
-			if i == 13 && step >= 75 {
+			if i == joinAt && step >= 75 {
 				seen[lateJoin]++
 			}
 		}
@@ -363,9 +379,6 @@ type openTracer struct {
 }
 
 func (tr *openTracer) add(sql string) {
-	if strings.TrimSpace(sql) == ";" { // 束が、空いていた接続を確かめる 1 文。製品の往復ではない
-		return
-	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	tr.sqls = append(tr.sqls, sql)
@@ -398,6 +411,9 @@ func openPoolWith(t *testing.T, change func(*pgxpool.Config)) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	change(cfg)
+	// 空いていた接続の確かめ（ping）をしない。1 秒より長く空くと pgx が ping を送り、通信を切る・離れるテストの数え方に混ざる
+	// （ping には呼び出し元の打ち切りが届かないので、離れるテストでは、接続をつかんだまま待ちつづける）。
+	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	sqlwatch.Attach(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
@@ -688,7 +704,7 @@ func TestOpenReadCanceled(t *testing.T) {
 			done <- answer{d, err}
 		}()
 		select {
-		case <-tr.started: // 接続を取りに行った（1 本しかない接続はここが持っているので、必ず待つ）
+		case <-tr.started: // 接続を取りに行った（1 本しかない接続はここが持っているので、もらえないまま離れることになる）
 		case <-testwait.After():
 			t.Fatal("接続を取りに行かない")
 		}
