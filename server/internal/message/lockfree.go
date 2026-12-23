@@ -39,25 +39,20 @@ type entryState struct {
 
 // entryCheck は、書けるか・読めるか（channel.AccessOf と同じ決まり）と、メッセージの状態を、1 つの文で読む。
 // q は、つなぎの集まりでも、読むだけのまとまりでもよい（鍵はかけない）。
-// 決まりを AccessOf と同じにするため、使う式（削除・パブリック・入っているか・今のメンバーの JOIN）も同じにする。
+// 決まりは channel の部品（AccessSQL・AccessFrom）のまま使い、メッセージの列だけを足す。
 func entryCheck(ctx context.Context, q querier, userID, workspaceID, conversationID, messageID int64, emoji string) (entryState, error) {
 	var st entryState
-	var deleted, public, member bool
+	var deleted, public, joined bool
 	var authorID *int64
 	var body *string
 	var msgDeleted *bool
 	err := q.QueryRow(ctx,
-		`SELECT c.deleted_at IS NOT NULL,
-		        `+channel.PublicChannelSQL("c")+`,
-		        `+channel.JoinedSQL("c", "$1")+`,
+		channel.AccessSQL(`,
 		        m.user_id, m.body, m.deleted_at IS NOT NULL,
 		        COALESCE((SELECT array_agg(a.id ORDER BY a.id) FROM attachments a WHERE a.message_id = m.id), '{}'::bigint[]),
-		        EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.user_id = $1 AND r.emoji = $5)
-		   FROM conversations c
-		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.status = 'active'
-		   LEFT JOIN messages m ON m.id = $4 AND m.conversation_id = c.id
-		  WHERE c.id = $3 AND c.workspace_id = $2`,
-		userID, workspaceID, conversationID, messageID, emoji).Scan(&deleted, &public, &member,
+		        EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.user_id = $1 AND r.emoji = $5)`,
+			`LEFT JOIN messages m ON m.id = $4 AND m.conversation_id = c.id`),
+		userID, workspaceID, conversationID, messageID, emoji).Scan(&deleted, &public, &joined,
 		&authorID, &body, &msgDeleted, &st.attachmentIDs, &st.mine)
 	if errors.Is(err, pgx.ErrNoRows) {
 		st.access = channel.AccessNone
@@ -66,17 +61,7 @@ func entryCheck(ctx context.Context, q querier, userID, workspaceID, conversatio
 	if err != nil {
 		return st, fmt.Errorf("会話とメッセージを確かめられません: %w", err)
 	}
-	// AccessOf と同じ順で決める（削除 → 入っている → パブリック）。
-	switch {
-	case deleted:
-		st.access = channel.AccessDeleted
-	case member:
-		st.access = channel.AccessMember
-	case public:
-		st.access = channel.AccessReader
-	default:
-		st.access = channel.AccessNone
-	}
+	st.access = channel.AccessFrom(deleted, public, joined)
 	if authorID != nil {
 		st.exists, st.authorID, st.body, st.deleted = true, *authorID, *body, *msgDeleted
 	}
