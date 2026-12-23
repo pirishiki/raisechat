@@ -214,6 +214,8 @@ var timingAllowed = []timingAllow{
 	{"internal/bench/tally_test.go", "TestTally_AddSince_V10_AddIsAddSinceWithPlannedTwice", "durpass", 2, reasonValueOnly + "。集計の温まりの長さ（NewTally）と、AddSince へ渡す時刻（ゼロ時点からの ns）の作り方。待たない"},
 	{"internal/bench/tally_test.go", "TestTally_AddSince_V10_FailureAndOthersFollowWindow", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
 	{"internal/bench/tally_test.go", "TestTally_AddSince_V10_WindowDecidesWarmupOriginDecidesLatency", "durpass", 1, reasonValueOnly + "。集計の温まりの長さ（NewTally）"},
+	{"internal/bench/spreadtab_test.go", "TestSpreadJitterMin", "durpass", 1, "待ちではない。偽の眠りが、渡された長さをミリ秒の数にして覚え、すぐ返す（本物の時間は待たない）。合否は、その数が乱数どおりかで決める"},
+	{"internal/bench/spreadtab_test.go", "TestWaveTabs_SpreadReachesEveryPart", "durpass", 1, "待ちではない。偽の時計（wtFx.nowNs）を 40 ミリ秒進めるだけ。眠りは、テストが 1 つずつ起こす"},
 	{"internal/bench/waverun_test.go", "TestS8RoundsIn_CountsRoundsInsideDuration", "durpass", 3, reasonValueOnly + "。-duration の中に入る回の数を数えるだけの関数（s8RoundsIn）へ長さを渡す。渡った先で眠らない"},
 	{"internal/bench/waverun_test.go", "TestWaveRun_S8_RoundsAndHello", "durpass", 1, reasonValueOnly + "。回の数を数えるだけの関数（s8RoundsIn）へ -duration を渡す"},
 	{"internal/bench/waverun_test.go", "wrRunCtx", "durpass", 1,
