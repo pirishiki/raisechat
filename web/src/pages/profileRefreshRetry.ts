@@ -1,5 +1,5 @@
-// ほかのタブで変えた知らせのあとの読み直しが通信の失敗だったとき、もう一度読むまでに待つ長さの単位。
-// n 回目の聞き直しは、この n 倍待つ（2・4・6 秒。3 回まで）。
+// ほかのタブで変えた知らせのあとの読み直しが失敗したとき、聞き直す回数の上限（機能定義書の F-03「ほかのタブで変えたとき」）。
+// 間の長さは、ほかの画面と同じ共通の段（lib/spreadReader.ts の READ_RETRY_STEPS_MS）。
 // 部品だけを export しているファイル（ProfileSection.tsx）から部品でないものを export すると、作りながら画面を直す仕組み
-// （Fast Refresh）が効かなくなるので、ここに分けている。テストも、この数から境目を作る（画面設計書 5 の T2）。
-export const PROFILE_REFRESH_RETRY_MS = 2000
+// （Fast Refresh）が効かなくなるので、ここに分けている。
+export const PROFILE_REFRESH_RETRIES = 3
