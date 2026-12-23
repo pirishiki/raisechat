@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react'
-import { wipeStamp } from './tabGuard.ts'
 
 // 「作る」のサーバーの応答を待っている間の覚え（機能定義書の F-21「応答を待つ間」・Q-547）。
 //
@@ -11,9 +10,10 @@ import { wipeStamp } from './tabGuard.ts'
 const sending = new Set<string>()
 const listeners = new Set<() => void>()
 
-// 鍵に「その人の分を消した回数」を入れる。ログアウトして入り直したら、前の送信は、もう「送っている最中」に数えない。
+// ログアウトして入り直しても、同じ人なら待ち続ける（Q-549）。書きかけと合言葉はログアウトで消えているので、
+// ここで待つのをやめると、同じ名前で押し直したときに 2 つできる。
 function keyOf(userId: number, what: string): string {
-  return `${userId}:${wipeStamp(userId)}:${what}`
+  return `${userId}:${what}`
 }
 
 function notify(): void {
@@ -26,20 +26,15 @@ export function isSending(userId: number, what: string): boolean {
   return sending.has(keyOf(userId, what))
 }
 
-// 送り始める。stillSame は「始めたときから、その人の分を消していないか」（消していたら、覚えに触らない）。
-// finish は「応答が届いた」。覚えを片づけたあとに呼ぶ（2 回呼んでもよい）。
-export function beginSending(userId: number, what: string): { stillSame: () => boolean; finish: () => void } {
-  const stamp = wipeStamp(userId)
+// 送り始める。返り値の関数は「応答が届いた」。覚えを片づけたあとに呼ぶ（2 回呼んでもよい）。
+export function beginSending(userId: number, what: string): () => void {
   const key = keyOf(userId, what)
   sending.add(key)
   notify()
-  return {
-    stillSame: () => wipeStamp(userId) === stamp,
-    finish: () => {
-      if (sending.delete(key)) {
-        notify()
-      }
-    },
+  return () => {
+    if (sending.delete(key)) {
+      notify()
+    }
   }
 }
 

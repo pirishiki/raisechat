@@ -396,13 +396,9 @@ export function NewChannelSection({
     const { keys } = readChannelDraft(userId, workspaceId)
     const clientKey = keys.get(signature) ?? newClientKey()
     writeChannelDraft(userId, workspaceId, { name, description, isPrivate, keys: keys.set(signature, clientKey) })
-    const send = beginSending(userId, sendingName)
-    // 応答のあとの片づけ。ログアウトして覚えを消したあと（入り直したあと）なら、今の覚えには触らない。
-    const settle = (made: boolean) => {
-      if (send.stillSame()) {
-        settleChannelDraft(userId, workspaceId, signature, made)
-      }
-    }
+    const finishSending = beginSending(userId, sendingName)
+    // 応答のあとの片づけ。待つ間は入り直しても打てない（Q-549）ので、覚えてあるのは、送ったものか、ログアウトで消えて空のどちらか。
+    const settle = (made: boolean) => settleChannelDraft(userId, workspaceId, signature, made)
 
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
@@ -488,7 +484,7 @@ export function NewChannelSection({
         setError('チャンネルを作れませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
-      send.finish()
+      finishSending()
     }
   }
 

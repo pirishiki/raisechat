@@ -345,9 +345,10 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
   })
 
   it.each([
-    ['成功', () => page.made()],
-    ['断り', keyUsed],
-  ])('待つ間にログアウトして入り直す：もう待たずに打てて、前の%sの応答は、今の入力と合言葉に触らない', async (_n, res) => {
+    ['作れた', () => page.made()],
+    ['断られた', keyUsed],
+    ['届かない', null],
+  ])('待つ間にログアウトして入り直す：前の応答が届くまで打てず、押せない。応答（%s）のあとは空から打てる（Q-549）', async (_n, res) => {
     const user = userEvent.setup()
     const s = start(page.call, { 'POST /api/logout': () => new Response(null, { status: 204 }), 'POST /api/login': () => json(200, { user: taro }) })
     await openPage(page)
@@ -355,16 +356,30 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
     await leave()
     await relogin(user)
     await comeBack(page)
+    // 前の書きかけは、ログアウトで消えている（Q-67）。
     expect(page.box()).toHaveValue('')
-    await press(user, page, 'a')
-    await s.answer(0, res())
-    expect(page.box()).toHaveValue('a')
-    await waitingButton()
-    await s.answer(1, broken())
-    await user.click(makeButton())
-    await waitFor(() => expect(s.sent()).toHaveLength(3))
-    expect(s.sent()[2]?.client_key).toBe(s.sent()[1]?.client_key)
+    await user.type(page.box(), 'a{Enter}')
+    await user.click(await waitingButton())
+    expect(page.box()).toHaveValue('')
+    expect(s.sent()).toHaveLength(1)
+    await s.answer(0, res === null ? null : res())
+    await waitFor(() => expect(currentLocation()).toBe(page.path))
+    expect(page.box()).toHaveValue('')
+    await press(user, page, 'b')
+    expect(s.sent()[1]?.name).toBe('b')
     expect(s.sent()[1]?.client_key).not.toBe(s.sent()[0]?.client_key)
+  })
+
+  it('待つ間に、別の人が入り直す：前の人の応答を待たずに打てる', async () => {
+    const user = userEvent.setup()
+    start(page.call, { 'POST /api/logout': () => new Response(null, { status: 204 }), 'POST /api/login': () => json(200, { user: { ...taro, id: 2, login_id: 'hanako' } }) })
+    await openPage(page)
+    await press(user, page, 'a')
+    await leave()
+    await relogin(user)
+    await comeBack(page)
+    await user.type(page.box(), 'b')
+    expect(page.box()).toHaveValue('b')
   })
 })
 

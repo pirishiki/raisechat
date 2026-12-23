@@ -63,13 +63,9 @@ export function NewWorkspacePage({ user }: { user: User }) {
     const { keys } = readDraft(user.id)
     const clientKey = keys.get(keyName) ?? newClientKey()
     writeDraft(user.id, { name, keys: keys.set(keyName, clientKey) })
-    const send = beginSending(user.id, SENDING)
-    // 応答のあとの片づけ。ログアウトして覚えを消したあと（入り直したあと）なら、今の覚えには触らない。
-    const settle = (made: boolean) => {
-      if (send.stillSame()) {
-        settleDraft(user.id, keyName, made)
-      }
-    }
+    const finishSending = beginSending(user.id, SENDING)
+    // 応答のあとの片づけ。待つ間は入り直しても打てない（Q-549）ので、覚えてあるのは、送ったものか、ログアウトで消えて空のどちらか。
+    const settle = (made: boolean) => settleDraft(user.id, keyName, made)
 
     // 押した時と同じ場所に、まだいるか（U-02・Q-306。離れたあとに届いた返事で、画面を動かさない）。
     const stillHere = takeTicket()
@@ -140,7 +136,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
       }
       setError('作れませんでした。少ししてから、もう一度試してください。')
     } finally {
-      send.finish()
+      finishSending()
     }
   }
 

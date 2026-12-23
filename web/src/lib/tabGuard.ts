@@ -83,12 +83,6 @@ export function logoutCount(userId: number): number {
   }
 }
 
-// その人の分を消した回数の印。このタブで消した回数（世代）と、ブラウザ全体のログアウトの回数の両方を入れる。
-// ほかのタブのログアウトの知らせを受け損ねたときは、世代は増えずに書きかけだけが消えるため（tabMemory.ts の consumeLogoutMark）。
-export function wipeStamp(userId: number): string {
-  return `${generation(userId)}:${logoutCount(userId)}`
-}
-
 function writtenKey(userId: number): string {
   return `raisechat:written:${userId}`
 }

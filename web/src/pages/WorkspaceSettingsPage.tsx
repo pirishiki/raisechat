@@ -686,7 +686,7 @@ function InviteSection({
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
     const clientKey = readPendingCreateKey(userId, workspaceId) ?? newClientKey()
     writePendingCreateKey(userId, workspaceId, clientKey)
-    const send = beginSending(userId, sendingName)
+    const finishSending = beginSending(userId, sendingName)
     // 結果が分かったら（作れた・はっきり断られた）、合言葉を捨てる。次に押したときは、別の送信になる。
     // これは、下の「この部品がまだ画面にあるか」の確かめより前に、必ず行う。
     // 設定の画面を離れたあとに返事が届いたときも、捨てないと、使い終わった合言葉がタブの中に残り、
@@ -754,7 +754,7 @@ function InviteSection({
         setError('リンクを作れませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
-      send.finish()
+      finishSending()
     }
   }
 
