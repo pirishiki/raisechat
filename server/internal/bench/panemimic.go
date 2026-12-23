@@ -43,11 +43,13 @@ type PaneDeps struct {
 	Count func(c context.Context, since, began, end time.Time, err error)
 	// OnDrop は、止める合図で打たずに終わった読み直し 1 回ごとに呼ぶ。
 	OnDrop func()
+	// Jitter は、知らせからずらす範囲・乱数・眠り（Q-580・Q-584）。何も書かなければずらさない。中の OnDrop は使わない（上の OnDrop を使う）。
+	Jitter JitterOptions
 }
 
 // PaneMimic は、会話の列（MessagePane の本流）の「知らせで新しい分・変わったものを取り直す」まね
 // （MessagePane.tsx:883-1034・:1064-1109。DB 設計書 7.7「画面のまね（L-70）」の表 E）。
-// 重なりの扱いは中の UnreadTab（幅 0）：読んでいる途中に来たら、終わったあとに 1 回。
+// 重なりの扱いは中の UnreadTab：知らせから Jitter の範囲だけずらし、読んでいる途中に来たら、終わったあとに 1 回。
 type PaneMimic struct {
 	start PaneStart
 	d     PaneDeps
@@ -74,8 +76,10 @@ func NewPaneMimic(ctx context.Context, start PaneStart, d PaneDeps) *PaneMimic {
 		start: start, d: d,
 		synced: start.SyncedSeq, cursor: start.ChangeCursor, seenAfter: start.SeenAfter, seenChanges: start.SeenChanges,
 	}
-	// 幅 0（ずらさない）。打たずに終わった読み直しは OnDrop で数える。幅 0 と ctx・read は nil でないので失敗しない。
-	tab, err := NewUnreadTabJitter(ctx, p.counted, JitterOptions{OnDrop: d.OnDrop})
+	// 打たずに終わった読み直しは OnDrop で数える。失敗するのは ctx が nil・範囲がまちがいのときだけ（呼ぶ側のまちがい）。
+	o := d.Jitter
+	o.OnDrop = d.OnDrop
+	tab, err := NewUnreadTabJitter(ctx, p.counted, o)
 	if err != nil {
 		panic(err)
 	}

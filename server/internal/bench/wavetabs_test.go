@@ -554,19 +554,10 @@ func wtBusy(w *waveTabs) bool {
 				return true
 			}
 		}
-		for _, l := range []*LatestTab{t.wsTab, t.list} {
-			l.mu.Lock()
-			busy := l.running > 0
-			l.mu.Unlock()
-			if busy {
+		for _, l := range []any{t.wsTab, t.list, t.roster} {
+			if wtPartBusy(l) {
 				return true
 			}
-		}
-		t.roster.mu.Lock()
-		busy := t.roster.running > 0
-		t.roster.mu.Unlock()
-		if busy {
-			return true
 		}
 		if t.reads != nil {
 			t.reads.mu.Lock()
@@ -578,6 +569,27 @@ func wtBusy(w *waveTabs) bool {
 		}
 	}
 	return false
+}
+
+// wtPartBusy は、ワークスペース・一覧・名簿の部品が動いているか（ずらす形・直す前の形のどちらでも）。
+func wtPartBusy(part any) bool {
+	switch p := part.(type) {
+	case *LatestTab:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.running > 0
+	case *RosterTab:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.running > 0
+	case *SpreadTab:
+		p.tab.mu.Lock()
+		defer p.tab.mu.Unlock()
+		return p.tab.running
+	case *SpreadRoster:
+		return wtPartBusy(p.tab)
+	}
+	panic(fmt.Sprintf("知らない部品 %T", part))
 }
 
 func wtEmpty(s Summary) bool {
@@ -1724,14 +1736,15 @@ func TestWaveTabs_P_limit_SleepingReadIsAborted(t *testing.T) {
 	case <-testwait.After():
 		t.Fatal("未読が眠りに入らない")
 	}
-	f.waitKinds(1, "after", "workspace", "list", "profiles")
 	wtFinish(t, w, 0)
-	// 眠り中の未読 1 + 読み中の 4 本（会話の列・ワークスペース・一覧・名簿）＝5。
+	// 5 つの部品（会話の列・未読・ワークスペース・一覧・名簿）が、どれも眠ったまま＝5（L-70 で全部をずらした）。
 	if n := wtAbortedOf(w); n != 5 {
-		t.Errorf("打ち切った数 %d（眠り中の未読 1 + 読み中 4 の 5 のはず）", n)
+		t.Errorf("打ち切った数 %d（眠り中の 5 のはず）", n)
 	}
-	if f.count("unread") != 0 {
-		t.Errorf("眠ったままの未読が打たれた（%d 回）", f.count("unread"))
+	for _, k := range wtKinds {
+		if f.count(k) != 0 {
+			t.Errorf("眠ったままの %s が打たれた（%d 回）", k, f.count(k))
+		}
 	}
 }
 

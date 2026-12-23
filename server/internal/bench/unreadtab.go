@@ -18,7 +18,9 @@ const MaxUnreadJitterMs = 1000
 
 // JitterOptions は、ずらす形のタブの決め事（DB 設計書 7.7。Q-490）。
 type JitterOptions struct {
-	// WidthMs は、ずらす幅（整数のミリ秒）。眠る長さは 0〜WidthMs−1。0 でずらさない。
+	// MinMs は、眠る長さの下の端（整数のミリ秒）。画面の部品ごとに、時間を分けてずらすため（Q-584）。幅 0 のときは 0 にする。
+	MinMs int
+	// WidthMs は、ずらす幅（整数のミリ秒）。眠る長さは MinMs〜MinMs+WidthMs−1。0 でずらさない。
 	WidthMs int
 	// Rand は 0〜n−1 を返す乱数（n は幅）。nil なら math/rand/v2 の rand.N。鍵の外で呼ぶので、
 	// いくつものタブで 1 つの関数を共有するときは、同時に呼んでも大丈夫な関数にする。
@@ -36,6 +38,7 @@ type JitterOptions struct {
 type UnreadTab struct {
 	fetch   func(context.Context) error
 	ctx     context.Context
+	minMs   int
 	widthMs int
 	rand    func(n int) int
 	sleep   func(context.Context, time.Duration) bool
@@ -85,7 +88,10 @@ func NewUnreadTabJitter(ctx context.Context, fetch func(context.Context) error, 
 	if o.WidthMs < 0 || o.WidthMs > MaxUnreadJitterMs {
 		return nil, errors.New("UnreadTab: ずらす幅は 0〜1000 ms にしてください")
 	}
-	t := &UnreadTab{fetch: fetch, ctx: ctx, widthMs: o.WidthMs, rand: o.Rand, sleep: o.Sleep, onDrop: o.OnDrop}
+	if o.MinMs < 0 || o.MinMs+o.WidthMs > MaxUnreadJitterMs || (o.WidthMs == 0 && o.MinMs != 0) {
+		return nil, errors.New("UnreadTab: ずらす下の端は 0 以上、幅と足して 1000 ms 以下、幅 0 なら 0 にしてください")
+	}
+	t := &UnreadTab{fetch: fetch, ctx: ctx, minMs: o.MinMs, widthMs: o.WidthMs, rand: o.Rand, sleep: o.Sleep, onDrop: o.OnDrop}
 	if t.rand == nil {
 		t.rand = rand.N[int]
 	}
@@ -152,7 +158,7 @@ func (t *UnreadTab) pick() time.Duration {
 		return 0
 	}
 	r := min(max(t.rand(t.widthMs), 0), t.widthMs-1)
-	return time.Duration(r) * time.Millisecond
+	return time.Duration(t.minMs+r) * time.Millisecond
 }
 
 // loop は、係の 1 本の流れ（DB 設計書 7.7 の表）。

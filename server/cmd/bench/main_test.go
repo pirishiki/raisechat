@@ -139,9 +139,9 @@ func TestValidate_JitterSameRuleAsCheck(t *testing.T) {
 	}
 }
 
-// TestAddStepConds は、結果の条件に「未読の揺らし（ms）」を書くのは、名前が s2-・s7-・s8- で始まる回だけ（表 3 の最後の行・L-70）。
+// TestAddStepConds は、結果の条件に「画面の読み直しの揺らし（ms）」を書くのは、名前が s2-・s7-・s8- で始まる回だけ（表 3 の最後の行・L-70）。
 func TestAddStepConds(t *testing.T) {
-	const key = "未読の揺らし（ms）"
+	const key = "画面の読み直しの揺らし（ms）"
 	t.Run("s2 の回は、ずらす幅を書く", func(t *testing.T) {
 		for _, jitter := range []int{0, 2, 200, 1000} {
 			for _, name := range []string{"s2-tabs1", "s2-tabs3", "s2-tabs10", "s7-tabs3", "s8-tabs1"} {
