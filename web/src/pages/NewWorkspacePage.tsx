@@ -2,7 +2,7 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace } from '../api/workspaces.ts'
@@ -38,6 +38,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
+  const reportAway = useAwayReporter()
 
   // 作りかけを、タブの中に覚えられるか。
   // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「応答が届かないうちに読み込み直してやり直す」と
@@ -79,7 +80,17 @@ export function NewWorkspacePage({ user }: { user: User }) {
       const result = await createWorkspace(name, clientKey)
       if (result.ok) {
         settle(true)
-        doneAway(`create-workspace:${keyName}`)
+        if (result.data.replayed) {
+          // 新しく作られず、前に作ったものが返った（前に押したとき、作れていたのに応答が届かなかった）。黙って開くと、
+          // もう 1 つ作ったつもりの人に、増えない理由が分からない。このあと画面が移っても残る、共通の枠に出す（Q-601）。
+          reportAway(
+            `create-workspace:${keyName}`,
+            `『${result.data.workspace.name}』は、前に作ったものです。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。`,
+            true,
+          )
+        } else {
+          doneAway(`create-workspace:${keyName}`)
+        }
         // 左の印に、読み込み直しを待たずに出す（離れていても出す。サーバーでは済んでいる。U-02）。
         // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
         // 作ったのは前の人のワークスペースなので、新しい人の画面を、そこへ移さない。

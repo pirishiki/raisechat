@@ -29,7 +29,7 @@ import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
@@ -509,6 +509,7 @@ function InviteSection({
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
+  const reportAway = useAwayReporter()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
@@ -712,18 +713,28 @@ function InviteSection({
       if (result.ok) {
         settle(true)
         doneAway(awayKey)
+        const { invite, replayed } = result.data
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（作れたリンクは、次に開いたときの一覧に出る。U-02）。
+          // 前に作ったリンクが返っただけのときは、一覧が増えないので、共通の枠で知らせる（Q-601）。
+          if (replayed) {
+            reportAway(awayKey, `『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`, true)
+          }
           return
         }
-        const row: Row = { invite: result.data, received: readClock() }
+        const row: Row = { invite, received: readClock() }
         // 一覧の先頭に足す（新しい順）。もうあれば（同じ送信が 2 回届いたときなど）、入れ替えるだけ。
         setList((prev) =>
           prev.status === 'ready'
             ? { status: 'ready', rows: [row, ...prev.rows.filter((r) => r.invite.id !== row.invite.id)] }
             : prev,
         )
-        setNotice('リンクを作りました。')
+        // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
+        setNotice(
+          replayed
+            ? '前に作ったリンクです。新しくは作っていません。もう一度押すと、新しく作ります。'
+            : 'リンクを作りました。',
+        )
         reloadIfLoading()
         return
       }

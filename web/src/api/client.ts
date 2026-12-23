@@ -20,7 +20,13 @@ export type ApiError =
 
 // 呼び出しの結果。失敗しても例外を投げず、結果として返す
 // （呼ぶ側が、失敗の扱いを書き忘れたまま動いてしまわないように）。
-export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError }
+// status は、成功の番号（200・201 など）。「作る」の応答が、新しく作った（201）のか、前に作ったもの（200）かを見分けるために使う。
+export type ApiResult<T> = { ok: true; data: T; status?: number } | { ok: false; error: ApiError }
+
+// 「作る」の応答が、新しく作らずに、前に作ったものを返したものか（同じ合言葉が 2 回届いた。C-04・Q-601）。
+export function isReplayed(result: ApiResult<unknown>): boolean {
+  return result.ok && result.status === 200
+}
 
 // 「ログインしていない」とサーバーが答えたときに、画面全体に知らせる合図の名前。
 // ほかのタブでログアウトしたあと、開いたままの画面で操作したときに届く（F-02）。
@@ -157,7 +163,7 @@ async function send<T>(
   }
 
   if (res.ok) {
-    return { ok: true, data: data as T }
+    return { ok: true, data: data as T, status: res.status }
   }
   return { ok: false, error: errorFromResponse(res.status, data, path) }
 }

@@ -610,6 +610,92 @@ describe('同じ形のほかの画面（Q-548）', () => {
     expect(s.sent()[1]?.client_key).toBe(s.sent()[0]?.client_key)
   })
 
+  // 前に作ったものが返ったとき（サーバーは 200。新しく作ったときは 201）。Q-601
+  const inviteBody = { invite: { id: 1, token: 'A'.repeat(43), remaining_seconds: 604800 } }
+  const REPLAYED_LINK = '前に作ったリンクです。新しくは作っていません。もう一度押すと、新しく作ります。'
+  it('招待リンク：前に作ったものが返ったら、そう知らせる。もう一度押して新しくできたら「リンクを作りました。」（Q-601）', async () => {
+    const user = userEvent.setup()
+    const s = start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [inviteBody.invite] }) })
+    await openPage(CHANNEL)
+    const invites = () => within(screen.getByRole('region', { name: '招待リンク' }))
+    await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
+    await s.answer(0, json(200, inviteBody))
+    expect(invites().getByText(REPLAYED_LINK)).toHaveAttribute('role', 'status')
+    expect(invites().queryByText('リンクを作りました。')).toBeNull()
+    await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
+    await s.answer(1, json(201, { invite: { ...inviteBody.invite, id: 2, token: 'B'.repeat(43) } }))
+    expect(invites().getByText('リンクを作りました。')).toBeInTheDocument()
+    expect(invites().queryByText(REPLAYED_LINK)).toBeNull()
+    expect(s.sent()[1]?.client_key).not.toBe(s.sent()[0]?.client_key)
+  })
+
+  it.each([
+    ['前に作ったもの（200）', 200, true],
+    ['新しく作った（201）', 201, false],
+  ])('招待リンク：離れたあとに届いた応答が、%s：前のものだったときだけ枠に出す（Q-601）', async (_n, status, shown) => {
+    const user = userEvent.setup()
+    const s = start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [] }) })
+    await openPage(CHANNEL)
+    await user.click(within(screen.getByRole('region', { name: '招待リンク' })).getByRole('button', { name: '新しいリンクを作る' }))
+    await leave()
+    await s.answer(0, json(status, inviteBody))
+    expect(screen.queryAllByText('『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。')).toHaveLength(shown ? 1 : 0)
+  })
+
+  describe('ワークスペース：前に作ったものが返ったとき（Q-601）', () => {
+    const PAGE = PAGES[0] as Page
+    const NOTE = '『a』は、前に作ったものです。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。'
+    const made = (status: number) => json(status, { workspace: { id: 20, name: 'a' }, general_conversation_id: 200 })
+
+    it('開いたうえで、赤くない枠で知らせる。新しくできたら、その知らせは消える', async () => {
+      const user = userEvent.setup()
+      const s = start(PAGE.call)
+      await openPage(PAGE)
+      await press(user, PAGE, 'a')
+      await s.answer(0, made(200))
+      await waitFor(() => expect(currentLocation()).toBe(PAGE.madeAt))
+      const frame = screen.getByText(NOTE).parentElement
+      expect(frame).toHaveClass('info-box')
+      expect(frame).not.toHaveClass('alert-box')
+      await comeBack(PAGE)
+      await press(user, PAGE, 'a')
+      await s.answer(1, made(201))
+      await waitFor(() => expect(screen.queryByText(NOTE)).toBeNull())
+    })
+
+    it('離れたあとに届いたら、画面は動かさず、枠で知らせる', async () => {
+      const user = userEvent.setup()
+      const s = start(PAGE.call)
+      await openPage(PAGE)
+      await press(user, PAGE, 'a')
+      await leave()
+      await s.answer(0, made(200))
+      expect(screen.getByText(NOTE)).toBeInTheDocument()
+      await settle()
+      await waitFor(() => expect(currentLocation()).toBe('/me'))
+    })
+
+    it('新しくできたとき（201）は、何も知らせない', async () => {
+      const user = userEvent.setup()
+      const s = start(PAGE.call)
+      await openPage(PAGE)
+      await press(user, PAGE, 'a')
+      await s.answer(0, made(201))
+      await waitFor(() => expect(currentLocation()).toBe(PAGE.madeAt))
+      expect(screen.queryByText(/前に作ったもの/)).toBeNull()
+    })
+  })
+
+  it('チャンネル：前に作ったものが返っても、何も知らせずに開く（同じ名前は 2 つ作れない）', async () => {
+    const user = userEvent.setup()
+    const s = start(CHANNEL.call)
+    await openPage(CHANNEL)
+    await press(user, CHANNEL, 'a')
+    await s.answer(0, json(200, { conversation: channelA }))
+    await waitFor(() => expect(currentLocation()).toBe(CHANNEL.madeAt))
+    expect(screen.queryByText(/前に作ったもの/)).toBeNull()
+  })
+
   it('招待リンク：離れて戻ったあとに作れたら、一覧を読み直し、次は新しい合言葉で送る', async () => {
     const user = userEvent.setup()
     const s = start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [] }) })
