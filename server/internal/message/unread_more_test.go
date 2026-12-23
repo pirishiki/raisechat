@@ -4,8 +4,8 @@ package message
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"sync"
 	"testing"
@@ -164,41 +164,47 @@ func TestUnreadOutside(t *testing.T) {
 func TestUnreadCannotRaces(t *testing.T) {
 	ctx := context.Background()
 	type act = func() error
-	for name, make := range map[string]func(s umScene, me, x int64) (conv int64, change, op act){
-		"削除されたチャンネル（S6）": func(s umScene, me, x int64) (int64, act, act) {
+	for name, make := range map[string]func(s umScene, me, x int64) (conv int64, change, op act, always bool){ // always：①で間に合っていても、②のやり直しはかならず断られる
+		"削除されたチャンネル（S6）": func(s umScene, me, x int64) (int64, act, act, bool) {
 			c := s.w.channel(s.T, false)
 			s.w.join(s.T, me, c)
 			s.w.join(s.T, x, c)
 			s.w.say(s.T, x, c, "前")
 			key := tKey()
 			return c, func() error { _, err := s.e.ch.Delete(ctx, s.w.owner, s.w.id, c); return err },
-				func() error { _, err := s.e.svc.Send(ctx, x, s.w.id, c, "割りこみ", key); return err }
+				func() error { _, err := s.e.svc.Send(ctx, x, s.w.id, c, "割りこみ", key); return err }, false
 		},
-		"相手がやめる DM（S8）": func(s umScene, me, x int64) (int64, act, act) {
+		"相手がやめる DM（S8）": func(s umScene, me, x int64) (int64, act, act, bool) {
 			c, leave, send := s.w.dm(s.T, me, x), tKey(), tKey()
 			s.w.say(s.T, x, c, "前")
 			return c, func() error { _, err := s.e.ws.Leave(ctx, me, s.w.id, leave); return err },
-				func() error { _, err := s.e.svc.Send(ctx, x, s.w.id, c, "割りこみ", send); return err }
+				func() error { _, err := s.e.svc.Send(ctx, x, s.w.id, c, "割りこみ", send); return err }, false
 		},
-		"自分が抜けたあとの発言（S4・S5）": func(s umScene, me, x int64) (int64, act, act) {
+		"自分が抜けたあとの発言（S4・S5）": func(s umScene, me, x int64) (int64, act, act, bool) {
 			c, send := s.w.channel(s.T, false), tKey()
 			s.w.join(s.T, me, c)
 			s.w.join(s.T, x, c)
 			s.w.say(s.T, x, c, "前")
 			return c, func() error { _, err := s.e.ch.Leave(ctx, me, s.w.id, c); return err },
-				func() error { _, err := s.e.svc.Send(ctx, me, s.w.id, c, "割りこみ", send); return err }
+				func() error { _, err := s.e.svc.Send(ctx, me, s.w.id, c, "割りこみ", send); return err }, false
 		},
-		"キックされたあとの既読（S7・S9）": func(s umScene, me, x int64) (int64, act, act) {
+		"キックされたあとの既読（S7・S9）": func(s umScene, me, x int64) (int64, act, act, bool) {
 			c, kick := s.w.dm(s.T, me, x), tKey()
 			m := s.w.say(s.T, x, c, "前")
 			return c, func() error { _, err := s.e.ws.Kick(ctx, s.w.owner, s.w.id, me, kick); return err },
-				func() error { _, err := s.e.svc.Read(ctx, me, s.w.id, c, m.Seq); return err }
+				func() error { _, err := s.e.svc.Read(ctx, me, s.w.id, c, m.Seq); return err }, true
 		},
-		"DM に、チャンネルの操作（S3・S8）": func(s umScene, me, x int64) (int64, act, act) {
+		"DM に、チャンネルの操作（S3・S8）": func(s umScene, me, x int64) (int64, act, act, bool) {
 			c := s.w.dm(s.T, me, x)
 			s.w.say(s.T, x, c, "前")
-			return c, func() error { _, err := s.e.ch.Leave(ctx, me, s.w.id, c); _ = err; return nil },
-				func() error { _, err := s.e.ch.Delete(ctx, s.w.owner, s.w.id, c); return err }
+			return c, func() error {
+				// DM では何もせず、「入っていないチャンネル」と同じ返事（left が false）にする決まり
+				left, err := s.e.ch.Leave(ctx, me, s.w.id, c)
+				if left {
+					return errors.New("DM から抜けられた")
+				}
+				return err
+			}, func() error { _, err := s.e.ch.Delete(ctx, s.w.owner, s.w.id, c); return err }, true
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -206,7 +212,7 @@ func TestUnreadCannotRaces(t *testing.T) {
 			before, refused := 0, 0
 			for i := range 12 {
 				me, x := s.w.member(t), s.w.member(t)
-				conv, change, op := make(s, me, x)
+				conv, change, op, always := make(s, me, x)
 				var wg sync.WaitGroup
 				var opErr error
 				// 3 回に 1 回ずつ、どちらかの始めを少しずらす（ずれの向きによらず、答えは同じはず）
@@ -217,7 +223,9 @@ func TestUnreadCannotRaces(t *testing.T) {
 				}
 				wg.Go(func() {
 					late(1)
-					convViewerMust(t, "状態を変える", change())
+					if err := change(); err != nil { // t.Fatal は、テストの本体の外（ここ）では使えない
+						t.Errorf("状態を変える: %v", err)
+					}
 				})
 				wg.Go(func() {
 					late(2)
@@ -240,7 +248,10 @@ func TestUnreadCannotRaces(t *testing.T) {
 					}
 				}
 				check("同時")
-				_ = op() // 古い画面から、同じ合言葉でもう一度
+				// 古い画面から、同じ合言葉でもう一度。①で断られた操作は、ここでも断られる
+				if err := op(); err == nil && (always || opErr != nil) {
+					t.Error("変わったあとなのに、できた")
+				}
 				check("変わったあとの、やり直し")
 			}
 			t.Logf("間に合った %d・断られた %d", before, refused)
@@ -267,7 +278,7 @@ func TestUnreadPlansMore(t *testing.T) {
 	// 設定がちがう DB：毎回 JIT がかかる・作業の場所がとても小さい・並列の計画になる
 	t.Run("X3/設定", func(t *testing.T) {
 		d := upDatas[2]
-		d.schema = fmt.Sprintf("alone_unreadset_%d", os.Getpid())
+		d.schema = "alone_unreadset_test"
 		w := upOpen(t, d)
 		naive := w.naive(t)
 		for _, set := range [][]string{{"jit_above_cost=0", "jit_inline_above_cost=0", "jit_optimize_above_cost=0"}, {"work_mem='64kB'"},

@@ -1,6 +1,6 @@
 package message
 
-// 場面の一覧の段 5：出来事を混ぜた順で起こし、1 つごとに、全員の未読を、素直に数えた答えとくらべる（N1）。
+// 未読の読み（DB 設計書 5.6）の、混ぜるテスト：出来事を混ぜた順で起こし、1 つごとに、全員の未読を、素直に数えた答えとくらべる（N1）。
 // 同時に、1 人がずっと読みつづけ、読みの始めから終わりまでの、どれか 1 つの瞬間の答えになっているかを見る（N2）。
 
 import (
@@ -213,19 +213,25 @@ func uwWalk(t *testing.T, seed uint64) map[string]int {
 	}
 	var done atomic.Int64
 	var reads []seenRead
-	stop, stopped := make(chan struct{}), make(chan error, 1)
+	// 出来事 1 つの始まりごとに、合図 1 つ。合図のあと 8 回だけ読む（休みなく読むと、並んで動くほかのテストから DB の時間を取る）。
+	turn, stopped := make(chan struct{}), make(chan error, 1)
 	go func() {
+		left := 0
 		for {
-			select {
-			case <-stop:
-				stopped <- nil
-				return
-			default:
+			if left == 0 {
+				if _, ok := <-turn; !ok {
+					stopped <- nil
+					return
+				}
+				left = 8
 			}
+			left--
 			from := int(done.Load())
 			got, err := e.svc.Unread(ctx, watched)
 			if err != nil {
 				stopped <- err
+				for range turn { // 書く側を待たせない
+				}
 				return
 			}
 			reads = append(reads, seenRead{from, min(int(done.Load())+1, steps), got})
@@ -233,6 +239,7 @@ func uwWalk(t *testing.T, seed uint64) map[string]int {
 	}()
 	for i := 1; i <= steps; i++ {
 		c := convs[rnd.IntN(len(convs))]
+		turn <- struct{}{} // 前の 8 回が終わるのを待って、次の 8 回と、この出来事を同時に始める
 		name := "チャンネルの削除"
 		if i == steps-20 {
 			_, err := chs.Delete(ctx, A.owner, A.id, convs[1].conv)
@@ -256,7 +263,7 @@ func uwWalk(t *testing.T, seed uint64) map[string]int {
 			}
 		}
 	}
-	close(stop)
+	close(turn)
 	must(<-stopped)
 	moved := 0
 	for _, r := range reads {
@@ -313,7 +320,7 @@ func TestUnreadRows(t *testing.T) {
 			same(t)
 		}
 	})
-	t.Run("C3", func(t *testing.T) { // 片づけが本当に消している間に読む
+	t.Run("C3", func(t *testing.T) { // 片づけと同時に読む（重なる瞬間までは決めない）。片づけが消したことは、残りの数で見る
 		login, err := auth.NewService(e.pool, nil, auth.HashParams{MemoryKiB: 64, Time: 1, Threads: 1}, time.Now)
 		convViewerMust(t, "ログインの片づけの用意", err)
 		for range 6 {
@@ -329,11 +336,15 @@ func TestUnreadRows(t *testing.T) {
 			convViewerMust(t, "期限切れの札", err)
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				if n, err := e.svc.CleanupUnsent(ctx, 8*365*24*time.Hour); err != nil || n == 0 {
-					t.Errorf("片づけが何も消していない %d %v", n, err)
+				if _, err := e.svc.CleanupUnsent(ctx, 8*365*24*time.Hour); err != nil {
+					t.Errorf("添付の片づけ: %v", err)
 				}
 			})
-			wg.Go(func() { convViewerMust(t, "札の片づけ", login.Cleanup(ctx)) })
+			wg.Go(func() {
+				if err := login.Cleanup(ctx); err != nil {
+					t.Errorf("札の片づけ: %v", err)
+				}
+			})
 			for range 6 {
 				wg.Go(func() { same(t) })
 			}

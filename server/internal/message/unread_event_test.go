@@ -1,6 +1,6 @@
 package message
 
-// L-91 の場面の一覧 v2 の「表 1（状態 9 × 出来事 27）」と「段 5 の T1〜T8」を動かす。
+// 未読の読み（DB 設計書 5.6）の「表 1（状態 9 × 出来事 27）」と、「続けて起きる順番」の T1〜T8・T11・T12 を動かす。
 // ほしい値は表と設計書から手で決めた（unread.go の SQL は写さない）。
 
 import (
@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +44,6 @@ type unreadEvSt struct {
 	m     map[string]Message
 	who   map[string]int64 // そのメッセージを書いた人
 	saved *unreadEvEnt     // S8：やめる前の DM の期待
-	fail  []string
 }
 
 func (s *unreadEvSt) login(t *testing.T, uid int64) string {
@@ -1089,7 +1087,7 @@ func TestUnreadEventsExtraSelf(t *testing.T) {
 	s.check(t, "自分宛ての自分の返信")
 }
 
-// ---- 段 5 ----
+// 続けて起きる順番（DB 設計書 5.6）
 func TestUnreadEventsT(t *testing.T) {
 	e := convViewerOpen(t)
 	none := MentionInput{}
@@ -1257,13 +1255,10 @@ func TestUnreadEventsT(t *testing.T) {
 // 止まるのは application_name が unreadev-hold の接続だけ（unread.go の文は変えない）。
 func unreadEvT8(t *testing.T) {
 	ctx := context.Background()
-	svc, ws, pool := tOpenAlone(t, "unreadev"+os.Getenv("UNREADEV_SUF"))
+	svc, ws, pool := tOpenAlone(t, "unreadev")
 	e := convViewerEnvOf(svc, ws, pool)
 	s := unreadEvNew(t, e, "S2", "やめる")
 	key := int64(918273645)
-	if suf := os.Getenv("UNREADEV_SUF"); suf != "" {
-		key += int64(suf[0])
-	}
 	for _, q := range []string{
 		`CREATE FUNCTION unreadev_wait() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
 		 BEGIN IF current_setting('application_name') = 'unreadev-hold' THEN PERFORM pg_advisory_xact_lock_shared(` + strconv.FormatInt(key, 10) + `); END IF; RETURN true; END $f$`,

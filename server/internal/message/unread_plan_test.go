@@ -79,6 +79,7 @@ func upOpen(t *testing.T, d upData) *upWorld {
 	})
 	if d.schema != "" {
 		kind, home = `TABLE `+d.schema+`.`, d.schema
+		w.exec(t, `DROP SCHEMA IF EXISTS `+d.schema+` CASCADE`) // 途中で止まった前の回の残り
 		w.exec(t, `CREATE SCHEMA `+d.schema)
 		t.Cleanup(func() { w.exec(t, `DROP SCHEMA `+d.schema+` CASCADE`) })
 	}
@@ -163,8 +164,11 @@ func (w *upWorld) naive(t *testing.T) func(user int64) []UnreadWorkspace {
 // upNaive の spaces は、見るワークスペース（空なら全部）。
 func upNaive(t *testing.T, pool *pgxpool.Pool, spaces []int64) func(user int64) []UnreadWorkspace {
 	t.Helper()
-	const inside = `($1::bigint[] IS NULL OR workspace_id = ANY ($1))`
-	const convIn = `conversation_id IN (SELECT id FROM conversations WHERE ` + inside + `)`
+	inside := `workspace_id = ANY ($1)`
+	if spaces == nil {
+		inside = `$1::bigint[] IS NULL`
+	}
+	convIn := `conversation_id IN (SELECT id FROM conversations WHERE ` + inside + `)`
 	ctx := context.Background()
 	type msg struct {
 		ID, Conv, Seq, Who int64
