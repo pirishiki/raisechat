@@ -734,6 +734,10 @@ describe('4.8 時間で変わるもの', () => {
   it('時間（キックされたあと、ほかのタブで開いたままの古い画面）：その画面でメッセージを送ったとき、返事で気づいて、退出の画面へ', async () => {
     const s = begin('/w/3/c/8')
     await waitKind('conversation')
+    // 開いたときの読み込みが終わってからキックする（会話の画面は読み込み中から出るので、waitKind だけでは足りない）。
+    // 終わる前にキックすると、開いたときの読み込みの返事（404）で先に退出の画面になり、「送信」を押す前に画面が替わる
+    // （PR #59 の CI で 1 回落ちた）。この場面で確かめたいのは「送ったときの返事で気づく」こと。
+    await screen.findByText('自分の本文')
     kickQuietly(s.mw)
     await s.user.type(await screen.findByRole('textbox', { name: 'メッセージ' }), 'おくる文')
     await s.user.click(screen.getByRole('button', { name: '送信' }))

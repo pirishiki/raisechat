@@ -50,7 +50,7 @@ export type { EventId, StateId }
 // 「状態 × 出来事」の表（docs/matrix-k10.md）を、1 マス 1 本のテストにする道具。
 // 表の本体は hideMatrixTable.ts の 1 か所だけ（ここには持たない）。マスの印の読み方は、docs/matrix-k10.md の 3.1。
 // 使うテスト：hideMatrix.s*.pane.test.tsx（状態ごとに分けたマスのテスト）・hideNotice.pane.test.tsx（表の形と、順番を混ぜるテスト）・
-// newerPress.pane.test.tsx（E10 の列）。
+// newerPress.pane.test.tsx（E10 の列）・hideMatrix.layoutCheck.pane.test.tsx（偽の枠の高さの覚えの確かめ。L-102）。
 //
 // 作り方の決まり：
 //   - 時間は本物を待たない。人が動かしている最中の待ち（400ms）は performance.now を止めて作り、
@@ -2047,11 +2047,12 @@ export function registerPressForms(ids: StateId[]): void {
   }
 }
 
-export function registerStates(ids: StateId[]): void {
+// only：その出来事の列だけを流す（hideMatrix.layoutCheck.pane.test.tsx が、確かめの形で一部のマスだけ流すため）。
+export function registerStates(ids: StateId[], only?: EventId[]): void {
   installHooks()
   for (const sid of ids) {
     describe(`状態 × 出来事の表：${sid}`, () => {
-      for (const c of allCells().filter((x) => x.state === sid)) {
+      for (const c of allCells().filter((x) => x.state === sid && (only === undefined || only.includes(x.event)))) {
         const name = `${cellTitle(c.state, c.event)} ${STATES.find((s) => s.id === c.state)?.name} × ${EVENTS.find((e) => e.id === c.event)?.name}`
         if (c.kind === 'todo') {
           it.todo(`${name}：起こりえない — ${c.reason}`)

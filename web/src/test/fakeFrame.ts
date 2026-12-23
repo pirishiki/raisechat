@@ -2,7 +2,8 @@
 // jsdom の上でまねる。jsdom は位置を計らない（clientHeight・getBoundingClientRect などが全部 0）ので、
 // 行の高さの並びから、本物のブラウザーと同じ答えを返すようにする。
 //
-// 使うテスト：lib/scrollFrame.test.ts・messages/keepView.test.ts・keepView.pane.test.tsx と、この道具の確かめ test/fakeFrame.test.ts。
+// 使うテスト：lib/scrollFrame.test.ts・messages/keepView.test.ts・keepView.pane.test.tsx・newerPress.pane.test.tsx・hideNotice.pane.test.tsx・
+// K10 の表のテスト（test/hideWorld.tsx・test/hideMatrix.tsx から）と、この道具の確かめ test/fakeFrame.test.ts。
 //
 // 答えの決め方（本物のブラウザーに合わせた、いちばん単純な形）：
 //   - 中身の高さ：要素は上から下へ積む。葉（子のない要素）の高さは data-h（なければ枠の defaultLeaf）。
@@ -13,6 +14,9 @@
 //   - 枠が隠れている（hide）間は clientHeight 0・scrollTop 0・getClientRects 空。出る（show）ときも scrollTop は 0 のまま（F81・probe の形）。
 //   - scroll の出来事は、本物と同じく「scrollTop が最後に出来事を出した時の値からちがえば 1 回だけ」（flushScroll）。自動では出さない。
 //   - 中身が縮んで範囲の外に出た scrollTop は、読んだ時に範囲の中へ寄せる（クランプ）。クランプの scroll の出来事も flushScroll で出る。
+//
+// 速さ（L-102・Q-539）：高さは要素ごとに覚え、枠の中の DOM（子の出入り・高さを決める属性）が変わったら全部忘れる。
+// 覚えても答えは変わらない決まり。FAKE_LAYOUT_CHECK=1 で流すと、問い合わせのたびに数え直して比べ、ちがえば止まる。
 //
 // 数え方：writes は、アプリが scrollTop に書いた値（頼まれた値。範囲の外でもそのまま）の記録。scrollIntoView の呼び出しは intoView。
 
@@ -30,9 +34,77 @@ type State = {
   intScroll: boolean
   writes: number[]
   intoView: { el: Element; arg: unknown }[]
+  // 高さの覚え（L-102）：要素ごとの高さを、枠の中の DOM が変わるまで覚えておく。
+  // 表のテスト（hideMatrix）では、1 回の位置の問い合わせのたびに 80 行の高さを数え直していて、CPU の 7 割がここだった。
+  heights: WeakMap<Element, number>
+  // 枠の中の変化を見張る。takeRecords() は、たまった変化をその場で返す（非同期の知らせを待たない）ので、
+  // 読む前に呼べば「前に覚えてから変わったか」を同期で知れる。
+  watcher: MutationObserver
+  // 見張りを止めた（destroy・道具の戻し）あとは、変化を知れないので覚えを使わない（毎回数え直す＝前と同じ答え）。
+  watching: boolean
 }
 
 const registry = new Map<Element, State>()
+
+// 高さを決める属性（これ以外の属性・文字の変化では高さは変わらない）。見張りは、この属性の変化だけを見る。
+// 高さの数え方（isNone・isOutOfFlow・heightRaw）で読む属性を増やしたら、ここにも足すこと。
+// 足し忘れると、その属性が変わっても覚えた高さが古いまま使われる（黙ってまちがった高さを答える）。
+// fakeFrame.test.ts の「高さの数え方が読む属性は、全部見張っている」が、3 つの関数の中身を読んで機械で確かめる。
+export const HEIGHT_ATTRS = ['style', 'hidden', 'data-h', 'data-pad', 'data-flow']
+
+function newState(frame: HTMLElement, fields: Omit<State, 'frame' | 'heights' | 'watcher' | 'watching'>): State {
+  // たまった変化は、読む前の takeRecords() で取るほかに、あとで（マイクロタスクで）この関数にも届けられる。
+  // 届けられた分は takeRecords() から消えるので、ここでも忘れる（忘れないと、変わる前の高さを使い続ける）。
+  const watcher = new MutationObserver(() => {
+    st.heights = new WeakMap()
+  })
+  const st: State = { frame, ...fields, heights: new WeakMap(), watcher, watching: true }
+  // 子の出入り（行が足された・消えた・移された）と、高さを決める属性の変化を、枠の中の全部の深さで見る。
+  watcher.observe(frame, { subtree: true, childList: true, attributes: true, attributeFilter: HEIGHT_ATTRS })
+  return st
+}
+
+// 覚えた高さが使えるか：前に覚えてから枠の中が変わっていれば、全部忘れる（どこが変わったかは見ない＝単純で漏れがない）。
+// 変化の知らせは 2 つの道で来る：まだ届けられていない分（takeRecords）と、届けられた分（見張りの関数）。どちらでも忘れる。
+function refreshHeights(st: State): void {
+  if (!st.watching || st.watcher.takeRecords().length > 0) {
+    st.heights = new WeakMap()
+  }
+}
+
+// 見張りを止める（destroy・道具の戻しから）。止めたあとの読みは、毎回数え直す。
+function stopWatching(st: State): void {
+  st.watcher.disconnect()
+  st.watching = false
+  st.heights = new WeakMap()
+}
+
+// 確かめの形のテスト用：覚えた高さを、わざとまちがった値にする（確かめが本当に「ちがう」を見つけるかを試す）。
+export function poisonHeightForTest(el: Element, h: number): void {
+  const hit = stateOf(el)
+  if (hit === null) {
+    throw new Error('偽の枠の中の要素ではない')
+  }
+  refreshHeights(hit.st)
+  hit.st.heights.set(el, h)
+}
+
+// 確かめの形（FAKE_LAYOUT_CHECK=1）：覚えた高さと、覚えずに数えた高さが同じかを、問い合わせのたびに見る。
+// 覚えを足しても答えが変わらないことを、表のテスト全部で確かめるための形（ふだんは使わない）。
+// CI では、hideMatrix.layoutCheck.pane.test.tsx が一部の状態だけこの形で流す（setLayoutCheckForTest）。
+let CHECK = typeof process !== 'undefined' && process.env.FAKE_LAYOUT_CHECK === '1'
+let mismatches = 0
+export function layoutMismatchCount(): number {
+  return mismatches
+}
+// on：true＝確かめる・false＝確かめない（FAKE_LAYOUT_CHECK=1 で流していても）・null＝FAKE_LAYOUT_CHECK のとおりに戻す。
+// null で戻すときは、くいちがいの数も 0 に戻す（前のテストの数を、同じプロセスで流れるあとのテストに持ちこさない）。
+export function setLayoutCheckForTest(on: boolean | null): void {
+  CHECK = on ?? (typeof process !== 'undefined' && process.env.FAKE_LAYOUT_CHECK === '1')
+  if (on === null) {
+    mismatches = 0
+  }
+}
 let installed: (() => void) | null = null
 
 // ---- 要素の置き場所の計算 ----
@@ -46,7 +118,35 @@ function isOutOfFlow(el: Element): boolean {
   return position === 'absolute' || position === 'fixed'
 }
 
+// 要素の高さ（覚えを使う）。外から呼ぶのはこれだけ。
 function flowHeight(el: Element, st: State): number {
+  refreshHeights(st)
+  const h = heightMemo(el, st)
+  if (CHECK) {
+    const raw = heightRaw(el, st, rawKid)
+    if (raw !== h) {
+      // 投げた誤りをアプリの側が受け止めて黙ってしまっても見逃さないよう、数も残す（layoutMismatchCount）。
+      mismatches += 1
+      throw new Error(`偽の枠：覚えた高さ ${h} と数え直した高さ ${raw} がちがう（${el.outerHTML.slice(0, 120)}）`)
+    }
+  }
+  return h
+}
+
+const rawKid = (el: Element, st: State): number => heightRaw(el, st, rawKid)
+
+function heightMemo(el: Element, st: State): number {
+  const known = st.heights.get(el)
+  if (known !== undefined) {
+    return known
+  }
+  const h = heightRaw(el, st, heightMemo)
+  st.heights.set(el, h)
+  return h
+}
+
+// 高さの数え方の本体（1 か所だけ）。子の高さは kid で数える（覚えを使う・使わない を呼ぶ側が決める）。
+function heightRaw(el: Element, st: State, kid: (el: Element, st: State) => number): number {
   if (isNone(el)) {
     return 0
   }
@@ -61,9 +161,9 @@ function flowHeight(el: Element, st: State): number {
   const sideBySide = (el as HTMLElement).dataset?.flow === 'row'
   let sum = pad
   let tallest = 0
-  for (const kid of kids) {
-    if (!isOutOfFlow(kid)) {
-      const h = flowHeight(kid, st)
+  for (const k of kids) {
+    if (!isOutOfFlow(k)) {
+      const h = kid(k, st)
       sum += h
       tallest = Math.max(tallest, h)
     }
@@ -145,8 +245,7 @@ function stateOf(el: Element): { st: State; self: boolean } | null {
   while (cur !== null) {
     let st = registry.get(cur)
     if (st === undefined && autoFrame !== null && cur.classList?.contains('ws-messages')) {
-      st = {
-        frame: cur as HTMLElement,
+      st = newState(cur as HTMLElement, {
         clientHeight: autoFrame.clientHeight ?? 500,
         hidden: autoFrame.hidden ?? false,
         top: -(autoFrame.fromBottom ?? 0),
@@ -156,7 +255,7 @@ function stateOf(el: Element): { st: State; self: boolean } | null {
         intScroll: false,
         writes: [],
         intoView: [],
-      }
+      })
       registry.set(cur, st)
     }
     if (st !== undefined) {
@@ -342,6 +441,9 @@ export function installFakeLayout(): () => void {
     } else {
       proto.scrollIntoView = saved.scrollIntoView
     }
+    for (const st of registry.values()) {
+      stopWatching(st)
+    }
     registry.clear()
     autoFrame = null
     installed = null
@@ -427,18 +529,19 @@ export function createFakeFrame(opts: FakeFrameOptions = {}): FakeFrame {
   }
   // 自動で登録した枠を取りこむときは、そのときまでの位置・記録を引きつぐ（画面のテスト）。
   const prior = adopted ? registry.get(frame) : undefined
-  const st: State = prior ?? {
-    frame,
-    clientHeight: opts.clientHeight ?? 500,
-    hidden: false,
-    top: 0,
-    frameTop: opts.frameTop ?? 100,
-    defaultLeaf: opts.defaultLeaf ?? 30,
-    lastEventTop: 0,
-    intScroll: opts.intScroll ?? false,
-    writes: [],
-    intoView: [],
-  }
+  const st: State =
+    prior ??
+    newState(frame, {
+      clientHeight: opts.clientHeight ?? 500,
+      hidden: false,
+      top: 0,
+      frameTop: opts.frameTop ?? 100,
+      defaultLeaf: opts.defaultLeaf ?? 30,
+      lastEventTop: 0,
+      intScroll: opts.intScroll ?? false,
+      writes: [],
+      intoView: [],
+    })
   registry.set(frame, st)
   const rows = new Map<number, HTMLElement>()
   const bodyEl = body
@@ -540,6 +643,7 @@ export function createFakeFrame(opts: FakeFrameOptions = {}): FakeFrame {
       st.intScroll = on
     },
     destroy() {
+      stopWatching(st)
       registry.delete(frame)
     },
   }
