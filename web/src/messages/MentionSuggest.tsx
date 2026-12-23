@@ -1,3 +1,4 @@
+import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
 // @ の候補（機能定義書の F-18「@ユーザー名」、画面設計書 S-05「@ の候補」）。
 //
@@ -217,7 +218,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
       return false
     }
     // 変換中のキーは、候補の操作に使わない（変換を決める Enter で、候補を決めない）。
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+    if (isComposingKey(event)) {
       return false
     }
     switch (event.key) {

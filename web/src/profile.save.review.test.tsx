@@ -5,7 +5,7 @@ import { FakeXHR } from './test/attachWorld.tsx'
 import { connect, findBox, networkDown, push, settle } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
 import { freezeWhen } from './test/frozenOpen.ts'
-import { PROFILE_REFRESH_RETRY_MS } from './pages/profileRefreshRetry.ts'
+import { READ_RETRY_STEPS_MS } from './lib/spreadReader.ts'
 import {
   T,
   fileInputOfProfile,
@@ -162,6 +162,32 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     // サーバーは「新しい名前」なので、打ち直した値は「変えた欄」として残る（保存すれば戻せる）。
     expect(isInert(saveButton())).toBe(false)
   })
+
+  it('RV2c：返事を待つ間に書き換えた欄が断られたら、欄の下ではなく上に理由を出し、書き換えた値は残る（Q-548）', async () => {
+    const user = userEvent.setup()
+    const s = await openMe()
+    const hold = holdWith()
+    s.w.on(SAVE, hold.handler)
+    await replaceName(user, 'だめな名前')
+    await user.click(saveButton())
+    await within(section()).findByRole('button', { name: T.SAVING })
+    await replaceName(user, 'よい名前')
+    hold.open(json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
+    expect(await within(section()).findByText('保存できませんでした。書き換える前の値：使えない文字があります')).toBeInTheDocument()
+    expect(within(section()).queryByText('使えない文字があります')).toBeNull()
+    expect(nameBox()).toHaveValue('よい名前')
+    expect(nameBox()).not.toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('RV2d：書き換えていない欄が断られたら、今までどおり、その欄の下に理由を出す', async () => {
+    const user = userEvent.setup()
+    const s = await openMe()
+    s.w.on(SAVE, () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
+    await replaceName(user, 'だめな名前')
+    await user.click(saveButton())
+    expect(await within(section()).findByText('使えない文字があります')).toBeInTheDocument()
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
+  })
 })
 
 // ======================================================================
@@ -214,11 +240,11 @@ describe('読み込み中・読み直しの失敗（F-03「ほかのタブで変
     const clock = await freezeWhen(async () => {
       push(profileNotice(1))
       await waitFor(() => expect(getCount(s)).toBe(before + 1))
-    }, { timer: PROFILE_REFRESH_RETRY_MS, site: 'ProfileSection.tsx' })
+    }, { timer: READ_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     expect(nameBox()).toHaveValue('山田 太郎')
     // 待ちの 1ms 前はまだ読まない。ちょうどで、もう一度読む。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(clock.left(PROFILE_REFRESH_RETRY_MS) - 1)
+      await vi.advanceTimersByTimeAsync(clock.left(READ_RETRY_STEPS_MS[0]) - 1)
     })
     expect(getCount(s)).toBe(before + 1)
     await act(async () => {
@@ -230,22 +256,51 @@ describe('読み込み中・読み直しの失敗（F-03「ほかのタブで変
     expect(getCount(s)).toBe(before + 2)
   })
 
-  it('RV4b：ずっと失敗しても、読むのは 3 回まで（4 回目以降は読まない）', async () => {
+  it('RV4b：失敗が続いても、2・4・8・16・30・30 秒と間を空けて、読めるまで聞き直す。直ったら新しい値が出て、もう読まない（Q-587）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
     s.changeExt(1, { display_name: '新しい値' })
-    s.w.on(GET_ME_PROFILE, networkDown)
+    let down = true
+    s.w.on(GET_ME_PROFILE, (b, signal) => (down ? networkDown(b, signal) : (undefined as unknown as Response)))
+    const before = getCount(s)
+    const clock = await freezeWhen(async () => {
+      push(profileNotice(1))
+      await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    }, { timer: READ_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
+    const steps = [...READ_RETRY_STEPS_MS, 30_000]
+    for (const [i, step] of steps.entries()) {
+      if (i === steps.length - 1) {
+        down = false
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync((i === 0 ? clock.left(step) : step) - 1)
+      })
+      expect(getCount(s) - before).toBe(i + 1)
+      expect(nameBox()).toHaveValue('山田 太郎')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(getCount(s) - before).toBe(i + 2)
+    }
+    clock.resume()
+    await waitFor(() => expect(nameBox()).toHaveValue('新しい値'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getCount(s) - before).toBe(steps.length + 1)
+  })
+
+  it('RV4c：聞き直しても変わらない失敗（4xx）では、聞き直さない（2.1「取り直しに失敗したとき」）', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const s = await openMe()
+    s.w.on(GET_ME_PROFILE, () => json(404, { code: 'not_found', message: '見つかりません' }))
     const before = getCount(s)
     push(profileNotice(1))
-    await waitFor(() => expect(getCount(s)).toBeGreaterThan(before))
-    // 待ち時間がどれだけ延びても足りるように、十分に長く進める。
-    for (let i = 0; i < 20; i++) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(30_000)
-      })
-    }
-    // 設計書（F-03「ほかのタブで変えたとき」）：失敗のあとの読み直しは 3 回まで。最初の 1 回と合わせて 4 回まで。
-    expect(getCount(s) - before).toBe(4)
+    await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getCount(s)).toBe(before + 1)
     expect(nameBox()).toHaveValue('山田 太郎')
   })
 })
@@ -362,6 +417,44 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     expect(statusBox()).toHaveValue('会議中')
     expect(screen.getByRole('button', { name: '移る' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '残る' })).toBeInTheDocument()
+  })
+
+  it('RV6d：返事を待つ間に、送った欄を元の値へ打ち直して離れようとしたら、返事のあとに確かめが出る（打ち直した値を黙って捨てない。Q-548）', async () => {
+    const user = userEvent.setup()
+    const s = await enterFromChat(user)
+    const hold = await startSave(s, user)
+    await replaceName(user, '山田 太郎')
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await settle()
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
+    hold.open(json(200, profile(1, 'taro', '新しい名前', { version: 2 })))
+    expect(await screen.findByText(T.LEAVE_CONFIRM)).toBeInTheDocument()
+    expect(nameBox()).toHaveValue('山田 太郎')
+  })
+
+  it.each([
+    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), T.SAVE_SERVER],
+    ['届かない', () => { throw new TypeError('Failed to fetch') }, T.SAVE_NETWORK],
+    ['欄の断り', () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }), '保存できませんでした。書き換える前の値：使えない文字があります'],
+  ])('RV6e：元の値へ打ち直して離れようとしたあと、保存が失敗（%s）したら、画面に残って理由を見せる。もう一度押せば移れる', async (_n, fail, text) => {
+    const user = userEvent.setup()
+    const s = await enterFromChat(user)
+    let open = () => {}
+    const wait = new Promise<void>((r) => { open = r })
+    s.w.on(SAVE, () => wait.then(fail))
+    await replaceName(user, '新しい名前')
+    await user.click(saveButton())
+    await within(section()).findByRole('button', { name: T.SAVING })
+    await replaceName(user, '山田 太郎')
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await settle()
+    open()
+    expect(await within(section()).findByText(text)).toBeInTheDocument()
+    await settle()
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
+    expect(confirmText()).not.toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await waitArrived()
   })
 
   it('RV6c：保存が失敗したときも、返事のあとに確かめが出る', async () => {

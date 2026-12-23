@@ -1,5 +1,6 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../auth/context.ts'
+import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { focusScreenTop } from '../lib/screenTop.ts'
 import { AwayNoticeContext, type AwayNotice, type AwayNoticeValue } from './context.ts'
 
@@ -29,7 +30,7 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
     setStore(current)
   }
 
-  const add = useCallback((generation: number, key: string, text: string) => {
+  const add = useCallback((generation: number, key: string, text: string, info = false) => {
     setStore((prev) => {
       // 前の人（前の番号）の部品から届いた知らせは捨てる（Q-340）。
       if (prev.generation !== generation) {
@@ -37,8 +38,8 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
       }
       // 同じものがもう出ていたら、並びを変えずに文だけ差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。
       const notices = prev.notices.some((n) => n.key === key)
-        ? prev.notices.map((n) => (n.key === key ? { key, text } : n))
-        : [...prev.notices, { key, text }]
+        ? prev.notices.map((n) => (n.key === key ? { key, text, info } : n))
+        : [...prev.notices, { key, text, info }]
       return { ...prev, notices }
     })
   }, [])
@@ -53,6 +54,20 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   }, [])
   const close = useCallback((key: string) => {
     setStore((prev) => ({ ...prev, notices: prev.notices.filter((n) => n.key !== key) }))
+  }, [])
+
+  // 覚えてある編集の文がなくなったら、その編集の失敗の知らせは、もう当てはまらない（どの道でなくなっても、ここで消す）。
+  useEffect(() => {
+    const onEditGone = (event: Event) => {
+      const { userId, key } = (event as CustomEvent<EditGoneDetail>).detail
+      setStore((prev) =>
+        prev.owner === `user:${userId}` && prev.notices.some((n) => n.key === key)
+          ? { ...prev, notices: prev.notices.filter((n) => n.key !== key) }
+          : prev,
+      )
+    }
+    window.addEventListener(EDIT_GONE_EVENT, onEditGone)
+    return () => window.removeEventListener(EDIT_GONE_EVENT, onEditGone)
   }, [])
 
   const value = useMemo<AwayNoticeValue>(
@@ -114,7 +129,7 @@ export function AwayNoticeFrame() {
       }}
     >
       {notices.map((notice) => (
-        <div className="alert-box away-notice" key={notice.key}>
+        <div className={`${notice.info === true ? 'info-box' : 'alert-box'} away-notice`} key={notice.key}>
           <p role="alert">{notice.text}</p>
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useId, useRef } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
@@ -61,7 +62,7 @@ export function ThreadPane({
   // Esc で閉じる。編集の欄・確かめの窓が開いているときは、そちらの Esc が先（それぞれが preventDefault で知らせる）。
   // 列の中にフォーカスがあるときだけ（会話の列を触っているときの Esc で、スレッドを閉じない）。
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) {
+    if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event)) {
       return
     }
     event.preventDefault()

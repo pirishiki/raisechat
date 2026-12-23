@@ -87,20 +87,39 @@ func (e statusError) Error() string { return fmt.Sprintf("status %d", e.status) 
 // errBadShape は、返事の形が読めないとき。
 var errBadShape = errors.New("返事の形が合わない")
 
+// noticeReader は、知らせで読み直す部品（ワークスペース・一覧）。
+type noticeReader interface {
+	OnEvent()
+	Wait()
+	Fetches() int
+}
+
+// rosterReader は、名簿の部品。
+type rosterReader interface {
+	OnResync()
+	Wait()
+	Pages() int
+}
+
 // screenTab は、1 つのタブ（画面のまね全部。DB 設計書 7.7 の表 I）。
 type screenTab struct {
 	ws     int64
 	unread *UnreadTab
 	pane   *PaneMimic
-	wsTab  *LatestTab
-	list   *LatestTab
-	roster *RosterTab
+	// wsTab・list・roster は、ずらす幅があれば今の画面の形（SpreadTab・SpreadRoster）、
+	// 0 なら L-70 を直す前の形（すぐ打ち直す LatestTab・並んで走る RosterTab）。直す前と後を同じ道具でくらべるため。
+	wsTab  noticeReader
+	list   noticeReader
+	roster rosterReader
 	reads  *ReadSender // 1 人の最初のタブだけ（ほかは nil）
 
 	mu sync.Mutex
 	// pending は、未読のまだ答えていない知らせのうち、いちばん早い時刻。byRead は、その知らせが read か。
 	pending time.Time
 	byRead  bool
+	// since・sinceRead は、今の読みの起点（take が置く）。
+	since     time.Time
+	sinceRead bool
 }
 
 // mark は、未読の起点を置く（空のときだけ）。
@@ -112,24 +131,28 @@ func (t *screenTab) mark(now time.Time, byRead bool) {
 	}
 }
 
-// take は、未読の読み始めに起点を取って空にする。
-func (t *screenTab) take() (time.Time, bool) {
+// take は、未読の読み始めに起点を取って空にする（未読の部品の鍵の中で呼ばれる＝JitterOptions.OnStart）。
+func (t *screenTab) take() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p, r := t.pending, t.byRead
+	t.since, t.sinceRead = t.pending, t.byRead
 	t.pending, t.byRead = time.Time{}, false
-	return p, r
+}
+
+// taken は、今の読みの起点。
+func (t *screenTab) taken() (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.since, t.sinceRead
 }
 
 // on は、線から来た知らせを部品に配る（表 I）。鍵を持ったまま HTTP を待たない（部品は自分の流れで打つ）。
 func (t *screenTab) on(now func() time.Time, ev WSEvent) {
 	switch ev.Type {
 	case "message", "message_changed", "channels", "members", "resync":
-		t.mark(now(), false)
-		t.unread.OnEvent(ev.Type)
+		t.unread.onEvent(ev.Type, func() { t.mark(now(), false) })
 	case "read":
-		t.mark(now(), true)
-		t.unread.OnEventNow()
+		t.unread.onEventNow(func() { t.mark(now(), true) })
 	}
 	t.pane.OnEvent(ev)
 	switch ev.Type {
@@ -246,9 +269,15 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 	t := &screenTab{ws: st.WorkspaceID}
 	tok := p.Token
 	drop := func() { wt.aborted.Add(1) }
+	paneRange, unreadRange, otherRange := spreadRanges(wt.s.JitterMs)
+	jitter := func(r spreadRange) JitterOptions {
+		return JitterOptions{MinMs: r.MinMs, WidthMs: r.WidthMs, Rand: wt.d.Rand, Sleep: wt.d.Sleep, OnDrop: drop}
+	}
 
+	uo := jitter(unreadRange)
+	uo.OnStart = t.take
 	unread, err := NewUnreadTabJitter(wt.tabCtx, func(c context.Context) error {
-		since, byRead := t.take()
+		since, byRead := t.taken()
 		row := rowUnreadMsg
 		if byRead && !since.IsZero() {
 			row = rowUnreadRead
@@ -256,7 +285,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		status, _, began, end, err := wt.do(c, tok, http.MethodGet, "/api/unread", nil, row, nil)
 		wt.tally(row, c, since, began, end, status, err)
 		return err
-	}, JitterOptions{WidthMs: wt.s.JitterMs, Rand: wt.d.Rand, Sleep: wt.d.Sleep, OnDrop: drop})
+	}, uo)
 	if err != nil {
 		return nil, err
 	}
@@ -326,9 +355,17 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 			wt.tally(rowPane, c, since, began, end, statusOf(err), err)
 		},
 		OnDrop: drop,
+		Jitter: jitter(paneRange),
 	})
 
-	latest := func(row, path string) *LatestTab {
+	latest := func(row, path string) noticeReader {
+		if wt.s.JitterMs > 0 {
+			return NewSpreadTab(wt.tabCtx, func(c context.Context, since time.Time) error {
+				status, _, began, end, err := wt.do(c, tok, http.MethodGet, path, nil, row, nil)
+				wt.tally(row, c, since, began, end, status, err)
+				return err
+			}, wt.d.Now, jitter(otherRange))
+		}
 		return NewLatestTab(wt.tabCtx, func(c context.Context, since time.Time) func(bool) {
 			status, _, began, end, err := wt.do(c, tok, http.MethodGet, path, nil, row, nil)
 			// 数えるかは、LatestTab が鍵の中で決めた counted で決める（V1・表 B2）。
@@ -338,9 +375,7 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 	t.wsTab = latest(rowWorkspace, fmt.Sprintf("/api/workspaces/%d", st.WorkspaceID))
 	t.list = latest(rowList, "/api/workspaces")
 
-	// 名簿の 0ms の待ちは本物の待ち（AfterFunc は線の hello・無音・つなぎ直しの待ちだけに使う＝表 L）。
-	ro := RosterOptions{Now: wt.d.Now, OnDrop: drop}
-	t.roster = NewRosterTab(wt.tabCtx, p.Roster, func(c context.Context, ids []int64) error {
+	profiles := func(c context.Context, ids []int64) error {
 		parts := make([]string, len(ids))
 		for i, id := range ids {
 			parts[i] = strconv.FormatInt(id, 10)
@@ -353,7 +388,13 @@ func (wt *waveTabs) newTab(p wavePerson, watching bool) (*screenTab, error) {
 		}
 		wt.tally(rowRoster, c, since, began, end, status, err)
 		return err
-	}, ro)
+	}
+	if wt.s.JitterMs > 0 {
+		t.roster = NewSpreadRoster(wt.tabCtx, p.Roster, profiles, wt.d.Now, jitter(otherRange))
+	} else {
+		// 名簿の 0ms の待ちは本物の待ち（AfterFunc は線の hello・無音・つなぎ直しの待ちだけに使う＝表 L）。
+		t.roster = NewRosterTab(wt.tabCtx, p.Roster, profiles, RosterOptions{Now: wt.d.Now, OnDrop: drop})
+	}
 	return t, nil
 }
 

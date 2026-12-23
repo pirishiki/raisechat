@@ -166,7 +166,9 @@ export function LoginPage() {
             name="username"
             type="text"
             value={loginId}
-            onChange={(e) => setLoginId(e.target.value)}
+            onChange={(e) => submittingRef.current || setLoginId(e.target.value)}
+            // 応答を待つ間は、書き換えられない（待つ間に直した分が、前の送信の応答で消えないように。Q-548）。
+            readOnly={submitting}
             autoComplete="username"
             autoCapitalize="none"
             spellCheck={false}
@@ -183,7 +185,8 @@ export function LoginPage() {
             onVisibleChange={setPasswordVisible}
             ref={passwordRef}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => submittingRef.current || setPassword(e.target.value)}
+            readOnly={submitting}
             autoComplete="current-password"
           />
         </div>

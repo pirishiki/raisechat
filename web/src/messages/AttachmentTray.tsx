@@ -150,11 +150,13 @@ function Preview({
   slot,
   item,
   fieldRef,
+  locked,
 }: {
   userId: number
   slot: string
   item: UploadItem
   fieldRef: RefObject<HTMLTextAreaElement | null>
+  locked: boolean
 }) {
   const percent = Math.round(item.progress * 100)
   const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
@@ -173,7 +175,11 @@ function Preview({
           type="button"
           className="attach-remove"
           aria-label={`${item.fileName} を外す`}
+          aria-disabled={locked || undefined}
           onClick={(e) => {
+            if (locked) {
+              return
+            }
             focusAfterRemove(e.currentTarget, fieldRef)
             removeUpload(userId, slot, item.localId)
           }}
@@ -201,7 +207,11 @@ function Preview({
             type="button"
             className="secondary attach-retry"
             aria-label={`${item.fileName} をもう一度アップロード`}
+            aria-disabled={locked || undefined}
             onClick={(e) => {
+              if (locked) {
+                return
+              }
               // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
               focusNoScroll(e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove'))
               retryUpload(userId, slot, item.localId)
@@ -221,10 +231,12 @@ function KeptPreview({
   attachment,
   onRemove,
   fieldRef,
+  locked,
 }: {
   attachment: Attachment
   onRemove: () => void
   fieldRef: RefObject<HTMLTextAreaElement | null>
+  locked: boolean
 }) {
   return (
     <li className="attach-preview">
@@ -238,7 +250,11 @@ function KeptPreview({
           </span>
         )}
         <button type="button" className="attach-remove" aria-label={`${attachment.fileName} を外す`}
+          aria-disabled={locked || undefined}
           onClick={(e) => {
+            if (locked) {
+              return
+            }
             focusAfterRemove(e.currentTarget, fieldRef)
             onRemove()
           }}
@@ -252,6 +268,7 @@ function KeptPreview({
 
 // 見本の並びと、その下の断りの文。kept は、編集の欄の残す元の添付（前に並べる）。
 // fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
+// locked は、外せない間（編集の保存の返事を待つ間。もう送ってあるので、外しても効かない）。
 export function AttachmentPreviews({
   userId,
   slot,
@@ -259,6 +276,7 @@ export function AttachmentPreviews({
   kept = [],
   onRemoveKept,
   fieldRef,
+  locked = false,
 }: {
   userId: number
   slot: string
@@ -266,6 +284,7 @@ export function AttachmentPreviews({
   kept?: Attachment[]
   onRemoveKept?: (id: number) => void
   fieldRef: RefObject<HTMLTextAreaElement | null>
+  locked?: boolean
 }) {
   if (state.items.length === 0 && state.notices.length === 0 && kept.length === 0) {
     return null
@@ -275,10 +294,10 @@ export function AttachmentPreviews({
       {state.items.length + kept.length > 0 && (
         <ul className="attach-previews" aria-label="添付">
           {kept.map((a) => (
-            <KeptPreview key={`kept-${a.id}`} attachment={a} onRemove={() => onRemoveKept?.(a.id)} fieldRef={fieldRef} />
+            <KeptPreview key={`kept-${a.id}`} attachment={a} onRemove={() => onRemoveKept?.(a.id)} fieldRef={fieldRef} locked={locked} />
           ))}
           {state.items.map((item) => (
-            <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} />
+            <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} />
           ))}
         </ul>
       )}

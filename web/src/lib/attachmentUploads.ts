@@ -106,6 +106,24 @@ export function subscribeUploads(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+// 人が「×」で添付を外したときの合図。前に送れなかった・保存できなかった理由を、文を書き換えたときと同じく消す
+// （「印の付いた添付を外して…」が、外したあとも残っていると、直っていないように見える）。
+// 足したとき・「もう一度」では出さない：使えない添付の印が残っていれば、理由はまだ当てはまる。
+const removeListeners = new Set<(slotKey: string) => void>()
+
+function emitRemoved(slotKey: string): void {
+  for (const l of removeListeners) {
+    l(slotKey)
+  }
+}
+
+export function subscribeRemoved(listener: (slotKey: string) => void): () => void {
+  removeListeners.add(listener)
+  return () => {
+    removeListeners.delete(listener)
+  }
+}
+
 // 入力欄の入れ物の名前（書きかけの場所と同じ分け方：本流は「7」、スレッドは「7/123」）。
 export function composeSlot(place: DraftPlace): string {
   return typeof place === 'number' ? String(place) : `${place.conversationId}/${place.parentId}`
@@ -505,6 +523,7 @@ export function retryUpload(userId: number, slot: string, localId: string): void
 // 「×」（F-16「送る前」・Q-189）。途中なら送るのをやめ、終わっていればサーバーから消す。
 export function removeUpload(userId: number, slot: string, localId: string): void {
   const slotKey = slotKeyOf(userId, slot)
+  emitRemoved(slotKey)
   handles.get(localId)?.abort()
   handles.delete(localId)
   const item = dropItem(slotKey, localId)

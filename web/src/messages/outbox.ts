@@ -15,7 +15,6 @@ import {
   type DraftPlace,
   type PendingSend,
 } from '../lib/messageDrafts.ts'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { MSG_TOO_MANY, composeSlot, restoreAttachments } from '../lib/attachmentUploads.ts'
 import { generation, isClosed } from '../lib/tabGuard.ts'
 
@@ -135,7 +134,11 @@ export async function deliver(
         result = { kind: 'returned', error: 'ログインが切れていたため、送れませんでした。ログインし直して、もう一度送ってください。' }
       } else if (err.code === 'user_changed') {
         // ほかのタブで、別の人がログインしていた。サーバーは入れていない（前の人の文で、新しい人のメッセージを作らない）。
-        result = { kind: 'returned', error: USER_CHANGED_MESSAGE }
+        // 理由は文と一緒に覚え、前の人が入り直したあとにも読むので、「今変わっている」ではない文にする（上のログイン切れと同じ）。
+        result = {
+          kind: 'returned',
+          error: '別の人がログインしていたため、送れませんでした。画面が切り替わらないときは、読み込み直してください。',
+        }
       } else if (err.code === 'validation') {
         result = {
           kind: 'returned',

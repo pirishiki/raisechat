@@ -7,6 +7,7 @@ import './index.css'
 import App from './App.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
+import { installDragPointer } from './lib/dragPointer.ts'
 import { installViewportHeight } from './lib/viewportHeight.ts'
 
 // 行き先の切り替えは、データのルーター（createBrowserRouter）で包む。保存していない変更があるとき、
@@ -16,6 +17,9 @@ const router = createBrowserRouter(appRoutes(<App />))
 
 // 画面の高さを、今見えている高さ（キーボードを除いた高さ）に合わせ続ける（画面設計書 4.7。iPhone の Safari のため）。
 installViewportHeight()
+
+// Safari が引きずりのときに出しそこねる「押した」「やめになった」合図を補う（画面設計書 4.11）。
+installDragPointer()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

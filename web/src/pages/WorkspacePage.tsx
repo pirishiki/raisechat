@@ -54,6 +54,8 @@ import { MessagePane } from '../messages/MessagePane.tsx'
 import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { useRealtime } from '../realtime/context.ts'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
 import { BackToList } from '../components/BackToList.tsx'
 import { carryFromList, useNarrowScreen } from '../lib/narrow.ts'
@@ -245,9 +247,6 @@ type Probe =
   | { id: number; status: 'deleted' | 'notFound' | 'error'; failure?: LoadFailure }
   | { id: number; status: 'dm'; partner: DmPartner }
 
-// チャンネルの一覧を後ろで読み直して失敗したとき、もう一度聞くまでに待つ長さ。失敗が続くたびに、次の段へ進む。
-const RELOAD_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
-
 // 鍵の印（プライベートチャンネル）。読み上げる道具には「プライベート」と読ませる。
 function Lock() {
   return (
@@ -308,55 +307,35 @@ function WorkspaceView({
   //   - 線がつながった・つなぎ直した（resync：切れていた間の分）
   //   - このタブに戻ってきた（知らせが届かなかったときのための、二重の守り）
   //   - 会話の列が、「チャンネルの様子が違う」と気づいた（削除されていた・入っていなかった）
-  // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
-  const currentRef = useRef<AbortController | null>(null)
-  // いちばん新しい読み直しが終わったら解ける約束。途中で新しい読み直しに替わったら、そちらの終わりまで待つ
-  // （検索の画面が「まだメンバーか」を、読み直しの結果を見てから決めるため）。
-  const latestLoadRef = useRef<Promise<void>>(Promise.resolve())
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const failuresRef = useRef(0)
-  const loadRef = useRef<() => void>(() => {})
+  // いつ読むか（知らせではずらす・1 本ずつ・失敗の聞き直し・片づけ）は、共通の部品（lib/spreadReader.ts）が持つ。
+  // この画面を今読めているか。聞き直すのは、読めているものが古いまま残るときだけ
+  // （state の写しは、画面に出るまで少し遅れるので、答えを当てるのと同じ瞬間に変わる印で見る）。
+  const loadedRef = useRef(false)
   // 一覧を読めたときに、画面に出す前にやること（下の「入り直したチャンネルの片づけ」）。
   const beforeShowRef = useRef<(detail: WorkspaceDetail) => void>(() => {})
   // 今の読み直しを出したあとに、新しいメッセージの知らせが届いた DM（届いた順）。答えが届いたら、この順に先頭へ動かす（Q-135）。
   const movedDmsRef = useRef<number[]>([])
 
-  const load = useCallback((): Promise<void> => {
-    currentRef.current?.abort()
+  const read = (signal: AbortSignal): Promise<ReadOutcome> => {
     // 新しく聞く。ここより前に届いた知らせの分は、これから聞く答えに入っている。
     movedDmsRef.current = []
-    if (retryTimerRef.current !== null) {
-      clearTimeout(retryTimerRef.current)
-      retryTimerRef.current = null
-    }
-    const controller = new AbortController()
-    currentRef.current = controller
 
     // 読めなかった。前に読めた一覧があれば、それを出し続ける（通信が少し切れただけで、画面を消さない）。
     // そのときは、間を空けて、もう一度聞く（知らせを受けたのに、一覧が古いまま、を残さない）。
     // まだ 1 回も読めていないときは、「読めなかった」と出す（そこからは「もう一度試す」と、つながった知らせで読み直す）。
-    const failed = (failure: LoadFailure | undefined, retryable: boolean) => {
-      const stale = stateRef.current.status === 'ready'
+    const failed = (failure: LoadFailure | undefined, retryable: boolean): ReadOutcome => {
       // 退出の画面も、読み直しの失敗で消さない（タブに戻ったときの読み直しが届かなかっただけで、書きかけの枠を隠さない）。
       setState((prev) => (prev.status === 'ready' || prev.status === 'gone' ? prev : { status: 'error', failure }))
-      if (stale && retryable) {
-        const step = Math.min(failuresRef.current, RELOAD_RETRY_STEPS_MS.length - 1)
-        failuresRef.current += 1
-        retryTimerRef.current = setTimeout(() => {
-          retryTimerRef.current = null
-          loadRef.current()
-        }, RELOAD_RETRY_STEPS_MS[step])
-      }
+      return loadedRef.current && retryable ? 'retry' : 'stop'
     }
 
-    const done = fetchWorkspace(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+    return fetchWorkspace(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
-          failuresRef.current = 0
+          loadedRef.current = true
           // 聞いている間に知らせが届いた DM は、答えより新しいメッセージを持っている（知らせは確定のあとに届く）。先頭へ動かす。
           const moved = moveDmsToFront(result.data.dms, movedDmsRef.current)
           movedDmsRef.current = []
@@ -366,17 +345,23 @@ function WorkspaceView({
           clearWorkspaceGone(user.id, workspaceId)
           setState({ status: 'ready', detail })
           setStamp((n) => n + 1)
-        } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
+          return 'ok'
+        }
+        if (result.error.kind === 'http' && result.error.code === 'not_found') {
+          loadedRef.current = false
           setState({ status: 'notFound' })
           // 開けなかった。左の一覧や覚えた場所に、このワークスペースが残っているかもしれない
           // （開いたままの間に、やめた・キックされた）。残したままだと、「最初の画面へ」を押しても
           // 同じ開けない場所へ送られ、抜け出せない。覚えた場所から消し、一覧を読み直す。
           forgetWorkspace(user.id, workspaceId)
           reloadList()
-        } else if (result.error.kind === 'http' && (result.error.code === 'kicked' || result.error.code === 'left')) {
+          return 'stop'
+        }
+        if (result.error.kind === 'http' && (result.error.code === 'kicked' || result.error.code === 'left')) {
           // 自分がキックされた・やめた（Q-85）。退出の画面に変える。覚えた場所から消し、左の一覧を読み直すのは、上と同じ理由。
           // 左の一覧は「読み込んでいます」にしない（後ろで読み直す。退出の画面の「〇〇へ移る」を、読めるまで消さないため）。
           const prev = stateRef.current
+          loadedRef.current = false
           // 外された印（あとから閉じたファイルを選ぶ窓の答えを、このワークスペースの書きかけに入れない。Q-329・L-19）。
           markWorkspaceGone(user.id, workspaceId)
           setState({
@@ -393,41 +378,24 @@ function WorkspaceView({
           })
           forgetWorkspace(user.id, workspaceId)
           refresh()
-        } else {
-          // 届かない・サーバーの中の失敗・ログインが切れていた（このときは、外側がログインの画面に移す）。
-          // 人が変わっていた（C-11）ときは、外側が新しい人の画面に作り直す。作り直されなかったときのために、理由を分けて持つ。
-          const err = result.error
-          failed(loadFailureOf(err.kind === 'http' ? err.code : undefined), err.kind === 'network' || err.status >= 500)
+          return 'stop'
         }
+        // 届かない・サーバーの中の失敗・ログインが切れていた（このときは、外側がログインの画面に移す）。
+        // 人が変わっていた（C-11）ときは、外側が新しい人の画面に作り直す。作り直されなかったときのために、理由を分けて持つ。
+        const err = result.error
+        return failed(loadFailureOf(err.kind === 'http' ? err.code : undefined), err.kind === 'network' || err.status >= 500)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
-        }
-        currentRef.current = null
-        failed(undefined, true)
-      })
-      // 新しい読み直しに替わっていたら、そちらの終わりを待つ（替わるたびに、たどる）。
-      .then((): Promise<void> | undefined => (latestLoadRef.current === done ? undefined : latestLoadRef.current))
-    latestLoadRef.current = done
-    return done
-  }, [workspaceId, user.id, reloadList, refresh])
+      .catch((err: unknown): ReadOutcome => (signal.aborted || isAbortError(err) ? 'stop' : failed(undefined, true)))
+  }
+  const reader = useSpreadReader({ part: 'workspace', read })
+  // 待たずに今読む（最初の 1 回・タブに戻った・自分の操作のあと・もう一度試す）。前の読みは捨てる。
+  // 返すのは、読み直しが 1 回終わったら（失敗でも）解ける約束。途中で新しい読み直しに替わったら、そちらの終わりまで待つ
+  // （検索の画面が「まだメンバーか」を、読み直しの結果を見てから決めるため）。
+  const load = useCallback((): Promise<void> => reader.now(), [reader])
 
+  // 最初に 1 回読む。
   useEffect(() => {
-    loadRef.current = load
-  }, [load])
-
-  // 最初に 1 回読む。画面が消えたら、出している読み込みと、待っている「もう一度聞く」をやめる。
-  useEffect(() => {
-    load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-      if (retryTimerRef.current !== null) {
-        clearTimeout(retryTimerRef.current)
-        retryTimerRef.current = null
-      }
-    }
+    void load()
   }, [load])
 
   // 「もう一度試す」を押して、読み込んでいる最中か。
@@ -451,7 +419,9 @@ function WorkspaceView({
     retryingRef.current = true
     setRetrying(true)
     setState({ status: 'loading' })
-    load()
+    // 読めるまでは「読めなかった」を出す（自分からは聞き直さない）。
+    loadedRef.current = false
+    void load()
   }
 
   // 「もう一度試す」の結果が出たら：読めたときは、ボタンが消えるので、フォーカスをワークスペースの名前へ移す。
@@ -492,7 +462,8 @@ function WorkspaceView({
         event.type === 'resync' ||
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
-        load()
+        // 大ぜいに同時に届くので、ずらして読む（L-70）。
+        reader.soon()
         return
       }
       // message：DM に新しいメッセージが届いた（自分が送ったもの・ほかのタブで送ったものも）。
@@ -502,9 +473,9 @@ function WorkspaceView({
       // （DM の最初のメッセージは、サーバーが channels の知らせも送るので、上の読み直しで一覧に出る）。
       if (event.type === 'message' && event.workspaceId === workspaceId) {
         // 一覧の読み直しが、出ている途中だった。その答えは、このメッセージより前の様子かもしれず、
-        // そのまま出すと、ここで並べ替えた順を古い順に戻してしまう。届いた順に覚えておき、答えにも当てる（load の中）。
+        // そのまま出すと、ここで並べ替えた順を古い順に戻してしまう。届いた順に覚えておき、答えにも当てる（read の中）。
         // 出し直しはしない（知らせが続くと、出し直しが続いて、答えがいつまでも届かないため）。
-        if (currentRef.current !== null) {
+        if (reader.busy) {
           movedDmsRef.current.push(event.conversationId)
         }
         setState((prev) => {
@@ -517,7 +488,7 @@ function WorkspaceView({
         })
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   // このタブに戻ってきたとき。
   useEffect(() => {
@@ -1469,12 +1440,12 @@ function WorkspaceView({
     const onOutbox = (event: Event) => {
       const outbox = (event as CustomEvent<OutboxDetail>).detail
       if (outbox.userId === user.id && outbox.result.kind === 'returned' && isChannelReason(outbox.result.reason)) {
-        loadRef.current()
+        void load()
       }
     }
     window.addEventListener(OUTBOX_EVENT, onOutbox)
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [user.id])
+  }, [user.id, load])
 
   // ---- DM を始める（F-12・Q-126） ----
   const [startDmOpen, setStartDmOpen] = useState(false)
@@ -1562,7 +1533,7 @@ function WorkspaceView({
           setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
           if (staleReloadedRef.current !== missingId) {
             staleReloadedRef.current = missingId
-            loadRef.current()
+            void load()
           }
           return
         }
@@ -1570,7 +1541,7 @@ function WorkspaceView({
           // 読めた。一覧が古いだけ（作られた・招待されたばかりで、知らせがまだ届いていない）。1 回だけ読み直す。
           if (staleReloadedRef.current !== missingId) {
             staleReloadedRef.current = missingId
-            loadRef.current()
+            void load()
           } else {
             setProbe({ id: missingId, status: 'notFound' })
           }
@@ -1610,7 +1581,7 @@ function WorkspaceView({
       })
     return () => controller.abort()
     // stamp：一覧を読み直したあとにも、まだなければ、もう一度確かめる。
-  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral, setProbeFailed])
+  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral, setProbeFailed, load])
 
   // プライベートチャンネルから、この画面で抜けた（A-06）。全員のチャンネルに移して、知らせを出す。
   const handleLeftPrivate = useCallback(
@@ -2314,6 +2285,7 @@ function WorkspaceView({
                 openStartedDm(id, person)
               }}
               onWorkspaceStale={load}
+              opener={() => startDmButtonRef.current}
             />
           )}
         </Fragment>

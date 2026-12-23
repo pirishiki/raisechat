@@ -1,31 +1,23 @@
-// 「チャンネルを作る」の、作りかけ（入れた名前・説明・種類と、送信の合言葉）を、タブの中に覚える
-// （機能定義書の F-22・F-23「2 回届いたとき」）。人ごと・ワークスペースごとに分け、別の人には出さない（C-11）。
-//
-// なぜ覚えるか：
-//   - ログインが切れていて、ログインの画面に移ったあと、戻ってきたときに入力を残すため。
-//   - 送ったのに返事が届かず、画面を読み込み直してからやり直したときも、同じ合言葉を使うため
-//     （合言葉が変わると、サーバーは別の送信と見る。C-04）。
-//
-// 流儀は newWorkspaceDraft.ts と同じ。合言葉は、「入れた内容」ごとに持つ
-// （内容を変えたら別の送信、元の内容に戻したら元の合言葉）。
+// 「チャンネルを作る」の、作りかけ（入れた名前・説明・種類）を、タブの中に覚える（機能定義書の F-22・F-23）。
+// 人ごと・ワークスペースごとに分け、別の人には出さない（C-11）。流儀は newWorkspaceDraft.ts と同じ。
+// 送信の合言葉は createKeys.ts（「入れた内容」ごとに持つ。下の draftSignature）。
 
-import { CLIENT_KEY_PATTERN, draftKeyName } from './newWorkspaceDraft.ts'
-import { isClosed, noteWritten } from './tabGuard.ts'
+import { useMemo } from 'react'
+import { draftKeyName } from './newWorkspaceDraft.ts'
+import { removeTab, useTabValue, writeTab } from './tabStore.ts'
 
 export type ChannelDraft = {
   name: string
   description: string
   isPrivate: boolean
-  // 入れた内容（下の draftSignature）ごとの合言葉。表は Map で持つ（newWorkspaceDraft.ts と同じ理由）。
-  keys: Map<string, string>
 }
 
-function storageKey(userId: number, workspaceId: number): string {
+export function channelDraftName(userId: number, workspaceId: number): string {
   return `raisechat:new-channel-draft:${userId}:${workspaceId}`
 }
 
 export function emptyChannelDraft(): ChannelDraft {
-  return { name: '', description: '', isPrivate: false, keys: new Map() }
+  return { name: '', description: '', isPrivate: false }
 }
 
 // 合言葉を引くときの、入れた内容の形。サーバーと同じように、前後の空白を取り、文字の形をそろえてから比べる
@@ -34,10 +26,15 @@ export function draftSignature(name: string, description: string, isPrivate: boo
   return [draftKeyName(name), draftKeyName(description), isPrivate ? 'private' : 'public'].join('\n')
 }
 
-export function readChannelDraft(userId: number, workspaceId: number): ChannelDraft {
+// 覚えてある作りかけを、画面にそのまま映す（画面は写しを持たない。Q-547）。
+export function useChannelDraft(userId: number, workspaceId: number): ChannelDraft {
+  const raw = useTabValue(channelDraftName(userId, workspaceId))
+  return useMemo(() => parseChannelDraft(raw), [raw])
+}
+
+function parseChannelDraft(raw: string | null): ChannelDraft {
   const empty = emptyChannelDraft()
   try {
-    const raw = window.sessionStorage.getItem(storageKey(userId, workspaceId))
     if (raw === null) {
       return empty
     }
@@ -46,65 +43,30 @@ export function readChannelDraft(userId: number, workspaceId: number): ChannelDr
       return empty
     }
     const record = data as Record<string, unknown>
-    const keys = new Map<string, string>()
-    // 保存するときは [内容, 合言葉] の組の並びにしてある。形の合う組だけを拾う。
-    if (Array.isArray(record.keys)) {
-      for (const entry of record.keys as unknown[]) {
-        if (
-          Array.isArray(entry) &&
-          entry.length === 2 &&
-          typeof entry[0] === 'string' &&
-          typeof entry[1] === 'string' &&
-          CLIENT_KEY_PATTERN.test(entry[1])
-        ) {
-          keys.set(entry[0], entry[1])
-        }
-      }
-    }
     return {
       name: typeof record.name === 'string' ? record.name : '',
       description: typeof record.description === 'string' ? record.description : '',
       isPrivate: record.isPrivate === true,
-      keys,
     }
   } catch {
     return empty
   }
 }
 
-// 作りかけを覚える。覚えられたら true、覚えられなかったら false を返す
-// （呼ぶ側は、false のとき、画面に知らせを出す）。
-export function writeChannelDraft(userId: number, workspaceId: number, draft: ChannelDraft): boolean {
-  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
-  // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
-  if (isClosed(userId)) {
-    return true
-  }
-  try {
-    window.sessionStorage.setItem(
-      storageKey(userId, workspaceId),
-      JSON.stringify({
-        name: draft.name,
-        description: draft.description,
-        isPrivate: draft.isPrivate,
-        keys: [...draft.keys],
-      }),
-    )
-    // 書いたときのログアウトの回数を覚える（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）。
-    noteWritten(userId, storageKey(userId, workspaceId))
-    return true
-  } catch {
-    // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。
-    // このページを開いている間は、合言葉を手元に持っているので守れる。読み込み直すと守れない。
-    return false
-  }
+// 作りかけを覚える。書けないときの控えと知らせは、tabStore.ts が受け持つ。
+export function writeChannelDraft(userId: number, workspaceId: number, draft: ChannelDraft): void {
+  writeTab(
+    userId,
+    channelDraftName(userId, workspaceId),
+    JSON.stringify({
+      name: draft.name,
+      description: draft.description,
+      isPrivate: draft.isPrivate,
+    }),
+  )
 }
 
-// 作れたら、作りかけを消す。
+// 作りかけを消す（作れた・退出の画面で捨てた）。
 export function clearChannelDraft(userId: number, workspaceId: number): void {
-  try {
-    window.sessionStorage.removeItem(storageKey(userId, workspaceId))
-  } catch {
-    // 消せなくても、動きは変えない。
-  }
+  removeTab(channelDraftName(userId, workspaceId))
 }

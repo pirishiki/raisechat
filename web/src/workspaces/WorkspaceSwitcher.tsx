@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Link } from 'react-router'
+import { isComposingKey } from '../lib/composing.ts'
 import { firstChar } from '../lib/firstChar.ts'
 import { loadFailureMessage } from '../lib/messages.ts'
 import { countLabel, useUnread } from '../unread/context.ts'
@@ -100,7 +101,7 @@ export function WorkspaceSwitcher({
   })
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && open && !event.nativeEvent.isComposing) {
+    if (event.key === 'Escape' && open && !isComposingKey(event)) {
       event.preventDefault()
       close(true)
     }

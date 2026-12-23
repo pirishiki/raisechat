@@ -5,11 +5,14 @@ import { fetchPeople, startDm, type Person } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
@@ -29,6 +32,7 @@ export function StartDmDialog({
   onMoved,
   onStarted,
   onWorkspaceStale,
+  opener,
 }: {
   workspaceId: number
   // 自分の番号（一覧から外す）。
@@ -42,6 +46,8 @@ export function StartDmDialog({
   onStarted: (conversationId: number, person: Person) => void
   // 自分がワークスペースにいない・見つからないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
   onWorkspaceStale: () => void
+  // 開いた「+」（一覧の列の中）。閉じたとき、その列が隠れていたら、フォーカスは今出ている画面の見出しへ（4.12）。
+  opener: () => Element | null
 }) {
   const [state, setState] = useState<ListState>({ status: 'loading' })
   const [error, setError] = useState<string | null>(null)
@@ -55,54 +61,56 @@ export function StartDmDialog({
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
-  const currentRef = useRef<AbortController | null>(null)
+  // 候補を 1 回でも読めたか。
+  const loadedRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
   useInertOutside(dialogRef)
   useCloseOnMove(onMoved)
 
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchPeople(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchPeople(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
+          loadedRef.current = true
           setState({ status: 'ready', people: result.data.filter((p) => p.id !== selfId) })
-          return
+          return 'ok'
         }
         const err = result.error
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'kicked' || err.code === 'left')) {
           // 自分が、もうこのワークスペースにいない。窓を閉じて、外側にワークスペースを読み直してもらう。
           onWorkspaceStale()
           onClose()
-          return
+          return 'stop'
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける。
         const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+        // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+        // 読めなかった画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+        return rereadOutcome(loadedRef.current, err)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, selfId, onClose, onWorkspaceStale])
+  const reader = useSpreadReader({ part: 'startDm', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
-  }, [load])
+  }, [load, workspaceId])
 
   // 開いたら、フォーカスを見出しへ移す（読み上げる道具が、何の窓かを読む）。
   useEffect(() => {
@@ -123,10 +131,10 @@ export function StartDmDialog({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   async function handleStart(person: Person) {
     if (startingRef.current) {
@@ -191,122 +199,128 @@ export function StartDmDialog({
   const waiting = startingId !== null
 
   return (
-    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose()
-        }
-      }}
-    >
+    // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。窓は列の外に描く（ModalLayer）。
+    <ModalLayer opener={opener}>
       <div
-        className="dialog"
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="start-dm-heading"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation()
+        className="dialog-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            // ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。閉じたあとの戻し先から、外されないように。
+            e.preventDefault()
             onClose()
-            return
-          }
-          if (e.key !== 'Tab') {
-            return
-          }
-          // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
-          const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
-          if (buttons.length === 0) {
-            e.preventDefault()
-            return
-          }
-          const first = buttons[0]
-          const last = buttons[buttons.length - 1]
-          const active = document.activeElement
-          if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
-            e.preventDefault()
-            last.focus()
-          } else if (!e.shiftKey && active === last) {
-            e.preventDefault()
-            first.focus()
           }
         }}
       >
-        <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
-          DM を始める
-        </h2>
-        {error !== null && (
-          <p role="alert" className="alert-box">
-            {error}
-          </p>
-        )}
-        {state.status === 'loading' && (
-          <p role="status" className="sub">
-            読み込んでいます…
-          </p>
-        )}
-        {state.status === 'error' && (
-          <>
+        <div
+          className="dialog"
+          ref={dialogRef}
+          role="dialog"
+          // 窓の中の文字を押したとき、フォーカスを窓に残す（body に落ちると、Esc が窓に届かない）。Tab の止まり場所にはしない。
+          tabIndex={-1}
+          aria-modal="true"
+          aria-labelledby="start-dm-heading"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              onClose()
+              return
+            }
+            if (e.key !== 'Tab') {
+              return
+            }
+            // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
+            const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+            if (buttons.length === 0) {
+              e.preventDefault()
+              return
+            }
+            const first = buttons[0]
+            const last = buttons[buttons.length - 1]
+            const active = document.activeElement
+            if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
+              e.preventDefault()
+              last.focus()
+            } else if (!e.shiftKey && active === last) {
+              e.preventDefault()
+              first.focus()
+            }
+          }}
+        >
+          <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
+            DM を始める
+          </h2>
+          {error !== null && (
             <p role="alert" className="alert-box">
-              {loadFailureMessage(state.failure)}
+              {error}
             </p>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                // このボタンは、押すと消える。フォーカスを、見出しへ移す。
-                headingRef.current?.focus()
-                setState({ status: 'loading' })
-                load()
-              }}
-            >
-              もう一度試す
-            </button>
-          </>
-        )}
-        {state.status === 'ready' &&
-          (state.people.length === 0 ? (
-            <p className="sub">DM を送れる人はいません。</p>
-          ) : (
+          )}
+          {state.status === 'loading' && (
+            <p role="status" className="sub">
+              読み込んでいます…
+            </p>
+          )}
+          {state.status === 'error' && (
             <>
-              {/* 待っている間の理由。ほかのボタンに結び付ける（押せない理由が、読み上げで分かるように。Q-92 と同じ形）。 */}
-              {waiting && (
-                <p id="start-dm-waiting" className="sub">
-                  返事を待っている間は、ほかの操作はできません。
-                </p>
-              )}
-              <ul className="person-list" aria-labelledby="start-dm-heading">
-                {state.people.map((p) => {
-                  const mine = startingId === p.id
-                  return (
-                    <li key={p.id} className="person-row">
-                      {/* 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
-                      <button
-                        type="button"
-                        className="person-pick"
-                        aria-disabled={waiting}
-                        aria-describedby={waiting && !mine ? 'start-dm-waiting' : undefined}
-                        onClick={() => void handleStart(p)}
-                      >
-                        {mine ? (
-                          '開いています…'
-                        ) : (
-                          <>
-                            <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
-                          </>
-                        )}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
+              <p role="alert" className="alert-box">
+                {loadFailureMessage(state.failure)}
+              </p>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  // このボタンは、押すと消える。フォーカスを、見出しへ移す。
+                  headingRef.current?.focus()
+                  setState({ status: 'loading' })
+                  load()
+                }}
+              >
+                もう一度試す
+              </button>
             </>
-          ))}
-        <button type="button" className="secondary" onClick={onClose}>
-          閉じる
-        </button>
+          )}
+          {state.status === 'ready' &&
+            (state.people.length === 0 ? (
+              <p className="sub">DM を送れる人はいません。</p>
+            ) : (
+              <>
+                {/* 待っている間の理由。ほかのボタンに結び付ける（押せない理由が、読み上げで分かるように。Q-92 と同じ形）。 */}
+                {waiting && (
+                  <p id="start-dm-waiting" className="sub">
+                    返事を待っている間は、ほかの操作はできません。
+                  </p>
+                )}
+                <ul className="person-list" aria-labelledby="start-dm-heading">
+                  {state.people.map((p) => {
+                    const mine = startingId === p.id
+                    return (
+                      <li key={p.id} className="person-row">
+                        {/* 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+                        <button
+                          type="button"
+                          className="person-pick"
+                          aria-disabled={waiting}
+                          aria-describedby={waiting && !mine ? 'start-dm-waiting' : undefined}
+                          onClick={() => void handleStart(p)}
+                        >
+                          {mine ? (
+                            '開いています…'
+                          ) : (
+                            <>
+                              <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
+                            </>
+                          )}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
+            ))}
+          <button type="button" className="secondary" onClick={onClose}>
+            閉じる
+          </button>
+        </div>
       </div>
-    </div>
+    </ModalLayer>
   )
 }

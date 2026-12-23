@@ -7,28 +7,29 @@ import { isAbortError } from '../api/client.ts'
 import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
 import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
 import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.tsx'
-import { readChannelDraft } from '../lib/newChannelDraft.ts'
+import { useChannelDraft } from '../lib/newChannelDraft.ts'
 import { MemberSection } from '../members/MemberSection.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   announceInviteCreateSettled,
-  canRememberCreateKey,
-  clearPendingCreateKey,
   INVITE_CREATE_SETTLED_EVENT,
   inviteCreateSettledOf,
   inviteUrl,
-  readPendingCreateKey,
   remainingLabel,
-  writePendingCreateKey,
 } from '../lib/invite.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
-import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
+import { beginSending, isSending, useSending } from '../lib/sending.ts'
+import { useCanRemember } from '../lib/tabStore.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
+import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
@@ -62,34 +63,30 @@ export function WorkspaceSettingsPage({ user }: { user: User }) {
 // error の failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。
 type WorkspaceState =
   | { status: 'loading' }
-  // restore は、オーナーでなくなった画面から戻ったときに、「チャンネルを作る」へ戻す入力（ないときは null）。
-  | { status: 'ready'; detail: WorkspaceDetail; restore: ChannelLiveDraft | null }
+  | { status: 'ready'; detail: WorkspaceDetail }
   | { status: 'notFound' }
   | { status: 'error'; failure: LoadFailure }
   // 開いている間に、オーナーでなくなった（Q-87）。transferredTo は、この画面で譲った相手の表示名（ほかのタブで変わったときは null）。
-  // draft は、切り替えたときの「チャンネルを作る」の入力（タブの中に書けなかったときも、入れた文を残すため）。
-  | { status: 'demoted'; name: string; transferredTo: string | null; draft: ChannelLiveDraft | null }
+  // 「チャンネルを作る」の入力は、タブの中の覚えから出す（ここには写さない。Q-547）。
+  | { status: 'demoted'; name: string; transferredTo: string | null }
   // 開いている間に、メンバーでなくなった（キックされた・やめた）。退出の画面にする（U-09・F-32・Q-311）。
-  // 名前は、読めていたもの（なければタブに覚えた名前）。draft は「チャンネルを作る」の入力。
-  | { status: 'left'; reason: 'kicked' | 'left'; name: string | null; draft: ChannelLiveDraft | null }
-
-// 「チャンネルを作る」の入力の今の名前・説明。
-type ChannelLiveDraft = { name: string; description: string; isPrivate: boolean }
+  // 名前は、読めていたもの（なければタブに覚えた名前）。
+  | { status: 'left'; reason: 'kicked' | 'left'; name: string | null }
 
 // オーナーでない・メンバーでないと分かったときの、次の状態。
 // この画面でオーナーとして読めていた（ready）なら、「オーナーではなくなった」を出す（Q-87）。
 // 初めから読めていなかった（場所を直接開いた）なら、「見つかりません」（C-02）。
 // remembered は、このタブで前に「オーナーではなくなった」を出したことがあるか（読み込み直したとき。Q-312）。
-function notOwnerState(prev: WorkspaceState, draft: ChannelLiveDraft | null, remembered: string | null): WorkspaceState {
+function notOwnerState(prev: WorkspaceState, remembered: string | null): WorkspaceState {
   if (prev.status === 'ready') {
-    return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: null, draft }
+    return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: null }
   }
   if (prev.status === 'demoted') {
     return prev
   }
-  // 読み込み直した「オーナーではなくなった」の画面（Q-312）。入力はタブに覚えた作りかけを出す（draft なし）。
+  // 読み込み直した「オーナーではなくなった」の画面（Q-312）。
   if (prev.status === 'loading' && remembered !== null) {
-    return { status: 'demoted', name: remembered, transferredTo: null, draft: null }
+    return { status: 'demoted', name: remembered, transferredTo: null }
   }
   return { status: 'notFound' }
 }
@@ -98,14 +95,13 @@ function notOwnerState(prev: WorkspaceState, draft: ChannelLiveDraft | null, rem
 function leftState(
   prev: WorkspaceState,
   reason: 'kicked' | 'left',
-  draft: ChannelLiveDraft | null,
   knownName: string | null,
 ): WorkspaceState {
   if (prev.status === 'left') {
     return prev
   }
   const name = prev.status === 'ready' ? prev.detail.workspace.name : prev.status === 'demoted' ? prev.name : knownName
-  return { status: 'left', reason, name, draft }
+  return { status: 'left', reason, name }
 }
 
 // チャンネルの数の上限（Q-59）。サーバーが返さなかったときにだけ使う（決まりの本体は、サーバーにある）。
@@ -118,8 +114,6 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   // この画面で削除できたチャンネルの番号。読み直しが済むまで、一覧と数から外しておく
   // （読み直せなかったときも、消えたチャンネルを出し続けない）。
   const [deletedIds, setDeletedIds] = useState<number[]>([])
-  // 「チャンネルを作る」の入力の今の値（NewChannelSection が書く）。画面ごと切り替えるときに写す（Q-87）。
-  const channelDraftRef = useRef<ChannelLiveDraft | null>(null)
   // 「オーナーではなくなった」の印（Q-312）は、読み込み直したときだけ使う。開いたときに 1 回だけ読み、
   // アプリの中でこの画面を離れたら消す（あとで /me の「設定へ」・URL で開き直したときは「見つかりません」。Q-312）。
   // 読み込み直し・タブを閉じるときは消さない（下の pagehide で分ける）。
@@ -151,45 +145,36 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
 
   // ワークスペースと、チャンネルの一覧を読む。開いたとき・「もう一度試す」のほかに、後ろでも読み直す
   // （チャンネルを削除した・channels の知らせが届いた・タブに戻ってきた）。
-  // 今出している読み込み。新しく聞くときは、前のものをやめる（古い答えで、新しい答えを上書きしない）。
-  const currentRef = useRef<AbortController | null>(null)
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchWorkspace(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  // 設定の画面を 1 回でも読めたか。
+  const loadedRef = useRef(false)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchWorkspace(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok && result.data.isOwner) {
-          // オーナーでなくなった画面から戻るとき（譲り返された）は、そのとき写した入力を、作り直す入力欄へ渡す。
           clearSettingsDemoted(user.id, workspaceId)
           // 「見つかりません」は、後ろの読み直し（つながり直し・知らせ）で聞き直さない（Q-313・Q-314）。
           // あとからオーナーになっていても、画面はそのまま（「最初の画面へ」から入り直せば、設定の画面になる）。
           setState((prev) =>
             prev.status === 'notFound'
               ? prev
-              : {
-                  status: 'ready',
-                  detail: result.data,
-                  restore: prev.status === 'demoted' ? prev.draft : prev.status === 'ready' ? prev.restore : null,
-                },
+              : { status: 'ready', detail: result.data },
           )
           setStamp((n) => n + 1)
+          loadedRef.current = true
+          return 'ok'
         } else if (!result.ok && result.error.kind === 'http' && (result.error.code === 'kicked' || result.error.code === 'left')) {
           // メンバーでなくなった（キック・やめた）。どの状態からでも、退出の画面にする（U-09・Q-311）。
           const reason = result.error.code
-          const draft = channelDraftRef.current
           const knownName = knownWorkspaceName(user.id, workspaceId)
-          setState((prev) => leftState(prev, reason, draft, knownName))
+          setState((prev) => leftState(prev, reason, knownName))
         } else if (result.ok || (result.error.kind === 'http' && result.error.code === 'not_found')) {
           // オーナーでない・メンバーでない。オーナーでない人には、設定の画面があることも見せない（「見つかりません」）。
           // ただし、この画面を開いている間にオーナーでなくなったときは、そのことを出す（Q-87）。
           // 読み込み直したときも、このタブで出していたなら同じ（Q-312）。
-          const draft = channelDraftRef.current
-          setState((prev) => notOwnerState(prev, draft, rememberedDemoted))
+          setState((prev) => notOwnerState(prev, rememberedDemoted))
         } else {
           // 読めなかった。前に読めたものがあれば、それを出し続ける（後ろの読み直しの失敗で、画面を消さない）。
           // ログインが切れていた・人が変わっていたときは、通信のせいにしない（理由を分けて持つ）。
@@ -197,20 +182,27 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           setState((prev) =>
             prev.status === 'ready' || prev.status === 'demoted' || prev.status === 'left' ? prev : { status: 'error', failure },
           )
+          // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+          return rereadOutcome(loadedRef.current, result.error)
         }
+        return 'stop'
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setState((prev) =>
           prev.status === 'ready' || prev.status === 'demoted' || prev.status === 'left'
             ? prev
             : { status: 'error', failure: 'network' },
         )
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, user.id, rememberedDemoted])
+  const reader = useSpreadReader({ part: 'settings', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
   // 「オーナーではなくなった」を出したら、タブに覚える（読み込み直しても同じ画面にする。Q-312）。
   const demotedName = state.status === 'demoted' ? state.name : null
@@ -220,29 +212,26 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     }
   }, [demotedName, user.id, workspaceId])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
   }, [load])
 
   // 操作が「見つかりません」と断られた（オーナーでなくなっていた）。開いている間に変わったなら、そのことを出す（Q-87）。
   const onNotFound = useCallback(() => {
-    const draft = channelDraftRef.current
-    setState((prev) => notOwnerState(prev, draft, null))
-  }, [])
+    setState((prev) => notOwnerState(prev, null))
+    // 断られる前に始めた読み込みが飛んでいると、その答え（まだオーナー）で設定の画面に戻ってしまう。捨てて読み直す。
+    load()
+  }, [load])
   // メンバーのまとまりが、オーナーでなくなっていたと気づいた。読み直して、今の様子に合わせる。
   const onLostOwnership = useCallback(() => load(), [load])
   // この画面で、オーナーを譲れた（A-02）。画面ごと「譲りました」に変える。
   // サーバーは、返事より先に members の知らせを送るので、知らせで読み直して、先に「オーナーではなくなった」
   // （相手なし）になっていることがある。そのときも、相手の名前を入れて「譲りました」にする（Q-87）。
   const onTransferred = useCallback((name: string) => {
-    const draft = channelDraftRef.current
     setState((prev) => {
       if (prev.status === 'ready') {
-        return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: name, draft }
+        return { status: 'demoted', name: prev.detail.workspace.name, transferredTo: name }
       }
       if (prev.status === 'demoted' && prev.transferredTo === null) {
         return { ...prev, transferredTo: name }
@@ -254,13 +243,15 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     load()
   }, [load])
   const retry = useCallback(() => {
+    loadedRef.current = false
     setState({ status: 'loading' })
     load()
   }, [load])
   // 読めなかったまま止まっているときは、このタブに戻ってきたときに、自分から読み直す。
   useRetryOnReturn(state.status === 'error', retry)
   // 読めているときも、タブに戻ってきたら、後ろで読み直す（ほかのタブで作った・削除したチャンネルを合わせる）。
-  useRetryOnReturn(state.status === 'ready', load)
+  // 読み込み中も、今から読み直す（戻る前に始めた読みが届かなかったときに、「もう一度試す」のまま止まらない。Q-590）。
+  useRetryOnReturn(state.status === 'ready' || state.status === 'loading', load)
 
   // チャンネルが作られた・削除された・人が入った・抜けたときは、すぐ届く知らせで読み直す（Q-56）。
   const { subscribe } = useRealtime()
@@ -271,10 +262,10 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
         event.type === 'resync' ||
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   const onDeleted = useCallback(
     (conversationId: number) => {
@@ -291,23 +282,12 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
       return <NotFound />
     case 'error':
       return <Unreachable failure={state.failure} onRetry={retry} />
-    case 'left': {
-      // 「チャンネルを作る」の入力。写したものがなければ、タブの中の作りかけ（Q-311）。
-      const draft = state.draft ?? readChannelDraft(user.id, workspaceId)
+    case 'left':
       return (
         <main className="settings-page">
-          <LeftWorkspaceView
-            userId={user.id}
-            workspaceId={workspaceId}
-            reason={state.reason}
-            name={state.name}
-            knownChannels={NO_KNOWN_CHANNELS}
-            onStillMember={retry}
-            channelDraftText={[draft.name, draft.description].filter((s) => s.trim() !== '').join('\n')}
-          />
+          <LeftView userId={user.id} workspaceId={workspaceId} reason={state.reason} name={state.name} onStillMember={retry} />
         </main>
       )
-    }
     case 'demoted':
       return (
         <DemotedView
@@ -315,7 +295,6 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           workspaceId={workspaceId}
           name={state.name}
           transferredTo={state.transferredTo}
-          liveDraft={state.draft}
         />
       )
     case 'ready': {
@@ -354,13 +333,30 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
             stamp={stamp}
             onReload={load}
             onNotFound={onNotFound}
-            liveDraftRef={channelDraftRef}
-            restoreDraft={state.restore}
           />
         </main>
       )
     }
   }
+}
+
+// 「チャンネルを作る」に入れてあった文（コピーできる形で残すもの）。タブの中の覚えを、そのまま映す：
+// 応答を待っていたものがあとから作れたら、もう残さない。
+function useLeftChannelText(userId: number, workspaceId: number): string {
+  const draft = useChannelDraft(userId, workspaceId)
+  return [draft.name, draft.description].filter((s) => s.trim() !== '').join('\n')
+}
+
+// メンバーでなくなった設定の画面（U-09・Q-311）。入力した文も出す。
+function LeftView(props: {
+  userId: number
+  workspaceId: number
+  reason: 'kicked' | 'left'
+  name: string | null
+  onStillMember: () => void
+}) {
+  const text = useLeftChannelText(props.userId, props.workspaceId)
+  return <LeftWorkspaceView {...props} knownChannels={NO_KNOWN_CHANNELS} channelDraftText={text} />
 }
 
 // 開いている間にオーナーでなくなった設定の画面（Q-87。画面設計書の S-07「メンバー」）。
@@ -370,22 +366,20 @@ function DemotedView({
   workspaceId,
   name,
   transferredTo,
-  liveDraft,
 }: {
   userId: number
   workspaceId: number
   name: string
   transferredTo: string | null
-  // 切り替えたときの入力。ないとき（入力のまとまりを出す前に切り替わった）は、タブの中の作りかけを使う。
-  liveDraft: ChannelLiveDraft | null
 }) {
   const messageRef = useRef<HTMLParagraphElement>(null)
   // 画面が切り替わったら、フォーカスを文へ移す（押したボタン・入力は、まとまりごと消えるため）。
   useEffect(() => {
     messageRef.current?.focus()
   }, [])
-  const [draft] = useState(() => liveDraft ?? readChannelDraft(userId, workspaceId))
-  const draftText = [draft.name, draft.description].filter((s) => s.trim() !== '').join('\n')
+  const draftText = useLeftChannelText(userId, workspaceId)
+  // 待っていた「作る」が成功すると、下の欄は消える。欄にフォーカスがあったら、上の文へ移す。
+  const leftoverFocus = useFocusWhenGone(messageRef)
   return (
     <main className="settings-page">
       <h1>{name} の設定</h1>
@@ -399,7 +393,7 @@ function DemotedView({
         <SettingsBackLink workspaceId={workspaceId}>ワークスペースへ戻る</SettingsBackLink>
       </p>
       {draftText !== '' && (
-        <div className="leftover">
+        <div className="leftover" {...leftoverFocus}>
           <p id="demoted-draft-hint">「チャンネルを作る」に入れてあった文です。要るときは、コピーしてください。</p>
           <textarea
             readOnly
@@ -493,15 +487,11 @@ function InviteSection({
   const [error, setError] = useState<string | null>(null)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
   const [notice, setNotice] = useState('')
-  const [creating, setCreating] = useState(false)
-  // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
-  const creatingRef = useRef(false)
-  // 返事を待っている「作る」の合言葉。同じ送信をやり直すときは、同じ合言葉を使う（C-04）。
-  // 読み込み直したあとも使えるように、タブの中にも覚える。タブの中から読むのは、開いたときの 1 回だけ
-  // （下の、「作る」の結果の知らせを受ける useEffect の中で読む）。
-  const pendingKeyRef = useRef<string | null>(null)
-  // このブラウザが、合言葉をタブの中に覚えておけるか。覚えられないときは、知らせを出す。
-  const [canRemember, setCanRemember] = useState(canRememberCreateKey)
+  // 「新しいリンクを作る」のサーバーの応答を待っているか。離れて戻った画面でも押せないように、ページの中に 1 つだけ覚える（Q-548）。
+  const sendingName = `invite-create:${workspaceId}`
+  const creating = useSending(userId, sendingName)
+  // このブラウザが、合言葉（同じ送信をやり直すときに使う。C-04）をタブの中に覚えておけるか。覚えられないときは、知らせを出す。
+  const canRemember = useCanRemember(createKeysPrefix(userId))
   // 「無効にしますか？」と確かめているリンクの番号。
   const [confirmId, setConfirmId] = useState<number | null>(null)
   // 無効にする返事を待っているリンクの番号（表示用と、2 回押しを止める用）。
@@ -519,6 +509,7 @@ function InviteSection({
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
+  const reportAway = useAwayReporter()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
@@ -592,32 +583,20 @@ function InviteSection({
   }, [load])
 
   // 前に開いていた設定の画面（片づけ済み）が送った「作る」の結果が出た、という知らせを受ける。
-  //   - 使い終わった合言葉を、まだ持っていたら捨てる（持ったままだと、次の「作る」が同じ送信になり、
-  //     押しても、前に作られたリンクが返るだけになる）。
-  //   - リンクが作られていたら、一覧を読み直す（今の一覧には、入っていないかもしれない）。
+  // リンクが作られていたら、一覧を読み直す（今の一覧には、入っていないかもしれない）。
   useEffect(() => {
     const onSettled = (event: Event) => {
       const settled = inviteCreateSettledOf(event)
       if (settled === null || settled.workspaceId !== workspaceId) {
         return
       }
-      if (pendingKeyRef.current === settled.clientKey) {
-        pendingKeyRef.current = null
-      }
       if (settled.created) {
         load()
       }
     }
     window.addEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
-    // 覚えてある合言葉を読むのは、知らせを受け取り始めた「あと」にする。
-    // 先に読むと、読んでから受け取り始めるまでの間に、前の画面への返事が届いたとき、
-    // 知らせを聞きのがして、使い終わった合言葉を持ったままになる。
-    // 手元にもう合言葉があるとき（覚えられないブラウザで、押したあと）は、上書きしない。
-    if (pendingKeyRef.current === null) {
-      pendingKeyRef.current = readPendingCreateKey(userId, workspaceId)
-    }
     return () => window.removeEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
-  }, [userId, workspaceId, load])
+  }, [workspaceId, load])
 
   // 1 分ごとに、今の時計を進める。
   useEffect(() => {
@@ -703,34 +682,25 @@ function InviteSection({
   }
 
   async function handleCreate() {
-    if (creatingRef.current) {
+    if (isSending(userId, sendingName)) {
       return
     }
-    creatingRef.current = true
-    setCreating(true)
     setError(null)
     setNotice('')
 
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
-    const clientKey = pendingKeyRef.current ?? newClientKey()
-    pendingKeyRef.current = clientKey
-    if (!writePendingCreateKey(userId, workspaceId, clientKey)) {
-      // タブの中に覚えられなかった。画面に知らせを出す（下の「覚えておけません」）。
-      setCanRemember(false)
-    }
+    const { clientKey, settled } = takeCreateKey(userId, sendingName, '')
+    const finishSending = beginSending(userId, sendingName)
     // 結果が分かったら（作れた・はっきり断られた）、合言葉を捨てる。次に押したときは、別の送信になる。
     // これは、下の「この部品がまだ画面にあるか」の確かめより前に、必ず行う。
     // 設定の画面を離れたあとに返事が届いたときも、捨てないと、使い終わった合言葉がタブの中に残り、
     // 次に開いた画面の「作る」が、前と同じ送信になる（押しても、新しいリンクができない）。
     const settle = (created: boolean) => {
       // 捨てるのは、今送った合言葉のときだけ（あとの送信が覚えた別の合言葉を、消さない）。
-      if (pendingKeyRef.current === clientKey) {
-        pendingKeyRef.current = null
-      }
-      clearPendingCreateKey(userId, workspaceId, clientKey)
+      settled()
       if (!aliveRef.current) {
         // この部品は、もう片づけられている。今出ている設定の画面に、結果を伝える。
-        announceInviteCreateSettled({ workspaceId, clientKey, created })
+        announceInviteCreateSettled({ workspaceId, created })
       }
     }
 
@@ -743,18 +713,28 @@ function InviteSection({
       if (result.ok) {
         settle(true)
         doneAway(awayKey)
+        const { invite, replayed } = result.data
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（作れたリンクは、次に開いたときの一覧に出る。U-02）。
+          // 前に作ったリンクが返っただけのときは、一覧が増えないので、共通の枠で知らせる（Q-601）。
+          if (replayed) {
+            reportAway(awayKey, `『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`, true)
+          }
           return
         }
-        const row: Row = { invite: result.data, received: readClock() }
+        const row: Row = { invite, received: readClock() }
         // 一覧の先頭に足す（新しい順）。もうあれば（同じ送信が 2 回届いたときなど）、入れ替えるだけ。
         setList((prev) =>
           prev.status === 'ready'
             ? { status: 'ready', rows: [row, ...prev.rows.filter((r) => r.invite.id !== row.invite.id)] }
             : prev,
         )
-        setNotice('リンクを作りました。')
+        // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
+        setNotice(
+          replayed
+            ? '前に作ったリンクです。新しくは作っていません。もう一度押すと、新しく作ります。'
+            : 'リンクを作りました。',
+        )
         reloadIfLoading()
         return
       }
@@ -788,10 +768,7 @@ function InviteSection({
         setError('リンクを作れませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
-      creatingRef.current = false
-      if (aliveRef.current) {
-        setCreating(false)
-      }
+      finishSending()
     }
   }
 

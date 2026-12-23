@@ -62,10 +62,13 @@ export type MessageDraft = {
 // removed は、この編集で「×」で外した元の添付の番号。ほかの画面で添付が変えられて保存を断られたとき、残す添付を
 // サーバーの今の組に合わせ直しても、自分で外した分は外したままにするために覚える（Q-193）。
 // attachmentsChanged は、合わせ直して残す添付が変わったか（編集の欄の上に「添付も変えられています」を出す）。
+// error は、保存できなかった理由（送信の returnedError と同じ。返事が来たときに編集の欄が見えていなくても、
+// 欄が次に出たときに理由が出るように。Q-541）。書き換えたら消す。
 export type EditDraft = {
   messageId: number
   body: string
   base: number
+  error?: string
   conflict?: string
   kept?: Attachment[]
   removed?: number[]
@@ -144,11 +147,12 @@ function toEdit(v: unknown): EditDraft | null {
   ) {
     return null
   }
-  // conflict は、文字のときだけ付ける（形の違うものは、ないものとして扱う）。kept は、並びのときだけ付ける。
+  // error・conflict は、文字のときだけ付ける（形の違うものは、ないものとして扱う）。kept は、並びのときだけ付ける。
   return {
     messageId: v.messageId,
     body: v.body,
     base: v.base,
+    ...(typeof v.error === 'string' ? { error: v.error } : {}),
     ...(typeof v.conflict === 'string' ? { conflict: v.conflict } : {}),
     ...(Array.isArray(v.kept) ? { kept: fromStoredAttachments(v.kept) } : {}),
     ...(Array.isArray(v.removed) ? { removed: v.removed.filter(isPositiveInt) } : {}),
@@ -303,6 +307,18 @@ export function threadPlacesOf(userId: number, conversationId: number): { conver
     .sort((a, b) => a.parentId - b.parentId)
 }
 
+// 編集の保存の失敗を、共通の枠（離れたあとの知らせ）に出すときの鍵。メッセージごと。
+// （スレッドの列の親には「編集」が出ない＝Q-119 ので、同じメッセージが 2 つの列で編集中になることはない）
+export function editAwayKey(place: DraftPlace, messageId: number): string {
+  return `edit:${typeof place === 'number' ? place : place.conversationId}:${messageId}`
+}
+
+// 覚えてある編集の文がなくなった、というページの中の知らせ。
+// 共通の枠（AwayNoticeProvider）が受けて、その編集の失敗の知らせ（「書きかけは、その会話を開くと残っています。」）を消す。
+// 消す所を操作ごとに書くと漏れるので、書きかけを書く 1 か所から知らせる（Q-541 の R3）。
+export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
+export type EditGoneDetail = { userId: number; key: string }
+
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す
 // （呼ぶ側は、false のとき、画面に知らせを出す）。
 export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft): boolean {
@@ -313,7 +329,13 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
     return true
   }
   // 省かれた編集の分は、覚えてある分を残す（入力欄の書きかけだけを書き直す処理が、編集中の文を消さないように）。
-  const draft = withKeptEdits(given, readAll(userId).get(key))
+  const prev = readAll(userId).get(key)
+  const draft = withKeptEdits(given, prev)
+  const editBefore = prev?.edit?.messageId
+  if (editBefore !== undefined && draft.edit?.messageId !== editBefore) {
+    // 覚えてある編集の文がなくなる（保存できた・やめた・知らせの枠へ移した・捨てた）。どの道でも、必ずここを通る。
+    window.dispatchEvent(new CustomEvent<EditGoneDetail>(EDIT_GONE_EVENT, { detail: { userId, key: editAwayKey(place, editBefore) } }))
+  }
   try {
     // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
     // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
@@ -528,6 +550,12 @@ export function threadParentsWithText(userId: number, conversationId: number): n
     .map((place) => place.parentId)
 }
 
+// 編集中の文から、前に保存できなかった理由を外す（書き換えた・もう一度保存する）。
+export function withoutEditError(edit: EditDraft): EditDraft {
+  const { error: _error, ...rest } = edit
+  return rest
+}
+
 // 編集中の文を覚える・消す（null）。入力欄の書きかけと送っている文は、そのまま残す。覚えられたら true。
 export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null): boolean {
   const draft = readMessageDraft(userId, place)
@@ -539,8 +567,8 @@ export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraf
 // 移した（出す文がある）ときは true。
 //
 // 同じメッセージの知らせがもうあっても、文が違えば足す（捨てない）。
-// 例：保存の返事を待つ間に会話を移り、戻った画面で同じメッセージの編集を書き足したあと、
-// 古い画面の返事と新しい画面の確かめの両方が「消されていた」と知る。先の文と書き足した文は別の文なので、両方を出す。
+// 例：前に行き場をなくした文の枠を閉じないまま、同じメッセージの別の文が、また行き場をなくした。別の文なので、両方を出す。
+// （保存の返事を待つ間は書き足せないので、1 回の保存から 2 つになることはない。Q-541）
 // まったく同じ文（同じメッセージ・同じ本文）が 2 度来たときだけ、1 つにまとめる。
 export function moveEditToLost(userId: number, place: DraftPlace, messageId: number): boolean {
   const draft = readMessageDraft(userId, place)

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissLostEdit, moveEditToLost, readMessageDraft, writeEditDraft } from './lib/messageDrafts.ts'
 import { REFRESH_RETRY_STEPS_MS } from './messages/useMiddleView.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
+import { resetEditSaves } from './messages/editSaves.ts'
 import { freezeWhen } from './test/frozenOpen.ts'
 import {
   CHANGED,
@@ -75,6 +76,7 @@ async function open(opts: { messages?: ReturnType<typeof mk>[]; n?: number; isOw
 async function reload(path = '/w/3/c/7') {
   cleanup()
   resetOutboxInFlight()
+  resetEditSaves()
   renderApp(path)
   await waitFor(() => expect(rows().length).toBeGreaterThan(0))
 }
@@ -241,7 +243,7 @@ describe('知らせ message_changed で、出ている一覧に当てる（2.1�
     const clock = await freezeWhen(async () => {
       push(changedNotice(1))
       await waitFor(() => expect(attempt).toBe(1))
-    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     expect(seqsShown()).toEqual([1, 2, 3])
 
     await vi.advanceTimersByTimeAsync(clock.left(REFRESH_RETRY_STEPS_MS[0]) - 1)
@@ -585,31 +587,14 @@ describe('保存の返事を待つ間に会話を移り、ほかで直されて�
 
 describe('行き場のなくなった文の知らせ（C-05）：同じメッセージで別の文が行き場をなくしても、黙って消えない（R2）', () => {
   it('同じメッセージの知らせが出ているところへ、別の文が加わると、両方の知らせが出る。片方の「閉じる」を押しても、もう片方は残る', async () => {
+    // 保存の返事を待つ間は書き足せなくなった（Q-541）ので、同じメッセージの別の文が 2 つになるのは、別の道だけ
+    // （例：前に行き場をなくした文の枠を閉じないまま、もう一度その編集の文が行き場をなくした）。覚えを直接作り、出し方だけを確かめる。
+    for (const body of ['先の文', '書き足した文']) {
+      writeEditDraft(1, 7, { messageId: 2, body, base: 0 })
+      moveEditToLost(1, 7, 2)
+    }
     const user = userEvent.setup()
-    const w = await open()
-    await connect()
-    await settle()
-    const release = holdFirstEdit(w)
-
-    // 1. 先の文を保存して、返事を待つ間に会話を移る。
-    const row = rowWith('本文2')
-    const box = await startEdit(user, row)
-    await replaceText(user, box, '先の文')
-    await user.click(saveButton(row))
-    await waitFor(() => expect(w.count(EDIT)).toBe(1))
-    await goTo(user, 'random')
-    await goTo(user, 'general')
-    // 戻った画面には、同じ文で編集の欄が開いている。
-    await waitFor(() => expect(editingRow()).toBeDefined())
-
-    // 2. その間にほかで消された。古い画面の返事（409 message_deleted）が届き、先の文が行き場をなくす。
-    w.deleteExt(2)
-    release()
-    await waitFor(() => expect(readMessageDraft(1, 7).lostEdits?.map((l) => l.body)).toEqual(['先の文']))
-
-    // 3. 戻った画面は、まだ知らない。その欄に書き足し、そのあとで消されたと知る。書き足した文も行き場をなくす。
-    await replaceText(user, editBoxOf(editingRow() as HTMLElement) as HTMLElement, '書き足した文')
-    push(changedNotice(1))
+    await open()
 
     await waitFor(() => expect(readonlyBoxWith('書き足した文')).toBeDefined())
     expect(readonlyBoxWith('先の文')).toBeDefined()

@@ -49,7 +49,7 @@ func main() {
 	flag.Int64Var(&o.seed, "seed", 1, "種データの形を決める数（同じなら同じ形）")
 	flag.StringVar(&o.do, "do", "s1,s2,s3,s4", "やること（seed・s1〜s8 をカンマでつなぐ。s5＝返信の送信・s6＝リアクションが続く中の送信・s7＝一覧の波・s8＝つなぎ直しの波は既定に入れない。s2・s7・s8 は 1 つの種で 1 回だけ・1 回の実行に 1 つだけ＝Q-572）")
 	flag.IntVar(&o.reacts, "reacts", 10, "S6 の、全体で 1 秒に打つリアクションの回数")
-	flag.IntVar(&o.jitter, "jitter", 200, "S2・S7・S8 で、知らせを受けてから未読を読み直すまでずらす幅（整数の ms。0 でずらさない。0 か 2〜1000。Q-454）")
+	flag.IntVar(&o.jitter, "jitter", 200, "S2・S7・S8 で、知らせを受けてから画面の部品が読み直すまでずらす幅（整数の ms。200 なら会話の列 0〜99・未読 100〜199・ほか 0〜199＝画面と同じ。0 でずらさない＝直す前の形。0 か 2〜1000。Q-454・Q-584）")
 	flag.StringVar(&o.senders, "senders", "1,10,50", "S1 の送る人の数")
 	flag.StringVar(&o.tabs, "tabs", "3", "S2・S7・S8 の 1 人のタブの数（1 つだけ。1 タブと 3 タブをくらべるときは、種をまき直して 2 回動かす。Q-572）")
 	flag.StringVar(&o.wsCounts, "ws", "50,200,600", "S4 の /ws の本数")
@@ -567,10 +567,10 @@ func needsMeasure(steps map[string]bool) bool {
 }
 
 // addStepConds は、回ごとに足す条件（DB 設計書 7.7 の表 3 の最後の行）。S2・S7・S8 の回（名前が s2-・s7-・s8- で始まる）だけ、
-// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454。S7・S8 も同じ未読のまねを使う＝L-70）。r.Conditions は main がまとめて入れるので、回の中では書かない。
+// ずらす幅を書く（0 と 200 をあとで見分けるため。Q-454。S7・S8 も同じ画面のまねを使う＝L-70）。未読だけをずらしていた前の結果（「未読の揺らし（ms）」）と見分けるため、名前を変えた。r.Conditions は main がまとめて入れるので、回の中では書かない。
 func addStepConds(conds map[string]string, name string, o options) {
 	if strings.HasPrefix(name, "s2-") || strings.HasPrefix(name, "s7-") || strings.HasPrefix(name, "s8-") {
-		conds["未読の揺らし（ms）"] = strconv.Itoa(o.jitter)
+		conds["画面の読み直しの揺らし（ms）"] = strconv.Itoa(o.jitter)
 	}
 }
 

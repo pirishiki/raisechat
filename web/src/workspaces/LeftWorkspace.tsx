@@ -7,6 +7,7 @@ import { collectLeftovers, discardLeftovers, type Leftover } from '../lib/leftDr
 import { OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { useWorkspaces } from './context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { clearChannelDraft } from '../lib/newChannelDraft.ts'
 
 // キックされた・やめたワークスペースの画面（機能定義書の F-32「退出の画面」、画面設計書の S-05「自分がキックされた・やめた」）、
@@ -165,7 +166,10 @@ export function LeftWorkspaceView({
   const { leftovers, close, closing, closeError } = useLeftovers(userId, workspaceId, knownChannels)
   const headingRef = useRef<HTMLHeadingElement>(null)
   // 「チャンネルを作る」の書きかけ。チャンネルの書きかけと同じ「閉じる」で捨てる（捨てたら出さない）。
-  const [channelDraft, setChannelDraft] = useState(channelDraftText ?? '')
+  // 外側が、タブの中の覚えをそのまま映している（捨てると、ここも空になる）。
+  const channelDraft = channelDraftText ?? ''
+  // 待っていた「チャンネルを作る」が成功すると、その欄（ほかになければ「閉じる」ごと）が消える。フォーカスがあったら、見出しへ移す。
+  const leftoverFocus = useFocusWhenGone(headingRef)
 
   // 画面が切り替わったら、フォーカスを見出しへ移す（フォーカスのあった入力欄・ボタンは、会話の列ごと消えるため）。
   useLayoutEffect(() => {
@@ -206,7 +210,7 @@ export function LeftWorkspaceView({
       </Fragment>
       <Fragment key="leftovers">
         {(leftovers.length > 0 || channelDraft !== '') && (
-          <div className="info-box">
+          <div className="info-box" {...leftoverFocus}>
             {leftovers.length > 0 && (
               <LeftoverList
                 leftovers={leftovers}
@@ -236,7 +240,6 @@ export function LeftWorkspaceView({
                   if (outcome === 'discarded') {
                     // 「チャンネルを作る」の書きかけも、同じく捨てる（もう作れない）。
                     clearChannelDraft(userId, workspaceId)
-                    setChannelDraft('')
                     // 押したボタンは消える。フォーカスを、見出しへ。
                     headingRef.current?.focus()
                   } else if (outcome === 'member') {

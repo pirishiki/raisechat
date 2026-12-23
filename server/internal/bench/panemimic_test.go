@@ -277,9 +277,9 @@ func TestPaneMimic_Filter(t *testing.T) {
 		c2 := h.next("changes", 3)
 		h.retChanges(c2, pmChangesPage(3, 0, false, 10))
 		afters, changes := h.settleAuto(10)
-		// after は合わせて 2 回（最初と、途中に来た分の打ち直し 1 回）。changes は、打ち直しの作りによって 1〜2 回足される。
-		if afters != 1 || changes < 1 || changes > 2 {
-			h.errf("最初の後に after が %d 回（1 回のはず）・changes が %d 回（1〜2 回のはず）", afters, changes)
+		// もう 1 回は、after 1 本と changes 1 本だけ（画面の readNew と同じ。余分な changes を打たない）。
+		if afters != 1 || changes != 1 {
+			h.errf("最初の後に after が %d 回・changes が %d 回（1 回ずつのはず）", afters, changes)
 		}
 		h.wantFetches(2 + afters + changes)
 	})
@@ -423,9 +423,9 @@ func TestPaneMimic_InsideRead(t *testing.T) {
 		c3 := h.next("after", 11) // 打ち直し 1 回目：読めた番号は進んでいる
 		h.retAfter(c3, pmAfterPage(13, 2, false, 13))
 		afters, changes := h.settleAuto(13)
-		// 打ち直しは 1 回だけ：after はこれ以上打たない。changes は、打ち直しの作りによって 1〜2 回足される。
-		if afters != 0 || changes < 1 || changes > 2 {
-			h.errf("打ち直しのあとに after が %d 回（0 回のはず）・changes が %d 回（1〜2 回のはず）", afters, changes)
+		// もう 1 回は 1 回だけ：after はこれ以上打たず、changes も 1 本だけ（画面の readNew と同じ）。
+		if afters != 0 || changes != 1 {
+			h.errf("もう 1 回の after のあとに after が %d 回（0 回のはず）・changes が %d 回（1 回のはず）", afters, changes)
 		}
 		h.wantFetches(3 + afters + changes)
 		h.wantSynced(13)

@@ -324,7 +324,7 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
     // isClosed で止めなくてよい関数は、理由と一緒にここに書く（「ファイル名:関数名」）。
     const allowed: Record<string, string> = {
       'invite.ts:markAutoJoin': 'ログイン・登録に成功した直後に、その人の印を置く（ログアウトした人の古い画面からは呼ばれない）',
-      'invite.ts:canRememberCreateKey': '書けるかを試すだけ（その場で消す）',
+      'tabStore.ts:canRememberInTab': '書けるかを試すだけ（その場で消す）',
       'invite.ts:noteInviteExpired':
         'ログインしていない人の S-03 の出し方の覚え（誰のものでもない。中身はリンクの文字と切れ方だけ。tabMemory.ts の NOT_USER_KEY_KINDS「invite-expired」）',
       'tabGuard.ts:writeWritten': '書いたときの回数の表。書く部品が、止める確かめを通って書けたあとにだけ呼ぶ（noteWritten）',
@@ -498,6 +498,9 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
       '同じく、コードの中の説明',
     '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す': '同じく、コードの中の説明',
     'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す': '同じく、コードの中の説明',
+    '結果の分からない「作る」の合言葉（lib/createKeys.ts）。消すと、入り直してからのやり直しで 2 つできるので、ログアウトでは消さない（Q-600）。入れた文字は、そのままは置かない':
+      '同じく、コードの中の説明',
+    '書けるかを試して、すぐ消す（lib/tabStore.ts）': '同じく、コードの中の説明',
     'この仕組み自身が使う、ログアウトした回数（localStorage）': '同じく、コードの中の説明',
     'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない': '同じく、コードの中の説明',
     'localStorage に置く、送れなかったアップロードの取り消しの合言葉（lib/uploadCancels.ts）。書いた中身ではなく、同じ人が入り直したときに送り直すので、ログアウトでは消さない':
@@ -1233,6 +1236,14 @@ describe('後ろを暗くした窓（aria-modal）は、開いている間、後
       .filter(([, text]) => (code(text).match(CALL) ?? []).length < (code(text).match(MODAL) ?? []).length)
       .map(([path]) => path)
     expect(short, 'useInertOutside(窓の ref) を呼ぶ').toEqual([])
+  })
+
+  it('①-2 aria-modal を書いたファイルは、窓の数だけ <ModalLayer> の中に描く（列の中に描くと、列が隠れたとき画面のどこも押せなくなる。Q-604）', () => {
+    const count = (text: string, re: RegExp) => (code(text).match(re) ?? []).length
+    const wrong = modalFiles
+      .filter(([, text]) => count(text, /<ModalLayer\b/g) < count(text, MODAL) || (code(text).match(/<ModalLayer\b[\s\S]*?<\/ModalLayer>/g) ?? []).join('').match(MODAL)?.length !== count(text, MODAL) || count(text, /\bcreatePortal\b/g) > 0)
+      .map(([path]) => path)
+    expect(wrong, '窓は components/ModalLayer.tsx の <ModalLayer> の中に描く（createPortal をじかに使わない）').toEqual([])
   })
 
   it('② useInertOutside に渡す ref は、そのファイルで要素に付けている。2 つ目の引数に false をそのまま書かない', () => {
