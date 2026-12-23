@@ -3,6 +3,7 @@ import { isComposingKey } from '../lib/composing.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
+import { ModalLayer } from './ModalLayer.tsx'
 
 // 確かめの共通の部品（画面の動きの決まり U-05・Q-331）。
 // 「元に戻せない操作」の前に出す確かめは、全部この部品で出す（機械の検査 rules.test.ts が、直書きを落とす）。
@@ -240,37 +241,40 @@ function ConfirmPanel({
 
   if (form === 'dialog') {
     return (
-      // 後ろの暗い幕。幕そのものを押したら「やめる」と同じ（中を押したときは閉じない）。返事を待つ間は閉じない。
-      // 幕を押したときは、ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。
-      // 落ちると、Tab が後ろの画面へ出て、Esc も窓に届かなくなる（返事待ちで閉じないとき・閉じて戻すまでの間）。
-      <div
-        ref={rootRef}
-        className="dialog-backdrop"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) {
-            e.preventDefault()
-            close('cancel')
-          }
-        }}
-      >
-        {/* tabIndex -1：窓の中の文字を押したとき、フォーカスを窓に残す（body に落とさない）。Tab の止まり場所にはしない。 */}
+      // 窓は、列の外（body の直下）に描く（ModalLayer。列が隠れても、窓は見えたまま）。
+      <ModalLayer>
+        {/* 後ろの暗い幕。幕そのものを押したら「やめる」と同じ（中を押したときは閉じない）。返事を待つ間は閉じない。
+        幕を押したときは、ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。
+        落ちると、Tab が後ろの画面へ出て、Esc も窓に届かなくなる（返事待ちで閉じないとき・閉じて戻すまでの間）。 */}
         <div
-          className={className === undefined ? 'dialog' : `dialog ${className}`}
-          role="alertdialog"
-          tabIndex={-1}
-          aria-modal="true"
-          aria-labelledby={headingId}
-          aria-describedby={detail === undefined ? undefined : detailId}
-          onKeyDown={onKeyDown}
+          ref={rootRef}
+          className="dialog-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              e.preventDefault()
+              close('cancel')
+            }
+          }}
         >
-          <h2 id={headingId} ref={questionRef} tabIndex={-1}>
-            {question}
-          </h2>
-          {detail !== undefined && <p id={detailId}>{detail}</p>}
-          {children}
-          <div className="dialog-buttons">{buttons}</div>
+          {/* tabIndex -1：窓の中の文字を押したとき、フォーカスを窓に残す（body に落とさない）。Tab の止まり場所にはしない。 */}
+          <div
+            className={className === undefined ? 'dialog' : `dialog ${className}`}
+            role="alertdialog"
+            tabIndex={-1}
+            aria-modal="true"
+            aria-labelledby={headingId}
+            aria-describedby={detail === undefined ? undefined : detailId}
+            onKeyDown={onKeyDown}
+          >
+            <h2 id={headingId} ref={questionRef} tabIndex={-1}>
+              {question}
+            </h2>
+            {detail !== undefined && <p id={detailId}>{detail}</p>}
+            {children}
+            <div className="dialog-buttons">{buttons}</div>
+          </div>
         </div>
-      </div>
+      </ModalLayer>
     )
   }
 

@@ -1321,9 +1321,12 @@ button.secondary {
     background: transparent;
   }
 
-  /* 出す条件は、上の「操作を出す」と同じ（指の画面では、長押しかキーボードで入ったときだけ。4.10）。 */
-  .msg:focus-visible .msg-actions,
-  .msg:has(:focus-visible) .msg-actions,
+  /* 出す条件は、上の「操作を出す」と同じ（指の画面では、長押しかキーボードで入ったときだけ。4.10）。
+     ただし、押している間（data-press-hold）は、場所を取る・取らないを変えない：新しく出さず、押した瞬間に出ていた行
+     （data-actions-held）は出したままにする。変えると、押した物が動いて click が届かない（4.11・Q-603。lib/pressHold.ts）。 */
+  :root:not([data-press-hold]) .msg:focus-visible .msg-actions,
+  :root:not([data-press-hold]) .msg:has(:focus-visible) .msg-actions,
+  :root[data-press-hold] .msg[data-actions-held] .msg-actions,
   .msg-active .msg-actions {
     max-height: none;
     overflow: visible;
@@ -1331,11 +1334,17 @@ button.secondary {
   }
 
   @media (hover: hover) {
-    :root:not([data-input='touch']) .msg:focus-within .msg-actions {
+    :root:not([data-input='touch']):not([data-press-hold]) .msg:focus-within .msg-actions {
       max-height: none;
       overflow: visible;
       margin-top: 4px;
     }
+  }
+
+  /* 出したままにしている行は、フォーカスが移っても、見えて押せるまま。 */
+  :root[data-press-hold] .msg[data-actions-held] .msg-actions {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   /* 編集の欄と確かめの窓のボタン。とても細いときも、文字をボタンの枠の外に出さず、ボタンの中で折り返す。

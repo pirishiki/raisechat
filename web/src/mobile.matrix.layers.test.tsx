@@ -1104,3 +1104,403 @@ describe('同じ画面のまま画面ごと移った（Q-335）', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 })
+
+// =====================================================================
+// 4.6・4.12：スレッドを開いた広い幅で本流の窓・部品を開き、狭めた（本流の列は隠れ、スレッドだけが見える）
+// =====================================================================
+describe('4.12 窓・部品を開いたまま、開いた列が隠れる（Q-604・Q-605）', () => {
+  const threadHeading = () => screen.getByRole('heading', { name: 'スレッド' })
+  const inMain = () => within(document.querySelector<HTMLElement>('.ws-main') as HTMLElement)
+  // 会話 8（会話 11）で、2 番のスレッドを開いた広い画面。
+  async function wideWithThread(path: string, prepare?: (mw: MobileWorld) => void): Promise<Scene> {
+    const s = begin(path, { narrow: false, prepare })
+    await waitFor(() => expect(threadHeading()).toBeInTheDocument())
+    await screen.findByText('返信1')
+    return s
+  }
+  const withSecretThread = (mw: MobileWorld) => {
+    withSecret(mw)
+    mw.w.msgs[11] = [...(mw.w.msgs[8] ?? [])]
+  }
+
+  type Win = { name: string; start: () => Promise<Scene>; open: (s: Scene) => Promise<unknown>; dialog: () => HTMLElement | null; opener: () => HTMLElement }
+  const WINS: Win[] = [
+    {
+      name: '削除の窓',
+      start: () => wideWithThread('/w/3/c/8?thread=2'),
+      open: delMsg.open,
+      dialog: () => screen.queryByRole('alertdialog'),
+      opener: () => inMain().getAllByRole('button', { name: '削除' })[0] as HTMLElement,
+    },
+    {
+      name: 'メンバーの窓',
+      start: () => wideWithThread('/w/3/c/11?thread=2', withSecretThread),
+      open: membersWin.open,
+      dialog: () => screen.queryByRole('dialog', { name: MEMBERS_DIALOG }),
+      opener: () => inMain().getByRole('button', { name: /^メンバー \d+ 人/ }),
+    },
+    {
+      name: '画像を大きく見る',
+      start: () => wideWithThread('/w/3/c/8?thread=2', withImage),
+      open: viewer.open,
+      dialog: () => screen.queryByRole('dialog', { name: /^photo\.png/ }),
+      opener: () => inMain().getByRole('button', { name: 'photo.png を大きく見る' }),
+    },
+    {
+      name: '「DM を始める」の窓',
+      start: () => wideWithThread('/w/3/c/8?thread=2'),
+      open: dmWin.open,
+      dialog: () => screen.queryByRole('dialog', { name: 'DM を始める' }),
+      opener: () => screen.getByRole('button', { name: 'DM を始める' }),
+    },
+  ]
+  for (const w of WINS) {
+    it(`${w.name} × 狭める：見えて押せるまま、フォーカスも中のまま（隠れた列の中に描かない）`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await s.vp.setNarrow(true)
+      const dialog = w.dialog() as HTMLElement
+      expect(dialog.closest('[hidden]')).toBeNull()
+      expect(dialog.contains(document.activeElement)).toBe(true)
+      expect(reachableOutside(openModal())).toEqual([])
+    })
+
+    it(`${w.name} × 狭めて Esc：窓だけ閉じ、フォーカスはスレッドの見出し。後ろは押せる`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await s.vp.setNarrow(true)
+      await s.user.keyboard('{Escape}')
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(threadHeading()).toHaveFocus()
+      expect(inertLeft()).toBe(0)
+      await waitFor(() => expect(currentLocation()).toMatch(/thread=2$/))
+    })
+
+    it(`${w.name} × 狭めて「やめる・閉じる」のボタン：Esc と同じ`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await s.vp.setNarrow(true)
+      await s.user.click(within(w.dialog() as HTMLElement).getByRole('button', { name: /^(やめる|閉じる)$/ }))
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(threadHeading()).toHaveFocus()
+    })
+
+    it(`${w.name} × 狭めて、広げ直して Esc：開いたボタンへ戻す（今までどおり）`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await s.vp.setNarrow(true)
+      await s.vp.setNarrow(false)
+      await s.user.keyboard('{Escape}')
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(w.opener()).toHaveFocus()
+    })
+
+    it(`${w.name} × 狭めて、通知で別の会話へ：閉じて、後ろは押せる。フォーカスは迷子にならない`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await connect()
+      await s.vp.setNarrow(true)
+      await pressNotification({ conversation_id: 9 })
+      await loc('/w/3/c/9')
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(inertLeft()).toBe(0)
+      await waitFor(() => expect(focusIsInside()).toBe(true))
+      expect(document.activeElement?.closest('[hidden]')).toBeNull()
+    })
+  }
+
+  it('削除の窓 × 同じ会話のスレッドへ移る（進む・通知）：窓は閉じ、移った先の画面が置くフォーカス（返信の入力欄）に入る', async () => {
+    const s = begin('/w/3/c/8', { narrow: false })
+    await delMsg.open(s)
+    await pushTo('/w/3/c/8?thread=2')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '返信' })).toHaveFocus())
+    expect(inertLeft()).toBe(0)
+  })
+
+  it('削除の窓 × 狭めて削除した：窓が閉じ、フォーカスはスレッドの見出し（隠れた列の次の行へ移さない）', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    const g = gate()
+    s.mw.w.overrides['POST /api/workspaces/3/conversations/8/messages/4/delete'] = async () => {
+      await g.promise
+      return new Response(null, { status: 204 })
+    }
+    await delMsg.open(s)
+    await s.user.click(screen.getByRole('button', { name: '削除する' }))
+    // サーバーの応答を待つ間に狭めても、窓は見えたまま。
+    await s.vp.setNarrow(true)
+    expect(screen.getByRole('alertdialog').closest('[hidden]')).toBeNull()
+    g.open()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(threadHeading()).toHaveFocus())
+  })
+
+  it('「DM を始める」の窓 × スレッドなしで狭めて Esc：フォーカスは会話の名前', async () => {
+    const s = begin('/w/3/c/8', { narrow: false })
+    await dmWin.open(s)
+    await s.vp.setNarrow(true)
+    await s.user.keyboard('{Escape}')
+    await waitFor(() => expect(dmWin.isOpen()).toBe(false))
+    expect(screen.getByRole('heading', { name: /random/ })).toHaveFocus()
+  })
+
+  it('「DM を始める」の窓 × 狭めて人を選んだ：その DM へ移り、フォーカスは入力欄（見出しに横取りされない）', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    const dialog = await openDmDialog(s)
+    await s.vp.setNarrow(true)
+    await s.user.click(await within(dialog).findByRole('button', { name: /鈴木 次郎/ }))
+    await loc('/w/3/c/20')
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
+  })
+
+  it('メンバーの窓 × 狭めて招待：失敗は窓の中に見え、成功しても窓は開いたまま。フォーカスは窓の中', async () => {
+    const s = await wideWithThread('/w/3/c/11?thread=2', withSecretThread)
+    const key = 'POST /api/workspaces/3/conversations/11/members'
+    s.mw.w.overrides[key] = () => json(500, { code: 'internal', message: 'x' })
+    await membersWin.open(s)
+    await s.vp.setNarrow(true)
+    const dialog = screen.getByRole('dialog', { name: MEMBERS_DIALOG })
+    await s.user.click(await within(dialog).findByRole('button', { name: /^招待する/ }))
+    expect((await within(dialog).findByRole('alert')).closest('[hidden]')).toBeNull()
+    const g = gate()
+    s.mw.w.overrides[key] = async () => {
+      await g.promise
+      return new Response(null, { status: 204 })
+    }
+    await s.user.click(within(dialog).getByRole('button', { name: /^招待する/ }))
+    expect(dialog.isConnected).toBe(true)
+    g.open()
+    await within(dialog).findByText(/を招待しました。/)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+  })
+
+  // 会話 8 の変わった分（changed_after）を、決めた 1 件で返す。
+  const answerChanged = (changed: unknown) => {
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/conversations/8/messages?changed_after=')
+        ? Promise.resolve(json(200, { messages: [changed], has_more: false, last_change: 1 }))
+        : inner(input, init),
+    )
+    push({ type: 'message_changed', workspace_id: 3, conversation_id: 8, change: 1 })
+  }
+  const full = { parent_id: null, reply_count: 0, last_reply_at: null, reactions: [], attachments: [], mentions: [], mentions_channel: false, reply_mentions_me: false }
+
+  it('画像を大きく見る × 狭めたあと、ほかの人がそのメッセージを消した：閉じて、フォーカスはスレッドの見出し（行ごと消えても）', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2', withImage)
+    await viewer.open(s)
+    await connect()
+    await s.vp.setNarrow(true)
+    answerChanged({ ...mk(5, jiro), ...full, body: '', deleted: true, change_seq: 1 })
+    await waitFor(() => expect(viewer.isOpen()).toBe(false))
+    await waitFor(() => expect(threadHeading()).toHaveFocus())
+    expect(inertLeft()).toBe(0)
+  })
+
+  it('削除の窓 × 狭めたあと、そのメッセージがほかで消された：窓は残る。やめると、フォーカスはスレッドの見出し', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    await delMsg.open(s)
+    await connect()
+    await s.vp.setNarrow(true)
+    answerChanged({ ...mk(4, taro), ...full, body: '', deleted: true, change_seq: 1 })
+    await waitFor(() => expect(screen.queryAllByText('自分の本文')).toHaveLength(0))
+    expect(screen.getByRole('alertdialog').closest('[hidden]')).toBeNull()
+    await s.user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(threadHeading()).toHaveFocus()
+  })
+
+  for (const w of WINS) {
+    it(`${w.name} × 狭めたあと、ログインが切れた・退出になった：閉じて、その画面へ。後ろは押せる`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      await connect()
+      await s.vp.setNarrow(true)
+      s.mw.kickAndNotify()
+      await expectExitScreen()
+      expect(w.dialog()).toBeNull()
+      expect(inertLeft()).toBe(0)
+    })
+  }
+
+  for (const w of WINS.slice(0, 3)) {
+    it(`${w.name} × 狭めたあと、開いているチャンネルが消された：閉じて、全員のチャンネルへ。後ろは押せる`, async () => {
+      const s = await w.start()
+      const id = w.name === 'メンバーの窓' ? 11 : 8
+      await w.open(s)
+      await connect()
+      await s.vp.setNarrow(true)
+      s.mw.deleteChannelAndNotify(id)
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(inertLeft()).toBe(0)
+      await waitFor(() => expect(focusIsInside()).toBe(true))
+      expect(document.activeElement?.closest('[hidden]')).toBeNull()
+    })
+  }
+
+  it('「DM を始める」の窓 × サーバーの応答を待つ間に狭める・失敗：窓は見えたまま、理由が窓の中に見える', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    const g = gate()
+    s.mw.w.overrides['POST /api/workspaces/3/dms'] = async () => {
+      await g.promise
+      return json(500, { code: 'internal', message: 'x' })
+    }
+    const dialog = await openDmDialog(s)
+    await s.user.click(await within(dialog).findByRole('button', { name: /鈴木 次郎/ }))
+    await s.vp.setNarrow(true)
+    expect(dialog.isConnected && dialog.closest('[hidden]') === null).toBe(true)
+    g.open()
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+  })
+
+  it('メンバーの窓 × サーバーの応答を待つ間に狭める：窓は見えたまま、「招待しました」が窓の中に見える', async () => {
+    const s = await wideWithThread('/w/3/c/11?thread=2', withSecretThread)
+    const g = gate()
+    s.mw.w.overrides['POST /api/workspaces/3/conversations/11/members'] = async () => {
+      await g.promise
+      return new Response(null, { status: 204 })
+    }
+    await membersWin.open(s)
+    const dialog = screen.getByRole('dialog', { name: MEMBERS_DIALOG })
+    await s.user.click(await within(dialog).findByRole('button', { name: /^招待する/ }))
+    await s.vp.setNarrow(true)
+    expect(dialog.closest('[hidden]')).toBeNull()
+    g.open()
+    expect(await within(dialog).findByText(/を招待しました。/)).toBeInTheDocument()
+  })
+
+  it('4.11（Q-606）：マウスで押して出た操作が下に隠れるとき、その列だけが、見える所まで動かす', async () => {
+    begin('/w/3/c/8?thread=2')
+    const text = await screen.findByText('返信2')
+    const row = text.closest('.msg') as HTMLElement
+    const box = row.querySelector('.msg-actions') as HTMLElement
+    // テストの環境は配置を計算しないので、この行の操作が、一覧の下の端（500）をまたいで出る形を置く。
+    Object.defineProperty(box, 'offsetHeight', { configurable: true, get: () => (row.contains(document.activeElement) ? 92 : 0) })
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({ top: 450, bottom: 542 } as DOMRect)
+    vi.spyOn(row.closest('.ws-messages') as HTMLElement, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 500 } as DOMRect)
+    const moved: Element[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      moved.push(this)
+    })
+    const mouse = { pointerType: 'mouse', pointerId: 1, isPrimary: true, bubbles: true }
+    fireEvent.pointerDown(row, mouse)
+    act(() => row.focus())
+    fireEvent.pointerUp(row, mouse)
+    fireEvent.click(row)
+    expect(moved.filter((el) => el === box)).toHaveLength(0)
+    await waitFor(() => expect(moved.filter((el) => el === box)).toHaveLength(1), { timeout: 3000 })
+  })
+
+  it('名前の札 × 狭める：列と一緒に隠れ、広げるとまた出る。隠れている間にほかを押したら、閉じる', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    await s.user.click(inMain().getAllByRole('button', { name: /さんの札を開く/ })[0] as HTMLElement)
+    await waitFor(() => expect(document.querySelectorAll('.member-card')).toHaveLength(1))
+    await s.vp.setNarrow(true)
+    expect(document.querySelector('.member-card')?.closest('[hidden]')).not.toBeNull()
+    await s.vp.setNarrow(false)
+    expect(document.querySelectorAll('.member-card')).toHaveLength(1)
+    await s.vp.setNarrow(true)
+    await s.user.click(screen.getByRole('textbox', { name: '返信' }))
+    await waitFor(() => expect(document.querySelectorAll('.member-card')).toHaveLength(0))
+  })
+
+  it('本流の @ の候補 × 狭める：フォーカスが見出しへ移るので閉じる。打った文は残る', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    await s.user.type(inMain().getByRole('textbox', { name: 'メッセージ' }), '@')
+    await waitFor(() => expect(screen.queryAllByRole('listbox')).toHaveLength(1))
+    await s.vp.setNarrow(true)
+    await waitFor(() => expect(screen.queryAllByRole('listbox', { hidden: true })).toHaveLength(0))
+    expect(threadHeading()).toHaveFocus()
+    await s.vp.setNarrow(false)
+    expect(inMain().getByRole('textbox', { name: 'メッセージ' })).toHaveValue('@')
+  })
+
+  it('削除の窓 × 狭めて削除に失敗した：窓は残り、理由が窓の中に見える', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    s.mw.w.overrides['POST /api/workspaces/3/conversations/8/messages/4/delete'] = () => json(500, { code: 'internal', message: 'x' })
+    await delMsg.open(s)
+    await s.vp.setNarrow(true)
+    await s.user.click(screen.getByRole('button', { name: '削除する' }))
+    const why = await within(screen.getByRole('alertdialog')).findByText('削除できませんでした。少ししてから、もう一度試してください。')
+    expect(why.closest('[hidden]')).toBeNull()
+  })
+
+  for (const p of [
+    { name: '入力欄の絵文字の部品', open: async (s: Scene) => s.user.click(inMain().getByRole('button', { name: '絵文字を入れる' })) },
+    {
+      name: 'リアクションの絵文字の部品',
+      open: async (s: Scene) => {
+        const row = await myMessageRow(s)
+        await s.user.click(within(row).getByRole('button', { name: 'リアクションを付ける' }))
+      },
+    },
+  ]) {
+    it(`${p.name} × 狭める：閉じて、フォーカスはスレッドの見出し。広げ直しても出ない`, async () => {
+      const s = await wideWithThread('/w/3/c/8?thread=2')
+      await p.open(s)
+      await screen.findByRole('dialog', { name: '絵文字を選ぶ' })
+      await s.vp.setNarrow(true)
+      expect(screen.queryByRole('dialog', { name: '絵文字を選ぶ' })).toBeNull()
+      expect(threadHeading()).toHaveFocus()
+      await s.vp.setNarrow(false)
+      expect(screen.queryByRole('dialog', { name: '絵文字を選ぶ' })).toBeNull()
+    })
+  }
+
+  it('入力欄の絵文字の部品 × 列が見えたまま外を押して閉じた：今までどおり入力欄へ戻す（見出しへ横取りしない）', async () => {
+    await wideWithThread('/w/3/c/8?thread=2').then(async (s) => {
+      await s.user.click(inMain().getByRole('button', { name: '絵文字を入れる' }))
+    })
+    await screen.findByRole('dialog', { name: '絵文字を選ぶ' })
+    const list = document.querySelector<HTMLElement>('.ws-main .ws-messages') as HTMLElement
+    fireEvent.pointerDown(list, { pointerType: 'mouse', pointerId: 1, isPrimary: true, bubbles: true })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '絵文字を選ぶ' })).toBeNull())
+    fireEvent.pointerUp(list, { pointerType: 'mouse', pointerId: 1, isPrimary: true, bubbles: true })
+    await waitFor(() => expect(inMain().getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
+  })
+
+  it('スレッドの列の絵文字の部品 × 狭める：開いた列は見えているので、開いたまま', async () => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    await s.user.click(within(document.querySelector<HTMLElement>('.ws-thread') as HTMLElement).getByRole('button', { name: '絵文字を入れる' }))
+    await screen.findByRole('dialog', { name: '絵文字を選ぶ' })
+    await s.vp.setNarrow(true)
+    expect(screen.getByRole('dialog', { name: '絵文字を選ぶ' })).toBeInTheDocument()
+  })
+
+  it('ログアウトの確かめ × 狭めて一覧の列が隠れる：一緒に隠れ、一覧へ戻るとまた出る', async () => {
+    const s = begin('/w/3/c/8', { narrow: false })
+    s.mw.sendHandler = () => json(500, { code: 'internal', message: 'x' })
+    await s.user.type(await screen.findByRole('textbox', { name: 'メッセージ' }), '送れない文')
+    await s.user.click(screen.getByRole('button', { name: '送信' }))
+    await screen.findByText(/送れませんでした/)
+    await s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
+    await screen.findByText(LOGOUT_TEXT)
+    await s.vp.setNarrow(true)
+    expect(screen.getByText(LOGOUT_TEXT).closest('[hidden]')).not.toBeNull()
+    await waitFor(() => expect(focusIsInside()).toBe(true))
+    await s.user.click(screen.getByRole('button', { name: '一覧へ戻る' }))
+    await waitFor(() => expect(screen.getByText(LOGOUT_TEXT).closest('[hidden]')).toBeNull())
+  })
+
+  for (const w of [WINS[1] as Win, WINS[3] as Win]) {
+    it(`${w.name}：窓の中の文字を押しても、フォーカスは窓に残り、Esc が効く`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      const dialog = w.dialog() as HTMLElement
+      // 見出しは自分でフォーカスを受けるので、窓の余白（文字の間）を押す。
+      await s.user.click(dialog)
+      expect(dialog.contains(document.activeElement)).toBe(true)
+      await s.user.keyboard('{Escape}')
+      await waitFor(() => expect(w.dialog()).toBeNull())
+    })
+
+    it(`${w.name}：暗い幕を押した：閉じる。既定の動き（フォーカスを外す）は止める`, async () => {
+      const s = await w.start()
+      await w.open(s)
+      const backdrop = (w.dialog() as HTMLElement).closest('.dialog-backdrop') as HTMLElement
+      expect(fireEvent.mouseDown(backdrop)).toBe(false)
+      await waitFor(() => expect(w.dialog()).toBeNull())
+      expect(focusIsInside()).toBe(true)
+    })
+  }
+})

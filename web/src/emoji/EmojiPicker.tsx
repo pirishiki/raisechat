@@ -17,6 +17,7 @@ import { isComposingKey } from '../lib/composing.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
+import { useOpenerHiddenRescue } from '../lib/useOpenerHiddenRescue.ts'
 
 // 絵文字を選ぶ部品（画面設計書の「小さい部品」の「絵文字を選ぶ部品」、要件定義書の Q-139）。
 //
@@ -109,6 +110,8 @@ export function EmojiPicker({
     onPickRef.current = onPick
   })
 
+  // 閉じたとき、開いた所のある列が隠れていたら、フォーカスは今出ている画面の見出しへ（4.12・Q-605）。
+  useOpenerHiddenRescue(() => anchor)
   // 画面ごと移ったら閉じる（U-05 ④）。
   useCloseOnMove(() => onCloseRef.current('move'))
 

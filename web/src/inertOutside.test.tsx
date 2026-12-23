@@ -1,7 +1,8 @@
 /* oxlint-disable react/only-export-components */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render as plainRender, screen } from '@testing-library/react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
+import { MemoryRouter } from 'react-router'
 import { useInertOutside } from './lib/useInertOutside.ts'
 import userEvent from '@testing-library/user-event'
 import { allowInertBreak, finishInertWatch, inertLeft, reachableOutside, startInertWatch } from './test/inertWatch.ts'
@@ -9,6 +10,9 @@ import { allowInertBreak, finishInertWatch, inertLeft, reachableOutside, startIn
 // 後ろを暗くした窓を開いている間、窓のほかの画面を inert にする部品 useInertOutside のテスト（U-05 ⑥・Q-336）。
 // 4 つの窓（削除の窓・メンバーの窓・「DM を始める」の窓・画像を大きく見る幕）の画面のテストは、それぞれのファイルにある。
 // ここでは、部品だけで決まること（あとから足された要素・窓の上の窓・閉じたら残さない）を見る。
+
+// 部品は「画面ごと移ったか」を見るので、ルーターの中で出す。
+const render = (ui: ReactNode) => plainRender(ui, { wrapper: MemoryRouter })
 
 function Dialog({ name, children }: { name: string; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)

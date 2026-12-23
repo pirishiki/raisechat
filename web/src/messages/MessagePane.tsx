@@ -33,6 +33,7 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useLongPress } from '../lib/longPress.ts'
+import { watchActionsShown } from '../lib/pressHold.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -2553,6 +2554,12 @@ export function MessagePane({
     setPicker({ messageId, anchor })
   }
 
+  // 幅を狭めて、この列がスレッドの列の後ろに隠れたら、絵文字の部品を閉じる（画面設計書 4.12・Q-605）。
+  // 部品は列の外（body の直下）に出ているので、残すと、見えていないメッセージに付けることになる。
+  if (concealed && picker !== null) {
+    setPicker(null)
+  }
+
   // 部品で選んだ（emoji）・閉じた（emoji は null。reason は閉じた理由）。フォーカスの行き先は F-17「押したものが消えるとき」。
   function closePicker(emoji: string | null, reason: PickerCloseReason) {
     const current = picker
@@ -2814,6 +2821,16 @@ export function MessagePane({
       keepViewRef.current?.reveal(box)
     }
   }, [activeId, pressCount])
+  // スマホの幅でマウスで押して出た操作が、見える範囲の下に隠れるときも、同じように動かす（4.11・Q-606）。
+  useEffect(
+    () =>
+      watchActionsShown((box) => {
+        if (listRef.current?.contains(box) === true && typeof box.scrollIntoView === 'function') {
+          keepViewRef.current?.reveal(box)
+        }
+      }),
+    [],
+  )
   useLayoutEffect(() => {
     if (!revealTipRef.current || tip === null) {
       return
@@ -4147,6 +4164,7 @@ export function MessagePane({
       {canWrite && joined && !dmPartnerGone && (
         <Composer
           formRef={composerRef}
+          concealed={concealed}
           inputRef={inputRef}
           // 読み上げの名前と、空のときに薄く出す文（S-05。スレッドの列では「返信」「返信を書く」）。
           label={threadMode ? '返信' : 'メッセージ'}
@@ -4374,6 +4392,7 @@ type ComposerMention = {
 // 送る処理と状態は、外側（MessagePane）が持つ。ここは、出すだけ。
 function Composer({
   formRef,
+  concealed,
   inputRef,
   label,
   placeholder,
@@ -4395,6 +4414,8 @@ function Composer({
   mention: ComposerMention
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   formRef: (node: HTMLElement | null) => void
+  // この列が、スレッドの列の後ろに隠れているか（スマホの幅）。
+  concealed: boolean
   inputRef: RefObject<HTMLTextAreaElement | null>
   // 入力欄の読み上げの名前と、空のときに薄く出す文。
   label: string
@@ -4426,6 +4447,10 @@ function Composer({
   const drop = useAttachDrop(attachTarget, attachSlot, locked, setDragging)
   // 入力欄の絵文字のボタン（S-05。Q-147）。開いている部品の置き場（押したボタン）。
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null)
+  // 列が隠れたら閉じる（リアクションの部品と同じ。残すと、見えていない入力欄に入る。Q-605）。
+  if (concealed && emojiAnchor !== null) {
+    setEmojiAnchor(null)
+  }
   // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
   const caretRef = useRef<number | null>(null)
   // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったとき（Q-335）。

@@ -57,6 +57,11 @@ function containerOf(el: Element): Element | null {
   return node
 }
 
+// body の直下に描く窓（閉じると入れ物ごと消えるので、「テストが画面を消した」とは数えない）。
+// 絵文字を選ぶ部品は入れない：外を押して閉じたときは、離すまでの間フォーカスがないのが決めた動きで（emoji/pickerClose.ts）、
+// 置いたまま終わるテストを迷子と数えてしまう。部品を閉じたあとの行き先は、narrowWindow.test.tsx と S-05 のテストがじかに確かめる。
+const PORTALS = '.dialog-backdrop, .lightbox'
+
 // 見つけた迷子の説明。
 let found: string[] = []
 // このテストで見張りを外した理由（外していなければ null）。
@@ -80,7 +85,7 @@ function record(when: string): void {
   }
   if (isLost() && lastFocused !== null) {
     // テストが自分で画面を消した（入れ物が空・外れた）。数えない。
-    const unmounted = lastContainer !== null && (!lastContainer.isConnected || lastContainer.childElementCount === 0)
+    const unmounted = lastContainer !== null && (!lastContainer.isConnected || lastContainer.childElementCount === 0) && !lastContainer.matches(PORTALS)
     // ページの種類が変わった。数えない。
     const pageChanged = pageChangedSinceFocus || pageKind() !== lastPage
     if (unmounted || pageChanged) {
