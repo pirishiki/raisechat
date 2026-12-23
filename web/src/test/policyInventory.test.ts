@@ -34,6 +34,8 @@ export const NOT_STORAGE_KEYS: Record<string, string> = {
   'raisechat:local-message-changes': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:outbox': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:workspaces-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'raisechat:edit-gone': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'raisechat:edit-save': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:invite-create-key:probe': '書けるかを試して、すぐ消す鍵（中身は何も残らない）',
 }
 

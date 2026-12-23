@@ -6,6 +6,7 @@ import type { Message } from '../api/messages.ts'
 import { REFRESH_MAX_IDS, refreshSearchHits, searchMessages, searchQuery, type SearchConditions, type SearchHit } from '../api/search.ts'
 import type { Conversation, DmItem } from '../api/workspaces.ts'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
+import { isComposingKey } from '../lib/composing.ts'
 import { mentionsMe } from '../lib/mentions.ts'
 import { carryFromList } from '../lib/narrow.ts'
 import { formatDateLine, formatTime } from '../lib/messageRows.ts'
@@ -671,8 +672,8 @@ export function SearchPane({
     navigate(path, { replace, state: replace ? carryFromList(location.state, state) : state })
   }
   const onQKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // 日本語の変換を確定する Enter では探さない（G2。isComposing が付かないブラウザのために 229 も見る）。
-    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+    // 日本語の変換を確定する Enter では探さない（G2）。
+    if (event.key === 'Enter' && isComposingKey(event)) {
       event.preventDefault()
     }
   }
