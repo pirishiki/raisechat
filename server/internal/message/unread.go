@@ -21,7 +21,8 @@ type UnreadConversation struct {
 	Kind string
 	// Count は、未読の数（UnreadCountLimit で止まる）。0 なら未読なし。
 	Count int
-	// MentionCount は、自分宛てのメンションの数（チャンネルだけ。DM は 0。UnreadCountLimit で止まる。F-42「数え方」）。
+	// MentionCount は、自分宛てのメンションの数（UnreadCountLimit で止まる。F-42「数え方」）。
+	// DM では、Count に入らないもの（関わっていないスレッドの返信のメンション）だけを数える（Q-176）。
 	// 関わっていないスレッドの返信のメンションも入るので、Count が 0 でも 1 以上のことがある（Q-167）。
 	MentionCount int
 	// ReadSeq は、自分の「どこまで読んだか」。
@@ -65,54 +66,63 @@ func (s *Service) Unread(ctx context.Context, userID int64) ([]UnreadWorkspace, 
 	// 返信の数の 2 乗の重さになる（PR 前のレビューで見つかった）。replied は会話によらない 1 つの表なので、
 	// MATERIALIZED と書いて、DB に 1 回だけ作らせて全部の会話で使い回す（2 か所から使うので、書かなくても
 	// 今の DB は 1 回だけ作るが、DB の版で決め方が変わっても、使う所ごとに作り直さないよう、はっきり書く）。
+	//
+	// DB が選ぶ進め方（計画）をそろえるための書き方（L-91。DB 設計書の「未読の出し方」）：
+	//   - unread も MATERIALIZED にする。書かないと、DB は unread をワークスペースとのつなぎの中へ移すことがあり、
+	//     入っているワークスペースの数だけ、全部の会話の未読を数え直す
+	//   - 見る人は (SELECT $1::bigint) と書き、上限は引数でなく定数を文に書く。$1 のままだと、DB は値を見た見積もりの
+	//     ほうが安いと考えて、読むたびに計画を立て直す
+	//   - 会話を、入っているワークスペースのものだけにしぼるのは、ws とのつなぎ（JOIN）でなく = ANY (ARRAY(…)) で書く。
+	//     つなぎだと、ワークスペースごとに会話を探し直す計画を、DB が選べてしまう
+	// 変えるときは unread_plan_test.go（計算が 1 回だけか・計画を使い回すか・文の形）を通す。
 	rows, err := s.pool.Query(ctx,
-		`WITH replied AS MATERIALIZED (
-		   SELECT DISTINCT parent_id FROM messages WHERE user_id = $1 AND parent_id IS NOT NULL
+		fmt.Sprintf(`WITH replied AS MATERIALIZED (
+		   SELECT DISTINCT parent_id FROM messages WHERE user_id = (SELECT $1::bigint) AND parent_id IS NOT NULL
 		 ),
 		 ws AS (
-		   SELECT workspace_id FROM workspace_members WHERE user_id = $1 AND status = 'active'
+		   SELECT workspace_id FROM workspace_members WHERE user_id = (SELECT $1::bigint) AND status = 'active'
 		 ),
-		 unread AS (
+		 unread AS MATERIALIZED (
 		   SELECT c.workspace_id, cm.conversation_id, c.kind, cm.last_read_seq, c.last_seq, u.n AS un, mc.n AS mn
 		     FROM conversation_members cm
 		     JOIN conversations c ON c.id = cm.conversation_id AND c.deleted_at IS NULL
-		     JOIN ws ON ws.workspace_id = c.workspace_id
 		     CROSS JOIN LATERAL (
 		       SELECT count(*)::int AS n FROM (
 		         SELECT 1 FROM messages m
 		          WHERE m.conversation_id = cm.conversation_id
 		            AND m.seq > cm.last_read_seq
-		            AND m.user_id <> $1
+		            AND m.user_id <> (SELECT $1::bigint)
 		            AND m.deleted_at IS NULL
 		            AND (m.parent_id IS NULL
-		                 OR EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = $1)
+		                 OR EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = (SELECT $1::bigint))
 		                 OR m.parent_id IN (SELECT parent_id FROM replied))
-		          LIMIT $2
+		          LIMIT %[1]d
 		       ) x
 		     ) u
 		     CROSS JOIN LATERAL (
 		       SELECT count(*)::int AS n FROM (
 		         SELECT 1 FROM mentions mn
 		           JOIN messages m ON m.id = mn.message_id
-		          WHERE mn.user_id = $1
+		          WHERE mn.user_id = (SELECT $1::bigint)
 		            AND (c.kind = 'channel'
 		                 OR (m.parent_id IS NOT NULL
-		                     AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = $1)
+		                     AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = m.parent_id AND p.user_id = (SELECT $1::bigint))
 		                     AND m.parent_id NOT IN (SELECT parent_id FROM replied)))
 		            AND mn.conversation_id = cm.conversation_id
 		            AND mn.seq > cm.last_read_seq
-		            AND m.user_id <> $1
+		            AND m.user_id <> (SELECT $1::bigint)
 		            AND m.deleted_at IS NULL
-		          LIMIT $2
+		          LIMIT %[1]d
 		       ) x
 		     ) mc
-		    WHERE cm.user_id = $1 AND c.last_seq > cm.last_read_seq AND (u.n > 0 OR mc.n > 0)
+		    WHERE c.workspace_id = ANY (ARRAY(SELECT workspace_id FROM ws))
+		      AND cm.user_id = (SELECT $1::bigint) AND c.last_seq > cm.last_read_seq AND (u.n > 0 OR mc.n > 0)
 		 )
 		 SELECT ws.workspace_id, unread.conversation_id, unread.kind, unread.last_read_seq, unread.last_seq, unread.un, unread.mn
 		   FROM ws
 		   LEFT JOIN unread ON unread.workspace_id = ws.workspace_id
-		  ORDER BY ws.workspace_id, unread.conversation_id`,
-		userID, UnreadCountLimit)
+		  ORDER BY ws.workspace_id, unread.conversation_id`, UnreadCountLimit),
+		userID)
 	if err != nil {
 		return nil, fmt.Errorf("未読を数えられません: %w", err)
 	}

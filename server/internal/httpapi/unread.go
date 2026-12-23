@@ -14,7 +14,8 @@ type unreadConversationResponse struct {
 	Kind string `json:"kind"`
 	// 未読の数（100 で止まる。Q-158）。未読もメンションもない会話は、返事に入れない。
 	Count int `json:"count"`
-	// 自分宛てのメンションの数（チャンネルだけ。100 で止まる。F-42）。未読が 0 でも 1 以上のことがある（Q-167）。
+	// 自分宛てのメンションの数（100 で止まる。F-42）。未読が 0 でも 1 以上のことがある（Q-167）。
+	// DM では、count に入らないもの（関わっていないスレッドの返信のメンション）だけ（Q-176）。
 	MentionCount int   `json:"mention_count"`
 	ReadSeq      int64 `json:"read_seq"`
 	LastSeq      int64 `json:"last_seq"`
