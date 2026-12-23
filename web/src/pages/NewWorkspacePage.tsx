@@ -8,7 +8,8 @@ import type { User } from '../api/auth.ts'
 import { createWorkspace } from '../api/workspaces.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
-import { draftKeyName, draftName, newClientKey, readDraft, settleDraft, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
+import { createKeysName, dropCreateKey, takeCreateKey } from '../lib/createKeys.ts'
+import { clearDraft, draftKeyName, draftName, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
@@ -22,11 +23,11 @@ const SENDING = 'create-workspace'
 export function NewWorkspacePage({ user }: { user: User }) {
   const { state: list, add } = useWorkspaces()
   const navigate = useNavigate()
-  // 作りかけ（入れた名前と、名前ごとの送信の合言葉）。タブの中の覚えを、そのまま映す（この部品は写しを持たない。Q-547）。
+  // 作りかけ（入れた名前）。タブの中の覚えを、そのまま映す（この部品は写しを持たない。Q-547）。
   // だから、離れて戻っても・ログインし直しても・読み込み直しても、同じ中身が出る。
   // 合言葉：同じ名前で送り直すときは、同じ合言葉を使う。「送ったのに応答が届かなかった」あとのやり直しで、
   // サーバーが 2 つ目を作らない（C-04）。名前を変えたときは、別の送信として、別の合言葉にする。
-  const { name } = useDraft(user.id)
+  const name = useDraft(user.id)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
@@ -41,13 +42,13 @@ export function NewWorkspacePage({ user }: { user: User }) {
   // 作りかけを、タブの中に覚えられるか。
   // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「応答が届かないうちに読み込み直してやり直す」と
   // 合言葉が変わり、同じ名前のワークスペースが 2 つできる。黙ってそうならないように、先に知らせを出す。
-  const canRemember = useCanRemember(draftName(user.id))
+  const canRemember = useCanRemember(draftName(user.id), createKeysName(user.id))
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     if (isSending(user.id, SENDING)) {
       return
     }
-    writeDraft(user.id, { name: event.target.value, keys: readDraft(user.id).keys })
+    writeDraft(user.id, event.target.value)
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -60,12 +61,15 @@ export function NewWorkspacePage({ user }: { user: User }) {
 
     // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const keyName = draftKeyName(name)
-    const { keys } = readDraft(user.id)
-    const clientKey = keys.get(keyName) ?? newClientKey()
-    writeDraft(user.id, { name, keys: keys.set(keyName, clientKey) })
+    const clientKey = takeCreateKey(user.id, SENDING, keyName)
     const finishSending = beginSending(user.id, SENDING)
     // 応答のあとの片づけ。待つ間は入り直しても打てない（Q-549）ので、覚えてあるのは、送ったものか、ログアウトで消えて空のどちらか。
-    const settle = (made: boolean) => settleDraft(user.id, keyName, made)
+    const settle = (made: boolean) => {
+      dropCreateKey(user.id, clientKey)
+      if (made) {
+        clearDraft(user.id)
+      }
+    }
 
     // 押した時と同じ場所に、まだいるか（U-02・Q-306。離れたあとに届いた返事で、画面を動かさない）。
     const stillHere = takeTicket()

@@ -373,6 +373,31 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
     expect(s.sent()[1]?.name).toBe('b')
   })
 
+  it.each([
+    ['読み込み直さない', false],
+    ['読み込み直す', true],
+  ])('結果が分からないまま入り直して（%s）、同じ名前で押し直す：同じ合言葉で送る（2 つ目を作らない。Q-550）', async (_n, again) => {
+    const user = userEvent.setup()
+    const s = start(page.call, { 'POST /api/logout': () => new Response(null, { status: 204 }), 'POST /api/login': () => json(200, { user: taro }) })
+    await openPage(page)
+    await press(user, page, 'a')
+    await leave()
+    await relogin(user)
+    if (again) {
+      await reload(page)
+    } else {
+      await s.answer(0, null)
+      await comeBack(page)
+    }
+    await press(user, page, 'a')
+    expect(s.sent()[1]?.client_key).toBe(s.sent()[0]?.client_key)
+    // 結果が分かったら捨てる：次に同じ名前で作るのは、別の送信。
+    await s.answer(1, page.made())
+    await comeBack(page)
+    await press(user, page, 'a')
+    expect(s.sent()[2]?.client_key).not.toBe(s.sent()[1]?.client_key)
+  })
+
   it('待つ間に、別の人が入り直す：前の人の応答を待たずに打てる', async () => {
     const user = userEvent.setup()
     start(page.call, { 'POST /api/logout': () => new Response(null, { status: 204 }), 'POST /api/login': () => json(200, { user: { ...taro, id: 2, login_id: 'hanako' } }) })
@@ -541,6 +566,25 @@ describe('同じ形のほかの画面（Q-548）', () => {
     await screen.findByText('このユーザー ID は使われています')
     await user.type(id, '2')
     expect(id).toHaveValue('taro2')
+  })
+
+  it('招待リンク：結果が分からないまま入り直して押し直しても、同じ合言葉で送る（2 本作らない。Q-550）', async () => {
+    const user = userEvent.setup()
+    const s = start('POST /api/workspaces/3/invites', {
+      'GET /api/workspaces/3/invites': () => json(200, { invites: [] }),
+      'POST /api/logout': () => new Response(null, { status: 204 }),
+      'POST /api/login': () => json(200, { user: taro }),
+    })
+    await openPage(CHANNEL)
+    const invites = () => within(screen.getByRole('region', { name: '招待リンク' }))
+    await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
+    await leave()
+    await relogin(user)
+    await s.answer(0, null)
+    await comeBack(CHANNEL)
+    await user.click(await invites().findByRole('button', { name: '新しいリンクを作る' }))
+    await waitFor(() => expect(s.sent()).toHaveLength(2))
+    expect(s.sent()[1]?.client_key).toBe(s.sent()[0]?.client_key)
   })
 
   it('招待リンク：離れて戻ったあとに作れたら、一覧を読み直し、次は新しい合言葉で送る', async () => {

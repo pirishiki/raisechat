@@ -9,7 +9,7 @@ import { isClosed, logoutCount, noteWritten } from './tabGuard.ts'
 //   - sessionStorage に書けないブラウザ（入れ物がいっぱい・設定で止めている）でも、ページを開いている間は覚えておく。
 //     そうしないと、離れて戻っただけで合言葉が変わり、同じものが 2 つできる。
 
-type Kept = { userId: number; raw: string; n: number }
+type Kept = { userId: number; raw: string; n: number; survivesLogout: boolean }
 // 書けなかったときの控え（ページの中だけ。読み込み直すと消える）。n は、書いたときのログアウトの回数。
 const kept = new Map<string, Kept>()
 const listeners = new Set<() => void>()
@@ -38,10 +38,12 @@ export function readTab(name: string): string | null {
 }
 
 // 書く。sessionStorage に書けたら true、ページの中にしか覚えられなかったら false。
-export function writeTab(userId: number, name: string, raw: string): boolean {
+// survivesLogout：ログアウトしても消さないもの（結果の分からない「作る」の合言葉。createKeys.ts・Q-550）。
+// ログアウトのあとに届いた応答でも書き直し、「書いたときの回数」は付けない。
+export function writeTab(userId: number, name: string, raw: string, { survivesLogout = false } = {}): boolean {
   // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
-  if (isClosed(userId)) {
+  if (!survivesLogout && isClosed(userId)) {
     return true
   }
   // 本体と、「書いたときのログアウトの回数」（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）の、
@@ -53,7 +55,7 @@ export function writeTab(userId: number, name: string, raw: string): boolean {
     } catch {
       return false
     }
-    return noteWritten(userId, name) || logoutCount(userId) === 0
+    return survivesLogout || noteWritten(userId, name) || logoutCount(userId) === 0
   }
   const drop = () => {
     try {
@@ -74,7 +76,7 @@ export function writeTab(userId: number, name: string, raw: string): boolean {
     // それでも書けないときも、古い分は残さない：読み込み直したあとに、もう作れた名前と使い終わった合言葉が戻ると、
     // 「作る」を押しても、前に作ったものが開くだけになる。
     drop()
-    kept.set(name, { userId, raw, n: logoutCount(userId) })
+    kept.set(name, { userId, raw, n: logoutCount(userId), survivesLogout })
   }
   notify()
   return stored
@@ -95,7 +97,7 @@ export function removeTab(name: string): void {
 export function forgetTabCopies(userId: number, olderThan?: number): boolean {
   let removed = false
   for (const [name, copy] of [...kept]) {
-    if (copy.userId === userId && (olderThan === undefined || copy.n < olderThan)) {
+    if (copy.userId === userId && !copy.survivesLogout && (olderThan === undefined || copy.n < olderThan)) {
       kept.delete(name)
       removed = true
     }
@@ -138,10 +140,10 @@ export function canRememberInTab(): boolean {
   }
 }
 
-// 画面に「覚えておけません」を出すかどうか：開いたときに書けるかを確かめ、そのあとは、この名前の分が書けたかで見直す。
-export function useCanRemember(name: string): boolean {
+// 画面に「覚えておけません」を出すかどうか：開いたときに書けるかを確かめ、そのあとは、この画面が使う名前（names）の分が書けたかで見直す。
+export function useCanRemember(...names: string[]): boolean {
   const [atOpen] = useState(canRememberInTab)
-  const onlyInPage = useSyncExternalStore(subscribe, () => kept.has(name))
+  const onlyInPage = useSyncExternalStore(subscribe, () => names.some((name) => kept.has(name)))
   return atOpen && !onlyInPage
 }
 

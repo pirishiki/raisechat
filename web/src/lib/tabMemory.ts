@@ -29,7 +29,6 @@ export const USER_KEY_KINDS = [
   'new-channel-draft',
   'channel-notices',
   'known-channels',
-  'invite-create-key',
   // 見たことのあるワークスペースの名前（かたまり 17 の退出の画面で使う。lib/leftDrafts.ts）。
   'known-workspaces',
   // 検索の結果の覚え（「戻る」で戻すため。プライベートチャンネルや DM の本文が入る。search/searchMemory.ts・S-06）。
@@ -47,6 +46,8 @@ export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'last-place': 'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）',
   'invite-auto-join': '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す',
   'invite-expired': 'S-03 でログインが切れたことの覚え（lib/invite.ts・Q-308・Q-327）。ログインしていない人の画面の出し方で、誰のものでもない（中身はリンクの文字と切れ方だけ）。ログインし直したら S-03 が消す',
+  'create-keys':
+    '結果の分からない「作る」の合言葉（lib/createKeys.ts）。消すと、入り直してからのやり直しで 2 つできるので、ログアウトでは消さない（Q-550）。入れた文字は、そのままは置かない',
   'tab-probe': '書けるかを試して、すぐ消す（lib/tabStore.ts）',
   written: 'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す',
   'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',

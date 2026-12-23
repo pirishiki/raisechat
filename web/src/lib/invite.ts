@@ -1,10 +1,8 @@
 // 招待リンク（F-24・F-31）で、いくつもの画面が使う小さな部品。
 
 import { INVITE_TOKEN_PATTERN } from '../api/invites.ts'
-import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { safeNext } from './next.ts'
 import { logoutCount } from './tabGuard.ts'
-import { readTab, removeTab, writeTab } from './tabStore.ts'
 
 // 使えないリンクのときに出す文（機能定義書の F-24・F-31）。
 export const INVITE_UNUSABLE_MESSAGE = 'この招待リンクは使えません。オーナーに新しいリンクをもらってください。'
@@ -212,34 +210,6 @@ export function clearAutoJoin(token: string, userId: number): void {
     window.sessionStorage.removeItem(AUTO_JOIN_KEY)
   } catch {
     // 消せなくても、印は、リンクと人が合い、置いてから 5 分以内のときにしか使われない。
-  }
-}
-
-// ---- 「新しいリンクを作る」の合言葉（C-04） ----
-//
-// 送ったのに返事が届かず、画面を読み込み直してからやり直したときも、同じ合言葉を使うために、
-// 返事が来るまで、このタブの中に覚える（合言葉が変わると、サーバーは別の送信と見て、リンクが 2 つできる）。
-// 人ごと・ワークスペースごとに分ける。
-
-export function pendingKeyName(userId: number, workspaceId: number): string {
-  return `raisechat:invite-create-key:${userId}:${workspaceId}`
-}
-
-export function readPendingCreateKey(userId: number, workspaceId: number): string | null {
-  const raw = readTab(pendingKeyName(userId, workspaceId))
-  return raw !== null && CLIENT_KEY_PATTERN.test(raw) ? raw : null
-}
-
-// 合言葉を覚える。タブの中に書けないときは、ページを開いている間だけ覚えて、false を返す（tabStore.ts）。
-export function writePendingCreateKey(userId: number, workspaceId: number, key: string): boolean {
-  return writeTab(userId, pendingKeyName(userId, workspaceId), key)
-}
-
-// 覚えてある合言葉が key のときだけ、消す（あとから覚えた別の合言葉を、前の送信の返事が消さないように）。
-export function clearPendingCreateKey(userId: number, workspaceId: number, key: string): void {
-  const name = pendingKeyName(userId, workspaceId)
-  if (readTab(name) === key) {
-    removeTab(name)
   }
 }
 
