@@ -42,14 +42,42 @@ const (
 var waveReadRows = []string{rowUnreadMsg, rowUnreadRead, rowPane, rowWorkspace, rowList, rowRoster, rowRead}
 
 // waveRows は、行ごとの数える入れ物。
-type waveRows struct{ t map[string]*Tally }
+// wait・answer は、t の速さに入った読みの内訳（L-88・Q-592）：待ち（知らせ → 打ち始め。わざとずらす分と、前の読みの終わりを待つ分）と、
+// 答え（打ち始め → 返事）。どの読みも「待ち＋答え＝速さ」で、数は t の成功と同じ。
+type waveRows struct{ t, wait, answer map[string]*Tally }
 
 func newWaveRows(start time.Time, warmup time.Duration) *waveRows {
-	r := &waveRows{t: map[string]*Tally{}}
+	r := &waveRows{t: map[string]*Tally{}, wait: map[string]*Tally{}, answer: map[string]*Tally{}}
 	for _, name := range waveReadRows {
 		r.t[name] = NewTally(start, warmup, okStatuses...)
+		r.wait[name] = NewTally(start, warmup, okStatuses...)
+		r.answer[name] = NewTally(start, warmup, okStatuses...)
 	}
 	return r
+}
+
+// split は、読み 1 回を待ちと答えに分けて数える。速さに入らない読み（知らせの時刻がない・期待しない返事）は数えない。
+// 温まりの間かは、行と同じく知らせの時刻（since）で決める（行と内訳で、入る読みがずれないように）。
+func (r *waveRows) split(row string, since, began, end time.Time, status int, err error) {
+	if since.IsZero() || !slices.Contains(okStatuses, status) {
+		return
+	}
+	r.wait[row].AddSince(since, since, began, status, err)
+	r.answer[row].AddSince(since, began, end, status, err)
+}
+
+// splitText は、行ごとの内訳の文（ミリ秒）。1 件もない行は出さない。
+func (r *waveRows) splitText() map[string]string {
+	out := map[string]string{}
+	for _, row := range waveReadRows {
+		w, a := r.wait[row].Summary(), r.answer[row].Summary()
+		if w.OK == 0 {
+			continue
+		}
+		out[row] = fmt.Sprintf("待ち 50%% %.1f・95%% %.1f／答え 50%% %.1f・95%% %.1f",
+			millis(w.P50), millis(w.P95), millis(a.P50), millis(a.P95))
+	}
+	return out
 }
 
 // discardRows は、準備の間の「捨てる入れ物」（どの返事も、温まりより前として数えない）。
@@ -485,7 +513,11 @@ func (wt *waveTabs) tally(row string, c context.Context, since, began, end time.
 		}
 		return
 	}
-	countS2Read(wt.rows.Load().t[row], &wt.aborted, stopped, since, began, end, status, err)
+	r := wt.rows.Load()
+	countS2Read(r.t[row], &wt.aborted, stopped, since, began, end, status, err)
+	if !stopped {
+		r.split(row, since, began, end, status, err)
+	}
 }
 
 // tallyLatest は、打ち直す形の読み 1 回を数える（表 B2）。counted は LatestTab が鍵の中で決めた「数える読みか」。
@@ -506,13 +538,15 @@ func (wt *waveTabs) tallyLatest(row string, c context.Context, counted bool, sin
 		}
 		return
 	}
-	t := wt.rows.Load().t[row]
+	r := wt.rows.Load()
+	t := r.t[row]
 	switch {
 	case stopped:
 		// 止める合図を先に見る（N3）。
 		wt.aborted.Add(1)
 	case counted:
 		countS2Read(t, &wt.aborted, false, since, began, end, status, err)
+		r.split(row, since, began, end, status, err)
 	case restarted:
 		// FX-取り消し：返事の前にやめた。
 		wt.restarts.Add(1)

@@ -5,7 +5,8 @@
 //   - ② 動いた SQL の見張り（Tracer）：テストのあいだ DB に送った SQL を見て、呼び出し元の関数で確かめる。
 //     文字列をどう組み立てても（つなぎ・定数・Sprintf・実行中に作る）、送った SQL そのものを見るので見つかる。
 //
-// どちらもすり抜けられるのは「わざと組み立てた SQL で、しかもテストが一度も通らない処理」だけ。
+// どちらもすり抜けられるのは「わざと組み立てた SQL で、しかもテストが一度も通らない処理」と、
+// 「一覧で許した関数が、わざと組み立てた別の SQL を送る」もの（② は関数ごとに許すため）だけ。
 // そこは決まり（表・列の名前を文字列の中で分けて書かない）と、PR 前のレビューで守る（Q-273）。
 // DB の権限で止める作り（アプリの利用者から表を読む権限を外す）は、一覧・宛先なども全部作り直しになるので採らない。
 package sqlwatch
@@ -24,6 +25,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/membership"
 )
 
 // words は、見張る語。workspaces は、URL の道（/api/workspaces）の形を除いて、どこにあっても当てる
@@ -47,8 +50,9 @@ func Count(s string) int {
 //   - N：その関数・定数の中で、見張りに当たる文字列の数（① が数える。読み込みを足したら気づくため）
 //   - Why：部品を通さない訳
 //   - Via：定数のとき、その定数を SQL に入れて DB に送ってよい関数（② は、DB に送った関数で確かめるため）
-//   - Helpers：この関数が組み立てた SQL を、代わりに DB に送る手伝いの関数。手伝いの関数は、この関数から
-//     呼ばれたとき（呼び出しの積み重ねの外側に、この関数があるとき）だけ許す（ほかの関数が手伝いを使っても通さない）
+//   - Helpers：この関数（定数のときは Via の関数）が組み立てた SQL を、代わりに DB に送る・答えを読む手伝いの関数。
+//     持ち主の関数から呼ばれたとき（呼び出しの積み重ねの外側に、その関数があるとき）だけ許す（ほかの関数が手伝いを使っても通さない）。
+//     答えを読むだけの関数も要るのは、Batch の文が、答えを読む所で見張りに届くため（TraceBatchQuery）
 type Allow struct {
 	N       int
 	Why     string
@@ -70,7 +74,7 @@ var Allowed = map[string]Allow{
 	// ---- 1 つのワークスペース（会話）の全員を並べる一覧。1 人分の門番ではないので、部品の範囲外（Q-270） ----
 	"channel/service.go:Service.Members":   {2, "チャンネルのメンバーと、招待できる人の一覧（ワークスペースの今のメンバー全員から選ぶ）。SQL は手伝いの queryPeople が送る", nil, []string{"channel/service.go:queryPeople"}},
 	"workspace/dm.go:Service.People":       {1, "DM を始める相手の一覧（ワークスペースの今のメンバー全員）。鍵なしの理由は DB 設計書の 5「鍵をかけずに読むところ」", nil, nil},
-	"workspace/dm.go:listDMs":              {1, "DM の一覧で、相手が今のメンバーかの印を、会話ごとにまとめて付ける（何件もの会話を 1 回で並べる）", nil, nil},
+	"workspace/dm.go:dmListSQL":            {1, "DM の一覧で、相手が今のメンバーかの印を、会話ごとにまとめて付ける（何件もの会話を 1 回で並べる）。ワークスペースを開く 1 つの文に入れて使うので定数にした（Q-593）。見る人の席は membership.SeatSQL で読む", []string{"workspace/service.go:Service.Get"}, nil},
 	"workspace/members.go:Service.Members": {1, "ワークスペースのメンバーの一覧（今のメンバー全員）", nil, nil},
 	"message/service.go:Service.readIn":    {1, "DM の既読の画面で、相手が今のメンバーかを、相手の名前と一緒に 1 回で読む表示の印（門番ではない。鍵なしの理由は DB 設計書の 5）", nil, nil},
 
@@ -80,7 +84,7 @@ var Allowed = map[string]Allow{
 	"message/service.go:Service.Readers":  {1, "新しいメッセージを知らせる相手（会話を読める今のメンバー全員）", nil, nil},
 	"message/mention.go:resolveMentions":  {1, "@名前 を、会話に入っている今のメンバーの中から選ぶ（何人かの名前を 1 回で引く。宛先の選び方は F-42）", nil, nil},
 	"message/mention.go:channelMemberIDs": {1, "@channel の宛先（会話に入っている今のメンバー全員）", nil, nil},
-	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, nil},
+	"message/mention.go:mentionRowsSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions と、まとめて送る readOneWith（L-65。readOne とリアクションが使う）の両方が使うので定数にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith"}, []string{"message/mention.go:applyMentionRows"}},
 
 	// ---- ワークスペースをまたいで、その人のものを選んで並べる読み込み（範囲外。Q-270・DB 設計書の 5） ----
 	"profile/profile.go:visibleSQL":     {1, "プロフィールを見られるか＝同じワークスペースに今いる人か（Q-206）。ほかの問い合わせの WHERE に入れる条件なので、部品の関数には分けられない", []string{"profile/profile.go:Service.List", "profile/profile.go:Service.OpenAvatar"}, nil},
@@ -93,16 +97,22 @@ var Allowed = map[string]Allow{
 	"message/lockfree.go:entryCheck":      {1, "編集・削除・リアクションの入り口の確かめ。会話を読めるか（AccessOf と同じ決まり）と、メッセージの今の状態を 1 つの問い合わせで同じ瞬間に読み、何も変えない操作を会話の行の鍵を取らずに済ませる（分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）", nil, nil},
 	"invite/service.go:Service.Preview":   {1, "招待リンクとメンバーの状態とワークスペースの名前を、1 つの問い合わせで同じ瞬間に読んで判定する（鍵は要らない。書きかえないため）", nil, nil},
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
-
-	// ---- workspaces の表を、オーナーの列を使わずに読む（owner_id は部品の OwnerID で読む） ----
-	"workspace/service.go:Service.Get": {1, "ワークスペースを開く処理で、名前を読む（メンバーか・オーナーかは、この前に membership.Status・OwnerID で読む）", nil, nil},
 }
 
-// ignoredPackages は、② で呼び出し元として確かめないパッケージ（internal からの名前）。
+// ignored は、② で呼び出し元として確かめないファイルか（SQL を送った関数がここにあれば、見ない）。
 //   - membership：部品の本体
-//   - db：マイグレーション（表を作る・直す）
-//   - sqlwatch：この見張り
-var ignoredPackages = map[string]bool{"membership": true, "db": true, "sqlwatch": true}
+//   - db/db.go：マイグレーション（表を作る・直す）
+func ignored(file string) bool {
+	return strings.HasPrefix(file, "membership/") || file == "db/db.go"
+}
+
+// passThrough は、② で呼び出し元を探すとき、飛ばして外側を見るファイルか（頼まれた SQL を代わりに送るだけの所）。
+//   - sqlwatch：この見張り自身。中の関数が何段あっても、送った関数が先頭になる
+//     （前は runtime.Callers の飛ばす段の数で決めていて、check を分けて 1 段ふえたとき、見張りが黙って全部を通していた）
+//   - db の、db.go のほか：確定の入り口（db.ExecToEnd・ScanToEnd・ExecOrStop など）。飛ばさないと、ここを通した SQL が全部すり抜ける
+func passThrough(file string) bool {
+	return strings.HasPrefix(file, "sqlwatch/") || (strings.HasPrefix(file, "db/") && !ignored(file))
+}
 
 // modulePrefix は、このアプリの関数の名前の頭。
 const modulePrefix = "github.com/pirishiki/raisechat/server/"
@@ -122,18 +132,18 @@ func CallerKey(frames []runtime.Frame) (key string, ok bool) {
 // 先頭が確かめないもの（テストのファイル・部品・マイグレーション）か、アプリの関数がないときは ok=false。
 func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 	for _, f := range frames {
-		if !strings.HasPrefix(f.Function, modulePrefix) {
+		// cmd の下のプログラムの関数は、名前が "main." で始まる。
+		if !strings.HasPrefix(f.Function, modulePrefix) && !strings.HasPrefix(f.Function, "main.") {
 			continue // pgx・標準の関数は飛ばす
 		}
 		if strings.HasSuffix(f.File, "_test.go") {
 			break // テストのファイルから外は見ない（先頭なら、テストが自分で読む SQL なので見ない）
 		}
 		file := filepath(f.File)
-		if file == "" {
-			break
+		if passThrough(file) {
+			continue
 		}
-		pkg := file[:max(strings.Index(file, "/"), 0)]
-		if len(keys) == 0 && ignoredPackages[pkg] {
+		if len(keys) == 0 && ignored(file) {
 			return nil, false
 		}
 		keys = append(keys, file+":"+funcName(f.Function))
@@ -143,7 +153,7 @@ func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 
 // Permitted は、② で、呼び出しの積み重ね keys（CallerKeys の形）から送った SQL を許すかを返す。
 //   - 先頭（送った関数）が、一覧の関数か、定数の Via なら許す
-//   - 先頭が、一覧のある関数 E の Helpers なら、外側に E があるときだけ許す
+//   - 先頭が、一覧のある関数 E（定数なら、その Via の関数）の Helpers なら、外側に E があるときだけ許す
 func Permitted(keys []string) bool {
 	if len(keys) == 0 {
 		return false
@@ -156,25 +166,28 @@ func Permitted(keys []string) bool {
 		if !slices.Contains(a.Helpers, keys[0]) {
 			continue
 		}
-		if slices.Contains(keys[1:], key) {
+		if slices.Contains(keys[1:], key) || slices.ContainsFunc(a.Via, func(v string) bool { return slices.Contains(keys[1:], v) }) {
 			return true
 		}
 	}
 	return false
 }
 
-// filepath は、ファイルの絶対の道から、internal からの道を返す（internal の外なら ""）。
+// filepath は、ファイルの絶対の道から、internal からの道を返す。cmd の下なら "cmd/…"、
+// どちらでもなければ道をそのまま返す（一覧にないので、② が止める。黙って通さない）。
 func filepath(full string) string {
 	full = strings.ReplaceAll(full, "\\", "/")
-	i := strings.LastIndex(full, "/internal/")
-	if i < 0 {
-		return ""
+	if i := strings.LastIndex(full, "/internal/"); i >= 0 {
+		return full[i+len("/internal/"):]
 	}
-	return full[i+len("/internal/"):]
+	if i := strings.LastIndex(full, "/cmd/"); i >= 0 {
+		return full[i+1:]
+	}
+	return full
 }
 
-// reClosure は、関数の中の無名関数の印（.func1・.func2.3 など）。
-var reClosure = regexp.MustCompile(`(\.func\d+)+(\.\d+)*$`)
+// reClosure は、関数の中の無名関数の印（.func1・.func2.3・.1 など）。
+var reClosure = regexp.MustCompile(`(\.func\d+|\.\d+)+$`)
 
 // funcName は、"github.com/.../channel.(*Service).Members.func1" を "Service.Members" にする。
 func funcName(full string) string {
@@ -232,13 +245,41 @@ func (Tracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatc
 // TraceBatchEnd は、何もしない。
 func (Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+// 先に準備した文（Prepare）と、まとめて入れる COPY（CopyFrom）も見る。準備した文は、送るときに名前しか届かないので、準備のときに見る。
+var (
+	_ pgx.PrepareTracer  = Tracer{}
+	_ pgx.CopyFromTracer = Tracer{}
+)
+
+// TracePrepareStart は、文を準備する前に呼ばれる（pgx がふつうの文を自分で準備するときも）。
+func (Tracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	check(data.SQL)
+	return ctx
+}
+
+// TracePrepareEnd は、何もしない。
+func (Tracer) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+
+// TraceCopyFromStart は、COPY で入れる前に呼ばれる。SQL の代わりに、表と列の名前で見る。
+func (Tracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	check("COPY " + strings.Join(data.TableName, ".") + " (" + strings.Join(data.ColumnNames, ", ") + ")")
+	return ctx
+}
+
+// TraceCopyFromEnd は、何もしない。
+func (Tracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
+
+// seatPart は、部品の SQL を正しく使った形（WITH 名前 AS (部品) だけ）。うしろに条件や鍵を足した形・別の所に入れた形は、これに当たらない。
+const seatPart = "AS (" + membership.SeatSQL + ")"
+
 // check は、送る SQL が見張りに当たるなら、送った関数が一覧にあるかを確かめる。
+// 部品の SQL（membership.SeatSQL）を seatPart の形で入れた所は、部品を使ったものなので、除いてから数える。
 func check(sql string) {
-	if Count(sql) == 0 {
+	if Count(strings.ReplaceAll(sql, seatPart, "AS ()")) == 0 {
 		return
 	}
 	pcs := make([]uintptr, 64)
-	n := runtime.Callers(2, pcs)
+	n := runtime.Callers(1, pcs)
 	it := runtime.CallersFrames(pcs[:n])
 	var frames []runtime.Frame
 	for {
@@ -257,10 +298,12 @@ func check(sql string) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			_, _ = f.WriteString(msg)
-			_ = f.Close()
+			_, werr := f.WriteString(msg)
+			if cerr := f.Close(); werr == nil && cerr == nil {
+				return
+			}
 		}
-		return
+		// 書けなかったら、黙って通さずに、下で止める。
 	}
 	// t を持たない所で呼ばれるので、テストのプログラムごと止める（go test はそのパッケージを FAIL にする）。
 	_, _ = fmt.Fprint(os.Stderr, msg)
