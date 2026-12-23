@@ -272,7 +272,8 @@ function makeRun(user: User, random: () => number) {
       }
       const [h] = held.splice(Math.floor(random() * held.length), 1) as [Held]
       const reply = pick(REPLIES)
-      const other = draft().edit?.messageId !== h.id || h.wiped ? JSON.stringify(draft().edit ?? null) : null
+      const otherEdit = draft().edit ?? null
+      const other = otherEdit?.messageId !== h.id || h.wiped ? JSON.stringify(otherEdit) : null
       const composer = screen.queryByRole('textbox', { name: 'メッセージ' })
       const inComposer = composer !== null && document.activeElement === composer
       const focused = document.activeElement !== null && document.activeElement !== document.body
@@ -300,7 +301,13 @@ function makeRun(user: User, random: () => number) {
       }
       if (other !== null) {
         // N3・N7：別のメッセージの編集・入り直したあとの編集は、変わらない。
-        expect(JSON.stringify(draft().edit ?? null), 'N3・N7 ほかの編集が変わった').toBe(other)
+        const gone = otherEdit !== null && w.base.find(otherEdit.messageId)?.deleted !== false
+        if (gone && draft().edit == null) {
+          // 例外は 1 つ（R4）：その編集のメッセージが、ほかの画面で消されていて、この返事のあとの読み直しで分かったとき。文は知らせの枠へ移る。
+          expect((draft().lostEdits ?? []).map((l) => l.body), 'R4 消されたメッセージの文が、知らせの枠にない').toContain(otherEdit.body)
+        } else {
+          expect(JSON.stringify(draft().edit ?? null), 'N3・N7 ほかの編集が変わった').toBe(other)
+        }
       }
       if (inComposer) {
         expect(composer, 'N5 フォーカスを取り上げた').toHaveFocus()
