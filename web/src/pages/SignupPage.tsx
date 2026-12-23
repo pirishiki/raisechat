@@ -164,7 +164,9 @@ export function SignupPage() {
             type="text"
             ref={inputRefs.login_id}
             value={loginId}
-            onChange={(e) => setLoginId(e.target.value)}
+            onChange={(e) => submittingRef.current || setLoginId(e.target.value)}
+            // 応答を待つ間は、書き換えられない（待つ間に直した分が、前の送信の応答で消えないように。Q-548）。
+            readOnly={submitting}
             autoComplete="username"
             autoCapitalize="none"
             spellCheck={false}
@@ -190,7 +192,8 @@ export function SignupPage() {
             type="text"
             ref={inputRefs.display_name}
             value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
+            onChange={(e) => submittingRef.current || setDisplayName(e.target.value)}
+            readOnly={submitting}
             autoComplete="nickname"
             aria-describedby="signup-display-name-hint signup-display-name-error"
             aria-invalid={fieldErrors.display_name !== undefined}
@@ -214,7 +217,8 @@ export function SignupPage() {
             onVisibleChange={setPasswordVisible}
             ref={inputRefs.password}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => submittingRef.current || setPassword(e.target.value)}
+            readOnly={submitting}
             autoComplete="new-password"
             aria-describedby="signup-password-hint signup-password-error signup-password-warning"
             aria-invalid={fieldErrors.password !== undefined}

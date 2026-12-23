@@ -1,24 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AUTO_JOIN_TTL_MS,
-  canRememberCreateKey,
   clearAutoJoin,
-  clearPendingCreateKey,
   hasAutoJoin,
   inviteCreateSettledOf,
   inviteTokenFromNext,
   markAutoJoin,
-  readPendingCreateKey,
   remainingLabel,
-  writePendingCreateKey,
 } from './invite.ts'
 
 // 招待リンクの小さな部品（lib/invite.ts）のテスト。
 
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE'
 const OTHER = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210-_ZyXwV'
-const KEY_A = 'aaaaaaaaaaaaaaaaaaaaaa'
-const KEY_B = 'bbbbbbbbbbbbbbbbbbbbbb'
 
 beforeEach(() => {
   sessionStorage.clear()
@@ -134,52 +128,9 @@ describe('「そのまま参加する」の印', () => {
   })
 })
 
-describe('「新しいリンクを作る」の合言葉の覚え書き', () => {
-  it('人ごと・ワークスペースごとに覚える', () => {
-    expect(writePendingCreateKey(1, 3, KEY_A)).toBe(true)
-
-    expect(readPendingCreateKey(1, 3)).toBe(KEY_A)
-    expect(readPendingCreateKey(2, 3)).toBeNull()
-    expect(readPendingCreateKey(1, 4)).toBeNull()
-  })
-
-  it('消すのは、覚えてある合言葉が、渡したものと同じときだけ', () => {
-    writePendingCreateKey(1, 3, KEY_B)
-
-    // 前の送信（A）の返事が、あとから覚えた B を消さない。
-    clearPendingCreateKey(1, 3, KEY_A)
-    expect(readPendingCreateKey(1, 3)).toBe(KEY_B)
-
-    clearPendingCreateKey(1, 3, KEY_B)
-    expect(readPendingCreateKey(1, 3)).toBeNull()
-  })
-
-  it('形の違う覚え書きは、「ない」と読む', () => {
-    sessionStorage.setItem('raisechat:invite-create-key:1:3', 'みじかい')
-
-    expect(readPendingCreateKey(1, 3)).toBeNull()
-  })
-
-  it('書けないブラウザでは、false を返す（例外にしない）。覚えられるかの確かめも false', () => {
-    expect(canRememberCreateKey()).toBe(true)
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('いっぱいです', 'QuotaExceededError')
-    })
-
-    expect(writePendingCreateKey(1, 3, KEY_A)).toBe(false)
-    expect(canRememberCreateKey()).toBe(false)
-  })
-
-  it('覚えられるかの確かめは、あとに何も残さない', () => {
-    canRememberCreateKey()
-
-    expect(sessionStorage.length).toBe(0)
-  })
-})
-
 describe('inviteCreateSettledOf（「作る」の結果の知らせを読む）', () => {
   it('形が合っていれば、中身を返す', () => {
-    const detail = { workspaceId: 3, clientKey: KEY_A, created: true }
+    const detail = { workspaceId: 3, created: true }
 
     expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toEqual(detail)
   })
@@ -187,9 +138,8 @@ describe('inviteCreateSettledOf（「作る」の結果の知らせを読む）'
   it.each([
     ['中身がない', undefined],
     ['文字', 'abc'],
-    ['番号が文字', { workspaceId: '3', clientKey: KEY_A, created: true }],
-    ['合言葉がない', { workspaceId: 3, created: true }],
-    ['結果がない', { workspaceId: 3, clientKey: KEY_A }],
+    ['番号が文字', { workspaceId: '3', created: true }],
+    ['結果がない', { workspaceId: 3 }],
   ])('形が違う（%s）ときは null', (_name, detail) => {
     expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toBeNull()
   })

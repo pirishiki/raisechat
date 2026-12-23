@@ -5,6 +5,8 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
 import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
+import { resetSending } from '../lib/sending.ts'
+import { resetTabStore } from '../lib/tabStore.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
 import { setSpreadForTest } from '../lib/spreadReader.ts'
@@ -72,6 +74,9 @@ afterEach(() => {
   // 返事が来ないまま終わったテストの「返事を待っている送信」も、持ちこさない。
   resetOutboxInFlight()
   resetEditSaves()
+  // 「作る」の応答待ちと、sessionStorage に書けなかった作りかけの控えも、持ちこさない。
+  resetSending()
+  resetTabStore()
   // 添付の見本の店（アップロードの途中・待っている見本・タブで 1 回だけの読み直しの印）も、持ちこさない。
   resetAttachmentUploadsForTest()
   // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。

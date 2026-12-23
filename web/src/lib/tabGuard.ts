@@ -59,6 +59,7 @@ export function resetTabGuard(): void {
   closed.clear()
   generations.clear()
   loggingOutUser = null
+  unsaved.clear()
 }
 
 // ---- ログアウトした回数と、書いたときの回数（Q-69・Q-73）----
@@ -86,8 +87,17 @@ function writtenKey(userId: number): string {
   return `raisechat:written:${userId}`
 }
 
+// 表を sessionStorage に書けなかったときの控え（ページの中だけ）。
+// これがないと、「回数 0 で書いたもの」と見なされ、一度でもログアウトしたことのある人は、
+// このタブに戻っただけで、覚えた入力が消える（tabMemory.ts の consumeLogoutMark）。
+const unsaved = new Map<number, Map<string, number>>()
+
 // その人の、名前ごとの「書いたときの回数」の表を読む。
 export function readWritten(userId: number): Map<string, number> {
+  const copy = unsaved.get(userId)
+  if (copy !== undefined) {
+    return new Map(copy)
+  }
   const map = new Map<string, number>()
   try {
     const data: unknown = JSON.parse(window.sessionStorage.getItem(writtenKey(userId)) ?? '{}')
@@ -105,22 +115,26 @@ export function readWritten(userId: number): Map<string, number> {
 }
 
 // その人の表を書き直す（tabMemory.ts が、消した名前を表から外すのに使う）。空なら表ごと消す。
-export function writeWritten(userId: number, map: Map<string, number>): void {
+// sessionStorage に書けたら true。書けなかったら、ページの中に控えて false。
+export function writeWritten(userId: number, map: Map<string, number>): boolean {
   try {
     if (map.size === 0) {
       window.sessionStorage.removeItem(writtenKey(userId))
     } else {
       window.sessionStorage.setItem(writtenKey(userId), JSON.stringify(Object.fromEntries(map)))
     }
+    unsaved.delete(userId)
+    return true
   } catch {
-    // 書けないとき：その名前は「回数 0 で書いた」ものとして扱われる。
+    unsaved.set(userId, new Map(map))
+    return false
   }
 }
 
 // その人の、名前 name のものを、今の回数で書いた、と覚える（書く部品が、sessionStorage に書いたあとに呼ぶ）。
 // メッセージの書きかけは、会話ごとに回数を中身の中に持つので、ここは使わない（messageDrafts.ts）。
-export function noteWritten(userId: number, name: string): void {
+export function noteWritten(userId: number, name: string): boolean {
   const map = readWritten(userId)
   map.set(name, logoutCount(userId))
-  writeWritten(userId, map)
+  return writeWritten(userId, map)
 }

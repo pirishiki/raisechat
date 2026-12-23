@@ -1,4 +1,4 @@
-import { request, type ApiResult } from './client.ts'
+import { isReplayed, request, type ApiResult } from './client.ts'
 import { convertResult, isId, isRecord, toList, type Workspace } from './workspaces.ts'
 
 // 招待リンク 1 つ（オーナーの一覧に出すもの）。
@@ -49,9 +49,16 @@ export async function fetchInvites(workspaceId: number, signal?: AbortSignal): P
 }
 
 // 招待リンクを作る。clientKey は、同じ送信が 2 回届いても 1 つしか作らないための合言葉（C-04）。
-export async function createInvite(workspaceId: number, clientKey: string): Promise<ApiResult<Invite>> {
+// replayed は、新しく作らずに、前に作ったリンクが返ったとき true（Q-601）。
+export async function createInvite(
+  workspaceId: number,
+  clientKey: string,
+): Promise<ApiResult<{ invite: Invite; replayed: boolean }>> {
   const result = await request<unknown>('POST', `/api/workspaces/${workspaceId}/invites`, { client_key: clientKey })
-  return convertResult(result, (data) => (isRecord(data) ? toInvite(data.invite) : null))
+  return convertResult(result, (data) => {
+    const invite = isRecord(data) ? toInvite(data.invite) : null
+    return invite === null ? null : { invite, replayed: isReplayed(result) }
+  })
 }
 
 // 招待リンクを無効にする。もう無効・期限切れのリンクでも、成功が返る。
