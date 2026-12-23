@@ -28,14 +28,25 @@ export function awayReason(error: ApiError | null): string {
 //     （ログインの画面へ移ること・新しい人の画面になることが知らせ。Q-340）。
 //   - 替わらなかったなら、理由つきで枠に出す（黙って捨てない）。
 // どちらになるかは枠の側（番号）が決めるので、ここでは確かめ直しを待ってから出すだけでよい。
-export function useAwayFailure(): (key: string, lead: string, error: ApiError | null, tail?: string) => void {
+// stillTrue は、ログインの確かめ直しを待ったあとで、まだ当てはまるかを見る関数（待つ間に編集をやめた、など。渡さなければ、いつも出す）。
+export function useAwayFailure(): (
+  key: string,
+  lead: string,
+  error: ApiError | null,
+  tail?: string,
+  stillTrue?: () => boolean,
+) => void {
   const report = useAwayReporter()
   const { recheck } = useAuth()
   return useCallback(
-    (key: string, lead: string, error: ApiError | null, tail = '') => {
+    (key: string, lead: string, error: ApiError | null, tail = '', stillTrue: () => boolean = () => true) => {
       if (error !== null && error.kind === 'http' && (error.code === 'unauthenticated' || error.code === 'user_changed')) {
         const reason = error.code === 'unauthenticated' ? AWAY_AUTH_UNKNOWN : USER_CHANGED_MESSAGE
-        void recheck().then(() => report(key, `${lead}${reason}${tail}`))
+        void recheck().then(() => {
+          if (stillTrue()) {
+            report(key, `${lead}${reason}${tail}`)
+          }
+        })
         return
       }
       report(key, `${lead}${awayReason(error)}${tail}`)

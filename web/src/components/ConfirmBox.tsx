@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { isComposingKey } from '../lib/composing.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -165,7 +166,7 @@ function ConfirmPanel({
       trapTab(event)
       return
     }
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing) {
+    if (event.key !== 'Escape' || isComposingKey(event)) {
       return
     }
     // 外側（スレッドの列・窓など）の Esc には渡さない（一番上の 1 つだけを閉じる）。

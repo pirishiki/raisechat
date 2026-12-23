@@ -1,5 +1,6 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../auth/context.ts'
+import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { focusScreenTop } from '../lib/screenTop.ts'
 import { AwayNoticeContext, type AwayNotice, type AwayNoticeValue } from './context.ts'
 
@@ -53,6 +54,20 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   }, [])
   const close = useCallback((key: string) => {
     setStore((prev) => ({ ...prev, notices: prev.notices.filter((n) => n.key !== key) }))
+  }, [])
+
+  // 覚えてある編集の文がなくなったら、その編集の失敗の知らせは、もう当てはまらない（どの道でなくなっても、ここで消す）。
+  useEffect(() => {
+    const onEditGone = (event: Event) => {
+      const { userId, key } = (event as CustomEvent<EditGoneDetail>).detail
+      setStore((prev) =>
+        prev.owner === `user:${userId}` && prev.notices.some((n) => n.key === key)
+          ? { ...prev, notices: prev.notices.filter((n) => n.key !== key) }
+          : prev,
+      )
+    }
+    window.addEventListener(EDIT_GONE_EVENT, onEditGone)
+    return () => window.removeEventListener(EDIT_GONE_EVENT, onEditGone)
   }, [])
 
   const value = useMemo<AwayNoticeValue>(
