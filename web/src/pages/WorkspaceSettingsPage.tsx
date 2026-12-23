@@ -220,7 +220,6 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   // 操作が「見つかりません」と断られた（オーナーでなくなっていた）。開いている間に変わったなら、そのことを出す（Q-87）。
   const onNotFound = useCallback(() => {
     setState((prev) => notOwnerState(prev, null))
-    setState((prev) => notOwnerState(prev, draft, null))
     // 断られる前に始めた読み込みが飛んでいると、その答え（まだオーナー）で設定の画面に戻ってしまう。捨てて読み直す。
     load()
   }, [load])
