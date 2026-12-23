@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setSpreadForTest } from './lib/spreadReader.ts'
 import { connect, networkDown, push, settle } from './test/editWorld.tsx'
+import { flush, holdClock, pass } from './test/heldClock.ts'
+import { lastSocket } from './test/fakeWebSocket.ts'
 import { json, renderApp } from './test/helpers.tsx'
 import { T, makeProfileWorld, nameBox, profile, replaceStatus, section, statusBox, waitLoaded } from './test/profileWorld.tsx'
 
@@ -54,22 +56,24 @@ const act0 = (fn: () => void) =>
 describe('設定のプロフィール', () => {
   it('つなぎ直した合図では、ずらす長さだけ待ってから 1 回読む', async () => {
     const { s, before } = await openMe()
+    holdClock()
     setSpreadForTest((p) => (p === 'myProfile' ? 150 : 0))
-    await connect()
-    await settle(60)
+    act(() => lastSocket().serverHello())
+    await pass(149)
     expect(reads(s)).toBe(before)
-    await settle(150)
+    await pass(1)
     expect(reads(s)).toBe(before + 1)
   })
 
   it('自分のプロフィールの知らせでは、待たずに読む。待っていた読みは、その 1 回にまとめる', async () => {
     const { s, before } = await openMe()
+    holdClock()
     setSpreadForTest((p) => (p === 'myProfile' ? 150 : 0))
-    await connect()
+    act(() => lastSocket().serverHello())
     push(mine)
-    await settle(30)
+    await flush()
     expect(reads(s)).toBe(before + 1)
-    await settle(200)
+    await pass(1000)
     expect(reads(s)).toBe(before + 1)
   })
 

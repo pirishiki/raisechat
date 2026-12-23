@@ -1,7 +1,8 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setSpreadForTest } from './lib/spreadReader.ts'
+import { flush, holdClock, pass, until } from './test/heldClock.ts'
 import { lastSocket } from './test/fakeWebSocket.ts'
 import {
   GENERAL,
@@ -13,13 +14,15 @@ import {
   addMeetings,
   badRequest400,
   cards,
+  down,
   makeSearchWorld,
   openSearch,
-  searchHere,
+  searchButton,
   searchPath,
   setupSearchSuite,
   settle,
   waitCards,
+  wordsBox,
   type SearchWorld,
 } from './test/searchWorld.tsx'
 import { connect, push } from './test/unreadWorld.tsx'
@@ -28,6 +31,16 @@ import { connect, push } from './test/unreadWorld.tsx'
 // 結果の札（searchHits）と、発言した人の選ぶ箱（searchPeople）は、別々にずらして 1 本ずつ読む。
 
 setupSearchSuite()
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+// 時計を止めたまま、探し直す（user-event は使えないので、fireEvent で打ち替えて押す）。
+function searchAgain(text: string) {
+  fireEvent.change(wordsBox(), { target: { value: text } })
+  fireEvent.click(searchButton())
+}
 
 const people = (w: SearchWorld) => w.count(PEOPLE_URL)
 const members = { type: 'members', workspace_id: 3 }
@@ -47,12 +60,14 @@ describe('結果の札', () => {
     const a = w.add(GENERAL, { body: '会議の general' })
     const b = w.add(RANDOM, { body: '会議の random' })
     const base = await live(w, 2)
+    holdClock()
     spread('searchHits', 150)
     push(w.changedNotice(GENERAL))
+    await pass(60)
     push(w.changedNotice(RANDOM))
-    await settle(60)
+    await pass(89)
     expect(w.refreshCount()).toBe(base.hits)
-    await settle(150)
+    await pass(1)
     expect(w.refreshCount()).toBe(base.hits + 1)
     expect([...(w.refreshes().at(-1) ?? [])].sort()).toEqual([a.id, b.id].sort())
   })
@@ -61,12 +76,15 @@ describe('結果の札', () => {
     const w = makeSearchWorld()
     addMeetings(w, 25)
     const base = await live(w, 20)
+    holdClock()
     spread('searchHits', 199)
     push(members)
-    await userEvent.click(screen.getByRole('button', { name: S.MORE }))
-    await waitCards(25)
+    fireEvent.click(screen.getByRole('button', { name: S.MORE }))
+    await until(() => expect(cards()).toHaveLength(25))
     expect(w.refreshCount()).toBe(base.hits)
-    await settle(250)
+    await pass(198)
+    expect(w.refreshCount()).toBe(base.hits)
+    await pass(1)
     expect(w.refreshCount()).toBe(base.hits + 1)
     expect(w.refreshes().at(-1)).toHaveLength(25)
   })
@@ -90,11 +108,12 @@ describe('結果の札', () => {
     w.add(GENERAL, { body: '会議の話' })
     w.add(GENERAL, { body: '予定の話' })
     const base = await live(w, 1)
+    holdClock()
     spread('searchHits', 150)
     push(w.changedNotice(GENERAL))
-    await searchHere(userEvent.setup(), '予定')
-    await waitFor(() => expect(cards()[0]?.textContent).toContain('予定の話'))
-    await settle(200)
+    searchAgain('予定')
+    await until(() => expect(cards()[0]?.textContent).toContain('予定の話'))
+    await pass(1000)
     expect(w.refreshCount()).toBe(base.hits)
   })
 
@@ -139,12 +158,14 @@ describe('発言した人の選ぶ箱', () => {
     w.add(GENERAL, { body: '会議の話' })
     w.add(GENERAL, { body: '予定の話' })
     const base = await live(w, 1)
+    holdClock()
     spread('searchPeople', 199)
     push(members)
     push({ type: 'profile', user_id: 2 })
-    await searchHere(userEvent.setup(), '予定')
-    await waitFor(() => expect(cards()[0]?.textContent).toContain('予定の話'))
-    await settle(250)
+    searchAgain('予定')
+    await until(() => expect(cards()[0]?.textContent).toContain('予定の話'))
+    expect(people(w)).toBe(base.people)
+    await pass(199)
     expect(people(w)).toBe(base.people + 1)
   })
 
@@ -163,5 +184,40 @@ describe('発言した人の選ぶ箱', () => {
     await waitFor(() => expect(people(w)).toBe(base.people + 2))
     await settle(80)
     expect(people(w)).toBe(base.people + 2)
+  })
+})
+
+describe('結果の札：聞き直しを待つ間と、読んでいる途中の合図', () => {
+  it('Q-581 聞き直しを待つ間の知らせでは、待ちを変えない（2 秒の前は読まない）', async () => {
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の話' })
+    const base = await live(w, 1)
+    holdClock()
+    w.when(IDS_URL, down, 1)
+    push(w.changedNotice(GENERAL))
+    await until(() => expect(w.refreshCount()).toBe(base.hits + 1))
+    await flush()
+    push(w.changedNotice(GENERAL))
+    await flush()
+    await pass(1999)
+    expect(w.refreshCount()).toBe(base.hits + 1)
+    await pass(1)
+    expect(w.refreshCount()).toBe(base.hits + 2)
+  })
+
+  it('Q-583 読んでいる途中の自分の合図（pageshow）では、今の読みを捨てず、終わってからもう 1 回読む', async () => {
+    const w = makeSearchWorld()
+    w.add(GENERAL, { body: '会議の話' })
+    const base = await live(w, 1)
+    const gate = w.hold(IDS_URL, 1)
+    push(w.changedNotice(GENERAL))
+    await waitFor(() => expect(gate.held.count).toBe(1))
+    act(() => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    })
+    await settle(80)
+    expect(w.refreshCount()).toBe(base.hits + 1)
+    gate.open()
+    await waitFor(() => expect(w.refreshCount()).toBe(base.hits + 2))
   })
 })

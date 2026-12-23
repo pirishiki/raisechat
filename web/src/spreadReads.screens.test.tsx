@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setSpreadForTest } from './lib/spreadReader.ts'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { findBox } from './test/editWorld.tsx'
+import { flush, holdClock, pass, until } from './test/heldClock.ts'
 import { json, loggedIn, renderApp, stubServer, taro } from './test/helpers.tsx'
 
 // 大ぜいに同時に届く知らせでの読み直し（L-70）の、画面ごとの場面。部品そのものの全マスは lib/spreadReader.test.ts。
@@ -126,12 +127,16 @@ describe.each(SCREENS)('$name', ({ part, key, open, notice = membersNotice }) =>
 
   it('知らせでは、ずらす長さだけ待ってから 1 回読む。待つ間の知らせは同じ 1 回にまとめる', async () => {
     const w = await ready()
+    holdClock()
     setSpreadForTest((p) => (p === part ? 90 : 0))
     push(notice)
+    await pass(40)
     push(notice)
-    await settle(40)
+    await pass(49)
     expect(w.reads()).toBe(w.before)
-    await settle(150)
+    await pass(1)
+    expect(w.reads()).toBe(w.before + 1)
+    await pass(1000)
     expect(w.reads()).toBe(w.before + 1)
   })
 
@@ -153,19 +158,16 @@ describe.each(SCREENS)('$name', ({ part, key, open, notice = membersNotice }) =>
 
   it('知らせでの読み直しに失敗したら、2 秒あとに聞き直す（Q-586）', async () => {
     const w = await ready()
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    holdClock()
     w.state.hold = true
     push(notice)
-    await waitFor(() => expect(w.state.held).toHaveLength(1))
+    await until(() => expect(w.state.held).toHaveLength(1))
     w.state.hold = false
     w.state.held[0].answer(down())
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500)
-    })
+    await flush()
+    await pass(1999)
     expect(w.reads()).toBe(w.before + 1)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(600)
-    })
+    await pass(1)
     expect(w.reads()).toBe(w.before + 2)
   })
 
@@ -282,12 +284,15 @@ describe('会話の列：自分の合図・読めなかった画面・失敗と�
     w.state.held[0].answer(down())
     await screen.findByRole('button', { name: RETRY })
     w.state.hold = false
+    holdClock()
     setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
     act(() => lastSocket().serverHello())
-    await settle(30)
+    await pass(89)
     expect(w.reads()).toBe(1)
-    await findBox()
-    await waitFor(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
+    await pass(1)
+    expect(w.reads()).toBe(2)
+    await until(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toBeInTheDocument())
+    await until(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
   })
 
   it('読み込みの途中につなぎ直し、その読み込みが失敗したら、ずらして 1 回読み直す', async () => {
@@ -296,14 +301,16 @@ describe('会話の列：自分の合図・読めなかった画面・失敗と�
     renderApp('/w/3/c/9')
     await waitFor(() => expect(w.state.held).toHaveLength(1))
     act(() => lastSocket().serverHello())
+    holdClock()
     setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
     w.state.held[0].answer(down())
-    await settle(30)
+    await flush()
+    await pass(89)
     expect(w.reads()).toBe(1)
     w.state.hold = false
-    await waitFor(() => expect(w.reads()).toBe(2))
-    await settle(150)
-    await waitFor(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
+    await pass(1)
+    expect(w.reads()).toBe(2)
+    await until(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
   })
 
   it('読んでいる途中に知らせが来て、その読みが失敗したら、すぐではなく、ずらして読み直す', async () => {
@@ -312,12 +319,14 @@ describe('会話の列：自分の合図・読めなかった画面・失敗と�
     push(messageNotice)
     await waitFor(() => expect(w.state.held).toHaveLength(1))
     push({ ...messageNotice, seq: 6 })
+    holdClock()
     setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
     w.state.hold = false
     w.state.held[0].answer(down())
-    await settle(30)
+    await flush()
+    await pass(89)
     expect(w.reads()).toBe(w.before + 1)
-    await settle(150)
+    await pass(1)
     expect(w.reads()).toBe(w.before + 2)
   })
 })
