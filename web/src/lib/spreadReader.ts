@@ -4,9 +4,16 @@
 // 自分の合図（最初の 1 回・窓に戻った・自分の操作のあと・もう一度試す）は待たずに始める。
 // 通信と、答えの画面への当て方は、使う側の read が持つ。この部品は「いつ読むか」だけを決める。
 
+import type { ApiError } from '../api/client.ts'
+
 // 読みの結果。ok：読めた／retry：届かない・サーバーの中の失敗（聞き直す）／stop：自分からは聞き直さない失敗。
 // どれも、途中に知らせが来ていたら、もう 1 回読む。done は、答えが決まったので、途中に来た知らせでも読み直さない。
 export type ReadOutcome = 'ok' | 'retry' | 'stop' | 'done'
+
+// 後ろの読み直しの失敗を分ける。聞き直すのは、前に読めていて、届かない・サーバーの中の失敗のときだけ（Q-586）。
+export function rereadOutcome(loaded: boolean, err: ApiError): ReadOutcome {
+  return loaded && (err.kind === 'network' || err.status >= 500) ? 'retry' : 'stop'
+}
 
 // 失敗のあとの聞き直しの間。続けて失敗するたびに、次の段へ進む。
 export const READ_RETRY_STEPS_MS: readonly number[] = [2000, 4000, 8000, 16000, 30000]

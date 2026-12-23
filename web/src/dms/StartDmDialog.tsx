@@ -5,6 +5,8 @@ import { fetchPeople, startDm, type Person } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -55,54 +57,56 @@ export function StartDmDialog({
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
-  const currentRef = useRef<AbortController | null>(null)
+  // 候補を 1 回でも読めたか。
+  const loadedRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   // 開いている間、後ろの画面を inert にする（読み上げ・Tab・押しで後ろへ届かない。U-05 ⑥・Q-336）。
   useInertOutside(dialogRef)
   useCloseOnMove(onMoved)
 
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchPeople(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchPeople(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
+          loadedRef.current = true
           setState({ status: 'ready', people: result.data.filter((p) => p.id !== selfId) })
-          return
+          return 'ok'
         }
         const err = result.error
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'kicked' || err.code === 'left')) {
           // 自分が、もうこのワークスペースにいない。窓を閉じて、外側にワークスペースを読み直してもらう。
           onWorkspaceStale()
           onClose()
-          return
+          return 'stop'
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける。
         const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+        // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+        // 読めなかった画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+        return rereadOutcome(loadedRef.current, err)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, selfId, onClose, onWorkspaceStale])
+  const reader = useSpreadReader({ part: 'startDm', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
-  }, [load])
+  }, [load, workspaceId])
 
   // 開いたら、フォーカスを見出しへ移す（読み上げる道具が、何の窓かを読む）。
   useEffect(() => {
@@ -123,10 +127,10 @@ export function StartDmDialog({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   async function handleStart(person: Person) {
     if (startingRef.current) {
