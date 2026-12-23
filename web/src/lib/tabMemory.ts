@@ -53,6 +53,7 @@ export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'workspaces-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'edit-gone': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
 }
 
 const AUTO_JOIN_KEY = 'raisechat:invite-auto-join'

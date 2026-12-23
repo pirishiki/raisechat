@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { loadEmojiData, searchEmojis, type EmojiData, type EmojiEntry } from './emojiData.ts'
 import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
+import { isComposingKey } from '../lib/composing.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
@@ -199,7 +200,7 @@ export function EmojiPicker({
 
   function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     // 変換中の Esc は、変換を取り消すのに使う。
-    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+    if (e.key === 'Escape' && !isComposingKey(e)) {
       e.preventDefault()
       e.stopPropagation()
       onClose('esc')
@@ -208,7 +209,7 @@ export function EmojiPicker({
 
   function handleSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     // 変換中の ↓ は、変換の候補を選ぶのに使う。
-    if (e.key === 'ArrowDown' && !e.nativeEvent.isComposing && total > 0) {
+    if (e.key === 'ArrowDown' && !isComposingKey(e) && total > 0) {
       e.preventDefault()
       focusCell(activeIndex)
     }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
+import { resetEditSaves } from './messages/editSaves.ts'
 import {
   DELETE,
   EDIT,
@@ -566,6 +567,7 @@ describe('保存できなかったとき（F-13「画面に出す文」・C-05�
     } else {
       cleanup()
       resetOutboxInFlight()
+      resetEditSaves()
       w.me = taro
       renderApp('/w/3/c/7')
     }
@@ -574,7 +576,7 @@ describe('保存できなかったとき（F-13「画面に出す文」・C-05�
     expect(editBoxOf(editingRow() as HTMLElement)).toHaveValue('切れる前に直した文')
   })
 
-  it('人が変わっていた（409 user_changed）で、誰かを確かめられなかったとき：C-11 の文を出し、欄の文を残す', async () => {
+  it('人が変わっていた（409 user_changed）で、誰かを確かめられなかったとき：理由を出し、欄の文を残す', async () => {
     const user = userEvent.setup()
     const w = await open()
     w.on('POST /api/workspaces/3/conversations/7/messages/2/edit', () => {
@@ -588,7 +590,7 @@ describe('保存できなかったとき（F-13「画面に出す文」・C-05�
     await user.click(saveButton(row))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。',
+      '別の人がログインしていたため、保存できませんでした。画面が切り替わらないときは、読み込み直してください。',
     )
     expect(box).toHaveValue('人が変わる前の文')
   })

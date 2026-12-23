@@ -517,6 +517,10 @@ describe('R07〜R12 絵文字を選ぶ部品（Q-139・F-17「押したものが
     const buttons = emojiButtons(dialog)
     expect(buttons.length).toBeGreaterThan(20)
 
+    // 日本語の変換中の ↓（候補を選ぶ）では、並びへ移らない。isComposing が付かないブラウザの印（229）も見る。
+    fireEvent.keyDown(searchBoxOf(dialog), { key: 'ArrowDown', isComposing: true })
+    fireEvent.keyDown(searchBoxOf(dialog), { key: 'ArrowDown', keyCode: 229 })
+    expect(searchBoxOf(dialog)).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(buttons[0]).toHaveFocus()
     await user.keyboard('{ArrowRight}')

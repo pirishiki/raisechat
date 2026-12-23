@@ -1,3 +1,4 @@
+import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
 import { useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
@@ -128,6 +129,11 @@ export function EditBox({
       return
     }
     if (event.key === 'Escape') {
+      // 日本語の変換をやめる Esc では、編集をやめない（書いた文が消えるため）。外側（スレッドの列）も閉じさせない。
+      if (isComposingKey(event)) {
+        event.stopPropagation()
+        return
+      }
       // 外側の窓など、ほかの Esc の受け手に渡さない。
       event.preventDefault()
       event.stopPropagation()
@@ -138,7 +144,7 @@ export function EditBox({
       return
     }
     // 日本語の変換を決める Enter では保存しない（変換中を表す古い番号 229 も見る）。
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+    if (isComposingKey(event)) {
       return
     }
     if (isNarrowScreen()) {
@@ -242,6 +248,7 @@ export function EditBox({
         kept={attach.kept}
         onRemoveKept={attach.onRemoveKept}
         fieldRef={inputRef}
+        locked={saving}
       />
       {uploading && (
         <p id={uploadingId} role="status" className="attach-note">

@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { searchQuery } from '../api/search.ts'
+import { isComposingKey } from '../lib/composing.ts'
 import type { SearchLocationState } from './SearchPane.tsx'
 
 // 一覧の列の検索の入力（画面設計書 S-06「場所と入り口」・Q-223・Q-249）。入り口だけで、言葉を直すのは S-06 の上でする。
@@ -20,7 +21,7 @@ export function SearchEntry({ workspaceId, fromList = false }: { workspaceId: nu
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // 日本語の変換を確定する Enter では探さない（G2）。
-    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+    if (event.key === 'Enter' && isComposingKey(event)) {
       event.preventDefault()
     }
   }

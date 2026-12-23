@@ -7,6 +7,7 @@ import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
+import { resetEditSaves } from '../messages/editSaves.ts'
 import { setUnreadJitterForTest } from '../unread/context.ts'
 import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
@@ -59,6 +60,7 @@ afterEach(() => {
   resetMessageDraftMemory()
   // 返事が来ないまま終わったテストの「返事を待っている送信」も、持ちこさない。
   resetOutboxInFlight()
+  resetEditSaves()
   // 添付の見本の店（アップロードの途中・待っている見本・タブで 1 回だけの読み直しの印）も、持ちこさない。
   resetAttachmentUploadsForTest()
   // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。
