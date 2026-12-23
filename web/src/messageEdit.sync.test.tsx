@@ -243,7 +243,7 @@ describe('知らせ message_changed で、出ている一覧に当てる（2.1�
     const clock = await freezeWhen(async () => {
       push(changedNotice(1))
       await waitFor(() => expect(attempt).toBe(1))
-    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     expect(seqsShown()).toEqual([1, 2, 3])
 
     await vi.advanceTimersByTimeAsync(clock.left(REFRESH_RETRY_STEPS_MS[0]) - 1)

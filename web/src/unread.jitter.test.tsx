@@ -1404,10 +1404,10 @@ describe('ずらす長さの丸め（Q-422）', () => {
   })
 
   it.each<[number, number]>([
-    [0, 0],
-    [0.5, 100],
+    [0, 100],
+    [0.5, 150],
     [0.9999, 199],
-  ])('null で本物に戻す：Math.random が %f なら、Math.floor(Math.random() × 200) ＝ %i ミリ秒待つ', async (random, expected) => {
+  ])('null で本物に戻す：Math.random が %f なら、Math.floor(100 ＋ Math.random() × 100) ＝ %i ミリ秒待つ（Q-584）', async (random, expected) => {
     const ctx = await boot()
     setJitter(null)
     vi.spyOn(Math, 'random').mockReturnValue(random)

@@ -10,9 +10,10 @@
 //   - 知らせ profile では、その人だけ読み直す。hello・resync（つなぎ直した）では、名簿の全員を読み直す。
 //   - 読み直しに失敗したら（届かない・サーバーの中の失敗）、2・4・8・16・30 秒と間を空けて読み直す。
 
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { listProfiles, type Profile } from '../api/profiles.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { READ_RETRY_STEPS_MS, SpreadReader, type ReadOutcome } from './spreadReader.ts'
 import { useAuth } from '../auth/context.ts'
 
 export type RosterEntry = Profile
@@ -20,17 +21,23 @@ export type RosterEntry = Profile
 // 1 回に読む人数の上限（サーバーの決まり）。
 const BATCH = 100
 // 読み直しの間隔（失敗したとき）。
-export const RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000]
+export const RETRY_DELAYS_MS = READ_RETRY_STEPS_MS
 
 export class Roster {
   private entries = new Map<number, RosterEntry>()
   private listeners = new Set<() => void>()
   // 読みに行く人（まとめて読むため、すぐには読まない）。
   private pending = new Set<number>()
+  // 今の読みで聞いている人。途中で止まったら、読みに行く人へ戻す。
+  private asking = new Set<number>()
+  // 同じ描画で名前を出した人をまとめて 1 回で読むための、短い待ち。
   private flushTimer: ReturnType<typeof setTimeout> | null = null
-  private retryTimer: ReturnType<typeof setTimeout> | null = null
-  private retryCount = 0
-  private stopped = false
+  // 読む時を決める（知らせはずらす・読みは 1 本ずつ・失敗したら聞き直す。Q-582・Q-585）。
+  private reader = new SpreadReader({ part: 'roster', read: (signal) => this.flush(signal), nowWhileReading: 'again' })
+
+  constructor() {
+    this.reader.attach()
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -72,7 +79,8 @@ export class Roster {
       statusText: '',
       version: 0,
     })
-    this.request([id])
+    this.pending.add(id)
+    this.readSoonest()
     this.emit()
   }
 
@@ -86,56 +94,52 @@ export class Roster {
     this.emit()
   }
 
-  // その人を名簿に持っていれば、読み直す（知らせ profile）。
+  // その人を名簿に持っていれば、読み直す（知らせ profile。大ぜいに同時に届くので、ずらす）。
   refreshOne(id: number): void {
     if (this.entries.has(id)) {
-      this.cutRetryWait()
-      this.request([id])
+      this.pending.add(id)
+      this.reader.soon()
     }
   }
 
-  // 名簿の全員を読み直す（hello・resync）。
+  // 名簿の全員を読み直す（hello・resync。大ぜいに同時に届くので、ずらす）。
   refreshAll(): void {
-    this.cutRetryWait()
-    this.request([...this.entries.keys()])
-  }
-
-  // 知らせが届いた（＝サーバーに届く）ので、失敗のあとの待ちを打ち切って、すぐ読みに行けるようにする。
-  // 待っていた人（pending）はそのまま残るので、次の読みにまとめて入る。
-  private cutRetryWait(): void {
-    if (this.retryTimer !== null) {
-      clearTimeout(this.retryTimer)
-      this.retryTimer = null
-    }
-  }
-
-  private request(ids: number[]): void {
-    for (const id of ids) {
+    for (const id of this.entries.keys()) {
       this.pending.add(id)
     }
-    // 止まっている間は、読む人を覚えるだけ（start で読みに行く）。
-    if (!this.stopped && this.pending.size > 0 && this.flushTimer === null && this.retryTimer === null) {
-      // 同じ描画で名前を出した人をまとめて 1 回で読むため、少しだけ待つ。
-      this.flushTimer = setTimeout(() => {
-        this.flushTimer = null
-        void this.flush()
-      }, 0)
+    if (this.pending.size > 0) {
+      this.reader.soon()
     }
   }
 
-  private async flush(): Promise<void> {
+  // 名前を出した人を読む。同じ描画で名前を出した人をまとめて 1 回で読むため、少しだけ待つ。
+  // 失敗のあとの聞き直しを待っている間は、その読みに入れる（サーバーが止まっている間、人が増えるたびに聞かない）。
+  private readSoonest(): void {
+    if (this.flushTimer !== null) {
+      return
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null
+      if (this.pending.size > 0 && !this.reader.retrying) {
+        void this.reader.now()
+      }
+    }, 0)
+  }
+
+  private async flush(signal: AbortSignal): Promise<ReadOutcome> {
     const ids = [...this.pending]
     this.pending.clear()
-    let failed: number[] = []
+    this.asking = new Set(ids)
+    let failed = false
     for (let i = 0; i < ids.length; i += BATCH) {
       const chunk = ids.slice(i, i + BATCH)
-      const res = await listProfiles(chunk)
-      if (this.stopped) {
-        // 読んでいる間に止まった：この回と残りの人を覚え直し、start のあとに読む（取りこぼさない）。
-        for (const id of ids.slice(i)) {
-          this.pending.add(id)
-        }
-        return
+      const res = await listProfiles(chunk, signal)
+      if (signal.aborted) {
+        // 止まった。聞いていた人は、stop が読みに行く人へ戻してある。
+        return 'stop'
+      }
+      for (const id of chunk) {
+        this.asking.delete(id)
       }
       if (res.ok) {
         for (const p of res.data) {
@@ -150,47 +154,42 @@ export class Roster {
       const retryable =
         res.error.kind === 'network' || res.error.status >= 500 || res.error.status === 401 || res.error.status === 409
       if (retryable) {
-        failed = failed.concat(chunk)
+        failed = true
+        for (const id of chunk) {
+          this.pending.add(id)
+        }
       }
     }
-    if (failed.length === 0) {
-      this.retryCount = 0
-      // 読んでいる間に足された人がいれば、続けて読む。
-      if (this.pending.size > 0) {
-        this.request([])
-      }
-      return
-    }
-    for (const id of failed) {
-      this.pending.add(id)
-    }
-    const delay = RETRY_DELAYS_MS[Math.min(this.retryCount, RETRY_DELAYS_MS.length - 1)]
-    this.retryCount++
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null
-      void this.flush()
-    }, delay)
+    return failed ? 'retry' : 'ok'
   }
 
-  // 読みに行くのを止める（画面が外れた）。読む人（pending）は覚えたまま。
+  // 画面から外れ始めた。このあとに待ちが切れても・答えが返っても、もう読みに行かない（stop が後から片づける）。
+  detach(): void {
+    this.reader.detach()
+  }
+
+  // 読みに行くのを止める（画面が外れた）。読む人（pending）は覚えたまま。聞いている途中の人も戻す。
   // 開発中の StrictMode は「付ける → 外す → 付け直す」をするので、止めたあと start で再開できる形にする
   // （止めたきりにすると、開発中の画面で名簿が二度と読みに行かない。12-13 の本物の画面の確かめで見つかった）。
   stop(): void {
-    this.stopped = true
+    this.reader.detach()
+    this.reader.dispose()
+    for (const id of this.asking) {
+      this.pending.add(id)
+    }
+    this.asking.clear()
     if (this.flushTimer !== null) {
       clearTimeout(this.flushTimer)
       this.flushTimer = null
-    }
-    if (this.retryTimer !== null) {
-      clearTimeout(this.retryTimer)
-      this.retryTimer = null
     }
   }
 
   // 読みに行くのを始める（画面に付いた）。止まっている間に覚えた人を読む。
   start(): void {
-    this.stopped = false
-    this.request([])
+    this.reader.attach()
+    if (this.pending.size > 0) {
+      this.readSoonest()
+    }
   }
 }
 
@@ -224,6 +223,8 @@ export function RosterProvider({ children }: { children: ReactNode }) {
     })
     return off
   }, [roster, subscribe, selfId, recheck])
+  // 「外れた」は、画面が書き換わるのと同じ瞬間に付ける（useAliveRef と同じ理由）。
+  useLayoutEffect(() => () => roster.detach(), [roster])
   useEffect(() => {
     roster.start()
     return () => roster.stop()

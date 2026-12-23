@@ -405,6 +405,8 @@ describe('4.8 表 1：スレッド（会話から開いた）', () => {
   it('スレッド（会話から開いた） × 広げる：「←」（会話へ戻る）にフォーカスがあったら、スレッドの見出しへ（4.6）', async () => {
     const s = begin('/w/3/c/8')
     await openThreadFromConv(s)
+    // 開いたときに自分で返信の入力欄へ移すのを待つ（待たないと、あとから取られる）。
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '返信' })).toHaveFocus())
     act(() => screen.getByRole('button', { name: '会話へ戻る' }).focus())
     await s.vp.setNarrow(false)
     expect(isPc()).toBe(true)
@@ -541,7 +543,11 @@ describe('4.8 表 1：スレッド（URL・通知から直接）', () => {
   it('スレッド（URL・通知から直接） × 狭める（PC の幅の同じ場所から）：ここに着く。フォーカスはスレッドの見出し（4.6）', async () => {
     const s = begin('/w/3/c/8?thread=2', { narrow: false })
     const box = await screen.findByRole('textbox', { name: 'メッセージ' })
+    // スレッドの列は、開くと自分で返信の入力欄へフォーカスを移す（F-14）。済むのを待たないと、混んだときに、
+    // 会話の入力欄へ置いたあとから取られ、「隠れる所にフォーカスがある」形にならない。
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '返信' })).toHaveFocus())
     act(() => box.focus())
+    expect(box).toHaveFocus()
     await s.vp.setNarrow(true)
     await waitKind('thread')
     await waitFor(() => expect(screen.getByRole('heading', { name: 'スレッド' })).toHaveFocus())

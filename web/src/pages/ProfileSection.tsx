@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useBlocker } from 'react-router'
 import type { User } from '../api/auth.ts'
-import { isAbortError } from '../api/client.ts'
+import { isAbortError, type ApiError } from '../api/client.ts'
 import {
   checkAvatarUpload,
   deleteAvatarUpload,
@@ -28,10 +28,11 @@ import { Avatar } from '../components/Avatar.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
-import { PROFILE_REFRESH_RETRY_MS } from './profileRefreshRetry.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRoster } from '../lib/roster.tsx'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 import { releaseAllPlaceClaims } from '../lib/useOncePerPlace.ts'
@@ -180,7 +181,6 @@ export function ProfileSection({ user }: { user: User }) {
   const [saveError, setSaveError] = useState<string | null>(null)
   // 絵文字を選ぶ部品を開いたボタン（開いていなければ null）。
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
-  const [reloadCount, setReloadCount] = useState(0)
 
   // 返事が届いたときに今の値を読むための写し（返事を待つ間に書き換えた欄を、黙って消さないため）。
   const baseRef = useRef<Profile | null>(null)
@@ -207,108 +207,75 @@ export function ProfileSection({ user }: { user: User }) {
   const ids = useId()
 
   // ---- 読む ----
-  // 読んでいる途中に、ほかのタブで変わった・つなぎ直した知らせが来たか（来たら、読み終わったあとにもう一度読む）。
-  // 先に読み始めた返事は、知らせの前の古い値かもしれないため（「知らせを受け取り始めたあとで読む」）。
-  const staleRef = useRef(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    function attempt() {
-      staleRef.current = false
-      getMyProfile(controller.signal)
-        .then((res) => {
-          if (controller.signal.aborted) {
-            return
-          }
-          if (!res.ok) {
-            setLoad({ status: 'error', failure: loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined) })
-            return
-          }
-          if (staleRef.current) {
-            // 読んでいる間に変わった：この返事は古いかもしれないので、読み直す。
-            attempt()
-            return
-          }
-          roster?.apply(res.data)
-          baseRef.current = res.data
-          setBase(res.data)
-          // ログインが切れて移る前に変えていた欄があれば、戻す（同じ人がログインし直した。Q-320）。
-          setDraft(withRememberedFields(draftOf(res.data), readProfileDraft(user.id)))
-          setLoad({ status: 'ready' })
-        })
-        .catch((err: unknown) => {
-          if (!isAbortError(err) && !controller.signal.aborted) {
-            setLoad({ status: 'error', failure: 'network' })
-          }
-        })
-    }
-    attempt()
-    return () => controller.abort()
-  }, [reloadCount, roster, user.id])
-
-  // ほかのタブで変わった（自分の profile の知らせ）・つなぎ直した（resync）：読み直して、変えていない欄だけ替える。
-  // 読み直しに失敗したら、少し待って 3 回まで読み直す（そのままにすると、次の知らせまで古い値のままになるため）。
-  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      if (refreshTimerRef.current !== null) {
-        clearTimeout(refreshTimerRef.current)
+  // いつ読むか・1 本ずつ読む・聞き直す・片づけは、共通の部品（lib/spreadReader.ts）が持つ。ここは、1 回の読みと当て方だけ。
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> => {
+    // 読めなかった。前に読めた値があれば、それを出したまま、ほかの画面と同じに読めるまで聞き直す（回数の上限はない。Q-587。
+    // やめると、サーバーが直っても次の知らせまで古い値が残るため）。聞き直すのは、届かない・サーバーの中の失敗だけ。
+    // まだ読めていない画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+    const failed = (failure: LoadFailure, err: ApiError): ReadOutcome => {
+      const loaded = baseRef.current !== null
+      if (!loaded) {
+        setLoad({ status: 'error', failure })
       }
-    },
-    [],
-  )
-  const refreshFromServer = useCallback(() => {
-    if (baseRef.current === null) {
-      // まだ読んでいる途中：読み終わったあとに読み直す。
-      staleRef.current = true
-      return
+      return rereadOutcome(loaded, err)
     }
-    if (refreshTimerRef.current !== null) {
-      // 待っている読み直しは、今から読むので要らない。
-      clearTimeout(refreshTimerRef.current)
-      refreshTimerRef.current = null
-    }
-    const run = (tries: number) => {
-      const retry = () => {
-        if (aliveRef.current && tries < 3) {
-          refreshTimerRef.current = setTimeout(() => {
-            refreshTimerRef.current = null
-            run(tries + 1)
-          }, PROFILE_REFRESH_RETRY_MS * (tries + 1))
+    return getMyProfile(signal)
+      .then((res): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-      }
-      void getMyProfile()
-        .then((res) => {
-          if (!aliveRef.current) {
-            return
+        if (!res.ok) {
+          return failed(loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined), res.error)
+        }
+        const p = res.data
+        roster?.apply(p)
+        const cur = baseRef.current
+        if (cur === null) {
+          // 初めて読めた。ログインが切れて移る前に変えていた欄があれば、戻す（同じ人がログインし直した。Q-320）。
+          baseRef.current = p
+          setBase(p)
+          setDraft(withRememberedFields(draftOf(p), readProfileDraft(user.id)))
+          // 読めなかった画面が、つなぎ直して自分で開いたとき：「もう一度試す」は消えるので、フォーカスを見出しへ移す。
+          if (retryButtonRef.current !== null && document.activeElement === retryButtonRef.current) {
+            headingRef.current?.focus()
           }
-          if (!res.ok) {
-            retry()
-            return
-          }
-          const p = res.data
-          roster?.apply(p)
-          const cur = baseRef.current
-          // 行き違いで届いた古い返事では書き換えない（Q-208）。
-          if (cur === null || p.version <= cur.version) {
-            return
-          }
+          setLoad({ status: 'ready' })
+          return 'ok'
+        }
+        // 読み直した。変えていない欄だけ替える。行き違いで届いた古い返事では書き換えない（Q-208）。
+        if (p.version > cur.version) {
           setDraft((d) => rebaseDraft(d, cur, p, null, null))
           // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
           baseRef.current = p
           setBase(p)
-        })
-        .catch(() => retry())
-    }
-    run(0)
-  }, [aliveRef, roster])
+        }
+        return 'ok'
+      })
+      .catch((err: unknown): ReadOutcome => (signal.aborted || isAbortError(err) ? 'stop' : failed('network', { kind: 'network' })))
+  }
+  const reader = useSpreadReader({ part: 'myProfile', read })
+  useEffect(() => {
+    void reader.now()
+  }, [reader])
+
+  // ほかのタブで変わった（自分の profile の知らせ）・つなぎ直した（resync）：読み直して、変えていない欄だけ替える。
+  // resync は全員に同時に来るのでずらす。自分の profile は自分のタブにだけ来るので、待たずに読む（Q-582）。
+  // ただし読んでいる途中なら、その読みはやめず、終わってからもう 1 回読む（Q-583）。
   useEffect(
     () =>
       subscribe((event) => {
-        if ((event.type === 'profile' && event.userId === user.id) || event.type === 'resync') {
-          refreshFromServer()
+        const own = event.type === 'profile' && event.userId === user.id
+        if (!own && event.type !== 'resync') {
+          return
+        }
+        if (own && !reader.busy) {
+          void reader.now()
+        } else {
+          reader.soon()
         }
       }),
-    [subscribe, user.id, refreshFromServer],
+    [subscribe, user.id, reader],
   )
 
   const changes = base === null ? {} : changedFields(base, draft)
@@ -707,13 +674,14 @@ export function ProfileSection({ user }: { user: User }) {
               {loadFailureMessage(load.failure)}
             </p>
             <button
+              ref={retryButtonRef}
               type="button"
               className="secondary"
               onClick={() => {
                 // 押したボタンは消えるので、フォーカスを見出しへ移す。
                 headingRef.current?.focus()
                 setLoad({ status: 'loading' })
-                setReloadCount((n) => n + 1)
+                void reader.now()
               }}
             >
               もう一度試す

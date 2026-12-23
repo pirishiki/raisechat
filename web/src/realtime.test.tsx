@@ -330,7 +330,7 @@ describe('取り直しに失敗したとき（2.1「取り直しに失敗した�
     const clock = await freezeWhen(async () => {
       push(notice(3))
       await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
-    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
 
     // 失敗のあいだも、出ている分は消えない・エラーも出ない。
     expect(seqsShown()).toEqual([1, 2])
@@ -368,7 +368,7 @@ describe('取り直しに失敗したとき（2.1「取り直しに失敗した�
     const clock = await freezeWhen(async () => {
       push(notice(3))
       await waitFor(() => expect(server.count(afterKey(2))).toBe(2))
-    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'MessagePane.tsx' })
+    }, { timer: REFRESH_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
     await advance(clock.left(REFRESH_RETRY_STEPS_MS[0]))
     expect(server.count(afterKey(2))).toBe(3)
 

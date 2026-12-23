@@ -10,6 +10,8 @@ import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -86,46 +88,48 @@ export function MemberSection({
   const focusRowRef = useRef<number | null>(null)
 
   // ---- 一覧の読み込み ----
-  const currentRef = useRef<AbortController | null>(null)
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchMembers(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  // 一覧を 1 回でも読めたか。
+  const loadedRef = useRef(false)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchMembers(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
+          loadedRef.current = true
           setList({ status: 'ready', members: result.data })
-          return
+          return 'ok'
         }
         const err = result.error
         if (err.kind === 'http' && lostOwnership(err.code)) {
           onLostOwnership()
-          return
+          return 'stop'
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける（後ろの読み直しの失敗で、一覧を消さない）。
         const failure = loadFailureOf(err.kind === 'http' ? err.code : undefined)
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+        // 前に読めていれば、間を空けて聞き直す（知らせが来たのに、古いまま黙って残さない。Q-586）。
+        // 読めなかった画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+        return rereadOutcome(loadedRef.current, err)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((err: unknown): ReadOutcome => {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
         }
-        currentRef.current = null
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, onLostOwnership])
+  const reader = useSpreadReader({ part: 'members', read })
+  // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
+  // 待ち・やめる・片づけは、共通の部品（useSpreadReader）がする。ここは、最初の 1 回を読むだけ。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
-  }, [load])
+  }, [load, workspaceId])
 
   const retry = useCallback(() => {
     // 「もう一度試す」は押すと消える。フォーカスを見出しへ移す。
@@ -142,10 +146,10 @@ export function MemberSection({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
-        load()
+        reader.soon()
       }
     })
-  }, [subscribe, workspaceId, load])
+  }, [subscribe, workspaceId, reader])
 
   const members = list.status === 'ready' ? list.members : []
 

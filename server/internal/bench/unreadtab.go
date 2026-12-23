@@ -18,7 +18,9 @@ const MaxUnreadJitterMs = 1000
 
 // JitterOptions は、ずらす形のタブの決め事（DB 設計書 7.7。Q-490）。
 type JitterOptions struct {
-	// WidthMs は、ずらす幅（整数のミリ秒）。眠る長さは 0〜WidthMs−1。0 でずらさない。
+	// MinMs は、眠る長さの下の端（整数のミリ秒）。画面の部品ごとに、時間を分けてずらすため（Q-584）。幅 0 のときは 0 にする。
+	MinMs int
+	// WidthMs は、ずらす幅（整数のミリ秒）。眠る長さは MinMs〜MinMs+WidthMs−1。0 でずらさない。
 	WidthMs int
 	// Rand は 0〜n−1 を返す乱数（n は幅）。nil なら math/rand/v2 の rand.N。鍵の外で呼ぶので、
 	// いくつものタブで 1 つの関数を共有するときは、同時に呼んでも大丈夫な関数にする。
@@ -27,6 +29,9 @@ type JitterOptions struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 	// OnDrop は、止める合図で打たずに終わった読み 1 回ごとに呼ぶ。鍵の中で呼ぶので、中でタブの関数を呼ばない。
 	OnDrop func()
+	// OnStart は、読みを始めるたびに、「もう 1 回」の印を倒すのと同じ鍵の中で呼ぶ（nil なら呼ばない。中でタブの関数を呼ばない）。
+	// 知らせの時刻を置く onEvent の mark と対にして、「どの知らせが、どの読みに入ったか」を印とずらさない。
+	OnStart func()
 }
 
 // UnreadTab は、画面の 1 タブの「未読の読み直し」のまね（DB 設計書の 7.4 の S2・7.7。Q-490）。
@@ -36,10 +41,12 @@ type JitterOptions struct {
 type UnreadTab struct {
 	fetch   func(context.Context) error
 	ctx     context.Context
+	minMs   int
 	widthMs int
 	rand    func(n int) int
 	sleep   func(context.Context, time.Duration) bool
 	onDrop  func()
+	onStart func()
 
 	// gapHookForTest は、テストが鍵の外の隙間に出来事を入れるための見張り（nil なら何もしない）。
 	// "start"：眠らない道で最初の鍵を取る直前。"again"：もう 1 回を見て鍵を外した直後。
@@ -85,7 +92,10 @@ func NewUnreadTabJitter(ctx context.Context, fetch func(context.Context) error, 
 	if o.WidthMs < 0 || o.WidthMs > MaxUnreadJitterMs {
 		return nil, errors.New("UnreadTab: ずらす幅は 0〜1000 ms にしてください")
 	}
-	t := &UnreadTab{fetch: fetch, ctx: ctx, widthMs: o.WidthMs, rand: o.Rand, sleep: o.Sleep, onDrop: o.OnDrop}
+	if o.MinMs < 0 || o.MinMs+o.WidthMs > MaxUnreadJitterMs || (o.WidthMs == 0 && o.MinMs != 0) {
+		return nil, errors.New("UnreadTab: ずらす下の端は 0 以上、幅と足して 1000 ms 以下、幅 0 なら 0 にしてください")
+	}
+	t := &UnreadTab{fetch: fetch, ctx: ctx, minMs: o.MinMs, widthMs: o.WidthMs, rand: o.Rand, sleep: o.Sleep, onDrop: o.OnDrop, onStart: o.OnStart}
 	if t.rand == nil {
 		t.rand = rand.N[int]
 	}
@@ -97,7 +107,10 @@ func NewUnreadTabJitter(ctx context.Context, fetch func(context.Context) error, 
 }
 
 // OnEvent は、知らせ 1 つを受け取る。読み直す種類なら、係を動かすか「もう 1 回」の印を立てる。
-func (t *UnreadTab) OnEvent(eventType string) {
+func (t *UnreadTab) OnEvent(eventType string) { t.onEvent(eventType, nil) }
+
+// onEvent は、OnEvent と同じ。受けると決めたら、同じ鍵の中で mark を呼ぶ（知らせの時刻・聞く種類を置く。nil なら呼ばない）。
+func (t *UnreadTab) onEvent(eventType string, mark func()) {
 	if !reloadEvents[eventType] {
 		return
 	}
@@ -106,6 +119,9 @@ func (t *UnreadTab) OnEvent(eventType string) {
 	// 止める合図のあとは何もしない（Q-458）。鍵の中で見るので、結果をまとめたあとに係が動き出さない。
 	if t.ctx.Err() != nil {
 		return
+	}
+	if mark != nil {
+		mark()
 	}
 	if t.running {
 		t.again = true
@@ -121,11 +137,17 @@ func (t *UnreadTab) OnEvent(eventType string) {
 //     （again は読み始めに倒すので、これから始める読みに入る＝読みは 1 回だけ）。眠っていない所で起こしても何も起きない。
 //   - fetch の途中：again（終わったあとすぐもう 1 回）。
 //   - 止める合図のあと：何もしない（Q-458）。
-func (t *UnreadTab) OnEventNow() {
+func (t *UnreadTab) OnEventNow() { t.onEventNow(nil) }
+
+// onEventNow は、OnEventNow と同じ。受けると決めたら、同じ鍵の中で mark を呼ぶ。
+func (t *UnreadTab) onEventNow(mark func()) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.ctx.Err() != nil {
 		return
+	}
+	if mark != nil {
+		mark()
 	}
 	if !t.running {
 		t.startLocked(true)
@@ -152,7 +174,7 @@ func (t *UnreadTab) pick() time.Duration {
 		return 0
 	}
 	r := min(max(t.rand(t.widthMs), 0), t.widthMs-1)
-	return time.Duration(r) * time.Millisecond
+	return time.Duration(t.minMs+r) * time.Millisecond
 }
 
 // loop は、係の 1 本の流れ（DB 設計書 7.7 の表）。
@@ -190,6 +212,9 @@ func (t *UnreadTab) loop(sctx context.Context, release context.CancelFunc, now b
 		t.again = false
 		t.fetches++
 		t.fetching = true
+		if t.onStart != nil {
+			t.onStart()
+		}
 		t.mu.Unlock()
 		// 失敗しても、画面のように間を空けて聞き直すことはしない（測る回の中では、失敗は Tally が数える）。
 		_ = t.fetch(t.ctx)
