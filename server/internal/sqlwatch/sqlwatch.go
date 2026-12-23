@@ -70,7 +70,7 @@ var Allowed = map[string]Allow{
 	// ---- 1 つのワークスペース（会話）の全員を並べる一覧。1 人分の門番ではないので、部品の範囲外（Q-270） ----
 	"channel/service.go:Service.Members":   {2, "チャンネルのメンバーと、招待できる人の一覧（ワークスペースの今のメンバー全員から選ぶ）。SQL は手伝いの queryPeople が送る", nil, []string{"channel/service.go:queryPeople"}},
 	"workspace/dm.go:Service.People":       {1, "DM を始める相手の一覧（ワークスペースの今のメンバー全員）。鍵なしの理由は DB 設計書の 5「鍵をかけずに読むところ」", nil, nil},
-	"workspace/dm.go:listDMs":              {1, "DM の一覧で、相手が今のメンバーかの印を、会話ごとにまとめて付ける（何件もの会話を 1 回で並べる）", nil, nil},
+	"workspace/dm.go:dmListSQL":            {1, "DM の一覧で、相手が今のメンバーかの印を、会話ごとにまとめて付ける（何件もの会話を 1 回で並べる）。ワークスペースを開く 1 つの文に入れて使うので定数にした（Q-593）。見る人の席は membership.SeatSQL で読む", []string{"workspace/service.go:Service.Get"}, nil},
 	"workspace/members.go:Service.Members": {1, "ワークスペースのメンバーの一覧（今のメンバー全員）", nil, nil},
 	"message/service.go:Service.readIn":    {1, "DM の既読の画面で、相手が今のメンバーかを、相手の名前と一緒に 1 回で読む表示の印（門番ではない。鍵なしの理由は DB 設計書の 5）", nil, nil},
 
@@ -93,9 +93,6 @@ var Allowed = map[string]Allow{
 	"message/lockfree.go:entryCheck":      {1, "編集・削除・リアクションの入り口の確かめ。会話を読めるか（AccessOf と同じ決まり）と、メッセージの今の状態を 1 つの問い合わせで同じ瞬間に読み、何も変えない操作を会話の行の鍵を取らずに済ませる（分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）", nil, nil},
 	"invite/service.go:Service.Preview":   {1, "招待リンクとメンバーの状態とワークスペースの名前を、1 つの問い合わせで同じ瞬間に読んで判定する（鍵は要らない。書きかえないため）", nil, nil},
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
-
-	// ---- workspaces の表を、オーナーの列を使わずに読む（owner_id は部品の OwnerID で読む） ----
-	"workspace/service.go:Service.Get": {1, "ワークスペースを開く処理で、名前を読む（メンバーか・オーナーかは、この前に membership.Status・OwnerID で読む）", nil, nil},
 }
 
 // ignoredPackages は、② で呼び出し元として確かめないパッケージ（internal からの名前）。

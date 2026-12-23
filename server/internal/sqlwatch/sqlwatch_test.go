@@ -36,7 +36,7 @@ func TestFuncName(t *testing.T) {
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members":            "Service.Members",
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members.func1":      "Service.Members",
 		"github.com/pirishiki/raisechat/server/internal/channel.(*Service).Members.func2.3":    "Service.Members",
-		"github.com/pirishiki/raisechat/server/internal/workspace.listDMs":                     "listDMs",
+		"github.com/pirishiki/raisechat/server/internal/workspace.activeMembers":               "activeMembers",
 		"github.com/pirishiki/raisechat/server/internal/message.Service.Readers":               "Service.Readers",
 		"github.com/pirishiki/raisechat/server/internal/profile.(*Service).OpenAvatar.func1.1": "Service.OpenAvatar",
 	}

@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
@@ -86,7 +87,7 @@ type Conversation struct {
 type Detail struct {
 	Workspace     Workspace
 	Conversations []Conversation
-	// DMs は、一覧の列に出す DM（F-12。並びは listDMs）。
+	// DMs は、一覧の列に出す DM（F-12。並びは dmListSQL）。
 	DMs []DM
 	// ChannelCount は、今あるチャンネルの数（Q-59）。オーナーにだけ入れる（そのほかの人では 0）。
 	ChannelCount int
@@ -272,84 +273,130 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Workspace, error) {
 	return list, nil
 }
 
-// Get は、ワークスペース 1 つと、その中で自分に見えるチャンネルを返す。
-// ワークスペースがない・メンバーでない（やめた・キックされた）ときは ErrNotFound を返す。
+// Get は、ワークスペース 1 つと、その中で自分に見えるチャンネルと DM を返す。
+// ワークスペースがない・入ったことがないときは ErrNotFound、やめた・キックされたときは ErrLeft・ErrKicked を返す。
+//
+// 全部を 1 つの SQL の文で読む（DB 設計書の 5.4・Q-593）。
+//   - DB との往復が 1 回で済む（分けて読むと、まとまりの始めと確定も入れて 7 回になる）。
+//   - 1 つの文は、DB の 1 つの瞬間の中身を読む。だから「ワークスペースは見えるのにチャンネルが 0 個」のような、
+//     どの瞬間にもなかった組み合わせを返さない。文を分ける・行に鍵をかけると、これが崩れる。
 func (s *Service) Get(ctx context.Context, userID, workspaceID int64) (Detail, error) {
-	// 2 つの読み込み（ワークスペースと、チャンネルの一覧）を、同じ瞬間の DB の中身で行う。
-	// 別々に読むと、間にキックされたときに「ワークスペースは見えるのにチャンネルが 0 個」という、
-	// どの瞬間にもなかった組み合わせを返すことがある。
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return Detail{}, fmt.Errorf("トランザクションを始められません: %w", err)
-	}
-	defer func() { _ = db.Rollback(ctx, tx) }()
-
-	// まず、今のメンバーかを部品で読む（Q-270。このパッケージで、1 人分を確かめる SQL を書かない）。
-	// キックされた・やめたワークスペースなら、そのことを返す（Q-85。画面が「退出になりました」と出す）。
-	// 行がなければ ErrNotFound（ないワークスペースと、入ったことのないワークスペースは分けない。C-02）。
-	status, err := membership.Status(ctx, tx, workspaceID, userID, membership.NoLock)
-	if err != nil {
-		return Detail{}, err
-	}
-	if err := stateError(status); err != nil { // active 以外（行なし・やめた・キック）は、ここで断る
-		return Detail{}, err
-	}
-	// メンバーの行があるので、ワークスペースもある（ないときも、黙らずに「見つかりません」で断る）。
-	ownerID, err := membership.OwnerID(ctx, tx, workspaceID, membership.NoLock)
-	if errors.Is(err, membership.ErrNoWorkspace) {
-		return Detail{}, ErrNotFound
-	}
-	if err != nil {
-		return Detail{}, err
-	}
-	detail := Detail{IsOwner: ownerID == userID}
-	err = tx.QueryRow(ctx, `SELECT id, name FROM workspaces WHERE id = $1`, workspaceID).
-		Scan(&detail.Workspace.ID, &detail.Workspace.Name)
+	// me：見る人の席（部品の SQL。Q-270）。やめた・キックされた人の行も返る。行がなければ、文の答えも 0 行。
+	//
+	// ch：見えるチャンネル（F-22・F-23「一覧に見える人」）。
+	//   - 自分が入っているチャンネル
+	//   - 入っていないパブリックチャンネル（のぞける。joined が false）
+	//   - オーナーには、入っていないプライベートチャンネルも（名前と人数だけ。中は読めない）
+	//   削除されたチャンネルは出さない。全員のチャンネルを先頭に、あとは名前の順（画面設計書の S-05）。
+	//   名前の順は、重なり禁止と同じく、英字の大文字と小文字を同じと見て並べる。
+	//
+	// dm：一覧に出す DM（dmListSQL）。
+	//
+	// 最後に、席の 1 行に、チャンネルと DM を縦につないだものを左外部結合でくっつける。
+	//   - 見えるものが 1 つもなくても、席の行は残る（種類が空の行が 1 つ返る）。
+	//   - 今のメンバーでなければ何もくっつけない。この条件は ON に置く。WHERE に置くと席の行まで消えて、
+	//     「やめた・キックされた」が「見つかりません」に変わる。
+	//   - 並びは、チャンネルと DM のそれぞれで付けた番号（ord）で、一番外側で決める（内側の並びは、つなぐと保たれない）。
+	rows, err := s.pool.Query(ctx,
+		`WITH me AS (`+membership.SeatSQL("$1", "$2")+`),
+		 ch AS (
+		   SELECT row_number() OVER (ORDER BY c.is_general DESC, lower(c.name), c.name, c.id) AS ord,
+		          c.id, c.name, c.description, c.is_private, c.is_general, cm.user_id IS NOT NULL AS joined,
+		          (SELECT count(*) FROM conversation_members m WHERE m.conversation_id = c.id) AS member_count
+		     FROM me
+		     JOIN conversations c ON c.workspace_id = me.workspace_id AND me.seat_active
+		     LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
+		    WHERE c.kind = 'channel' AND c.deleted_at IS NULL
+		      AND (cm.user_id IS NOT NULL OR NOT c.is_private OR me.seat_owner)),
+		 dm AS (`+dmListSQL+`)
+		 SELECT me.seat_status, me.seat_owner, me.workspace_id, me.workspace_name,
+		        x.kind, x.id, x.name, x.description, x.is_private, x.is_general, x.joined, x.member_count,
+		        x.partner_id, x.partner_login_id, x.partner_display_name, x.partner_active
+		   FROM me
+		   LEFT JOIN (
+		     SELECT 'channel' AS kind, ord, id, name, description, is_private, is_general, joined, member_count,
+		            NULL::bigint AS partner_id, NULL::text AS partner_login_id,
+		            NULL::text AS partner_display_name, NULL::boolean AS partner_active
+		       FROM ch
+		      UNION ALL
+		     SELECT 'dm', ord, id, NULL, NULL, NULL, NULL, NULL, NULL,
+		            partner_id, partner_login_id, partner_display_name, partner_active
+		       FROM dm
+		   ) x ON me.seat_active
+		  ORDER BY x.kind, x.ord`,
+		workspaceID, userID)
 	if err != nil {
 		return Detail{}, fmt.Errorf("ワークスペースを読めません: %w", err)
 	}
-
-	// 見えるチャンネル（F-22・F-23「一覧に見える人」）：
-	//   - 自分が入っているチャンネル
-	//   - 入っていないパブリックチャンネル（のぞける。Joined が false）
-	//   - オーナーには、入っていないプライベートチャンネルも（名前と人数だけ。中は読めない）
-	// 削除されたチャンネルは出さない。全員のチャンネルを先頭に、あとは名前の順（画面設計書の S-05）。
-	// 名前の順は、重なり禁止と同じく、英字の大文字と小文字を同じと見て並べる。
-	rows, err := tx.Query(ctx,
-		`SELECT c.id, c.kind, c.name, c.description, c.is_private, c.is_general,
-		        cm.user_id IS NOT NULL,
-		        (SELECT count(*) FROM conversation_members m WHERE m.conversation_id = c.id)
-		   FROM conversations c
-		   LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
-		  WHERE c.workspace_id = $1 AND c.kind = 'channel' AND c.deleted_at IS NULL
-		    AND (cm.user_id IS NOT NULL OR NOT c.is_private OR $3)
-		  ORDER BY c.is_general DESC, lower(c.name), c.name, c.id`,
-		workspaceID, userID, detail.IsOwner)
+	list, err := pgx.CollectRows(rows, scanSeatRow) // 途中で失敗したら、読めた分も捨ててエラーになる（一覧の一部だけを返さない）
 	if err != nil {
-		return Detail{}, fmt.Errorf("チャンネルの一覧を読めません: %w", err)
+		return Detail{}, fmt.Errorf("ワークスペースを読めません: %w", err)
 	}
-	detail.Conversations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Conversation, error) {
-		var c Conversation
-		err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.Description, &c.IsPrivate, &c.IsGeneral, &c.Joined, &c.MemberCount)
-		return c, err
-	})
-	if err != nil {
-		return Detail{}, fmt.Errorf("チャンネルの一覧を読めません: %w", err)
+	// 0 行は、失敗がないと分かったあと（上）で見る。逆の順だと、DB が切れただけで「見つかりません」になり、
+	// 画面が、覚えていた場所を消してしまう。
+	if len(list) == 0 {
+		return Detail{}, ErrNotFound
+	}
+	return detailOf(list)
+}
+
+// seatRow は、Get の文が返す 1 行。席の列は、どの行にも同じものが入る。
+// kind より後ろの列は、種類によって空（NULL）になるので、空を受けられる型で読む。
+type seatRow struct {
+	status    string
+	isOwner   bool
+	workspace Workspace
+
+	kind                         pgtype.Text // "channel"・"dm"。見えるものがない・今のメンバーでないときは空
+	id                           pgtype.Int8
+	name, description            pgtype.Text
+	isPrivate, isGeneral, joined pgtype.Bool
+	memberCount                  pgtype.Int8
+
+	partnerID                      pgtype.Int8
+	partnerLoginID, partnerDisplay pgtype.Text
+	partnerActive                  pgtype.Bool
+}
+
+func scanSeatRow(row pgx.CollectableRow) (seatRow, error) {
+	var r seatRow
+	err := row.Scan(&r.status, &r.isOwner, &r.workspace.ID, &r.workspace.Name,
+		&r.kind, &r.id, &r.name, &r.description, &r.isPrivate, &r.isGeneral, &r.joined, &r.memberCount,
+		&r.partnerID, &r.partnerLoginID, &r.partnerDisplay, &r.partnerActive)
+	return r, err
+}
+
+// detailOf は、Get の文の答え（1 行以上）を、返す形に組み立てる。並びは、SQL が決めたまま変えない。
+func detailOf(list []seatRow) (Detail, error) {
+	// まず状態を見る。active 以外は、ほかの列を何も使わずに断る（Q-85。画面が「退出になりました」と出す）。
+	seat := list[0]
+	if err := stateError(seat.status); err != nil {
+		return Detail{}, err
+	}
+	detail := Detail{Workspace: seat.workspace, IsOwner: seat.isOwner, Conversations: []Conversation{}, DMs: []DM{}}
+	for _, r := range list {
+		switch {
+		case !r.kind.Valid:
+			// 見えるものが 1 つもないときの、席だけの行。一覧にも数にも入れない。
+		case r.kind.String == "channel":
+			detail.Conversations = append(detail.Conversations, Conversation{
+				ID: r.id.Int64, Kind: r.kind.String, Name: r.name.String, Description: r.description.String,
+				IsPrivate: r.isPrivate.Bool, IsGeneral: r.isGeneral.Bool, Joined: r.joined.Bool, MemberCount: int(r.memberCount.Int64),
+			})
+		case r.kind.String == "dm":
+			// DM は、チャンネルの一覧とは別に返す（チャンネルの数・設定の画面の一覧に入れないため。F-12「読める人」）。
+			detail.DMs = append(detail.DMs, DM{ID: r.id.Int64, Partner: DMPartner{
+				ID: r.partnerID.Int64, LoginID: r.partnerLoginID.String, DisplayName: r.partnerDisplay.String, Active: r.partnerActive.Bool,
+			}})
+		default:
+			// SQL に種類を足して、ここを直し忘れたとき。黙って飛ばすと、一覧から消えたことに気づけない。
+			return Detail{}, fmt.Errorf("ワークスペースを読めません: 知らない種類の行です（%q）", r.kind.String)
+		}
 	}
 	// チャンネルの数（Q-59）。オーナーには、全部のチャンネルが見えているので、一覧の数がそのまま今の数。
 	// オーナーでない人には、数を返さない（見えないプライベートチャンネルがいくつあるかを、教えない）。
 	if detail.IsOwner {
 		detail.ChannelCount = len(detail.Conversations)
-	}
-	// DM は、チャンネルの一覧とは別に返す（チャンネルの数・設定の画面の一覧に入れないため。F-12「読める人」）。
-	detail.DMs, err = listDMs(ctx, tx, userID, workspaceID)
-	if err != nil {
-		return Detail{}, err
-	}
-	// 読むだけなので、確定するものはない。まとまりを閉じる。
-	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
-	if err := db.CommitOrStop(ctx, tx); err != nil {
-		return Detail{}, fmt.Errorf("読み込みを終えられません: %w", err)
 	}
 	return detail, nil
 }

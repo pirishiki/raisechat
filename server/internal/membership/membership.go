@@ -15,6 +15,8 @@
 //   - 書きかえ（行を作る・status や owner_id を変える）
 //   - 全員を並べる一覧・知らせの宛先・ワークスペースをまたいで選ぶ読み込み
 //   - 1 人分を、ほかの表と同じ瞬間に 1 つの問い合わせで決めるもの（channel の AccessOf・invite の Preview など）
+//
+// 見る人 1 人分を、ほかの表と同じ瞬間に 1 つの文で読むときは、SeatSQL の文を入れて使う（ワークスペースを開く処理。Q-593）。
 package membership
 
 import (
@@ -249,4 +251,24 @@ func ActiveAmong(ctx context.Context, q RowsQuerier, workspaceID int64, userIDs 
 	}
 	slices.Sort(active)
 	return active, nil
+}
+
+// SeatSQL は、見る人（user）の、ワークスペース（workspace）での席を 1 行で読む SQL を返す。
+// ほかの表と同じ瞬間に、1 つの文で読むため（文の中の WITH に入れて使う。DB 設計書の 5.4・Q-593）。
+// workspace・user には、SQL の引数の名前（$1 など）だけを渡す（外から来た値を渡さない）。
+//
+// 列の名前と意味（Status・IsActive・OwnerID と同じ答えになる）：
+//   - seat_status：状態。行がなければ、1 行も返らない（ワークスペースがないときも同じ）
+//   - seat_active：今のメンバーか
+//   - seat_owner：オーナーか
+//   - workspace_id・workspace_name：ワークスペースの番号と名前
+//
+// 状態で絞らない。やめた人・キックされた人の行も返すので、呼ぶ側は seat_active を見てから、中身を出すこと。
+// 鍵はかけない（見るだけ）。書きこむ前の確かめには使わず、上の関数を使う。
+func SeatSQL(workspace, user string) string {
+	return `SELECT wm.status AS seat_status, wm.status = '` + StatusActive + `' AS seat_active,
+	        w.owner_id = ` + user + ` AS seat_owner, w.id AS workspace_id, w.name AS workspace_name
+	   FROM workspace_members wm
+	   JOIN workspaces w ON w.id = wm.workspace_id
+	  WHERE wm.workspace_id = ` + workspace + ` AND wm.user_id = ` + user
 }

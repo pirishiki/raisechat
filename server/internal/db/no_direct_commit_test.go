@@ -109,7 +109,6 @@ var (
 		{"internal/profile/profile.go", "Service.upload", 3, "アバターを ready にするまとまり：呼び出しが切られていたら確定しない（確定してしまったら、すぐ消す）"},
 		{"internal/workspace/dm.go", "Service.People", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
 		{"internal/workspace/members.go", "Service.Members", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
-		{"internal/workspace/service.go", "Service.Get", 1, "読むだけのまとまり（読むだけで始める。確定しても何も変わらない）"},
 	}
 )
 

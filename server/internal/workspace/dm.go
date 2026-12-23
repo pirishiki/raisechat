@@ -175,34 +175,21 @@ func (s *Service) StartDM(ctx context.Context, userID, workspaceID, targetID int
 	return StartedDM{ConversationID: conversationID}, nil
 }
 
-// listDMs は、一覧の列に出す DM を返す（F-12「相手の一覧に出るとき」「一覧の並びと、いない相手」。DB 設計書の conversation_members）。
+// dmListSQL は、一覧の列に出す DM を選ぶ文（F-12「相手の一覧に出るとき」「一覧の並びと、いない相手」。DB 設計書の conversation_members）。
+// ワークスペースを開く文（Service.Get）の中に入れて使う。見る人の席 me（membership.SeatSQL）と、$2（見る人の番号）を使う。
 //   - 自分の入っている行がある DM のうち、メッセージが 1 つ以上入ったもの（last_seq > 0）か、自分で始めたもの（opened_dm）
-//   - 並びは、通し番号が一番大きいメッセージの created_at の新しい順。メッセージがなければ会話の created_at。同じなら会話の番号の大きい順
-//   - 相手がやめた・キックされた DM も出す（Active が false）
-func listDMs(ctx context.Context, tx pgx.Tx, userID, workspaceID int64) ([]DM, error) {
-	rows, err := tx.Query(ctx,
-		`SELECT c.id, u.id, u.login_id, u.display_name, COALESCE(pm.status = 'active', false)
-		   FROM conversations c
-		   JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
-		   JOIN users u ON u.id = CASE WHEN c.dm_user_a = $2 THEN c.dm_user_b ELSE c.dm_user_a END
-		   LEFT JOIN workspace_members pm ON pm.workspace_id = c.workspace_id AND pm.user_id = u.id
-		  WHERE c.workspace_id = $1 AND c.kind = 'dm' AND $2 IN (c.dm_user_a, c.dm_user_b)
-		    AND (c.last_seq > 0 OR cm.opened_dm)
-		  ORDER BY COALESCE(
-		             (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1),
-		             c.created_at) DESC,
-		           c.id DESC`,
-		workspaceID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("DM の一覧を読めません: %w", err)
-	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DM, error) {
-		var d DM
-		err := row.Scan(&d.ID, &d.Partner.ID, &d.Partner.LoginID, &d.Partner.DisplayName, &d.Partner.Active)
-		return d, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("DM の一覧を読めません: %w", err)
-	}
-	return list, nil
-}
+//   - 並び（ord）は、通し番号が一番大きいメッセージの created_at の新しい順。メッセージがなければ会話の created_at。同じなら会話の番号の大きい順
+//   - 相手がやめた・キックされた DM も出す（partner_active が false）
+const dmListSQL = `
+		   SELECT row_number() OVER (ORDER BY COALESCE(
+		            (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1),
+		            c.created_at) DESC, c.id DESC) AS ord,
+		          c.id, u.id AS partner_id, u.login_id AS partner_login_id, u.display_name AS partner_display_name,
+		          COALESCE(pm.status = 'active', false) AS partner_active
+		     FROM me
+		     JOIN conversations c ON c.workspace_id = me.workspace_id AND me.seat_active
+		     JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
+		     JOIN users u ON u.id = CASE WHEN c.dm_user_a = $2 THEN c.dm_user_b ELSE c.dm_user_a END
+		     LEFT JOIN workspace_members pm ON pm.workspace_id = c.workspace_id AND pm.user_id = u.id
+		    WHERE c.kind = 'dm' AND $2 IN (c.dm_user_a, c.dm_user_b)
+		      AND (c.last_seq > 0 OR cm.opened_dm)`

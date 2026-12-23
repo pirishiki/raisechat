@@ -677,7 +677,7 @@ func wantForUpdateOnWorkspace(t *testing.T, fn string, err error) {
 }
 
 // 鍵（NoLock 以外）を、READ COMMITTED でない tx の中で頼むと、ErrLockNotReadCommitted で断る。
-// 鍵なし（NoLock）は、RepeatableRead の中でも読める（ワークスペースを開く処理などが使う）。
+// 鍵なし（NoLock）は、RepeatableRead の中でも読める（メンバーの一覧・DM の相手の一覧などが使う）。
 func TestLockInSnapshotTxRefused(t *testing.T) {
 	pool, ws, owner := setup(t)
 	u := newUser(t, pool)
