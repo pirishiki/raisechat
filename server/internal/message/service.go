@@ -152,9 +152,9 @@ type ThreadPage struct {
 type Page struct {
 	// Messages は、いつも通し番号の小さい順（古い順）。
 	Messages []Message
-	// HasOlder は、これより古いメッセージがまだあるか（Latest・Before で意味がある）。
+	// HasOlder は、これより古いメッセージがまだあるか（Latest・Before・Around で意味がある）。
 	HasOlder bool
-	// HasNewer は、これより新しいメッセージがまだあるか（After で意味がある）。
+	// HasNewer は、これより新しいメッセージがまだあるか（After・Around で意味がある）。
 	HasNewer bool
 	// LastChange は、読んだ瞬間の、会話の「変わった回数」の番号（Q-93）。メッセージと同じ瞬間の DB の中身で読む。
 	// 画面は、開いたときの読み込みのこの数から先の変化を聞く。
@@ -162,10 +162,10 @@ type Page struct {
 	// LastSeq は、読んだ瞬間の、会話の一番新しい通し番号（返信も入る）。メッセージと同じ瞬間の DB の中身で読む。
 	// 画面は、これを「この読み込みで出し終えた」番号として、既読にする範囲を決めるのに使う（Q-153）。
 	LastSeq int64
-	// ReadSeq は、本流を開いたときの読み込み（Latest）でだけ入る、読んだ瞬間の自分の「どこまで読んだか」（Q-159）。
+	// ReadSeq は、本流を開いたときの読み込み（Latest と、検索から移ったときの Around）でだけ入る、読んだ瞬間の自分の「どこまで読んだか」（Q-159）。
 	// 会話に入っていない（行がない）ときと、ほかの読み方では nil。
 	ReadSeq *int64
-	// DMPartner は、DM の相手（開いたときの読み込み＝Latest で、DM のときだけ入る。チャンネルでは nil）。
+	// DMPartner は、DM の相手（開いたときの読み込み＝Latest・Around で、DM のときだけ入る。チャンネルでは nil）。
 	// 一覧の列にまだ出ていない DM（相手が始めた空の DM。Q-127）を URL で開いたときに、画面が見出しと入力欄の場所を出すのに使う。
 	DMPartner *DMPartner
 }

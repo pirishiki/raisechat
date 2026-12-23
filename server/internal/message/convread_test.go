@@ -519,7 +519,12 @@ func TestConvReadIsOneMoment(t *testing.T) {
 		version = ed.Message.ChangeSeq
 	})
 
-	const reads = 250
+	const reads, wantWrites = 250, 20
+	// 読む側は、250 回読み、かつ、書く側がどれも 20 回進むまで続ける（回数だけで止めると、書きこみの遅い PC で、重なりの確かめにならない）。
+	enough := func() bool {
+		return !slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return writes[i].Load() <= wantWrites })
+	}
+	giveUp := testwait.Context(t)
 	last := func(l []Message) Message {
 		if len(l) == 0 {
 			return Message{}
@@ -528,7 +533,11 @@ func TestConvReadIsOneMoment(t *testing.T) {
 	}
 	read := func(f func() string) {
 		readers.Go(func() {
-			for range reads {
+			for i := 0; i < reads || !enough(); i++ {
+				if giveUp.Err() != nil {
+					t.Error("書く側が進まない")
+					return
+				}
 				if bad := f(); bad != "" {
 					t.Error(bad)
 					return
@@ -567,12 +576,7 @@ func TestConvReadIsOneMoment(t *testing.T) {
 	readers.Wait()
 	close(stop)
 	writers.Wait()
-	for i := range writes {
-		if writes[i].Load() < 20 {
-			t.Errorf("書く側 %d が %d 回しか進まず、重なりの確かめになっていない", i, writes[i].Load())
-		}
-	}
-	t.Logf("書いた数 %d・%d・%d、読んだ数 %d ずつ", writes[0].Load(), writes[1].Load(), writes[2].Load(), reads)
+	t.Logf("書いた数 %d・%d・%d、読んだ数 %d 以上ずつ", writes[0].Load(), writes[1].Load(), writes[2].Load(), reads)
 }
 
 // crTracer は、DB へ送った文を覚える（1 つずつの文と、まとめて送る Batch の両方）。
@@ -1163,36 +1167,125 @@ func TestConversationOf(t *testing.T) {
 	}
 }
 
-// 計画の使い回し（R19）：同じ接続で同じ読みをくり返すと、DB は計画を立て直さずに使い回す。
-// 引数の値を見た見積もりだけが安くなる書き方（件数を引数にする・番号をそのまま比べる）に戻すと、毎回立て直して、
-// 1 回の読みに計画の時間（読むこと自体より長い）が足される。答えは同じなので、ほかのテストでは気づけない。
-func TestConvReadReusesPlan(t *testing.T) {
-	e := convShapeOpen(t)
-	s := crNewScene(t, e)
+// 計画（R16・R19・Z9）：データにかたよりがあっても、DB は計画を使い回し、索引で読む。
+// 引数の値を見た見積もりだけが安くなる書き方（件数を引数にする・番号や見る人をそのまま比べる）に戻すと、毎回立て直して、
+// 1 回の読みに計画の時間（読むこと自体より長い）が足される。索引のための条件を消すと、会話の全部を読む。
+// どちらも答えは同じなので、ほかのテストでは気づけない。
+//
+// 計画は表の統計で決まる。共有のテスト用の DB の統計は、ほかのテストで変わるので使わず、この接続だけに見える一時表に、
+// 決まったデータを作る（本物の表と同じ名前なので、製品の文がそのまま一時表を読む）。
+func TestConvReadPlansWithSkewedData(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		replies int    // 1 つのスレッドに集まる返信の数
+		short   int    // ほかの、返信が 2 件のスレッドの数
+		mention string // 宛先の人（g は宛先の通し番号）
+	}{
+		{"かたよりなし", 2, 390, `1 + g % 100`},
+		{"呼ばれやすい人と、300 倍の長さのスレッド", 600, 390, `2 + floor(98 * power((g % 1000) / 1000.0, 3))::int`},
+		{"呼ばれるのは 1 人だけ・返信はほとんど 1 つのスレッド", 4000, 10, `2`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			crSkew(t, c.replies, c.short, c.mention)
+		})
+	}
+}
+
+func crSkew(t *testing.T, replies, short int, mention string) {
 	ctx := context.Background()
-	for _, a := range s.asks(s.member, s.public) {
-		// 値を見た見積もりが、一番小さくなる番号で聞く（その向きに 1 件もない番号。まわりは、片側だけでもそうなる）。
-		switch a.op {
-		case convShapeBefore, convShapeThreadBefore:
-			a.at = 0
-		default:
-			a.at = convViewerNoID
+	tr := &crTracer{}
+	pool := crPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1; cfg.ConnConfig.Tracer = tr })
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
 		}
-		t.Run(convShapeOpNames[a.op], func(t *testing.T) {
-			svc := NewService(crPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1 }))
-			for range 12 { // DB は、はじめの 5 回は必ず立て直し、そのあと見積もりをくらべて決める
-				if _, err := crRead(ctx, svc, a); err != nil {
+	}
+	tables := []string{"users", "workspaces", "workspace_members", "conversations", "conversation_members", "messages", "reactions", "mentions", "attachments"}
+	for _, name := range tables {
+		exec(`CREATE TEMP TABLE ` + name + ` (LIKE public.` + name + ` INCLUDING ALL)`)
+	}
+	// 人 100・会話 51。発言 2 万件を、50 の会話に順に配る。会話 1 の、50 番の発言に返信が集まり、100・150… 番の発言には 2 件ずつ。
+	exec(`INSERT INTO users (id, login_id, password_hash, display_name) OVERRIDING SYSTEM VALUE SELECT g, 'user' || g, 'x', 'n' || g FROM generate_series(1, 100) g`)
+	exec(`INSERT INTO workspace_members (workspace_id, user_id, status) SELECT 1, g, 'active' FROM generate_series(1, 100) g`)
+	exec(`INSERT INTO conversations (id, workspace_id, kind, name, description, is_private, is_general, last_seq, last_change)
+	      OVERRIDING SYSTEM VALUE SELECT g, 1, 'channel', 'c' || g, '', false, false, 300000, 5 FROM generate_series(1, 51) g`)
+	exec(`INSERT INTO conversation_members (conversation_id, user_id) SELECT c, u FROM generate_series(1, 51) c, generate_series(1, 100) u`)
+	const insert = `INSERT INTO messages (id, conversation_id, seq, user_id, parent_id, body, client_key, sent_body_sha256, change_seq) OVERRIDING SYSTEM VALUE `
+	exec(insert + `SELECT g, 1 + g % 50, g, 1 + g % 100, NULL, 'b', 'keykeykeykeykeykey' || g, sha256('b'), g % 3 FROM generate_series(1, 20000) g`)
+	exec(insert+`SELECT 100000 + g, 1, 100000 + g, 1 + g % 100, 50, 'b', 'keykeykeykeykeykey' || (100000 + g), sha256('b'), 0 FROM generate_series(1, $1::int) g`, replies)
+	exec(insert+`SELECT 200000 + g, 1, 200000 + g, 1 + g % 100, 100 + 50 * (g % $1::int), 'b', 'keykeykeykeykeykey' || (200000 + g), sha256('b'), 0
+	      FROM generate_series(1, 2 * $1::int) g`, short)
+	// 会話 51 は、発言 3 件だけの小さい会話（ほかは 400 件ずつ）。
+	exec(insert + `SELECT 300000 + g, 51, g, 1, NULL, 'b', 'keykeykeykeykeykey' || (300000 + g), sha256('b'), g FROM generate_series(1, 3) g`)
+	exec(`INSERT INTO mentions (message_id, user_id, by_name, by_channel, conversation_id, seq)
+	      SELECT id, ` + mention + `, true, false, conversation_id, seq FROM (SELECT *, row_number() OVER (ORDER BY id) AS g FROM messages WHERE id % 2 = 0) m`)
+	exec(`INSERT INTO reactions (message_id, user_id, emoji) SELECT id, 1 + id % 7, '👍' FROM messages WHERE id % 5 = 0`)
+	for _, name := range tables {
+		exec(`ANALYZE ` + name)
+	}
+
+	// 読むメッセージを、索引のどの条件で選ぶか（計画の「Index Cond」の行）。
+	index := map[convShapeOp]string{
+		convShapeLatest: `conversation_id = `, convShapeAround: `seq >= `, convShapeBefore: `seq < `, convShapeAfter: `seq > `,
+		convShapeThread: `parent_id = `, convShapeThreadAround: `parent_id = `, convShapeThreadBefore: `parent_id = `, convShapeThreadAfter: `parent_id = `,
+		convShapeChanges: `change_seq > `,
+	}
+	svc := NewService(pool)
+	for _, c := range []struct {
+		name            string
+		user, conv, par int64
+	}{
+		{"短いスレッド・呼ばれない人", 1, 1, 100}, {"長いスレッド・呼ばれない人", 1, 1, 50}, {"返信のない発言", 1, 1, 5000}, {"短いスレッド・よく呼ばれる人", 2, 1, 100}, {"小さい会話", 1, 51, 300001},
+	} {
+		for op := convShapeLatest; op <= convShapeChanges; op++ {
+			for _, at := range []int64{0, 100005, convViewerNoID} { // 全部より前・途中・全部より後
+				if (op == convShapeLatest || op == convShapeThread) && at != 0 {
+					continue
+				}
+				a := crAsk{op: op, user: c.user, ws: 1, conv: c.conv, par: c.par, at: at}
+				where := c.name + "・" + a.String()
+				conn, err := pool.Acquire(ctx)
+				if err != nil {
 					t.Fatal(err)
 				}
+				err = conn.Conn().DeallocateAll(ctx) // 前の読みの計画を忘れさせる
+				conn.Release()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 12 { // DB は、はじめの 5 回は必ず立て直し、そのあと見積もりをくらべて決める
+					if _, err := crRead(ctx, svc, a); err != nil {
+						t.Fatalf("%s：%v", where, err)
+					}
+				}
+				tr.mu.Lock()
+				sql, args := tr.sqls[len(tr.sqls)-1], tr.args
+				tr.mu.Unlock()
+				var name string
+				var reused, rebuilt int
+				if err := pool.QueryRow(ctx, `SELECT name, generic_plans, custom_plans FROM pg_prepared_statements WHERE statement = $1`, sql).
+					Scan(&name, &reused, &rebuilt); err != nil {
+					t.Fatal(err)
+				}
+				if reused != 7 || rebuilt != 5 {
+					t.Errorf("%s：使い回し %d 回・立て直し %d 回、ほしいのは 7 回と 5 回", where, reused, rebuilt)
+				}
+				// 同じ準備した文の計画（使い回しているもの）を見る。値は、送ったものをそのまま並べる（どれも整数）。
+				values := strings.Trim(strings.ReplaceAll(fmt.Sprint(args), " ", ","), "[]")
+				rows, err := pool.Query(ctx, fmt.Sprintf(`EXPLAIN (COSTS OFF) EXECUTE %s (%s)`, pgx.Identifier{name}.Sanitize(), values), pgx.QueryExecModeSimpleProtocol)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "Index Cond") && strings.Contains(l, index[op]) }) {
+					t.Errorf("%s：メッセージを「%s」の索引の条件で選んでいない\n%s", where, index[op], strings.Join(lines, "\n"))
+				}
 			}
-			var reused, rebuilt int
-			if err := svc.pool.QueryRow(ctx, `SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE statement LIKE 'WITH head%'`).
-				Scan(&reused, &rebuilt); err != nil {
-				t.Fatal(err)
-			}
-			if reused != 7 || rebuilt != 5 {
-				t.Errorf("使い回し %d 回・立て直し %d 回、ほしいのは 7 回と 5 回", reused, rebuilt)
-			}
-		})
+		}
 	}
 }

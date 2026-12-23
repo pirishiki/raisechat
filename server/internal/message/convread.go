@@ -50,13 +50,15 @@ type conversationRead struct {
 // 件数と番号の書き方は、DB に計画を使い回させるため（計画を立てるのに 2〜3ms かかり、読むこと自体より長い）。
 // 引数の値を見た見積もりが、見ない見積もりよりずっと安いと、DB は毎回計画を立て直す。だから、値を見ても見なくても同じ見積もりにする：
 //   - 件数（limit）は、引数にせず、文に数を書く（コードの定数だけが来る）
-//   - 番号は「(SELECT $5)」、会話は「(SELECT id FROM head …)」にして、見積もりに使わせない（索引は、このままでも使える）
+//   - 番号・スレッドの親は「(SELECT $5)」の形、会話は「(SELECT id FROM head …)」にして、見積もりに使わせない（索引は、このままでも使える）。
+//     見る人も、付ける情報を選ぶ所では同じ形にする（readConversation の me）。そのまま書くと、返信の数や宛先の多さに
+//     かたよりがあるとき（大きいスレッドが 1 つある・いつも呼ばれる人がいる）、少ないほうの読みだけが、毎回立て直しになる。
 func pageSelect(kind readKind, thread bool, limit int) string {
 	const at = `(SELECT $5::bigint)`
 	top := fmt.Sprintf(` LIMIT %d`, limit)
-	parentArg := "$6"
+	parentArg := `(SELECT $6::bigint)`
 	if kind == readLatest {
-		parentArg = "$5"
+		parentArg = `(SELECT $5::bigint)`
 	}
 	// 読めない人には、ここで 1 件も選ばない（会話の番号が空になる）。読めるかの式は head にある（channel.ReadableSQL）。
 	from := messageFrom + ` WHERE m.conversation_id = (SELECT id FROM head WHERE readable)`
@@ -131,7 +133,7 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 	// re・me・rm・att：付ける情報を、読んだメッセージの分だけ種類ごとにまとめて、1 メッセージ 1 行の配列にしたもの
 	//   （同じ段でつなぐと、件数が掛け合わさって行が増える）。1 つの情報の配列は、どれも同じ並びで作る。
 	// 最後に、head の 1 行にメッセージを、メッセージに付ける情報を、左外部結合でくっつける（ない所は空）。
-	const ids = `ARRAY(SELECT id FROM page)`
+	const ids, me = `ARRAY(SELECT id FROM page)`, `(SELECT $1::bigint)`
 	rows, err := s.pool.Query(ctx,
 		`WITH head AS MATERIALIZED (`+channel.AccessSQL(`, c.id, c.workspace_id, c.kind, c.dm_user_a, c.dm_user_b,
 		        c.last_change, c.last_seq, `+channel.ReadableSQL("c", "$1")+` AS readable`, "")+`),
@@ -140,12 +142,12 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 		   SELECT message_id, array_agg(emoji ORDER BY `+reactionOrder+`) AS emojis, array_agg(n ORDER BY `+reactionOrder+`) AS counts,
 		          array_agg(mine ORDER BY `+reactionOrder+`) AS mines, array_agg(user_id ORDER BY `+reactionOrder+`) AS user_ids,
 		          array_agg(display_name ORDER BY `+reactionOrder+`) AS names
-		     FROM (`+reactionPartSQL(ids, "$1", "$4")+`) q GROUP BY message_id),
+		     FROM (`+reactionPartSQL(ids, me, "$4")+`) q GROUP BY message_id),
 		 me AS (
 		   SELECT message_id, array_agg(user_id ORDER BY `+mentionOrder+`) AS user_ids, array_agg(login_id ORDER BY `+mentionOrder+`) AS login_ids,
 		          array_agg(display_name ORDER BY `+mentionOrder+`) AS names, array_agg(active ORDER BY `+mentionOrder+`) AS actives
 		     FROM (`+mentionPartSQL(ids)+`) q GROUP BY message_id),
-		 rm AS (`+replyMentionsSQL(ids, "$1")+`),
+		 rm AS (`+replyMentionsSQL(ids, me)+`),
 		 att AS (
 		   SELECT a.message_id, array_agg(a.id ORDER BY `+attachmentOrder+`) AS ids, array_agg(a.kind ORDER BY `+attachmentOrder+`) AS kinds,
 		          array_agg(a.content_type ORDER BY `+attachmentOrder+`) AS types, array_agg(a.size_bytes ORDER BY `+attachmentOrder+`) AS sizes,
@@ -167,17 +169,26 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 		   LEFT JOIN att ON att.message_id = p.id
 		  ORDER BY `+order, args...)
 	if err != nil {
-		return conversationRead{}, fmt.Errorf("メッセージを読めません: %w", err)
+		return conversationRead{}, fmt.Errorf("%sを読めません: %w", kind.what(thread), err)
 	}
 	list, err := pgx.CollectRows(rows, scanConversationRow) // 途中で失敗したら、読めた分も捨ててエラーになる
 	if err != nil {
-		return conversationRead{}, fmt.Errorf("メッセージを読めません: %w", err)
+		return conversationRead{}, fmt.Errorf("%sを読めません: %w", kind.what(thread), err)
 	}
 	// 0 行は、失敗がないと分かったあと（上）で見る。逆の順だと、DB が切れただけで「見つかりません」になる。
 	if len(list) == 0 {
 		return conversationRead{}, ErrNotFound
 	}
 	return conversationOf(list, thread)
+}
+
+// what は、失敗の記録に書く、読んだものの名前（どの読みの失敗かを、記録から見分けるため）。
+func (k readKind) what(thread bool) string {
+	name := map[readKind]string{readLatest: "開いたとき", readBefore: "古い分", readAfter: "新しい分", readAround: "まわり", readChanges: "変わった分"}[k]
+	if thread {
+		return "スレッドの返信（" + name + "）"
+	}
+	return "メッセージ（" + name + "）"
 }
 
 // conversationRow は、readConversation の文が返す 1 行。前の 2 つの組（会話・相手）は、どの行にも同じものが入る。
