@@ -138,7 +138,7 @@ const onGlobalPointerDown = (e: PointerEvent) => {
   }
   pointersDown.add(e.pointerId)
   // マウスもある画面で、まだ出ていない（見えない）操作のボタンを指で押したときは、その click を捨てる
-  // （見えない所のボタンが動かないように。指だけの画面は CSS の pointer-events で押せない。Q-414）。
+  // （見えない所のボタンが動かないように。CSS の pointer-events でも押せなくしてあり、これは二重の守り。Q-414）。
   const box = e.target instanceof Element ? e.target.closest('.msg-actions') : null
   const li = box?.closest('.msg') ?? null
   if (box !== null && li !== null && !actionsShown(li, before)) {

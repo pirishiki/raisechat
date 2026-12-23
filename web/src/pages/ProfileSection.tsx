@@ -27,6 +27,7 @@ import {
 import { Avatar } from '../components/Avatar.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
+import { noteEmojiUsed, type EmojiStamp } from '../lib/emojiMemory.ts'
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
@@ -431,10 +432,14 @@ export function ProfileSection({ user }: { user: User }) {
     setDraft((d) => ({ ...d, ...next }))
   }
 
-  function closePicker(emoji: string | null, reason: PickerCloseReason) {
+  function closePicker(emoji: string | null, reason: PickerCloseReason, stamp: EmojiStamp | null = null) {
     setPickerAnchor(null)
     if (emoji !== null) {
       edit({ emoji })
+      if (stamp !== null) {
+        // 欄に入った所で数える（保存の前。ほかの入力欄と同じ。F-17）。
+        noteEmojiUsed(stamp, emoji)
+      }
       setFieldErrors((f) => ({ ...f, status_emoji: undefined }))
     }
     if (emoji !== null || reason === 'esc') {
@@ -920,8 +925,9 @@ export function ProfileSection({ user }: { user: User }) {
       </div>
       {pickerAnchor !== null && (
         <EmojiPicker
+          userId={user.id}
           anchor={pickerAnchor}
-          onPick={(emoji) => closePicker(emoji, 'esc')}
+          onPick={(emoji, stamp) => closePicker(emoji, 'esc', stamp)}
           onClose={(reason) => closePicker(null, reason)}
         />
       )}

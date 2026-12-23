@@ -27,6 +27,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/membership"
+	"github.com/pirishiki/raisechat/server/internal/names"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
@@ -144,10 +145,8 @@ func CleanFileName(raw string) string {
 	if name == "" || name == "." || name == "/" {
 		return "file"
 	}
-	if utf8.RuneCountInString(name) > 255 {
-		runes := []rune(name)
-		name = string(runes[:255])
-	}
+	// 長すぎる名前は、絵文字などの途中で切らない（names.CutRunes）。
+	name, _ = names.CutRunes(name, 255)
 	return name
 }
 

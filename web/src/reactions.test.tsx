@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { ch, connect, networkDown, push, server500, settle, type Handler } from './test/editWorld.tsx'
 import { browserPush, json, renderApp } from './test/helpers.tsx'
+import { type Rx, ME, person, R, withR, ADD, REMOVE, ANY_REACT, add, remove, mutate, installReactions, reactExt } from './test/reactionWorld.tsx'
 import {
   gate,
   jiroUser,
@@ -14,19 +15,17 @@ import {
   openThread,
   rep,
   replyRowWith,
-  taroUser,
   threadColumn,
   tmk,
   trange,
   queryThreadColumn,
-  type ThreadWorld,
   type TMsg,
 } from './test/threadWorld.tsx'
 
 // 「かたまり 10：絵文字リアクション」の画面のテスト。
 // 根拠は設計書だけ：features.md の F-17・2.1、screen-design.md の S-05（リアクション・入力欄の絵文字のボタン・メッセージの操作・
 // 小さい部品「絵文字を選ぶ部品」・スレッドの列の親）、requirements.md の Q-139〜Q-151。作った側のプログラムは見ていない。
-// 偽物のサーバーは、threadWorld.tsx の偽物に、リアクションの付ける・取り消す（…/reactions/add・remove）を足したもの（このファイルの中）。
+// 偽物のサーバーは、threadWorld.tsx の偽物に、リアクションの付ける・取り消す（…/reactions/add・remove）を足したもの（test/reactionWorld.tsx）。
 //
 // 場面の番号（依頼書の 1〜20）は、it の名前の頭「R01」〜「R20」に対応している。
 
@@ -38,132 +37,6 @@ vi.mock('./emoji/emojiData.json', async (importOriginal) => {
   }
   return importOriginal()
 })
-
-type Person = { id: number; display_name: string }
-type Rx = { emoji: string; count: number; mine: boolean; users: Person[] }
-type RMsg = TMsg & { reactions: Rx[] }
-
-const ME = taroUser
-
-function person(n: number): Person {
-  return { id: 100 + n, display_name: `メンバー${n}` }
-}
-
-// 絵文字 emoji を、users が付けているリアクション（人数は users の数。自分＝太郎が入っていれば mine）。
-function R(emoji: string, ...users: Person[]): Rx {
-  return { emoji, count: users.length, mine: users.some((u) => u.id === ME.id), users }
-}
-
-// メッセージにリアクションを付けた形にする。
-function withR(m: TMsg, ...reactions: Rx[]): TMsg {
-  return Object.assign({}, m, { reactions }) as TMsg
-}
-
-// ---- 偽物のサーバーに、リアクションの道を足す ----
-
-const REACT_URL = /^\/api\/workspaces\/3\/conversations\/(\d+)\/messages\/(\d+)\/reactions\/(add|remove)$/
-const ADD = /^POST \/api\/workspaces\/3\/conversations\/\d+\/messages\/\d+\/reactions\/add$/
-const REMOVE = /^POST \/api\/workspaces\/3\/conversations\/\d+\/messages\/\d+\/reactions\/remove$/
-const ANY_REACT = /^POST \/api\/workspaces\/3\/conversations\/\d+\/messages\/\d+\/reactions\/(add|remove)$/
-const add = (cid: number, mid: number) => `POST /api/workspaces/3/conversations/${cid}/messages/${mid}/reactions/add`
-const remove = (cid: number, mid: number) => `POST /api/workspaces/3/conversations/${cid}/messages/${mid}/reactions/remove`
-
-function rmsg(w: ThreadWorld, id: number): RMsg | undefined {
-  return w.msgs.find((m) => m.id === id) as RMsg | undefined
-}
-
-// 別の人（who）が付けた・取り消した。メッセージの「変わった回数」が進む（Q-141）。知らせはテストが push する。
-function mutate(w: ThreadWorld, mid: number, kind: 'add' | 'remove', emoji: string, who: Person): boolean {
-  const m = rmsg(w, mid)
-  if (m === undefined) {
-    throw new Error(`メッセージ ${mid} がない`)
-  }
-  const entry = m.reactions.find((r) => r.emoji === emoji)
-  const has = entry?.users.some((u) => u.id === who.id) ?? false
-  if (kind === 'add') {
-    if (has) {
-      return false
-    }
-    if (entry === undefined) {
-      m.reactions.push({ emoji, count: 1, mine: who.id === ME.id, users: [who] })
-    } else {
-      entry.users.push(who)
-      entry.count += 1
-      entry.mine = entry.users.some((u) => u.id === ME.id)
-    }
-  } else {
-    if (entry === undefined || !has) {
-      return false
-    }
-    entry.users = entry.users.filter((u) => u.id !== who.id)
-    entry.count -= 1
-    entry.mine = entry.users.some((u) => u.id === ME.id)
-    if (entry.users.length === 0) {
-      m.reactions = m.reactions.filter((r) => r.emoji !== emoji)
-    }
-  }
-  w.lastChange += 1
-  m.change_seq = w.lastChange
-  return true
-}
-
-function messageJson(w: ThreadWorld, m: RMsg): Record<string, unknown> {
-  const live = m.parent_id === null ? w.liveReplies(m.id) : []
-  const last = live.map((r) => r.created_at).sort().at(-1) ?? null
-  return { ...m, user: { ...m.user }, reply_count: live.length, last_reply_at: last }
-}
-
-// 偽物の fetch の前に、リアクションの 2 つの呼び出しを受ける道を足す（ほかは、元の偽物に任せる）。
-function installReactions(w: ThreadWorld): void {
-  for (const m of w.msgs) {
-    const r = m as RMsg
-    r.reactions = (r.reactions ?? []).map((x) => ({ ...x, users: [...x.users] }))
-  }
-  const inner = globalThis.fetch
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input)
-    const method = init?.method ?? 'GET'
-    const hit = method === 'POST' ? REACT_URL.exec(url) : null
-    if (hit === null) {
-      return inner(input, init)
-    }
-    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { emoji: string }) : { emoji: '' }
-    w.calls.push({ method, url, path: url, body })
-    const override = w.overrides[`${method} ${url}`]
-    if (override !== undefined) {
-      const answer = await override(body, init?.signal)
-      if (answer !== undefined) {
-        return answer
-      }
-    }
-    const cid = Number(hit[1])
-    const mid = Number(hit[2])
-    const kind = hit[3] as 'add' | 'remove'
-    if (w.deletedChannels.has(cid)) {
-      return json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
-    }
-    if (w.channels.find((c) => c.id === cid)?.joined === false) {
-      return json(403, { code: 'not_joined', message: 'このチャンネルに入っていません' })
-    }
-    const m = rmsg(w, mid)
-    if (m === undefined) {
-      return json(404, { code: 'not_found', message: '見つかりません' })
-    }
-    if (m.deleted) {
-      return json(409, { code: 'message_deleted', message: 'このメッセージは削除されました。' })
-    }
-    if (kind === 'add' && !m.reactions.some((r) => r.emoji === body.emoji) && m.reactions.length >= 20) {
-      return json(409, { code: 'too_many_reactions', message: 'このメッセージには、これ以上の種類の絵文字を付けられません（20 種類まで）。' })
-    }
-    const changed = mutate(w, mid, kind, body.emoji, ME)
-    return json(200, { message: messageJson(w, m), changed })
-  })
-}
-
-// 外から（ほかの画面・ほかの人が）付けた・取り消した。
-function reactExt(w: ThreadWorld, mid: number, emoji: string, who: Person = jiroUser): void {
-  mutate(w, mid, 'add', emoji, who)
-}
 
 // ---- 画面を出す・触る ----
 

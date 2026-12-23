@@ -549,6 +549,7 @@ func TestProfileStatus(t *testing.T) {
 		wantText  string
 	}{
 		{"絵文字だけ（文は空）", body{"status_emoji": "🍜", "status_text": ""}, "", "", "🍜", ""},
+		{"肌の色を変えた絵文字", body{"status_emoji": "👍\U0001F3FD", "status_text": ""}, "", "", "👍\U0001F3FD", ""},
 		{"文だけ（絵文字は空）", body{"status_emoji": "", "status_text": "会議中"}, "", "", "", "会議中"},
 		{"両方入れる", body{"status_emoji": "🍜", "status_text": "昼ごはん"}, "", "", "🍜", "昼ごはん"},
 		{"両方空で、ステータスが消える", body{"status_emoji": "", "status_text": ""}, "", "", "", ""},

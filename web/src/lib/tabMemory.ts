@@ -15,6 +15,7 @@
 
 import { clearBodyCache } from './bodyCache.ts'
 import { forgetAttachmentDrafts } from './attachmentUploads.ts'
+import { forgetEmojiMemory } from './emojiMemory.ts'
 import { forgetMessageDrafts } from './messageDrafts.ts'
 import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
 import { forgetTabCopies, usersWithCopies } from './tabStore.ts'
@@ -39,6 +40,14 @@ export const USER_KEY_KINDS = [
   'settings-demoted',
   // 自分の設定（S-08）の、保存していない変えた欄（ログインが切れたときに覚え、ログインし直したら戻す。lib/profileDraft.ts・Q-320）。
   'profile-draft',
+] as const
+
+// 人ごとに、ブラウザ全体（localStorage）に覚える種類。これもログアウトで消す（消すのは lib/emojiMemory.ts の forgetEmojiMemory）。
+// 中身に書いたときのログアウトの回数を持つので、ほかのタブの分は、読むときに捨てる。
+export const USER_LOCAL_KEY_KINDS = [
+  // 「最近使った絵文字」と肌の色（Q-527・Q-531）。
+  'recent-emojis',
+  'emoji-tone',
 ] as const
 
 // 人ごとに分けて覚えないもの・この仕組み自身が使うもの（消す一覧に入れない理由つき）。rules.test.ts が、この一覧も使う。
@@ -119,6 +128,7 @@ export function forgetUserInTab(userId: number): void {
   forgetMessageDrafts(userId)
   forgetTabCopies(userId)
   forgetAttachmentDrafts(userId)
+  forgetEmojiMemory(userId)
   try {
     for (const name of userKeyNames(userId)) {
       window.sessionStorage.removeItem(name)

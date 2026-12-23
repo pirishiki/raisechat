@@ -794,6 +794,15 @@ func TestAttachUploadFileName(t *testing.T) {
 	}
 }
 
+// ア（CleanFileName）：長い名前は、絵文字の途中で切らない（L-27。通知の本文と同じ names.CutRunes）。
+func TestCleanFileNameKeepsEmojiWhole(t *testing.T) {
+	family := "👨‍👩‍👧‍👦" // 番号では 7 つ
+	got := CleanFileName(strings.Repeat("あ", 252) + family + ".png")
+	if want := strings.Repeat("あ", 252); got != want {
+		t.Errorf("切った名前の終わり = %q、家族の絵文字の手前で切れるはず", got[len(want)-3:])
+	}
+}
+
 // ア（写真の情報）44・45：EXIF の目印が置き場のファイルから消え、向きの印は残り、縦横は向きの印 6・8 で入れ替わる（1・3 は入れ替えない）。
 // 絵は描き直さない（置き場のファイルの縦横は元のまま）。
 func TestAttachUploadStripsExif(t *testing.T) {

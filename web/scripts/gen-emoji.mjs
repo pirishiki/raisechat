@@ -1,7 +1,7 @@
 // 絵文字のデータを作る台本（機能定義書の F-17「使える絵文字」、要件定義書の Q-139・Q-140）。
 //
 // emojibase-data（版は package.json で固定）の日本語版から、次の 2 つを同じ一覧で作る。
-//   - web/src/emoji/emojiData.json … 画面の「絵文字を選ぶ部品」が読むデータ（名前・タグ・種類つき）
+//   - web/src/emoji/emojiData.json … 画面の「絵文字を選ぶ部品」が読むデータ（名前・タグ・種類・肌の色を変えた文字つき）
 //   - server/internal/message/emojis.txt … サーバーが「使える絵文字か」を確かめる一覧（1 行に 1 つ）
 // 2 つが同じかは、画面のテスト（emoji.data.test.ts）が確かめる。
 //
@@ -37,7 +37,23 @@ const groupIndex = new Map(groups.map((g, i) => [g.order, i]))
 // 15.1 は、Windows 11・iOS 17.4・Android 15 から描ける版。上げるときは、実物の画面で四角にならないかを確かめる。
 const MAX_EMOJI_VERSION = 15.1
 // 版は compact.json にないので、詳しいデータ（data.json）から hexcode ごとに引く。
-const versionOf = new Map(require('emojibase-data/ja/data.json').map((e) => [e.hexcode, e.version]))
+const full = require('emojibase-data/ja/data.json')
+const versionOf = new Map(full.map((e) => [e.hexcode, e.version]))
+
+// 肌の色を変えた文字（Q-530・Q-531 の⑭）。薄い → 濃いの 5 色を、この順で持つ。
+// 入れるのは一色のものだけ（二色の手などは、窓で 1 つの色を選んでも決まらない）。版は、元の絵文字ではなく変種ごとに見る
+// （👯 のように、元は古くても変種だけが新しいものがある）。文字は組み立てず、データのものを使う（☝️ → ☝🏽 は、足すだけではできない）。
+const TONES = 5
+const skinsOf = new Map(
+  full.map((e) => {
+    const single = (e.skins ?? []).filter((s) => !Array.isArray(s.tone) && s.version <= MAX_EMOJI_VERSION)
+    const skins = Array.from({ length: TONES }, (_, i) => single.find((s) => s.tone === i + 1)?.emoji)
+    if (single.length === 0) return [e.hexcode, []]
+    // 一部の色だけがあるのは、データの作りが変わったということなので止める。
+    if (single.length !== TONES || skins.includes(undefined)) throw new Error(`肌の色が 5 つそろいません: ${e.hexcode}`)
+    return [e.hexcode, skins]
+  }),
+)
 
 const list = compact
   .filter((e) => e.group !== undefined && e.group !== COMPONENT_GROUP)
@@ -52,13 +68,17 @@ const list = compact
 const seen = new Set()
 const emojis = []
 for (const e of list) {
-  // 同じ文字が 2 回あったら、データの作りが変わったということなので止める（黙って片方を捨てない）。
-  if (seen.has(e.unicode)) throw new Error(`同じ絵文字が 2 回あります: ${e.hexcode}`)
-  seen.add(e.unicode)
-  // 改行は一覧の区切りに使うので、入っていたら止める。
-  if (/[\r\n]/.test(e.unicode)) throw new Error(`改行を含む絵文字があります: ${e.hexcode}`)
-  // [絵文字, 日本語の名前, タグ（空白でつなぐ）, 種類の番号]。大きさを抑えるため、配列にする。
-  emojis.push([e.unicode, e.label, (e.tags ?? []).join(' '), groupIndex.get(e.group)])
+  const skins = skinsOf.get(e.hexcode)
+  for (const text of [e.unicode, ...skins]) {
+    // 同じ文字が 2 回あったら、データの作りが変わったということなので止める（黙って片方を捨てない）。
+    if (seen.has(text)) throw new Error(`同じ絵文字が 2 回あります: ${e.hexcode}`)
+    seen.add(text)
+    // 改行は一覧の区切りに使うので、入っていたら止める。
+    if (/[\r\n]/.test(text)) throw new Error(`改行を含む絵文字があります: ${e.hexcode}`)
+  }
+  // [絵文字, 日本語の名前, タグ（空白でつなぐ）, 種類の番号, 肌の色を変えた 5 つ（ないときは付けない）]。大きさを抑えるため、配列にする。
+  const row = [e.unicode, e.label, (e.tags ?? []).join(' '), groupIndex.get(e.group)]
+  emojis.push(skins.length > 0 ? [...row, skins] : row)
 }
 
 const data = {
@@ -72,8 +92,9 @@ mkdirSync(join(web, 'src', 'emoji'), { recursive: true })
 writeFileSync(join(web, 'src', 'emoji', 'emojiData.json'), JSON.stringify(data) + '\n')
 writeFileSync(
   join(root, 'server', 'internal', 'message', 'emojis.txt'),
-  emojis.map((e) => e[0]).join('\n') + '\n',
+  // 元の絵文字のすぐ後ろに、肌の色を変えた 5 つを並べる。
+  emojis.flatMap((e) => [e[0], ...(e[4] ?? [])]).join('\n') + '\n',
 )
 console.log(
-  `絵文字 ${emojis.length} 個・種類 ${groups.length} 個（emojibase-data ${version}・版 ${MAX_EMOJI_VERSION} まで）を書きました。`,
+  `絵文字 ${emojis.length} 個（ほかに肌の色を変えたもの ${seen.size - emojis.length} 個）・種類 ${groups.length} 個（emojibase-data ${version}・版 ${MAX_EMOJI_VERSION} まで）を書きました。`,
 )

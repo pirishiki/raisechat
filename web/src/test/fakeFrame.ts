@@ -47,10 +47,10 @@ type State = {
 const registry = new Map<Element, State>()
 
 // 高さを決める属性（これ以外の属性・文字の変化では高さは変わらない）。見張りは、この属性の変化だけを見る。
-// 高さの数え方（isNone・isOutOfFlow・heightRaw）で読む属性を増やしたら、ここにも足すこと。
+// 高さの数え方（isNone・isOutOfFlow・isSideBySide・heightRaw）で読む属性を増やしたら、ここにも足すこと。
 // 足し忘れると、その属性が変わっても覚えた高さが古いまま使われる（黙ってまちがった高さを答える）。
-// fakeFrame.test.ts の「高さの数え方が読む属性は、全部見張っている」が、3 つの関数の中身を読んで機械で確かめる。
-export const HEIGHT_ATTRS = ['style', 'hidden', 'data-h', 'data-pad', 'data-flow']
+// fakeFrame.test.ts の「高さの数え方が読む属性は、全部見張っている」が、4 つの関数の中身を読んで機械で確かめる。
+export const HEIGHT_ATTRS = ['style', 'hidden', 'class', 'data-h', 'data-pad', 'data-flow']
 
 function newState(frame: HTMLElement, fields: Omit<State, 'frame' | 'heights' | 'watcher' | 'watching'>): State {
   // たまった変化は、読む前の takeRecords() で取るほかに、あとで（マイクロタスクで）この関数にも届けられる。
@@ -118,6 +118,11 @@ function isOutOfFlow(el: Element): boolean {
   return position === 'absolute' || position === 'fixed'
 }
 
+// 子を横に並べる要素か（高さは一番高い子）。data-flow="row" はテストで作った行、msg-edit-row は編集の文と絵文字のボタン（index.css で横並び）。
+function isSideBySide(el: Element | null): boolean {
+  return (el as HTMLElement | null)?.dataset?.flow === 'row' || el?.classList.contains('msg-edit-row') === true
+}
+
 // 要素の高さ（覚えを使う）。外から呼ぶのはこれだけ。
 function flowHeight(el: Element, st: State): number {
   refreshHeights(st)
@@ -157,8 +162,6 @@ function heightRaw(el: Element, st: State, kid: (el: Element, st: State) => numb
     const own = (el as HTMLElement).dataset?.h
     return pad + (own !== undefined ? Number(own) : st.defaultLeaf)
   }
-  // data-flow="row"：子を横に並べる（高さは一番高い子。アバターと本文が並ぶ形）。
-  const sideBySide = (el as HTMLElement).dataset?.flow === 'row'
   let sum = pad
   let tallest = 0
   for (const k of kids) {
@@ -168,7 +171,7 @@ function heightRaw(el: Element, st: State, kid: (el: Element, st: State) => numb
       tallest = Math.max(tallest, h)
     }
   }
-  return sideBySide ? pad + tallest : sum
+  return isSideBySide(el) ? pad + tallest : sum
 }
 
 function contentHeight(st: State): number {
@@ -217,7 +220,7 @@ function yOf(el: Element, st: State): number {
     }
     y += Number(parent.dataset?.pad ?? 0)
     // 前の兄弟（流れに入るもの）の高さを足す（横に並べる親では足さない）。
-    const siblings = parent.dataset?.flow === 'row' ? [] : Array.from(parent.children)
+    const siblings = isSideBySide(parent) ? [] : Array.from(parent.children)
     for (const sib of siblings) {
       if (sib === cur) {
         break

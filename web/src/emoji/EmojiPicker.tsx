@@ -1,6 +1,8 @@
 import {
   memo,
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,10 +12,11 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { loadEmojiData, searchEmojis, type EmojiData, type EmojiEntry } from './emojiData.ts'
+import { findCells, loadEmojiData, searchEmojis, TONE_NAMES, withTone, type EmojiCell, type EmojiData } from './emojiData.ts'
 import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
 import { isComposingKey } from '../lib/composing.ts'
+import { readEmojiTone, readRecentEmojis, takeEmojiStamp, writeEmojiTone, type EmojiStamp, type EmojiTone } from '../lib/emojiMemory.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
@@ -29,6 +32,11 @@ const WIDTH_PX = 320
 const HEIGHT_PX = 360
 // 開いたボタンとの間。
 const GAP_PX = 4
+// 「最近使った絵文字」の見出し。
+const RECENT_NAME = '最近使った絵文字'
+// 肌の色の見本（✋ とその変種）。
+const TONE_SAMPLES = ['✋', '✋🏻', '✋🏼', '✋🏽', '✋🏾', '✋🏿'] as const
+const TONES: readonly EmojiTone[] = [0, 1, 2, 3, 4, 5]
 
 // スマホの幅かは、lib/narrow.ts の 1 つの決まりで見る。
 const isNarrow = isNarrowNow
@@ -62,7 +70,7 @@ const Cell = memo(function Cell({
   onPickRef,
   onFocusCell,
 }: {
-  entry: EmojiEntry
+  entry: EmojiCell
   index: number
   active: boolean
   onPickRef: { current: (emoji: string) => void }
@@ -85,12 +93,21 @@ const Cell = memo(function Cell({
 })
 
 export function EmojiPicker({
+  userId,
   anchor,
   onPick,
   onClose,
+  onVanish,
 }: {
+  // 画面の人（「最近使った絵文字」と肌の色は、人ごとに覚える）。
+  userId: number
   anchor: HTMLElement
-  onPick: (emoji: string) => void
+  // 選んだ。stamp は窓を開いた時の印で、使う側が「本当に付いた・入った」所で noteEmojiUsed に渡す（窓は数えない。F-17）。
+  onPick: (emoji: string, stamp: EmojiStamp) => void
+  // 選んだ・閉じたの知らせを出さないまま、窓ごと消えた（入れ先のメッセージ・欄がなくなった）。中にフォーカスがあったときだけ呼ぶ。
+  // 呼ぶのは消した書き直しの中なので、使う側は、行き先を覚えておき、書き直しのあとで移す。
+  // gone が false なのは、消えていなかったとき（下の setBox）。覚えた行き先を取り消す。
+  onVanish?: (gone: boolean) => void
   // Esc・窓の外を押した・フォーカスが窓と開いたボタンの外へ出た（画面設計書）。
   onClose: (reason: PickerCloseReason) => void
 }) {
@@ -98,17 +115,51 @@ export function EmojiPicker({
   const [query, setQuery] = useState('')
   // 並びの中で Tab の止まる 1 つ（並びの中の番号）。
   const [active, setActive] = useState(0)
+  // 開いた時に 1 回だけ読む：「最近」は、開いている間は動かさない（押そうとした絵文字が、押す直前にずれないように。Q-531 の⑩）。
+  const [stamp] = useState(() => takeEmojiStamp(userId))
+  const [recent] = useState(() => readRecentEmojis(userId))
+  const [tone, setTone] = useState<EmojiTone>(() => readEmojiTone(userId))
+  const toneName = useId()
   const [style, setStyle] = useState<CSSProperties>(() => placeNear(anchor) ?? {})
   const boxRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const gridRef = useRef<HTMLDivElement | null>(null)
+  // 選んだ・閉じたの知らせを出したか。出したあとに消えるのは、ふつうの閉じ方（行き先は使う側が決めている）。
+  // 2 回続けて選んだときに、2 つ入れない見張りも兼ねる。
+  const toldRef = useRef(false)
   // 閉じる・選ぶの関数は、いつも最新のものを使う（見張りやボタンを、書き換えのたびに付け直さないため）。
   const onCloseRef = useRef(onClose)
-  const onPickRef = useRef(onPick)
+  const onPickRef = useRef((emoji: string) => onPick(emoji, stamp))
+  const onVanishRef = useRef(onVanish)
   useLayoutEffect(() => {
-    onCloseRef.current = onClose
-    onPickRef.current = onPick
+    onCloseRef.current = (reason) => {
+      toldRef.current = true
+      onClose(reason)
+    }
+    onPickRef.current = (emoji) => {
+      if (toldRef.current) {
+        return
+      }
+      toldRef.current = true
+      onPick(emoji, stamp)
+    }
+    onVanishRef.current = onVanish
   })
+  // 窓が消えることに、窓そのものが気づく。React は、画面から外す前に ref を null で呼ぶので、
+  // そのときはまだフォーカスが窓の中にある（外したあとでは、body に落ちていて分からない）。
+  // 開発用の画面（StrictMode）では、開いた直後に「外す → 同じものを付け直す」をお試しで行う。同じものが戻ったら、
+  // 消えていなかったと知らせ直す（印が残ると、あとの書き直しで、人が移した先からフォーカスを取り上げる）。
+  const vanishedRef = useRef<HTMLDivElement | null>(null)
+  const setBox = useCallback((node: HTMLDivElement | null) => {
+    if (node === null && !toldRef.current && boxRef.current?.contains(document.activeElement) === true) {
+      vanishedRef.current = boxRef.current
+      onVanishRef.current?.(true)
+    } else if (node !== null && vanishedRef.current === node) {
+      vanishedRef.current = null
+      onVanishRef.current?.(false)
+    }
+    boxRef.current = node
+  }, [])
 
   // 閉じたとき、開いた所のある列が隠れていたら、フォーカスは今出ている画面の見出しへ（4.12・Q-605）。
   useOpenerHiddenRescue(() => anchor)
@@ -168,8 +219,21 @@ export function EmojiPicker({
     if (boxRef.current?.contains(next) === true || anchor.contains(next)) {
       return
     }
-    onClose('blur')
+    onCloseRef.current('blur')
   }
+
+  // 開いたボタンへ移ったあと、そこから外へ出たときも閉じる（窓の blur だけでは分からない）。
+  useEffect(() => {
+    const onAnchorBlur = (e: globalThis.FocusEvent) => {
+      const next = e.relatedTarget
+      if (next instanceof Node && boxRef.current?.contains(next) !== true && !anchor.contains(next)) {
+        onCloseRef.current('blur')
+      }
+    }
+    // 外を押して閉じる処理ではない：Tab などで、フォーカスが開いたボタンから外へ出たのを見る
+    anchor.addEventListener('focusout', onAnchorBlur)
+    return () => anchor.removeEventListener('focusout', onAnchorBlur)
+  }, [anchor])
 
   const data = load.status === 'ready' ? load.data : null
   const found = useMemo(() => (data === null ? null : searchEmojis(data, query)), [data, query])
@@ -179,19 +243,26 @@ export function EmojiPicker({
       return []
     }
     if (found !== null) {
-      return [{ name: null, start: 0, members: found }]
+      return [{ name: null, start: 0, members: found.map((e) => withTone(e, tone)) }]
     }
     const out: Section[] = []
     let start = 0
-    data.groups.forEach((name, g) => {
-      const members = data.emojis.filter((e) => e.group === g)
+    const add = (name: string, members: EmojiCell[]) => {
       if (members.length > 0) {
         out.push({ name, start, members })
         start += members.length
       }
+    }
+    // 「最近」は、種類の 1 つ目のまとまりとして並べる（キーの動きは、ほかの種類と同じ）。
+    add(RECENT_NAME, findCells(data, recent))
+    data.groups.forEach((name, g) => {
+      add(
+        name,
+        data.emojis.filter((e) => e.group === g).map((e) => withTone(e, tone)),
+      )
     })
     return out
-  }, [data, found])
+  }, [data, found, recent, tone])
   const total = sections.reduce((n, s) => n + s.members.length, 0)
   const activeIndex = Math.min(active, Math.max(total - 1, 0))
 
@@ -206,7 +277,7 @@ export function EmojiPicker({
     if (e.key === 'Escape' && !isComposingKey(e)) {
       e.preventDefault()
       e.stopPropagation()
-      onClose('esc')
+      onCloseRef.current('esc')
     }
   }
 
@@ -218,7 +289,16 @@ export function EmojiPicker({
     }
   }
 
+  function pickTone(next: EmojiTone) {
+    setTone(next)
+    writeEmojiTone(stamp, next)
+  }
+
   function handleGridKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    // 矢印の決まりは、絵文字のボタンの上だけに当てる（肌の色のラジオの ←→ は、ブラウザーの動きのまま。「もう一度試す」では何もしない）。
+    if (!(e.target instanceof Element) || e.target.closest('[data-cell]') === null) {
+      return
+    }
     let next: number | null = null
     if (e.key === 'ArrowRight') {
       next = activeIndex + 1
@@ -273,7 +353,7 @@ export function EmojiPicker({
     body = sections.map(({ name, start, members }) => {
       const cells = members.map((entry, k) => (
         <Cell
-          key={entry.emoji}
+          key={start + k}
           entry={entry}
           index={start + k}
           active={start + k === activeIndex}
@@ -299,7 +379,7 @@ export function EmojiPicker({
 
   return createPortal(
     <div
-      ref={boxRef}
+      ref={setBox}
       className={isNarrow() ? 'emoji-picker emoji-picker-narrow' : 'emoji-picker'}
       style={style}
       role="dialog"
@@ -322,7 +402,25 @@ export function EmojiPicker({
         }}
         onKeyDown={handleSearchKeyDown}
       />
-      <div className="emoji-grid" ref={gridRef} onKeyDown={handleGridKeyDown}>
+      {/* tabIndex -1：Firefox は、スクロールする枠そのものにも Tab で止まるため（止まるのは、肌の色と並びの 1 つずつだけにする）。 */}
+      <div className="emoji-grid" ref={gridRef} tabIndex={-1} onKeyDown={handleGridKeyDown}>
+        {data !== null && (
+          // 肌の色。並びと一緒にスクロールする（固定すると、横向きのスマホで並びが見えなくなる。Q-531 の⑥）。
+          <div className="emoji-tones" role="radiogroup" aria-label="肌の色">
+            {TONES.map((t) => (
+              <label key={t} className="emoji-tone" title={TONE_NAMES[t]}>
+                <input
+                  type="radio"
+                  name={toneName}
+                  aria-label={TONE_NAMES[t]}
+                  checked={tone === t}
+                  onChange={() => pickTone(t)}
+                />
+                <span aria-hidden="true">{TONE_SAMPLES[t]}</span>
+              </label>
+            ))}
+          </div>
+        )}
         {body}
       </div>
     </div>,

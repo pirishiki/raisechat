@@ -336,12 +336,12 @@ func TestReactionAPIRefusals(t *testing.T) {
 	everyone := append(append(append([]*edxWS{}, c.joined()...), c.memberTab), c.others()...)
 	edxFlush(t, e, everyone...)
 
-	// 422 bad_emoji（一覧にない文字。肌の色つき・空・長い）。
+	// 422 bad_emoji（一覧にない文字。二色の手・空・長い）。
 	for label, emoji := range map[string]string{
-		"英字":    "abc",
-		"肌の色つき": rxxThumbs + "\U0001F3FB",
-		"空":     "",
-		"長い":    strings.Repeat(rxxThumbs, 100), // 400 バイト：本文の上限（1 KB ほど）の中なので、422
+		"英字":   "abc",
+		"二色の手": "\U0001FAF1\U0001F3FB\u200D\U0001FAF2\U0001F3FC",
+		"空":    "",
+		"長い":   strings.Repeat(rxxThumbs, 100), // 400 バイト：本文の上限（1 KB ほど）の中なので、422
 	} {
 		er := wsWantError(t, rxxAdd(t, e, a, e.pub, m.ID, emoji), http.StatusUnprocessableEntity, "bad_emoji")
 		if er.Message != "この絵文字は使えません。" {

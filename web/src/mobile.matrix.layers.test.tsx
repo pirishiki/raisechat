@@ -1209,6 +1209,25 @@ describe('4.12 窓・部品を開いたまま、開いた列が隠れる（Q-604
     })
   }
 
+  // 絵文字を選ぶ部品は、開いた列が隠れたら閉じる（Q-605・Q-542 の③）。入力欄の分は、上の表（入力欄の絵文字の部品）にある。
+  it.each(['リアクション', '編集の欄'])('絵文字を選ぶ部品（%s）× 狭める：閉じて、フォーカスはスレッドの見出し。広げ直しても開かない', async (kind) => {
+    const s = await wideWithThread('/w/3/c/8?thread=2')
+    const picker = () => screen.queryByRole('dialog', { name: '絵文字を選ぶ' })
+    if (kind === 'リアクション') {
+      await s.user.click(inMain().getAllByRole('button', { name: 'リアクションを付ける' })[0] as HTMLElement)
+    } else {
+      await s.user.click(inMain().getAllByRole('button', { name: '編集' })[0] as HTMLElement)
+      const box = await inMain().findByRole('textbox', { name: 'メッセージを編集' })
+      await s.user.click(within(box.closest('.msg-edit') as HTMLElement).getByRole('button', { name: '絵文字を入れる' }))
+    }
+    await waitFor(() => expect(screen.getByLabelText('絵文字を探す')).toHaveFocus())
+    await s.vp.setNarrow(true)
+    expect(picker()).toBeNull()
+    await waitFor(() => expect(threadHeading()).toHaveFocus())
+    await s.vp.setNarrow(false)
+    expect(picker()).toBeNull()
+  })
+
   it('削除の窓 × 同じ会話のスレッドへ移る（進む・通知）：窓は閉じ、移った先の画面が置くフォーカス（返信の入力欄）に入る', async () => {
     const s = begin('/w/3/c/8', { narrow: false })
     await delMsg.open(s)

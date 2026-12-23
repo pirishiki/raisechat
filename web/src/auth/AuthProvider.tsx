@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchMe, type User } from '../api/auth.ts'
 import { isAbortError, setExpectedUser, UNAUTHENTICATED_EVENT } from '../api/client.ts'
+import { setEmojiUser } from '../lib/emojiMemory.ts'
 import { clearInviteExpired } from '../lib/invite.ts'
 import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
 import { markLoggingOut, reopenUser } from '../lib/tabGuard.ts'
@@ -42,6 +43,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 人が替わったら、前の人の「保存していない変えた欄」の覚え（Q-320）を捨てる（同じ人がログインし直したときは残る）。
     if (state.status === 'authenticated') {
       clearOtherProfileDrafts(state.user.id)
+    }
+  }, [state])
+
+  // ログインが切れた・別の人に替わったら、待っていた返事があとから届いても「最近使った絵文字」に数えない（F-17）。
+  // 確かめ直しの「読み込み中」・届かなかったときは、まだ同じ人かもしれないので、替わったことにしない。
+  useLayoutEffect(() => {
+    if (state.status === 'authenticated') {
+      setEmojiUser(state.user.id)
+    } else if (state.status === 'anonymous') {
+      setEmojiUser(null)
     }
   }, [state])
 
