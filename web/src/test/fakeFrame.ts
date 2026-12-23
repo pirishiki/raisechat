@@ -46,8 +46,11 @@ type State = {
 
 const registry = new Map<Element, State>()
 
-// 高さを決める属性（これ以外の属性・文字の変化では高さは変わらない）。
-const HEIGHT_ATTRS = ['style', 'hidden', 'data-h', 'data-pad', 'data-flow']
+// 高さを決める属性（これ以外の属性・文字の変化では高さは変わらない）。見張りは、この属性の変化だけを見る。
+// 高さの数え方（isNone・isOutOfFlow・heightRaw）で読む属性を増やしたら、ここにも足すこと。
+// 足し忘れると、その属性が変わっても覚えた高さが古いまま使われる（黙ってまちがった高さを答える）。
+// fakeFrame.test.ts の「高さの数え方が読む属性は、全部見張っている」が、3 つの関数の中身を読んで機械で確かめる。
+export const HEIGHT_ATTRS = ['style', 'hidden', 'data-h', 'data-pad', 'data-flow']
 
 function newState(frame: HTMLElement, fields: Omit<State, 'frame' | 'heights' | 'watcher' | 'watching'>): State {
   // たまった変化は、読む前の takeRecords() で取るほかに、あとで（マイクロタスクで）この関数にも届けられる。
@@ -95,8 +98,12 @@ export function layoutMismatchCount(): number {
   return mismatches
 }
 // on：true＝確かめる・false＝確かめない（FAKE_LAYOUT_CHECK=1 で流していても）・null＝FAKE_LAYOUT_CHECK のとおりに戻す。
+// null で戻すときは、くいちがいの数も 0 に戻す（前のテストの数を、同じプロセスで流れるあとのテストに持ちこさない）。
 export function setLayoutCheckForTest(on: boolean | null): void {
   CHECK = on ?? (typeof process !== 'undefined' && process.env.FAKE_LAYOUT_CHECK === '1')
+  if (on === null) {
+    mismatches = 0
+  }
 }
 let installed: (() => void) | null = null
 

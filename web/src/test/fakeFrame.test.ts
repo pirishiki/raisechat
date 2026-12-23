@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   createFakeClock,
   createFakeFrame,
+  HEIGHT_ATTRS,
   installFakeLayout,
   layoutMismatchCount,
   poisonHeightForTest,
@@ -359,8 +360,71 @@ describe('高さの覚え（L-102）：変わったら、すぐ次の読みで�
     const f = setup({ clientHeight: 100, rows: uniformRows(5, 100) })
     expect(f.scrollHeight()).toBe(500)
     f.destroy()
+    // 止めたあとにも 1 回読む（止めたあとに覚え直していたら、次の変化を知れずに古い値が残る）。
+    expect(f.scrollHeight()).toBe(500)
     f.rowEl(1)!.dataset.h = '400'
     expect(f.scrollHeight()).toBe(800)
+    f.rowEl(2)!.dataset.h = '200'
+    expect(f.scrollHeight()).toBe(900)
+  })
+})
+
+// 高さの数え方が読む属性を増やしたのに、見張る一覧（HEIGHT_ATTRS）に足し忘れると、覚えた高さが古いまま使われる。
+// 3 つの関数（isNone・isOutOfFlow・heightRaw）の中身を読み、読んでいる属性が全部一覧にあるかを機械で確かめる（PR #59 の Claude のレビュー）。
+const fakeFrameSource = Object.values(
+  import.meta.glob<string>('./fakeFrame.ts', { query: '?raw', import: 'default', eager: true }),
+)[0] as string
+
+// 関数の中身（「function 名前(」から、行の頭の「}」まで）。
+function functionBody(src: string, name: string): string {
+  const start = src.indexOf(`function ${name}(`)
+  if (start < 0) {
+    return ''
+  }
+  const end = src.indexOf('\n}\n', start)
+  return end < 0 ? '' : src.slice(start, end)
+}
+
+// 中身の書き方から、読んでいる属性の名前を拾う。拾い方の分からない読み方（class・計算した見た目・属性を名前で読む）は、そのまま印にして返す。
+function attrsRead(body: string): string[] {
+  const out = new Set<string>()
+  for (const m of body.matchAll(/\.dataset\??\.([A-Za-z]+)/g)) {
+    out.add(`data-${(m[1] as string).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)
+  }
+  if (/\.style\??\./.test(body)) {
+    out.add('style')
+  }
+  if (/\.hidden\b/.test(body)) {
+    out.add('hidden')
+  }
+  for (const m of body.matchAll(/getAttribute\(\s*['"]([^'"]+)['"]/g)) {
+    out.add(m[1] as string)
+  }
+  if (/classList|className|\.matches\(|getComputedStyle|getAttribute\(\s*[^'"\s]/.test(body)) {
+    out.add('（拾えない読み方：class・計算した見た目・名前を変数で渡す属性）')
+  }
+  return [...out].sort()
+}
+
+describe('高さの覚え（L-102）：見張る属性の一覧', () => {
+  it('高さの数え方（isNone・isOutOfFlow・heightRaw）が読む属性は、全部見張っている（HEIGHT_ATTRS にある）', () => {
+    const read = new Set<string>()
+    for (const name of ['isNone', 'isOutOfFlow', 'heightRaw']) {
+      const body = functionBody(fakeFrameSource, name)
+      expect(body, `${name} の中身が見つからない（名前を変えたら、この検査も直す）`).not.toBe('')
+      attrsRead(body).forEach((a) => read.add(a))
+    }
+    // 拾えているか（今の作りで読んでいる 5 つ）。
+    expect([...read].sort()).toEqual(expect.arrayContaining(['data-flow', 'data-h', 'data-pad', 'hidden', 'style']))
+    const missing = [...read].filter((a) => !HEIGHT_ATTRS.includes(a))
+    expect(missing, '高さの数え方が読んでいるのに、見張っていない属性（HEIGHT_ATTRS に足す）').toEqual([])
+  })
+
+  it('拾い方の確かめ：dataset の名前・style・hidden・getAttribute・class を拾う', () => {
+    expect(attrsRead('x.dataset?.minH; y.dataset.h')).toEqual(['data-h', 'data-min-h'])
+    expect(attrsRead("el.style.height; el.hidden; el.getAttribute('aria-hidden')")).toEqual(['aria-hidden', 'hidden', 'style'])
+    expect(attrsRead("el.classList.contains('tall')")).toEqual(['（拾えない読み方：class・計算した見た目・名前を変数で渡す属性）'])
+    expect(attrsRead('getComputedStyle(el).height')).toHaveLength(1)
   })
 })
 
@@ -379,6 +443,9 @@ describe('高さの覚えの確かめの形（L-102）', () => {
     setLayoutCheckForTest(true)
     expect(() => f.rowEl(2)!.getBoundingClientRect()).toThrow(/覚えた高さ 999 と数え直した高さ 100/)
     expect(layoutMismatchCount()).toBe(before + 1)
+    // 元に戻すと、くいちがいの数も 0 に戻る（同じプロセスで流れるあとのテストに持ちこさない）。
+    setLayoutCheckForTest(null)
+    expect(layoutMismatchCount()).toBe(0)
   })
 
   it('確かめの形でなければ、覚えた高さをそのまま使う（確かめの形が切れていると、まちがいが見えない）', () => {
