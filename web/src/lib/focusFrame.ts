@@ -5,7 +5,7 @@
 //   focusAndReveal：人の操作で閉じて元の場所へ戻す。枠の中の要素なら、保つしくみに「見える所まで出して」と頼む。
 // 枠の外の要素（入力欄・一覧の行・見出しなど）は、どちらも今までどおり el.focus()（その要素のまわりの箱は見える所まで動く）。
 
-type Revealer = (el: HTMLElement) => void
+type Revealer = (el: HTMLElement, whole?: HTMLElement) => void
 
 // 枠ごとの「見える所まで出す」係（保つしくみが作られたときに登録し、終わるときに外す）。
 const revealers = new WeakMap<Element, Revealer>()
@@ -34,7 +34,8 @@ export function focusNoScroll(el: HTMLElement | null | undefined): void {
   }
 }
 
-export function focusAndReveal(el: HTMLElement | null | undefined): void {
+// whole：el を含む、まとめて見せたい物（確かめの枠など）。省くと el だけを見せる。
+export function focusAndReveal(el: HTMLElement | null | undefined, whole?: HTMLElement | null): void {
   if (el === null || el === undefined) {
     return
   }
@@ -46,6 +47,6 @@ export function focusAndReveal(el: HTMLElement | null | undefined): void {
   el.focus({ preventScroll: true })
   // 枠そのものへの focus は、枠を動かす必要がない。係がまだない（作られる前）なら、動かさないまま。
   if (frame !== el) {
-    revealers.get(frame)?.(el)
+    revealers.get(frame)?.(el, whole ?? el)
   }
 }

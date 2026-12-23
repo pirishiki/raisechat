@@ -1358,7 +1358,11 @@ export function MessagePane({
     const lost = active === null || active === document.body || card?.contains(active) === true
     setCardFor(null)
     if (reason !== 'outside' || lost) {
-      cardReturnRef.current?.focus({ preventScroll: reason === 'outside' })
+      if (reason === 'outside') {
+        cardReturnRef.current?.focus({ preventScroll: true })
+      } else {
+        focusAndReveal(cardReturnRef.current)
+      }
     }
   }, [])
   // 札を開いたメッセージが、消された・名前の出ない行に変わった（古い分を読み足して前の行とまとまった）などで、
@@ -2812,14 +2816,20 @@ export function MessagePane({
       }
       case 'opener': {
         // 外を押して閉じたときは、画面を動かさない（押した所から目を離させない）。
-        const options = { preventScroll: target.preventScroll === true }
+        const back = (el: HTMLElement) => {
+          if (target.preventScroll === true) {
+            el.focus({ preventScroll: true })
+          } else {
+            focusAndReveal(el)
+          }
+        }
         if (target.element.isConnected) {
-          target.element.focus(options)
+          back(target.element)
         } else {
           // 開いたボタンが消えた（操作の箱が閉じた・メッセージが消えた）。そのメッセージの枠へ、なければ行が消えたときの順。
           const li = item(target.id) ?? parentRowOf(target.id)
           if (li !== null && li !== undefined) {
-            li.focus(options)
+            back(li)
           } else {
             focusFallback()
           }

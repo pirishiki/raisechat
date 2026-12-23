@@ -329,10 +329,14 @@ function intoView(el: Element, st: State, arg: unknown): void {
   if (block === 'center') {
     delta = frameTop + st.clientHeight / 2 - (rect.top + rect.height / 2)
   } else if (block === 'nearest') {
-    if (rect.top < frameTop) {
-      delta = frameTop - rect.top
-    } else if (rect.bottom > frameBottom) {
-      delta = frameBottom - rect.bottom
+    // 本物の決まり：枠より高い物が、上下とも外なら動かない。片方だけ外なら、近いほう（見えている側）の端に合わせる。
+    const over = rect.top < frameTop
+    const under = rect.bottom > frameBottom
+    const tall = rect.height > st.clientHeight
+    if (over && !under) {
+      delta = tall ? frameBottom - rect.bottom : frameTop - rect.top
+    } else if (under && !over) {
+      delta = tall ? frameTop - rect.top : frameBottom - rect.bottom
     }
   } else if (block === 'end') {
     delta = frameBottom - rect.bottom

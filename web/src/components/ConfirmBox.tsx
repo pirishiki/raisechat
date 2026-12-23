@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
+import { focusAndReveal } from '../lib/focusFrame.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -88,7 +89,8 @@ export function ConfirmBox({ open, returnFocus, onClose, onMoveFocusLost, ...res
     }
     const target = returnFocusRef.current()
     if (target !== null && target.isConnected) {
-      target.focus()
+      // 会話の枠の中（編集の欄など）なら、保つしくみを通して見せる。じかに focus すると、枠の位置がずれるため（L-107）。
+      focusAndReveal(target)
     }
   }, [open])
 
@@ -148,9 +150,10 @@ function ConfirmPanel({
   const initialFocusRef = useRef(initialFocus)
   useLayoutEffect(() => {
     if (initialFocusRef.current === 'cancel') {
-      cancelRef.current?.focus()
+      // 問いの文も一緒に見えるように、確かめの枠ごと見せる。
+      focusAndReveal(cancelRef.current, rootRef.current)
     } else {
-      questionRef.current?.focus()
+      focusAndReveal(questionRef.current, rootRef.current)
     }
   }, [])
 

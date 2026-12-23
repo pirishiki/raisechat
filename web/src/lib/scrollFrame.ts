@@ -10,6 +10,9 @@ export const READ_BAND_PX = 40
 export const LOAD_NEAR_PX = 80
 // これより小さいずれは直さない（Firefox の丸めで行き来しないため。N6）。
 export const MIN_FIX_PX = 1
+// 一番上の端にいるとみなす、丸めのゆとり。上からの距離は scrollHeight・clientHeight（どちらも整数に丸めて返る）と
+// scrollTop から計算するので、本当は端でも、0.5px × 3 までずれて見える（実物の Chromium で 1px。L-108）。
+export const TOP_ROUND_PX = 1.5
 // 自分のでない scroll が止まってから、動きが終わったとみなすまで（Q-469）。
 export const MOTION_IDLE_MS = 400
 // 早く鳴ったタイマーを置き直す時の下限。
@@ -56,6 +59,14 @@ export function innerCanScrollDown(frame: HTMLElement, target: EventTarget | nul
     el = el.parentElement
   }
   return false
+}
+
+// 枠の中の入力欄（編集の欄）の中を、文の終わりまで送る。会話の枠は動かさない。
+export function scrollFieldToEnd(field: Element): void {
+  const box = field.querySelector('textarea')
+  if (box !== null) {
+    box.scrollTop = box.scrollHeight
+  }
 }
 
 // 見える要素か（部品に選ぶ・「消えた」の見分けの両方でこれを使う）。

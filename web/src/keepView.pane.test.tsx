@@ -86,10 +86,14 @@ describe('機械の検査：作りの決まり', () => {
     // 会話の枠の外の要素（入力欄など）への focus を許すときは、「ファイル:その行の文字」を書き、理由をコメントに書く。
     const FOCUS_OUTSIDE_FRAME: string[] = []
     const offenders: string[] = []
-    for (const p of paneFiles) {
+    // 会話の行の中に出る部品（確かめの枠・名前の札）も見る（L-107）。確かめの枠の 2 つは、窓の中だけの Tab の折り返し。
+    FOCUS_OUTSIDE_FRAME.push('./components/ConfirmBox.tsx:last.focus()', './components/ConfirmBox.tsx:first.focus()')
+    for (const p of [...paneFiles, './components/ConfirmBox.tsx', './dms/MemberCard.tsx']) {
+      expect(sources[p], p).toBeDefined()
       const lines = code(p).split('\n')
       lines.forEach((line, i) => {
-        if (/\.focus\(\s*\)/.test(line) && !FOCUS_OUTSIDE_FRAME.some((a) => `${p}:${line.trim()}` === a)) {
+        // 引数があっても、preventScroll: true と書いていないものは、枠を動かしうるので落とす。
+        if (/\.focus\((?!\{ preventScroll: true \}\))/.test(line) && !FOCUS_OUTSIDE_FRAME.some((a) => `${p}:${line.trim()}` === a)) {
           offenders.push(`${p}:${i + 1}: ${line.trim()}`)
         }
       })
