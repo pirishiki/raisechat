@@ -231,6 +231,11 @@ function focusUnlessInert(this: HTMLElement | SVGElement, plain: (options?: Focu
     note(`inert の中へ focus() した（本物のブラウザーでは効かない）：<${this.tagName.toLowerCase()}> ${this.getAttribute('aria-label') ?? this.textContent?.trim().slice(0, 20) ?? ''}`)
     return
   }
+  // 隠れた列（hidden）の中の物にも、本物のブラウザーではフォーカスを置けない（何も起きない）。jsdom は置いてしまうので合わせる
+  // （隠れた列のボタンへ戻して、フォーカスが迷子になる誤りを見つけるため。Q-604）。
+  if (this.closest('[hidden]') !== null) {
+    return
+  }
   plain.call(this, options)
 }
 

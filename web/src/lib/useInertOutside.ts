@@ -1,9 +1,10 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { useMovedAway } from './useCloseOnMove.ts'
 
 // 後ろを暗くした窓（aria-modal）を開いている間、窓のほかの画面を inert にする（画面の動きの決まり U-05 ⑥・Q-336）。
 // inert にした所は、読み上げる道具にも読まれず、Tab でも押しても届かない（aria-modal だけでは、読み上げる道具によっては後ろが読めた）。
 //
-// 窓は画面の中の今の場所に置いたまま（body の直下へ移すと、幅が変わって列が隠れたときの決まり Q-319 が変わる）、
+// 窓は body の直下に描き（components/ModalLayer.tsx。列の中に描くと、列が隠れたとき窓も見えなくなる。Q-604）、
 // 窓から body までの各段で、窓へ続く道でない要素を inert にする。こうすると、窓と、窓へ続く道の要素のほかは、全部 inert になる。
 // 開いている間に後ろへ足された要素（新しいメッセージの行・知らせなど）も、足されたときに inert にする（MutationObserver）。
 //
@@ -29,10 +30,12 @@ function removeInert(el: Element): void {
 }
 
 // enabled：窓の形のときだけ true（ふだんの確かめの枠は、後ろの画面を止めない）。
+// 画面ごと移ったら、移った先を描くのと同時に外す（移った先の画面が、自分のフォーカスを置けるように）。
 export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = true): void {
+  const moved = useMovedAway()
   useLayoutEffect(() => {
     const root = ref.current
-    if (!enabled || root === null) {
+    if (!enabled || moved || root === null) {
       return
     }
     // 窓へ続く道（窓そのものから、body のすぐ下まで）。
@@ -69,5 +72,5 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = tr
         removeInert(el)
       }
     }
-  }, [ref, enabled])
+  }, [ref, enabled, moved])
 }

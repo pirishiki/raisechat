@@ -10,11 +10,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from 'react'
-import { createPortal } from 'react-dom'
 
 import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 縦横が分からない動画の形（Q-183）。
@@ -307,84 +307,85 @@ function Lightbox({
   }
 
   const label = `${current.fileName}（${index + 1}／${images.length}）`
-  return createPortal(
-    <div
-      className="lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label={label}
-      // 画像など、押してもフォーカスを受けない所を押したとき、フォーカスが幕の外（ページの本体）へ抜けないように、
-      // 幕自体もフォーカスを受けられるようにする（Tab の順には入れない）。
-      tabIndex={-1}
-      ref={dialogRef}
-      onKeyDown={onKeyDown}
-      // 幕（画像の外）を押したら閉じる（開いて 0.5 秒未満の押しは受けない）。
-      onClick={(e) => {
-        if (e.target === e.currentTarget && isArmed()) {
-          onClose(false)
-        }
-      }}
-    >
-      <div className="lightbox-bar">
-        <p className="lightbox-name">{current.fileName}</p>
-        <a
-          className="lightbox-button"
-          href={attachmentUrl(current.id, true)}
-          download={downloadName(current.fileName, current.contentType)}
-          // ダウンロードの成否は画面に届かないので、ログインが切れていないかを一緒に聞く（F-16「保存」）。
-          onClick={() => void probeAttachment(current.id)}
-        >
-          保存
-        </a>
-        <button type="button" className="lightbox-button" ref={closeRef} onClick={() => onClose(false)}>
-          閉じる
-        </button>
-      </div>
+  return (
+    <ModalLayer>
       <div
-        className="lightbox-stage"
+        className="lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        // 画像など、押してもフォーカスを受けない所を押したとき、フォーカスが幕の外（ページの本体）へ抜けないように、
+        // 幕自体もフォーカスを受けられるようにする（Tab の順には入れない）。
+        tabIndex={-1}
+        ref={dialogRef}
+        onKeyDown={onKeyDown}
+        // 幕（画像の外）を押したら閉じる（開いて 0.5 秒未満の押しは受けない）。
         onClick={(e) => {
           if (e.target === e.currentTarget && isArmed()) {
             onClose(false)
           }
         }}
       >
-        {images.length > 1 && (
-          <button
-            type="button"
-            className="lightbox-nav lightbox-prev"
-            aria-label="前の画像"
-            aria-disabled={!hasPrev || undefined}
-            onClick={() => hasPrev && move(images[index - 1].id)}
+        <div className="lightbox-bar">
+          <p className="lightbox-name">{current.fileName}</p>
+          <a
+            className="lightbox-button"
+            href={attachmentUrl(current.id, true)}
+            download={downloadName(current.fileName, current.contentType)}
+            // ダウンロードの成否は画面に届かないので、ログインが切れていないかを一緒に聞く（F-16「保存」）。
+            onClick={() => void probeAttachment(current.id)}
           >
-            <span aria-hidden="true">‹</span>
+            保存
+          </a>
+          <button type="button" className="lightbox-button" ref={closeRef} onClick={() => onClose(false)}>
+            閉じる
           </button>
-        )}
-        {failedId === current.id ? (
-          <p className="lightbox-failed">読み込めませんでした</p>
-        ) : (
-          <img
-            key={current.id}
-            src={attachmentUrl(current.id)}
-            alt={`画像：${current.fileName}`}
-            onError={() => {
-              setFailedId(current.id)
-              void probeAttachment(current.id)
-            }}
-          />
-        )}
-        {images.length > 1 && (
-          <button
-            type="button"
-            className="lightbox-nav lightbox-next"
-            aria-label="次の画像"
-            aria-disabled={!hasNext || undefined}
-            onClick={() => hasNext && move(images[index + 1].id)}
-          >
-            <span aria-hidden="true">›</span>
-          </button>
-        )}
+        </div>
+        <div
+          className="lightbox-stage"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && isArmed()) {
+              onClose(false)
+            }
+          }}
+        >
+          {images.length > 1 && (
+            <button
+              type="button"
+              className="lightbox-nav lightbox-prev"
+              aria-label="前の画像"
+              aria-disabled={!hasPrev || undefined}
+              onClick={() => hasPrev && move(images[index - 1].id)}
+            >
+              <span aria-hidden="true">‹</span>
+            </button>
+          )}
+          {failedId === current.id ? (
+            <p className="lightbox-failed">読み込めませんでした</p>
+          ) : (
+            <img
+              key={current.id}
+              src={attachmentUrl(current.id)}
+              alt={`画像：${current.fileName}`}
+              onError={() => {
+                setFailedId(current.id)
+                void probeAttachment(current.id)
+              }}
+            />
+          )}
+          {images.length > 1 && (
+            <button
+              type="button"
+              className="lightbox-nav lightbox-next"
+              aria-label="次の画像"
+              aria-disabled={!hasNext || undefined}
+              onClick={() => hasNext && move(images[index + 1].id)}
+            >
+              <span aria-hidden="true">›</span>
+            </button>
+          )}
+        </div>
       </div>
-    </div>,
-    document.body,
+    </ModalLayer>
   )
 }
