@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router'
 import { OnceLink } from '../components/OnceLink.tsx'
 import type { User } from '../api/auth.ts'
@@ -28,6 +28,8 @@ import { useRealtime } from '../realtime/context.ts'
 import { LOGGED_OUT_MESSAGE, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 
 // S-03 招待リンクを開いた画面（F-24・F-31）。場所は /invite/（リンクの文字）。
 // ログインしていない人も開けるので、ログインが要る画面の外側（SignedInLayout）には入れない（ログインしている人には、App の InviteRoute が同じ外側を付ける。Q-337）。
@@ -119,63 +121,90 @@ type PreviewState =
   | { status: 'error'; failure: LoadFailure; retrying?: boolean }
 
 // リンクをサーバーに確かめる。「もう一度試す」で聞き直せる。
-function usePreview(token: string): { state: PreviewState; retry: () => void; setUnusable: () => void } {
+// lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。「届きません」のときだけ確かめ直す。
+function usePreview(token: string): { state: PreviewState; retry: () => void; lineBack: () => void; setUnusable: () => void } {
   const [state, setState] = useState<PreviewState>({ status: 'loading' })
-  const [reloadCount, setReloadCount] = useState(0)
-  // 確かめ直しの途中か。画面の書き換えを待たずに、2 回目の「もう一度試す」を止める（Q-305）。
-  const retryingRef = useRef(false)
+  // あとから届く合図から、今の状態を読むための写し。
+  const stateRef = useRef(state)
+  useLayoutEffect(() => {
+    stateRef.current = state
+  }, [state])
 
-  useEffect(() => {
-    // 画面が消えたあと・聞き直したあとに、古い答えが返ってきても、状態を書き換えないようにする。
-    const controller = new AbortController()
-    fetchInvitePreview(token, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  // 確かめている途中に、つながった・タブに戻った合図が来たら、その確かめは合図より前に始まっている。
+  // 届かないまま終わったとき（stop）だけ、もう 1 回確かめる（合図を捨てると、通信が戻ったのに失敗の画面が残る）。
+  // 答えが分かったとき（done）は、確かめ直さない（Q-313）。
+  const read = useCallback(
+    async (signal: AbortSignal): Promise<ReadOutcome> => {
+      // 「聞けなかった」の画面からは、画面をそのままにしてボタンだけ「読み込んでいます…」にする（Q-305）。
+      setState((prev) => (prev.status === 'error' ? { ...prev, retrying: true } : prev))
+      let failure: LoadFailure
+      try {
+        const result = await fetchInvitePreview(token, signal)
+        if (signal.aborted) {
+          return 'stop'
         }
-        retryingRef.current = false
         if (result.ok) {
           setState({ status: 'ready', preview: result.data })
-        } else if (result.error.kind === 'http' && result.error.code === 'invite_unusable') {
+          return 'done'
+        }
+        if (result.error.kind === 'http' && result.error.code === 'invite_unusable') {
           setState({ status: 'unusable' })
-        } else {
-          // 届かない・サーバーの中の失敗・ログインが切れていた・人が変わっていた。
-          // あとの 2 つは、外側がログインの状態を確かめ直して、この画面を作り直す。
-          // 作り直されなかったときのために、理由を分けて持つ（通信のせいにしない）。
-          const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
-          if (failure === 'loggedOut') {
-            // 作り直された画面（ログインしていない人の S-03）が、知らせと「ログイン」のリンクを出す（Q-327）。
-            noteInviteExpired(token, 'check')
-          }
-          setState({ status: 'error', failure })
+          return 'done'
         }
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+        // 届かない・サーバーの中の失敗・ログインが切れていた・人が変わっていた。
+        // あとの 2 つは、外側がログインの状態を確かめ直して、この画面を作り直す。
+        // 作り直されなかったときのために、理由を分けて持つ（通信のせいにしない）。
+        failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
+        if (failure === 'loggedOut') {
+          // 作り直された画面（ログインしていない人の S-03）が、知らせと「ログイン」のリンクを出す（Q-327）。
+          noteInviteExpired(token, 'check')
         }
-        retryingRef.current = false
-        setState({ status: 'error', failure: 'network' })
-      })
-    return () => controller.abort()
-  }, [token, reloadCount])
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) {
+          return 'stop'
+        }
+        failure = 'network'
+      }
+      setState({ status: 'error', failure })
+      // 自分からは聞き直さない（「もう一度試す」を出している）。
+      return failure === 'network' ? 'stop' : 'done'
+    },
+    [token],
+  )
+  const reader = useSpreadReader({ part: 'invite', read })
+  useEffect(() => {
+    void reader.now()
+  }, [reader])
 
-  // 確かめ直す。「聞けなかった」の画面からは、画面をそのままにしてボタンだけ「読み込んでいます…」にする（Q-305）。
+  // 確かめ直す。すばやい 2 回目の「もう一度試す」は、確かめている途中なので何もしない（Q-305）。
   const retry = useCallback(() => {
-    if (retryingRef.current) {
+    if (reader.busy) {
       return
     }
-    retryingRef.current = true
-    setState((prev) => (prev.status === 'error' ? { ...prev, retrying: true } : { status: 'loading' }))
-    setReloadCount((n) => n + 1)
-  }, [])
+    setState((prev) => (prev.status === 'error' ? prev : { status: 'loading' }))
+    void reader.now()
+  }, [reader])
   const setUnusable = useCallback(() => setState({ status: 'unusable' }), [])
+
+  // つながった合図は大ぜいに同時に届くので、ずらしてから確かめる。
+  const lineBack = useCallback(() => {
+    if (reader.busy || (stateRef.current.status === 'error' && stateRef.current.failure === 'network')) {
+      reader.soon()
+    }
+  }, [reader])
 
   // 「聞けなかった」のまま止まっているときは、このタブに戻ってきたときに、自分から聞き直す
   // （通信が戻ったのに、「もう一度試す」を押すまで、古い失敗を出したままにしない）。
-  useRetryOnReturn(state.status === 'error', retry)
+  const onReturn = useCallback(() => {
+    if (reader.busy) {
+      reader.soon()
+      return
+    }
+    retry()
+  }, [reader, retry])
+  useRetryOnReturn(state.status === 'error' || state.status === 'loading', onReturn)
 
-  return { state, retry, setUnusable }
+  return { state, retry, lineBack, setUnusable }
 }
 
 // ログインしていない人。先にリンクを確かめ、使えるなら登録の画面へ移す。
@@ -250,7 +279,7 @@ function GuestInvite({ token }: { token: string }) {
 // ログインしている人。もうメンバーならワークスペースへ移し、まだなら「参加しますか？」を出す。
 function MemberInvite({ user, token }: { user: User; token: string }) {
   const navigate = useNavigate()
-  const { state, retry, setUnusable } = usePreview(token)
+  const { state, retry, lineBack, setUnusable } = usePreview(token)
   // 招待リンクから移った登録・ログインの画面で、この人が自分で登録・ログインした直後か（Q-45）。
   // そのときは、確かめを出さずに、そのまま参加する。
   const [autoJoin, setAutoJoin] = useState(() => hasAutoJoin(token, user.id))
@@ -282,17 +311,14 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   // 「サーバーに届きません」のまま止まっているときは、線（/ws）がつながり直したときにも、押さなくても確かめ直す（Q-309）。
   // ほかの答え（参加しますか？・使えない・見つからない）は、つながり直しで聞き直さない（Q-313）。
   const { subscribe } = useRealtime()
-  const unreachable = state.status === 'error' && state.failure === 'network'
+  // 確かめている途中に来た分も受け取る（その確かめが届かなかったら、もう 1 回確かめる）。
   useEffect(() => {
-    if (!unreachable) {
-      return
-    }
     return subscribe((event) => {
       if (event.type === 'resync') {
-        retry()
+        lineBack()
       }
     })
-  }, [unreachable, subscribe, retry])
+  }, [subscribe, lineBack])
   // 枠に出す文に使う、ワークスペースの名前（押した時のもの。参加を送るのは、名前を読めたあとだけ）。
   const workspaceName = state.status === 'ready' && state.preview.status === 'joinable' ? state.preview.workspaceName : null
 
