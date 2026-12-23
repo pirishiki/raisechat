@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/db"
@@ -70,6 +72,58 @@ func tOpen(t *testing.T) (*Service, *workspace.Service, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	return NewService(pool), workspace.NewService(pool), pool
+}
+
+// tOpenAlone は、tOpen と同じものを、自分だけの表（専用のスキーマ）につないで返す。
+// ほかのテストと番号（会話の id など）を取り合わないので、「次に作られる番号」がいつも分かる。
+// name は、使うテストごとにちがう英小文字の名前（同じ名前で同時に使わない）。
+func tOpenAlone(t *testing.T, name string) (*Service, *workspace.Service, *pgxpool.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
+	defer cancel()
+
+	// 拡張（pg_trgm）を先に public に置く（専用のスキーマに入ると、片づけで一緒に消える）。
+	_, _, admin := tOpen(t)
+	schema := pgx.Identifier{"alone_" + name + "_test"}.Sanitize()
+	drop := func() {
+		// 途中で止まった前の回の残りも、ここで消える。
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+			t.Errorf("専用のスキーマを消せません: %v", err)
+		}
+	}
+	drop()
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+
+	u, err := url.Parse(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema+",public")
+	u.RawQuery = q.Encode()
+	pool, err := db.Open(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	return NewService(pool), workspace.NewService(pool), pool
+}
+
+// tNextConversationID は、次に作られる会話の番号を返す。tOpenAlone の束でだけ使う（ほかでは、ほかのテストに先に取られる）。
+func tNextConversationID(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(),
+		`SELECT COALESCE(pg_sequence_last_value(pg_get_serial_sequence('conversations', 'id')::regclass), 0) + 1`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func tCount(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {

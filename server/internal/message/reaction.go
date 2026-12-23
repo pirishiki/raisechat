@@ -87,24 +87,37 @@ type rowsQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// reactionRowsSQL は、メッセージ（$1 の番号の並び）のリアクションを読む。$2 は見ている人、$3 は名前を返す人数（Q-144）。
-// 絵文字ごとに「人数・一番早い時刻・自分が付けているか」と、付けた順の番号を出し、
-// 番号が MaxReactionNames までの人だけを返す（Q-144）。並びは、絵文字ごとの一番早い時刻の順（Q-145）。
-// 同じ時刻の絵文字・人は、文字と人の番号で順を決める（読むたびに並びが入れ替わらないように）。
-const reactionRowsSQL = `SELECT message_id, emoji, n, mine, user_id, display_name
+// 付ける情報（リアクション・宛先・返信の自分宛て・添付）の SQL は、どれも「メッセージの番号の並びの式」を受け取る関数にする。
+// 1 つずつ読む道（attachDetails・readOneWith）と、会話の列を 1 つの文で読む道（convread.go）が、同じ決まりを使うため。
+// 渡すのはコードに書いた式だけ（"$1"・"ARRAY(SELECT id FROM page)" など）。外から来た値は、引数で送る。
+
+// reactionPartSQL は、メッセージ（ids の並び）のリアクションを、順を決めずに読む。viewer は見ている人、names は名前を返す人数（Q-144）。
+// 数（n）・一番早い時刻（first_at）・見ている人が付けたか（mine）は、名前を返さない人の分も入れて数える。
+// 並びは reactionOrder（メッセージごと）。rn は絵文字ごとの人の順なので、順は必ず 1 つに決まる。
+func reactionPartSQL(ids, viewer, names string) string {
+	return `SELECT message_id, emoji, n, mine, user_id, display_name, first_at, rn
    FROM (
      SELECT r.message_id, r.emoji, r.user_id, u.display_name, r.created_at,
             count(*) OVER w AS n,
             min(r.created_at) OVER w AS first_at,
-            bool_or(r.user_id = $2) OVER w AS mine,
+            bool_or(r.user_id = ` + viewer + `) OVER w AS mine,
             row_number() OVER (PARTITION BY r.message_id, r.emoji ORDER BY r.created_at, r.user_id) AS rn
        FROM reactions r
        JOIN users u ON u.id = r.user_id
-      WHERE r.message_id = ANY($1)
+      WHERE r.message_id = ANY(` + ids + `)
      WINDOW w AS (PARTITION BY r.message_id, r.emoji)
    ) x
-  WHERE rn <= $3
-  ORDER BY message_id, first_at, emoji, rn`
+  WHERE rn <= ` + names
+}
+
+// reactionOrder は、1 つのメッセージの中のリアクションの並び：絵文字は一番早い時刻の順（同じなら文字の順）、人は付けた順。
+const reactionOrder = `first_at, emoji, rn`
+
+// reactionRowsSQL は、リアクションを 1 行ずつ、並びの順に読む文。
+func reactionRowsSQL(ids, viewer, names string) string {
+	return `SELECT message_id, emoji, n, mine, user_id, display_name FROM (` + reactionPartSQL(ids, viewer, names) + `) q
+  ORDER BY message_id, ` + reactionOrder
+}
 
 // prepareReactions は、リアクションを付ける前に、並びの全部を空の並びにし（返事では null ではなく []）、
 // 番号の並びと、番号 → 並びの位置の地図を返す。
@@ -133,19 +146,23 @@ func applyReactionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error
 		if err := rows.Scan(&messageID, &emoji, &n, &mine, &user.ID, &user.DisplayName); err != nil {
 			return fmt.Errorf("リアクションを読めません: %w", err)
 		}
-		m := &msgs[index[messageID]]
-		last := len(m.Reactions) - 1
-		// 行は、メッセージ → 絵文字の順に並んでいるので、前の行と同じ絵文字なら、その人を足すだけ。
-		if last < 0 || m.Reactions[last].Emoji != emoji {
-			m.Reactions = append(m.Reactions, Reaction{Emoji: emoji, Count: n, Mine: mine})
-			last++
-		}
-		m.Reactions[last].Users = append(m.Reactions[last].Users, user)
+		addReaction(&msgs[index[messageID]], emoji, n, mine, user)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("リアクションを読めません: %w", err)
 	}
 	return nil
+}
+
+// addReaction は、並びの順に届くリアクションの 1 人分を、メッセージに足す。
+// 絵文字の順に並んでいるので、前と同じ絵文字なら、その人を足すだけ。
+func addReaction(m *Message, emoji string, n int, mine bool, user ReactionUser) {
+	last := len(m.Reactions) - 1
+	if last < 0 || m.Reactions[last].Emoji != emoji {
+		m.Reactions = append(m.Reactions, Reaction{Emoji: emoji, Count: n, Mine: mine})
+		last++
+	}
+	m.Reactions[last].Users = append(m.Reactions[last].Users, user)
 }
 
 // attachReactions は、メッセージの並びに、リアクションを付ける。viewerID は、見ている人（Mine を決める）。
@@ -155,7 +172,7 @@ func attachReactions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []
 		return nil
 	}
 	ids, index := prepareReactions(msgs)
-	rows, err := q.Query(ctx, reactionRowsSQL, ids, viewerID, MaxReactionNames)
+	rows, err := q.Query(ctx, reactionRowsSQL("$1", "$2", "$3"), ids, viewerID, MaxReactionNames)
 	if err != nil {
 		return fmt.Errorf("リアクションを読めません: %w", err)
 	}

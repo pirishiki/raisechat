@@ -179,41 +179,55 @@ func ReadableSQL(conv, user string) string {
 	return `(` + conv + `.deleted_at IS NULL AND (` + PublicChannelSQL(conv) + ` OR ` + JoinedSQL(conv, user) + `))`
 }
 
+// AccessSQL は、読めるかの材料（access_deleted・access_public・access_joined の 3 列）を読む文。答えは AccessFrom で決める。
+// 今のメンバーで、そのワークスペースにその会話があるときだけ、1 行返る（なければ 0 行＝AccessNone）。
+//   - 引数の番号は決まっている：$1 が見る人、$2 がワークスペース、$3 が会話。
+//   - 会話の行は c という別名。ほかのものも同じ瞬間に読みたいときは、columns（", c.kind" など、3 列のあとに足す列）と
+//     joins（"LEFT JOIN …"。WHERE の前に足す）に書く。どちらもコードに書いた式だけを渡し、外から来た値は引数で送る。
+//   - 結果の行は、断る人（削除されたチャンネル・入っていないプライベート）にも返る。中身を出す前に、AccessFrom で断ること。
+func AccessSQL(columns, joins string) string {
+	return `SELECT c.deleted_at IS NOT NULL AS access_deleted,
+	        ` + PublicChannelSQL("c") + ` AS access_public,
+	        ` + JoinedSQL("c", "$1") + ` AS access_joined` + columns + `
+	   FROM conversations c
+	   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.status = 'active'
+	   ` + joins + `
+	  WHERE c.id = $3 AND c.workspace_id = $2`
+}
+
+// AccessFrom は、AccessSQL の 3 列を、答えに直す。順番が決まり：削除 → 入っている → パブリック → なし。
+func AccessFrom(deleted, public, joined bool) Access {
+	switch {
+	case deleted:
+		return AccessDeleted
+	case joined:
+		return AccessMember
+	case public:
+		return AccessReader
+	default:
+		return AccessNone
+	}
+}
+
 // AccessOf は、その人が、そのワークスペースのその会話に何をできるかを返す（DB 設計書の conversation_members）。
 //   - ワークスペースのメンバー（やめていない・キックされていない）でなければ、どの会話も AccessNone。
 //   - 削除されたチャンネルは AccessDeleted。
 //   - 会話に入っていれば AccessMember。
 //   - 入っていなくても、パブリックチャンネルなら AccessReader。
 //
-// メッセージを読む・送る側（message）も、この 1 つの決まりで見る。
+// メッセージを読む・送る側（message）も、同じ 2 つの部品（AccessSQL・AccessFrom）で見る。
 func AccessOf(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }, userID, workspaceID, conversationID int64) (Access, error) {
-	var deleted, public, member bool
-	err := q.QueryRow(ctx,
-		`SELECT c.deleted_at IS NOT NULL,
-		        `+PublicChannelSQL("c")+`,
-		        `+JoinedSQL("c", "$1")+`
-		   FROM conversations c
-		   JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.status = 'active'
-		  WHERE c.id = $3 AND c.workspace_id = $2`,
-		userID, workspaceID, conversationID).Scan(&deleted, &public, &member)
+	var deleted, public, joined bool
+	err := q.QueryRow(ctx, AccessSQL("", ""), userID, workspaceID, conversationID).Scan(&deleted, &public, &joined)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AccessNone, nil
 	}
 	if err != nil {
 		return AccessNone, fmt.Errorf("会話を読めるかを確かめられません: %w", err)
 	}
-	switch {
-	case deleted:
-		return AccessDeleted, nil
-	case member:
-		return AccessMember, nil
-	case public:
-		return AccessReader, nil
-	default:
-		return AccessNone, nil
-	}
+	return AccessFrom(deleted, public, joined), nil
 }
 
 // conversationRow は、鍵をかけて読んだ会話の行。

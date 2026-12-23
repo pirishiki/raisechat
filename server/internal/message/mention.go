@@ -445,23 +445,33 @@ func attachmentNotifyText(as []Attachment) string {
 	return "（" + strings.Join(parts, "・") + "）"
 }
 
-// mentionRowsSQL は、メッセージ（$1 の番号の並び）の宛先と、その人が今ワークスペースのメンバーかを読む
-// （いなくなった人への @ は、ただの文字に戻す）。attachMentions と、まとめて送る readOne が使う。
-const mentionRowsSQL = `SELECT mn.message_id, u.id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false)
+// mentionPartSQL は、メッセージ（ids の並び）の宛先と、その人が今ワークスペースのメンバーかを、順を決めずに読む
+// （名前で付けたものだけ。@channel で宛先になった人は入れない）。並びは mentionOrder（1 つのメッセージに、同じ人は 1 回だけ）。
+func mentionPartSQL(ids string) string {
+	return `SELECT mn.message_id, u.id AS user_id, u.login_id, u.display_name, COALESCE(wm.status = 'active', false) AS active
    FROM mentions mn
    JOIN users u ON u.id = mn.user_id
    JOIN messages m ON m.id = mn.message_id
    JOIN conversations c ON c.id = m.conversation_id
    LEFT JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
-  WHERE mn.message_id = ANY($1) AND mn.by_name
-  ORDER BY mn.message_id, u.id`
+  WHERE mn.message_id = ANY(` + ids + `) AND mn.by_name`
+}
 
-// replyMentionsSQL は、消されていない返信（見ている人＝$2 が書いたものは除く）に、見ている人宛てのメンションがある
-// スレッドの親（$1 の番号の並びのうち）を読む（Q-167）。
-const replyMentionsSQL = `SELECT DISTINCT r.parent_id
+// mentionOrder は、1 つのメッセージの中の宛先の並び（人の番号の順）。
+const mentionOrder = `user_id`
+
+// mentionRowsOrder は、宛先を 1 行ずつ読む文にするとき、mentionPartSQL のうしろに付ける並び。
+// ここまで含めた関数にしないのは、送る関数が mentionPartSQL を直接使う形にして、見張り（sqlwatch の Via）で確かめられるようにするため。
+const mentionRowsOrder = ` ORDER BY message_id, ` + mentionOrder
+
+// replyMentionsSQL は、消されていない返信（見ている人＝viewer が書いたものは除く）に、見ている人宛てのメンションがある
+// スレッドの親（ids の並びのうち）を読む（Q-167）。親 1 つに 1 行。
+func replyMentionsSQL(ids, viewer string) string {
+	return `SELECT DISTINCT r.parent_id
    FROM messages r
-   JOIN mentions mn ON mn.message_id = r.id AND mn.user_id = $2
-  WHERE r.parent_id = ANY($1) AND r.deleted_at IS NULL AND r.user_id <> $2`
+   JOIN mentions mn ON mn.message_id = r.id AND mn.user_id = ` + viewer + `
+  WHERE r.parent_id = ANY(` + ids + `) AND r.deleted_at IS NULL AND r.user_id <> ` + viewer
+}
 
 // prepareMentions は、メンションを付ける前に、並びの全部を「宛先なし・返信のメンションなし」にし、
 // 番号 → 並びの位置の地図と、返信のメンションを調べる親（本流で返信があるもの）の番号を返す。
@@ -481,7 +491,7 @@ func prepareMentions(msgs []Message) (ids, rootIDs []int64, index map[int64]int)
 	return ids, rootIDs, index
 }
 
-// applyMentionRows は、mentionRowsSQL の答えを並びに入れる。
+// applyMentionRows は、宛先を 1 行ずつ読む文（mentionPartSQL＋mentionRowsOrder）の答えを並びに入れる。
 func applyMentionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error {
 	type row struct {
 		messageID int64
@@ -525,7 +535,7 @@ func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []M
 		return nil
 	}
 	ids, rootIDs, index := prepareMentions(msgs)
-	rows, err := q.Query(ctx, mentionRowsSQL, ids)
+	rows, err := q.Query(ctx, mentionPartSQL("$1")+mentionRowsOrder, ids)
 	if err != nil {
 		return fmt.Errorf("メンションを読めません: %w", err)
 	}
@@ -535,7 +545,7 @@ func attachMentions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []M
 	if len(rootIDs) == 0 {
 		return nil
 	}
-	rows, err = q.Query(ctx, replyMentionsSQL, rootIDs, viewerID)
+	rows, err = q.Query(ctx, replyMentionsSQL("$1", "$2"), rootIDs, viewerID)
 	if err != nil {
 		return fmt.Errorf("返信のメンションを読めません: %w", err)
 	}
