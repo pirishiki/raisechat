@@ -319,7 +319,7 @@ export function ProfileSection({ user }: { user: User }) {
   // タブを閉じる・読み込み直す：変えた欄があればブラウザの確かめ。閉じたら保存前のものを消すよう頼む。
   useEffect(() => {
     function onBeforeUnload(e: BeforeUnloadEvent) {
-      if (dirtyRef.current) {
+      if (dirtyRef.current || savingRef.current) {
         e.preventDefault()
         // 古いブラウザは returnValue で確かめを出す。
         e.returnValue = ''
@@ -353,7 +353,9 @@ export function ProfileSection({ user }: { user: User }) {
       currentLocation.pathname !== nextLocation.pathname ||
       currentLocation.search !== nextLocation.search ||
       currentLocation.hash !== nextLocation.hash
-    if (!moving || !dirtyRef.current) {
+    // 保存の応答を待つ間は、変えた欄がなくても止める：送った欄を元の値へ打ち直していると「変えた欄なし」に見えるが、
+    // 保存が済むと、打ち直した値が「変えた欄」になる（止めないと、打ち直した値が黙って捨てられる）。
+    if (!moving || !(dirtyRef.current || savingRef.current)) {
       return false
     }
     leaveFromRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -361,13 +363,29 @@ export function ProfileSection({ user }: { user: User }) {
   })
   // 保存の返事を待っている間は、確かめを出さずに保存が終わるのを待つ（下の効果で、終わったら決める）。
   // 保存中に「移る」で保存前の画像を消すと、保存と消すのが先着の争いになり、「移ると消えます」なのに保存されることがあるため。
-  const leaving = blocker.state === 'blocked' && !saving
+  // 変えた欄がないときも出さない（下の効果が、移るか残るかをすぐ決める。一瞬だけ出すと、フォーカスが窓へ移ってから行き場をなくす）。
+  const leaving = blocker.state === 'blocked' && !saving && dirty
+  // 最後の保存が失敗したか。止めている移動の保存が終わったときに 1 回だけ見る。
+  const saveFailedRef = useRef(false)
   useEffect(() => {
-    // 保存が終わって、もう変えた欄がなければ（全部保存できた）、確かめずにそのまま移る。
-    if (blocker.state === 'blocked' && !saving && !dirty) {
-      leaveFromRef.current = null
-      blocker.proceed()
+    if (saving) {
+      return
     }
+    const failed = saveFailedRef.current
+    saveFailedRef.current = false
+    if (blocker.state !== 'blocked' || dirty) {
+      return
+    }
+    leaveFromRef.current = null
+    if (failed) {
+      // 保存は失敗したが、待つ間に元の値へ打ち直した・使えなくなった画像を戻したので、変えた欄はない。
+      // そのまま移ると、失敗の理由がどこにも出ない。この画面に残って見せる（もう一度押せば、確かめなしで移れる）。
+      blocker.reset()
+      releaseAllPlaceClaims()
+      return
+    }
+    // 保存が終わって、もう変えた欄がない（全部保存できた）：確かめずにそのまま移る。
+    blocker.proceed()
   }, [blocker, saving, dirty])
 
   function closeLeave() {
@@ -596,6 +614,7 @@ export function ProfileSection({ user }: { user: User }) {
       }
       return
     }
+    saveFailedRef.current = !res.ok
     setSaving(false)
     if (res.ok) {
       const p = res.data
@@ -621,12 +640,23 @@ export function ProfileSection({ user }: { user: User }) {
     }
     const err = res.error
     if (err.kind === 'http' && err.code === 'validation' && err.fields !== undefined) {
+      // 応答を待つ間に書き換えた欄には、前の値の理由を付けない（今の値の間違いではない。Q-548）。理由は、まとめて上に出す。
+      const now = draftRef.current
+      const under = (reason: string | undefined, unchanged: boolean) => (unchanged ? reason : undefined)
       const f: FieldErrors = {
-        display_name: err.fields.display_name,
-        status_emoji: err.fields.status_emoji,
-        status_text: err.fields.status_text,
+        display_name: under(err.fields.display_name, now.name === sentDraft.name),
+        status_emoji: under(err.fields.status_emoji, now.emoji === sentDraft.emoji),
+        status_text: under(err.fields.status_text, now.text === sentDraft.text),
       }
       setFieldErrors(f)
+      const others = [
+        f.display_name === undefined ? err.fields.display_name : undefined,
+        f.status_emoji === undefined ? err.fields.status_emoji : undefined,
+        f.status_text === undefined ? err.fields.status_text : undefined,
+      ].filter((reason) => reason !== undefined)
+      if (others.length > 0) {
+        setSaveError(`保存できませんでした。書き換える前の値：${others.join(' ')}`)
+      }
       // 最初の断りの欄へフォーカス（上から：表示名 → 絵文字 → 文）。
       if (f.display_name !== undefined) {
         nameRef.current?.focus()
@@ -635,7 +665,7 @@ export function ProfileSection({ user }: { user: User }) {
       } else if (f.status_text !== undefined) {
         textRef.current?.focus()
       }
-      if (Object.values(f).some((v) => v !== undefined)) {
+      if (others.length > 0 || Object.values(f).some((v) => v !== undefined)) {
         return
       }
     }

@@ -1,4 +1,4 @@
-import { request, type ApiResult } from './client.ts'
+import { isReplayed, request, type ApiResult } from './client.ts'
 
 // ワークスペース。
 export type Workspace = {
@@ -81,6 +81,8 @@ export type CreatedWorkspace = {
   workspace: Workspace
   // 全員のチャンネルの番号。作ったあと、ここを開く。
   generalConversationId: number
+  // 新しく作らずに、前に作ったものが返った（Q-601）。
+  replayed: boolean
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
@@ -217,6 +219,6 @@ export async function createWorkspace(name: string, clientKey: string): Promise<
     if (workspace === null) {
       return null
     }
-    return { workspace, generalConversationId: data.general_conversation_id }
+    return { workspace, generalConversationId: data.general_conversation_id, replayed: isReplayed(result) }
   })
 }

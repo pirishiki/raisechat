@@ -30,7 +30,7 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
     setStore(current)
   }
 
-  const add = useCallback((generation: number, key: string, text: string) => {
+  const add = useCallback((generation: number, key: string, text: string, info = false) => {
     setStore((prev) => {
       // 前の人（前の番号）の部品から届いた知らせは捨てる（Q-340）。
       if (prev.generation !== generation) {
@@ -38,8 +38,8 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
       }
       // 同じものがもう出ていたら、並びを変えずに文だけ差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。
       const notices = prev.notices.some((n) => n.key === key)
-        ? prev.notices.map((n) => (n.key === key ? { key, text } : n))
-        : [...prev.notices, { key, text }]
+        ? prev.notices.map((n) => (n.key === key ? { key, text, info } : n))
+        : [...prev.notices, { key, text, info }]
       return { ...prev, notices }
     })
   }, [])
@@ -129,7 +129,7 @@ export function AwayNoticeFrame() {
       }}
     >
       {notices.map((notice) => (
-        <div className="alert-box away-notice" key={notice.key}>
+        <div className={`${notice.info === true ? 'info-box' : 'alert-box'} away-notice`} key={notice.key}>
           <p role="alert">{notice.text}</p>
           <button
             type="button"
