@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1299,14 +1298,7 @@ func unreadEvT8(t *testing.T) {
 		l, err := reader.Unread(ctx, s.v)
 		ch <- out{l, err}
 	}()
-	waiting := false
-	for i := 0; i < 500 && !waiting; i++ {
-		convViewerMust(t, "待ちを見る", pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=$1::oid AND NOT granted)`, int64(key)).Scan(&waiting))
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !waiting {
-		t.Fatal("読みが途中で止まっていない")
-	}
+	unreadWaitSeen(t, pool, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=$1::oid AND NOT granted`, int64(key))
 	before := s.expected()
 	av, iv := s.at(t, s.v)
 	s.post(t, s.T, s.p, 0, "途中で"+av, iv)

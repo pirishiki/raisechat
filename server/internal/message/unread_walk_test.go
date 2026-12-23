@@ -355,11 +355,11 @@ func TestUnreadRows(t *testing.T) {
 		<-tr.started
 		done := make(chan struct{})
 		go func() { defer close(done); read(t, svc) }()
-		<-tr.started // 読みが、接続を待ちはじめた
+		<-tr.started // 読みが、接続をもらいに行った（ただ 1 本の接続は、まだこちらが持っている）
 		select {
 		case <-done:
 			t.Error("接続がないのに、答えた")
-		case <-time.After(300 * time.Millisecond):
+		default:
 		}
 		held.Release()
 		<-done

@@ -133,6 +133,12 @@ var timingAllowed = []timingAllow{
 	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "durconv", 1, reasonJitter + "。外す始めを 0〜3 ミリ秒ずらす（1 通目が送れた目印のあと）"},
 	{"internal/message/service_test.go", "TestSendWhileBeingRemoved", "sleep", 1, reasonJitter},
 	{"internal/message/thread_test.go", "thrOrdered", "sleep", 1, reasonPollGap},
+	{"internal/message/unread_form_test.go", "TestUnreadFormsT4Fail", "sqlwait", 2,
+		"DB が時間で打ち切ったときの、読みの答えを見るため。打ち切られる読みは、終わるまで放さない鍵で止めてあるので、長さは合否に使わない（1 つは、次の読みの前に元へ戻す文）"},
+	{"internal/message/unread_form_test.go", "unreadWaitSeen", "sleep", 1, reasonPollGap},
+	{"internal/message/unread_more_test.go", "TestUnreadCannotRaces", "durconv", 1, reasonJitter + "。どちらかの始めを 0〜2.2 ミリ秒ずらす"},
+	{"internal/message/unread_more_test.go", "TestUnreadCannotRaces", "sleep", 1, reasonJitter},
+	{"internal/message/unread_walk_test.go", "TestUnreadRows", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（8 年。自分の分だけを 9 年前にして、ほかのテストの行は消さない）"},
 
 	// --- db・httpapi・reqctx（L-47：呼び出しが途中で打ち切られたときの確定。Q-282・Q-284） ---
 	{"internal/db/commit_entry_test.go", "deadlineIsNowPlus", "add", 2,

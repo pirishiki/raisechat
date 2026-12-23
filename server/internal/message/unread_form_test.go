@@ -784,13 +784,7 @@ func TestUnreadFormsT4Fail(t *testing.T) {
 	}
 	waitBlocked := func(t *testing.T, pid int) {
 		t.Helper()
-		deadline := time.Now().Add(testwait.GiveUp)
-		for tCount(t, apool, `SELECT count(*) FROM pg_locks WHERE pid=$1 AND NOT granted`, pid) == 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("鍵を待たない")
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		unreadWaitSeen(t, apool, `SELECT count(*) FROM pg_locks WHERE pid=$1 AND NOT granted`, pid)
 	}
 	pidOf := func(t *testing.T, p *pgxpool.Pool) int {
 		t.Helper()
@@ -800,14 +794,22 @@ func TestUnreadFormsT4Fail(t *testing.T) {
 		}
 		return pid
 	}
-	t.Run("C5/失敗/DBが打ち切る_statement_timeout", func(t *testing.T) {
-		pool := inSchema(func(cfg *pgxpool.Config) { cfg.ConnConfig.RuntimeParams["statement_timeout"] = "300" })
+	t.Run("C5/失敗/DBが時間で打ち切る", func(t *testing.T) {
+		pool := inSchema(nil)
 		svc := NewService(pool)
 		unreadFmSame(t, "前", svc, aw.me, awant)
 		unlock := lockMentions(t)
+		// 上限は、鍵で止めた読みの間だけ付ける（前後のふつうの読みを、遅い PC で打ち切らせない）。接続は 1 本なので、次の読みに効く。
+		// 鍵は、この読みが終わるまで放さない。だから上限の長さによらず、かならず打ち切られる
+		if _, err := pool.Exec(ctx, `SET statement_timeout = 300`); err != nil {
+			t.Fatal(err)
+		}
 		got, err := svc.Unread(ctx, aw.me)
 		unlock()
-		unreadFmFailed(t, "statement_timeout", got, err)
+		if _, err := pool.Exec(ctx, `RESET statement_timeout`); err != nil {
+			t.Fatal(err)
+		}
+		unreadFmFailed(t, "時間で打ち切る", got, err)
 		if err != nil && !strings.Contains(err.Error(), "SQLSTATE 57014") {
 			t.Errorf("err = %v", err)
 		}
@@ -975,13 +977,25 @@ func TestUnreadFormsT4Same(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			got, err := e.svc.Unread(c, w.me)
+			got, err := e.svc.Unread(testwait.Context(t), w.me)
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("err=%v got=%+v", err, got)
 			}
 		})
+	}
+}
+
+// unreadWaitSeen は、数を返す文が 1 以上になるまで見直す（読みが鍵で止まったことを見る）。
+func unreadWaitSeen(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	giveUp := testwait.After()
+	for tCount(t, pool, sql, args...) == 0 {
+		select {
+		case <-giveUp:
+			t.Fatal("読みが、鍵で止まらない")
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 }
 

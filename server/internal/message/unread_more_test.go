@@ -209,16 +209,18 @@ func TestUnreadCannotRaces(t *testing.T) {
 				conv, change, op := make(s, me, x)
 				var wg sync.WaitGroup
 				var opErr error
-				wg.Go(func() {
-					if i%3 == 1 {
+				// 3 回に 1 回ずつ、どちらかの始めを少しずらす（ずれの向きによらず、答えは同じはず）
+				late := func(turn int) {
+					if i%3 == turn {
 						time.Sleep(time.Duration(i) * 200 * time.Microsecond)
 					}
+				}
+				wg.Go(func() {
+					late(1)
 					convViewerMust(t, "状態を変える", change())
 				})
 				wg.Go(func() {
-					if i%3 == 2 {
-						time.Sleep(time.Duration(i) * 200 * time.Microsecond)
-					}
+					late(2)
 					opErr = op()
 				})
 				wg.Wait()
