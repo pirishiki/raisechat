@@ -275,6 +275,40 @@ func TestUnreadPlansMore(t *testing.T) {
 			}
 		})
 	}
+	// 1 つのワークスペースに会話が 3,000 ある人。X13 は、どの会話にも未読が少しずつ。X14 は、1 つの会話だけに未読が大量
+	t.Run("会話が3000", func(t *testing.T) {
+		t.Parallel()
+		w := upOpen(t, upDatas[0])
+		const many, writer, few, one = 3000, 14, 1001, 1002 // few：X13 の人・one：X14 の人（大量の会話の手前まで読んである）
+		w.exec(t, `INSERT INTO workspace_members (workspace_id, user_id, status) VALUES (5, $1, 'active'), (5, $2, 'active')`, few, one)
+		w.exec(t, `INSERT INTO conversations (id, workspace_id, kind, name, is_private) OVERRIDING SYSTEM VALUE
+		  SELECT 10000 + g, 5, 'channel', 'z' || g, false FROM generate_series(1, $1::int) g`, many)
+		w.exec(t, `INSERT INTO conversation_members (conversation_id, user_id)
+		  SELECT 10000 + g, u FROM generate_series(1, $1::int) g, unnest(ARRAY[$2::bigint, $3::bigint]) u`, many, few, one)
+		// 番号 from の次から n 件を、conv（g の式）の会話に足す
+		add := func(from, n int, conv string) {
+			t.Helper()
+			w.exec(t, `INSERT INTO messages (id, conversation_id, seq, user_id, body, client_key, sent_body_sha256) OVERRIDING SYSTEM VALUE
+			  SELECT g, `+conv+`, g, $1, 'b', 'manymanymanymany' || g, sha256('b') FROM generate_series($2::int + 1, $2::int + $3::int) g`, writer, from, n)
+			w.exec(t, `UPDATE conversations c SET last_seq = m.top FROM (SELECT conversation_id, max(seq) AS top FROM messages GROUP BY 1) m WHERE m.conversation_id = c.id AND c.id > 10000`)
+		}
+		add(1000000, 8*many, `10001 + g % 3000`)
+		w.exec(t, `UPDATE conversation_members cm SET last_read_seq = c.last_seq FROM conversations c WHERE c.id = cm.conversation_id AND cm.user_id = $1`, one)
+		add(2000000, 20000, `10001`)
+		w.analyze(t)
+		naive := w.naive(t)
+		t.Run("X13", func(t *testing.T) { w.person(t, "会話が 3,000 ある人", few, naive(few)) })
+		t.Run("X14", func(t *testing.T) {
+			want := naive(one)
+			if len(want) != 1 || len(want[0].Conversations) != 1 || want[0].Conversations[0].Count != UnreadCountLimit {
+				t.Fatalf("用意がちがう %+v", want)
+			}
+			w.person(t, "1 つの会話だけ大量", one, want)
+			// 計画を使い回しているところへ、別の会話に大量に届く（統計は取り直さない）
+			add(3000000, 20000, `10002`)
+			w.read(t, "あとから大量に届いた", one, w.naive(t)(one))
+		})
+	})
 	// 設定がちがう DB：毎回 JIT がかかる・作業の場所がとても小さい・並列の計画になる
 	t.Run("X3/設定", func(t *testing.T) {
 		d := upDatas[2]
