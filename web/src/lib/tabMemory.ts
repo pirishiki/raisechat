@@ -17,6 +17,7 @@ import { clearBodyCache } from './bodyCache.ts'
 import { forgetAttachmentDrafts } from './attachmentUploads.ts'
 import { forgetMessageDrafts } from './messageDrafts.ts'
 import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
+import { forgetTabCopies, usersWithCopies } from './tabStore.ts'
 
 // 人ごとに覚える種類。名前は「raisechat:種類:人の番号」で始まる。
 // message-drafts は、会話ごとに回数を持ち、送れていない分を残すことがあるので、別に扱う（forgetMessageDrafts）。
@@ -46,6 +47,7 @@ export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'last-place': 'localStorage に置く「最後に開いていた場所」。書いた中身ではないので、ログアウトでは消さない（Q-67）',
   'invite-auto-join': '人の番号は名前ではなく中身に入っている。このファイルが中身を読んで消す',
   'invite-expired': 'S-03 でログインが切れたことの覚え（lib/invite.ts・Q-308・Q-327）。ログインしていない人の画面の出し方で、誰のものでもない（中身はリンクの文字と切れ方だけ）。ログインし直したら S-03 が消す',
+  'tab-probe': '書けるかを試して、すぐ消す（lib/tabStore.ts）',
   written: 'この仕組み自身が使う、書いたときのログアウトの回数の表。消すときに一緒に直す',
   'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',
   'upload-cancels':
@@ -114,6 +116,7 @@ export function forgetUserInTab(userId: number): void {
   // 本文を読んだ結果の覚え（メモリーの中）も消す。人ごとに分けていないので、全部消す（読み直すだけで困らない）。
   clearBodyCache()
   forgetMessageDrafts(userId)
+  forgetTabCopies(userId)
   forgetAttachmentDrafts(userId)
   try {
     for (const name of userKeyNames(userId)) {
@@ -151,6 +154,7 @@ export function consumeLogoutMark(userId: number): boolean {
   }
   let removed = forgetMessageDrafts(userId, count)
   removed = forgetAttachmentDrafts(userId, count) || removed
+  removed = forgetTabCopies(userId, count) || removed
   try {
     const written = readWritten(userId)
     for (const name of userKeyNames(userId)) {
@@ -178,7 +182,8 @@ export function receiveLogout(userId: number): void {
 
 // このタブが覚えている人の番号を、全部集める（sessionStorage の名前から）。
 function usersInTab(): Set<number> {
-  const users = new Set<number>()
+  // sessionStorage に書けず、ページの中に控えた分の人も入れる。
+  const users = new Set<number>(usersWithCopies())
   const storage = window.sessionStorage
   for (let i = 0; i < storage.length; i++) {
     const match = /^raisechat:[a-z-]+:([1-9]\d*)(?::|$)/.exec(storage.key(i) ?? '')

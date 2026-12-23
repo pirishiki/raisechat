@@ -1,16 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { createChannel, deleteChannel } from '../api/channels.ts'
 import type { Conversation } from '../api/workspaces.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
-  clearChannelDraft,
+  channelDraftName,
   draftSignature,
   readChannelDraft,
+  settleChannelDraft,
+  useChannelDraft,
   writeChannelDraft,
   type ChannelDraft,
 } from '../lib/newChannelDraft.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
+import { beginSending, isSending, useSending } from '../lib/sending.ts'
+import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -293,8 +297,6 @@ export function NewChannelSection({
   stamp,
   onReload,
   onNotFound,
-  liveDraftRef,
-  restoreDraft,
 }: {
   userId: number
   workspaceId: number
@@ -305,40 +307,22 @@ export function NewChannelSection({
   onReload: () => void
   // もうオーナーでない・メンバーでないと分かったときに呼ぶ（設定の画面ごと「見つかりません」にする）。
   onNotFound: () => void
-  // 入力の今の名前・説明を、外側へ写す入れ物。外側が画面ごと切り替えて、このまとまりが消えるとき
-  // （オーナーでなくなった。Q-87）に、入れた文を残すために使う。タブの中に書けないとき（canRemember が false）は、
-  // 入力はこの部品の中にしかないので、これがないと黙って消える。
-  liveDraftRef?: RefObject<{ name: string; description: string; isPrivate: boolean } | null>
-  // 開いたときに戻す入力（オーナーでなくなった画面から戻ったとき。Q-87）。タブの中に作りかけがあれば、そちらを使う。
-  restoreDraft?: { name: string; description: string; isPrivate: boolean } | null
 }) {
   const navigate = useNavigate()
   const location = useLocation()
-  // 作りかけ（前に入れた内容と、送信の合言葉）。ログインし直して戻ってきたとき・読み込み直したときに、ここから戻す。
-  // タブの中に何もなく、外側が戻す入力（restoreDraft）を持っているときは、それから戻す（タブの中に書けないブラウザで、
-  // オーナーでなくなった画面から、譲り返されて戻ったとき。これがないと、入れた文が黙って消える）。
-  const [initialDraft] = useState(() => {
-    const stored = readChannelDraft(userId, workspaceId)
-    const back = restoreDraft ?? null
-    if (back !== null && stored.name === '' && stored.description === '' && (back.name !== '' || back.description !== '')) {
-      return { ...stored, name: back.name, description: back.description, isPrivate: back.isPrivate }
-    }
-    return stored
-  })
-  const [name, setName] = useState(initialDraft.name)
-  const [description, setDescription] = useState(initialDraft.description)
-  const [isPrivate, setIsPrivate] = useState(initialDraft.isPrivate)
-  // 入れた内容ごとの合言葉。同じ内容で送り直すときは、同じ合言葉を使う（C-04）。
-  // 内容を変えたときは、別の送信として、別の合言葉にする（前の内容のまま作られてしまわないように）。
-  const keysRef = useRef<Map<string, string>>(initialDraft.keys)
+  // 作りかけ（入れた内容と、内容ごとの送信の合言葉）。タブの中の覚えを、そのまま映す（この部品は写しを持たない。Q-547）。
+  // だから、離れて戻っても・ログインし直しても・オーナーでなくなって戻っても（Q-87）、同じ中身が出る。
+  // 合言葉：同じ内容で送り直すときは、同じ合言葉を使う（C-04）。内容を変えたときは、別の送信として、別の合言葉にする。
+  const { name, description, isPrivate } = useChannelDraft(userId, workspaceId)
   const [nameError, setNameError] = useState<string | null>(null)
   const [descriptionError, setDescriptionError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  // 送っている最中かどうか。2 回押しを止めるのに使う。
-  const submittingRef = useRef(false)
-  // 作りかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  const [canRemember, setCanRemember] = useState(() => writeChannelDraft(userId, workspaceId, initialDraft))
+  // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
+  // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
+  const sendingName = `create-channel:${workspaceId}`
+  const submitting = useSending(userId, sendingName)
+  // 作りかけを、タブの中に覚えられるか。
+  const canRemember = useCanRemember(channelDraftName(userId, workspaceId))
 
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8。Q-343）。
@@ -373,64 +357,51 @@ export function NewChannelSection({
   const remaining = limit - count
   const atLimit = remaining <= 0 || (limitHit !== null && limitHit.stamp === stamp && count >= limitHit.count)
 
-  function saveDraft(next: Omit<ChannelDraft, 'keys'>) {
-    if (liveDraftRef) {
-      liveDraftRef.current = { name: next.name, description: next.description, isPrivate: next.isPrivate }
-    }
-    setCanRemember(writeChannelDraft(userId, workspaceId, { ...next, keys: keysRef.current }))
-  }
-  // 開いたときの作りかけも、外側へ写しておく。
-  useEffect(() => {
-    if (liveDraftRef) {
-      liveDraftRef.current = { name: initialDraft.name, description: initialDraft.description, isPrivate: initialDraft.isPrivate }
-    }
-  }, [liveDraftRef, initialDraft])
+  // 入力を止めているか：上限に届いた・応答を待っている。
+  const locked = atLimit || submitting
 
-  function changeName(value: string) {
-    if (atLimit) {
+  function saveDraft(next: Omit<ChannelDraft, 'keys'>) {
+    if (atLimit || isSending(userId, sendingName)) {
       return
     }
-    setName(value)
+    writeChannelDraft(userId, workspaceId, { ...next, keys: readChannelDraft(userId, workspaceId).keys })
+  }
+
+  function changeName(value: string) {
     setNameError(null)
     saveDraft({ name: value, description, isPrivate })
   }
 
   function changeDescription(value: string) {
-    if (atLimit) {
-      return
-    }
-    setDescription(value)
     setDescriptionError(null)
     saveDraft({ name, description: value, isPrivate })
   }
 
   function changeKind(value: boolean) {
-    if (atLimit) {
-      return
-    }
-    setIsPrivate(value)
     saveDraft({ name, description, isPrivate: value })
   }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (submittingRef.current || atLimit) {
+    if (isSending(userId, sendingName) || atLimit) {
       // 上限のときは、送らない（理由は、上の枠に出ている）。
       return
     }
-    submittingRef.current = true
-    setSubmitting(true)
     setError(null)
     setNameError(null)
     setDescriptionError(null)
 
     // この内容の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const signature = draftSignature(name, description, isPrivate)
-    let clientKey = keysRef.current.get(signature)
-    if (clientKey === undefined) {
-      clientKey = newClientKey()
-      keysRef.current.set(signature, clientKey)
-      saveDraft({ name, description, isPrivate })
+    const { keys } = readChannelDraft(userId, workspaceId)
+    const clientKey = keys.get(signature) ?? newClientKey()
+    writeChannelDraft(userId, workspaceId, { name, description, isPrivate, keys: keys.set(signature, clientKey) })
+    const send = beginSending(userId, sendingName)
+    // 応答のあとの片づけ。ログアウトして覚えを消したあと（入り直したあと）なら、今の覚えには触らない。
+    const settle = (made: boolean) => {
+      if (send.stillSame()) {
+        settleChannelDraft(userId, workspaceId, signature, made)
+      }
     }
 
     const stillHere = takeTicket()
@@ -451,11 +422,8 @@ export function NewChannelSection({
     try {
       const result = await createChannel(workspaceId, { name, description, isPrivate }, clientKey)
       if (result.ok) {
-        clearChannelDraft(userId, workspaceId)
+        settle(true)
         doneAway(awayKey)
-        if (liveDraftRef) {
-          liveDraftRef.current = null
-        }
         // 返事を待っている間に、ほかの場所へ移っていたら（この部品が残っていても、札が外れていたら）、
         // 作ったチャンネルへは移さない（一覧には、知らせで出る。U-02・Q-343）。
         if (!away()) {
@@ -476,8 +444,7 @@ export function NewChannelSection({
           err.code === 'bad_request' ||
           err.code === 'validation'
         if (refused) {
-          keysRef.current.delete(signature)
-          saveDraft({ name, description, isPrivate })
+          settle(false)
         }
       }
       if (away()) {
@@ -521,10 +488,7 @@ export function NewChannelSection({
         setError('チャンネルを作れませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
-      submittingRef.current = false
-      if (aliveRef.current) {
-        setSubmitting(false)
-      }
+      send.finish()
     }
   }
 
@@ -562,8 +526,8 @@ export function NewChannelSection({
             value={name}
             onChange={(e) => changeName(e.target.value)}
             autoComplete="off"
-            readOnly={atLimit}
-            aria-disabled={atLimit}
+            readOnly={locked}
+            aria-disabled={locked}
             aria-describedby={[atLimit ? 'channel-limit-notice' : null, nameError !== null ? 'channel-name-error' : null]
               .filter((id) => id !== null)
               .join(' ') || undefined}
@@ -586,8 +550,8 @@ export function NewChannelSection({
             value={description}
             onChange={(e) => changeDescription(e.target.value)}
             autoComplete="off"
-            readOnly={atLimit}
-            aria-disabled={atLimit}
+            readOnly={locked}
+            aria-disabled={locked}
             aria-describedby={descriptionError !== null ? 'channel-description-error' : undefined}
             aria-invalid={descriptionError !== null}
           />
@@ -606,7 +570,7 @@ export function NewChannelSection({
               name="channel-kind"
               checked={!isPrivate}
               onChange={() => changeKind(false)}
-              aria-disabled={atLimit}
+              aria-disabled={locked}
             />
             <span>パブリック：メンバーなら誰でも参加できます。</span>
           </label>
@@ -616,7 +580,7 @@ export function NewChannelSection({
               name="channel-kind"
               checked={isPrivate}
               onChange={() => changeKind(true)}
-              aria-disabled={atLimit}
+              aria-disabled={locked}
             />
             <span>プライベート：招待された人だけが入れます。ほかの人には見えません。</span>
           </label>

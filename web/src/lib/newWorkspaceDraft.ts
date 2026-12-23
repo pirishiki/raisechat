@@ -6,9 +6,10 @@
 //     （合言葉が変わると、サーバーは別の送信と見て、同じ名前のワークスペースが 2 つできる。C-04）。
 //
 // 覚える場所は sessionStorage（このタブだけ・タブを閉じると消える）。人ごとに名前を分け、別の人には出さない。
-// 読めない・書けないときは、覚えていないものとして動く（そのときは、このページを開いている間だけ有効）。
+// 書けないときは、このページを開いている間だけ覚える（tabStore.ts）。
 
-import { isClosed, noteWritten } from './tabGuard.ts'
+import { useMemo } from 'react'
+import { readTab, removeTab, useTabValue, writeTab } from './tabStore.ts'
 
 export type Draft = {
   // 入力に入っている名前（入れたまま）。
@@ -19,7 +20,7 @@ export type Draft = {
   keys: Map<string, string>
 }
 
-function storageKey(userId: number): string {
+export function draftName(userId: number): string {
   return `raisechat:new-workspace-draft:${userId}`
 }
 
@@ -27,9 +28,18 @@ function storageKey(userId: number): string {
 export const CLIENT_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
 
 export function readDraft(userId: number): Draft {
+  return parseDraft(readTab(draftName(userId)))
+}
+
+// 覚えてある作りかけを、画面にそのまま映す（画面は写しを持たない。Q-547）。
+export function useDraft(userId: number): Draft {
+  const raw = useTabValue(draftName(userId))
+  return useMemo(() => parseDraft(raw), [raw])
+}
+
+function parseDraft(raw: string | null): Draft {
   const empty: Draft = { name: '', keys: new Map() }
   try {
-    const raw = window.sessionStorage.getItem(storageKey(userId))
     if (raw === null) {
       return empty
     }
@@ -59,33 +69,23 @@ export function readDraft(userId: number): Draft {
   }
 }
 
-// 作りかけを覚える。覚えられたら true、覚えられなかったら false を返す
-// （呼ぶ側は、false のとき、画面に知らせを出す）。
-export function writeDraft(userId: number, draft: Draft): boolean {
-  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
-  // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
-  if (isClosed(userId)) {
-    return true
-  }
-  try {
-    // Map はそのままでは JSON にならないので、[名前, 合言葉] の組の並びにして保存する。
-    window.sessionStorage.setItem(storageKey(userId), JSON.stringify({ name: draft.name, keys: [...draft.keys] }))
-    // 書いたときのログアウトの回数を覚える（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）。
-    noteWritten(userId, storageKey(userId))
-    return true
-  } catch {
-    // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。
-    // このページを開いている間は、合言葉を手元に持っているので守れる。読み込み直すと守れない。
-    return false
-  }
+// 作りかけを覚える。書けないときの控えと知らせは、tabStore.ts が受け持つ。
+export function writeDraft(userId: number, draft: Draft): void {
+  // Map はそのままでは JSON にならないので、[名前, 合言葉] の組の並びにして保存する。
+  writeTab(userId, draftName(userId), JSON.stringify({ name: draft.name, keys: [...draft.keys] }))
 }
 
-// 作れたら、作りかけを消す。
-export function clearDraft(userId: number): void {
-  try {
-    window.sessionStorage.removeItem(storageKey(userId))
-  } catch {
-    // 消せなくても、動きは変えない。
+// 「作る」の応答が届いたあとの片づけ（Q-544・Q-547）。
+//   - 送った名前の合言葉を捨てる。ほかの名前の合言葉は残す（捨てると、結果の分からない送信をやり直したときに 2 つできる）。
+//   - 作れたら、名前も空にする（応答を待つ間は打てないので、覚えてある名前は、送ったもの）。
+export function settleDraft(userId: number, keyName: string, made: boolean): void {
+  const draft = readDraft(userId)
+  draft.keys.delete(keyName)
+  const name = made ? '' : draft.name
+  if (name === '' && draft.keys.size === 0) {
+    removeTab(draftName(userId))
+  } else {
+    writeDraft(userId, { name, keys: draft.keys })
   }
 }
 

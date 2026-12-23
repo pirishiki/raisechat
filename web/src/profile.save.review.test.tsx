@@ -162,6 +162,32 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     // サーバーは「新しい名前」なので、打ち直した値は「変えた欄」として残る（保存すれば戻せる）。
     expect(isInert(saveButton())).toBe(false)
   })
+
+  it('RV2c：返事を待つ間に書き換えた欄が断られたら、欄の下ではなく上に理由を出し、書き換えた値は残る（Q-548）', async () => {
+    const user = userEvent.setup()
+    const s = await openMe()
+    const hold = holdWith()
+    s.w.on(SAVE, hold.handler)
+    await replaceName(user, 'だめな名前')
+    await user.click(saveButton())
+    await within(section()).findByRole('button', { name: T.SAVING })
+    await replaceName(user, 'よい名前')
+    hold.open(json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
+    expect(await within(section()).findByText('保存できませんでした。書き換える前の値：使えない文字があります')).toBeInTheDocument()
+    expect(within(section()).queryByText('使えない文字があります')).toBeNull()
+    expect(nameBox()).toHaveValue('よい名前')
+    expect(nameBox()).not.toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('RV2d：書き換えていない欄が断られたら、今までどおり、その欄の下に理由を出す', async () => {
+    const user = userEvent.setup()
+    const s = await openMe()
+    s.w.on(SAVE, () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
+    await replaceName(user, 'だめな名前')
+    await user.click(saveButton())
+    expect(await within(section()).findByText('使えない文字があります')).toBeInTheDocument()
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
+  })
 })
 
 // ======================================================================
@@ -362,6 +388,19 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     expect(statusBox()).toHaveValue('会議中')
     expect(screen.getByRole('button', { name: '移る' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '残る' })).toBeInTheDocument()
+  })
+
+  it('RV6d：返事を待つ間に、送った欄を元の値へ打ち直して離れようとしたら、返事のあとに確かめが出る（打ち直した値を黙って捨てない。Q-548）', async () => {
+    const user = userEvent.setup()
+    const s = await enterFromChat(user)
+    const hold = await startSave(s, user)
+    await replaceName(user, '山田 太郎')
+    await user.click(screen.getByRole('link', { name: '戻る' }))
+    await settle()
+    await waitFor(() => expect(currentLocation()).toBe('/me'))
+    hold.open(json(200, profile(1, 'taro', '新しい名前', { version: 2 })))
+    expect(await screen.findByText(T.LEAVE_CONFIRM)).toBeInTheDocument()
+    expect(nameBox()).toHaveValue('山田 太郎')
   })
 
   it('RV6c：保存が失敗したときも、返事のあとに確かめが出る', async () => {

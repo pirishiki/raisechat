@@ -6,7 +6,7 @@
 //   だから、送信（outbox.ts）と同じく、ページの中に 1 つだけ覚え、変わったら「ページ全体の知らせ」で配る。
 //   読み込み直すと空になる（そのときは、もう誰も返事を待っていない）。
 
-import { generation, logoutCount } from '../lib/tabGuard.ts'
+import { wipeStamp } from '../lib/tabGuard.ts'
 
 // 保存が始まった・終わった知らせの名前。
 export const EDIT_SAVE_EVENT = 'raisechat:edit-save'
@@ -22,12 +22,6 @@ export type EditSaveDetail = {
 }
 
 const saving = new Set<string>()
-
-// その人の分を消した回数の印。このタブで消した回数（世代）と、ブラウザ全体のログアウトの回数の両方を入れる。
-// ほかのタブのログアウトの知らせを受け損ねたときは、世代は増えずに書きかけだけが消えるため（tabMemory.ts の consumeLogoutMark）。
-function wipeStamp(userId: number): string {
-  return `${generation(userId)}:${logoutCount(userId)}`
-}
 
 function keyOf(userId: number, messageId: number): string {
   return `${userId}:${wipeStamp(userId)}:${messageId}`

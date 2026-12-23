@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AUTO_JOIN_TTL_MS,
-  canRememberCreateKey,
   clearAutoJoin,
   clearPendingCreateKey,
   hasAutoJoin,
@@ -12,6 +11,7 @@ import {
   remainingLabel,
   writePendingCreateKey,
 } from './invite.ts'
+import { canRememberInTab } from './tabStore.ts'
 
 // 招待リンクの小さな部品（lib/invite.ts）のテスト。
 
@@ -161,17 +161,17 @@ describe('「新しいリンクを作る」の合言葉の覚え書き', () => {
   })
 
   it('書けないブラウザでは、false を返す（例外にしない）。覚えられるかの確かめも false', () => {
-    expect(canRememberCreateKey()).toBe(true)
+    expect(canRememberInTab()).toBe(true)
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('いっぱいです', 'QuotaExceededError')
     })
 
     expect(writePendingCreateKey(1, 3, KEY_A)).toBe(false)
-    expect(canRememberCreateKey()).toBe(false)
+    expect(canRememberInTab()).toBe(false)
   })
 
   it('覚えられるかの確かめは、あとに何も残さない', () => {
-    canRememberCreateKey()
+    canRememberInTab()
 
     expect(sessionStorage.length).toBe(0)
   })
@@ -179,7 +179,7 @@ describe('「新しいリンクを作る」の合言葉の覚え書き', () => {
 
 describe('inviteCreateSettledOf（「作る」の結果の知らせを読む）', () => {
   it('形が合っていれば、中身を返す', () => {
-    const detail = { workspaceId: 3, clientKey: KEY_A, created: true }
+    const detail = { workspaceId: 3, created: true }
 
     expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toEqual(detail)
   })
@@ -187,9 +187,8 @@ describe('inviteCreateSettledOf（「作る」の結果の知らせを読む）'
   it.each([
     ['中身がない', undefined],
     ['文字', 'abc'],
-    ['番号が文字', { workspaceId: '3', clientKey: KEY_A, created: true }],
-    ['合言葉がない', { workspaceId: 3, created: true }],
-    ['結果がない', { workspaceId: 3, clientKey: KEY_A }],
+    ['番号が文字', { workspaceId: '3', created: true }],
+    ['結果がない', { workspaceId: 3 }],
   ])('形が違う（%s）ときは null', (_name, detail) => {
     expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toBeNull()
   })

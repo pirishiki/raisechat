@@ -8,65 +8,67 @@ import type { User } from '../api/auth.ts'
 import { createWorkspace } from '../api/workspaces.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
-import { clearDraft, draftKeyName, newClientKey, readDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
+import { draftKeyName, draftName, newClientKey, readDraft, settleDraft, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
+import { beginSending, isSending, useSending } from '../lib/sending.ts'
+import { useCanRemember } from '../lib/tabStore.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-04 ワークスペースを作る（F-21）。
+// 送っている最中の覚え（lib/sending.ts）での、この操作の名前。
+const SENDING = 'create-workspace'
+
 // 名前の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食い違うため）。
 export function NewWorkspacePage({ user }: { user: User }) {
   const { state: list, add } = useWorkspaces()
   const navigate = useNavigate()
-  // 作りかけ（前に入れた名前と、送信の合言葉）。ログインし直して戻ってきたとき・読み込み直したときに、ここから戻す。
-  const [initialDraft] = useState(() => readDraft(user.id))
-  const [name, setName] = useState(initialDraft.name)
-  // 名前ごとの合言葉。同じ名前で送り直すときは、同じ合言葉を使う。
-  // こうすると、「送ったのに返事が届かなかった」あとのやり直しで、サーバーが 2 つ目を作らない（C-04）。
-  // 名前を変えたときは、別の送信として、別の合言葉にする（前の名前のまま作られてしまわないように）。
-  const keysRef = useRef<Map<string, string>>(initialDraft.keys)
+  // 作りかけ（入れた名前と、名前ごとの送信の合言葉）。タブの中の覚えを、そのまま映す（この部品は写しを持たない。Q-547）。
+  // だから、離れて戻っても・ログインし直しても・読み込み直しても、同じ中身が出る。
+  // 合言葉：同じ名前で送り直すときは、同じ合言葉を使う。「送ったのに応答が届かなかった」あとのやり直しで、
+  // サーバーが 2 つ目を作らない（C-04）。名前を変えたときは、別の送信として、別の合言葉にする。
+  const { name } = useDraft(user.id)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
-  const submittingRef = useRef(false)
+  // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
+  // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
+  const submitting = useSending(user.id, SENDING)
   const inputRef = useRef<HTMLInputElement>(null)
   const takeTicket = usePlaceTicket()
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
 
-  // 作りかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「返事が来ないうちに読み込み直してやり直す」と
+  // 作りかけを、タブの中に覚えられるか。
+  // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「応答が届かないうちに読み込み直してやり直す」と
   // 合言葉が変わり、同じ名前のワークスペースが 2 つできる。黙ってそうならないように、先に知らせを出す。
-  const [canRemember, setCanRemember] = useState(() => writeDraft(user.id, initialDraft))
-
-  // 作りかけを覚える。覚えられたかどうかを、知らせの表示に反映する。
-  function saveDraft(draftName: string) {
-    setCanRemember(writeDraft(user.id, { name: draftName, keys: keysRef.current }))
-  }
+  const canRemember = useCanRemember(draftName(user.id))
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
-    setName(event.target.value)
-    saveDraft(event.target.value)
+    if (isSending(user.id, SENDING)) {
+      return
+    }
+    writeDraft(user.id, { name: event.target.value, keys: readDraft(user.id).keys })
   }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (submittingRef.current) {
+    if (isSending(user.id, SENDING)) {
       return
     }
-    submittingRef.current = true
-    setSubmitting(true)
     setError(null)
     setFieldError(null)
 
     // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const keyName = draftKeyName(name)
-    let clientKey = keysRef.current.get(keyName)
-    if (clientKey === undefined) {
-      clientKey = newClientKey()
-      keysRef.current.set(keyName, clientKey)
-      saveDraft(name)
+    const { keys } = readDraft(user.id)
+    const clientKey = keys.get(keyName) ?? newClientKey()
+    writeDraft(user.id, { name, keys: keys.set(keyName, clientKey) })
+    const send = beginSending(user.id, SENDING)
+    // 応答のあとの片づけ。ログアウトして覚えを消したあと（入り直したあと）なら、今の覚えには触らない。
+    const settle = (made: boolean) => {
+      if (send.stillSame()) {
+        settleDraft(user.id, keyName, made)
+      }
     }
 
     // 押した時と同じ場所に、まだいるか（U-02・Q-306。離れたあとに届いた返事で、画面を動かさない）。
@@ -76,7 +78,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     try {
       const result = await createWorkspace(name, clientKey)
       if (result.ok) {
-        clearDraft(user.id)
+        settle(true)
         doneAway(`create-workspace:${keyName}`)
         // 左の印に、読み込み直しを待たずに出す（離れていても出す。サーバーでは済んでいる。U-02）。
         // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
@@ -96,12 +98,13 @@ export function NewWorkspacePage({ user }: { user: User }) {
       }
 
       const err = result.error
+      // はっきり断られた（作られていない）：この名前の合言葉を捨てて、次に押したときは新しい合言葉で送る。
+      // それ以外の失敗は、作られたかどうか分からないので残す。
+      if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request' || err.code === 'validation')) {
+        settle(false)
+      }
       if (!stillHere()) {
         // 離れたあとに届いた失敗は、共通の枠へ（Q-338）。名前の決まりの理由は、入力ごとの理由の文を使う。
-        if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request')) {
-          keysRef.current.delete(keyName)
-          saveDraft(name)
-        }
         const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
         failAway(`create-workspace:${keyName}`, lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
         return
@@ -129,11 +132,6 @@ export function NewWorkspacePage({ user }: { user: User }) {
         inputRef.current?.focus()
         return
       }
-      if (err.code === 'client_key_used' || err.code === 'bad_request') {
-        // この合言葉は、もう使えない。捨てて、次に押したときは新しい合言葉で送る。
-        keysRef.current.delete(keyName)
-        saveDraft(name)
-      }
       setError(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
     } catch {
       if (!stillHere()) {
@@ -142,8 +140,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
       }
       setError('作れませんでした。少ししてから、もう一度試してください。')
     } finally {
-      submittingRef.current = false
-      setSubmitting(false)
+      send.finish()
     }
   }
 
@@ -170,6 +167,9 @@ export function NewWorkspacePage({ user }: { user: User }) {
             onChange={handleChange}
             autoComplete="off"
             autoFocus
+            // 応答を待つ間は、書き換えられない。disabled にしないのは、入力からフォーカスが外れないようにするため。
+            readOnly={submitting}
+            aria-disabled={submitting}
             aria-describedby="workspace-name-hint workspace-name-error"
             aria-invalid={fieldError !== null}
           />

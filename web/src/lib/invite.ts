@@ -3,7 +3,8 @@
 import { INVITE_TOKEN_PATTERN } from '../api/invites.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { safeNext } from './next.ts'
-import { isClosed, logoutCount, noteWritten } from './tabGuard.ts'
+import { logoutCount } from './tabGuard.ts'
+import { readTab, removeTab, writeTab } from './tabStore.ts'
 
 // 使えないリンクのときに出す文（機能定義書の F-24・F-31）。
 export const INVITE_UNUSABLE_MESSAGE = 'この招待リンクは使えません。オーナーに新しいリンクをもらってください。'
@@ -220,78 +221,38 @@ export function clearAutoJoin(token: string, userId: number): void {
 // 返事が来るまで、このタブの中に覚える（合言葉が変わると、サーバーは別の送信と見て、リンクが 2 つできる）。
 // 人ごと・ワークスペースごとに分ける。
 
-function pendingKeyName(userId: number, workspaceId: number): string {
+export function pendingKeyName(userId: number, workspaceId: number): string {
   return `raisechat:invite-create-key:${userId}:${workspaceId}`
 }
 
 export function readPendingCreateKey(userId: number, workspaceId: number): string | null {
-  try {
-    const raw = window.sessionStorage.getItem(pendingKeyName(userId, workspaceId))
-    return raw !== null && CLIENT_KEY_PATTERN.test(raw) ? raw : null
-  } catch {
-    return null
-  }
+  const raw = readTab(pendingKeyName(userId, workspaceId))
+  return raw !== null && CLIENT_KEY_PATTERN.test(raw) ? raw : null
 }
 
-// 合言葉を覚える。覚えられたら true、覚えられなかったら false を返す
-// （呼ぶ側は、false のとき、画面に知らせを出す。newWorkspaceDraft.ts の writeDraft と同じ流儀）。
+// 合言葉を覚える。タブの中に書けないときは、ページを開いている間だけ覚えて、false を返す（tabStore.ts）。
 export function writePendingCreateKey(userId: number, workspaceId: number, key: string): boolean {
-  // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
-  // 画面はもう消えるところなので、「覚えておけません」の知らせは出さない（true を返す。ほかの書く部品と同じ）。
-  // 送っても、サーバーが「ログインしていない」と断る。
-  if (isClosed(userId)) {
-    return true
-  }
-  try {
-    window.sessionStorage.setItem(pendingKeyName(userId, workspaceId), key)
-    // 書いたときのログアウトの回数を覚える（Q-73）。
-    noteWritten(userId, pendingKeyName(userId, workspaceId))
-    return true
-  } catch {
-    // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。
-    // この画面を開いている間は、合言葉を手元に持っているので守れる。読み込み直すと守れない。
-    return false
-  }
+  return writeTab(userId, pendingKeyName(userId, workspaceId), key)
 }
 
 // 覚えてある合言葉が key のときだけ、消す（あとから覚えた別の合言葉を、前の送信の返事が消さないように）。
 export function clearPendingCreateKey(userId: number, workspaceId: number, key: string): void {
-  try {
-    const name = pendingKeyName(userId, workspaceId)
-    if (window.sessionStorage.getItem(name) === key) {
-      window.sessionStorage.removeItem(name)
-    }
-  } catch {
-    // 消せなくても、動きは変えない（画面は、手元の合言葉を先に使う）。
-  }
-}
-
-// このタブの中に、合言葉を覚えておけるか。設定の画面を開いたときに、1 回書いてみて確かめる。
-export function canRememberCreateKey(): boolean {
-  const probe = 'raisechat:invite-create-key:probe'
-  try {
-    window.sessionStorage.setItem(probe, '1')
-    window.sessionStorage.removeItem(probe)
-    return true
-  } catch {
-    return false
+  const name = pendingKeyName(userId, workspaceId)
+  if (readTab(name) === key) {
+    removeTab(name)
   }
 }
 
 // ---- 「作る」の結果が出た、という知らせ ----
 //
 // 「新しいリンクを作る」の返事を待っている間に、設定の画面を離れて、また開くことがある。
-// 返事は、片づけられた前の画面に届く。今出ている画面は、それを知らないので、
-//   - 使い終わった合言葉を持ったまま、次の「作る」で同じ合言葉を送る（押しても、同じリンクが返るだけ）
-//   - 作られたリンクが、一覧に出ない
-// となる。前の画面は、結果が出たことを、ページ全体の知らせ（window のイベント）で伝える。
+// 返事は、片づけられた前の画面に届く。今出ている画面はそれを知らず、作られたリンクが一覧に出ない。
+// なので前の画面は、結果が出たことを、ページ全体の知らせ（window のイベント）で伝える。
 
 export const INVITE_CREATE_SETTLED_EVENT = 'raisechat:invite-create-settled'
 
 export type InviteCreateSettled = {
   workspaceId: number
-  // 使い終わった合言葉。
-  clientKey: string
   // リンクが作られたか（はっきり断られたときは false）。
   created: boolean
 }
@@ -307,12 +268,8 @@ export function inviteCreateSettledOf(event: Event): InviteCreateSettled | null 
     return null
   }
   const record = detail as Record<string, unknown>
-  if (
-    typeof record.workspaceId !== 'number' ||
-    typeof record.clientKey !== 'string' ||
-    typeof record.created !== 'boolean'
-  ) {
+  if (typeof record.workspaceId !== 'number' || typeof record.created !== 'boolean') {
     return null
   }
-  return { workspaceId: record.workspaceId, clientKey: record.clientKey, created: record.created }
+  return { workspaceId: record.workspaceId, created: record.created }
 }
