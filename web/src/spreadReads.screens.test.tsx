@@ -22,6 +22,7 @@ function world(key: string) {
   const handlers: Record<string, () => Response> = {
     'GET /api/me': () => json(200, { user: taro }),
     'GET /api/workspaces': () => json(200, { workspaces: [{ id: 3, name: '開発チーム', is_owner: true }] }),
+    [AFTER]: () => json(200, { messages: [], has_older: false, has_newer: false }),
     [DETAIL]: () =>
       json(200, {
         workspace: { id: 3, name: '開発チーム' },
@@ -31,6 +32,7 @@ function world(key: string) {
       }),
     'GET /api/workspaces/3/members': () =>
       json(200, { members: [{ id: 1, login_id: 'taro', display_name: taro.display_name, is_owner: true }] }),
+    'GET /api/unread': () => json(200, { workspaces: [] }),
     'GET /api/workspaces/3/invites': () => json(200, { invites: [] }),
     'GET /api/workspaces/3/people': () => json(200, { people: [] }),
     'GET /api/workspaces/3/conversations/9/members': () => json(200, { members: [taro], candidates: [] }),
@@ -61,7 +63,15 @@ const pane = async () => {
   await findBox()
 }
 
-const SCREENS = [
+const MESSAGES = 'GET /api/workspaces/3/conversations/9/messages'
+// 新しい分の取り直し（知らせのあとの読み）。開いたときの読み込み（何も付けない）とは、別に数える。
+const AFTER = `${MESSAGES}?after=0`
+const UNREAD = 'GET /api/unread'
+const membersNotice: Record<string, unknown> = { type: 'members', workspace_id: 3 }
+const messageNotice: Record<string, unknown> = { type: 'message', workspace_id: 3, conversation_id: 9, seq: 5 }
+
+const SCREENS: { part: string; name: string; key: string; open: () => Promise<void>; notice?: Record<string, unknown> }[] = [
+  { part: 'messages', name: '会話の列（Q-580）', key: AFTER, open: pane, notice: messageNotice },
   { part: 'workspace', name: 'ワークスペースの画面（チャンネルと DM の一覧）', key: DETAIL, open: pane },
   { part: 'workspaces', name: '左端の一覧', key: 'GET /api/workspaces', open: settings },
   { part: 'settings', name: '設定の画面', key: DETAIL, open: settings },
@@ -89,7 +99,6 @@ const settle = (ms = 40) =>
     await new Promise((r) => setTimeout(r, ms))
   })
 const push = (data: unknown) => act(() => lastSocket().serverSend(data))
-const membersNotice = { type: 'members', workspace_id: 3 }
 const down = () => json(503, { code: 'internal', message: '' })
 
 beforeEach(() => {
@@ -100,11 +109,12 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   localStorage.clear()
   sessionStorage.clear()
 })
 
-describe.each(SCREENS)('$name', ({ part, key, open }) => {
+describe.each(SCREENS)('$name', ({ part, key, open, notice = membersNotice }) => {
   async function ready() {
     const w = world(key)
     await open()
@@ -116,10 +126,10 @@ describe.each(SCREENS)('$name', ({ part, key, open }) => {
 
   it('知らせでは、ずらす長さだけ待ってから 1 回読む。待つ間の知らせは同じ 1 回にまとめる', async () => {
     const w = await ready()
-    setSpreadForTest((p) => (p === part ? 150 : 0))
-    push(membersNotice)
-    push(membersNotice)
-    await settle(60)
+    setSpreadForTest((p) => (p === part ? 90 : 0))
+    push(notice)
+    push(notice)
+    await settle(40)
     expect(w.reads()).toBe(w.before)
     await settle(150)
     expect(w.reads()).toBe(w.before + 1)
@@ -128,10 +138,10 @@ describe.each(SCREENS)('$name', ({ part, key, open }) => {
   it('読んでいる途中の知らせでは、読みをやめずに読み終え、もう 1 回だけ読む（Q-583）', async () => {
     const w = await ready()
     w.state.hold = true
-    push(membersNotice)
+    push(notice)
     await waitFor(() => expect(w.state.held).toHaveLength(1))
-    push(membersNotice)
-    push(membersNotice)
+    push(notice)
+    push(notice)
     await settle()
     expect(w.state.held).toHaveLength(1)
     expect(w.state.held[0].signal?.aborted).toBe(false)
@@ -145,7 +155,7 @@ describe.each(SCREENS)('$name', ({ part, key, open }) => {
     const w = await ready()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     w.state.hold = true
-    push(membersNotice)
+    push(notice)
     await waitFor(() => expect(w.state.held).toHaveLength(1))
     w.state.hold = false
     w.state.held[0].answer(down())
@@ -162,7 +172,7 @@ describe.each(SCREENS)('$name', ({ part, key, open }) => {
   it('待っている間に画面を離れたら、読まない', async () => {
     const w = await ready()
     setSpreadForTest((p) => (p === part ? 80 : 0))
-    push(membersNotice)
+    push(notice)
     cleanup()
     await settle(150)
     expect(w.reads()).toBe(w.before)
@@ -237,5 +247,100 @@ describe('ワークスペースの画面：DM の並び（Q-135）', () => {
     push({ type: 'channels', workspace_id: 3 })
     push(message(22))
     expect(order()).toEqual(['/w/3/c/22', '/w/3/c/21'])
+  })
+})
+
+describe('会話の列：自分の合図・読めなかった画面・失敗と知らせの重なり', () => {
+  async function ready() {
+    const w = world(AFTER)
+    await pane()
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    act(() => lastSocket().serverHello())
+    await settle()
+    return { ...w, before: w.reads() }
+  }
+  const RETRY = 'もう一度試す'
+
+  it('ずらす待ちの間に窓へ戻ったら、待たずに 1 回だけ読む', async () => {
+    const w = await ready()
+    setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
+    push(messageNotice)
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle(20)
+    expect(w.reads()).toBe(w.before + 1)
+    await settle(150)
+    expect(w.reads()).toBe(w.before + 1)
+  })
+
+  it('読めなかった画面は、つなぎ直した合図でも、ずらして読み直す', async () => {
+    const w = world(MESSAGES)
+    w.state.hold = true
+    renderApp('/w/3/c/9')
+    await waitFor(() => expect(w.state.held).toHaveLength(1))
+    w.state.held[0].answer(down())
+    await screen.findByRole('button', { name: RETRY })
+    w.state.hold = false
+    setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
+    act(() => lastSocket().serverHello())
+    await settle(30)
+    expect(w.reads()).toBe(1)
+    await findBox()
+    await waitFor(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
+  })
+
+  it('読み込みの途中につなぎ直し、その読み込みが失敗したら、ずらして 1 回読み直す', async () => {
+    const w = world(MESSAGES)
+    w.state.hold = true
+    renderApp('/w/3/c/9')
+    await waitFor(() => expect(w.state.held).toHaveLength(1))
+    act(() => lastSocket().serverHello())
+    setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
+    w.state.held[0].answer(down())
+    await settle(30)
+    expect(w.reads()).toBe(1)
+    w.state.hold = false
+    await waitFor(() => expect(w.reads()).toBe(2))
+    await settle(150)
+    await waitFor(() => expect(screen.queryByRole('button', { name: RETRY })).toBeNull())
+  })
+
+  it('読んでいる途中に知らせが来て、その読みが失敗したら、すぐではなく、ずらして読み直す', async () => {
+    const w = await ready()
+    w.state.hold = true
+    push(messageNotice)
+    await waitFor(() => expect(w.state.held).toHaveLength(1))
+    push({ ...messageNotice, seq: 6 })
+    setSpreadForTest((p) => (p === 'messages' ? 90 : 0))
+    w.state.hold = false
+    w.state.held[0].answer(down())
+    await settle(30)
+    expect(w.reads()).toBe(w.before + 1)
+    await settle(150)
+    expect(w.reads()).toBe(w.before + 2)
+  })
+})
+
+describe('未読：ずらす幅（Q-584）', () => {
+  it.each([[0, 100], [0.999, 199]])('乱数 %f なら、%i ミリ秒の 1ms 前までは読まず、ちょうどで読む', async (random, ms) => {
+    const w = world(UNREAD)
+    await settings()
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    act(() => lastSocket().serverHello())
+    await settle()
+    const before = w.reads()
+    vi.useFakeTimers()
+    setSpreadForTest(null)
+    vi.spyOn(Math, 'random').mockReturnValue(random)
+    push(membersNotice)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms - 1)
+    })
+    expect(w.reads()).toBe(before)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(w.reads()).toBe(before + 1)
   })
 })

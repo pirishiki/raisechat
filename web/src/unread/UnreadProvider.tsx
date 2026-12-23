@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchUnread, markRead as postRead, type UnreadConversation } from '../api/unread.ts'
-import { isAbortError } from '../api/client.ts'
 import { useRealtime } from '../realtime/context.ts'
 import {
   BASE_TITLE,
   countLabel,
   UNREAD_RETRY_STEPS_MS,
-  unreadJitterMs,
+  UNREAD_SPREAD_MAX_MS,
+  UNREAD_SPREAD_MIN_MS,
   UnreadContext,
   workspaceSummary,
   type UnreadContextValue,
   type UnreadState,
 } from './context.ts'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
 
 type Byworkspace = Map<number, Map<number, UnreadConversation>>
 
@@ -26,16 +28,6 @@ function key(workspaceId: number, conversationId: number): string {
 export function UnreadProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<UnreadState>({ status: 'loading' })
 
-  // ---- 読み直しを 1 本ずつ出す仕組み ----
-  // 出している途中か。途中に頼まれたら again を立て、答えのあとにもう 1 回だけ聞く
-  // （知らせが続いても呼び出しは重ならず、最後の知らせのあとの中身が必ず届く）。
-  const inFlightRef = useRef(false)
-  const againRef = useRef(false)
-  const controllerRef = useRef<AbortController | null>(null)
-  // 読みの待ちは 1 つだけ持つ（F-41「読み直しをずらす」）：ずらす待ち（jitter）と、失敗のあとの聞き直しの待ち（retry）。
-  // 2 つを別々に持つと、片方だけ消し忘れる道ができるので、同じ入れ物に入れる。
-  const waitRef = useRef<{ kind: 'jitter' | 'retry'; timer: ReturnType<typeof setTimeout> } | null>(null)
-  const failuresRef = useRef(0)
   const aliveRef = useAliveRef()
 
   // ---- 自分が送った既読を、読み直しの答えに重ねる仕組み（Q-156） ----
@@ -61,55 +53,22 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
     }
     return result
   }, [])
-  // 答えのあとに、自分（load）をもう一度呼ぶための写し。
-  const loadRef = useRef<() => void>(() => {})
 
-  // 待ちを消す（どの種類でも）。
-  const clearWait = useCallback(() => {
-    if (waitRef.current !== null) {
-      clearTimeout(waitRef.current.timer)
-      waitRef.current = null
-    }
-  }, [])
-  // 待ちを置く。前の待ちは必ず先に消す（待ちは 1 つだけ）。切れたら、入れ物を先に空にしてから読む
-  // （片づけの途中で読みが何もしなくても、空の入れ物が残らないように）。
-  const setWait = useCallback(
-    (kind: 'jitter' | 'retry', ms: number) => {
-      clearWait()
-      const timer = setTimeout(() => {
-        waitRef.current = null
-        loadRef.current()
-      }, ms)
-      waitRef.current = { kind, timer }
-    },
-    [clearWait],
-  )
-
-  // load は、すぐ読む（最初の 1 回・read・フォーカス・タブが見えた・既読の返事のあと・もう 1 回・待ちが切れた）。
-  // 引数は持たない（focus は Event を渡すので、引数で分けると focus がずらす側に入る）。
-  const load = useCallback(() => {
-    if (!aliveRef.current) {
-      return
-    }
-    if (inFlightRef.current) {
-      againRef.current = true
-      return
-    }
-    // 待ち（ずらす待ちも、聞き直しの待ちも）の間に頼まれた。待たずに今読む（今の読みが知らせより後に始まるので、その分も入る）。
-    clearWait()
-    inFlightRef.current = true
-    againRef.current = false
-    const controller = new AbortController()
-    controllerRef.current = controller
-    let failed = false
-    fetchUnread(controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  // ---- 読み直し ----
+  // 1 本ずつ読む・ずらす・失敗の聞き直し・片づけは、共通の部品（lib/spreadReader.ts）が持つ（F-41「読み直しをずらす」）。
+  // 未読だけの決まりが 2 つある。
+  //   holdRetry：失敗している間は、聞き直しの段だけが次に読む時を決める。知らせが来ても待ちを変えない
+  //     （混んで失敗し始めたときに、知らせのたびに打ち直して波を強めないため。Q-493）。
+  //   nowWhileReading 'again'：読んでいる途中の自分の合図も、今の読みをやめず、終わってからもう 1 回にする。
+  const read = useCallback(
+    (signal: AbortSignal): Promise<ReadOutcome> =>
+      fetchUnread(signal).then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
         if (!result.ok) {
-          failed = true
-          return
+          // 前に出していた印は、そのまま出す。間を空けて聞き直す。
+          return 'retry'
         }
         const byWorkspace: Byworkspace = new Map()
         for (const ws of result.data) {
@@ -119,78 +78,30 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
           }
           byWorkspace.set(ws.workspaceId, conversations)
         }
-        failuresRef.current = 0
         rawRef.current = byWorkspace
         setState({ status: 'ready', byWorkspace: overlay(byWorkspace) })
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
-        }
-        failed = true
-      })
-      .finally(() => {
-        if (controller.signal.aborted || !aliveRef.current) {
-          return
-        }
-        inFlightRef.current = false
-        controllerRef.current = null
-        if (failed) {
-          // 前に出していた印は、そのまま出す。間を空けて聞き直す。失敗している間は、聞き直しの段だけが次に読む時を決める
-          // （読み中に来た知らせの「もう 1 回」も、すぐには読まず、この聞き直しの読みに入れる。聞き直しの読みは
-          // その知らせより後に始まるので、知らせは黙って消えない。混んで失敗し始めたときに、知らせのたびに打ち直して
-          // 波を強めないため。Q-493）。
-          againRef.current = false
-          const step = Math.min(failuresRef.current, UNREAD_RETRY_STEPS_MS.length - 1)
-          failuresRef.current += 1
-          setWait('retry', UNREAD_RETRY_STEPS_MS[step])
-          return
-        }
-        if (againRef.current) {
-          loadRef.current()
-        }
-      })
-  }, [overlay, aliveRef, clearWait, setWait])
-  useEffect(() => {
-    loadRef.current = load
-  }, [load])
+        return 'ok'
+      }),
+    [overlay],
+  )
+  const reader = useSpreadReader({
+    part: 'unread',
+    min: UNREAD_SPREAD_MIN_MS,
+    max: UNREAD_SPREAD_MAX_MS,
+    read,
+    holdRetry: true,
+    nowWhileReading: 'again',
+  })
+  // すぐ読む（最初の 1 回・read・フォーカス・タブが見えた・既読の返事のあと）。
+  // 引数は持たない（focus は Event を渡すので、引数で分けると focus がずらす側に入る）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
-  // loadSoon は、大ぜいに同時に届く知らせで読み直す（0〜199ms ずらしてから読む。Q-393）。
-  const loadSoon = useCallback(() => {
-    if (!aliveRef.current) {
-      return
-    }
-    if (inFlightRef.current) {
-      // 読んでいる途中：読み終わってすぐもう 1 回（ずらさない。読み終わる時刻はタブごとにばらばら。Q-451）。
-      againRef.current = true
-      return
-    }
-    if (waitRef.current !== null) {
-      // もう待っている（ずらす待ち・失敗のあとの聞き直しの待ち）：その待ちのあとの読みが、この知らせより後に始まるので、
-      // この分も入る。聞き直しの待ちは、ずらす待ちに置きかえない（失敗している間は聞き直しの段だけが読む時を決める。Q-493）。
-      return
-    }
-    // 何もない：ずらしてから読む。
-    const ms = unreadJitterMs()
-    if (ms === 0) {
-      load()
-      return
-    }
-    setWait('jitter', ms)
-  }, [aliveRef, load, setWait])
-
-  // 最初に 1 回読む。片づけるときは、出している呼び出しと待ち（ずらす・聞き直し）をやめ、もう 1 回の印も戻す
-  // （StrictMode の付け直しで、前の印が残って読みが 1 回増えないように）。
+  // 最初に 1 回読む。
   useEffect(() => {
     load()
-    return () => {
-      controllerRef.current?.abort()
-      controllerRef.current = null
-      inFlightRef.current = false
-      againRef.current = false
-      clearWait()
-    }
-  }, [load, clearWait])
+  }, [load])
 
   // 知らせを受けたら読み直す（F-41「数え方」）。未読が変わりうる知らせは全部。
   // 大ぜいに同時に届く知らせはずらし、自分の既読の知らせ（read）はすぐ読む（F-41「読み直しをずらす」）。
@@ -203,14 +114,14 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
         case 'channels':
         case 'members':
         case 'resync':
-          loadSoon()
+          reader.soon()
           return
         case 'read':
           load()
           return
       }
     })
-  }, [subscribe, load, loadSoon])
+  }, [subscribe, load, reader])
 
   // タブに戻ったときも読み直す（線が切れていた間の分を取りこぼさない）。
   useEffect(() => {

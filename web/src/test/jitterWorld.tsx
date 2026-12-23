@@ -1,6 +1,6 @@
 import { act, cleanup, screen, within, type RenderResult } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import { setUnreadJitterForTest } from '../unread/context.ts'
+import { setSpreadForTest } from '../lib/spreadReader.ts'
 import { FakeWebSocket, lastSocket } from './fakeWebSocket.ts'
 import { json, notLoggedIn, pending, renderApp } from './helpers.tsx'
 import {
@@ -31,10 +31,14 @@ export const jitterDraws = { count: 0 }
 export function setJitter(ms: number | null): void {
   jitterDraws.count = 0
   if (ms === null) {
-    setUnreadJitterForTest(null)
+    setSpreadForTest(null)
     return
   }
-  setUnreadJitterForTest(() => {
+  setSpreadForTest((part) => {
+    // 未読のほかの部品（一覧・会話の列など）は、待たせない（この表が見るのは、未読の部品だけ）。
+    if (part !== 'unread') {
+      return 0
+    }
     jitterDraws.count += 1
     return ms
   })
@@ -189,7 +193,9 @@ export function shown(): string[] {
 
 // ---- 待ちの見張り（X2・X9。未読の部品が置く待ちを、置いた場所で見分ける） ----
 
-// 本物のコードが setTimeout を呼んだ場所（呼び出しの並び）に、src/unread/ の本番のファイルが入っているものだけを、待ちとして数える。
+// 本物のコードが setTimeout を呼んだ場所（呼び出しの並び）が、src/unread/ の本番のファイルか、共通の部品（src/lib/spreadReader.ts）の
+// ものだけを、待ちとして数える。共通の部品はほかの画面も使うが、この表のテストでは、ほかの画面はずらさず（setJitter）、
+// 失敗もさせないので、待ちを置くのは未読だけ。
 // 場所が別のファイルに移っても数えられるよう、src/unread/ の下はテストでないものを全部見る。
 // 数えられなかった（0 のまま）ことは、この見張りでは分からない（上限の確かめにだけ使う）。
 const liveWaits = new Map<unknown, number>()
@@ -203,7 +209,7 @@ function installTimerWatch(): void {
     // setTimeout を直接呼んだ場所（この見張りの次の 1 行）だけを見る。未読の部品が呼んだ読み込みの中で立つ、
     // 通信の時間切れ（api/client.ts の 20 秒）は、呼び出しの並びの奥に未読の部品が入っていても、数えない。
     const caller = stack.split('\n').slice(1).find((line) => !line.includes('jitterWorld')) ?? ''
-    const mine = /[\\/]src[\\/]unread[\\/](?![^\s]*\.test\.)/.test(caller)
+    const mine = /[\\/]src[\\/](?:unread[\\/]|lib[\\/]spreadReader\.ts)(?![^\s]*\.test\.)/.test(caller)
     let id: unknown = undefined
     const run = typeof handler === 'function' ? handler : () => {}
     id = fakeSet(
@@ -291,6 +297,14 @@ async function until(check: () => boolean, what: string): Promise<void> {
   throw new Error(`そろわなかった：${what}`)
 }
 
+// 名簿の読み込みに答える（だれも変わっていない）。答えないと、名簿の部品が失敗の聞き直しの待ちを置き、未読の待ちと見分けられない。
+function answerRoster(): void {
+  const inner = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).startsWith('/api/users/profiles?') ? Promise.resolve(json(200, { profiles: [] })) : inner(input, init),
+  )
+}
+
 const MESSAGES = [1, 2, 3, 4, 5].map((n) => mk(n, jiro))
 
 // 画面を出して、読み込みが済んだ（「何もしていない」＝ T0）ところまで進める。
@@ -309,6 +323,7 @@ export async function boot(
   watch.visible = true
   // 会話 7 に 5 件ある（既読を送る場面で使う）。窓にフォーカスがないので、開いても既読は送らない。
   const w = makeWorld({ unread: [], msgs: { 7: MESSAGES } })
+  answerRoster()
   const gate = makeGate(w)
   gate.autoWorkspaces = A
   const readQueue: ReturnType<typeof pending>[] = []
@@ -364,6 +379,7 @@ export function prepareMount(): { w: World; gate: Gate; mount: () => Promise<voi
   watch.focus = false
   watch.visible = true
   const w = makeWorld({ unread: [], msgs: { 7: MESSAGES } })
+  answerRoster()
   const gate = makeGate(w)
   gate.mode = 'hold'
   w.readHandler = queuedHandler([])

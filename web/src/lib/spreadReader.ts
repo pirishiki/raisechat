@@ -118,6 +118,11 @@ export class SpreadReader {
     this.failures = 0
   }
 
+  // 待ちだけを消す（使う側が、同じ中身を別の読みで今から読むとき）。読んでいる途中のものには触らない。
+  dropWait(): void {
+    this.clearWait()
+  }
+
   // 大ぜいに同時に届く知らせで読み直す。
   soon(): void {
     if (!this.attached) {
