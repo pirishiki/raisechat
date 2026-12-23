@@ -38,7 +38,7 @@ export function readTab(name: string): string | null {
 }
 
 // 書く。sessionStorage に書けたら true、ページの中にしか覚えられなかったら false。
-// survivesLogout：ログアウトしても消さないもの（結果の分からない「作る」の合言葉。createKeys.ts・Q-550）。
+// survivesLogout：ログアウトしても消さないもの（結果の分からない「作る」の合言葉。createKeys.ts・Q-600）。
 // ログアウトのあとに届いた応答でも書き直し、「書いたときの回数」は付けない。
 export function writeTab(userId: number, name: string, raw: string, { survivesLogout = false } = {}): boolean {
   // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
@@ -141,9 +141,10 @@ export function canRememberInTab(): boolean {
 }
 
 // 画面に「覚えておけません」を出すかどうか：開いたときに書けるかを確かめ、そのあとは、この画面が使う名前（names）の分が書けたかで見直す。
+// 「:」で終わる名前は、その名前で始まるもの全部（createKeys.ts の合言葉）。
 export function useCanRemember(...names: string[]): boolean {
   const [atOpen] = useState(canRememberInTab)
-  const onlyInPage = useSyncExternalStore(subscribe, () => names.some((name) => kept.has(name)))
+  const onlyInPage = useSyncExternalStore(subscribe, () => names.some((name) => (name.endsWith(':') ? [...kept.keys()].some((k) => k.startsWith(name)) : kept.has(name))))
   return atOpen && !onlyInPage
 }
 

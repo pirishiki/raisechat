@@ -8,7 +8,7 @@ import type { User } from '../api/auth.ts'
 import { createWorkspace } from '../api/workspaces.ts'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
-import { createKeysName, dropCreateKey, takeCreateKey } from '../lib/createKeys.ts'
+import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
 import { clearDraft, draftKeyName, draftName, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
@@ -42,7 +42,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   // 作りかけを、タブの中に覚えられるか。
   // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「応答が届かないうちに読み込み直してやり直す」と
   // 合言葉が変わり、同じ名前のワークスペースが 2 つできる。黙ってそうならないように、先に知らせを出す。
-  const canRemember = useCanRemember(draftName(user.id), createKeysName(user.id))
+  const canRemember = useCanRemember(draftName(user.id), createKeysPrefix(user.id))
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     if (isSending(user.id, SENDING)) {
@@ -61,11 +61,11 @@ export function NewWorkspacePage({ user }: { user: User }) {
 
     // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const keyName = draftKeyName(name)
-    const clientKey = takeCreateKey(user.id, SENDING, keyName)
+    const { clientKey, settled } = takeCreateKey(user.id, SENDING, keyName)
     const finishSending = beginSending(user.id, SENDING)
     // 応答のあとの片づけ。待つ間は入り直しても打てない（Q-549）ので、覚えてあるのは、送ったものか、ログアウトで消えて空のどちらか。
     const settle = (made: boolean) => {
-      dropCreateKey(user.id, clientKey)
+      settled()
       if (made) {
         clearDraft(user.id)
       }

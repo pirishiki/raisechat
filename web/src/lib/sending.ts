@@ -10,8 +10,8 @@ import { useSyncExternalStore } from 'react'
 const sending = new Set<string>()
 const listeners = new Set<() => void>()
 
-// ログアウトして入り直しても、同じ人なら待ち続ける（Q-549）。書きかけと合言葉はログアウトで消えているので、
-// ここで待つのをやめると、同じ名前で押し直したときに 2 つできる。
+// ログアウトして入り直しても、同じ人なら待ち続ける（Q-549）。待つのをやめると、前の結果を知らないまま、
+// もう一度送ることになる。
 function keyOf(userId: number, what: string): string {
   return `${userId}:${what}`
 }

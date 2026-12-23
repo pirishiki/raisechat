@@ -1,18 +1,20 @@
-// 「作る」（ワークスペース・チャンネル・招待リンク）の、結果がまだ分からない送信の合言葉（C-04・Q-550）。
+// 「作る」（ワークスペース・チャンネル・招待リンク）の、結果がまだ分からない送信の合言葉（C-04・Q-600）。
 //
 // 合言葉は、同じ送信が 2 回届いてもサーバーが 1 つしか作らないための札。結果が分からないうちにやり直すときは、
 // 同じ合言葉で送らないと 2 つできる。だから、結果が分かる（作れた・はっきり断られた）まで覚える。
 //   - 送るときに作り、結果が分かったら捨てる。ここに残っているのは、結果の分からない送信だけ。
 //   - 「何を作るか」（kind）と、入れた内容（content）の組ごとに 1 つ。内容を変えたら別の送信、元に戻したら元の合言葉。
-//   - ログアウトしても消さない（Q-550）。消すと、入り直してからのやり直しで 2 つできる。
+//   - ログアウトしても消さない（Q-600）。消すと、入り直してからのやり直しで 2 つできる。
 //     残してよいように、入れた文字はそのまま置かず、印（fingerprint）に変えて置く。書きかけの文は別に覚え、ログアウトで消える。
+//   - 1 つずつ別の項目に置く。1 つの表にまとめると、入れ物がいっぱいで書き足せなかったときに、前の分まで失う。
 //   - このタブの中だけ・人ごと。書けないブラウザでは、ページを開いている間だけ（tabStore.ts）。
 
 import { CLIENT_KEY_PATTERN, newClientKey } from './newWorkspaceDraft.ts'
 import { readTab, removeTab, writeTab } from './tabStore.ts'
 
-export function createKeysName(userId: number): string {
-  return `raisechat:create-keys:${userId}`
+// 置き場の名前の頭（後ろに印が付く）。
+export function createKeysPrefix(userId: number): string {
+  return `raisechat:create-keys:${userId}:`
 }
 
 // 文字の並びを、元の文字をそのまま見せない 106 ビットの印に変える（cyrb53 を、種を変えて 2 回）。
@@ -35,47 +37,20 @@ function cyrb53(text: string, seed: number): number {
   return 4294967296 * (2097151 & b) + (a >>> 0)
 }
 
-function readKeys(userId: number): Map<string, string> {
-  const keys = new Map<string, string>()
-  try {
-    const data: unknown = JSON.parse(readTab(createKeysName(userId)) ?? '[]')
-    // [印, 合言葉] の組の並び。形の合う組だけを拾う。
-    for (const entry of Array.isArray(data) ? (data as unknown[]) : []) {
-      if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string' && CLIENT_KEY_PATTERN.test(entry[1])) {
-        keys.set(entry[0], entry[1])
-      }
-    }
-  } catch {
-    // 形が違うときは、覚えていないのと同じ。
-  }
-  return keys
-}
-
-function writeKeys(userId: number, keys: Map<string, string>): void {
-  if (keys.size === 0) {
-    removeTab(createKeysName(userId))
-  } else {
-    writeTab(userId, createKeysName(userId), JSON.stringify([...keys]), { survivesLogout: true })
-  }
-}
-
 // 送る前に呼ぶ：この内容の合言葉。結果の分からない前の送信があれば同じもの、なければ新しく作って覚える。
-export function takeCreateKey(userId: number, kind: string, content: string): string {
-  const keys = readKeys(userId)
-  const mark = fingerprint(`${kind}\n${content}`)
-  const key = keys.get(mark) ?? newClientKey()
-  writeKeys(userId, keys.set(mark, key))
-  return key
-}
-
-// 結果が分かった（作れた・はっきり断られた）：この送信の合言葉だけを捨てる。ほかの内容の分は残す。
+// settled は、結果が分かった（作れた・はっきり断られた）ときに呼ぶ：この送信の合言葉だけを捨てる。
 // ログアウトしたあとに届いた応答でも捨てる（残すと、次に同じ名前で作るとき、前に作ったものが開くだけになる）。
-export function dropCreateKey(userId: number, key: string): void {
-  const keys = readKeys(userId)
-  for (const [mark, kept] of keys) {
-    if (kept === key) {
-      keys.delete(mark)
-      writeKeys(userId, keys)
-    }
+export function takeCreateKey(userId: number, kind: string, content: string): { clientKey: string; settled: () => void } {
+  const name = createKeysPrefix(userId) + fingerprint(`${kind}\n${content}`)
+  const before = readTab(name)
+  const clientKey = before !== null && CLIENT_KEY_PATTERN.test(before) ? before : newClientKey()
+  writeTab(userId, name, clientKey, { survivesLogout: true })
+  return {
+    clientKey,
+    settled: () => {
+      if (readTab(name) === clientKey) {
+        removeTab(name)
+      }
+    },
   }
 }

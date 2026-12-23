@@ -376,7 +376,7 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
   it.each([
     ['読み込み直さない', false],
     ['読み込み直す', true],
-  ])('結果が分からないまま入り直して（%s）、同じ名前で押し直す：同じ合言葉で送る（2 つ目を作らない。Q-550）', async (_n, again) => {
+  ])('結果が分からないまま入り直して（%s）、同じ名前で押し直す：同じ合言葉で送る（2 つ目を作らない。Q-600）', async (_n, again) => {
     const user = userEvent.setup()
     const s = start(page.call, { 'POST /api/logout': () => new Response(null, { status: 204 }), 'POST /api/login': () => json(200, { user: taro }) })
     await openPage(page)
@@ -510,6 +510,18 @@ describe('「書いたときの回数」だけ書けないとき（Q-73）', () 
     expect(readProfileDraft(1)).toBeNull()
   })
 
+  it('前にログアウトしたことのある人の作りかけは、読み込み直すと残らない。残らないことを、先に知らせる', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(logoutMarkKey(1), '1')
+    start(CHANNEL.call)
+    breakCounts()
+    await openPage(CHANNEL)
+    await user.type(CHANNEL.box(), 'a')
+    expect(screen.getByText(/覚えておけません/)).toBeInTheDocument()
+    await reload(CHANNEL)
+    expect(CHANNEL.box()).toHaveValue('')
+  })
+
   it('一度もログアウトしていない人の作りかけは、読み込み直しても残る（本体は書けている）', async () => {
     const user = userEvent.setup()
     const page = CHANNEL
@@ -568,7 +580,7 @@ describe('同じ形のほかの画面（Q-548）', () => {
     expect(id).toHaveValue('taro2')
   })
 
-  it('招待リンク：結果が分からないまま入り直して押し直しても、同じ合言葉で送る（2 本作らない。Q-550）', async () => {
+  it('招待リンク：結果が分からないまま入り直して押し直しても、同じ合言葉で送る（2 本作らない。Q-600）', async () => {
     const user = userEvent.setup()
     const s = start('POST /api/workspaces/3/invites', {
       'GET /api/workspaces/3/invites': () => json(200, { invites: [] }),

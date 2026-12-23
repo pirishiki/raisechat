@@ -19,7 +19,7 @@ import {
   remainingLabel,
 } from '../lib/invite.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
-import { createKeysName, dropCreateKey, takeCreateKey } from '../lib/createKeys.ts'
+import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
@@ -491,7 +491,7 @@ function InviteSection({
   const sendingName = `invite-create:${workspaceId}`
   const creating = useSending(userId, sendingName)
   // このブラウザが、合言葉（同じ送信をやり直すときに使う。C-04）をタブの中に覚えておけるか。覚えられないときは、知らせを出す。
-  const canRemember = useCanRemember(createKeysName(userId))
+  const canRemember = useCanRemember(createKeysPrefix(userId))
   // 「無効にしますか？」と確かめているリンクの番号。
   const [confirmId, setConfirmId] = useState<number | null>(null)
   // 無効にする返事を待っているリンクの番号（表示用と、2 回押しを止める用）。
@@ -688,7 +688,7 @@ function InviteSection({
     setNotice('')
 
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
-    const clientKey = takeCreateKey(userId, sendingName, '')
+    const { clientKey, settled } = takeCreateKey(userId, sendingName, '')
     const finishSending = beginSending(userId, sendingName)
     // 結果が分かったら（作れた・はっきり断られた）、合言葉を捨てる。次に押したときは、別の送信になる。
     // これは、下の「この部品がまだ画面にあるか」の確かめより前に、必ず行う。
@@ -696,7 +696,7 @@ function InviteSection({
     // 次に開いた画面の「作る」が、前と同じ送信になる（押しても、新しいリンクができない）。
     const settle = (created: boolean) => {
       // 捨てるのは、今送った合言葉のときだけ（あとの送信が覚えた別の合言葉を、消さない）。
-      dropCreateKey(userId, clientKey)
+      settled()
       if (!aliveRef.current) {
         // この部品は、もう片づけられている。今出ている設定の画面に、結果を伝える。
         announceInviteCreateSettled({ workspaceId, created })

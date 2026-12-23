@@ -11,7 +11,7 @@ import {
   writeChannelDraft,
   type ChannelDraft,
 } from '../lib/newChannelDraft.ts'
-import { createKeysName, dropCreateKey, takeCreateKey } from '../lib/createKeys.ts'
+import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
@@ -321,7 +321,7 @@ export function NewChannelSection({
   const sendingName = `create-channel:${workspaceId}`
   const submitting = useSending(userId, sendingName)
   // 作りかけを、タブの中に覚えられるか。
-  const canRemember = useCanRemember(channelDraftName(userId, workspaceId), createKeysName(userId))
+  const canRemember = useCanRemember(channelDraftName(userId, workspaceId), createKeysPrefix(userId))
 
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8。Q-343）。
@@ -391,11 +391,11 @@ export function NewChannelSection({
     setDescriptionError(null)
 
     // この内容の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
-    const clientKey = takeCreateKey(userId, sendingName, draftSignature(name, description, isPrivate))
+    const { clientKey, settled } = takeCreateKey(userId, sendingName, draftSignature(name, description, isPrivate))
     const finishSending = beginSending(userId, sendingName)
     // 応答のあとの片づけ。待つ間は入り直しても打てない（Q-549）ので、覚えてあるのは、送ったものか、ログアウトで消えて空のどちらか。
     const settle = (made: boolean) => {
-      dropCreateKey(userId, clientKey)
+      settled()
       if (made) {
         clearChannelDraft(userId, workspaceId)
       }
