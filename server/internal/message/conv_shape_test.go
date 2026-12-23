@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/storage"
+	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -2166,7 +2167,7 @@ func TestConvShapeZ5(t *testing.T) {
 			for _, v := range []int64{w.owner, w.other} {
 				m, err := w.svc.Get(ctx, v, w.wsID, w.conv, id)
 				w.same("Get", v, m, err)
-				res, err := w.svc.Search(ctx, v, w.wsID, SearchInput{ConversationID: w.conv, Timeout: 30 * time.Second})
+				res, err := w.svc.Search(ctx, v, w.wsID, SearchInput{ConversationID: w.conv, Timeout: testwait.GiveUp})
 				if err != nil {
 					t.Fatalf("Search: %v", err)
 				}
@@ -2180,7 +2181,7 @@ func TestConvShapeZ5(t *testing.T) {
 				if !found {
 					t.Error("Z5: Search に出ない")
 				}
-				hits, err := w.svc.RefreshSearch(ctx, v, w.wsID, SearchRefreshInput{IDs: []int64{id}, Timeout: 30 * time.Second})
+				hits, err := w.svc.RefreshSearch(ctx, v, w.wsID, SearchRefreshInput{IDs: []int64{id}, Timeout: testwait.GiveUp})
 				if err != nil || len(hits) != 1 {
 					t.Fatalf("RefreshSearch: %v %d", err, len(hits))
 				}
@@ -2198,7 +2199,7 @@ func TestConvShapeZ5(t *testing.T) {
 		w.del(id)
 		m, err := w.svc.Get(ctx, w.owner, w.wsID, w.conv, id)
 		w.same("削除済みの Get", w.owner, m, err)
-		hits, err := w.svc.RefreshSearch(ctx, w.owner, w.wsID, SearchRefreshInput{IDs: []int64{id}, Timeout: 30 * time.Second})
+		hits, err := w.svc.RefreshSearch(ctx, w.owner, w.wsID, SearchRefreshInput{IDs: []int64{id}, Timeout: testwait.GiveUp})
 		if err != nil || len(hits) != 1 {
 			t.Fatalf("RefreshSearch: %v %d", err, len(hits))
 		}

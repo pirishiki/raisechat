@@ -115,6 +115,10 @@ var timingAllowed = []timingAllow{
 	// --- message ---
 	{"internal/message/cleanup_lease_test.go", "TestCleanupLoopRunsAtStart", "sleep", 1, reasonPollGap + "（起動したら片づけが動くまで。見切りは testwait）"},
 	{"internal/message/dm_send_test.go", "dmsWaitFor", "sleep", 1, reasonPollGap},
+	{"internal/message/conv_event_test.go", "convEventE22", "durpass", 1, "待ちではない。送る前の添付の片づけに「90 年より古いもの」と渡す境目（自分の 1 件だけを 100 年前にして、ほかのテストの添付を消さないため）"},
+	{"internal/message/conv_event_test.go", "convEventT10", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
+	{"internal/message/conv_shape_test.go", "convShapeB12", "add", 2, reasonDateValue + "。返信の時刻を、番号の順と逆になるように、決めた日時から作って DB に入れる"},
+	{"internal/message/conv_shape_test.go", "convShapeB12", "durconv", 1, reasonDateValue + "。上の、1 時間ずつ前の時刻を作るため"},
 	{"internal/message/edit_scene_test.go", "edHolder.noWait", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
 	{"internal/message/edit_scene_test.go", "edHolder.waitSeen", "sleep", 1, reasonPollGap + "。start と atcStart が使う（L-85）"},
 	{"internal/message/public_test.go", "TestPubSendWhileDeleting", "sleep", 1, reasonPollGap + "（5 件入るまで。見切りは testwait）"},
@@ -300,6 +304,7 @@ var timingAllowed = []timingAllow{
 	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadOverBatchAllDeleted", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
 	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadReadyUnsentStays", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
 	{"internal/message/cleanup_stuck_test.go", "TestStuckUploadYoungStays", "durpass", 1, reasonValueOnly + "。上げかけの添付の古さの境目（StuckUploadLifetime）"},
+	{"internal/message/conv_shape_test.go", "TestConvShapeZ5", "durpass", 3, reasonGiveUpWindow},
 	{"internal/message/search_deadline_q288_test.go", "TestSearchWindowExpiredAndCallerGoneQ288", "durpass", 2, reasonGiveUpWindow},
 	{"internal/message/search_window_test.go", "TestSearchWindowMakerOncePerCall", "durpass", 2, "in.Timeout がそのまま枠の作り方の口に渡るかを見る値（30 秒。見切りと違う長さにして見分ける）。試しの枠の中の本物の枠で、テストの間に切れない。合否は渡った長さが同じかで決める"},
 	{"internal/message/search_window_test.go", "TestSearchWindowWithoutMakerIsReal", "durpass", 1, reasonGiveUpWindow + "（口がないときに本物の枠になるかを見る）"},
