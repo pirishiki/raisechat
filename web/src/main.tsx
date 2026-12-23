@@ -8,6 +8,7 @@ import App from './App.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { installDragPointer } from './lib/dragPointer.ts'
+import { installEnterRepeatGuard } from './lib/enterRepeat.ts'
 import { installViewportHeight } from './lib/viewportHeight.ts'
 
 // 行き先の切り替えは、データのルーター（createBrowserRouter）で包む。保存していない変更があるとき、
@@ -20,6 +21,9 @@ installViewportHeight()
 
 // Safari が引きずりのときに出しそこねる「押した」「やめになった」合図を補う（画面設計書 4.11）。
 installDragPointer()
+
+// 押し続けの Enter で、ボタンを何度も押したことにしない。
+installEnterRepeatGuard()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

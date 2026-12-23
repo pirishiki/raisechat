@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import raw from './emojiData.json'
-import { normalizeForSearch, searchEmojis, toEmojiData } from './emojiData.ts'
+import { findCells, normalizeForSearch, searchEmojis, toEmojiData, withTone } from './emojiData.ts'
 
 // 絵文字のデータ（要件定義書の Q-139・Q-140）。
 
@@ -10,11 +10,11 @@ type Raw = Parameters<typeof toEmojiData>[0]
 const data = toEmojiData(raw as unknown as Raw)
 
 describe('絵文字のデータ', () => {
-  it('画面のデータと、サーバーの一覧（server/internal/message/emojis.txt）が、同じ絵文字を同じ順で持つ（Q-140）', () => {
+  it('画面のデータと、サーバーの一覧（server/internal/message/emojis.txt）が、同じ絵文字を同じ順で持つ（Q-140。肌の色を変えた 5 つは、元のすぐ後ろ。Q-530）', () => {
     // テストは web のフォルダーで動く（画面の test の場所の決まりと同じ）。
     const path = join(process.cwd(), '..', 'server', 'internal', 'message', 'emojis.txt')
     const server = readFileSync(path, 'utf8').split('\n').filter((line) => line !== '')
-    expect(server).toEqual(data.emojis.map((e) => e.emoji))
+    expect(server).toEqual(data.emojis.flatMap((e) => [e.emoji, ...e.skins]))
   })
 
   it('版は emojibase-data 18.0.0 で、種類は「コンポーネント」を除いた 9 つ（画面設計書の見出しと同じ）', () => {
@@ -44,13 +44,37 @@ describe('絵文字のデータ', () => {
     expect(data.emojis.map((e) => e.emoji)).toEqual(expect.arrayContaining(['🐦‍🔥', '🫨']))
   })
 
-  it('肌の色を変えた絵文字は入っていない（L-27）', () => {
+  it('肌の色を変えた文字は、元の絵文字としては並ばず、変えられる 323 個が薄い → 濃いの 5 つを持つ（Q-530・Q-531 の⑭）', async () => {
     const skin = /[\u{1F3FB}-\u{1F3FF}]/u
     expect(data.emojis.filter((e) => skin.test(e.emoji))).toEqual([])
+    const toned = data.emojis.filter((e) => e.skins.length > 0)
+    expect(toned.length).toBe(323)
+    // 元のデータと、1 つずつ突き合わせる：同じ絵文字の、その番号の一色の変種で、版が 15.1 まで。
+    type Skin = { emoji: string; tone: number | number[]; version: number }
+    const full = (await import('emojibase-data/ja/data.json')).default as unknown as { emoji: string; skins?: Skin[] }[]
+    const skinsOf = new Map(full.map((e) => [e.emoji, e.skins ?? []]))
+    const wrong = data.emojis.flatMap((e) => {
+      const single = (skinsOf.get(e.emoji) ?? []).filter((s) => typeof s.tone === 'number' && s.version <= 15.1)
+      const want = single.sort((a, b) => Number(a.tone) - Number(b.tone)).map((s) => s.emoji)
+      return JSON.stringify(want) === JSON.stringify(e.skins) ? [] : [e.emoji]
+    })
+    expect(wrong).toEqual([])
   })
 
-  it('同じ絵文字は 2 回ない・一番長いものも DB の上限（64 バイト）に入る', () => {
-    const all = data.emojis.map((e) => e.emoji)
+  it('肌の色を当てる：変えられるものは表の文字と「名前: 色」、変えられないもの・元の色はそのまま', () => {
+    const up = data.emojis.find((e) => e.emoji === '☝️')!
+    expect(withTone(up, 3)).toEqual({ emoji: '☝🏽', name: `${up.name}: 中間の肌色` })
+    expect(withTone(up, 0).emoji).toBe('☝️')
+    const grin = data.emojis.find((e) => e.emoji === '😀')!
+    expect(withTone(grin, 5).emoji).toBe('😀')
+  })
+
+  it('「最近」の文字から引く：順番と肌の色はそのまま、データにない文字は出さない', () => {
+    expect(findCells(data, ['☝🏽', '🫪nai', '😀']).map((c) => c.emoji)).toEqual(['☝🏽', '😀'])
+  })
+
+  it('同じ絵文字は 2 回ない・一番長いものも DB の上限（64 バイト）に入る（肌の色を変えたものもふくむ）', () => {
+    const all = data.emojis.flatMap((e) => [e.emoji, ...e.skins])
     expect(new Set(all).size).toBe(all.length)
     const longest = Math.max(...all.map((e) => new TextEncoder().encode(e).length))
     expect(longest).toBeLessThanOrEqual(64)

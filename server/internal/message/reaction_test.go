@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
@@ -525,7 +526,10 @@ func TestReactionBadEmoji(t *testing.T) {
 	cases := map[string]string{
 		"英字":         "abc",
 		"1 文字の英字":    "a",
-		"肌の色つき":      rxThumbs + "\U0001F3FB", // 👍🏻
+		"二色の手":       "\U0001FAF1\U0001F3FB\u200D\U0001FAF2\U0001F3FC", // 🫱🏻‍🫲🏼（窓で選べない。Q-531 の⑭）
+		"色のない絵文字に色":  "\U0001F600\U0001F3FB",                           // 😀🏻
+		"新しすぎる変種":    "\U0001F46F\U0001F3FB",                           // 👯🏻（元は版 0.6、変種は 15.1 より新しい）
+		"色を 2 つ重ねた":  rxThumbs + "\U0001F3FB\U0001F3FC",
 		"空文字":        "",
 		"とても長い":      long,
 		"絵文字と文字":     rxThumbs + "a",
@@ -549,6 +553,65 @@ func TestReactionBadEmoji(t *testing.T) {
 	// 本物の絵文字は付く。
 	if got := rxAdd(t, svc, w, w.b, m.ID, rxThumbs); !got.Changed {
 		t.Errorf("👍 が付かない")
+	}
+}
+
+// 肌の色を変えた絵文字は、付く・取り消せる。もとの絵文字とは別の種類に数える（Q-530。表 2.6）。
+func TestReactionSkinTone(t *testing.T) {
+	svc, ws, pool := edOpen(t)
+	w := edNewWorld(t, ws, pool, false)
+	m, _ := edSend(t, svc, w, w.a, "本文")
+	light, dark := rxThumbs+"\U0001F3FB", rxThumbs+"\U0001F3FF"
+	for _, emoji := range []string{rxThumbs, light, dark} {
+		if got := rxAdd(t, svc, w, w.b, m.ID, emoji); !got.Changed {
+			t.Errorf("%s が付かない", emoji)
+		}
+	}
+	if n := tCount(t, pool, `SELECT count(DISTINCT emoji) FROM reactions WHERE message_id = $1`, m.ID); n != 3 {
+		t.Errorf("種類の数 = %d、3 のはず（色ちがいは別の種類）", n)
+	}
+	// 1 色を取り消しても、ほかの色と元の絵文字は残る。
+	got, err := svc.RemoveReaction(context.Background(), w.b, w.wsID, w.convID, m.ID, light)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, r := range got.Message.Reactions {
+		left = append(left, r.Emoji)
+	}
+	if len(left) != 2 || left[0] != rxThumbs || left[1] != dark {
+		t.Errorf("残り = %q、👍 と 👍🏿 のはず", left)
+	}
+}
+
+// 20 種類の上限には、色ちがいも 1 種類ずつ数える（Q-530。表 2.6）。
+func TestReactionSkinToneCountsForLimit(t *testing.T) {
+	svc, ws, pool := edOpen(t)
+	w := edNewWorld(t, ws, pool, false)
+	m, _ := edSend(t, svc, w, w.a, "本文")
+	var kinds []string
+	for _, base := range []string{"\U0001F44D", "\U0001F44E", "\U0001F44B", "\U0001F64F"} {
+		for tone := rune(0x1F3FB); tone <= 0x1F3FF; tone++ {
+			kinds = append(kinds, base+string(tone))
+		}
+	}
+	for _, emoji := range kinds {
+		rxAdd(t, svc, w, w.b, m.ID, emoji)
+	}
+	_, err := svc.AddReaction(context.Background(), w.b, w.wsID, w.convID, m.ID, rxThumbs)
+	edWantErr(t, "21 種類目（元の絵文字）", err, ErrTooManyReactions)
+}
+
+// 一覧の全部（元と一色の変種）が、DB の上限（64 バイト）に入り、重なりがない。
+func TestReactionEmojiListFits(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(emojiList), "\n")
+	if len(lines) != len(emojiSet) {
+		t.Errorf("一覧は %d 行、種類は %d。重なりがある", len(lines), len(emojiSet))
+	}
+	for _, e := range lines {
+		if len(e) > maxEmojiBytes {
+			t.Errorf("%s は %d バイト。上限をこえる", e, len(e))
+		}
 	}
 }
 

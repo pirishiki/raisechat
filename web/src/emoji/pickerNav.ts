@@ -1,4 +1,4 @@
-import type { EmojiEntry } from './emojiData.ts'
+import type { EmojiCell } from './emojiData.ts'
 
 // 絵文字を選ぶ部品の、キーボードでの動き（画面設計書の「絵文字を選ぶ部品」）。
 
@@ -6,7 +6,7 @@ import type { EmojiEntry } from './emojiData.ts'
 export const COLUMNS = 8
 
 // 種類ごとのまとまり。name は見出し（探しているときは null）。start は、全部を通した番号の始まり。
-export type Section = { name: string | null; start: number; members: EmojiEntry[] }
+export type Section = { name: string | null; start: number; members: EmojiCell[] }
 
 // ↑↓ で動いた先の番号。種類ごとに行が新しく始まるので、種類の中の行と列で数える（見た目の列のまま動く）。
 // 種類の境目では、となりの種類の、同じ列（その行にその列がなければ行の最後）へ。行き先がなければ null。

@@ -534,6 +534,25 @@ describe('4.11 順番を混ぜる', () => {
   })
 })
 
+describe('index.css の行の操作の箱：見えないときは押しを受けない（Q-407・Q-414。スレッドの列では 1 つ上の行に重なる）', () => {
+  const plain = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selectors: m[1].split(',').map((s) => s.trim().replace(/\s+/g, ' ')), body: m[2] }))
+    .filter((r) => r.selectors.some((s) => s.endsWith('.msg-actions')))
+
+  it('もとの決まりは、見えず・押しを受けない', () => {
+    const base = rules.filter((r) => r.selectors.includes('.msg-actions') && /opacity:\s*0/.test(r.body))
+    expect(base).toHaveLength(1)
+    expect(base[0].body).toMatch(/pointer-events:\s*none/)
+  })
+
+  it('見せる決まりは、どれも押せるようにもする。見せない決まりは、押せるようにしない', () => {
+    const shows = rules.filter((r) => /opacity:\s*1/.test(r.body))
+    expect(shows.length).toBeGreaterThanOrEqual(3)
+    expect(rules.filter((r) => /opacity:\s*1/.test(r.body) !== /pointer-events:\s*auto/.test(r.body)).map((r) => r.selectors)).toEqual([])
+  })
+})
+
 describe('4.11 index.css の「出す条件」', () => {
   // コメントを除いた、スマホの幅の部分から、行の操作に場所を取らせる（max-height: none）決まりの条件を全部拾う。
   const plain = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')

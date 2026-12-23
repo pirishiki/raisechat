@@ -4,6 +4,7 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
 import { setArmMsForTest } from '../lib/useArmed.ts'
+import { resetEmojiMemory } from '../lib/emojiMemory.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetSending } from '../lib/sending.ts'
 import { resetTabStore } from '../lib/tabStore.ts'
@@ -77,6 +78,8 @@ afterEach(() => {
   // 「作る」の応答待ちと、sessionStorage に書けなかった作りかけの控えも、持ちこさない。
   resetSending()
   resetTabStore()
+  // 「最近使った絵文字」・肌の色（ページの中の印と、ブラウザ全体の分）も、持ちこさない。
+  resetEmojiMemory()
   // 添付の見本の店（アップロードの途中・待っている見本・タブで 1 回だけの読み直しの印）も、持ちこさない。
   resetAttachmentUploadsForTest()
   // ログアウトで付けた「書かせない」印と、ログアウトした回数・書いたときの回数の表も、持ちこさない（Q-67・Q-69・Q-73）。
@@ -93,7 +96,7 @@ afterEach(() => {
   forgetOpenPartsForTest()
   for (const storage of [window.localStorage, window.sessionStorage]) {
     for (const name of Object.keys(storage)) {
-      if (name.startsWith('raisechat:logged-out:') || name.startsWith('raisechat:written:')) {
+      if (/^raisechat:(logged-out|written|recent-emojis|emoji-tone):/.test(name)) {
         storage.removeItem(name)
       }
     }
