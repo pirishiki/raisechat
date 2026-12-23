@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { focusAndReveal } from '../lib/focusFrame.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -64,7 +65,7 @@ export function MemberCard({
 
   // 開いたら、「メッセージを送る」へ（自分の札では、札そのものへ）フォーカスを移す。
   useEffect(() => {
-    ;(sendRef.current ?? cardRef.current)?.focus()
+    focusAndReveal(sendRef.current ?? cardRef.current, cardRef.current)
   }, [])
 
   // 画面ごと移ったら閉じる（U-05 ④）。残すと、札の「メッセージを送る」が前の画面の操作になる。

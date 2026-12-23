@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFakeClock, createFakeFrame, installFakeLayout, uniformRows, type FakeClock, type FakeFrame, type RowSpec } from '../test/fakeFrame.ts'
 import { INPUT_HOLD_MS, MIN_FIX_PX, MOTION_IDLE_MS, TIMER_MIN_MS, pickPart } from '../lib/scrollFrame.ts'
 import { createKeepView } from './keepView.ts'
@@ -754,6 +754,22 @@ const OPS: Op[] = [
     },
   },
   { name: 'ownAction', own: true, do: (e) => e.kv.ownAction() },
+  // 編集を開く・やめる：行の高さが大きく変わった直後に、その行を見せる（L-107）。出した行は、必ず見えている。
+  {
+    name: 'reveal',
+    own: true,
+    do: (e, r) => {
+      const el = randomRow(e, r)
+      if (el !== null) {
+        e.fake.setHeight(el, [60, 300, 900][Math.floor(r() * 3)])
+        e.fake.clamp()
+        e.kv.reveal(el)
+        if (!e.fake.isHidden()) {
+          expectSeen(e, el, 'reveal のあと')
+        }
+      }
+    },
+  },
   {
     name: 'hideShow',
     do: (e, r) => {
@@ -787,6 +803,19 @@ const OPS: Op[] = [
     },
   },
 ]
+
+// 見せた行が見えている：枠に収まる行は全部、収まらない行は一部（上か下の端が枠の中か、枠いっぱい）。
+function expectSeen(e: Env, el: HTMLElement, tag: string): void {
+  const top = e.fake.topOf(el)
+  const bottom = top + hOf(el)
+  const c = e.fake.frame.clientHeight
+  if (hOf(el) <= c) {
+    expect(top, `${tag}：上の端が枠の中`).toBeGreaterThan(-1)
+    expect(bottom, `${tag}：下の端が枠の中`).toBeLessThan(c + 1)
+  } else {
+    expect(Math.min(bottom, c) - Math.max(top, 0), `${tag}：枠いっぱいに見える`).toBeGreaterThan(c - 1)
+  }
+}
 
 function scenario(seed: number, steps: number): void {
   const r = rng(seed)
@@ -1909,4 +1938,343 @@ describe('寄せられたあとの、人が一番下へ行く操作（Q-525・Q-
     box.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true }))
     expect(e.kv.following()).toBe(true)
   })
+})
+
+// ---- 枠より高い行（L-106・L-107）。表は docs/matrix-tall-row.md。マスの名前は、表と同じ ----
+
+const rowsWith = (id: number, h: number, count = 20) => uniformRows(count).map((r) => (r.id === id ? { id, spec: h } : r))
+// 行 12（下に 800px）の上の端が、枠の上の端から want の所に来る位置。
+const at12 = (h: number, want: number) => h + 800 - 500 + want
+
+describe('表 1 移る：行の大きさ × 行の場所', () => {
+  const sizes = [['枠より低い', 80], ['枠と同じ', 500], ['枠より高い', 900]] as const
+  const places = [['a 途中', 12], ['b 会話の先頭', 1], ['c 会話の最後', 20]] as const
+  for (const [size, h] of sizes) {
+    for (const [place, id] of places) {
+      it(`${place} × ${size}：上の端が見える`, () => {
+        const e = makeEnv({ rows: rowsWith(id, h) })
+        e.kv.keepRow(id, 'center', 'press')
+        const el = row(e, id)
+        expectSeen(e, el, place)
+        expect(e.fake.topOf(el)).toBeGreaterThan(-1)
+        if (h >= 500) {
+          expect(Math.abs(e.fake.topOf(el))).toBeLessThan(1)
+        } else if (id === 12) {
+          expect(Math.abs(center(e, id))).toBeLessThan(1)
+        }
+        expect(e.kv.following()).toBe(false)
+      })
+    }
+    it(`f 隠れていた枠が出た時 × ${size}：出た時の高さで比べる`, () => {
+      const e = makeEnv({ rows: rowsWith(12, 80) })
+      e.fake.hide()
+      e.kv.settle()
+      e.kv.keepRow(12, 'center', 'press')
+      e.fake.setHeight(row(e, 12), h)
+      e.fake.show()
+      e.kv.settle()
+      expectSeen(e, row(e, 12), 'f')
+      expect(e.fake.topOf(row(e, 12))).toBeGreaterThan(-1)
+    })
+  }
+})
+
+describe('表 1 の d スレッドの列（行の上に 32px の余白）', () => {
+  for (const [size, h, block] of [['余白を足しても収まる', 468, 'center'], ['余白を足すと超える', 469, 'end'], ['枠と同じ', 500, 'end'], ['枠より高い', 501, 'start']] as const) {
+    it(`${size}（${h}px）：${block} に合わせる`, () => {
+      const e = makeEnv({ rows: rowsWith(12, h) })
+      const real = window.getComputedStyle.bind(window)
+      const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, p) => {
+        const cs = real(el, p)
+        return el === row(e, 12) ? new Proxy(cs, { get: (t, k) => k === 'getPropertyValue' ? (n: string) => (n === 'scroll-margin-top' ? '32px' : t.getPropertyValue(n)) : Reflect.get(t, k, t) }) : cs
+      })
+      try {
+        e.kv.keepRow(12, 'center', 'press')
+      } finally {
+        spy.mockRestore()
+      }
+      expect(e.fake.intoView.at(-1)?.arg).toEqual({ block })
+      expectSeen(e, row(e, 12), size)
+    })
+  }
+})
+
+describe('表 2 移ったあとの出来事：枠より高い行の、上の端が動かない', () => {
+  const events: [string, (e: Env) => void][] = [
+    ['新着', (e) => void e.fake.addRow(50, 100)],
+    ['古い分の読み足し', (e) => void e.fake.addRow(-1, 700, 'top')],
+    ['上の行の画像', (e) => e.fake.setHeight(row(e, 3), 400)],
+    ['その行が伸びる', (e) => e.fake.setHeight(row(e, 12), 1200)],
+    ['その行が縮んで収まる', (e) => e.fake.setHeight(row(e, 12), 200)],
+    ['枠が低くなる', (e) => e.fake.setClientHeight(200)],
+    ['枠が高くなる', (e) => e.fake.setClientHeight(800)],
+    ['隠れて出る', (e) => { e.fake.hide(); e.kv.settle(); e.fake.show() }],
+    ['同じ所へもう一度移る', (e) => e.kv.keepRow(12, 'center', 'press')],
+  ]
+  for (const [name, act] of events) {
+    it(name, () => {
+      const e = makeEnv({ rows: rowsWith(12, 900) })
+      e.kv.keepRow(12, 'center', 'press')
+      e.fake.flushScroll()
+      act(e)
+      e.fake.clamp()
+      e.kv.settle()
+      e.fake.flushScroll()
+      run(e, 1000)
+      expect(Math.abs(e.fake.topOf(row(e, 12)))).toBeLessThan(1)
+      expect(e.kv.following()).toBe(false)
+    })
+  }
+
+  it('その行が消された：すぐ下の行を同じ位置に保つ（Q-612＝A・Q-516）', () => {
+    const e = makeEnv({ rows: rowsWith(12, 900, 40) })
+    e.kv.keepRow(12, 'center', 'press')
+    e.fake.flushScroll()
+    const next = e.fake.topOf(row(e, 13))
+    e.fake.removeEl(row(e, 12))
+    e.kv.settle()
+    expect(Math.abs(e.fake.topOf(row(e, 13)) - next)).toBeLessThan(1)
+  })
+
+  it('最後の行が縮んで収まる：下に中身がないので下へ寄るが、見えている', () => {
+    const e = makeEnv({ rows: rowsWith(20, 900) })
+    e.kv.keepRow(20, 'center', 'press')
+    e.fake.flushScroll()
+    e.fake.setHeight(row(e, 20), 200)
+    e.fake.clamp()
+    e.kv.settle()
+    e.fake.flushScroll()
+    expectSeen(e, row(e, 20), '最後の行')
+  })
+})
+
+describe('表 3 押して見せる：いまの状態 × 直前の行の高さの変化', () => {
+  const changes = [['変化なし', 100, 100], ['縮んだ', 900, 300], ['伸びた', 300, 900]] as const
+  const scrolled = (h: number, want: number): Env => {
+    const e = makeEnv({ rows: rowsWith(12, h) })
+    human(e, at12(h, want))
+    return e
+  }
+  const calm = (e: Env): Env => {
+    run(e, MOTION_IDLE_MS + 1)
+    return e
+  }
+  const states: [string, number, (h: number) => Env][] = [
+    ['S1 ついていく（最後の行）', 20, (h) => makeEnv({ rows: rowsWith(20, h) })],
+    ['S2 覚えている（部品がその行）', 12, (h) => calm(scrolled(h, -50))],
+    ['S3 覚えている（部品がほかの行）', 12, (h) => calm(scrolled(h, 60))],
+    ['S4 移った先を保っている', 12, (h) => {
+      const e = makeEnv({ rows: rowsWith(12, h) })
+      e.kv.keepRow(12, 'center', 'press')
+      e.fake.flushScroll()
+      return calm(e)
+    }],
+    ['S5 人が動かしている最中', 12, (h) => scrolled(h, 60)],
+    ['S6 auto の頼みがある', 12, (h) => {
+      const e = scrolled(h, 60)
+      e.kv.keepRow(3, 'nearest', 'auto')
+      expect(e.kv.pending()).not.toBeNull()
+      return e
+    }],
+    ['S7 人が押した「移る」頼みが、待ちの間に残っている', 12, (h) => {
+      const e = makeEnv({ rows: rowsWith(12, h) })
+      e.hasMap.set(3, 'not-ready')
+      e.kv.keepRow(3, 'center', 'press')
+      foreign(e, at12(h, 60))
+      e.hasMap.set(3, 'ready-has')
+      e.kv.settle()
+      return e
+    }],
+    ['S8 端に寄せられた所で覚えている', 20, (h) => {
+      // 一番下の行 21 が縮み、見ていた所へ戻しきれずに、一番下で止まる形。
+      const e = makeEnv({ rows: rowsWith(20, h, 21) })
+      human(e, 60)
+      calm(e)
+      e.fake.setHeight(row(e, 21), 10)
+      e.fake.clamp()
+      e.kv.settle()
+      e.fake.flushScroll()
+      return calm(e)
+    }],
+    ['S10 途中を出していて一番下', 20, (h) => {
+      const e = makeEnv({ rows: rowsWith(20, h) })
+      e.middle = true
+      human(e, 300)
+      foreign(e, 0)
+      return calm(e)
+    }],
+  ]
+  // 準備が、マスの名前どおりの状態になっているか（表 3 のどのマスでも、見せる前に確かめる）。
+  const ready: Record<string, (e: Env) => void> = {
+    S1: (e) => expect(e.kv.following()).toBe(true),
+    S2: (e) => {
+      expect(e.kv.following()).toBe(false)
+      expect(pickPart(e.fake.frame, e.fake.body)).toBe(row(e, 12))
+    },
+    S3: (e) => {
+      expect(e.kv.following()).toBe(false)
+      expect(pickPart(e.fake.frame, e.fake.body)).not.toBe(row(e, 12))
+    },
+    S4: (e) => {
+      expect(e.kv.following()).toBe(false)
+      expect(e.fake.topOf(row(e, 12))).toBeGreaterThan(-1)
+    },
+    S5: (e) => expect(e.kv.inHold()).toBe(true),
+    S6: (e) => expect(e.kv.pending()).toMatchObject({ cause: 'auto' }),
+    S7: (e) => expect(e.kv.pending()).toMatchObject({ kind: 'row', id: 3, cause: 'press' }),
+    S8: (e) => {
+      expect(e.fake.fromBottom()).toBe(0)
+      expect(e.kv.following()).toBe(false)
+    },
+    S10: (e) => {
+      expect(e.fake.fromBottom()).toBe(0)
+      expect(e.kv.following()).toBe(false)
+    },
+  }
+  for (const [name, id, build] of states) {
+    const no = name.split(' ')[0]
+    for (const [change, before, after] of changes) {
+      it(`${name} × ${change}：見える・一番下でないなら「ついていく」でない・新着で動かない`, () => {
+        const e = build(before)
+        const el = row(e, id)
+        ready[no](e)
+        e.fake.setHeight(el, after)
+        e.fake.clamp()
+        e.kv.reveal(el)
+        e.fake.flushScroll()
+        e.kv.settle()
+        expectSeen(e, el, name)
+        expect(e.kv.pending()).toBeNull()
+        // 一番下にいるだけでは「着いた」にしない状態（S8・S10）では、見せたあとも「覚えている」のまま。
+        if (e.fake.fromBottom() > 2 || no === 'S8' || no === 'S10') {
+          expect(e.kv.following()).toBe(false)
+        }
+        run(e, 1000)
+        if (!e.kv.following()) {
+          const top = e.fake.topOf(el)
+          e.fake.addRow(60, 100)
+          e.kv.settle()
+          e.fake.flushScroll()
+          expect(Math.abs(e.fake.topOf(el) - top), '新着で動いた').toBeLessThan(1)
+        }
+      })
+    }
+  }
+  for (const [change, before, after] of changes) {
+    it(`S9 枠が隠れている × ${change}：何も書かない`, () => {
+      const e = makeEnv({ rows: rowsWith(12, before) })
+      e.fake.hide()
+      e.kv.settle()
+      resetCounts(e)
+      e.fake.setHeight(row(e, 12), after)
+      e.kv.reveal(row(e, 12))
+      expect(e.fake.writes).toEqual([])
+    })
+  }
+
+  it('先に素の focus が枠を動かしていても、一番下から離れたら「覚えている」にする（一番下で「削除」をやめた形）', () => {
+    const e = makeEnv()
+    e.fake.userScrollTo(400)
+    e.kv.reveal(row(e, 12))
+    e.fake.flushScroll()
+    expect(e.kv.following()).toBe(false)
+  })
+
+  it('まとめて見せる物（確かめの枠）：収まるなら全部、収まらないなら押すボタンを見せる', () => {
+    const e = makeEnv({ rows: rowsWith(12, 0) })
+    const whole = row(e, 12)
+    delete whole.dataset.h
+    const [question, button] = [200, 40].map((h) => {
+      const d = document.createElement('div')
+      d.dataset.h = String(h)
+      whole.appendChild(d)
+      return d
+    })
+    human(e, 800)
+    e.kv.reveal(button, whole)
+    expect(e.fake.topOf(question)).toBeGreaterThan(-1)
+    expect(e.fake.topOf(button) + 40).toBeLessThan(501)
+    question.dataset.h = '900'
+    e.fake.clamp()
+    e.kv.reveal(button, whole)
+    expect(e.fake.topOf(button)).toBeGreaterThan(-1)
+    expect(e.fake.topOf(button) + 40).toBeLessThan(501)
+  })
+
+  it('同じ書き直しで 2 回見せても（確かめの枠と、開いたボタン）、結果は 1 回と同じ', () => {
+    const e = calm(scrolled(900, 60))
+    e.fake.setHeight(row(e, 12), 300)
+    e.fake.clamp()
+    e.kv.reveal(row(e, 12))
+    const top = e.fake.topOf(row(e, 12))
+    e.kv.reveal(row(e, 12))
+    expect(e.fake.topOf(row(e, 12))).toBe(top)
+  })
+})
+
+describe('一番上の端へ寄せられたことの見分け（丸め。L-108）', () => {
+  it('scrollHeight が丸めで 1px 大きく返っても「寄せられた」と読み、見ていた行がずれない（上の近くで @channel の確かめを閉じた形）', () => {
+    // 行 4 の下が 100px 伸びたまま、上の端から 5px の所で見ている。
+    const e = makeEnv({ rows: rowsWith(4, 200) })
+    human(e, e.fake.scrollHeight() - 500 - 5)
+    run(e, MOTION_IDLE_MS + 1)
+    const top = e.fake.topOf(row(e, 3))
+    e.fake.setHeight(row(e, 4), 100)
+    e.fake.clamp()
+    Object.defineProperty(e.fake.frame, 'scrollHeight', { configurable: true, get: () => e.fake.scrollHeight() + 1 })
+    e.kv.reveal(row(e, 3))
+    e.fake.flushScroll()
+    e.kv.settle()
+    expect(Math.abs(e.fake.topOf(row(e, 3)) - top)).toBeLessThan(1)
+  })
+})
+
+describe('枠より高い編集の行（Q-613）：編集の欄を見せる', () => {
+  // 名前の行 30・欄 fieldH・添付 200 の編集の行。
+  function editRow(fieldH: number, clientHeight: number): { e: Env; el: HTMLElement; field: HTMLElement } {
+    const e = makeEnv({ rows: rowsWith(12, 0), clientHeight })
+    const el = row(e, 12)
+    delete el.dataset.h
+    const parts = [30, fieldH, 200].map((h) => {
+      const d = document.createElement('div')
+      d.dataset.h = String(h)
+      el.appendChild(d)
+      return d
+    })
+    parts[1].className = 'msg-edit-row'
+    // 欄の中は 1,000px の長い文。
+    const box = document.createElement('textarea')
+    box.dataset.h = String(fieldH)
+    parts[1].dataset.flow = 'row'
+    delete parts[1].dataset.h
+    parts[1].appendChild(box)
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 1000 })
+    let inner = 0
+    Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => inner, set: (v: number) => { inner = v } })
+    return { e, el, field: parts[1] }
+  }
+  for (const [name, show] of [
+    ['押して開いた（reveal）', (e: Env, el: HTMLElement) => e.kv.reveal(el)],
+    ['欄へ戻した（reveal に欄を渡す）', (e: Env, el: HTMLElement) => e.kv.reveal(el.querySelector<HTMLElement>('.msg-edit-row')!)],
+    ['覚えてあった編集（keepRow・nearest）', (e: Env) => e.kv.keepRow(12, 'nearest', 'auto')],
+  ] as const) {
+    it(`${name}：欄が枠に収まるなら、欄の全部が見える`, () => {
+      const { e, el, field } = editRow(150, 200)
+      show(e, el)
+      expect(e.fake.topOf(field)).toBeGreaterThan(-1)
+      expect(e.fake.topOf(field) + 150).toBeLessThan(201)
+    })
+    // 上から来た時は、ふつうの nearest だと欄の上の端に合ってしまう。どちらから来ても文の終わりを見せる。
+    for (const [from, fromBottom] of [['下から', 0], ['上から', 1900]] as const) {
+      it(`${name}：欄も枠より高いなら、欄の下の端（文の終わり）が枠の下の端（${from}）`, () => {
+        const { e, el, field } = editRow(240, 200)
+        human(e, fromBottom)
+        run(e, 1000)
+        show(e, el)
+        expect(Math.abs(e.fake.topOf(field) + 240 - 200)).toBeLessThan(1)
+        // 欄の中：開いた時は文の終わりへ。欄へ戻しただけなら、人が見ていた所（ここでは 0）のまま。
+        expect(field.querySelector('textarea')!.scrollTop).toBe(name.startsWith('欄へ戻した') ? 0 : 1000)
+      })
+    }
+  }
 })

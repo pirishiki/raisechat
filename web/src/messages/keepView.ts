@@ -10,6 +10,7 @@ import {
   innerCanScrollDown,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
+  TOP_ROUND_PX,
   atBottom,
   distOf,
   fromBottom,
@@ -18,6 +19,7 @@ import {
   pickPart,
   readTop,
   rowCandidates,
+  scrollFieldToEnd,
   shownFrom,
   writeTop,
 } from '../lib/scrollFrame.ts'
@@ -125,10 +127,44 @@ export function createKeepView(deps: KeepViewDeps) {
     return read
   }
 
-  // 行を見える所へ出す（scrollIntoView のない環境＝テストの道具でも止まらないように。ChannelSettings と同じ書き方）。
+  const tallerThanFrame = (el: Element) => el.getBoundingClientRect().height > frame.clientHeight
+
+  // 行を見える所へ出す。枠より背の高い行は全部は見せられないので、どこを見せるかを決める：
+  //   center（移った先）：上の端に合わせる。真ん中に合わせると、名前と文の始まりが上に隠れるため（L-106）。
+  //   nearest（編集を開いた行）：行ではなく編集の欄を見せる。欄も枠より高ければ、欄の下の端（文の終わり）に合わせる。
+  //   カーソルを文の最後に置くので、打つ所が見えるように（Q-613）。編集の欄がない行は、ふつうの nearest のまま。
+  // 高さは、行の外の余白（scroll-margin。スレッドの列の 32px）を足さずに比べる：余白を足すと、枠に収まる行まで上に寄せて、
+  // 下を切ってしまうため。余白を足した時だけ枠を超える行は、下の端に合わせる（真ん中だと、余白の半分だけ下が切れる）。
   function intoView(el: Element, how: 'center' | 'nearest') {
-    if (typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: how })
+    let target = el
+    let block: ScrollLogicalPosition = how
+    if (tallerThanFrame(el)) {
+      if (how === 'center') {
+        block = 'start'
+      } else {
+        // el が欄そのもの（確かめを閉じて欄へ戻す時）でも、同じ見せ方にする。
+        const field = el.closest('.msg-edit-row') ?? el.querySelector('.msg-edit-row')
+        if (field !== null) {
+          target = field
+          block = 'nearest'
+          if (tallerThanFrame(field)) {
+            block = 'end'
+            // 開いた・開き直した時は、欄の中も文の終わりへ。欄へ戻しただけ（el が欄の中）なら、人が見ていた所のまま。
+            if (field.contains(el) === false) {
+              scrollFieldToEnd(field)
+            }
+          }
+        }
+      }
+    } else if (how === 'center') {
+      const margin = parseFloat(getComputedStyle(el).getPropertyValue('scroll-margin-top')) || 0
+      if (el.getBoundingClientRect().height + margin > frame.clientHeight) {
+        block = 'end'
+      }
+    }
+    // scrollIntoView のない環境（テストの道具）でも止まらないように（ChannelSettings と同じ書き方）。
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block })
     }
   }
 
@@ -271,7 +307,7 @@ export function createKeepView(deps: KeepViewDeps) {
 
   // ブラウザーが端に寄せた（クランプ）か：次の 2 つがそろった時。
   //   ① 覚えた時より中身が縮んだ＝寄せられる理由がある
-  //   ② 今、上か下の端にいる（0.5px は丸めの分）＝寄せられた先
+  //   ② 今、上か下の端にいる（丸めの分のゆとりをつける。上は TOP_ROUND_PX）＝寄せられた先
   // 人の入力のすぐあと（1 秒以内）でも、クランプと読む（Q-523）。前は入力から 1 秒は人の動きと読んだため、
   // ホイールのすぐあとに中身が縮むと「人が一番下に着いた」になり、隠した行を描いて既読にした。
   // 人が下へ行きたかったなら、もう一度下へ動かせば着く（Q-512）。
@@ -279,7 +315,7 @@ export function createKeepView(deps: KeepViewDeps) {
     return (
       rec !== null &&
       frame.scrollHeight < rec.scrollHeight &&
-      (fromTop(frame) <= 0.5 || fromBottom(frame) <= 0.5)
+      (fromTop(frame) <= TOP_ROUND_PX || fromBottom(frame) <= 0.5)
     )
   }
 
@@ -595,10 +631,20 @@ export function createKeepView(deps: KeepViewDeps) {
     settle()
   }
 
-  function reveal(el: HTMLElement) {
+  // 人が押した結果（編集を開いた・閉じて元へ戻した、など）を、見える所まで出す。
+  // whole：el を含む、まとめて見せたい物（確かめの枠など）。枠に収まらないほど高ければ、el だけを見せる。
+  function reveal(el: HTMLElement, whole: HTMLElement = el) {
     ownAction()
-    intoView(el, 'nearest')
+    // 先に、描き直しで伸び縮みした分を整える（L-107）。整える前に動かすと、次の settle が「動かした分」と
+    // 「縮んだ分」を足して戻し、見せたい物が枠の外へ出る（長い行の編集を開くと、行が 1,000px ほど縮む）。
+    settle()
+    intoView(tallerThanFrame(whole) ? el : whole, 'nearest')
     noteOwnMove()
+    // 「ついていく」のまま一番下から離れたら「覚えている」にする。そうしないと、次の新着で画面が動き、知らせも出ない。
+    // 上の intoView が動かなくても見る：先にブラウザーの focus が枠を動かしていることがあるため。
+    if (following && !atBottom(frame)) {
+      repick()
+    }
     settle()
   }
 
