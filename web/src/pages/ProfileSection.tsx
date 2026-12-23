@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useBlocker } from 'react-router'
 import type { User } from '../api/auth.ts'
-import { isAbortError } from '../api/client.ts'
+import { isAbortError, type ApiError } from '../api/client.ts'
 import {
   checkAvatarUpload,
   deleteAvatarUpload,
@@ -28,11 +28,10 @@ import { Avatar } from '../components/Avatar.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { EmojiPicker } from '../emoji/EmojiPicker.tsx'
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
-import { PROFILE_REFRESH_RETRIES } from './profileRefreshRetry.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRoster } from '../lib/roster.tsx'
-import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
@@ -210,18 +209,16 @@ export function ProfileSection({ user }: { user: User }) {
   // ---- 読む ----
   // いつ読むか・1 本ずつ読む・聞き直す・片づけは、共通の部品（lib/spreadReader.ts）が持つ。ここは、1 回の読みと当て方だけ。
   const retryButtonRef = useRef<HTMLButtonElement | null>(null)
-  // 知らせのあとの読み直しが、続けて失敗した回数（聞き直しは 3 回まで。F-03）。
-  const failuresRef = useRef(0)
   const read = (signal: AbortSignal): Promise<ReadOutcome> => {
-    // 読めなかった。前に読めた値があれば、それを出したまま聞き直す（そのままにすると、次の知らせまで古い値が残るため）。
-    // 読めなかった画面には「もう一度試す」が出ているので、自分からは聞き直さない。
-    const failed = (failure: LoadFailure): ReadOutcome => {
-      if (baseRef.current === null) {
+    // 読めなかった。前に読めた値があれば、それを出したまま、ほかの画面と同じに読めるまで聞き直す（回数の上限はない。Q-587。
+    // やめると、サーバーが直っても次の知らせまで古い値が残るため）。聞き直すのは、届かない・サーバーの中の失敗だけ。
+    // まだ読めていない画面には「もう一度試す」が出ているので、自分からは聞き直さない。
+    const failed = (failure: LoadFailure, err: ApiError): ReadOutcome => {
+      const loaded = baseRef.current !== null
+      if (!loaded) {
         setLoad({ status: 'error', failure })
-        return 'stop'
       }
-      failuresRef.current += 1
-      return failuresRef.current <= PROFILE_REFRESH_RETRIES ? 'retry' : 'stop'
+      return rereadOutcome(loaded, err)
     }
     return getMyProfile(signal)
       .then((res): ReadOutcome => {
@@ -229,9 +226,8 @@ export function ProfileSection({ user }: { user: User }) {
           return 'stop'
         }
         if (!res.ok) {
-          return failed(loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined))
+          return failed(loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined), res.error)
         }
-        failuresRef.current = 0
         const p = res.data
         roster?.apply(p)
         const cur = baseRef.current
@@ -256,7 +252,7 @@ export function ProfileSection({ user }: { user: User }) {
         }
         return 'ok'
       })
-      .catch((err: unknown): ReadOutcome => (signal.aborted || isAbortError(err) ? 'stop' : failed('network')))
+      .catch((err: unknown): ReadOutcome => (signal.aborted || isAbortError(err) ? 'stop' : failed('network', { kind: 'network' })))
   }
   const reader = useSpreadReader({ part: 'myProfile', read })
   useEffect(() => {
@@ -273,8 +269,6 @@ export function ProfileSection({ user }: { user: User }) {
         if (!own && event.type !== 'resync') {
           return
         }
-        // 新しい知らせが来たら、聞き直しの回数は数え直す。
-        failuresRef.current = 0
         if (own && !reader.busy) {
           void reader.now()
         } else {

@@ -230,22 +230,51 @@ describe('読み込み中・読み直しの失敗（F-03「ほかのタブで変
     expect(getCount(s)).toBe(before + 2)
   })
 
-  it('RV4b：ずっと失敗しても、読むのは 3 回まで（4 回目以降は読まない）', async () => {
+  it('RV4b：失敗が続いても、2・4・8・16・30・30 秒と間を空けて、読めるまで聞き直す。直ったら新しい値が出て、もう読まない（Q-587）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = await openMe()
     s.changeExt(1, { display_name: '新しい値' })
-    s.w.on(GET_ME_PROFILE, networkDown)
+    let down = true
+    s.w.on(GET_ME_PROFILE, (b, signal) => (down ? networkDown(b, signal) : (undefined as unknown as Response)))
+    const before = getCount(s)
+    const clock = await freezeWhen(async () => {
+      push(profileNotice(1))
+      await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    }, { timer: READ_RETRY_STEPS_MS[0], site: 'spreadReader.ts' })
+    const steps = [...READ_RETRY_STEPS_MS, 30_000]
+    for (const [i, step] of steps.entries()) {
+      if (i === steps.length - 1) {
+        down = false
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync((i === 0 ? clock.left(step) : step) - 1)
+      })
+      expect(getCount(s) - before).toBe(i + 1)
+      expect(nameBox()).toHaveValue('山田 太郎')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(getCount(s) - before).toBe(i + 2)
+    }
+    clock.resume()
+    await waitFor(() => expect(nameBox()).toHaveValue('新しい値'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getCount(s) - before).toBe(steps.length + 1)
+  })
+
+  it('RV4c：聞き直しても変わらない失敗（4xx）では、聞き直さない（2.1「取り直しに失敗したとき」）', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const s = await openMe()
+    s.w.on(GET_ME_PROFILE, () => json(404, { code: 'not_found', message: '見つかりません' }))
     const before = getCount(s)
     push(profileNotice(1))
-    await waitFor(() => expect(getCount(s)).toBeGreaterThan(before))
-    // 待ち時間がどれだけ延びても足りるように、十分に長く進める。
-    for (let i = 0; i < 20; i++) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(30_000)
-      })
-    }
-    // 設計書（F-03「ほかのタブで変えたとき」）：失敗のあとの読み直しは 3 回まで。最初の 1 回と合わせて 4 回まで。
-    expect(getCount(s) - before).toBe(4)
+    await waitFor(() => expect(getCount(s)).toBe(before + 1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getCount(s)).toBe(before + 1)
     expect(nameBox()).toHaveValue('山田 太郎')
   })
 })
