@@ -1176,6 +1176,10 @@ button.secondary {
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   opacity: 0;
+  /* 見えていない箱は、押しも乗りも受けない（広い幅のスレッドの列では 1 つ上の行に重なるので、その行の「キャンセル」・リアクション・
+     リンクをふさぐ。指の画面では、見えないボタンを押してしまう。Q-407・Q-414）。出す決まりには、必ず pointer-events: auto も書く。
+     マウスから指へ切りかわった最初の 1 回は、当たり判定が前のままなので、lib/longPress.ts がその click を捨てる。 */
+  pointer-events: none;
 }
 
 /* 操作を出す：長押しで出した行・キーボードで入った行は、どの画面でも。マウスのある画面では、乗せた・中にフォーカスがある行も。
@@ -1184,27 +1188,18 @@ button.secondary {
 .msg:has(:focus-visible) .msg-actions,
 .msg-active .msg-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (hover: hover) {
   :root:not([data-input='touch']) .msg:hover .msg-actions,
   :root:not([data-input='touch']) .msg:focus-within .msg-actions {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
-/* マウスのない画面（指の画面）では、見えていない操作を、うっかり押さないようにする。長押しで出してから使う（Q-407）。 */
 @media (hover: none) {
-  .msg-actions {
-    pointer-events: none;
-  }
-
-  .msg:focus-visible .msg-actions,
-  .msg:has(:focus-visible) .msg-actions,
-  .msg-active .msg-actions {
-    pointer-events: auto;
-  }
-
   /* 指の画面では、行の上で文字を選ばせず、長押しのメニュー（iPhone の見本など）も出さない。本文は「本文をコピー」で（Q-408）。
      リンク・画像・動画・編集の欄はブラウザに任せる（Q-409）。 */
   .msg,
@@ -1212,21 +1207,6 @@ button.secondary {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
-  }
-}
-
-/* マウスもある画面でも、最後に使ったのが指のとき（data-input='touch'。Q-414）は、見えていない操作の箱が、
-   下の本文のリンク・名前・リアクションへの指の押しを横取りしないようにする（上の hover: none と同じ形）。
-   マウスから指へ切りかわった最初の 1 回は、当たり判定が前のままなので、lib/longPress.ts がその click を捨てる。 */
-@media (hover: hover) {
-  :root[data-input='touch'] .msg-actions {
-    pointer-events: none;
-  }
-
-  :root[data-input='touch'] .msg:focus-visible .msg-actions,
-  :root[data-input='touch'] .msg:has(:focus-visible) .msg-actions,
-  :root[data-input='touch'] .msg-active .msg-actions {
-    pointer-events: auto;
   }
 }
 
@@ -1372,11 +1352,42 @@ button.secondary {
   margin-top: 4px;
 }
 
+/* 広い幅では、行の右上に出る操作の箱（.msg-actions）が、欄の横の絵文字のボタンに重なる（押すと「本文をコピー」になる）。
+   箱の下から欄を始める。名前の行があるときは、その高さの分だけ少なくてよい。 */
+@media (min-width: 768px) {
+  .msg-edit {
+    margin-top: 38px;
+  }
+
+  .msg-meta ~ .msg-edit {
+    margin-top: 14px;
+  }
+
+  /* スレッドの列は、箱が行の上に出るので、自分の箱とは重ならない。代わりに、下の行の箱（高さ 33px）が「保存」「キャンセル」に
+     重なるので、その分を下にあける。 */
+  .ws-thread .msg-edit {
+    margin-top: 4px;
+    margin-bottom: 34px;
+  }
+}
+
 /* 編集の欄の、候補・確かめ・入力欄のまとまり（上から順に並べる）。 */
 .msg-edit-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* 編集の文と、その横の絵文字のボタン（L-27）。ボタンは、会話の入力欄と同じく下にそろえる。 */
+.msg-edit-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.msg-edit-row > .grow-wrap {
+  flex: 1;
+  min-width: 0;
 }
 
 /* 入力欄・編集欄の高さ（Q-434・N7）：JS で高さを書かず、見えない写しを重ねる grid で決める。
@@ -2384,7 +2395,8 @@ button.danger-text {
 }
 
 /* 窓の中の余白を押して窓そのものにフォーカスが来たときは、枠を出さない（Tab では止まらない場所）。 */
-.emoji-picker:focus {
+.emoji-picker:focus,
+.emoji-grid:focus {
   outline: none;
 }
 
@@ -2528,6 +2540,45 @@ button.danger-text {
   margin: 8px 0 4px;
   font-size: 12px;
   color: var(--text-sub);
+}
+
+/* 肌の色（6 つから 1 つ）。並びの先頭に置き、一緒にスクロールする。 */
+.emoji-tones {
+  display: flex;
+  gap: 2px;
+}
+
+.emoji-tone {
+  position: relative;
+  flex: 1;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* ラジオは見えなくして重ねる（押す・キー・読み上げは本物のラジオのまま）。 */
+.emoji-tone input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.emoji-tone:has(input:checked) {
+  background: var(--line);
+  border-color: var(--line-strong);
+}
+
+.emoji-tone:has(input:focus-visible) {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
 }
 
 .emoji-cells {

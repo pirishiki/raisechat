@@ -9,7 +9,8 @@ import { useCallback, useLayoutEffect, useRef } from 'react'
 // 使い方：const arm = useFocusRescue(rescue)。閉じる直前に arm() を呼び、閉じる書き直しをする。
 // 書き直しの直後（useLayoutEffect）に、フォーカスがどこにもないときだけ rescue を呼ぶ（移った先が置いていたら取り上げない）。
 // setTimeout などで「あとで」移さない（すき間にフォーカスがどこにもなくなる。rules.test.ts が見る）。
-export function useFocusRescue(rescue: () => void): () => void {
+// arm(false) は、印を取り消す（消えたと思った部品が、付け直しただけだったとき）。
+export function useFocusRescue(rescue: () => void): (on?: boolean) => void {
   const armedRef = useRef(false)
   const rescueRef = useRef(rescue)
   useLayoutEffect(() => {
@@ -26,7 +27,7 @@ export function useFocusRescue(rescue: () => void): () => void {
       rescueRef.current()
     }
   })
-  return useCallback(() => {
-    armedRef.current = true
+  return useCallback((on = true) => {
+    armedRef.current = on
   }, [])
 }

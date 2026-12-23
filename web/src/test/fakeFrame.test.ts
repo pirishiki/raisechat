@@ -370,7 +370,7 @@ describe('高さの覚え（L-102）：変わったら、すぐ次の読みで�
 })
 
 // 高さの数え方が読む属性を増やしたのに、見張る一覧（HEIGHT_ATTRS）に足し忘れると、覚えた高さが古いまま使われる。
-// 3 つの関数（isNone・isOutOfFlow・heightRaw）の中身を読み、読んでいる属性が全部一覧にあるかを機械で確かめる（PR #59 の Claude のレビュー）。
+// 4 つの関数（isNone・isOutOfFlow・isSideBySide・heightRaw）の中身を読み、読んでいる属性が全部一覧にあるかを機械で確かめる（PR #59 の Claude のレビュー）。
 const fakeFrameSource = Object.values(
   import.meta.glob<string>('./fakeFrame.ts', { query: '?raw', import: 'default', eager: true }),
 )[0] as string
@@ -385,7 +385,7 @@ function functionBody(src: string, name: string): string {
   return end < 0 ? '' : src.slice(start, end)
 }
 
-// 中身の書き方から、読んでいる属性の名前を拾う。拾い方の分からない読み方（class・計算した見た目・属性を名前で読む）は、そのまま印にして返す。
+// 中身の書き方から、読んでいる属性の名前を拾う。拾い方の分からない読み方（セレクタ・計算した見た目・属性を名前で読む）は、そのまま印にして返す。
 function attrsRead(body: string): string[] {
   const out = new Set<string>()
   for (const m of body.matchAll(/\.dataset\??\.([A-Za-z]+)/g)) {
@@ -400,22 +400,25 @@ function attrsRead(body: string): string[] {
   for (const m of body.matchAll(/getAttribute\(\s*['"]([^'"]+)['"]/g)) {
     out.add(m[1] as string)
   }
-  if (/classList|className|\.matches\(|getComputedStyle|getAttribute\(\s*[^'"\s]/.test(body)) {
-    out.add('（拾えない読み方：class・計算した見た目・名前を変数で渡す属性）')
+  if (/classList|className/.test(body)) {
+    out.add('class')
+  }
+  if (/\.matches\(|getComputedStyle|getAttribute\(\s*[^'"\s]/.test(body)) {
+    out.add('（拾えない読み方：セレクタ・計算した見た目・名前を変数で渡す属性）')
   }
   return [...out].sort()
 }
 
 describe('高さの覚え（L-102）：見張る属性の一覧', () => {
-  it('高さの数え方（isNone・isOutOfFlow・heightRaw）が読む属性は、全部見張っている（HEIGHT_ATTRS にある）', () => {
+  it('高さの数え方（isNone・isOutOfFlow・isSideBySide・heightRaw）が読む属性は、全部見張っている（HEIGHT_ATTRS にある）', () => {
     const read = new Set<string>()
-    for (const name of ['isNone', 'isOutOfFlow', 'heightRaw']) {
+    for (const name of ['isNone', 'isOutOfFlow', 'isSideBySide', 'heightRaw']) {
       const body = functionBody(fakeFrameSource, name)
       expect(body, `${name} の中身が見つからない（名前を変えたら、この検査も直す）`).not.toBe('')
       attrsRead(body).forEach((a) => read.add(a))
     }
-    // 拾えているか（今の作りで読んでいる 5 つ）。
-    expect([...read].sort()).toEqual(expect.arrayContaining(['data-flow', 'data-h', 'data-pad', 'hidden', 'style']))
+    // 拾えているか（今の作りで読んでいる 6 つ）。
+    expect([...read].sort()).toEqual(expect.arrayContaining(['class', 'data-flow', 'data-h', 'data-pad', 'hidden', 'style']))
     const missing = [...read].filter((a) => !HEIGHT_ATTRS.includes(a))
     expect(missing, '高さの数え方が読んでいるのに、見張っていない属性（HEIGHT_ATTRS に足す）').toEqual([])
   })
@@ -423,7 +426,7 @@ describe('高さの覚え（L-102）：見張る属性の一覧', () => {
   it('拾い方の確かめ：dataset の名前・style・hidden・getAttribute・class を拾う', () => {
     expect(attrsRead('x.dataset?.minH; y.dataset.h')).toEqual(['data-h', 'data-min-h'])
     expect(attrsRead("el.style.height; el.hidden; el.getAttribute('aria-hidden')")).toEqual(['aria-hidden', 'hidden', 'style'])
-    expect(attrsRead("el.classList.contains('tall')")).toEqual(['（拾えない読み方：class・計算した見た目・名前を変数で渡す属性）'])
+    expect(attrsRead("el.classList.contains('tall')")).toEqual(['class'])
     expect(attrsRead('getComputedStyle(el).height')).toHaveLength(1)
   })
 })

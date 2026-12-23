@@ -7,6 +7,7 @@ import type { UploadTarget } from '../lib/attachmentUploads.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
+import { noteFieldPressed, noteFieldUsed } from '../lib/insertRange.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
 import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
@@ -52,6 +53,8 @@ export function EditBox({
   onChange,
   onSave,
   onCancel,
+  emojiOpen,
+  onOpenEmoji,
   attach,
   mention,
 }: {
@@ -72,6 +75,10 @@ export function EditBox({
   onChange: (body: string) => void
   onSave: () => void
   onCancel: () => void
+  // 絵文字を選ぶ部品（外側が、一覧の外に描く）が、この欄から開いているか。
+  emojiOpen: boolean
+  // 絵文字のボタンを押した。button は、部品の置き場。
+  onOpenEmoji: (button: HTMLElement) => void
   attach: EditAttach
 }) {
   const uploads = useUploadSlot(attach.userId, attach.slot)
@@ -151,6 +158,10 @@ export function EditBox({
       return
     }
     event.preventDefault()
+    if (event.repeat) {
+      // 押し続けの Enter では保存しない（会話の入力欄と同じ。Q-542）。
+      return
+    }
     trySave()
   }
 
@@ -217,6 +228,7 @@ export function EditBox({
         />
         {/* 欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
             写しの高さで行が伸び、textarea もその高さになる（上限は CSS の max-height）。 */}
+        <div className="msg-edit-row">
         <div className="grow-wrap" data-value={body}>
         <textarea
           ref={inputRef}
@@ -228,6 +240,9 @@ export function EditBox({
           value={body}
           readOnly={saving}
           onChange={(e) => onChange(e.target.value)}
+          onPointerDown={(e) => noteFieldPressed(e.currentTarget)}
+          onMouseDown={(e) => noteFieldPressed(e.currentTarget)}
+          onFocus={(e) => noteFieldUsed(e.currentTarget)}
           onKeyDown={handleKeyDown}
           onKeyUp={(e) => {
             // 左右のキー・Home・End でカーソルが動いたら、候補を読み直す。
@@ -239,6 +254,22 @@ export function EditBox({
           onBlur={suggest.close}
           onPaste={drop.onPaste}
         />
+        </div>
+          {/* 会話の入力欄と同じ「絵文字を入れる」（L-27）。文の横に置く。 */}
+          <button
+            type="button"
+            className="secondary composer-emoji"
+            aria-label="絵文字を入れる"
+            aria-expanded={emojiOpen}
+            aria-disabled={saving || undefined}
+            onClick={(e) => {
+              if (!saving) {
+                onOpenEmoji(e.currentTarget)
+              }
+            }}
+          >
+            <span aria-hidden="true">😀</span>
+          </button>
         </div>
       </div>
       <AttachmentPreviews

@@ -1,6 +1,6 @@
 import { parseAst } from 'rolldown/parseAst'
 import { describe, expect, it } from 'vitest'
-import { NOT_USER_KEY_KINDS, USER_KEY_KINDS } from '../lib/tabMemory.ts'
+import { NOT_USER_KEY_KINDS, USER_KEY_KINDS, USER_LOCAL_KEY_KINDS } from '../lib/tabMemory.ts'
 import { inertBreaks } from './inertBreaks.ts'
 
 // 画面のコードの書き方の決まりを、機械で確かめるテスト。
@@ -315,12 +315,12 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
         kinds.add(match[1])
       }
     }
-    const listed = new Set<string>([...USER_KEY_KINDS, ...Object.keys(NOT_USER_KEY_KINDS)])
+    const listed = new Set<string>([...USER_KEY_KINDS, ...USER_LOCAL_KEY_KINDS, ...Object.keys(NOT_USER_KEY_KINDS)])
     const missing = [...kinds].filter((k) => !listed.has(k))
-    expect(missing, 'lib/tabMemory.ts の USER_KEY_KINDS か NOT_USER_KEY_KINDS に足す').toEqual([])
+    expect(missing, 'lib/tabMemory.ts の USER_KEY_KINDS・USER_LOCAL_KEY_KINDS か NOT_USER_KEY_KINDS に足す').toEqual([])
   })
 
-  it('sessionStorage に書く lib の関数は、ログアウトした人の分を書かない（関数ごとに isClosed で止める）', () => {
+  it('sessionStorage・localStorage に書く lib の関数は、ログアウトした人の分を書かない（関数ごとに isClosed で止める）', () => {
     // isClosed で止めなくてよい関数は、理由と一緒にここに書く（「ファイル名:関数名」）。
     const allowed: Record<string, string> = {
       'invite.ts:markAutoJoin': 'ログイン・登録に成功した直後に、その人の印を置く（ログアウトした人の古い画面からは呼ばれない）',
@@ -329,6 +329,11 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
         'ログインしていない人の S-03 の出し方の覚え（誰のものでもない。中身はリンクの文字と切れ方だけ。tabMemory.ts の NOT_USER_KEY_KINDS「invite-expired」）',
       'tabGuard.ts:writeWritten': '書いたときの回数の表。書く部品が、止める確かめを通って書けたあとにだけ呼ぶ（noteWritten）',
       'messageDrafts.ts:storeEntries': 'writeMessageDraft（isClosed で止めている）と forgetMessageDrafts（消すだけ）の中から呼ぶ',
+      'emojiMemory.ts:write': 'noteEmojiUsed・writeEmojiTone（どちらも canWrite の isClosed で止めている）の中からだけ呼ぶ',
+      'lastPlace.ts:forgetWorkspace': '最後に開いていた場所。書いた中身ではないので、ログアウトでは消さない（tabMemory.ts の NOT_USER_KEY_KINDS「last-place」）',
+      'lastPlace.ts:rememberPlace': '同じく、最後に開いていた場所',
+      'uploadCancels.ts:writeEntry': '取り消しの合言葉。ログアウトでは消さない（tabMemory.ts の NOT_USER_KEY_KINDS「upload-cancels」）',
+      'tabMemory.ts:announceLogout': 'この仕組み自身が使う、ログアウトした回数を増やすだけ',
       'attachmentUploads.ts:forgetAttachmentDrafts': '消すだけ（古い入れ物を除いた残りを書き直す。新しく足すことはない）',
     }
     const missing: string[] = []
@@ -339,7 +344,7 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
       const starts = [...text.matchAll(/function (\w+)\(/g)]
       starts.forEach((start, i) => {
         const body = text.slice(start.index, starts[i + 1]?.index ?? text.length)
-        if (!/sessionStorage\.setItem\(/.test(body)) {
+        if (!/(?:session|local)Storage\.setItem\(/.test(body)) {
           return
         }
         const name = `${file}:${start[1]}`

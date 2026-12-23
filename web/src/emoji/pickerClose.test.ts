@@ -3,10 +3,11 @@ import { refocusAfterOutsidePress } from './pickerClose.ts'
 
 // refocusAfterOutsidePress の単体テスト（画面設計書「絵文字を選ぶ部品」・機能定義書 F-17「押したものが消えるとき」）。
 // 部品の外を押して閉じたあと、押す操作が終わってから、フォーカスがどこにもないときだけ refocus を呼ぶ。
-// マウスは pointerup のあと、指（touch）は click のあとに見る。pointercancel（スクロールになった）ときは見張りをやめる。
+// refocus には、指のスクロール・なぞり・長押しだったかを渡す（Q-608）。
+// マウスは pointerup のあと、指（touch）は click のあとに見る。pointercancel（スクロールになった）ときは、指を離したあとに見る（Q-542）。
 
 // jsdom に PointerEvent がないことがあるので、ふつうの Event に pointerType を足して作る。
-function pointer(type: 'pointerup' | 'pointercancel', pointerType: string): void {
+function pointer(type: 'pointerdown' | 'pointerup' | 'pointercancel', pointerType: string): void {
   const e = new Event(type, { bubbles: true })
   Object.defineProperty(e, 'pointerType', { value: pointerType })
   document.body.dispatchEvent(e)
@@ -24,8 +25,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  // 見張りが残らないように、10 秒進めて全部やめさせる。
-  vi.advanceTimersByTime(11000)
+  // 見張りが残らないように、次の押しを起こして全部やめさせる。
+  vi.advanceTimersByTime(2000)
+  pointer('pointerdown', 'mouse')
   vi.useRealTimers()
   other?.remove()
   ;(document.activeElement as HTMLElement | null)?.blur()
@@ -89,6 +91,102 @@ describe('refocusAfterOutsidePress', () => {
     refocusAfterOutsidePress(refocus)
 
     pointer('pointercancel', 'touch')
+    pointer('pointerup', 'mouse')
+    click()
+    vi.advanceTimersByTime(20)
+    expect(refocus).not.toHaveBeenCalled()
+  })
+
+  it.each(['touchend', 'touchcancel', 'dragend'])('pointercancel のあと、指・マウスを離したら（%s）、フォーカスが body なら 1 回だけ呼ぶ（Q-542）', (end) => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    pointer('pointercancel', 'touch')
+    vi.advanceTimersByTime(3000)
+    expect(refocus).not.toHaveBeenCalled()
+    document.body.dispatchEvent(new Event(end, { bubbles: true }))
+    document.body.dispatchEvent(new Event(end, { bubbles: true }))
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['touchend', 'dragend'])('押したリンクが、途中で画面から消えた：消えたリンクに届く合図（%s）で、1 回だけ呼ぶ', (end) => {
+    const refocus = vi.fn()
+    const link = document.createElement('a')
+    const inside = document.createElement('span')
+    link.append(inside)
+    document.body.append(link)
+    const onDown = () => refocusAfterOutsidePress(refocus)
+    document.addEventListener('pointerdown', onDown, { capture: true, once: true })
+    inside.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    pointer('pointercancel', 'touch')
+    link.remove()
+    link.dispatchEvent(new Event(end, { bubbles: true }))
+    link.dispatchEvent(new Event(end, { bubbles: true }))
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  // 指の操作の種類ごとに、refocus へ渡す値（true なら、呼ぶ側は欄ではなくボタンへ戻す）。
+  const GESTURES: [string, boolean, () => void][] = [
+    ['マウスで押す', false, () => pointer('pointerup', 'mouse')],
+    ['マウスで長く押す', false, () => (vi.advanceTimersByTime(3000), pointer('pointerup', 'mouse'))],
+    ['マウスで引きずる', false, () => (pointer('pointercancel', 'mouse'), document.body.dispatchEvent(new Event('dragend', { bubbles: true })))],
+    ['指で軽く押す', false, () => (vi.advanceTimersByTime(499), pointer('pointerup', 'touch'), click())],
+    ['指で 0.5 秒押して、click も来る', true, () => (vi.advanceTimersByTime(500), pointer('pointerup', 'touch'), click())],
+    ['指で長押しして、click が来ない', true, () => (vi.advanceTimersByTime(800), pointer('pointerup', 'touch'))],
+    ['指でなぞって離す（click が来ない）', true, () => pointer('pointerup', 'touch')],
+    ['指でスクロールする', true, () => (pointer('pointercancel', 'touch'), document.body.dispatchEvent(new Event('touchend', { bubbles: true })))],
+    ['ペンでスクロールする', true, () => (pointer('pointercancel', 'pen'), document.body.dispatchEvent(new Event('touchend', { bubbles: true })))],
+  ]
+  it.each(GESTURES)('%s：スクロール・なぞり・長押しかを %s と渡す（Q-608）', (_name, gesture, act) => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+    act()
+    vi.advanceTimersByTime(1000)
+    expect(refocus).toHaveBeenCalledTimes(1)
+    expect(refocus).toHaveBeenCalledWith(gesture)
+  })
+
+  it('スクロールの指を離したとき、フォーカスがほかにあれば呼ばない', () => {
+    const refocus = vi.fn()
+    focusSomewhere()
+    refocusAfterOutsidePress(refocus)
+
+    pointer('pointercancel', 'touch')
+    document.body.dispatchEvent(new Event('touchend', { bubbles: true }))
+    vi.advanceTimersByTime(0)
+    expect(refocus).not.toHaveBeenCalled()
+  })
+
+  it('指を動かして離した（click が来ない）ときは、1 秒後に見て呼ぶ', () => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    pointer('pointerup', 'touch')
+    vi.advanceTimersByTime(999)
+    expect(refocus).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('10 秒より長く押してから離しても呼ぶ', () => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    vi.advanceTimersByTime(15000)
+    pointer('pointerup', 'mouse')
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('終わりに気づけないまま次に押したら、前の押しの見張りは呼ばない（今の押しは「次」に数えない）', () => {
+    const refocus = vi.fn()
+    pointer('pointerdown', 'mouse')
+    refocusAfterOutsidePress(refocus)
+    vi.advanceTimersByTime(0)
+
+    pointer('pointerdown', 'mouse')
     pointer('pointerup', 'mouse')
     click()
     vi.advanceTimersByTime(20)

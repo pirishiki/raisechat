@@ -1,3 +1,5 @@
+import { LONG_PRESS_MS } from '../lib/longPress.ts'
+
 // 絵文字を選ぶ部品を閉じた理由（画面設計書の「絵文字を選ぶ部品」）。呼ぶ側は、理由でフォーカスの行き先を決める。
 //   esc     … Esc を押した（開いたボタン・入力欄へ戻す）
 //   outside … 部品の外を押した（押した場所がフォーカスを取らなかったときだけ戻す）
@@ -11,27 +13,77 @@ export type PickerCloseReason = 'esc' | 'outside' | 'blur' | 'move'
 // 操作の終わりを待つ。順番は、マウスでは pointerdown → mousedown → pointerup → click、
 // 指では pointerdown → pointerup → mousedown → click なので、
 // マウスは pointerup のあと、指は click のあとに見る（指で pointerup のあとに戻すと、入力欄なら画面のキーボードが一瞬出る）。
-// 動かして離した（click が来ない）・画面のスクロールになった（pointercancel）ときは、見張りをやめる。
+// 指を動かして離した（click が来ない）ときは、離して 1 秒後に見る。画面のスクロール・引きずりになった（pointercancel）ときは、
+// 指を離した（touchend）・引きずり終わった（dragend）あとに見る。見ないと、フォーカスがどこにもないまま残る（Q-542）。
+// 終わりに気づけなかった（ウィンドウの外で離した、など）ときは、次に押したときに見張りをやめる。
 // refocus は、戻す処理（開いたボタンが消えていたときの行き先も、呼ぶ側が決める）。
-export function refocusAfterOutsidePress(refocus: () => void): void {
+// byGesture は、指（ペン）のスクロール・なぞり・長押しだったとき true。文を打つ欄へ戻すと画面のキーボードが出て一覧を隠すので、
+// 呼ぶ側は、欄ではなく開いたボタンへ戻す（Q-608）。
+export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void): void {
+  const startedAt = performance.now()
+  let byGesture = false
   // 押す操作が終わったあとに見る。押した場所がフォーカスを取っていれば（入力欄・ボタン）、何もしない。
   const check = () => {
     const active = document.activeElement
     if (active === null || active === document.body) {
-      refocus()
+      refocus(byGesture)
     }
   }
+  // 押した相手と、その外側の要素。スクロールの途中で画面から消えると、指を離した合図（touchend）・引きずり終わった合図（dragend。
+  // 引きずったリンクに届く）は、消えた要素の中だけに届き、document には来ない。
+  const pressed = (window.event?.composedPath() ?? []).filter((el) => el instanceof Element)
+  const endings = ['touchend', 'touchcancel', 'dragend'] as const
+  let watching = true
   const stop = () => {
+    watching = false
     document.removeEventListener('pointerup', onPointerUp, true)
     document.removeEventListener('click', onClick, true)
-    document.removeEventListener('pointercancel', stop, true)
+    document.removeEventListener('pointercancel', onCancel, true)
+    document.removeEventListener('pointerdown', onNextPress, true)
+    endings.forEach((type) => {
+      document.removeEventListener(type, onEnd, true)
+      pressed.forEach((el) => el.removeEventListener(type, onEnd, true))
+    })
   }
   function onPointerUp(e: PointerEvent) {
-    if (e.pointerType === 'mouse') {
+    const mouse = e.pointerType === 'mouse'
+    if (mouse) {
       window.setTimeout(check, 0)
+    } else if (performance.now() - startedAt >= LONG_PRESS_MS) {
+      // 長押し（ブラウザによっては、離したあとに click も来る）。
+      byGesture = true
     }
-    // 離したあと、click は すぐ来る（指でも 1 秒はかからない）。来なければ（動かして離した）やめる。
-    window.setTimeout(stop, 1000)
+    // 離したあと、click は すぐ来る（指でも 1 秒はかからない）。来なければ（動かして離した）、そこで見て、やめる。
+    window.setTimeout(() => {
+      if (watching) {
+        stop()
+        if (!mouse) {
+          byGesture = true
+          check()
+        }
+      }
+    }, 1000)
+  }
+  // スクロール・引きずりになった。このあと pointerup・click は来ないので、指・マウスを離すのを待つ。
+  function onCancel(e: PointerEvent) {
+    byGesture = e.pointerType !== 'mouse'
+    document.removeEventListener('pointerup', onPointerUp, true)
+    document.removeEventListener('click', onClick, true)
+    for (const type of endings) {
+      // 外を押して閉じる処理ではない：もう閉じたあとで、指・マウスを離すのを待つだけ
+      document.addEventListener(type, onEnd, true)
+      pressed.forEach((el) => el.addEventListener(type, onEnd, true))
+    }
+  }
+  function onEnd() {
+    stop()
+    window.setTimeout(check, 0)
+  }
+  // 次に押した（同じ操作の 2 本目の指は数えない）。前の押しの見張りは終わり。
+  function onNextPress(e: PointerEvent) {
+    if (e.isPrimary !== false) {
+      stop()
+    }
   }
   function onClick() {
     stop()
@@ -40,7 +92,12 @@ export function refocusAfterOutsidePress(refocus: () => void): void {
   // 外を押して閉じる処理ではない：閉じたあと、押す操作の終わりを待ってフォーカスを戻すだけ（閉じるのは共通の部品 lib/outsidePress.ts）
   document.addEventListener('pointerup', onPointerUp, true)
   document.addEventListener('click', onClick, true)
-  document.addEventListener('pointercancel', stop, true)
-  // 離したことに気づけなかった（ウィンドウの外で離した）ときも、残り続けないように、10 秒でやめる。
-  window.setTimeout(stop, 10000)
+  document.addEventListener('pointercancel', onCancel, true)
+  // 今の押し（pointerdown）を配り終えてから足す（今の押しを「次の押し」と数えない）。
+  window.setTimeout(() => {
+    if (watching) {
+      // 外を押して閉じる処理ではない：前の押しの見張りをやめるだけ
+      document.addEventListener('pointerdown', onNextPress, true)
+    }
+  }, 0)
 }
