@@ -24,6 +24,17 @@ import { installFrameSize, removeFrameSize } from './frameSize.ts'
 // テストの間ずっと、窓の後ろが止まっているか・閉じたあとに inert が残っていないかも見張る（中身は inertWatch.ts）。
 installInertRules()
 
+// タブどうしの連絡の線（BroadcastChannel）の名前を、テストのファイルごとに分ける。
+// Node の本物の線は、同じプロセスの別スレッドにも届く。並べて動かしている別のファイルの「見られている」（notify/tabWatch.ts）が
+// 届くと、「ほかのタブが見られている」と読まれて通知が出ず、「通知を押した」のテストが混んだときだけ落ちていた（2026-12-23）。
+const RealBroadcastChannel = globalThis.BroadcastChannel
+const channelSuffix = `#${crypto.randomUUID()}`
+globalThis.BroadcastChannel = class extends RealBroadcastChannel {
+  constructor(name: string) {
+    super(name + channelSuffix)
+  }
+}
+
 // テストごとに、WebSocket（つなぎっぱなしの通信）を偽物に置き換える。
 // 置き換えないと、テストの環境が、本当にどこかへつなごうとする。
 beforeEach(() => {
