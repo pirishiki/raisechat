@@ -580,6 +580,17 @@ describe('同じ形のほかの画面（Q-548）', () => {
     expect(id).toHaveValue('taro2')
   })
 
+  it('招待リンク：開いたあとに覚えられなくなったら、押したときに「覚えておけません」を出す', async () => {
+    const user = userEvent.setup()
+    start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [] }) })
+    await openPage(CHANNEL)
+    const invites = () => within(screen.getByRole('region', { name: '招待リンク' }))
+    expect(invites().queryByText(/覚えておけません/)).toBeNull()
+    breakStorage()
+    await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
+    expect(await invites().findByText(/覚えておけません/)).toBeInTheDocument()
+  })
+
   it('招待リンク：結果が分からないまま入り直して押し直しても、同じ合言葉で送る（2 本作らない。Q-600）', async () => {
     const user = userEvent.setup()
     const s = start('POST /api/workspaces/3/invites', {

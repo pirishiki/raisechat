@@ -39,11 +39,11 @@ export function readTab(name: string): string | null {
 
 // 書く。sessionStorage に書けたら true、ページの中にしか覚えられなかったら false。
 // survivesLogout：ログアウトしても消さないもの（結果の分からない「作る」の合言葉。createKeys.ts・Q-600）。
-// ログアウトのあとに届いた応答でも書き直し、「書いたときの回数」は付けない。
+// 「書いたときの回数」は付けない。
 export function writeTab(userId: number, name: string, raw: string, { survivesLogout = false } = {}): boolean {
   // ログアウトして消した人の分は、書かない（遅れた処理で、消したものを生き返らせない。Q-67・tabGuard.ts）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
-  if (!survivesLogout && isClosed(userId)) {
+  if (isClosed(userId)) {
     return true
   }
   // 本体と、「書いたときのログアウトの回数」（ほかのタブでログアウトしたら、その前に書いた分だけ消す。Q-73）の、
