@@ -185,12 +185,10 @@ describe('機械の検査：K10 の作りの決まり', () => {
   })
 
   it('知らせの読み上げの場所（role="status"）は、知らせの出入りの条件の外に置く（いつも DOM にある。K10）', () => {
-    const text = code('./messages/MessagePane.tsx')
-    // 知らせの文字列を出す所の近くに role="status" がある
-    expect(text).toContain('新しいメッセージ ↓')
-    const at = text.indexOf('新しいメッセージ ↓')
-    const near = text.slice(Math.max(0, at - 1200), at + 400)
-    expect(near).toMatch(/role="status"/)
+    // 画面は、知らせの部品（NewNotice）を条件なしで置く。
+    expect(code('./messages/MessagePane.tsx')).toMatch(/\n {6}<NewNotice\n/)
+    // 部品の中では、入れ物のすぐ下に、丸の出入りの条件より先に role="status" を置く。
+    expect(code('./messages/NewNotice.tsx')).toMatch(/className="msg-new-wrap"[^>]*>\s*(\{\s*\}\s*)?<p role="status"/)
   })
 })
 
@@ -510,6 +508,46 @@ describe('知らせが消える時のフォーカス・2 回押し', () => {
     await arriveOwnOtherTab(w, nextSeq())
     await waitFor(() => expect(noticeBtn(f)).toBeNull())
     expect(f.frame).toHaveFocus()
+  })
+
+  it('枠が 60px より低い間は、知らせを画面から外す。フォーカスは枠へ移り、60px に戻れば、また出る（L-109・R11） /B8', async () => {
+    const { w, f } = await openMain(80)
+    await startReading(f, 300)
+    await arriveOther(w, nextSeq())
+    ;(noticeBtn(f) as HTMLElement).focus()
+    f.setClientHeight(59)
+    fireResize()
+    await waitFor(() => expect(noticeBtn(f)).toBeNull())
+    expect(statusAfter(f)?.textContent).toBe('')
+    expect(f.frame).toHaveFocus()
+    f.setClientHeight(60)
+    fireResize()
+    await waitFor(() => expect(noticeBtn(f)).not.toBeNull())
+  })
+
+  it('丸の上で回したホイールは、回した分だけ枠を動かす。元の動きは止める（2 倍動かさない）。Ctrl を押しながらなら触らない（L-109・R12）', async () => {
+    const { w, f } = await openMain(80)
+    await startReading(f, 300)
+    await arriveOther(w, nextSeq())
+    const btn = noticeBtn(f) as HTMLElement
+    // 単位は、px・行（1 行 16px）・画面（枠の高さ 500px）。
+    for (const [deltaY, deltaMode, moved] of [[-100, 0, 100], [-3, 1, 48], [-1, 2, 500]]) {
+      const before = f.fromBottom()
+      expect(fireEvent.wheel(btn, { deltaY, deltaMode })).toBe(false)
+      expect(f.fromBottom() - before).toBe(moved)
+    }
+    const before = f.fromBottom()
+    // 拡大・横の動き・履歴の移動には触らない。
+    for (const key of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) {
+      expect(fireEvent.wheel(btn, { deltaY: -100, [key]: true })).toBe(true)
+    }
+    // 横だけなら、動かさないが止める。止められない（もうブラウザーが動かしている）なら、重ねて動かさない。
+    expect(fireEvent.wheel(btn, { deltaX: 50, deltaY: 0 })).toBe(false)
+    fireEvent.wheel(btn, { deltaY: -100, cancelable: false })
+    expect(f.fromBottom()).toBe(before)
+    // 動かした先で保つ（あとの置き直しで、元の場所へ戻らない）。
+    await settleFor(700)
+    expect(f.fromBottom()).toBe(before)
   })
 
   it('同じ描き直しの前に 2 回押しても、一番下へ書くのは 1 回・行は二重に描かれない', async () => {
