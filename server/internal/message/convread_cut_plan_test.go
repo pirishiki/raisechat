@@ -212,7 +212,7 @@ func ccCheck(t *testing.T, pool *pgxpool.Pool, svc *Service, tr *crTracer, d ccD
 	}
 	first := 5 // DB は、はじめの 5 回は必ず立て直す
 	if d.churn {
-		first = 60 // 小さかったときの安い見積もりとくらべるので、落ち着くまでに、もう何十回か立て直す（測ると、多くて 47 回目まで。接続 1 本につき 1 度だけ）
+		first = 60 // 小さかったときの安い見積もりとくらべるので、落ち着くまでに、もう何十回か立て直す（測ると、多くて 47 回目まで。DB 設計書 5.7。接続 1 本につき 1 度だけ）
 	}
 	reused5, rebuilt5 := read(first)
 	reused, rebuilt := read(7)

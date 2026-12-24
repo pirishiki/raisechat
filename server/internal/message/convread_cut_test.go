@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -619,31 +618,66 @@ func TestConvReadCutAspects(t *testing.T) {
 			}
 			wg.Wait()
 		}},
-		{"C3", func(t *testing.T) { // 定期的な処理：送る前の添付の片づけを、読みと並べて動かす
-			for range 20 {
-				w.exec(`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height, ready, created_at)
-				        VALUES ($1, $2, 'image', 'image/png', 10, 'a/' || replace(gen_random_uuid()::text, '-', ''), 'p.png', 6, 4, true, now() - interval '25 hours')`, s.public, s.member)
+		{"C3", func(t *testing.T) { // 定期的な処理：送る前の添付の片づけが、行を消している途中（まだ確定していない）に読む
+			atcLockQueue(t, e.pool)
+			// 自分の 20 件だけを「100 年前」にして、90 年より古いものを片づける（ほかのテストの添付は消さない）。
+			prefix := "a/cut-" + tKey() + "-"
+			w.exec(`INSERT INTO attachments (conversation_id, uploader_id, kind, content_type, size_bytes, object_key, file_name, width, height, ready, created_at)
+			        SELECT $1, $2, 'image', 'image/png', 10, $3 || g, 'p.png', 6, 4, true, now() - interval '100 years' FROM generate_series(1, 20) g`, s.public, s.member, prefix)
+			// 消した添付の名前は、同じ文の中で待ち行列に入る。その 1 つを先に入れて確定しないでおくと、片づけは文の途中で待つ。
+			hold, err := e.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
 			}
-			var wg sync.WaitGroup
-			wg.Go(func() {
-				if _, err := e.svc.CleanupUnsent(ctx, 24*time.Hour); err != nil {
-					t.Error(err)
-				}
-			})
+			defer func() { _ = hold.Rollback(ctx) }()
+			if _, err := hold.Exec(ctx, `INSERT INTO file_deletions (object_key) VALUES ($1)`, prefix+"10"); err != nil {
+				t.Fatal(err)
+			}
+			var holder int32
+			if err := hold.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+				t.Fatal(err)
+			}
+			cleaned := make(chan error, 1)
+			go func() {
+				_, err := e.svc.CleanupUnsent(ctx, 90*365*24*time.Hour)
+				cleaned <- err
+			}()
+			unreadWaitSeen(t, e.pool, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid))`, holder)
 			for _, a := range asks {
-				same(t, "片づけと同時", e.svc, a)
+				same(t, "片づけの途中", e.svc, a)
 			}
-			wg.Wait()
-			if left := w.one(`SELECT count(*) FROM attachments WHERE conversation_id = $1 AND message_id IS NULL AND created_at < now() - interval '24 hours'`, s.public); left != 0 {
+			select {
+			case err := <-cleaned:
+				t.Errorf("読んでいる間に、片づけが終わっていた: %v", err)
+			default:
+			}
+			if err := hold.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-cleaned:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-testwait.After():
+				t.Fatal("待つ相手がいなくなったのに、片づけが終わらない")
+			}
+			if left := w.one(`SELECT count(*) FROM attachments WHERE starts_with(object_key, $1)`, prefix); left != 0 {
 				t.Errorf("片づけたはずの添付が %d 個残っている", left)
+			}
+			for _, a := range asks {
+				same(t, "片づけのあと", e.svc, a)
 			}
 		}},
 		{"C4", func(t *testing.T) { // 遅れ：接続が空くのを待ってから読む
-			svc := NewService(crPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1 }))
+			tr := &crTracer{started: make(chan struct{}, 1)}
+			svc := NewService(crPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1; cfg.ConnConfig.Tracer = tr }))
 			held, err := svc.pool.Acquire(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer held.Release()
+			<-tr.started // 上の Acquire の分
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -652,9 +686,9 @@ func TestConvReadCutAspects(t *testing.T) {
 				}
 			}()
 			select {
-			case <-done:
-				t.Error("接続がないのに読めた")
-			case <-time.After(50 * time.Millisecond):
+			case <-tr.started: // 読みが、接続をもらいに行った（ただ 1 本の接続は、まだこちらが持っている）
+			case <-testwait.After():
+				t.Fatal("接続を取りに行かない")
 			}
 			held.Release()
 			select {
@@ -892,9 +926,9 @@ func TestConvReadCutTimeline(t *testing.T) {
 	})
 	run("T6", func(t *testing.T, w *convShapeW) { // 読んでいる横で、親と返信が増えて消える：出る削除済みの行には、いつも返信が 1 件以上ある
 		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
 		var wg sync.WaitGroup
-		var reads atomic.Int64
+		defer func() { cancel(); wg.Wait() }() // 途中で落ちても、書く側が終わってから抜ける
+		read := make(chan struct{})            // 1 回読み終わるたびの合図（書く側が待っているときだけ渡る）
 		seen := 0
 		wg.Go(func() {
 			defer cancel()
@@ -902,8 +936,12 @@ func TestConvReadCutTimeline(t *testing.T) {
 				id := w.send(w.other, "親")
 				r := w.reply(w.owner, id, "返信")
 				w.del(id)
-				for was := reads.Load(); reads.Load() < was+2 && ctx.Err() == nil; { // この状態を、読む側が必ず見る
-					time.Sleep(time.Millisecond)
+				for range 2 { // この状態を、読む側が必ず見る（1 回目は、消す前に始まった読みかもしれない）
+					select {
+					case <-read:
+					case <-ctx.Done():
+						return
+					}
 				}
 				w.del(r)
 			}
@@ -921,7 +959,10 @@ func TestConvReadCutTimeline(t *testing.T) {
 					t.Fatalf("返信のない削除済みの行が出た: %+v", m)
 				}
 			}
-			reads.Add(1)
+			select {
+			case read <- struct{}{}:
+			default:
+			}
 		}
 		wg.Wait()
 		if seen < 40 {
