@@ -1605,7 +1605,22 @@ async function fireThread(ctx: Ctx, event: EventId): Promise<Probe> {
 
 // ---- 計る ----
 
-export type Pos = { id: number; top: number } | null
+export type Pos = { id: number; top: number; text: number | null; deleted: boolean } | null
+
+// 行の中の、読んでいる文（本文・編集の欄・「削除されました」）。
+const readingTextOf = (el: HTMLElement) => el.querySelector<HTMLElement>('.msg-body, .msg-edit, .msg-deleted')
+const posOf = (f: FakeFrame, id: number, el: HTMLElement): NonNullable<Pos> => {
+  const text = readingTextOf(el)
+  return { id, top: f.topOf(el), text: text === null ? null : f.topOf(text), deleted: text?.matches('.msg-deleted') === true }
+}
+
+// 見ている物が、何 px 動いたか。行の上の端ではなく、文の位置で見る（L-114）。
+// 行の「頭」（日付の線・名前の行など）は隣の行しだいで出入りするので、行の上の端が同じでも、文は動いていることがある。
+// 文が「削除されました」に変わったときだけは、文が別の物なので、行の上の端で見る。
+export function movedOf(f: FakeFrame, el: HTMLElement, base: NonNullable<Pos>): number {
+  const now = posOf(f, base.id, el)
+  return now.text === null || base.text === null || now.deleted !== base.deleted ? now.top - base.top : now.text - base.text
+}
 
 // 見ている物：窓の中にある行の、上から数えて最初のもの。
 export function pickProbe(f: FakeFrame, ids: number[] = mainIds(), lookup: (id: number) => HTMLElement | null = queryMainRow): Pos {
@@ -1617,7 +1632,7 @@ export function pickProbe(f: FakeFrame, ids: number[] = mainIds(), lookup: (id: 
     }
     const top = f.topOf(el)
     if (top < 0 && top + el.getBoundingClientRect().height > 0) {
-      return { id, top }
+      return posOf(f, id, el)
     }
   }
   for (const id of ids) {
@@ -1627,7 +1642,7 @@ export function pickProbe(f: FakeFrame, ids: number[] = mainIds(), lookup: (id: 
     }
     const top = f.topOf(el)
     if (top >= 0 && top < f.frame.clientHeight - 40) {
-      return { id, top }
+      return posOf(f, id, el)
     }
   }
   return null
@@ -1882,10 +1897,10 @@ async function checkPhase(ctx: Ctx, ph: Phase, probe: Probe, snap: Snap, announc
       const gone = el === null && (ctx.event === 'E5' || ctx.event === 'E19')
       if (!gone) {
         expect(el, at(`C4 見ていた行 ${base.id} が残っている`)).not.toBeNull()
-        const now = fr.topOf(el as HTMLElement)
+        const moved = movedOf(fr, el as HTMLElement, base)
         // L-75：人が動かしている最中に、見ている所より下で起きた変化の分は、動いてよい（中身の高さが変わった分まで）。
         const allow = ctx.state === 'S21' || ctx.state === 'S5c' ? Math.abs(fr.scrollHeight() - snap.scrollHeight) + Math.abs(fr.frame.clientHeight - snap.clientHeight) + 1 : 1
-        expect(Math.abs(now - base.top), at(`C4 見ている物が動かない（前 ${base.top}・今 ${now}）`)).toBeLessThan(allow)
+        expect(Math.abs(moved), at(`C4 見ている物が動かない（前 ${base.text ?? base.top}・動き ${moved}）`)).toBeLessThan(allow)
       }
     }
   }
