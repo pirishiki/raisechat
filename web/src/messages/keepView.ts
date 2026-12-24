@@ -13,7 +13,9 @@ import {
   TIMER_MIN_MS,
   TOP_ROUND_PX,
   atBottom,
-  distOf,
+  movedBy,
+  pointsOf,
+  type Point,
   fromBottom,
   fromTop,
   isShown,
@@ -51,11 +53,12 @@ export type KeepViewDeps = {
 
 export type KeepView = ReturnType<typeof createKeepView>
 
-// 覚えた 1 つの要素と、そのときの枠の上の端からの距離。
-type Mark = { el: Element; dist: number }
+// 覚えた 1 つの要素と、場所を計る点。
+type Mark = { el: Element; points: Point[] }
 
 type Rec = {
   part: Mark | null
+  text: Mark | null // 部品が入っている行の、本文の始まり（本文が作り直されて、部品がなくなった時に使う）
   next: Mark | null
   prev: Mark | null
   // 覚えた時の scrollTop（書いたら読み返した値に取り直す＝N18）。
@@ -262,8 +265,26 @@ export function createKeepView(deps: KeepViewDeps) {
     bump()
   }
 
-  function markOf(el: Element | null): Mark | null {
-    return el === null ? null : { el, dist: distOf(frame, el) }
+  // shift：いまの場所が、保ちたい場所からずれている分。距離は、いつも保ちたい場所の値で持つ。
+  function markOf(el: Element | null, shift = 0): Mark | null {
+    return el === null ? null : { el, points: pointsOf(frame, el).map((p) => ({ ...p, dist: p.dist - shift })) }
+  }
+
+  // 部品が入っている行と、その本文の始まりの点（Q-628）。
+  // 本文は、編集されるたびに別の要素に作り直される（MessageBody の key）。読んでいた部品はなくなるが、文は同じ行に残っている。
+  // 本文がもう枠の上へ通りすぎていて、その下（リアクションなど）を見ている時は、覚えない（すぐ下の行を保つ）。
+  function textOf(part: Element, shift = 0): Mark | null {
+    const row = rowCandidates(body).find((r) => r.contains(part))
+    const mark = markOf(row ?? null, shift)
+    const text = mark === null ? null : { el: mark.el, points: mark.points.filter((p) => p.role === '.msg-body') }
+    return text !== null && textReaches(text) ? text : null
+  }
+
+  // 始まりを保ちたい所に置いた時に、本文の終わりが、枠の上の端より下にあるか。覚える時と使う時の両方で見る。
+  // 短く直されて、読んでいた所が文の外になったら、すぐ下の行を保つ（始まりを保つと、見えている下の行が大きく上へ動くため）。
+  function textReaches({ el, points }: Mark): boolean {
+    const text = el.querySelector('.msg-body')
+    return text !== null && isShown(text) && points.length > 0 && points[0].dist + text.getBoundingClientRect().height > 0
   }
 
   // 部品の前後の行（部品が入っている行の、前と次の見える行）。
@@ -283,6 +304,7 @@ export function createKeepView(deps: KeepViewDeps) {
     const nb = part === null ? { next: null, prev: null } : neighbors(part)
     rec = {
       part: markOf(part),
+      text: part === null ? null : textOf(part),
       next: markOf(nb.next),
       prev: markOf(nb.prev),
       base: readTop(frame),
@@ -290,6 +312,23 @@ export function createKeepView(deps: KeepViewDeps) {
       kept,
       pushed: false,
     }
+  }
+
+  // 保っている部品はそのままで、ほかの点と前後の行を、今の並びで覚え直す（L-114）。
+  // 覚えた時のままだと、間が伸び縮みしたあと（名前の札が閉じた・文が伸びた）で、名前の行や部品が消えて次の点・次の行で
+  // 計る時に、伸び縮みした分だけ飛ぶ。いま計るのに使っている点の「保ちたい場所」は変えない（shift）。
+  // 変えると、1px 未満の残りが整えるたびに積もり、待っている間（書けない）の戻す分も消える。
+  function freshen() {
+    if (rec === null || rec.part === null || !isShown(rec.part.el)) {
+      return
+    }
+    const { el, points } = rec.part
+    const shift = movedBy(frame, el, points)
+    const nb = neighbors(el)
+    rec.part = markOf(el, shift)
+    rec.text = textOf(el, shift)
+    rec.next = markOf(nb.next, shift)
+    rec.prev = markOf(nb.prev, shift)
   }
 
   // 選び直し：一番下で（途中を出していないか、今ついていくなら）ついていく。そうでなければ今の部品を覚える。
@@ -420,18 +459,20 @@ export function createKeepView(deps: KeepViewDeps) {
       clampHit = true
     }
     if (!needRepick && rec !== null && canWrite()) {
-      const use = [rec.part, rec.next, rec.prev].find((m) => m !== null && isShown(m.el)) ?? null
+      const text = rec.text !== null && textReaches(rec.text) ? rec.text : null
+      const use = [rec.part, text, rec.next, rec.prev].find((m) => m !== null && isShown(m.el)) ?? null
       if (use === null) {
         needRepick = true
       } else {
-        const expected = use.dist + (rec.base - readTop(frame))
-        const dy = distOf(frame, use.el) - expected
+        const dy = movedBy(frame, use.el, use.points) - (rec.base - readTop(frame))
         if (Math.abs(dy) >= MIN_FIX_PX) {
           const read = writeScroll(readTop(frame) + dy)
           rec.base = read
-          const left = distOf(frame, use.el) - use.dist
-          if (Math.abs(left) >= MIN_FIX_PX) {
+          const left = movedBy(frame, use.el, use.points)
+          if (Math.abs(left) >= MIN_FIX_PX || atBottom(frame)) {
             // 端で止まって戻しきれなかった＝寄せられた：止まった所を新しい「見ている所」として覚え直す（Q-525）。
+            // 戻した先が一番下の 2px 以内だった時も同じに扱う：人が下へ動かしたのではないので、「ついていく」にしない
+            // （すると、隠していた新着を描いて既読にする）。
             clampHit = true
             needRepick = true
           } else {
@@ -458,6 +499,9 @@ export function createKeepView(deps: KeepViewDeps) {
     // 待ちの間（書けない）に寄せられた時も、寄せられた所で覚え直す（書ける時の「戻しきれなかった」と同じ結果。Q-525）。
     if (clampHit && !canWrite()) {
       needRepick = true
+    }
+    if (!needRepick) {
+      freshen()
     }
     // 5. 選び直し（待っている間は、人の scroll のたびに毎回）。寄せられた所で覚えていて、人が動かしたのでない選び直し
     //    （覚えた行が見えなくなった、など）は、寄せられたままとして選ぶ（Q-525）。
@@ -650,6 +694,14 @@ export function createKeepView(deps: KeepViewDeps) {
     settle()
     intoView(tallerThanFrame(whole) ? el : whole, 'nearest')
     noteOwnMove()
+    // 動かしたあとの場所を、新しい「見ている所」として覚え直す（L-114）。動かす前の場所のままだと、
+    // 次に中身が縮んで端に寄せられた時に、動かす前の場所へ戻してしまう。
+    // 枠が隠れている間（スマホの幅でスレッドを開いている、など）は覚え直さない：どこも 0 に見え、出た時に飛ぶため。
+    if (rec !== null && rec.part !== null && frame.clientHeight !== 0) {
+      const pushed = rec.pushed
+      remember(rec.part.el, rec.kept)
+      rec.pushed = pushed
+    }
     // 「ついていく」のまま一番下から離れたら「覚えている」にする。そうしないと、次の新着で画面が動き、知らせも出ない。
     // 上の intoView が動かなくても見る：先にブラウザーの focus が枠を動かしていることがあるため。
     if (following && !atBottom(frame)) {

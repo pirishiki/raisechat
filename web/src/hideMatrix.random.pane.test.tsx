@@ -51,6 +51,7 @@ import {
   freezeClock,
   installHooks,
   linesNow,
+  movedOf,
   pickProbe,
   placeFocus,
   refreshFrame,
@@ -415,8 +416,8 @@ describe('くり返し（K10）：出来事を乱数で並べて、守る決ま�
         if (pre !== null && full && !ctx.f.isHidden()) {
           const el = queryMainRow(pre.id)
           if (el !== null) {
-            const now = ctx.f.topOf(el)
-            expect(Math.abs(now - pre.top), `N6 見ている物（行 ${pre.id}）が動いた（前 ${pre.top}・今 ${now}。前：${preInfo}／今：一番下から ${ctx.f.fromBottom()}・高さ ${ctx.f.scrollHeight()}・描いた ${mainIds().length} 行・書き込み ${JSON.stringify(ctx.f.writes)}）：${where()}`).toBeLessThan(1)
+            const moved = movedOf(ctx.f, el, pre)
+            expect(Math.abs(moved), `N6 見ている物（行 ${pre.id}）が動いた（前 ${pre.text ?? pre.top}・動き ${moved}。前：${preInfo}／今：一番下から ${ctx.f.fromBottom()}・高さ ${ctx.f.scrollHeight()}・描いた ${mainIds().length} 行・書き込み ${JSON.stringify(ctx.f.writes)}）：${where()}`).toBeLessThan(1)
           }
         }
         return true
