@@ -833,7 +833,8 @@ const (
 
 // メッセージを読むときの列。どの読み方（本流・スレッド・1 つ・変わったもの・2 回目の送信）も、この並びで読む。
 // 返信の数と最後の返信の時刻は、親の行に書いておかず、読むたびに消されていない返信から数える（Q-113）。
-// 返信の行では、数は 0・時刻は空になる（返信に返信は付かない）。数えるのは、索引 messages_thread_idx の範囲だけ。
+// 返信の行では、数は 0・時刻は空になる（返信に返信は付かない）。1 行ずつ数えるので、返信を持つ親が
+// ごく少ない表では、DB が 1 行ごとに表を全部読むことがある（L-90 で直す。会話の列の読みは replyCountPartSQL でまとめて数える）。
 const (
 	messageColumns = `m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
 	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at,
