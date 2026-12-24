@@ -114,6 +114,11 @@ function isNone(el: Element): boolean {
 }
 
 function isOutOfFlow(el: Element): boolean {
+  // 操作のボタンの絵と名前（ActionLabel.tsx）は、ボタンの中で縦に積まれない（index.css で、片方は出さないか、浮かべる）。
+  // ボタンは、文字だけのボタンと同じく 1 つの葉として数える。
+  if (el.classList.contains('act-icon') || el.classList.contains('act-name')) {
+    return true
+  }
   const position = (el as HTMLElement).style?.position
   return position === 'absolute' || position === 'fixed'
 }

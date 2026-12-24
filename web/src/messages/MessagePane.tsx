@@ -76,8 +76,10 @@ import { useRealtime } from '../realtime/context.ts'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
+import { ActionLabel } from './ActionLabel.tsx'
 import { MessageBody } from './MessageBody.tsx'
 import { EditBox } from './MessageEditParts.tsx'
+import { NewNotice } from './NewNotice.tsx'
 import {
   deliver,
   ATTACHMENT_UNAVAILABLE_MESSAGE,
@@ -114,7 +116,7 @@ import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
 import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
-import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, rowCandidates } from '../lib/scrollFrame.ts'
+import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, moveByWheel, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
 
 // 一覧の最後の seq（削除済みの行もふくむ。0 件なら 0）。K10 の cut に使う（fixlist 2）。
@@ -460,6 +462,8 @@ export function MessagePane({
   const [viewVersion, setViewVersion] = useState(0)
   // 枠が隠れている（大きさ 0。スマホでスレッドを出している間など）。知らせのボタンを出さない（R6）。
   const [frameHidden, setFrameHidden] = useState(false)
+  // 枠が低くて、知らせの丸が入らない（スマホを横にしてキーボードを出した時など）。丸を画面から外す（NewNotice.tsx）。
+  const [frameLow, setFrameLow] = useState(false)
   // 一番下へ（K4）。枠がまだない間（開いた直後の読み込みの前）は、作った時に「ついていく」から始まるので何もしなくてよい。
   const followBottomRef = useRef((cause: Cause) => {
     keepViewRef.current?.followBottom(cause)
@@ -3051,6 +3055,7 @@ export function MessagePane({
         later?.()
       },
       onHidden: (hidden) => setFrameHidden(hidden),
+      onLow: (low) => setFrameLow(low),
     })
     keepViewRef.current = kv
     // 人の入力は枠の要素で受ける（本流とスレッドの列で別々。touchmove は動きを止めないよう passive）。
@@ -3597,11 +3602,30 @@ export function MessagePane({
       </li>
     ) : null
 
-  // 「新しいメッセージ ↓」を出すか：隠す間（cut がある）で、隠している後ろに削除済みでない行があり、枠が見えている。
+  // 「新しいメッセージ ↓」を出すか：隠す間（cut がある）で、隠している後ろに削除済みでない行があり、枠が見えていて、丸が入る高さがある。
   // {bottom} の頼みを待っている間は、もうすぐ一番下へ行くので出さない（fixlist 4）。
   // 捨てた知らせを読むのは、知らせた時と同じ一覧のまま、途中を出している間だけ（レビューの指摘 3）。
   const newerNoteShown = newerNote !== null && newerNote === flags.listGen && state.status === 'ready' && state.hasNewer
-  const showNewNotice = cutState !== null && !quietCut && !concealed && !frameHidden && messages !== null && hasHiddenReal(messages, cutState)
+  const showNewNotice = cutState !== null && !quietCut && !concealed && !frameHidden && !frameLow && messages !== null && hasHiddenReal(messages, cutState)
+
+  // 知らせの丸の上で回したホイールを、枠へ渡す。丸は枠の外の部品なので、Firefox と Safari では一覧が動かない。
+  // Chrome は自分でも動かすので、元の動きを止めてから動かす（2 倍動かさない）。
+  // Ctrl・Shift などを押しながら（拡大・横の動き・履歴の移動）には触らない。
+  function wheelOnNotice(e: WheelEvent) {
+    const frame = listRef.current
+    if (frame === null || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) {
+      return
+    }
+    // 横だけの動きも止める：続けて回す動きは、始まりを止めないと、続きを止められなくなるため。
+    e.preventDefault()
+    // 止められなかった（ブラウザーがもう動かし始めている）なら、任せる。
+    if (!e.defaultPrevented || e.deltaY === 0) {
+      return
+    }
+    // 人の操作として数えてから動かす（枠の上で回したときと同じ順番）。
+    keepViewRef.current?.onInput(e)
+    moveByWheel(frame, e)
+  }
 
   // 「最新のメッセージへ」（途中を出している間。入力欄・「参加する」のすぐ上。F-19）。
   const latestBox =
@@ -3679,7 +3703,7 @@ export function MessagePane({
               aria-expanded={picker?.messageId === message.id && picker.anchor.dataset.action === 'react'}
               onClick={(e) => openPicker(message.id, e.currentTarget)}
             >
-              リアクションを付ける
+              <ActionLabel kind="react">リアクションを付ける</ActionLabel>
             </button>
           )}
           {canThread && (
@@ -3692,22 +3716,22 @@ export function MessagePane({
                 onOpenThread(message.id, 'thread')
               }}
             >
-              スレッドで返信
+              <ActionLabel kind="thread">スレッドで返信</ActionLabel>
             </button>
           )}
           {canCopy && (
             <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message)}>
-              本文をコピー
+              <ActionLabel kind="copy">本文をコピー</ActionLabel>
             </button>
           )}
           {canEdit && (
             <button type="button" className="secondary" data-action="edit" onClick={() => startEdit(message)}>
-              編集
+              <ActionLabel kind="edit">編集</ActionLabel>
             </button>
           )}
           {canDelete && (
             <button type="button" className="secondary" data-action="delete" onClick={() => openDelete(message.id)}>
-              削除
+              <ActionLabel kind="delete">削除</ActionLabel>
             </button>
           )}
         </div>
@@ -4226,31 +4250,16 @@ export function MessagePane({
           {content}
         </div>
       </div>
-      {/*
-        「新しいメッセージ ↓」の知らせ（L-69・Q-486）：上を読んでいる間に一番下に足された、ほかの人の行を描かずに知らせる。
-        枠のすぐあと（入力欄の前）に、高さ 0 の入れ物を置き、ボタンは枠の下の端に重ねて浮かべる（会話の並びの大きさを変えない）。
-        読み上げの場所（role="status"）は文より先に置き、中身の文だけを出し入れする（出た時に 1 回読む）。
-        押した新しい分を、押したあとに動かしたのでやめた時の知らせも、ここで読む（Q-487）。
-      */}
-      <div className="msg-new-wrap">
-        <p role="status" className="visually-hidden">
-          {showNewNotice ? '新しいメッセージがあります。' : ''}
-          {newerNoteShown ? '読み込みをやめました。もう一度押せます' : ''}
-        </p>
-        {showNewNotice && (
-          <button
-            type="button"
-            className="msg-new-notice"
-            ref={newNoticeRef}
-            onClick={() => {
-              // 一番下へ行き、隠していた行を描く（人が押した＝press。待ちを解いてその場で書く）。
-              keepViewRef.current?.followBottom('press')
-            }}
-          >
-            新しいメッセージ ↓
-          </button>
-        )}
-      </div>
+      {/* 「新しいメッセージ ↓」の知らせ（L-69・Q-486）：上を読んでいる間に一番下に足された、ほかの人の行を描かずに知らせる。 */}
+      <NewNotice
+        shown={showNewNotice}
+        fits={!frameLow}
+        stopped={newerNoteShown}
+        buttonRef={newNoticeRef}
+        // 一番下へ行き、隠していた行を描く（人が押した＝press。待ちを解いてその場で書く）。
+        onPress={() => keepViewRef.current?.followBottom('press')}
+        onWheel={wheelOnNotice}
+      />
       {latestBox}
       {canWrite && !joined && (
         <JoinBox

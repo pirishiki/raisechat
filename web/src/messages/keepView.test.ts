@@ -1979,14 +1979,14 @@ describe('表 1 移る：行の大きさ × 行の場所', () => {
   }
 })
 
-describe('表 1 の d スレッドの列（行の上に 32px の余白）', () => {
-  for (const [size, h, block] of [['余白を足しても収まる', 468, 'center'], ['余白を足すと超える', 469, 'end'], ['枠と同じ', 500, 'end'], ['枠より高い', 501, 'start']] as const) {
+describe('表 1 の d スレッドの列（行の上に 34px の余白）', () => {
+  for (const [size, h, block] of [['余白を足しても収まる', 466, 'center'], ['余白を足すと超える', 467, 'end'], ['枠と同じ', 500, 'end'], ['枠より高い', 501, 'start']] as const) {
     it(`${size}（${h}px）：${block} に合わせる`, () => {
       const e = makeEnv({ rows: rowsWith(12, h) })
       const real = window.getComputedStyle.bind(window)
       const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, p) => {
         const cs = real(el, p)
-        return el === row(e, 12) ? new Proxy(cs, { get: (t, k) => k === 'getPropertyValue' ? (n: string) => (n === 'scroll-margin-top' ? '32px' : t.getPropertyValue(n)) : Reflect.get(t, k, t) }) : cs
+        return el === row(e, 12) ? new Proxy(cs, { get: (t, k) => k === 'getPropertyValue' ? (n: string) => (n === 'scroll-margin-top' ? '34px' : t.getPropertyValue(n)) : Reflect.get(t, k, t) }) : cs
       })
       try {
         e.kv.keepRow(12, 'center', 'press')

@@ -19,6 +19,9 @@ export const MOTION_IDLE_MS = 400
 export const TIMER_MIN_MS = 4
 // スクロールを起こす入力のあと、scroll が来なければ待ちを解くまで（Q-476）。
 export const INPUT_HOLD_MS = 100
+// 新着の知らせの丸が入る、枠のいちばん低い高さ（丸 44px ＋ 下 8px ＋ 上の余り 8px）。これより低い間は、丸が枠の上へ
+// はみ出して見出しのボタンに重なるので、知らせを出さない（L-109。messages/NewNotice.tsx）。
+export const NOTICE_MIN_FRAME = 60
 
 // 枠の scrollTop を読む（ほかのファイルは scrollTop を直接さわらず、これを通す）。
 export function readTop(frame: HTMLElement): number {
@@ -29,6 +32,19 @@ export function readTop(frame: HTMLElement): number {
 export function writeTop(frame: HTMLElement, st: number): number {
   frame.scrollTop = st
   return frame.scrollTop
+}
+
+// 枠の外の部品（知らせの丸）の上で回したホイールの分だけ、枠を動かす。
+// 回した量の単位（deltaMode）：0 は px、1 は行（Firefox のマウス。1 行を 16px とみなす）、2 は画面。
+// ブラウザーは scrollTop を画面の点に丸めるので、とてもゆっくり回すと、足した分が毎回消える。消えた 1px 未満の余りを次に足す。
+const wheelRest = new WeakMap<HTMLElement, number>()
+export function moveByWheel(frame: HTMLElement, e: WheelEvent): void {
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? frame.clientHeight : 1
+  const want = frame.scrollTop + (wheelRest.get(frame) ?? 0) + e.deltaY * unit
+  frame.scrollTop = want
+  const rest = want - frame.scrollTop
+  // 1px 以上残ったのは、端に着いて動けなかった分。次に持ちこさない。
+  wheelRest.set(frame, Math.abs(rest) < 1 ? rest : 0)
 }
 
 // 一番下からの距離（iOS のゴムで正の scrollTop になっても 0）。
@@ -48,7 +64,8 @@ export function atBottom(frame: HTMLElement): boolean {
 // 操作を受けた要素から枠までの間に、まだ下へ動ける別のスクロールする物（編集中の長い文の欄など）があるか（Q-532）。
 // あれば、その操作はその物を動かすので、枠の「一番下で下へ」にはしない。読むのは枠の中の別の物の位置だけ（枠は読まない）。
 export function innerCanScrollDown(frame: HTMLElement, target: EventTarget | null): boolean {
-  let el = target instanceof Element ? target : null
+  // 枠の外の部品（知らせの丸）から来た操作は、枠への操作。間に別の物はない。
+  let el = target instanceof Element && frame.contains(target) ? target : null
   while (el !== null && el !== frame) {
     if (el instanceof HTMLElement && el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
       const oy = getComputedStyle(el).overflowY

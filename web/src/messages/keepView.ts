@@ -8,6 +8,7 @@ import {
   INPUT_HOLD_MS,
   MIN_FIX_PX,
   innerCanScrollDown,
+  NOTICE_MIN_FRAME,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
   TOP_ROUND_PX,
@@ -44,6 +45,8 @@ export type KeepViewDeps = {
   onShown: () => void
   // 枠が隠れた（true）・出た（false）。知らせのボタンを、隠れている間は出さないために使う（K10・R6）。
   onHidden?: (hidden: boolean) => void
+  // 枠が低くて知らせの丸が入らなくなった（true）・入るようになった（false）。隠れている間（高さ 0）は onHidden のほうで知らせる。
+  onLow?: (low: boolean) => void
 }
 
 export type KeepView = ReturnType<typeof createKeepView>
@@ -111,6 +114,8 @@ export function createKeepView(deps: KeepViewDeps) {
   // newInput：押したあとに新しい入力が来た。drop：そのあとに自分のでない scroll が来た（返事を使わない）。
   let newer: { gen: number; newInput: boolean; drop: boolean } | null = null
   let disposed = false
+  // 枠が低くて知らせの丸が入らない間か（onLow で知らせたもの）。
+  let lowFlag = false
 
   const bump = () => deps.onVersion()
   const canWrite = () => holdUntil === 0 || now() >= holdUntil
@@ -133,7 +138,7 @@ export function createKeepView(deps: KeepViewDeps) {
   //   center（移った先）：上の端に合わせる。真ん中に合わせると、名前と文の始まりが上に隠れるため（L-106）。
   //   nearest（編集を開いた行）：行ではなく編集の欄を見せる。欄も枠より高ければ、欄の下の端（文の終わり）に合わせる。
   //   カーソルを文の最後に置くので、打つ所が見えるように（Q-613）。編集の欄がない行は、ふつうの nearest のまま。
-  // 高さは、行の外の余白（scroll-margin。スレッドの列の 32px）を足さずに比べる：余白を足すと、枠に収まる行まで上に寄せて、
+  // 高さは、行の外の余白（scroll-margin。スレッドの列の 34px）を足さずに比べる：余白を足すと、枠に収まる行まで上に寄せて、
   // 下を切ってしまうため。余白を足した時だけ枠を超える行は、下の端に合わせる（真ん中だと、余白の半分だけ下が切れる）。
   function intoView(el: Element, how: 'center' | 'nearest') {
     let target = el
@@ -343,6 +348,11 @@ export function createKeepView(deps: KeepViewDeps) {
         deps.onHidden?.(true)
       }
       return
+    }
+    const low = frame.clientHeight < NOTICE_MIN_FRAME
+    if (low !== lowFlag) {
+      lowFlag = low
+      deps.onLow?.(low)
     }
     let shown = false
     if (hiddenFlag) {
