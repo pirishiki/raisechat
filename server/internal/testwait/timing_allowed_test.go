@@ -116,6 +116,7 @@ var timingAllowed = []timingAllow{
 	{"internal/message/cleanup_lease_test.go", "TestCleanupLoopRunsAtStart", "sleep", 1, reasonPollGap + "（起動したら片づけが動くまで。見切りは testwait）"},
 	{"internal/message/dm_send_test.go", "dmsWaitFor", "sleep", 1, reasonPollGap},
 	{"internal/message/conv_event_test.go", "convEventE22", "durpass", 1, "待ちではない。送る前の添付の片づけに「90 年より古いもの」と渡す境目（自分の 1 件だけを 100 年前にして、ほかのテストの添付を消さないため）"},
+	{"internal/message/convread_cut_test.go", "TestConvReadCutAspects", "durpass", 1, "待ちではない。送る前の添付の片づけに「90 年より古いもの」と渡す境目（自分の 20 件だけを 100 年前にして、ほかのテストの添付を消さないため）"},
 	{"internal/message/conv_event_test.go", "convEventT10", "ticker", 1, reasonPollGap + "。待ちが見えたらすぐ落とす"},
 	{"internal/message/conv_shape_test.go", "convShapeB12", "add", 2, reasonDateValue + "。返信の時刻を、番号の順と逆になるように、決めた日時から作って DB に入れる"},
 	{"internal/message/conv_shape_test.go", "convShapeB12", "durconv", 1, reasonDateValue + "。上の、1 時間ずつ前の時刻を作るため"},
