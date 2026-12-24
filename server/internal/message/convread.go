@@ -24,9 +24,18 @@ const dmPartnerSQL = `SELECT u.id, u.login_id, u.display_name, COALESCE(wm.statu
   WHERE h.kind = 'dm' AND $1 IN (h.dm_user_a, h.dm_user_b)
     AND u.id = CASE WHEN h.dm_user_a = $1 THEN h.dm_user_b ELSE h.dm_user_a END`
 
-// pageColumns は、文の中の「読んだメッセージ」（page）の列の名前。messageColumns と同じ並びで、最後に「スレッドの親か」を足す。
-const pageColumns = `id, seq, user_id, display_name, login_id, body, created_at, client_key,
-	edited_at, change_seq, deleted, parent_id, reply_count, last_reply_at, mentions_channel, is_parent`
+// pageColumns は、文の中の「読んだメッセージ」（page）の列。messages の列だけで、最後に「スレッドの親か」（is_parent）を足す。
+const pageColumns = `m.id, m.seq, m.user_id, m.body, m.created_at, m.client_key, m.edited_at, m.change_seq, m.deleted_at, m.parent_id, m.mentions_channel`
+
+// replyCountPartSQL は、消されていない返信の数と、最後の返信の時刻を、親（ids の並び）ごとにまとめて読む（Q-113）。
+// 返信のない親の行はない。数え方は messageFrom の rc と同じ（同じメッセージが、ほかの読みと同じになることをテストで見る。M8）。
+// 親 1 つずつ数える形（rc）を使わないのは、返信を持つ親が少ないデータで、DB が親の数だけ messages を全部読むことがあるため。
+func replyCountPartSQL(ids string) string {
+	return `SELECT r.parent_id, count(*) AS n, max(r.created_at) AS last_at
+   FROM messages r
+  WHERE r.parent_id = ANY(` + ids + `) AND r.deleted_at IS NULL
+  GROUP BY r.parent_id`
+}
 
 // conversationRead は、readConversation が読んだもの。messages は、読んだ順（通し番号の順。変わった分は変わった番号の順）で、
 // 「まだ先があるか」を知るために多く読んだ 1 件も入ったまま。
@@ -43,6 +52,9 @@ type conversationRead struct {
 //     （「このメッセージは削除されました」と出して、返信を残す。F-14「親が削除済み」）。返信は入らない。
 //   - スレッド：その親の返信のうち、消されていないもの。それに、親を 1 行足す（親は、消されていても・返信でも返す。断るのは Go の側）。
 //   - 変わった分：返信も、消されたものも入る。
+//
+// どの読みも、messages だけで行を選んで件数で切る。書いた人と返信の数は、切った行にだけ、あとで付ける（L-92）。
+// 付けてから切ると、DB が「小さい会話」と見積もって並べかえを選んだとき、会話やスレッドの全部の行で返信を数える。
 //
 // 引数は、$5 が番号（readLatest では使わない）、親は最後の番号。
 // 読み方ごとに文を分ける（「$5 = 0 OR …」で 1 本にすると、索引を使えなくなる）。
@@ -61,33 +73,40 @@ func pageSelect(kind readKind, thread bool, limit int) string {
 		parentArg = `(SELECT $5::bigint)`
 	}
 	// 読めない人には、ここで 1 件も選ばない（会話の番号が空になる）。読めるかの式は head にある（channel.ReadableSQL）。
-	from := messageFrom + ` WHERE m.conversation_id = (SELECT id FROM head WHERE readable)`
-	list := `SELECT ` + messageColumns + `, false ` + from
+	const inHead = `conversation_id = (SELECT id FROM head WHERE readable)`
+	// cut は、条件に合う行を並べて件数で切る。返す件数より 1 多く読んで、「まだ先があるか」を知る。
+	cut := func(where, order string) string {
+		return `(SELECT ` + pageColumns + `, false AS is_parent FROM messages m WHERE ` + where + ` ORDER BY ` + order + top + `)`
+	}
 	if kind == readChanges {
 		// 「change_seq > 0」は、結果を変えない（番号は 0 以上）。部分索引 messages_change_idx（WHERE change_seq > 0）を
 		// 使えるようにするための条件。番号の値を見ない計画では、番号からは索引の条件を証明できないため。
-		return list + ` AND m.change_seq > ` + at + ` AND m.change_seq > 0 ORDER BY m.change_seq, m.id` + top
+		return cut(`m.`+inHead+` AND m.change_seq > `+at+` AND m.change_seq > 0`, `m.change_seq, m.id`)
 	}
+	// 本流：消された行は、残っている返信が 1 つ見つかれば入れる（数えない）。
+	// EXISTS で書かないのは、DB が「返信のある親の一覧」を messages の全部から先に作る計画を選べてしまうため。
+	// ORDER BY は、どの返信でもよいのに付ける：ないと、DB が親 1 つごとに messages を頭から読む計画を選べてしまう。
+	where := `m.` + inHead + ` AND m.parent_id IS NULL AND (m.deleted_at IS NULL
+	      OR (SELECT true FROM messages r WHERE r.parent_id = m.id AND r.deleted_at IS NULL ORDER BY r.seq LIMIT 1))`
 	if thread {
-		list += ` AND m.parent_id = ` + parentArg + ` AND m.deleted_at IS NULL`
-	} else {
-		list += ` AND m.parent_id IS NULL AND (m.deleted_at IS NULL OR rc.n > 0)`
+		// 読める会話にある親を 1 つ決めて、返信はその親だけで選ぶ（返信が親と同じ会話にあることは、外部キーが守る）。
+		// 返信のほうにも会話の条件を書くと、DB が会話の全部の索引を読む計画を選ぶことがある。
+		where = `m.parent_id = (SELECT p.id FROM messages p WHERE p.` + inHead + ` AND p.id = ` + parentArg + `) AND m.deleted_at IS NULL`
 	}
-	// 件数で切るのは、ここ（付ける情報を読む前）。返す件数より 1 多く読んで、「まだ先があるか」を知る。
+	var list string
 	switch kind {
 	case readLatest:
-		list = `(` + list + ` ORDER BY m.seq DESC` + top + `)`
+		list = cut(where, `m.seq DESC`)
 	case readBefore:
-		list = `(` + list + ` AND m.seq < ` + at + ` ORDER BY m.seq DESC` + top + `)`
+		list = cut(where+` AND m.seq < `+at, `m.seq DESC`)
 	case readAfter:
-		list = `(` + list + ` AND m.seq > ` + at + ` ORDER BY m.seq` + top + `)`
+		list = cut(where+` AND m.seq > `+at, `m.seq`)
 	case readAround:
 		// 片側が足りなくても、もう片側を増やさない（Q-214）。
-		list = `(` + list + ` AND m.seq < ` + at + ` ORDER BY m.seq DESC` + top + `) UNION ALL (` +
-			list + ` AND m.seq >= ` + at + ` ORDER BY m.seq` + top + `)`
+		list = cut(where+` AND m.seq < `+at, `m.seq DESC`) + ` UNION ALL ` + cut(where+` AND m.seq >= `+at, `m.seq`)
 	}
 	if thread {
-		list += ` UNION ALL (SELECT ` + messageColumns + `, true ` + from + ` AND m.id = ` + parentArg + `)`
+		list += ` UNION ALL (SELECT ` + pageColumns + `, true FROM messages m WHERE m.` + inHead + ` AND m.id = ` + parentArg + `)`
 	}
 	return list
 }
@@ -130,25 +149,27 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 
 	// head：読めるかの材料と、会話の番号。今のメンバーで会話があれば、メッセージが 0 件でも・断る人でも 1 行ある。
 	// page：読むメッセージ。
-	// re・me・rm・att：付ける情報を、読んだメッセージの分だけ種類ごとにまとめて、1 メッセージ 1 行の配列にしたもの
+	// rc・re・me・rm・att：付ける情報を、読んだメッセージの分だけ種類ごとにまとめて、1 メッセージ 1 行の配列にしたもの
 	//   （同じ段でつなぐと、件数が掛け合わさって行が増える）。1 つの情報の配列は、どれも同じ並びで作る。
+	//   MATERIALIZED は、DB がメッセージ 1 行ごとに計算し直さないように（L-92）。
 	// 最後に、head の 1 行にメッセージを、メッセージに付ける情報を、左外部結合でくっつける（ない所は空）。
 	const ids, me = `ARRAY(SELECT id FROM page)`, `(SELECT $1::bigint)`
 	rows, err := s.pool.Query(ctx,
 		`WITH head AS MATERIALIZED (`+channel.AccessSQL(`, c.id, c.workspace_id, c.kind, c.dm_user_a, c.dm_user_b,
 		        c.last_change, c.last_seq, `+channel.ReadableSQL("c", "$1")+` AS readable`, "")+`),
-		 page (`+pageColumns+`) AS MATERIALIZED (`+pageSelect(kind, thread, limit)+`),
-		 re AS (
+		 page AS MATERIALIZED (`+pageSelect(kind, thread, limit)+`),
+		 rc AS MATERIALIZED (`+replyCountPartSQL(ids)+`),
+		 re AS MATERIALIZED (
 		   SELECT message_id, array_agg(emoji ORDER BY `+reactionOrder+`) AS emojis, array_agg(n ORDER BY `+reactionOrder+`) AS counts,
 		          array_agg(mine ORDER BY `+reactionOrder+`) AS mines, array_agg(user_id ORDER BY `+reactionOrder+`) AS user_ids,
 		          array_agg(display_name ORDER BY `+reactionOrder+`) AS names
 		     FROM (`+reactionPartSQL(ids, me, "$4")+`) q GROUP BY message_id),
-		 me AS (
+		 me AS MATERIALIZED (
 		   SELECT message_id, array_agg(user_id ORDER BY `+mentionOrder+`) AS user_ids, array_agg(login_id ORDER BY `+mentionOrder+`) AS login_ids,
 		          array_agg(display_name ORDER BY `+mentionOrder+`) AS names, array_agg(active ORDER BY `+mentionOrder+`) AS actives
 		     FROM (`+mentionPartSQL(ids)+`) q GROUP BY message_id),
-		 rm AS (`+replyMentionsSQL(ids, me)+`),
-		 att AS (
+		 rm AS MATERIALIZED (`+replyMentionsSQL(ids, me)+`),
+		 att AS MATERIALIZED (
 		   SELECT a.message_id, array_agg(a.id ORDER BY `+attachmentOrder+`) AS ids, array_agg(a.kind ORDER BY `+attachmentOrder+`) AS kinds,
 		          array_agg(a.content_type ORDER BY `+attachmentOrder+`) AS types, array_agg(a.size_bytes ORDER BY `+attachmentOrder+`) AS sizes,
 		          array_agg(a.file_name ORDER BY `+attachmentOrder+`) AS names, array_agg(a.width ORDER BY `+attachmentOrder+`) AS widths,
@@ -156,13 +177,17 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 		     FROM (`+attachmentPartSQL(ids)+`) a GROUP BY a.message_id)
 		 SELECT h.access_deleted, h.access_public, h.access_joined, h.last_change, h.last_seq,
 		        `+readSeq+`, dp.id, dp.login_id, dp.display_name, dp.active,
-		        p.*,
+		        p.id, p.seq, p.user_id, u.display_name, u.login_id, p.body, p.created_at, p.client_key,
+		        p.edited_at, p.change_seq, p.deleted_at IS NOT NULL, COALESCE(p.parent_id, 0), COALESCE(rc.n, 0), rc.last_at,
+		        p.mentions_channel, p.is_parent,
 		        re.emojis, re.counts, re.mines, re.user_ids, re.names,
 		        me.user_ids, me.login_ids, me.names, me.actives,
 		        rm.parent_id IS NOT NULL,
 		        att.ids, att.kinds, att.types, att.sizes, att.names, att.widths, att.heights
 		   FROM head h`+partner+`
 		   LEFT JOIN page p ON true
+		   LEFT JOIN users u ON u.id = p.user_id
+		   LEFT JOIN rc ON rc.parent_id = p.id
 		   LEFT JOIN re ON re.message_id = p.id
 		   LEFT JOIN me ON me.message_id = p.id
 		   LEFT JOIN rm ON rm.parent_id = p.id
