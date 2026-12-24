@@ -259,8 +259,7 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 	}
 	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SearchHit, error) {
 		var h SearchHit
-		dest := append(messageDest(&h.Message), &h.Conversation.ID, &h.Conversation.Kind, &h.Conversation.Name, &h.Conversation.IsPrivate)
-		err := row.Scan(dest...)
+		err := row.Scan(&h.Message.ID, &h.Message.CreatedAt, &h.Conversation.ID, &h.Conversation.Kind, &h.Conversation.Name, &h.Conversation.IsPrivate)
 		return h, err
 	})
 	if err != nil {
@@ -275,15 +274,16 @@ func (s *Service) search(ctx context.Context, userID, workspaceID int64, in Sear
 		result.Next = &SearchCursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
 
-	// リアクション・添付・メンションも、会話を読むときと同じに、同じ瞬間の DB の中身で付ける（Q-217）。
-	list := make([]Message, len(hits))
+	// 選んだ番号のメッセージを、会話を読むときと同じ部品で、同じ瞬間の DB の中身で読む（Q-217）。
+	ids := make([]int64, len(hits))
 	for i := range hits {
-		list[i] = hits[i].Message
+		ids[i] = hits[i].Message.ID
 	}
 	if err := pauseForTest(ctx, in.PauseForTest, 2); err != nil {
 		return SearchResult{}, searchError(err)
 	}
-	if err := attachDetails(ctx, tx, userID, list); err != nil {
+	list, err := readMessages(ctx, tx, userID, ids)
+	if err != nil {
 		return SearchResult{}, searchError(err)
 	}
 	for i := range hits {
@@ -310,8 +310,8 @@ func searchError(err error) error {
 
 // searchSQL は、探す SQL と、その値を返す。
 //
-// 先に、当たったメッセージの番号だけを、新しい順に 21 件まで選び（hit）、そのあとで、会話を読むときと同じ列
-// （messageColumns・messageFrom。返信の数など）を、その 21 件にだけ付ける。返信の数を、当たった全部の行で数えないため。
+// 当たったメッセージの番号を、新しい順に 21 件まで選び（hit）、その 21 件にだけ、会話の名前などを付ける。
+// 本文や返信の数などは、このあと readMessages が、返す 20 件にだけ読む（DB 設計書の 5.8）。
 func searchSQL(userID, workspaceID int64, in SearchInput) (string, []any) {
 	args := []any{workspaceID, userID, SearchPageSize + 1}
 	arg := func(v any) string {
@@ -340,7 +340,7 @@ func searchSQL(userID, workspaceID int64, in SearchInput) (string, []any) {
 		where.WriteString(` AND (m.created_at, m.id) < (` + arg(in.Cursor.CreatedAt) + `::timestamptz, ` + arg(in.Cursor.ID) + `::bigint)`)
 	}
 
-	// MATERIALIZED：先に 21 件を決めてから、その 21 件にだけ返信の数などを付ける（DB が条件を混ぜて、当たった全部の行で数えないように）。
+	// MATERIALIZED：先に 21 件を決めてから、その 21 件にだけ会話の名前を付ける（DB が条件を混ぜて、当たった全部の行に付けないように）。
 	query := `WITH hit AS MATERIALIZED (
 	    SELECT m.id
 	      FROM messages m
@@ -349,15 +349,14 @@ func searchSQL(userID, workspaceID int64, in SearchInput) (string, []any) {
 	     ORDER BY m.created_at DESC, m.id DESC
 	     LIMIT $3
 	  )
-	  SELECT ` + messageColumns + `,
+	  SELECT m.id, m.created_at,
 	         c.id, c.kind,
 	         CASE WHEN c.kind = 'dm'
 	              THEN (SELECT p.display_name FROM users p
 	                     WHERE p.id = CASE WHEN c.dm_user_a = $2 THEN c.dm_user_b ELSE c.dm_user_a END)
 	              ELSE c.name END,
 	         c.kind = 'channel' AND c.is_private
-	  ` + messageFrom + `
-	  JOIN hit ON hit.id = m.id
+	   FROM hit JOIN messages m ON m.id = hit.id
 	  JOIN conversations c ON c.id = m.conversation_id
 	 ORDER BY m.created_at DESC, m.id DESC`
 	return query, args

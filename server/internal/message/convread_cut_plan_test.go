@@ -89,9 +89,11 @@ func ccFill(exec func(sql string, args ...any), d ccData, had ccData) {
 	exec(`INSERT INTO reactions (message_id, user_id, emoji) SELECT id, 1 + id % 7, '👍' FROM messages WHERE id % 5 = 0 AND deleted_at IS NULL ON CONFLICT DO NOTHING`)
 }
 
-func ccRun(t *testing.T, d ccData) {
+// ccOpen は、形 d のデータを持つ、接続 1 本の置き場を作る。warm は、churn の形で、小さいうちに計画を使い回すところまで読みを進める。
+// extra は、統計を取る前に足すデータ（nil でよい）。
+func ccOpen(t *testing.T, d ccData, tr pgx.QueryTracer, warm func(svc *Service), extra func(exec func(sql string, args ...any))) (*pgxpool.Pool, *Service) {
+	t.Helper()
 	ctx := context.Background()
-	tr := &crTracer{}
 	pool := crPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = 1; cfg.ConnConfig.Tracer = tr })
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -112,6 +114,9 @@ func ccRun(t *testing.T, d ccData) {
 		fill.small, fill.big, fill.thread, fill.short = 1, 60, 2, 5
 	}
 	ccFill(exec, fill, ccData{})
+	if extra != nil {
+		extra(exec)
+	}
 	if d.stats || d.churn {
 		for _, name := range ccTables {
 			exec(`ANALYZE ` + name)
@@ -119,18 +124,26 @@ func ccRun(t *testing.T, d ccData) {
 	}
 	svc := NewService(pool)
 	if d.churn {
-		// 小さいうちに、どの読みも計画を使い回すところまで進める。
-		for op := convShapeLatest; op <= convShapeChanges; op++ {
-			for range 8 {
-				if _, err := crRead(ctx, svc, crAsk{op: op, user: 1, ws: 1, conv: 1, par: 50, at: 30}); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
+		warm(svc)
 		ccFill(exec, d, fill) // 足すだけ（消して入れ直すと、DB が表の大きさを忘れて、統計なしと同じになる）
 		// 使い回していた計画を、DB に作り直させる（ほかの仕事の知らせでも、ときどき起きる。いつも起こして、結果を揺らさない）。
 		exec(`ALTER TABLE messages ALTER COLUMN body SET STATISTICS -1`)
 	}
+	return pool, svc
+}
+
+func ccRun(t *testing.T, d ccData) {
+	tr := &crTracer{}
+	pool, svc := ccOpen(t, d, tr, func(svc *Service) {
+		// 小さいうちに、どの読みも計画を使い回すところまで進める。
+		for op := convShapeLatest; op <= convShapeChanges; op++ {
+			for range 8 {
+				if _, err := crRead(context.Background(), svc, crAsk{op: op, user: 1, ws: 1, conv: 1, par: 50, at: 30}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}, nil)
 
 	for op := convShapeLatest; op <= convShapeChanges; op++ {
 		t.Run(convShapeOpNames[op], func(t *testing.T) {

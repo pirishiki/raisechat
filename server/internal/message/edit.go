@@ -483,42 +483,31 @@ func (s *Service) Delete(ctx context.Context, userID, workspaceID, conversationI
 	return Deleted{Changed: true, Change: t.change}, nil
 }
 
-// selectOne は、メッセージを、消されたものも含めて読む SQL（返信の数・最後の返信の時刻つき）。
-const selectOne = `SELECT ` + messageColumns + ` ` + messageFrom
+// readOneSQL は、会話（$2）のメッセージ 1 つ（$1）を読む文。$3 は見ている人、$4 は名前を返す人数。
+var readOneSQL = `WITH page AS MATERIALIZED (
+	   SELECT ` + pageColumns + ` FROM messages m WHERE m.id = $1 AND m.conversation_id = $2),
+	 ` + detailParts(`(SELECT $3::bigint)`, `$4`) + `
+	 SELECT ` + detailColumns + ` FROM page p` + detailJoins
 
-func scanOne(row pgx.Row, m *Message) error {
-	return row.Scan(messageDest(m)...)
-}
-
-// readOne は、まとまりの中で、メッセージ 1 つを、リアクションつきで読む。viewerID は、見ている人（F-17 の「自分が付けたか」）。
+// readOne は、まとまりの中で、メッセージ 1 つ（消されたものもふくむ）を、付ける情報つきで読む。viewerID は、見ている人（F-17 の「自分が付けたか」）。
 //
-// メッセージ・リアクション・メンション・返信のメンション・添付の 5 つの文を、pgx の Batch で 1 回で送る（L-65・Q-391）。
-// 編集・リアクションでは会話の行の鍵を持ったまま呼ぶので、DB との往復を 5 回から 1 回にして、同じ会話のほかの送信を待たせない。
-// 文は別々なので、読む決まりは 1 つずつ送るとき（attachDetails）と同じ（読むだけのまとまりなら同じ瞬間、
-// そうでなければ文ごとの瞬間。どちらも鍵の中では、ほかの書きこみが割りこまない）。
-// 返信のメンションは、本流で返信があるメッセージにだけ付く。まとめて送るために先に聞いておき、そうでなければ答えを使わない。
+// 編集・リアクションでは会話の行の鍵を持ったまま呼ぶ。1 つの文なので、DB との往復は 1 回で、同じ会話のほかの送信を待たせる時間が短い
+// （L-65・Q-391・Q-651）。まとまりの中の文なので、同じまとまりで先に書いた分も見える。
 func (s *Service) readOne(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64) (Message, error) {
 	return readOneWith(ctx, tx, viewerID, conversationID, messageID, nil, nil)
 }
 
-// readOneWith は、readOne の 5 つの文の前に、呼ぶ側の文（before が b に足す）を置いて、全部を 1 回で送る（pgx の Batch）。
-// 答えは、送った順に読む：まず first が、before で足した文の答えを読み、そのあとこの関数が 5 つの文の答えを読む。
+// readOneWith は、readOne の文の前に、呼ぶ側の文（before が b に足す）を置いて、全部を 1 回で送る（pgx の Batch）。
+// 答えは、送った順に読む：まず first が、before で足した文の答えを読み、そのあとこの関数がメッセージの答えを読む。
 // first がエラーを返したら、そこでやめてそのエラーを返す（残りの答えは読み捨てる）。リアクションが、鍵を取ったあとの文を
 // 返事の読み込みと 1 回で送るのに使う（会話の行の鍵を持つ間の往復を減らす。L-65・Q-397）。before・first は nil でよい。
-// 5 つの文を足すのと読むのを同じ関数にしているのは、メンションの表示の文（mentionPartSQL）を「送ってよい関数」（sqlwatch の Via）を
-// 1 つに決めるため（Batch の文は、答えを読む関数が送った関数として確かめられる）。
 func readOneWith(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64,
 	before func(b *pgx.Batch), first func(br pgx.BatchResults) error) (Message, error) {
-	ids := []int64{messageID}
 	b := &pgx.Batch{}
 	if before != nil {
 		before(b)
 	}
-	b.Queue(selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID)
-	b.Queue(reactionRowsSQL("$1", "$2", "$3"), ids, viewerID, MaxReactionNames)
-	b.Queue(mentionPartSQL("$1")+mentionRowsOrder, ids)
-	b.Queue(replyMentionsSQL("$1", "$2"), ids, viewerID)
-	b.Queue(attachmentRowsSQL("$1"), ids)
+	b.Queue(readOneSQL, messageID, conversationID, viewerID, MaxReactionNames)
 	br := tx.SendBatch(ctx, b)
 	// 途中で返っても、残りの答えを読み捨てて接続を次に使える形にする（Close のエラーは、下で読んだときのエラーと同じ）。
 	defer func() { _ = br.Close() }()
@@ -529,49 +518,22 @@ func readOneWith(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messa
 		}
 	}
 
-	var m Message
-	err := scanOne(br.QueryRow(), &m)
+	var r detailRow
+	err := br.QueryRow().Scan(r.dest()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrMessageNotFound
 	}
 	if err != nil {
 		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
-	one := []Message{m}
-
-	_, index := prepareReactions(one)
-	rows, err := br.Query()
+	m, err := r.message()
 	if err != nil {
-		return Message{}, fmt.Errorf("リアクションを読めません: %w", err)
-	}
-	if err := applyReactionRows(rows, one, index); err != nil {
-		return Message{}, err
-	}
-
-	_, rootIDs, mindex := prepareMentions(one)
-	if rows, err = br.Query(); err != nil {
-		return Message{}, fmt.Errorf("メンションを読めません: %w", err)
-	}
-	if err := applyMentionRows(rows, one, mindex); err != nil {
-		return Message{}, err
-	}
-	if rows, err = br.Query(); err != nil {
-		return Message{}, fmt.Errorf("返信のメンションを読めません: %w", err)
-	}
-	if err := applyReplyMentionRows(rows, one, mindex, rootIDs); err != nil {
-		return Message{}, err
-	}
-
-	if rows, err = br.Query(); err != nil {
-		return Message{}, fmt.Errorf("添付を読めません: %w", err)
-	}
-	if err := applyAttachmentRows(rows, one); err != nil {
-		return Message{}, err
+		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
 	if err := br.Close(); err != nil {
 		return Message{}, fmt.Errorf("メッセージを読めません: %w", err)
 	}
-	return one[0], nil
+	return m, nil
 }
 
 // Get は、会話のメッセージ 1 つを返す。消されたものも、Deleted を true にして返す（本文は空）。

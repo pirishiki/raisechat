@@ -1556,7 +1556,7 @@ func TestSearchTimeoutSlowMachine(t *testing.T) {
 	}
 }
 
-// S49・R09（0 件の段 2）：結果が 0 件だと、添付などを読む文は出ない（attachDetails は 0 件なら DB へ行かない）。
+// S49・R09（0 件の段 2）：結果が 0 件だと、添付などを読む文は出ない（readMessages は 0 件なら DB へ行かない）。
 // 段 2 で枠を切り、口は通しても、そのあとの確定が枠の ctx で打ち切られ、503・search_timeout になる（0 件で 200 を返さない）。
 func TestSearchTimeoutStep2NoHits(t *testing.T) {
 	hold := &srchPause{holdAt: 2, expireAt: 2, passAfterHold: true}

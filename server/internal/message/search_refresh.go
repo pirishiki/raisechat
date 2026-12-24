@@ -75,14 +75,14 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 
 	// 送られた番号の並び（WITH ORDINALITY の順番）で返す。読める会話は、検索・会話を開くときと同じ 1 つの部品で決める
 	// （channel.ReadableSQL。Q-218）。検索と違って、消されたメッセージ（m.deleted_at）も外さない（画面が「削除されました」に替えるため）。
-	rows, err := tx.Query(ctx, `SELECT `+messageColumns+`,
+	rows, err := tx.Query(ctx, `SELECT m.id,
 	         c.id, c.kind,
 	         CASE WHEN c.kind = 'dm'
 	              THEN (SELECT p.display_name FROM users p
 	                     WHERE p.id = CASE WHEN c.dm_user_a = $2 THEN c.dm_user_b ELSE c.dm_user_a END)
 	              ELSE c.name END,
 	         c.kind = 'channel' AND c.is_private
-	  `+messageFrom+`
+	   FROM messages m
 	  JOIN unnest($3::bigint[]) WITH ORDINALITY AS want(id, ord) ON want.id = m.id
 	  JOIN conversations c ON c.id = m.conversation_id
 	 WHERE c.workspace_id = $1 AND `+channel.ReadableSQL("c", "$2")+`
@@ -93,23 +93,23 @@ func (s *Service) refreshSearch(ctx context.Context, userID, workspaceID int64, 
 	}
 	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SearchHit, error) {
 		var h SearchHit
-		dest := append(messageDest(&h.Message), &h.Conversation.ID, &h.Conversation.Kind, &h.Conversation.Name, &h.Conversation.IsPrivate)
-		err := row.Scan(dest...)
+		err := row.Scan(&h.Message.ID, &h.Conversation.ID, &h.Conversation.Kind, &h.Conversation.Name, &h.Conversation.IsPrivate)
 		return h, err
 	})
 	if err != nil {
 		return nil, searchError(err)
 	}
 
-	// リアクション・添付・メンションも、会話を読むときと同じに、同じ瞬間の DB の中身で付ける（Q-217）。
-	list := make([]Message, len(hits))
+	// 選んだ番号のメッセージを、会話を読むときと同じ部品で、同じ瞬間の DB の中身で読む（Q-217）。
+	ids := make([]int64, len(hits))
 	for i := range hits {
-		list[i] = hits[i].Message
+		ids[i] = hits[i].Message.ID
 	}
 	if err := pauseForTest(ctx, in.PauseForTest, 2); err != nil {
 		return nil, searchError(err)
 	}
-	if err := attachDetails(ctx, tx, userID, list); err != nil {
+	list, err := readMessages(ctx, tx, userID, ids)
+	if err != nil {
 		return nil, searchError(err)
 	}
 	for i := range hits {

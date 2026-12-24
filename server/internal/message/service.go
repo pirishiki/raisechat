@@ -127,11 +127,11 @@ type Message struct {
 	// LastReplyAt は、消されていない返信のうち、一番新しいものの書いた時刻。返信がなければ nil。
 	LastReplyAt *time.Time
 	// Reactions は、付いた絵文字（最初に付けられた順。F-17・Q-145）。読んだ人ごとに Mine が変わる。
-	// 読み方の処理（attachReactions）を通したものは、ないときも空の並び（nil ではない）。
+	// 読み方の処理（detailRow.message）を通したものは、ないときも空の並び（nil ではない）。
 	Reactions []Reaction
-	// Attachments は、付いた画像・動画（付けた順。F-16）。読み方の処理（attachAttachments）を通したものは、ないときも空の並び。
+	// Attachments は、付いた画像・動画（付けた順。F-16）。読み方の処理（detailRow.message）を通したものは、ないときも空の並び。
 	Attachments []Attachment
-	// Mentions は、宛先の人（F-18。番号の順）。attachDetails を通したものは、ないときも空の並び。
+	// Mentions は、宛先の人（F-18。番号の順）。detailRow.message を通したものは、ないときも空の並び。
 	Mentions []MentionUser
 	// MentionsChannel は、@channel を使ったか（A-04。チャンネルの本流のメッセージだけ）。
 	MentionsChannel bool
@@ -677,14 +677,15 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	sent := Sent{Replayed: true}
-	var prevConversationID int64
+	var prevID, prevConversationID, prevParentID int64
+	var prevDeleted bool
 	var sentDigest []byte
 	var sentAttachments []int64
 	err = tx.QueryRow(ctx,
-		`SELECT `+messageColumns+`, m.conversation_id, m.sent_body_sha256, m.sent_attachment_ids
-		   `+messageFrom+`
-		  WHERE m.user_id = $1 AND m.client_key = $2`,
-		userID, clientKey).Scan(append(messageDest(&sent.Message), &prevConversationID, &sentDigest, &sentAttachments)...)
+		`SELECT id, conversation_id, COALESCE(parent_id, 0), deleted_at IS NOT NULL, sent_body_sha256, sent_attachment_ids
+		   FROM messages
+		  WHERE user_id = $1 AND client_key = $2`,
+		userID, clientKey).Scan(&prevID, &prevConversationID, &prevParentID, &prevDeleted, &sentDigest, &sentAttachments)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
 		return Sent{}, ErrClientKeyMismatch
@@ -700,22 +701,20 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	// どちらも小さい順に並べてある。
 	// もう消されている。消したときに本文の指紋も消した（Q-370）ので、本文・添付は比べられない。
 	// 会話・返信先が同じなら、同じ送信が消されたものとして扱う（送れたことにしない・入れ直しもしない）。
-	if sent.Message.Deleted {
-		if prevConversationID != conversationID || sent.Message.ParentID != parentID {
+	if prevDeleted {
+		if prevConversationID != conversationID || prevParentID != parentID {
 			return Sent{}, ErrClientKeyMismatch
 		}
 		return Sent{}, ErrMessageDeleted
 	}
-	if prevConversationID != conversationID || sent.Message.ParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) ||
+	if prevConversationID != conversationID || prevParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) ||
 		!slices.Equal(sentAttachments, attachmentIDs) {
 		return Sent{}, ErrClientKeyMismatch
 	}
 	// 2 回目の送信の返事でも、今のリアクションを返す（返事の形で行を置き換える画面が、付いたものを消さないように。F-17）。
-	one := []Message{sent.Message}
-	if err := attachDetails(ctx, tx, userID, one); err != nil {
+	if sent.Message, err = s.readOne(ctx, tx, userID, conversationID, prevID); err != nil {
 		return Sent{}, err
 	}
-	sent.Message = one[0]
 	if parentID != 0 {
 		if err := tx.QueryRow(ctx, `SELECT last_change FROM conversations WHERE id = $1`, conversationID).Scan(&sent.Change); err != nil {
 			return Sent{}, fmt.Errorf("会話の変わった回数を読めません: %w", err)
@@ -830,29 +829,6 @@ const (
 	// readChanges は、変わった分（Changes）。seq には、変わった回数の番号を入れる。
 	readChanges
 )
-
-// メッセージを読むときの列。どの読み方（本流・スレッド・1 つ・変わったもの・2 回目の送信）も、この並びで読む。
-// 返信の数と最後の返信の時刻は、親の行に書いておかず、読むたびに消されていない返信から数える（Q-113）。
-// 返信の行では、数は 0・時刻は空になる（返信に返信は付かない）。1 行ずつ数えるので、返信を持つ親が
-// ごく少ない表では、DB が 1 行ごとに表を全部読むことがある（L-90 で直す。会話の列の読みは replyCountPartSQL でまとめて数える）。
-const (
-	messageColumns = `m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
-	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at,
-	                  m.mentions_channel`
-	messageFrom = `FROM messages m
-	               JOIN users u ON u.id = m.user_id
-	               CROSS JOIN LATERAL (
-	                 SELECT count(*)::int AS n, max(r.created_at) AS last_at
-	                   FROM messages r
-	                  WHERE r.parent_id = m.id AND r.deleted_at IS NULL
-	               ) rc`
-)
-
-// messageDest は、messageColumns の並びで読み込む先を返す。
-func messageDest(m *Message) []any {
-	return []any{&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
-		&m.EditedAt, &m.ChangeSeq, &m.Deleted, &m.ParentID, &m.ReplyCount, &m.LastReplyAt, &m.MentionsChannel}
-}
 
 // Thread は、スレッドの親と、新しい 50 件の返信を、古い順に返す（F-14：開いたとき）。
 // 親がない・ほかの会話・返信を指したときは ErrMessageNotFound。

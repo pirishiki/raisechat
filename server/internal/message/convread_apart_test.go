@@ -21,7 +21,7 @@ const apartFrom readKind = 100
 func apartCollect(rows pgx.Rows) ([]Message, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
 		var m Message
-		err := row.Scan(messageDest(&m)...)
+		err := row.Scan(apartMessageDest(&m)...)
 		return m, err
 	})
 }
@@ -50,7 +50,7 @@ func apartCanRead(ctx context.Context, tx pgx.Tx, userID, workspaceID, conversat
 }
 
 func apartOne(ctx context.Context, tx pgx.Tx, viewerID, conversationID, messageID int64) (Message, error) {
-	rows, err := tx.Query(ctx, selectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID)
+	rows, err := tx.Query(ctx, apartSelectOne+` WHERE m.id = $1 AND m.conversation_id = $2`, messageID, conversationID)
 	if err != nil {
 		return Message{}, err
 	}
@@ -69,31 +69,31 @@ func apartDetails(ctx context.Context, tx pgx.Tx, viewerID int64, msgs []Message
 	if len(msgs) == 0 {
 		return nil
 	}
-	ids, index := prepareReactions(msgs)
+	ids, index := apartPrepareReactions(msgs)
 	rows, err := tx.Query(ctx, apartReactionSQL, ids, viewerID, MaxReactionNames)
 	if err != nil {
 		return err
 	}
-	if err := applyReactionRows(rows, msgs, index); err != nil {
+	if err := apartApplyReactionRows(rows, msgs, index); err != nil {
 		return err
 	}
-	_, rootIDs, _ := prepareMentions(msgs)
+	_, rootIDs, _ := apartPrepareMentions(msgs)
 	if rows, err = tx.Query(ctx, apartMentionSQL, ids); err != nil {
 		return err
 	}
-	if err := applyMentionRows(rows, msgs, index); err != nil {
+	if err := apartApplyMentionRows(rows, msgs, index); err != nil {
 		return err
 	}
 	if rows, err = tx.Query(ctx, apartReplySQL, rootIDs, viewerID); err != nil {
 		return err
 	}
-	if err := applyReplyMentionRows(rows, msgs, index, rootIDs); err != nil {
+	if err := apartApplyReplyMentionRows(rows, msgs, index, rootIDs); err != nil {
 		return err
 	}
 	if rows, err = tx.Query(ctx, apartAttachmentSQL, ids); err != nil {
 		return err
 	}
-	return applyAttachmentRows(rows, msgs)
+	return apartApplyAttachmentRows(rows, msgs)
 }
 
 func apartSQL(conversationID, parentID int64, kind readKind, seq int64, limit int) (string, []any, error) {
@@ -103,7 +103,7 @@ func apartSQL(conversationID, parentID int64, kind readKind, seq int64, limit in
 		where = ` WHERE m.conversation_id = $1 AND m.parent_id = $3 AND m.deleted_at IS NULL`
 		args = append(args, parentID)
 	}
-	base := `SELECT ` + messageColumns + ` ` + messageFrom + where
+	base := `SELECT ` + apartMessageColumns + ` ` + apartMessageFrom + where
 	// 通し番号の値は、いつも最後の番号（$3 か $4）。
 	seqArg := fmt.Sprintf("$%d", len(args)+1)
 	switch kind {
@@ -301,7 +301,7 @@ func apartChanges(ctx context.Context, pool *pgxpool.Pool, userID, workspaceID, 
 	// 「change_seq > 0」は、結果を変えない（$2 は 0 以上）。部分索引 messages_change_idx（WHERE change_seq > 0）を
 	// 使えるようにするための条件。同じ文を何度も使うと、$2 の値を見ない計画になり、$2 からは索引の条件を証明できないため。
 	rows, err := tx.Query(ctx,
-		selectOne+` WHERE m.conversation_id = $1 AND m.change_seq > $2 AND m.change_seq > 0 ORDER BY m.change_seq ASC, m.id LIMIT $3`,
+		apartSelectOne+` WHERE m.conversation_id = $1 AND m.change_seq > $2 AND m.change_seq > 0 ORDER BY m.change_seq ASC, m.id LIMIT $3`,
 		conversationID, after, ChangePageSize+1)
 	if err != nil {
 		return ChangePage{}, fmt.Errorf("変わったメッセージを読めません: %w", err)
@@ -377,3 +377,141 @@ const apartAttachmentSQL = `SELECT a.message_id, ` + attachmentColumns + `
    FROM attachments a
   WHERE a.message_id = ANY($1)
   ORDER BY a.message_id, a.position, a.id`
+
+// ---- ここから下は、直す前の、1 行ずつ数える列と、1 つずつ付ける処理（L-90 で製品から消えた）の写し。
+
+const (
+	apartMessageColumns = `m.id, m.seq, m.user_id, u.display_name, u.login_id, m.body, m.created_at, m.client_key,
+	                  m.edited_at, m.change_seq, m.deleted_at IS NOT NULL, COALESCE(m.parent_id, 0), rc.n, rc.last_at,
+	                  m.mentions_channel`
+	apartMessageFrom = `FROM messages m
+	               JOIN users u ON u.id = m.user_id
+	               CROSS JOIN LATERAL (
+	                 SELECT count(*)::int AS n, max(r.created_at) AS last_at
+	                   FROM messages r
+	                  WHERE r.parent_id = m.id AND r.deleted_at IS NULL
+	               ) rc`
+)
+
+// apartMessageDest は、apartMessageColumns の並びで読み込む先を返す。
+func apartMessageDest(m *Message) []any {
+	return []any{&m.ID, &m.Seq, &m.UserID, &m.UserDisplayName, &m.UserLoginID, &m.Body, &m.CreatedAt, &m.ClientKey,
+		&m.EditedAt, &m.ChangeSeq, &m.Deleted, &m.ParentID, &m.ReplyCount, &m.LastReplyAt, &m.MentionsChannel}
+}
+
+const apartSelectOne = `SELECT ` + apartMessageColumns + ` ` + apartMessageFrom
+
+// apartPrepareReactions は、リアクションを付ける前に、並びの全部を空の並びにし（返事では null ではなく []）、
+// 番号の並びと、番号 → 並びの位置の地図を返す。
+func apartPrepareReactions(msgs []Message) (ids []int64, index map[int64]int) {
+	ids = make([]int64, 0, len(msgs))
+	index = make(map[int64]int, len(msgs))
+	for i := range msgs {
+		ids = append(ids, msgs[i].ID)
+		index[msgs[i].ID] = i
+		msgs[i].Reactions = []Reaction{}
+	}
+	return ids, index
+}
+
+// apartApplyReactionRows は、apartReactionSQL の答えを並びに入れる。
+func apartApplyReactionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error {
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			messageID int64
+			emoji     string
+			n         int
+			mine      bool
+			user      ReactionUser
+		)
+		if err := rows.Scan(&messageID, &emoji, &n, &mine, &user.ID, &user.DisplayName); err != nil {
+			return fmt.Errorf("リアクションを読めません: %w", err)
+		}
+		addReaction(&msgs[index[messageID]], emoji, n, mine, user)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("リアクションを読めません: %w", err)
+	}
+	return nil
+}
+
+// apartPrepareMentions は、メンションを付ける前に、並びの全部を「宛先なし・返信のメンションなし」にし、
+// 番号 → 並びの位置の地図と、返信のメンションを調べる親（本流で返信があるもの）の番号を返す。
+func apartPrepareMentions(msgs []Message) (ids, rootIDs []int64, index map[int64]int) {
+	ids = make([]int64, 0, len(msgs))
+	rootIDs = make([]int64, 0, len(msgs))
+	index = make(map[int64]int, len(msgs))
+	for i := range msgs {
+		ids = append(ids, msgs[i].ID)
+		index[msgs[i].ID] = i
+		msgs[i].Mentions = []MentionUser{}
+		msgs[i].ReplyMentionsMe = false
+		if msgs[i].ParentID == 0 && msgs[i].ReplyCount > 0 {
+			rootIDs = append(rootIDs, msgs[i].ID)
+		}
+	}
+	return ids, rootIDs, index
+}
+
+// apartApplyMentionRows は、宛先を 1 行ずつ読む文（apartMentionSQL）の答えを並びに入れる。
+func apartApplyMentionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error {
+	type row struct {
+		messageID int64
+		user      MentionUser
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var v row
+		err := r.Scan(&v.messageID, &v.user.ID, &v.user.LoginID, &v.user.DisplayName, &v.user.Active)
+		return v, err
+	})
+	if err != nil {
+		return fmt.Errorf("メンションを読めません: %w", err)
+	}
+	for _, v := range list {
+		if i, ok := index[v.messageID]; ok {
+			msgs[i].Mentions = append(msgs[i].Mentions, v.user)
+		}
+	}
+	return nil
+}
+
+// apartApplyReplyMentionRows は、replyMentionsSQL の答えを並びに入れる。
+// 返信のメンションを調べてよい親（rootIDs にあるもの）だけに付ける（まとめて送るときは、調べる要らない番号も聞くため）。
+func apartApplyReplyMentionRows(rows pgx.Rows, msgs []Message, index map[int64]int, rootIDs []int64) error {
+	parents, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("返信のメンションを読めません: %w", err)
+	}
+	for _, id := range parents {
+		if i, ok := index[id]; ok && slices.Contains(rootIDs, id) {
+			msgs[i].ReplyMentionsMe = true
+		}
+	}
+	return nil
+}
+
+// apartApplyAttachmentRows は、apartAttachmentSQL の答えを並びに入れる。添付のないメッセージは空の並び。
+func apartApplyAttachmentRows(rows pgx.Rows, list []Message) error {
+	byMessage := map[int64][]Attachment{}
+	for rows.Next() {
+		var mid int64
+		var a Attachment
+		if err := rows.Scan(append([]any{&mid}, attachmentDest(&a)...)...); err != nil {
+			rows.Close()
+			return fmt.Errorf("添付を読めません: %w", err)
+		}
+		byMessage[mid] = append(byMessage[mid], a)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("添付を読めません: %w", err)
+	}
+	for i := range list {
+		if got := byMessage[list[i].ID]; got != nil {
+			list[i].Attachments = got
+		} else {
+			list[i].Attachments = []Attachment{}
+		}
+	}
+	return nil
+}

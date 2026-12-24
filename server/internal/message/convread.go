@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -23,19 +22,6 @@ const dmPartnerSQL = `SELECT u.id, u.login_id, u.display_name, COALESCE(wm.statu
    LEFT JOIN workspace_members wm ON wm.workspace_id = h.workspace_id AND wm.user_id = u.id
   WHERE h.kind = 'dm' AND $1 IN (h.dm_user_a, h.dm_user_b)
     AND u.id = CASE WHEN h.dm_user_a = $1 THEN h.dm_user_b ELSE h.dm_user_a END`
-
-// pageColumns は、文の中の「読んだメッセージ」（page）の列。messages の列だけで、最後に「スレッドの親か」（is_parent）を足す。
-const pageColumns = `m.id, m.seq, m.user_id, m.body, m.created_at, m.client_key, m.edited_at, m.change_seq, m.deleted_at, m.parent_id, m.mentions_channel`
-
-// replyCountPartSQL は、消されていない返信の数と、最後の返信の時刻を、親（ids の並び）ごとにまとめて読む（Q-113）。
-// 返信のない親の行はない。数え方は messageFrom の rc と同じ（同じメッセージが、ほかの読みと同じになることをテストで見る。M8）。
-// 親 1 つずつ数える形（rc）を使わないのは、返信を持つ親が少ないデータで、DB が親の数だけ messages を全部読むことがあるため。
-func replyCountPartSQL(ids string) string {
-	return `SELECT r.parent_id, count(*) AS n, max(r.created_at) AS last_at
-   FROM messages r
-  WHERE r.parent_id = ANY(` + ids + `) AND r.deleted_at IS NULL
-  GROUP BY r.parent_id`
-}
 
 // conversationRead は、readConversation が読んだもの。messages は、読んだ順（通し番号の順。変わった分は変わった番号の順）で、
 // 「まだ先があるか」を知るために多く読んだ 1 件も入ったまま。
@@ -63,7 +49,7 @@ type conversationRead struct {
 // 引数の値を見た見積もりが、見ない見積もりよりずっと安いと、DB は毎回計画を立て直す。だから、値を見ても見なくても同じ見積もりにする：
 //   - 件数（limit）は、引数にせず、文に数を書く（コードの定数だけが来る）
 //   - 番号・スレッドの親は「(SELECT $5)」の形、会話は「(SELECT id FROM head …)」にして、見積もりに使わせない（索引は、このままでも使える）。
-//     見る人も、付ける情報を選ぶ所では同じ形にする（readConversation の me）。そのまま書くと、返信の数や宛先の多さに
+//     見る人も、付ける情報を選ぶ所では同じ形にする（readConversation が detailParts に渡す式）。そのまま書くと、返信の数や宛先の多さに
 //     かたよりがあるとき（大きいスレッドが 1 つある・いつも呼ばれる人がいる）、少ないほうの読みだけが、毎回立て直しになる。
 func pageSelect(kind readKind, thread bool, limit int) string {
 	const at = `(SELECT $5::bigint)`
@@ -84,10 +70,7 @@ func pageSelect(kind readKind, thread bool, limit int) string {
 		return cut(`m.`+inHead+` AND m.change_seq > `+at+` AND m.change_seq > 0`, `m.change_seq, m.id`)
 	}
 	// 本流：消された行は、残っている返信が 1 つ見つかれば入れる（数えない）。
-	// EXISTS で書かないのは、DB が「返信のある親の一覧」を messages の全部から先に作る計画を選べてしまうため。
-	// ORDER BY は、どの返信でもよいのに付ける：ないと、DB が親 1 つごとに messages を頭から読む計画を選べてしまう。
-	where := `m.` + inHead + ` AND m.parent_id IS NULL AND (m.deleted_at IS NULL
-	      OR (SELECT true FROM messages r WHERE r.parent_id = m.id AND r.deleted_at IS NULL ORDER BY r.seq LIMIT 1))`
+	where := `m.` + inHead + ` AND m.parent_id IS NULL AND (m.deleted_at IS NULL OR ` + hasLiveReplySQL(`m.id`) + `)`
 	if thread {
 		// 読める会話にある親を 1 つ決めて、返信はその親だけで選ぶ（返信が親と同じ会話にあることは、外部キーが守る）。
 		// 返信のほうにも会話の条件を書くと、DB が会話の全部の索引を読む計画を選ぶことがある。
@@ -149,49 +132,17 @@ func (s *Service) readConversation(ctx context.Context, userID, workspaceID, con
 
 	// head：読めるかの材料と、会話の番号。今のメンバーで会話があれば、メッセージが 0 件でも・断る人でも 1 行ある。
 	// page：読むメッセージ。
-	// rc・re・me・rm・att：付ける情報を、読んだメッセージの分だけ種類ごとにまとめて、1 メッセージ 1 行の配列にしたもの
-	//   （同じ段でつなぐと、件数が掛け合わさって行が増える）。1 つの情報の配列は、どれも同じ並びで作る。
-	//   MATERIALIZED は、DB がメッセージ 1 行ごとに計算し直さないように（L-92）。
-	// 最後に、head の 1 行にメッセージを、メッセージに付ける情報を、左外部結合でくっつける（ない所は空）。
-	const ids, me = `ARRAY(SELECT id FROM page)`, `(SELECT $1::bigint)`
+	// そのうしろに、付ける情報のまとめ（detailParts）をつなぐ。最後に、head の 1 行にメッセージを、メッセージに付ける情報を、左外部結合でくっつける（ない所は空）。
 	rows, err := s.pool.Query(ctx,
 		`WITH head AS MATERIALIZED (`+channel.AccessSQL(`, c.id, c.workspace_id, c.kind, c.dm_user_a, c.dm_user_b,
 		        c.last_change, c.last_seq, `+channel.ReadableSQL("c", "$1")+` AS readable`, "")+`),
 		 page AS MATERIALIZED (`+pageSelect(kind, thread, limit)+`),
-		 rc AS MATERIALIZED (`+replyCountPartSQL(ids)+`),
-		 re AS MATERIALIZED (
-		   SELECT message_id, array_agg(emoji ORDER BY `+reactionOrder+`) AS emojis, array_agg(n ORDER BY `+reactionOrder+`) AS counts,
-		          array_agg(mine ORDER BY `+reactionOrder+`) AS mines, array_agg(user_id ORDER BY `+reactionOrder+`) AS user_ids,
-		          array_agg(display_name ORDER BY `+reactionOrder+`) AS names
-		     FROM (`+reactionPartSQL(ids, me, "$4")+`) q GROUP BY message_id),
-		 me AS MATERIALIZED (
-		   SELECT message_id, array_agg(user_id ORDER BY `+mentionOrder+`) AS user_ids, array_agg(login_id ORDER BY `+mentionOrder+`) AS login_ids,
-		          array_agg(display_name ORDER BY `+mentionOrder+`) AS names, array_agg(active ORDER BY `+mentionOrder+`) AS actives
-		     FROM (`+mentionPartSQL(ids)+`) q GROUP BY message_id),
-		 rm AS MATERIALIZED (`+replyMentionsSQL(ids, me)+`),
-		 att AS MATERIALIZED (
-		   SELECT a.message_id, array_agg(a.id ORDER BY `+attachmentOrder+`) AS ids, array_agg(a.kind ORDER BY `+attachmentOrder+`) AS kinds,
-		          array_agg(a.content_type ORDER BY `+attachmentOrder+`) AS types, array_agg(a.size_bytes ORDER BY `+attachmentOrder+`) AS sizes,
-		          array_agg(a.file_name ORDER BY `+attachmentOrder+`) AS names, array_agg(a.width ORDER BY `+attachmentOrder+`) AS widths,
-		          array_agg(a.height ORDER BY `+attachmentOrder+`) AS heights
-		     FROM (`+attachmentPartSQL(ids)+`) a GROUP BY a.message_id)
+		 `+detailParts(`(SELECT $1::bigint)`, `$4`)+`
 		 SELECT h.access_deleted, h.access_public, h.access_joined, h.last_change, h.last_seq,
 		        `+readSeq+`, dp.id, dp.login_id, dp.display_name, dp.active,
-		        p.id, p.seq, p.user_id, u.display_name, u.login_id, p.body, p.created_at, p.client_key,
-		        p.edited_at, p.change_seq, p.deleted_at IS NOT NULL, COALESCE(p.parent_id, 0), COALESCE(rc.n, 0), rc.last_at,
-		        p.mentions_channel, p.is_parent,
-		        re.emojis, re.counts, re.mines, re.user_ids, re.names,
-		        me.user_ids, me.login_ids, me.names, me.actives,
-		        rm.parent_id IS NOT NULL,
-		        att.ids, att.kinds, att.types, att.sizes, att.names, att.widths, att.heights
+		        p.is_parent, `+detailColumns+`
 		   FROM head h`+partner+`
-		   LEFT JOIN page p ON true
-		   LEFT JOIN users u ON u.id = p.user_id
-		   LEFT JOIN rc ON rc.parent_id = p.id
-		   LEFT JOIN re ON re.message_id = p.id
-		   LEFT JOIN me ON me.message_id = p.id
-		   LEFT JOIN rm ON rm.parent_id = p.id
-		   LEFT JOIN att ON att.message_id = p.id
+		   LEFT JOIN page p ON true`+detailJoins+`
 		  ORDER BY `+order, args...)
 	if err != nil {
 		return conversationRead{}, fmt.Errorf("%sを読めません: %w", kind.what(thread), err)
@@ -223,42 +174,17 @@ type conversationRow struct {
 	lastChange, lastSeq     int64
 	readSeq                 *int64
 
-	partnerID                   pgtype.Int8
-	partnerLogin, partnerName   pgtype.Text
-	partnerActive               pgtype.Bool
-	id, seq, userID             pgtype.Int8
-	displayName, loginID        pgtype.Text
-	body, clientKey             pgtype.Text
-	createdAt                   pgtype.Timestamptz
-	editedAt, lastReplyAt       *time.Time
-	changeSeq, parentID         pgtype.Int8
-	msgDeleted, mentionsChannel pgtype.Bool
-	replyCount                  pgtype.Int8
-	isParent                    pgtype.Bool
-
-	// 付ける情報。1 つの情報の配列は、同じ場所のものが同じ 1 つを表す。0 件のときは nil。
-	reEmojis, reNames            []string
-	reCounts, reUserIDs          []int64
-	reMines                      []bool
-	meUserIDs                    []int64
-	meLogins, meNames            []string
-	meActives                    []bool
-	replyMentions                bool
-	attIDs, attSizes             []int64
-	attKinds, attTypes, attNames []string
-	attWidths, attHeights        []*int // 動画は、大きさがない（空）ことがある
+	partnerID                 pgtype.Int8
+	partnerLogin, partnerName pgtype.Text
+	partnerActive             pgtype.Bool
+	isParent                  pgtype.Bool
+	detailRow
 }
 
 func scanConversationRow(row pgx.CollectableRow) (conversationRow, error) {
 	var r conversationRow
-	err := row.Scan(&r.deleted, &r.public, &r.joined, &r.lastChange, &r.lastSeq,
-		&r.readSeq, &r.partnerID, &r.partnerLogin, &r.partnerName, &r.partnerActive,
-		&r.id, &r.seq, &r.userID, &r.displayName, &r.loginID, &r.body, &r.createdAt, &r.clientKey,
-		&r.editedAt, &r.changeSeq, &r.msgDeleted, &r.parentID, &r.replyCount, &r.lastReplyAt, &r.mentionsChannel, &r.isParent,
-		&r.reEmojis, &r.reCounts, &r.reMines, &r.reUserIDs, &r.reNames,
-		&r.meUserIDs, &r.meLogins, &r.meNames, &r.meActives,
-		&r.replyMentions,
-		&r.attIDs, &r.attKinds, &r.attTypes, &r.attSizes, &r.attNames, &r.attWidths, &r.attHeights)
+	err := row.Scan(append([]any{&r.deleted, &r.public, &r.joined, &r.lastChange, &r.lastSeq,
+		&r.readSeq, &r.partnerID, &r.partnerLogin, &r.partnerName, &r.partnerActive, &r.isParent}, r.dest()...)...)
 	return r, err
 }
 
@@ -281,7 +207,7 @@ func conversationOf(list []conversationRow, thread bool) (conversationRead, erro
 		}
 		m, err := list[i].message()
 		if err != nil {
-			return conversationRead{}, err
+			return conversationRead{}, fmt.Errorf("メッセージを読めません: %w", err)
 		}
 		if list[i].isParent.Bool {
 			got.parent = &m
@@ -295,41 +221,6 @@ func conversationOf(list []conversationRow, thread bool) (conversationRead, erro
 		return conversationRead{}, ErrMessageNotFound
 	}
 	return got, nil
-}
-
-// message は、1 行をメッセージにする。付ける情報の配列の長さがそろっていなければ、ずれた中身を返さずに失敗にする。
-func (r *conversationRow) message() (Message, error) {
-	m := Message{
-		ID: r.id.Int64, Seq: r.seq.Int64, UserID: r.userID.Int64, UserDisplayName: r.displayName.String, UserLoginID: r.loginID.String,
-		Body: r.body.String, CreatedAt: r.createdAt.Time, ClientKey: r.clientKey.String, EditedAt: r.editedAt, ChangeSeq: r.changeSeq.Int64,
-		Deleted: r.msgDeleted.Bool, ParentID: r.parentID.Int64, ReplyCount: int(r.replyCount.Int64), LastReplyAt: r.lastReplyAt,
-		MentionsChannel: r.mentionsChannel.Bool,
-		Reactions:       []Reaction{}, Mentions: make([]MentionUser, 0, len(r.meUserIDs)), Attachments: make([]Attachment, 0, len(r.attIDs)),
-	}
-	// 本流で返信があるものにだけ付ける（prepareMentions と同じ決まり）。
-	m.ReplyMentionsMe = r.replyMentions && m.ParentID == 0 && m.ReplyCount > 0
-
-	if !sameLen(len(r.reEmojis), len(r.reCounts), len(r.reMines), len(r.reUserIDs), len(r.reNames)) ||
-		!sameLen(len(r.meUserIDs), len(r.meLogins), len(r.meNames), len(r.meActives)) ||
-		!sameLen(len(r.attIDs), len(r.attKinds), len(r.attTypes), len(r.attSizes), len(r.attNames), len(r.attWidths), len(r.attHeights)) {
-		return Message{}, fmt.Errorf("メッセージを読めません: 付ける情報の数がそろっていません（メッセージ %d）", m.ID)
-	}
-	for i, emoji := range r.reEmojis {
-		addReaction(&m, emoji, int(r.reCounts[i]), r.reMines[i], ReactionUser{ID: r.reUserIDs[i], DisplayName: r.reNames[i]})
-	}
-	for i, id := range r.meUserIDs {
-		m.Mentions = append(m.Mentions, MentionUser{ID: id, LoginID: r.meLogins[i], DisplayName: r.meNames[i], Active: r.meActives[i]})
-	}
-	for i, id := range r.attIDs {
-		m.Attachments = append(m.Attachments, Attachment{ID: id, Kind: r.attKinds[i], ContentType: r.attTypes[i],
-			SizeBytes: r.attSizes[i], FileName: r.attNames[i], Width: r.attWidths[i], Height: r.attHeights[i]})
-	}
-	return m, nil
-}
-
-// sameLen は、長さが全部同じか。
-func sameLen(first int, rest ...int) bool {
-	return !slices.ContainsFunc(rest, func(n int) bool { return n != first })
 }
 
 // page は、多く読んだ 1 件を外して、返す形にする。多い 1 件があれば、その側に「まだ先がある」の印を付ける

@@ -50,7 +50,7 @@ func Count(s string) int {
 //   - N：その関数・定数の中で、見張りに当たる文字列の数（① が数える。読み込みを足したら気づくため）
 //   - Why：部品を通さない訳
 //   - Via：定数のとき、その定数を SQL に入れて DB に送ってよい関数（② は、DB に送った関数で確かめるため）
-//   - Helpers：この関数（定数のときは Via の関数）が組み立てた SQL を、代わりに DB に送る・答えを読む手伝いの関数。
+//   - Helpers：この関数が組み立てた SQL を、代わりに DB に送る・答えを読む手伝いの関数。
 //     持ち主の関数から呼ばれたとき（呼び出しの積み重ねの外側に、その関数があるとき）だけ許す（ほかの関数が手伝いを使っても通さない）。
 //     答えを読むだけの関数も要るのは、Batch の文が、答えを読む所で見張りに届くため（TraceBatchQuery）
 type Allow struct {
@@ -84,7 +84,7 @@ var Allowed = map[string]Allow{
 	"message/service.go:Service.Readers":  {1, "新しいメッセージを知らせる相手（会話を読める今のメンバー全員）", nil, nil},
 	"message/mention.go:resolveMentions":  {1, "@名前 を、会話に入っている今のメンバーの中から選ぶ（何人かの名前を 1 回で引く。宛先の選び方は F-42）", nil, nil},
 	"message/mention.go:channelMemberIDs": {1, "@channel の宛先（会話に入っている今のメンバー全員）", nil, nil},
-	"message/mention.go:mentionPartSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。1 つずつ送る attachMentions・まとめて送る readOneWith（L-65。readOne とリアクションが使う）・会話の列を 1 つの文で読む readConversation（Q-593）が使うので、部品にした", []string{"message/mention.go:attachMentions", "message/edit.go:readOneWith", "message/convread.go:Service.readConversation"}, []string{"message/mention.go:applyMentionRows"}},
+	"message/mention.go:mentionPartSQL":   {1, "メッセージに付けて返すメンションの表示（名前で付けたメンションごとに、相手が今のメンバーかの印）。組み立てるのは detailParts だけで、送るのは 3 つの読み：1 件（readOneWith。リアクションも使う）・番号の並び（readMessages）・会話の列（readConversation）（Q-593・Q-595）", []string{"message/edit.go:readOneWith", "message/details.go:readMessages", "message/convread.go:Service.readConversation"}, nil},
 
 	// ---- ワークスペースをまたいで、その人のものを選んで並べる読み込み（範囲外。Q-270・DB 設計書の 5） ----
 	"profile/profile.go:visibleSQL":     {1, "プロフィールを見られるか＝同じワークスペースに今いる人か（Q-206）。ほかの問い合わせの WHERE に入れる条件なので、部品の関数には分けられない", []string{"profile/profile.go:Service.List", "profile/profile.go:Service.OpenAvatar"}, nil},
@@ -152,7 +152,7 @@ func CallerKeys(frames []runtime.Frame) (keys []string, ok bool) {
 
 // Permitted は、② で、呼び出しの積み重ね keys（CallerKeys の形）から送った SQL を許すかを返す。
 //   - 先頭（送った関数）が、一覧の関数か、定数の Via なら許す
-//   - 先頭が、一覧のある関数 E（定数なら、その Via の関数）の Helpers なら、外側に E があるときだけ許す
+//   - 先頭が、一覧のある関数 E の Helpers なら、外側に E があるときだけ許す
 func Permitted(keys []string) bool {
 	if len(keys) == 0 {
 		return false
@@ -162,10 +162,7 @@ func Permitted(keys []string) bool {
 		return true
 	}
 	for key, a := range Allowed {
-		if !slices.Contains(a.Helpers, keys[0]) {
-			continue
-		}
-		if slices.Contains(keys[1:], key) || slices.ContainsFunc(a.Via, func(v string) bool { return slices.Contains(keys[1:], v) }) {
+		if slices.Contains(a.Helpers, keys[0]) && slices.Contains(keys[1:], key) {
 			return true
 		}
 	}
