@@ -448,6 +448,7 @@ func TestNoDirectMembershipSQL(t *testing.T) {
 	var found []string
 	seen := map[string]int{}
 	decls := map[string]string{} // "ファイル:名前" → 宣言の中で使っている名前（Via・Helpers の確かめ用）
+	parts := map[string]string{} // "置き場:名前" → SQL の部品（定数・変数と、文字列だけを返す関数）の中で使っている名前
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -498,7 +499,7 @@ func TestNoDirectMembershipSQL(t *testing.T) {
 			for _, h := range hits {
 				seen[strings.TrimPrefix(rel, "internal/")+":"+h.name] += h.n
 			}
-			if err := collectDecls(path, strings.TrimPrefix(rel, "internal/"), src, decls); err != nil {
+			if err := collectDecls(path, strings.TrimPrefix(rel, "internal/"), src, decls, parts); err != nil {
 				return err
 			}
 		case strings.HasSuffix(rel, ".sql"):
@@ -516,14 +517,15 @@ func TestNoDirectMembershipSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	found = append(found, checkAllowed(sqlwatch.Allowed, seen)...)
-	found = append(found, checkViaHelpers(sqlwatch.Allowed, decls)...)
+	found = append(found, checkViaHelpers(sqlwatch.Allowed, decls, parts)...)
 	for _, s := range found {
 		t.Error(s)
 	}
 }
 
 // collectDecls は、1 つのファイルの宣言を、"ファイル:名前" → 中身の文字（コメントを除く Go の書き方）の形で decls に足す。
-func collectDecls(path, rel string, src []byte, decls map[string]string) error {
+// SQL を組み立てるだけの部品（定数・変数と、文字列だけを返す関数）は、同じ中身を "置き場:名前" の形で parts にも足す。
+func collectDecls(path, rel string, src []byte, decls, parts map[string]string) error {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, src, 0) // コメントは読まない（コメントの中の名前を「使っている」と数えない）
 	if err != nil {
@@ -539,15 +541,49 @@ func collectDecls(path, rel string, src []byte, decls map[string]string) error {
 			return true
 		})
 		decls[rel+":"+declName(decl)] = idents.String()
+		dir := rel[:strings.LastIndex(rel, "/")+1]
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if v, ok := spec.(*ast.ValueSpec); ok {
+					for _, name := range v.Names {
+						parts[dir+":"+name.Name] = idents.String()
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			if r := d.Type.Results; d.Recv == nil && r != nil && len(r.List) == 1 && len(r.List[0].Names) == 0 {
+				if id, ok := r.List[0].Type.(*ast.Ident); ok && id.Name == "string" {
+					parts[dir+":"+d.Name.Name] = idents.String()
+				}
+			}
+		}
 	}
 	return nil
 }
 
+// usesPart は、body（宣言の中で使っている名前）が、name をじかに使うか、同じ置き場の SQL の部品（parts）をたどった先で使うか。
+// SQL を送る関数はたどらない（たどると、送る関数を呼んだだけの関数も「使っている」になり、古い Via に気づけない）。
+func usesPart(body, dir, name string, parts map[string]string, seen map[string]bool) bool {
+	for _, id := range strings.Fields(body) {
+		if id == name {
+			return true
+		}
+		if part, ok := parts[dir+":"+id]; ok && !seen[id] {
+			seen[id] = true
+			if usesPart(part, dir, name, parts, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // checkViaHelpers は、一覧の Via・Helpers に書いた関数が、本当にあるか・本当にその形で使っているかを確かめる
 // （書き違えや古い名前が残ると、② の許しがゆるむため）。
-//   - Via の関数は、ある。そして、その定数の名前を使っている
+//   - Via の関数は、ある。そして、その定数を使っている（SQL を組み立てる部品を通して使うのもよい。例：readMessages → readMessagesSQL → detailParts）
 //   - Helpers の関数は、ある。そして、持ち主の関数が、その名前を呼んでいる
-func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls map[string]string) []string {
+func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls, parts map[string]string) []string {
 	var found []string
 	short := func(key string) string { // "channel/service.go:Service.Members" → "Members"
 		name := key[strings.LastIndex(key, ":")+1:]
@@ -559,7 +595,7 @@ func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls map[string]string)
 			switch {
 			case !ok:
 				found = append(found, key+": Via の "+v+" という関数がない")
-			case !strings.Contains(body, " "+short(key)+" "):
+			case !usesPart(body, v[:strings.LastIndex(v, "/")+1], short(key), parts, map[string]bool{}):
 				found = append(found, key+": Via の "+v+" が、その定数を使っていない（Via を消すこと）")
 			}
 		}
@@ -568,16 +604,49 @@ func checkViaHelpers(allowed map[string]sqlwatch.Allow, decls map[string]string)
 				found = append(found, key+": Helpers の "+h+" という関数がない")
 				continue
 			}
-			// 定数のときは、その定数を使う Via の関数が呼んでいればよい。
-			called := false
-			for _, owner := range append([]string{key}, a.Via...) {
-				called = called || strings.Contains(decls[owner], " "+short(h)+" ")
-			}
-			if !called {
-				found = append(found, key+": Helpers の "+h+" を、この関数（定数なら Via の関数）が呼んでいない（Helpers を消すこと）")
+			if !strings.Contains(decls[key], " "+short(h)+" ") {
+				found = append(found, key+": Helpers の "+h+" を、この関数が呼んでいない（Helpers を消すこと）")
 			}
 		}
 	}
 	sort.Strings(found)
 	return found
+}
+
+// TestCheckViaHelpers は、一覧の Via・Helpers の確かめが、古い名前・使っていない関数を見つけるかを、作り物で見る。
+func TestCheckViaHelpers(t *testing.T) {
+	src := `package a
+const part = "x"
+var whole = "WITH " + join("y")
+func join(s string) string { return s + part }
+func direct() error { return send(part) }
+func through() error { return send(whole) }
+func caller() error { return through() }
+func other() error { return send("z") }
+func loop() string { return loop() }
+func looped() error { return send(loop()) }
+`
+	decls, parts := map[string]string{}, map[string]string{}
+	if err := collectDecls("a.go", "a/a.go", []byte(src), decls, parts); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, key string
+		a         sqlwatch.Allow
+		ok        bool
+	}{
+		{"じかに使う", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:direct"}}, true},
+		{"部品を通して使う", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:through"}}, true},
+		{"使う関数を呼んだだけ", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:caller"}}, false},
+		{"使っていない", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:other"}}, false},
+		{"自分を呼ぶ部品だけを使う（止まる）", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:looped"}}, false},
+		{"ない関数", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:gone"}}, false},
+		{"手伝いを呼ぶ", "a/a.go:caller", sqlwatch.Allow{Helpers: []string{"a/a.go:through"}}, true},
+		{"手伝いを呼んでいない", "a/a.go:other", sqlwatch.Allow{Helpers: []string{"a/a.go:through"}}, false},
+		{"定数の手伝いは、使う関数が呼んでいても認めない", "a/a.go:part", sqlwatch.Allow{Via: []string{"a/a.go:direct"}, Helpers: []string{"a/a.go:send"}}, false},
+	} {
+		if found := checkViaHelpers(map[string]sqlwatch.Allow{c.key: c.a}, decls, parts); (len(found) == 0) != c.ok {
+			t.Errorf("%s：%v", c.name, found)
+		}
+	}
 }

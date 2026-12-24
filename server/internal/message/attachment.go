@@ -574,58 +574,6 @@ func attachmentPartSQL(ids string) string {
 // attachmentOrder は、1 つのメッセージの中の添付の並び（付けた順。同じ position はないが、順を必ず 1 つに決めるため番号も見る）。
 const attachmentOrder = `a.position, a.id`
 
-// attachmentRowsSQL は、添付を 1 行ずつ、並びの順に読む文。
-func attachmentRowsSQL(ids string) string {
-	return `SELECT a.message_id, ` + attachmentColumns + ` FROM (` + attachmentPartSQL(ids) + `) a
-  ORDER BY a.message_id, ` + attachmentOrder
-}
-
-// messageIDs は、並びのメッセージの番号を返す。
-func messageIDs(list []Message) []int64 {
-	ids := make([]int64, 0, len(list))
-	for _, m := range list {
-		ids = append(ids, m.ID)
-	}
-	return ids
-}
-
-// applyAttachmentRows は、attachmentRowsSQL の答えを並びに入れる。添付のないメッセージは空の並び。
-func applyAttachmentRows(rows pgx.Rows, list []Message) error {
-	byMessage := map[int64][]Attachment{}
-	for rows.Next() {
-		var mid int64
-		var a Attachment
-		if err := rows.Scan(append([]any{&mid}, attachmentDest(&a)...)...); err != nil {
-			rows.Close()
-			return fmt.Errorf("添付を読めません: %w", err)
-		}
-		byMessage[mid] = append(byMessage[mid], a)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("添付を読めません: %w", err)
-	}
-	for i := range list {
-		if got := byMessage[list[i].ID]; got != nil {
-			list[i].Attachments = got
-		} else {
-			list[i].Attachments = []Attachment{}
-		}
-	}
-	return nil
-}
-
-// attachAttachments は、メッセージの並びに、付いた添付（付けた順＝position の順）を入れる。ないときは空の並び。
-func attachAttachments(ctx context.Context, tx rowsQuerier, list []Message) error {
-	if len(list) == 0 {
-		return nil
-	}
-	rows, err := tx.Query(ctx, attachmentRowsSQL("$1"), messageIDs(list))
-	if err != nil {
-		return fmt.Errorf("添付を読めません: %w", err)
-	}
-	return applyAttachmentRows(rows, list)
-}
-
 // normalizeAttachmentIDs は、送られた添付の番号を確かめて、小さい順に並べ直す。
 // 11 個以上は ErrTooManyAttachments、0 以下・重なりは ErrBadAttachmentInput。
 func normalizeAttachmentIDs(ids []int64) ([]int64, error) {
@@ -699,7 +647,7 @@ func claimAttachments(ctx context.Context, tx pgx.Tx, userID, conversationID, me
 	if err != nil {
 		return nil, fmt.Errorf("添付を付けられません: %w", err)
 	}
-	// RETURNING の行の順は決まっていないので、読むときと同じ順（position → id）に並べる（attachAttachments と同じ）。
+	// RETURNING の行の順は決まっていないので、読むときと同じ順（position → id）に並べる（attachmentOrder と同じ）。
 	slices.SortFunc(list, func(x, y placed) int {
 		if c := cmp.Compare(x.pos, y.pos); c != 0 {
 			return c

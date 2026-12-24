@@ -82,14 +82,9 @@ type Reacted struct {
 	Change int64
 }
 
-// rowsQuerier は、何行も読める DB の相手（まとまりの中でも、つなぎの集まりでも）。
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // 付ける情報（リアクション・宛先・返信の自分宛て・添付）の SQL は、どれも「メッセージの番号の並びの式」を受け取る関数にする。
-// 1 つずつ読む道（attachDetails・readOneWith）と、会話の列を 1 つの文で読む道（convread.go）が、同じ決まりを使うため。
-// 渡すのはコードに書いた式だけ（"$1"・"ARRAY(SELECT id FROM page)" など）。外から来た値は、引数で送る。
+// 組み立てるのは detailParts（details.go）だけ。
+// 渡すのはコードに書いた式だけ（"(SELECT $1::bigint)"・"ARRAY(SELECT id FROM page)" など）。外から来た値は、引数で送る。
 
 // reactionPartSQL は、メッセージ（ids の並び）のリアクションを、順を決めずに読む。viewer は見ている人、names は名前を返す人数（Q-144）。
 // 数（n）・一番早い時刻（first_at）・見ている人が付けたか（mine）は、名前を返さない人の分も入れて数える。
@@ -113,47 +108,6 @@ func reactionPartSQL(ids, viewer, names string) string {
 // reactionOrder は、1 つのメッセージの中のリアクションの並び：絵文字は一番早い時刻の順（同じなら文字の順）、人は付けた順。
 const reactionOrder = `first_at, emoji, rn`
 
-// reactionRowsSQL は、リアクションを 1 行ずつ、並びの順に読む文。
-func reactionRowsSQL(ids, viewer, names string) string {
-	return `SELECT message_id, emoji, n, mine, user_id, display_name FROM (` + reactionPartSQL(ids, viewer, names) + `) q
-  ORDER BY message_id, ` + reactionOrder
-}
-
-// prepareReactions は、リアクションを付ける前に、並びの全部を空の並びにし（返事では null ではなく []）、
-// 番号の並びと、番号 → 並びの位置の地図を返す。
-func prepareReactions(msgs []Message) (ids []int64, index map[int64]int) {
-	ids = make([]int64, 0, len(msgs))
-	index = make(map[int64]int, len(msgs))
-	for i := range msgs {
-		ids = append(ids, msgs[i].ID)
-		index[msgs[i].ID] = i
-		msgs[i].Reactions = []Reaction{}
-	}
-	return ids, index
-}
-
-// applyReactionRows は、reactionRowsSQL の答えを並びに入れる。
-func applyReactionRows(rows pgx.Rows, msgs []Message, index map[int64]int) error {
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			messageID int64
-			emoji     string
-			n         int
-			mine      bool
-			user      ReactionUser
-		)
-		if err := rows.Scan(&messageID, &emoji, &n, &mine, &user.ID, &user.DisplayName); err != nil {
-			return fmt.Errorf("リアクションを読めません: %w", err)
-		}
-		addReaction(&msgs[index[messageID]], emoji, n, mine, user)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("リアクションを読めません: %w", err)
-	}
-	return nil
-}
-
 // addReaction は、並びの順に届くリアクションの 1 人分を、メッセージに足す。
 // 絵文字の順に並んでいるので、前と同じ絵文字なら、その人を足すだけ。
 func addReaction(m *Message, emoji string, n int, mine bool, user ReactionUser) {
@@ -163,20 +117,6 @@ func addReaction(m *Message, emoji string, n int, mine bool, user ReactionUser) 
 		last++
 	}
 	m.Reactions[last].Users = append(m.Reactions[last].Users, user)
-}
-
-// attachReactions は、メッセージの並びに、リアクションを付ける。viewerID は、見ている人（Mine を決める）。
-// メッセージを読んだのと同じまとまり（同じ瞬間の DB の中身）で呼ぶ。
-func attachReactions(ctx context.Context, q rowsQuerier, viewerID int64, msgs []Message) error {
-	if len(msgs) == 0 {
-		return nil
-	}
-	ids, index := prepareReactions(msgs)
-	rows, err := q.Query(ctx, reactionRowsSQL("$1", "$2", "$3"), ids, viewerID, MaxReactionNames)
-	if err != nil {
-		return fmt.Errorf("リアクションを読めません: %w", err)
-	}
-	return applyReactionRows(rows, msgs, index)
 }
 
 // AddReaction は、メッセージに絵文字を付ける（F-17）。もう付けていれば、何も変えずに成功を返す（C-04。Q-142）。
@@ -237,7 +177,7 @@ func (s *Service) react(ctx context.Context, userID, workspaceID, conversationID
 	//   1. ④・⑤ 鍵のあとの確かめとメッセージの行の鍵（targetSQL。lockTarget と同じ文）
 	//   2. 付ける・取り消すと、メッセージの版を進める（1 つの文。Q-391）
 	//   3. （付けるときだけ）自分がもう付けているか（入らなかったときに「何もしない」か「20 種類」かを分ける）
-	//   4. 読み込み（readOne と同じ 5 つの文。readOneWith が 1〜3 のあとに続けて送る）
+	//   4. 読み込み（readOne と同じ文。readOneWith が 1〜3 のあとに続けて送る）
 	// 文は送った順に 1 つずつ始まるので、1 は ③ の鍵のあとに始まり、2〜4 は 1 の行の鍵のあとに始まる（前と同じ順）。
 	// 1 で断るとき（読めない・メッセージがない・入っていない・消されている）は、2 が何かを変えていてもまとまりごと取り消す。
 	// それでも、2 の文には「入っている・消されていない」を条件に入れて、断る場面では何も変えないようにしてある（取り消し頼みにしない）。
@@ -296,7 +236,7 @@ func (s *Service) react(ctx context.Context, userID, workspaceID, conversationID
 			}
 			return nil
 		})
-	// 4. 読み込み（readOneWith が、上の文のあとに続けて送った 5 つの文を読んだもの）。
+	// 4. 読み込み（readOneWith が、上の文のあとに続けて送った文を読んだもの）。
 	if err != nil {
 		return Reacted{}, err
 	}

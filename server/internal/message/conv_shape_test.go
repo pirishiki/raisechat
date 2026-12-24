@@ -335,15 +335,17 @@ func (w *convShapeW) del(id int64) {
 // bulk は、n 件を続きの通し番号で入れて、番号順の id を返す。parent が 0 なら本流。
 func (w *convShapeW) bulk(author int64, n int, parent int64) []int64 {
 	w.t.Helper()
-	return w.ids(`
+	return w.ids(convShapeBulkSQL, w.conv, n, author, parent)
+}
+
+const convShapeBulkSQL = `
 		WITH c AS (UPDATE conversations SET last_seq = last_seq + $2::bigint WHERE id = $1 RETURNING last_seq - $2::bigint AS base),
 		ins AS (
 		  INSERT INTO messages (conversation_id, seq, user_id, parent_id, body, client_key, sent_body_sha256)
 		  SELECT $1, c.base + g, $3, NULLIF($4::bigint, 0), 'b' || g, 'csh-' || gen_random_uuid(), sha256(convert_to('b' || g, 'UTF8'))
 		    FROM c, generate_series(1, $2::bigint) g
 		  RETURNING id, seq)
-		SELECT id FROM ins ORDER BY seq`, w.conv, n, author, parent)
-}
+		SELECT id FROM ins ORDER BY seq`
 
 // markDeleted は、行を「削除済み」の形にする（本文は空・指紋も消す）。版は進める。
 func (w *convShapeW) markDeleted(ids ...int64) {
