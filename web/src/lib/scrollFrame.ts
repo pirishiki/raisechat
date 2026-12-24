@@ -112,8 +112,12 @@ export function isShown(el: Element): boolean {
 //   .msg-older・.msg-newer：古い分・新しい分を読むボタンの行。中身の端にいつもいるので、上（下）に読み足すと、
 //     ボタンの行も中身の新しい端へ動く。これを覚えて戻すと、見ていた行ではなくボタンについていき、
 //     一番上で止まったまま古い分を読み続けてしまう（本物のアプリで見つけた：Chromium で 1 回に 1533px ずつ上へ）。
+//   .msg-date・.msg-unread-line・.msg-meta：行の「頭」（日付の線・「ここから未読」の線・名前の行）。隣の行しだいで
+//     出たり消えたりするので、読んでいる文の目印にならない（L-114）。飛ばすと、その行が部品になる。
+//   .msg-thread-count：スレッドの「返信 N 件」の線。古い返信はこのすぐ下に足されるので、線を保つと返信が押し下げられる。
+const SKIP = '.msg-actions, .msg-older, .msg-newer, .msg-date, .msg-unread-line, .msg-meta, .msg-thread-count'
 function skipByName(el: Element): boolean {
-  return el.classList.contains('msg-actions') || el.classList.contains('msg-older') || el.classList.contains('msg-newer')
+  return el.matches(SKIP)
 }
 
 // 「行」の候補：中身の箱の子。ただし ol.msg-list はその子の li に開く。DOM の順＝上から下。
@@ -209,7 +213,41 @@ export function pickPart(frame: HTMLElement, body: HTMLElement): Element | null 
   }
 }
 
-// その要素の、枠の上の端からの距離。
-export function distOf(frame: HTMLElement, el: Element): number {
-  return el.getBoundingClientRect().top - frame.getBoundingClientRect().top
+// 要素の場所を計る点：役（class の名前。空なら要素そのもの）の、上の端か下の端。使う順に並べる（L-114）。
+// 行の上の端だけで計ると、行の「頭」（日付の線・名前の行など）が出入りした時に、文が頭の高さだけ動く。
+//   名前の行を先にするのは、名前の札が名前と文の間に開くため（開いても、押した名前は動かさない）。
+//   本文と編集の欄は、上の余白がちがうので、別の役にする。「削除されました」の行には頭が付かないので、行の上の端で足りる。
+const POINTS = [
+  { role: '.msg-meta', edge: 'bottom' },
+  { role: '.msg-body', edge: 'top' },
+  { role: '.msg-edit', edge: 'top' },
+  { role: '', edge: 'top' },
+] as const
+export type Point = (typeof POINTS)[number] & { dist: number }
+
+// その点の、枠の上の端からの距離。その役の物が今なければ null。
+// 要素は覚えず、計るたびに役の名前で引く：本文は書きかわるたびに別の要素に作り直され（MessageBody の key）、
+// 反対に、React が同じ要素を別の役（名前の行 → 「削除されました」）に使い回すこともあるため。
+function distOf(frame: HTMLElement, el: Element, { role, edge }: (typeof POINTS)[number]): number | null {
+  const node = role === '' ? el : el.querySelector(role)
+  return node === null ? null : node.getBoundingClientRect()[edge] - frame.getBoundingClientRect().top
+}
+
+// その要素にある点を、全部計って覚える。
+export function pointsOf(frame: HTMLElement, el: Element): Point[] {
+  return POINTS.flatMap((p) => {
+    const dist = distOf(frame, el, p)
+    return dist === null ? [] : [{ ...p, dist }]
+  })
+}
+
+// 覚えた時から、枠の中で何 px 動いたか（正＝下へ）。覚えた時にあって、今も残っている最初の点で計る。
+export function movedBy(frame: HTMLElement, el: Element, points: Point[]): number {
+  for (const p of points) {
+    const now = distOf(frame, el, p)
+    if (now !== null) {
+      return now - p.dist
+    }
+  }
+  return 0 // 要素そのものの点がいつもあるので、ここへは来ない
 }
