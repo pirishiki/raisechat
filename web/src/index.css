@@ -1164,11 +1164,13 @@ button.secondary {
   padding: 0 2px;
 }
 
-/* 背景と枠を付ける（透けると、後ろの本文とボタンの文字が重なって、どちらも読めない）。 */
+/* 背景と枠を付ける（透けると、後ろの本文とボタンの文字が重なって、どちらも読めない）。
+   右の端の 52px は「丸の列」：知らせの丸（.msg-new-notice）の場所なので、操作・編集の欄・リアクションなどの押せる物を置かない。
+   丸が出ていない間も空けておく（出た時によけると、物が動いて押しまちがう。L-109）。 */
 .msg-actions {
   position: absolute;
   top: 0;
-  right: 8px;
+  right: 52px;
   display: flex;
   gap: 4px;
   padding: 2px;
@@ -1251,13 +1253,75 @@ button.secondary {
 
 /* 箱が行の上に出るので、フォーカス・移った先で行を見せるときは、行の上に箱の分の余白を残す（列の一番上の行で、箱が枠の外に切れない）。 */
 .ws-thread .msg {
-  scroll-margin-top: 32px;
+  scroll-margin-top: 34px;
 }
 
 .msg-actions button {
   padding: 2px 10px;
   font-size: 13px;
   white-space: nowrap;
+}
+
+/* 絵と名前（ActionLabel.tsx。Q-618・Q-619）：場所を取って出すとき（スマホの幅・長押し）は、名前だけを見せる。 */
+.act-icon {
+  display: none;
+}
+
+/* 行に重ねて出すとき（広い幅で、長押しでない）は、絵だけを見せる。言葉の幅では、360px のスレッドの列に入らないため（L-110）。
+   名前は、カーソルを合わせるか、キーボードで移ったボタンの分だけ、箱の左の横に出す
+   （上だと一番上の行で枠に切られ、下だとスクロールの高さが変わる）。 */
+@media (min-width: 768px) {
+  .msg:not(.msg-active) .msg-actions {
+    gap: 2px;
+  }
+
+  .msg:not(.msg-active) .msg-actions button {
+    width: 30px;
+    height: 28px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .msg:not(.msg-active) .act-icon {
+    display: block;
+  }
+
+  .msg:not(.msg-active) .act-name {
+    position: absolute;
+    top: 3px;
+    right: calc(100% + 4px);
+    padding: 3px 5px;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 12px;
+    /* スレッドの列で箱の左に残る幅（スクロールバーがあると 141px）に収める。文字だけを大きくする設定では入りきらないので「…」で切る。 */
+    box-sizing: border-box;
+    max-width: 138px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    /* 見えない間も、読み上げの名前としては残す（display: none にしない）。押しは受けない。 */
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .msg:not(.msg-active) .msg-actions button:focus-visible .act-name {
+    opacity: 1;
+  }
+
+  /* 指で押したあとに残る :hover では出さない（操作の箱と同じ見張り。Q-414）。 */
+  @media (hover: hover) {
+    :root:not([data-input='touch']) .msg:not(.msg-active) .msg-actions button:hover .act-name {
+      opacity: 1;
+    }
+
+    /* 名前は、画面の中で 1 つだけ：カーソルのある名前が先。 */
+    :root:not([data-input='touch']):has(.msg-actions button:hover) .msg:not(.msg-active) .msg-actions button:focus-visible:not(:hover) .act-name {
+      opacity: 0;
+    }
+  }
 }
 
 /* 指の長押しで出した操作（.msg-active）は、どの幅・どの列でも、重ねずに本文の下に場所を取って出す（画面設計書「4.10 長押し」。2026-12-18 ユーザーが決めた）。
@@ -1273,7 +1337,8 @@ button.secondary {
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: 4px;
-  padding: 0;
+  /* 右は、知らせの丸の場所（丸の列）。 */
+  padding: 0 52px 0 0;
   border-width: 0;
   background: transparent;
 }
@@ -1296,7 +1361,8 @@ button.secondary {
     flex-wrap: wrap;
     max-height: 0;
     overflow: hidden;
-    padding: 0;
+    /* 右は、知らせの丸の場所（丸の列）。 */
+    padding: 0 52px 0 0;
     border-width: 0;
     background: transparent;
   }
@@ -1352,6 +1418,16 @@ button.secondary {
   margin-top: 4px;
 }
 
+/* 知らせの丸の場所（丸の列）を空ける。欄が細いとき（スレッドを開いた、幅 768〜980px ほどの会話の列）は、
+   空ける幅を減らして、欄をつぶさない。 */
+.msg-edit,
+.reactions-box,
+.msg-older,
+.msg-newer,
+.ws-messages .msg-failed {
+  margin-right: clamp(0px, 100% - 190px, 52px);
+}
+
 /* 広い幅では、行の右上に出る操作の箱（.msg-actions）が、欄の横の絵文字のボタンに重なる（押すと「本文をコピー」になる）。
    箱の下から欄を始める。名前の行があるときは、その高さの分だけ少なくてよい。 */
 @media (min-width: 768px) {
@@ -1363,7 +1439,7 @@ button.secondary {
     margin-top: 14px;
   }
 
-  /* スレッドの列は、箱が行の上に出るので、自分の箱とは重ならない。代わりに、下の行の箱（高さ 33px）が「保存」「キャンセル」に
+  /* スレッドの列は、箱が行の上に出るので、自分の箱とは重ならない。代わりに、下の行の箱（高さ 34px）が「保存」「キャンセル」に
      重なるので、その分を下にあける。 */
   .ws-thread .msg-edit {
     margin-top: 4px;
@@ -1397,6 +1473,11 @@ button.secondary {
    写しの末尾の空白 1 文字は、文の最後が改行のとき、最後の空の行の分も高さを取るため。 */
 .grow-wrap {
   display: grid;
+}
+
+/* Firefox は、文を書く枠を元の幅（約 363px）より縮めないので、包みからはみ出してボタンの下に入る（L-111）。 */
+.grow-wrap > textarea {
+  min-width: 0;
 }
 
 .grow-wrap > textarea,
@@ -3274,7 +3355,7 @@ mark.search-hit {
   margin-left: 8px;
 }
 
-/* 「新しいメッセージ ↓」の知らせ（L-69・K10）。枠のすぐあとの高さ 0 の入れ物から、枠の下の端に重ねて浮かべる
+/* 「新しいメッセージ ↓」の知らせ（L-69・K10・L-109）。枠のすぐあとの高さ 0 の入れ物から、枠の下の右の端に、丸を重ねて浮かべる
    （会話の並びの大きさを変えない）。入力欄・「最新のメッセージへ」の箱とは重ならない（入れ物は枠と入力欄の間にある）。 */
 .msg-new-wrap {
   position: relative;
@@ -3283,18 +3364,39 @@ mark.search-hit {
 
 .msg-new-notice {
   position: absolute;
+  right: 20px;
   bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
   z-index: 2;
-  min-height: 44px;
-  padding: 8px 16px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
   background: var(--panel);
-  color: var(--text);
+  color: var(--accent);
   font: inherit;
+  font-size: 22px;
+  line-height: 1;
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
   cursor: pointer;
-  white-space: nowrap;
+}
+
+/* 出て 0.5 秒：薄くし、押しは丸の下にある物へ届ける。
+   枠の中を押している間も、丸は押しを取らない（押している途中に丸が出ると、離した所が別の物になり、押しが消えるため）。 */
+.msg-new-fresh,
+.ws-messages:active + .msg-new-wrap .msg-new-notice {
+  pointer-events: none;
+}
+
+/* 押して 0.5 秒：薄い丸を残し、2 回目の押しを受けて何もしない（NewNotice.tsx）。 */
+.msg-new-fresh,
+.msg-new-pressed {
+  opacity: 0.5;
+}
+
+.msg-new-pressed {
+  cursor: default;
 }

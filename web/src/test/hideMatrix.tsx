@@ -2036,6 +2036,23 @@ export function registerClampForms(ids: StateId[]): void {
   }
 }
 
+// 一番下へ寄せられて、丸が出たまま一番下にいる時（S10）に、丸の上で下へ回す：枠の上で回した時（Q-512）と同じく、
+// 一番下に着いたことになり、隠した行を描く（L-109・R12）。scroll の出来事は来ないので、人の操作として数えないと残ったままになる。
+export function registerNoticeWheel(): void {
+  installHooks()
+  it('[S10] 丸の上で下へ回すと、一番下に着いたことになり、隠した行を描く。丸は消える', async () => {
+    const ctx = await setupState('S10', 'E7')
+    refreshFrame(ctx)
+    const hidden = ctx.hidden[0]
+    expect(hidden).toBeGreaterThan(0)
+    fireEvent.wheel(noticeBtn(ctx.f) as HTMLElement, { deltaY: 100 })
+    await settleFor(200)
+    refreshFrame(ctx)
+    expect(mainIds()).toContain(hidden)
+    expect(noticeBtn(ctx.f)).toBeNull()
+  }, 90000)
+}
+
 // Q-522：Safari のように、押してもボタンにフォーカスが移らない形で、E18（もう一度送る）を 1 本ずつ流す。
 export function registerPressForms(ids: StateId[]): void {
   installHooks()
