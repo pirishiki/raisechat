@@ -451,6 +451,8 @@ describe('境目（L-116）', () => {
   it('送れて本物に替わったあと、続けて次の文を送る（合言葉が別の薄い行が出る。2 つの行は結びつかない）：境目/N3', () => {
     const w = P.P1.make()
     run(w, ['outbox', '文'], () => {
+      // 2 回に分けて描く。同じ描き直しにはならない：次の文を送ると、画面（send）が必ず一番下へ移すので、
+      // 上の文を読んだまま、次の薄い行が同時に出ることはない。
       A.A2(w)
       w.rows = [...w.rows, { key: 'outbox', sent: 'c-2', head: true, body: 60, tail: 20 }]
       w.render()
@@ -464,6 +466,7 @@ describe('境目（L-116）', () => {
     w.render()
     w.wait()
     expect(w.kv.following()).toBe(false)
+    expect(w.fake.fromBottom()).toBeGreaterThan(2)
     expect(w.text('real')).toBeCloseTo(before, 0) // 名前の行が残るなら、上の行を保っても同じ
   })
   it('編集の欄の下（リアクションの並びなど）を見ていて、保存で欄が本文に替わる：境目/N5', () => {
@@ -662,6 +665,47 @@ describe('境目（L-116）', () => {
     expect(at(-600.4)).toBe(false)
     expect(at(-601.5)).toBe(false)
     expect(at(-602)).toBe(true)
+  })
+  // 中身が枠より少しだけ高い会話の、一番上の端にいる。上の行が少し縮み、ブラウザーが px だけ寄せる。
+  for (const px of [1, 1.2, 1.5]) {
+    it(`一番上の端で、${px}px だけ寄せられて、一番下の近くになる：「ついていく」にならず、人の動きとも読まない：境目/N42/${px}`, () => {
+      const w = world([{ key: 'z', id: 1600, user: 2, body: FRAME - META + 3 }])
+      w.scrollBy(-9999)
+      w.wait()
+      expect(w.fake.fromBottom()).toBeCloseTo(3, 1) // 準備：一番上で、一番下から 3px
+      w.change('z', { body: FRAME - META + 3 - px })
+      w.render()
+      expect(w.kv.inHold()).toBe(false)
+      w.wait()
+      expect(w.kv.following()).toBe(false)
+    })
+  }
+  it('一番上から、入力の出来事なしに 1px ずつ動かす（スクロールバー・自動スクロール）：寄せられたと読まず、上の端へ戻さない：境目/N43', () => {
+    const w = world(plain(30))
+    w.scrollBy(-9999)
+    w.wait()
+    const top = w.fake.fromBottom()
+    for (let i = 1; i <= 5; i += 1) {
+      w.fake.userScrollTo(top - i)
+      w.fake.flushScroll()
+      expect(w.kv.inHold()).toBe(true)
+      expect(w.fake.fromBottom()).toBeCloseTo(top - i, 1)
+      w.wait()
+      expect(w.fake.fromBottom()).toBeCloseTo(top - i, 1)
+    }
+  })
+  it('端の跳ね返り（Safari）で、位置が範囲の外にある間は、寄せられたと読まず、人が動かしている最中として待つ：境目/N44', () => {
+    const w = world(plain(30))
+    w.scrollBy(-9999)
+    w.wait()
+    const top = -w.fake.fromBottom()
+    // 指で引いて枠の外へ出て、少しずつ戻る（偽の枠は範囲の外へ出ないので、読む値だけを替える）。
+    for (const over of [20, 60, 50, 35, 15]) {
+      Object.defineProperty(w.fake.frame, 'scrollTop', { configurable: true, get: () => top - over, set: () => {} })
+      w.fake.frame.dispatchEvent(new Event('scroll'))
+      w.clock.advance(300) // 次の出来事まで。人が動かしている最中の待ちは 0.4 秒
+      expect(w.kv.inHold(), `外へ ${over}px`).toBe(true)
+    }
   })
   it('添付だけの行の編集の欄を見ていて保存（本文は空のまま）。下に行がある：すぐ下の行を保つ：境目/N27', () => {
     const w = world([...plain(40), { key: 'z', id: 1600, user: 2, body: 0, files: 200, edit: 300 }, ...plain(20, 100, 1)])

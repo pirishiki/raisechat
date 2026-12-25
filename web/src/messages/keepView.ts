@@ -9,6 +9,7 @@ import {
   MIN_FIX_PX,
   innerCanScrollDown,
   outOfRange,
+  rangeOf,
   NOTICE_MIN_FRAME,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
@@ -69,6 +70,8 @@ type Rec = {
   prev: Mark | null
   // 覚えた時の scrollTop（書いたら読み返した値に取り直す＝N18）。
   base: number
+  // 覚えた時の、動ける長さ（中身の高さ − 枠の高さ）。ごく小さい寄せを、人の動きと見分けるのに使う（isClamp の (b)）。
+  range: number
   // 頼みで出した行そのものを保っているか（N3）。
   kept: boolean
   // 人が一番下に着いて、そのままそこにいるか：途中を出している間に動かして着いた・押した物を見せて着いた（reveal）。
@@ -335,6 +338,7 @@ export function createKeepView(deps: KeepViewDeps) {
       next: markOf(nb.next),
       prev: markOf(nb.prev),
       base: readTop(frame),
+      range: rangeOf(frame),
       kept,
       arrived: false,
     }
@@ -355,6 +359,7 @@ export function createKeepView(deps: KeepViewDeps) {
     rec.row = rowOf(el, shift)
     rec.next = markOf(nb.next, shift)
     rec.prev = markOf(nb.prev, shift)
+    rec.range = rangeOf(frame)
   }
 
   // 選び直し：一番下で（途中を出していないか、今ついていくなら）ついていく。そうでなければ今の部品を覚える。
@@ -377,7 +382,10 @@ export function createKeepView(deps: KeepViewDeps) {
   }
 
   // ブラウザーが端に寄せた（クランプ）か：次の 2 つがそろった時（L-116）。
-  //   ① 覚えた時の位置が、今の中身と枠の高さではもう取れない＝寄せられる理由がある
+  //   ① 寄せられる理由がある。次のどちらか：
+  //      (a) 覚えた時の位置が、今の中身と枠の高さではもう取れない（丸めの分は外と数えない）
+  //      (b) 丸めの分（1.5px）しか動いていなくて、動ける長さが縮んでいる。(a) だけだと、1〜1.5px の寄せを人の動きと読み、
+  //          中身が枠とほぼ同じ高さの会話で「ついていく」になる。「縮んだ」も見るのは、人が 1px ずつ動かした時と分けるため
   //   ② 今、上の端にいる（丸めの分のゆとりをつける）＝寄せられた先。枠は下から積むので、寄せられる先はいつも上の端
   //      （中身が枠より低くなった時は、上の端と一番下が同じ所になる）
   // 「縮んだ」と「端にいる」だけで決めると、人が一番下へ動かした直後に中身が縮んだ時も、寄せられたと読みまちがえる。
@@ -385,7 +393,13 @@ export function createKeepView(deps: KeepViewDeps) {
   // ホイールのすぐあとに中身が縮むと「人が一番下に着いた」になり、隠した行を描いて既読にした。
   // 人が下へ行きたかったなら、もう一度下へ動かせば着く（Q-512）。
   function isClamp(): boolean {
-    return rec !== null && outOfRange(frame, rec.base) && fromTop(frame) <= TOP_ROUND_PX
+    const st = readTop(frame)
+    // 今の位置が範囲の外なら、寄せられたのではなく、端の跳ね返り（Safari で、端を越えて引いた時の動き）の最中。
+    if (rec === null || fromTop(frame) > TOP_ROUND_PX || outOfRange(frame, st)) {
+      return false
+    }
+    const nudged = st > rec.base && st - rec.base <= TOP_ROUND_PX && rangeOf(frame) < rec.range
+    return outOfRange(frame, rec.base) || nudged
   }
 
   // どこから呼んでも同じ手順（N20）。opts.human は自分のでない scroll（クランプでない）から来た時。
@@ -477,7 +491,7 @@ export function createKeepView(deps: KeepViewDeps) {
     let clampHit = false
     let needRepick = rec === null || (opts.human === true && !shown)
     // クランプかどうかは、書ける・書けない（人の入力の直後の待ち）に関係なく先に決める（Q-523）。
-    // 待ちの間に決めないと、手順 6 が「一番下に着いた」と読み、隠していた行を描いてしまうため。
+    // 決めないと、手順 5 の選び直しが「人が動かして一番下に着いた」と読み、隠していた行を描いてしまうため。
     if (!needRepick && rec !== null && (opts.clamp === true || isClamp())) {
       // クランプ：寄せられた分を「人が動かした」と読まないよう、計る前に base を今に取り直す。
       rec.base = readTop(frame)
@@ -613,7 +627,7 @@ export function createKeepView(deps: KeepViewDeps) {
   // もう一番下にいる人が、下へのホイール・↓ などのキー・指で下へ進めようとした・スクロールバーを押した（Q-512・Q-532）：
   // 位置は動かないので scroll の出来事は来ないが、「手で一番下に着いた」に入れて「ついていく」にする
   // （寄せられて一番下にいる間〔Q-525〕も、人が下へ行こうとした操作に従う）。
-  // 頼みで出した行を保っている間（kept）と、途中を出している間は、手順 6 と同じく着いたことにしない。
+  // 頼みで出した行を保っている間（kept）と、途中を出している間は、着いたことにしない。
   function downAtBottom() {
     if (following || rec === null || rec.kept || deps.isMiddle() || !atBottom(frame)) {
       return

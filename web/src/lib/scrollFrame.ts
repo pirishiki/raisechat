@@ -57,10 +57,15 @@ export function fromTop(frame: HTMLElement): number {
   return frame.scrollHeight - frame.clientHeight + frame.scrollTop
 }
 
+// 動ける長さ（中身の高さ − 枠の高さ）。
+export function rangeOf(frame: HTMLElement): number {
+  return frame.scrollHeight - frame.clientHeight
+}
+
 // その位置が、今の中身と枠の高さではもう取れない（範囲の外の）位置か。取れなくなった時、ブラウザーは一番上の端へ寄せる。
 // 高さは整数に丸めて返るので、本当は端にいても、丸めの分だけ外に見えることがある。その分は、外と数えない。
 export function outOfRange(frame: HTMLElement, st: number): boolean {
-  return frame.scrollHeight - frame.clientHeight + st < -TOP_ROUND_PX
+  return rangeOf(frame) + st < -TOP_ROUND_PX
 }
 
 export function atBottom(frame: HTMLElement): boolean {

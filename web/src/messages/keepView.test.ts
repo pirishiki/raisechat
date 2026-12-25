@@ -12,7 +12,7 @@ const INPUT_RECENT_MS = 1000
 // 根拠は 3 つだけ：
 //   (1) a-v25.md の K0・K1・K2・K3・K3b・K4・K5・K6・編集の行・0-2 の判定・0-3 の N1〜N28・N33・N35・N36・X-1〜X-3・X-5
 //   (2) fixlist-v25.md の 5・6・9・11・12・13・14
-//   (3) ユーザーの決定 Q-489：ア＝B（クランプの回は手順 6 を通さない。下の端でも「ついていく」にしない）・イ＝A（AT_BOTTOM_PX＝2）
+//   (3) ユーザーの決定 Q-489：ア＝B（クランプの回は、人が着いたと読まない。下の端でも「ついていく」にしない）・イ＝A（AT_BOTTOM_PX＝2）
 // まだ messages/keepView.ts・lib/scrollFrame.ts がないので、今は import で落ちる（作る側が作る）。
 //
 // ---- 仕様で決まっていなくて、このテストが決めたこと（作る側が合わなければ、仕様のほうを先に直して知らせる） ----
@@ -1460,7 +1460,7 @@ describe('4. fixlist の番号ごと', () => {
       return e
     }
 
-    it('縮んで一番下（fromBottom 0）へ寄せられた：「覚えている」のまま（手順 6 を通さない）', () => {
+    it('縮んで一番下（fromBottom 0）へ寄せられた：「覚えている」のまま（人が着いたと読まない）', () => {
       const e = shrinkToFit()
       expect(e.fake.clamp()).toBe(true)
       e.fake.flushScroll()
@@ -1503,7 +1503,7 @@ describe('4. fixlist の番号ごと', () => {
       expect(e.kv.following()).toBe(true)
     })
 
-    it('上の端のクランプも同じ決まり（手順 6 を飛ばす）：覚えている', () => {
+    it('上の端のクランプも同じ決まり（人が着いたと読まない）：覚えている', () => {
       const e = makeEnv({ rows: [{ id: 1, spec: 400 }, ...uniformRows(20, 100).slice(1)] })
       human(e, 1550)
       run(e, MOTION_IDLE_MS + INPUT_RECENT_MS + 100)
