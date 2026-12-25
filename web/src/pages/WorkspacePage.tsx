@@ -62,7 +62,7 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { countLabel, useUnread, workspaceSummary } from '../unread/context.ts'
 import { BackToList } from '../components/BackToList.tsx'
-import { carryFromList, useNarrowScreen } from '../lib/narrow.ts'
+import { carryFromList, useNarrowScreen, useThreadAlone } from '../lib/narrow.ts'
 import { otherWorkspaceSummary, summarySuffix } from '../workspaces/badges.ts'
 import { WorkspaceSwitcher } from '../workspaces/WorkspaceSwitcher.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
@@ -677,7 +677,7 @@ function WorkspaceView({
     if (key === null) {
       return
     }
-    // 知らせの枠は、今出ている画面の一番上にある（PC の幅は会話の列、スマホの幅は一覧・会話・スレッドのどれか。画面設計書 4.4）。
+    // 知らせの枠は、今出ている画面の一番上にある（並べている時は会話の列。スレッドだけの時はスレッド、スマホの幅では一覧のこともある。画面設計書 4.4）。
     // 隠れている所の枠は探さない。
     const target = [...document.querySelectorAll<HTMLElement>(`[data-notice="${key}"]`)].find((el) => el.closest('[hidden]') === null)
     if (target !== undefined) {
@@ -756,7 +756,7 @@ function WorkspaceView({
 
   // 今出ている画面の見出し（押したボタンが消えたときの行き先）。
   // PC の幅・スマホの幅の会話の画面：会話の名前（会話を開いていないときは会話の列）。
-  // スマホの幅のスレッドの画面：スレッドの見出し。スマホの幅の一覧の画面：ワークスペースの名前の見出し。
+  // スレッドだけを出している時（1100px より狭い窓）：スレッドの見出し。スマホの幅の一覧の画面：ワークスペースの名前の見出し。
   function focusScreenTop() {
     const main = mainRef.current
     if (main !== null && main.isConnected && !main.hidden) {
@@ -826,6 +826,8 @@ function WorkspaceView({
   const [searchParams] = useSearchParams()
   const threadId = parseId(searchParams.get('thread') ?? undefined)
   const narrow = useNarrowScreen()
+  // スレッドを、会話の代わりに出す幅か（スマホの幅もふくむ。画面設計書 4.13）。
+  const threadAlone = useThreadAlone(narrow)
 
   // ---- 幅が変わったときのフォーカス（画面設計書 4.6） ----
   // スマホの幅のワークスペースの一覧（4.3）が開いているか（一覧の部品が知らせてくる）。
@@ -833,14 +835,15 @@ function WorkspaceView({
   const onSwitcherOpenChange = useCallback((open: boolean) => {
     switcherOpenRef.current = open
   }, [])
-  const prevNarrowRef = useRef(narrow)
+  // 境目は 2 つ：スマホの幅（768px）と、スレッドだけを出す幅（1100px。画面設計書 4.13）。どちらをまたいでも、決まりは同じ。
+  const prevWidthRef = useRef({ narrow, threadAlone })
   useLayoutEffect(() => {
-    const was = prevNarrowRef.current
-    prevNarrowRef.current = narrow
-    if (was === narrow) {
+    const was = prevWidthRef.current
+    prevWidthRef.current = { narrow, threadAlone }
+    if (was.narrow === narrow && was.threadAlone === threadAlone) {
       return
     }
-    if (!narrow) {
+    if ((was.narrow && !narrow) || (was.threadAlone && !threadAlone)) {
       // 広げた。ワークスペースの一覧を開いていたら、一覧は消えるので、ワークスペースの列の今の印へ。
       if (switcherOpenRef.current) {
         switcherOpenRef.current = false
@@ -869,7 +872,7 @@ function WorkspaceView({
       return
     }
     focusScreenTop()
-  }, [narrow])
+  }, [narrow, threadAlone])
   // 開くときに押したボタン（会話・メッセージ・「スレッドで返信」か「返信 〇〇 件」か）。閉じたら、そこへフォーカスを戻す。
   type ThreadOpener = { conversationId: number; messageId: number; from: 'thread' | 'replies' }
   const openerRef = useRef<ThreadOpener | null>(null)
@@ -1093,7 +1096,7 @@ function WorkspaceView({
     },
     [navigate, workspaceId, liveSpot],
   )
-  // スマホの幅の「←」（スレッドの画面）を続けて 2 回押したときに、2 回目で何もしないための見張り（U-01。共通の部品）。
+  // スレッドだけを出している時の「←」を続けて 2 回押したときに、2 回目で何もしないための見張り（U-01。共通の部品）。
   // 場所が変わったら忘れる（進むで同じ場所に戻ってきたら、また閉じられる）。
   const closeOnce = useOncePerPlace()
   const closeThread = useCallback(
@@ -1372,11 +1375,11 @@ function WorkspaceView({
   useLayoutEffect(() => {
     const prevConv = focusConvRef.current
     focusConvRef.current = conversationId
-    if (narrow) {
+    if (threadAlone) {
       const active = document.activeElement
       const lost = active === null || active === document.body || !active.isConnected
       const hidden = active !== null && active.closest('[hidden]') !== null
-      if (conversationId === null && !searching && (lost || hidden)) {
+      if (narrow && conversationId === null && !searching && (lost || hidden)) {
         // 一覧の画面に戻った（「←」・ブラウザの「戻る」）。今まで開いていた会話の一覧の行へ（なければ、ワークスペースの名前の見出しへ）。
         const row = prevConv === null ? null : document.querySelector<HTMLElement>(`.ws-list a[href="/w/${workspaceId}/c/${prevConv}"]`)
         focusNoScroll(row ?? workspaceHeadingRef.current)
@@ -1401,7 +1404,7 @@ function WorkspaceView({
     if (mainSection !== null && !mainSection.hidden) {
       focusNoScroll(mainHeadingRef.current ?? mainSection)
     } else {
-      // スマホの幅で、会話の列が隠れて、スレッドの列だけが出ているときは、スレッドの見出しへ。
+      // 会話の列が隠れて、スレッドの列だけが出ているときは、スレッドの見出しへ。
       focusNoScroll(document.querySelector<HTMLElement>('.ws-thread h2'))
     }
     // 場所が替わったときだけ動かす。conversationId・searching は場所といっしょに変わり、workspaceId はこの部品の中で変わらない。
@@ -1771,7 +1774,7 @@ function WorkspaceView({
   // 確かめの途中の画面を行き来したときに、React が知らせの枠を作り直し、中の書きかけの文やフォーカスが消える。
   // 会話の画面では「←」は見出しの中にあるので、行き来すると「←」は作り直される。フォーカスがあったら、新しい「←」へ移す（下の「同じ部品」）。
   const backRow = narrow ? <div className="ws-back-row">{backButton}</div> : null
-  // 知らせの枠を、会話の列の上に出すか（スマホの幅の一覧の画面・スレッドの画面では、その画面の上に出す。4.4）。
+  // 知らせの枠を、会話の列の上に出すか（スマホの幅の一覧の画面と、スレッドだけを出している時は、その画面の上に出す。4.4）。
   let mainNotices = noticeBoxes
 
   let content
@@ -2017,8 +2020,8 @@ function WorkspaceView({
           parentId={threadId}
           canDeleteOthers={current.isOwner}
           onClose={() => closeThread(conversation.id)}
-          narrow={narrow}
-          notices={narrow ? noticeBoxes : null}
+          alone={threadAlone}
+          notices={threadAlone ? noticeBoxes : null}
           onChannelsStale={load}
           onStartedDm={openStartedDm}
         />
@@ -2041,16 +2044,16 @@ function WorkspaceView({
           // DM のメッセージは、オーナーも消せない（F-12・F-13。会話の列と同じ）。
           canDeleteOthers={false}
           onClose={() => closeThread(dm.id)}
-          narrow={narrow}
-          notices={narrow ? noticeBoxes : null}
+          alone={threadAlone}
+          notices={threadAlone ? noticeBoxes : null}
           onChannelsStale={load}
           onStartedDm={openStartedDm}
         />
       )
     }
 
-    // スマホの幅の一覧の画面・スレッドの画面では、知らせの枠をその画面の上に出す（会話の列には出さない。画面設計書 4.4）。
-    if (narrow && (listScreen || (thread !== null && search === null))) {
+    // スマホの幅の一覧の画面と、スレッドだけを出している画面では、知らせの枠をその画面の上に出す（会話の列には出さない。画面設計書 4.4・4.13）。
+    if ((narrow && listScreen) || (threadAlone && !listScreen && thread !== null && search === null)) {
       mainNotices = null
     }
 
@@ -2084,10 +2087,10 @@ function WorkspaceView({
         </section>
       )
     } else if (conversation !== null) {
-      // スマホの幅では、スレッドの列を、会話の列の代わりに出す（Q-118。1 画面ずつ進む形の全体は、かたまり 18）。
+      // 1100px より狭い窓では、スレッドの列を、会話の列の代わりに出す（画面設計書 4.13。Q-118・Q-648）。
       // 会話の列は外さずに隠す：外すと、閉じたときに作り直しになり、一覧の読み込みが終わる前は
       // 押した「スレッドで返信」がまだなく、フォーカスを戻せない（12-11 に実物の画面で見つけた）。
-      const hideMain = thread !== null && narrow
+      const hideMain = thread !== null && threadAlone
       main = (
         <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={hideMain}>
           <Fragment key="notices">{mainNotices}</Fragment>
@@ -2125,15 +2128,15 @@ function WorkspaceView({
             // 開いているスレッドの分の「行き場のなくなった文」は、その列が出す（本流には、閉じたスレッドの分を出す。Q-125）。
             openThreadId={threadId}
             onStartedDm={openStartedDm}
-            // スマホの幅でスレッドの列を出している間は、本流は隠れている（見ていない。既読にしない。Q-152）。
-            concealed={thread !== null && narrow}
+            // スレッドだけを出している間は、本流は隠れている（見ていない。既読にしない。Q-152）。
+            concealed={thread !== null && threadAlone}
           />
         </section>
       )
     } else if (dm !== null) {
-      // DM でも、スマホの幅では、スレッドの列を会話の列の代わりに出す（上のチャンネルと同じ。Q-118・Q-124）。
+      // DM でも、1100px より狭い窓では、スレッドの列を会話の列の代わりに出す（上のチャンネルと同じ。Q-118・Q-124・Q-648）。
       main = (
-        <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={thread !== null && narrow}>
+        <section className="ws-main" ref={mainRef} tabIndex={-1} hidden={thread !== null && threadAlone}>
           <Fragment key="notices">{mainNotices}</Fragment>
           <DmHeader key={`dm-header-${dm.id}`} dm={dm} headingRef={mainHeadingRef} back={backButton} />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
@@ -2157,7 +2160,7 @@ function WorkspaceView({
             onOpenThread={(messageId, from) => openThread(dm.id, messageId, from)}
             openThreadId={threadId}
             onStartedDm={openStartedDm}
-            concealed={thread !== null && narrow}
+            concealed={thread !== null && threadAlone}
           />
         </section>
       )

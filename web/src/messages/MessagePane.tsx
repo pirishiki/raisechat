@@ -352,7 +352,7 @@ export function MessagePane({
   onOwnSend?: () => void
   // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補に自分だけを出す。
   mentionScope?: MentionScope
-  // この列が隠れているか（スマホの幅で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
+  // この列が隠れているか（1100px より狭い窓で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
   concealed?: boolean
   user: User
   workspaceId: number
@@ -3146,8 +3146,10 @@ export function MessagePane({
       rowEl: (id) => frame.querySelector<HTMLElement>(`[data-msg-id="${id}"]`),
       onVersion: () => setViewVersion((n) => n + 1),
       // 隠れていた枠が出た：既読を確かめ直す（K3）。
+      // すぐには確かめない：スレッドを閉じて出た時は、このすぐあとに、押したボタンの所まで枠が動く（focusAndReveal）。
+      // 動く前の位置（一番下）で決めると、まだ見えていない新着まで既読になる（Q-518・Q-700）。位置が決まったあとに確かめる。
       onShown: () => {
-        checkReadRef.current()
+        queueMicrotask(() => checkReadRef.current())
         // 隠れている間に移った先が決まっていたら、出た今、そこへフォーカスを移す（Q-517）。
         const later = jumpFocusLaterRef.current
         jumpFocusLaterRef.current = null
@@ -3351,7 +3353,7 @@ export function MessagePane({
     }
     const list = listRef.current
     if (list !== null && list.clientHeight === 0) {
-      // 枠が隠れている（スマホの幅でスレッドを出している間など）：見えない所へフォーカスを入れない。
+      // 枠が隠れている（スレッドだけを出している間など）：見えない所へフォーカスを入れない。
       // 枠が出た時に、移った先へ移す（Q-517。見えない所でキーボードの操作が進まないため）。
       jumpFocusLaterRef.current = move
       return
@@ -3371,7 +3373,7 @@ export function MessagePane({
     const timer = setTimeout(() => setHighlightDoneNonce(jumpNonce), JUMP_HIGHLIGHT_MS)
     return () => clearTimeout(timer)
   }, [jumpNonce])
-  // スマホの幅で隠れていた本流が出た時・画像があとから読めた時は、保つしくみが ResizeObserver で受けて保つ
+  // スレッドだけを出している間に隠れていた本流が出た時・画像があとから読めた時は、保つしくみが ResizeObserver で受けて保つ
   // （隠れている間は手順 1 で待ち、出たら覚えていた部品へ戻す＝N35）。
   // 見つからないの文を「閉じる」。フォーカスはメッセージの枠へ（F-19・Q-241）。
   function closeMissing() {
@@ -4654,7 +4656,7 @@ function Composer({
   onEmojiVanish: (gone: boolean) => void
   // 入力欄の枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   formRef: (node: HTMLElement | null) => void
-  // この列が、スレッドの列の後ろに隠れているか（スマホの幅）。
+  // この列が、スレッドの列の後ろに隠れているか（1100px より狭い窓）。
   concealed: boolean
   inputRef: RefObject<HTMLTextAreaElement | null>
   // 入力欄の読み上げの名前と、空のときに薄く出す文。
