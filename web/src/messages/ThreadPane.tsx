@@ -24,7 +24,7 @@ export function ThreadPane({
   jumpTo = null,
   onJumpSettled,
   onOwnSend,
-  narrow = false,
+  alone = false,
   notices = null,
   onDeleteFailedAway,
   awayPlace,
@@ -33,9 +33,9 @@ export function ThreadPane({
   onDeleteFailedAway: (messageId: number, error: ApiError | null) => void
   // 離れたあとの知らせの文に使う、この会話の呼び名（MessagePane に渡す）。
   awayPlace: string
-  // スマホの幅か。上の行の「閉じる」の代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.1）。
-  narrow?: boolean
-  // スマホの幅で、この列の一番上に出す知らせの枠（会話の列は隠れているため。4.4・L-23）。
+  // 会話の列の代わりに、この列だけを出しているか（1100px より狭い窓）。上の行の「閉じる」の代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.1・4.13）。
+  alone?: boolean
+  // この列だけを出している時に、一番上に出す知らせの枠（会話の列は隠れているため。4.4・4.13・L-23）。
   notices?: ReactNode
   // 検索の結果から返信へ移ったときの、その返信の通し番号（場所の thread_at。F-19・Q-243）。
   jumpTo?: number | null
@@ -77,8 +77,8 @@ export function ThreadPane({
     <aside className="ws-thread" aria-labelledby={headingId} onKeyDown={handleKeyDown}>
       <Fragment key="notices">{notices}</Fragment>
       <div key="header" className="ws-thread-header">
-        {narrow && (
-          // 押す・Esc は、PC の幅の「閉じる」と同じ（外側が、足した履歴を 1 つ戻すか、置き換えて閉じる）。
+        {alone && (
+          // 押す・Esc は、並べている時の「閉じる」と同じ（外側が、足した履歴を 1 つ戻すか、置き換えて閉じる）。
           <button type="button" className="back-button" aria-label="会話へ戻る" onClick={onClose}>
             <span aria-hidden="true">←</span>
           </button>
@@ -105,7 +105,7 @@ export function ThreadPane({
             )}
           </p>
         </div>
-        {!narrow && (
+        {!alone && (
           <button type="button" className="secondary" aria-label="スレッドを閉じる" onClick={onClose}>
             閉じる
           </button>
