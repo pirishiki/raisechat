@@ -226,6 +226,7 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 | 画面が待ち受ける場所 | `RAISECHAT_WEB_HOST` | `127.0.0.1` | `localhost` |
 
 - 画面の 3 つは `web/vite.config.ts` が読む。数字でない・1〜65535 の外のときは、既定の番号に戻さずに、画面が起動しない（黙って 8090 につながると、もう片方のサーバーを触ってしまうため）。
+- 2 つ目のテストは、DB を `raisechat_lane2_test`、Redis を `/3` にする（1 つ目は `raisechat_test` と `/1`）。同じにすると、互いのテストが壊れる。`raisechat_lane2` と `/2` は開発用なので、テストに使わない。DB がなければ、1 回だけ `docker compose exec db createdb -U raisechat raisechat_lane2_test` で作る。
 - 2 つ目は http://127.0.0.1:5178 で開く。ログインの札（Cookie）はポートの番号では分かれないので、両方を `localhost` で開くと、片方でログインしたときに、もう片方が外れる。`localhost` と `127.0.0.1` は、ブラウザには別の場所なので、札が分かれる。
 
 PowerShell の例（2 つ目。サーバー）：
@@ -343,6 +344,7 @@ DB を使うテストは、ふだんの DB（`raisechat`）ではなく、テス
 Windows で気をつけること：
 
 - 画面のテストは PowerShell から動かす。Git Bash（ギット バッシュ）から動かすと、ドライブ名の大文字・小文字の違いで、テストの道具（Vitest：ヴィテスト）が「Vitest failed to find the current suite」と出して止まる。
+- `docs/privacy-policy.md`・`docs/terms.md` を変えたあとに、画面のテストが「Denied ID」と出して 0 本で止まることがある（Vitest の控えが古いまま残るため。自動のチェックでは起きない）。`web` で `npx.cmd vitest --clearCache` を動かすと直る。
 - 自動のチェックでは、サーバーのテストに `-race`（同時に動く処理どうしのぶつかりを見つける）を付けている。手元の Windows では、C のコンパイラーがないと `-race` は使えない。
 
 ## 自動レビュー

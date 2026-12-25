@@ -5,7 +5,7 @@ description: RaiseChat の変更を確かめるコマンドの一覧。作業の
 
 # 確かめるとき
 
-`.github/workflows/ci.yml` と同じ中身を、手元で動かす。CI か README の「テスト」を変えたら、ここも直す。
+`.github/workflows/ci.yml` と同じ中身を、手元で動かす（サーバーのテストの `-race` だけは CI で確かめる）。CI か README の「テスト」を変えたら、ここも直す。
 下の塊は、どれもリポジトリの一番上から、**1 つの塊を 1 回の呼び出しで**動かす（PowerShell）。
 
 ## 作業の途中（変えた所だけ）
@@ -56,14 +56,13 @@ go test -timeout 30m ./...
 
 ## 2 つ目の作業用フォルダー（README の「git worktree」の節）
 
-テストの DB を `raisechat_lane2_test`、Redis を `/3` に替える。`/2` と `raisechat_lane2` は開発用なので、テストに使わない。
-DB がなければ、1 回だけ作る：`docker compose exec db createdb -U raisechat raisechat_lane2_test`
+テストの DB と Redis の番号を、README のその節に書いてあるものに替える。そのまま動かすと、1 つ目のフォルダーのテストを壊す。
 
 ## 間違えやすい所
 
 - 画面のテストは PowerShell から動かす。Git Bash だと、テストが 1 本も動かずに止まることがある（README の「テスト」）。
-- `privacy-policy.md`・`terms.md` を変えたあとに「Denied ID」で止まったら、`web` で `npx.cmd vitest --clearCache`。
-- `-race` は、C のコンパイラーがない Windows では使えない。その分は CI で確かめ、報告に書く。
+- 「Denied ID」と出て 0 本で止まったら、README の「テスト」の直し方を見る。
+- `-race` は、C のコンパイラーがない Windows では使えない。手元で確かめていないことを、報告に書く。
 
 ## コミットの前
 

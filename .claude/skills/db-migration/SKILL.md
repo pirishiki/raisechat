@@ -14,7 +14,7 @@ PostgreSQL 18 と goose（グース：DB の変更を番号順に当てる道具
 2. 番号を決める。`migrations/` の一番大きい番号の次にする。
    - 作業用フォルダーが 2 つあるときは、もう片方と番号が重ならないかを先に確かめる。
    - 大きい番号が当たった DB に、あとから小さい番号を足すと止まる。
-3. `server/internal/db/migrations/000NN_英語の名前.sql` を作る（例：`00017_profile.sql`）。
+3. `server/internal/db/migrations/000NN_英語の名前.sql` を作る（名前の付け方の例：`00017_profile.sql`。この番号はもう使ってある。番号は手順 2 で決めたもの）。
 4. 下の「ファイルの形」で書く。
 5. テストを書く。`db_test.go` の `TestMigrate00010BackfillAndRollback` を手本に、1 つ前の番号まで当てる → 古い形の行を入れる → 新しい番号を当てる → 戻す、を専用のスキーマで確かめる。
 6. 列に人の情報が入るなら、`docs/privacy-policy.md` も直す。
