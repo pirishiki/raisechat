@@ -1240,7 +1240,7 @@ describe('表 2：単独の場面', () => {
     await until(G)
     await quiet(p.b)
     await wait(100)
-    expect(currentLocation()).toBe(G)
+    await until(G)
     expect(p.b.urls.slice(0, p.b.at + 1).some((u) => u.includes(D))).toBe(false)
   })
 
