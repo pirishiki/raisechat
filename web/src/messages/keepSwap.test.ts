@@ -680,6 +680,18 @@ describe('境目（L-116）', () => {
       expect(w.kv.following()).toBe(false)
     })
   }
+  it('一番上の端にいて、下の行が伸びたあと、1.2px だけ寄せられる：人の動きと読まない（動ける長さは、伸びたあとの値で比べる）：境目/N42/伸びた', () => {
+    const w = world(plain(30))
+    w.scrollBy(-9999)
+    w.wait()
+    w.change('m30', { body: 140 })
+    w.render()
+    w.wait()
+    expect(w.fake.fromTop()).toBeCloseTo(0, 1) // 準備：まだ一番上
+    w.change('m30', { body: 138.8 })
+    w.render()
+    expect(w.kv.inHold()).toBe(false)
+  })
   it('一番上から、入力の出来事なしに 1px ずつ動かす（スクロールバー・自動スクロール）：寄せられたと読まず、上の端へ戻さない：境目/N43', () => {
     const w = world(plain(30))
     w.scrollBy(-9999)
