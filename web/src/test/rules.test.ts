@@ -1485,28 +1485,98 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
   })
 })
 
+describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書く（U-01・Q-671）', () => {
+  // なぜ：「今から数えて 1 つ戻る」は、ブラウザの「戻る」と重なると足し算になり、2 つ戻る（L-98。画面ごとに書いた 5 か所で起きた）。
+  // 行き先の 1 件を名指しする useStepBack()・moveToEntry() を使う。
+  // 途中で行を替えた書き方も拾えるように、行ごとでなく全文で見る。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], { query: '?raw', import: 'default', eager: true })
+  const all = { ...sources, ...tsSources }
+  const STEPS = [
+    // navigate に渡してよいのは、文字列・{ … }・場所の名前（to・target・path・pathOf(…)）だけ。数の名前は並べきれないので、ほかは全部拾う。
+    /\bnavigate\(\s*(?!['"`{]|(?:to|target|path)\s*[,)]|pathOf\()[^\s)]/g,
+    /\bhistory\s*\??\.\s*(?:back|forward|go)\b/g,
+    /=\s*(?:window\s*\.\s*)?history\s*(?:[;\n]|as\b)/g,
+    /\{[^{}]*\b(?:back|forward|go)\b[^{}]*\}\s*=\s*(?:window\s*\.\s*)?history\b/g,
+    /\btraverseTo\b/g,
+    /\bnavigation\s*\??\.\s*(?:back|forward)\b/g,
+  ]
+  const stepsOf = (text: string) => STEPS.flatMap((re) => [...codeOnly(text).matchAll(re)].map((m) => m[0].trim()))
+
+  it('stepBack.ts の中の、戻る書き方を拾えている（検査の検査）', () => {
+    const own = Object.entries(all).filter(([path]) => /(?:^|\/)stepBack\.ts$/.test(path))
+    expect(own).toHaveLength(1)
+    // 名指し（traverseTo）と、名指しできない古いブラウザーの navigate(-1)・navigate(to.idx - here.idx)。
+    expect(stepsOf(own[0][1])).toHaveLength(3)
+    for (const bad of [
+      'navigate(-1)',
+      'void navigate( -2 )',
+      'navigate(\n  -1,\n)',
+      'navigate(1)',
+      'navigate(delta)',
+      'navigate(to.idx - here.idx)',
+      'navigate(isBack ? -1 : 0)',
+      'navigate(BACK)',
+      'const h = window.history as History',
+      'router.navigate(-1)',
+      'window.history.back()',
+      'history?.back()',
+      'history.go(-1)',
+      'const h = window.history\n',
+      'const { back } = window.history',
+      'navigation.traverseTo(key)',
+      'window.navigation?.back()',
+    ]) {
+      expect(stepsOf(bad), bad).toHaveLength(1)
+    }
+    for (const good of ["navigate('/w/3')", '// navigate(-1) は使わない', 'stepBack(toList)', 'history.replaceState(null)', 'navigate(target, { replace: true })', 'navigate(\n  `/w/3`,\n)', 'navigate({ pathname })']) {
+      expect(stepsOf(good), good).toHaveLength(0)
+    }
+  })
+
+  it('ほかの画面のコードに、履歴を戻る書き方がない', () => {
+    const found = Object.entries(all)
+      .filter(([path]) => !/(?:^|\/)stepBack\.ts$/.test(path))
+      .flatMap(([path, text]) => stepsOf(text).map((step) => `${path}: ${step}`))
+    expect(found, 'lib/stepBack.ts の useStepBack() か moveToEntry() を使う').toEqual([])
+  })
+
+  it('useNavigate() の受け取り名は navigate だけ（名前を変えると、上の検査をすり抜ける）', () => {
+    const found = Object.entries(all).flatMap(([path, text]) =>
+      codeOnly(text)
+        .split('useNavigate()')
+        .slice(0, -1)
+        .filter((before) => !before.endsWith('const navigate = '))
+        .map((before) => `${path}: ${before.slice(-40)}`),
+    )
+    expect(found).toEqual([])
+  })
+
+  it('移動を止める useBlocker は lib/useLeaveGuard.ts だけで使い、ルーターの proceed は使わない（Q-677）', () => {
+    // ルーターの proceed は、止めた「戻る」を「今から数えて」やり直すので、重なると 2 つ戻る。
+    const users = Object.entries(all).filter(([, text]) => /\b(?:useBlocker|(?:unstable_)?usePrompt)\b/.test(codeOnly(text))).map(([path]) => path)
+    expect(users).toHaveLength(1)
+    expect(users[0]).toMatch(/useLeaveGuard\.ts$/)
+    // blocker は、.state と .reset() だけで使う（ほかの名前に入れて渡すのも拾う）。
+    const uses = [...codeOnly(all[users[0]]).matchAll(/\bblocker\b(.{0,8})/g)].map((m) => m[1]).filter((rest) => !/^(?:\.state\b|\.reset\(\)|\]\)| = useBl)/.test(rest))
+    expect(uses).toEqual([])
+    expect(codeOnly(all[users[0]])).not.toMatch(/\}\s*=\s*useBlocker\b|\bas\s+\w*[Bb]lock/)
+  })
+})
+
 describe('移る前の確かめ（useBlocker）で「残る」を押したら、押した覚えを全部消す（U-01・Q-300）', () => {
   // なぜ：止めた移動を始めた部品（戻るのリンクなど）は「押した」と覚えたまま。消さないと、次に押しても黙って何もしない。
   // どの部品が始めたかは確かめの側では分からないので、lib/useOncePerPlace.ts の releaseAllPlaceClaims() で全部消す。
+  // 止めた移動を取りやめるのは、lib/useLeaveGuard.ts の stay だけ（useBlocker はここだけで使う。上の検査）。
   // コメントを除いたコードで見る（コメントに releaseAllPlaceClaims() と書いただけで通さない）。
-  const blockerFiles = Object.entries(sources)
-    .map(([path, text]) => [path, codeOnly(text)] as const)
-    .filter(([, text]) => text.includes('useBlocker('))
+  const guards = Object.values(import.meta.glob<string>(['../lib/useLeaveGuard.ts'], { query: '?raw', import: 'default', eager: true }))
 
-  it('useBlocker を使うファイルを拾えている', () => {
-    // ProfileSection（保存していない変更の確かめ）。
-    expect(blockerFiles.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('useBlocker を使うファイルは、blocker.reset() のそばで releaseAllPlaceClaims() を呼ぶ', () => {
-    const missing = blockerFiles
-      .filter(([, text]) => {
-        const resets = [...text.matchAll(/blocker\.reset\(\)/g)]
-        // reset のすぐあと（5 行以内）に呼んでいるか。
-        return resets.length === 0 || resets.some((m) => !text.slice(m.index, m.index + 400).split('\n').slice(0, 6).join('\n').includes('releaseAllPlaceClaims()'))
-      })
-      .map(([path]) => path)
-    expect(missing).toEqual([])
+  it('取りやめる stay は、覚えを消すのと一緒に releaseAllPlaceClaims() を呼ぶ', () => {
+    expect(guards).toHaveLength(1)
+    const text = codeOnly(guards[0])
+    const start = text.indexOf('const stay = ')
+    expect(start).toBeGreaterThan(0)
+    const body = text.slice(start, text.indexOf('}, [put])', start))
+    expect(body).toMatch(/put\(null\)\s*releaseAllPlaceClaims\(\)/)
   })
 })
 

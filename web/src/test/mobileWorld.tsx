@@ -3,6 +3,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter } from 'react-router'
+import { mirrorHistory } from './mirrorHistory.ts'
 import { AppRouter } from '../AppRouter.tsx'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import App from '../App.tsx'
@@ -134,6 +135,7 @@ export function renderMobile(entries: Entry | Entry[], initialIndex?: number) {
     ),
     { initialEntries: list, initialIndex },
   )
+  mirrorHistory(router, initialIndex ?? list.length - 1)
   lastRouter = router
   return { router, ...render(<AppRouter router={router} />) }
 }

@@ -24,6 +24,7 @@ import {
   type MobileWorld,
   type Scene,
 } from './test/mobileWorld.tsx'
+import { keepThisTab } from './test/mirrorHistory.ts'
 import { makeProfileWorld, nameBox, profile, replaceName, saveButton, section, T, waitLoaded } from './test/profileWorld.tsx'
 import { renderApp } from './test/helpers.tsx'
 import { simulateLogoutInOtherTab } from './test/helpers.tsx'
@@ -1114,9 +1115,11 @@ async function loginAgain(s: Scene) {
 
 // ほかのタブで、会話 9 を開いた（同じブラウザ。「最後に開いていた会話」が 9 に変わる）。開いたら、そのタブを閉じる。
 async function otherTabOpens9() {
+  const back = keepThisTab()
   const other = renderMobile('/w/3/c/9')
   await waitFor(() => expect(within(other.container).queryByRole('textbox', { name: 'メッセージ' })).not.toBeNull())
   other.unmount()
+  back()
 }
 
 // 「最後に開いていた会話が変わったあと」に、会話 8 を一覧から開いているタブ。

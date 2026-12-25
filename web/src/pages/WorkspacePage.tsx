@@ -56,6 +56,7 @@ import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useLiveLocation } from '../lib/liveLocation.ts'
+import { currentEntry, useStepBack } from '../lib/stepBack.ts'
 import { carryOpened, NO_JUMP, opensMiddle, trackJump, type JumpLocationState, type JumpName, type JumpTrack, type Settled } from '../lib/jumpTrack.ts'
 import { nextOpenOrder, noteJumpSent, noteOpenOrder } from '../lib/sentJumps.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
@@ -903,6 +904,7 @@ function WorkspaceView({
   const threadJumpAt = threadId !== null && typeof threadAtParam === 'number' ? threadAtParam : null
   const jumpState = (location.state ?? null) as JumpLocationState
   const liveLocation = useLiveLocation()
+  const navigationType = useNavigationType()
   // 形の違う at・thread_at と、thread のない thread_at は、ないものとしてふつうに開き、場所から外す（戻るの履歴は増やさない）。
   const dropAt = atParam === 'invalid'
   const dropThreadAt = threadAtParam !== null && (threadAtParam === 'invalid' || threadId === null)
@@ -1096,6 +1098,7 @@ function WorkspaceView({
   // スマホの幅の「←」（スレッドの画面）を続けて 2 回押したときに、2 回目で何もしないための見張り（U-01。共通の部品）。
   // 場所が変わったら忘れる（進むで同じ場所に戻ってきたら、また閉じられる）。
   const closeOnce = useOncePerPlace()
+  const stepBack = useStepBack()
   const closeThread = useCallback(
     (convId: number) => {
       const spot = liveSpot()
@@ -1114,21 +1117,33 @@ function WorkspaceView({
         opener !== null && opener.conversationId === convId
           ? { messageId: opener.messageId, from: opener.from }
           : { messageId: null, from: 'thread' }
+      const closeByReplace = () => {
+        // 失敗の知らせを待つ間に、最新が届いて at を外していることがある。今の場所を読み直す。
+        const now = liveSpot()
+        // 「一覧から来た」の印は引きつぐ（画面設計書 4.2）。
+        const keepAt = now.at !== null ? `?at=${now.at}` : ''
+        navigate(`/w/${workspaceId}/c/${convId}${keepAt}`, {
+          replace: true,
+          state: carryFromList(now.state, keepAt === '' ? null : carryOpened(now.state, ['at'])),
+        })
+      }
       if (threadPushedHere(spot.state)) {
         // 今の場所は、開いたときに履歴に足した 1 件そのもの（同じ URL の別の 1 件ではない）。1 つ戻って閉じる
         // （置き換えると、履歴に同じ場所が 2 つ並び、閉じたあとの「戻る」が何も変えない）。
         closingRef.current = true
-        navigate(-1)
+        stepBack(closeByReplace, () => {
+          // 取り消されて、開いたまま。「閉じる途中」の覚えを残さない。
+          closingRef.current = false
+          returnFocusRef.current = null
+        })
       } else {
         // リンク・読み込み直し・履歴のメニューで飛んで開いた（1 つ前が、この会話とは限らない）。置き換えて閉じる。
         // thread と thread_at だけを外し、本流の at は残す（本流は途中のまま。Q-239）。
         // 自分で外すので、本流の列は作り直さない（at は変わらないので作り直しにならない）。
-        const keepAt = spot.at !== null ? `?at=${spot.at}` : ''
-        // 「一覧から来た」の印は引きつぐ（画面設計書 4.2）。
-        navigate(`/w/${workspaceId}/c/${convId}${keepAt}`, { replace: true, state: carryFromList(spot.state, keepAt === '' ? null : carryOpened(spot.state, ['at'])) })
+        closeByReplace()
       }
     },
-    [navigate, workspaceId, liveSpot, closeOnce],
+    [navigate, workspaceId, liveSpot, closeOnce, stepBack],
   )
   // 閉じたあとのフォーカス（F-14「押したものが消えるとき」）：押したボタン → 本流のメッセージの枠 → 入力欄 → 会話の名前。
   // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、次の行き先へ。
@@ -1412,7 +1427,9 @@ function WorkspaceView({
 
   // 全員のチャンネルへ移す（開いていたチャンネルが消えた・抜けた）。notice は、そのときに出した知らせ。
   // スレッドの 1 件から全員のチャンネルへ移るとき、1 つ戻ったあとに置き換える先（下の goGeneral）。
-  const generalAfterPopRef = useRef<string | null>(null)
+  // from：消えた会話。seenMissing：その会話が、一覧から 1 度でも消えたか（招待し直されたかの見分けに使う）。
+  const visibleRef = useRef(visible)
+  const generalAfterPopRef = useRef<{ from: number; target: string; seenMissing: boolean } | null>(null)
   const goGeneral = useCallback(
     (notice: ChannelNotice) => {
       const spot = liveSpot()
@@ -1429,35 +1446,75 @@ function WorkspaceView({
         // スレッドを開いて足した 1 件にいる（1 つ前は、消えた会話の 1 件）。先に 1 つ戻って、その会話の 1 件を全員のチャンネルに置き換える。
         // 今の 1 件だけを置き換えると、履歴に消えた会話が残り、「←」・ブラウザの「戻る」が、消えた会話に着く。
         // 戻り終わったら、下の layout effect が置き換える（そのときの場所の印＝会話の 1 件の「一覧から来た」を引きつぐ）。
-        generalAfterPopRef.current = target
-        navigate(-1)
+        generalAfterPopRef.current = {
+          from: notice.conversationId,
+          target,
+          seenMissing: !visibleRef.current.some((c) => c.id === notice.conversationId),
+        }
+        const instead = () => navigate(target, { replace: true, state: carryFromList(spot.state, null) })
+        // 捨てられていても、取り消されても、消えた会話の画面には残さない。
+        // 取り消されたのは、人の「戻る」が重なったためかもしれない（Safari）。それが消えた会話に着いたら置き換えるよう、待つのはやめない。
+        stepBack(() => {
+          generalAfterPopRef.current = null
+          instead()
+        }, instead)
         return
       }
       // 「一覧から来た」の印は引きつぐ（画面設計書 4.2。今の場所の写しから読む）。
       navigate(target, { replace: true, state: carryFromList(spot.state, null) })
     },
-    [navigate, workspaceId, liveSpot],
+    [navigate, workspaceId, liveSpot, stepBack],
   )
   // ---- 一覧の場所だった 1 件（画面設計書 4.6） ----
   // PC の幅で /w/3 に着くと、最後の会話へ置き換わる（その 1 件に listPlace の印）。スマホの幅で「戻る」「進む」で
   // その 1 件に着いたら、もとの一覧の画面に戻す（会話のままだと、その先の会話の「一覧から来た」の「←」が、1 つ戻って
   // 一覧ではなく会話に着く）。狭めただけ（今いる 1 件）のときは、開いている会話のまま。
+  // ただし、その会話のスレッドを閉じて着いたときは、会話を出す（スレッドの行き先は、いつも会話。4 章の表）。
+  const spotBeforeRef = useRef<{ conversationId: number | null; threadId: number | null; idx: number } | null>(null)
   useLayoutEffect(() => {
+    const before = spotBeforeRef.current
+    const { idx } = currentEntry()
+    spotBeforeRef.current = { conversationId, threadId, idx }
+    // 1 つだけ戻った時に限る（履歴のメニューで、離れた 1 件へ飛んだのは、閉じたのではない）。
+    const closedThread =
+      before !== null && before.conversationId === conversationId && before.threadId !== null && threadId === null && before.idx - idx === 1
     const state = location.state as { listPlace?: unknown } | null
-    if (narrow && navigationType === 'POP' && conversationId !== null && state?.listPlace === true) {
+    if (narrow && navigationType === 'POP' && conversationId !== null && state?.listPlace === true && !closedThread) {
       navigate(`/w/${workspaceId}`, { replace: true })
     }
     // 場所が替わったときだけ見る。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key])
 
+  // 待っている間に、その会話がまた一覧に出た（招待し直された）。もう置き換えない。
+  useLayoutEffect(() => {
+    visibleRef.current = visible
+    const waiting = generalAfterPopRef.current
+    if (waiting === null || detail === null) {
+      return
+    }
+    // 抜けた直後の一覧には、まだその会話がある。1 度消えたあとに、また出た時だけ、招待し直されたと見る。
+    //（オーナーには、抜けたプライベートの名前も届く。開ける会話だけで見る）。
+    if (!visible.some((c) => c.id === waiting.from)) {
+      waiting.seenMissing = true
+    } else if (waiting.seenMissing) {
+      generalAfterPopRef.current = null
+    }
+  }, [detail, visible])
+
   // 上で 1 つ戻ったあと、着いた 1 件を全員のチャンネルに置き換える。
   useLayoutEffect(() => {
-    const target = generalAfterPopRef.current
-    if (target === null) {
+    const waiting = generalAfterPopRef.current
+    // 消えた会話の 1 件に着いた時だけ置き換える（先に、人が選んだほかの場所に着くことがある。その場所をつぶさない）。
+    if (waiting === null || conversationId !== waiting.from || threadId !== null) {
       return
     }
     generalAfterPopRef.current = null
+    if (navigationType !== 'POP') {
+      // 人が、その会話をリンクや通知から開いた。
+      return
+    }
+    const { target } = waiting
     navigate(target, { replace: true, state: carryFromList(location.state, null) })
     // 1 つ戻り終わった（場所が替わった）ときだけ動かす。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1523,7 +1580,6 @@ function WorkspaceView({
   // ブラウザの「戻る」「進む」で、ほかの場所（パス）へ移ったら、窓も一緒に閉じる（窓だけを閉じる作りにはしない。画面設計書 4.6・4.8）。
   // アプリが自分で移したとき（スマホの幅の一覧の画面のまま広げて、最後の会話へ移る、など）と、
   // 場所の中の印（?at= を外す、など）が変わっただけのときは閉じない（4.8 表 2：広げても窓は残す）。描く途中で前の値と比べて合わせる。
-  const navigationType = useNavigationType()
   const [dialogPath, setDialogPath] = useState(location.pathname)
   if (dialogPath !== location.pathname) {
     setDialogPath(location.pathname)

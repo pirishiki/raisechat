@@ -10,7 +10,6 @@
 // 保存しないで離れるとき・「画像を外す」のときは、使わなくなったアップロードを消すよう頼む。
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { useBlocker } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { isAbortError, type ApiError } from '../api/client.ts'
 import {
@@ -36,7 +35,7 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
-import { releaseAllPlaceClaims } from '../lib/useOncePerPlace.ts'
+import { useLeaveGuard } from '../lib/useLeaveGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
@@ -136,12 +135,15 @@ function changedFields(base: Profile, d: Draft): ProfileChanges {
 //   - 送った欄（sentDraft があり、送ったときから書き換えていない）→ next の値に直す
 //   - 変えていない欄（今の base（cur）と同じ）→ next の値に替える（ほかのタブの変更を取りこむ）
 //   - それ以外（入力中に書き換えた）→ 入力を残す
+//   - 保存の返事を待つ間の読み直し（sent だけがある）で、送った欄 → 触らない。返事が届いた時に決める
+//     （元の値へ打ち直した欄を「変えていない」と見て、送った値で黙って上書きしないため。Q-679）
 // 送らなかった欄を古いまま残すと、次の保存で、ほかのタブの変更を黙って消すため。
 function rebaseDraft(d: Draft, cur: Profile, next: Profile, sentDraft: Draft | null, sent: ProfileChanges | null): Draft {
   const pick = (mine: string, curVal: string, nextVal: string, wasSent: boolean, sentVal: string | undefined) => {
     if (wasSent) {
       // 送った欄は、送ったときのままなら返事の値。返事を待つ間に書き換えた（前の値に打ち直した、もふくむ）なら、
       // 入力を残す（前の値に戻したのを「変えていない」と見て、送った値で上書きしない）。
+      // 返事の前の読み直しでは sentVal がないので、いつも入力を残す。
       return mine === sentVal ? nextVal : mine
     }
     return mine === curVal ? nextVal : mine
@@ -161,7 +163,16 @@ function sameAvatar(a: AvatarDraft, b: AvatarDraft): boolean {
   return a.kind !== 'upload' || (b.kind === 'upload' && a.id === b.id)
 }
 
-export function ProfileSection({ user }: { user: User }) {
+// unsavedRef：保存していない変更があるかを、「戻る」に知らせる（MePage）。askBackRef：確かめを出し直す関数を、「戻る」に渡す。
+export function ProfileSection({
+  user,
+  unsavedRef,
+  askBackRef,
+}: {
+  user: User
+  unsavedRef?: { current: boolean }
+  askBackRef?: { current: () => void }
+}) {
   const roster = useRoster()
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
@@ -193,12 +204,12 @@ export function ProfileSection({ user }: { user: User }) {
   })
   // 2 回押しを止める（画面の書き換えを待たずに止める）。
   const savingRef = useRef(false)
+  // 返事を待っている保存で送った欄（待っていなければ null）。
+  const sendingRef = useRef<ProfileChanges | null>(null)
   // 進んでいるアップロード（やめる・画面を離れるときに止める）。
   const uploadRef = useRef<AvatarUploadHandle | null>(null)
   // 保存前のアップロードの番号（離れるときに消すよう頼む）。保存した・外した・頼んだら null。
   const draftUploadIdRef = useRef<number | null>(null)
-  // 移ろうとしたときにフォーカスがあったもの（「残る」で戻す先）。
-  const leaveFromRef = useRef<HTMLElement | null>(null)
 
   const nameRef = useRef<HTMLInputElement | null>(null)
   const textRef = useRef<HTMLInputElement | null>(null)
@@ -247,7 +258,8 @@ export function ProfileSection({ user }: { user: User }) {
         }
         // 読み直した。変えていない欄だけ替える。行き違いで届いた古い返事では書き換えない（Q-208）。
         if (p.version > cur.version) {
-          setDraft((d) => rebaseDraft(d, cur, p, null, null))
+          const sending = sendingRef.current
+          setDraft((d) => rebaseDraft(d, cur, p, null, sending))
           // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
           baseRef.current = p
           setBase(p)
@@ -301,6 +313,14 @@ export function ProfileSection({ user }: { user: User }) {
   }, [rememberKey, user.id])
   useLayoutEffect(() => {
     dirtyRef.current = dirty
+    // 保存が終わった印は、変えた欄の写しと同時に直す。返事が届いた時にすぐ消すと、描き直すまでの間は「変えた欄なし・保存中でもない」に
+    // 見え、待つ間に元の値へ打ち直した欄が、確かめなしに消える（Q-679）。
+    if (!saving) {
+      savingRef.current = false
+    }
+    if (unsavedRef !== undefined) {
+      unsavedRef.current = dirty || saving
+    }
   })
 
   // ---- 離れる ----
@@ -317,7 +337,6 @@ export function ProfileSection({ user }: { user: User }) {
 
   // 画面が消える（ほかの画面へ移った・ログアウトした）：途中のアップロードをやめ、保存前のものを消すよう頼む。
   useEffect(() => () => discardUpload(), [discardUpload])
-
   // タブを閉じる・読み込み直す：変えた欄があればブラウザの確かめ。閉じたら保存前のものを消すよう頼む。
   useEffect(() => {
     function onBeforeUnload(e: BeforeUnloadEvent) {
@@ -349,24 +368,29 @@ export function ProfileSection({ user }: { user: User }) {
 
   // アプリの中の移動（「戻る」「設定へ」などのリンク・ブラウザの「戻る」・プログラムからの移動）は、
   // 変えた欄があれば、移る前に止めて確かめる（F-03「アプリの中の移動」・Q-226）。
-  // 移ろうとしたときにフォーカスがあったもの（押したリンク）を覚え、「残る」でそこへ戻す。
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    const moving =
-      currentLocation.pathname !== nextLocation.pathname ||
-      currentLocation.search !== nextLocation.search ||
-      currentLocation.hash !== nextLocation.hash
-    // 保存の応答を待つ間は、変えた欄がなくても止める：送った欄を元の値へ打ち直していると「変えた欄なし」に見えるが、
-    // 保存が済むと、打ち直した値が「変えた欄」になる（止めないと、打ち直した値が黙って捨てられる）。
-    if (!moving || !(dirtyRef.current || savingRef.current)) {
-      return false
+  // 移ろうとしたときにフォーカスがあったもの（押したリンク）を覚え、「残る」でそこへ戻す。止める・移るは lib/useLeaveGuard.ts。
+  // 保存の応答を待つ間は、変えた欄がなくても止める：送った欄を元の値へ打ち直していると「変えた欄なし」に見えるが、
+  // 保存が済むと、打ち直した値が「変えた欄」になる（止めないと、打ち直した値が黙って捨てられる）。
+  const mustAsk = useCallback(() => dirtyRef.current || savingRef.current, [])
+  const { stage: leaveStage, proceed: leaveNow, stay, reconsider, isGoing, askBack } = useLeaveGuard(mustAsk)
+  useLayoutEffect(() => {
+    if (askBackRef !== undefined) {
+      askBackRef.current = askBack
     }
-    leaveFromRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    return true
-  })
+  }, [askBackRef, askBack])
+  // 「移る」で移り終わった時だけ、タブに覚えた欄を消す（Q-320）。押した時に消すと、移れなかった時に、入力の控えがなくなる。
+  useEffect(
+    () => () => {
+      if (isGoing()) {
+        clearProfileDraft(user.id)
+      }
+    },
+    [user.id, isGoing],
+  )
   // 保存の返事を待っている間は、確かめを出さずに保存が終わるのを待つ（下の効果で、終わったら決める）。
   // 保存中に「移る」で保存前の画像を消すと、保存と消すのが先着の争いになり、「移ると消えます」なのに保存されることがあるため。
   // 変えた欄がないときも出さない（下の効果が、移るか残るかをすぐ決める。一瞬だけ出すと、フォーカスが窓へ移ってから行き場をなくす）。
-  const leaving = blocker.state === 'blocked' && !saving && dirty
+  const leaving = leaveStage !== null && !saving && dirty
   // 最後の保存が失敗したか。止めている移動の保存が終わったときに 1 回だけ見る。
   const saveFailedRef = useRef(false)
   useEffect(() => {
@@ -375,30 +399,26 @@ export function ProfileSection({ user }: { user: User }) {
     }
     const failed = saveFailedRef.current
     saveFailedRef.current = false
-    if (blocker.state !== 'blocked' || dirty) {
+    if (leaveStage !== 'asked' || dirty) {
       return
     }
-    leaveFromRef.current = null
     if (failed) {
       // 保存は失敗したが、待つ間に元の値へ打ち直した・使えなくなった画像を戻したので、変えた欄はない。
       // そのまま移ると、失敗の理由がどこにも出ない。この画面に残って見せる（もう一度押せば、確かめなしで移れる）。
-      blocker.reset()
-      releaseAllPlaceClaims()
+      stay()
       return
     }
     // 保存が終わって、もう変えた欄がない（全部保存できた）：確かめずにそのまま移る。
-    blocker.proceed()
-  }, [blocker, saving, dirty])
+    leaveNow()
+  }, [leaveStage, saving, dirty, leaveNow, stay])
 
-  function closeLeave() {
-    if (blocker.state !== 'blocked') {
+  // 確かめを閉じる（「残る」・Esc）。止めた移動を取りやめ、押したものへフォーカスを戻す。
+  // 画面ごと移った（'move'）ときは、もう止めた移動が済んでいて、確かめは画面から消える。何もしない。
+  function onLeaveClose(reason: ConfirmCloseReason) {
+    if (reason === 'move') {
       return
     }
-    blocker.reset()
-    // 止めた移動を始めた部品（戻るのリンクなど）の「押した」の覚えを、全部消す（また押せるように。U-01）。
-    releaseAllPlaceClaims()
-    const target = leaveFromRef.current
-    leaveFromRef.current = null
+    const target = stay()
     // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。
     if (target !== null && target.isConnected && target !== document.body) {
       target.focus()
@@ -407,28 +427,11 @@ export function ProfileSection({ user }: { user: User }) {
     }
   }
 
-  function confirmLeave() {
-    if (blocker.state !== 'blocked') {
-      return
-    }
-    leaveFromRef.current = null
-    // 変えた欄を捨てる。保存前のアップロードは消すよう頼み、途中のものはやめる。タブに覚えた欄も消す（Q-320）。
-    discardUpload()
-    clearProfileDraft(user.id)
-    blocker.proceed()
-  }
-
-  // 確かめを閉じる。「残る」・Esc は closeLeave（止めた移動を取りやめ、押したものへフォーカスを戻す）。
-  // 画面ごと移った（'move'）ときは、もう止めた移動が済んでいて、確かめは画面から消える。何もしない。
-  function onLeaveClose(reason: ConfirmCloseReason) {
-    if (reason !== 'move') {
-      closeLeave()
-    }
-  }
-
   // ---- 欄を変える ----
   // どこかの欄を変えたら、「保存しました。」は消す（S-08）。
   function edit(next: Partial<Draft>) {
+    // 移り終わる前にまた変えた分は、もう一度確かめる。
+    reconsider()
     setSaved(false)
     setDraft((d) => ({ ...d, ...next }))
   }
@@ -479,6 +482,8 @@ export function ProfileSection({ user }: { user: User }) {
   }
 
   function startUpload(file: File) {
+    // 移り終わる前に選んだ画像も、確かめなしに捨てない。
+    reconsider()
     setAvatarError(null)
     setPicked(false)
     setSaved(false)
@@ -584,6 +589,9 @@ export function ProfileSection({ user }: { user: User }) {
     const sent = changedFields(base, draft)
     const sentDraft = draft
     savingRef.current = true
+    sendingRef.current = sent
+    // 移り終わる前に保存した：保存が済むまで待つ。
+    reconsider()
     setSaving(true)
     setSaveError(null)
     setSaved(false)
@@ -593,7 +601,7 @@ export function ProfileSection({ user }: { user: User }) {
     } catch {
       res = { ok: false as const, error: { kind: 'network' as const } }
     }
-    savingRef.current = false
+    sendingRef.current = null
     if (res.ok) {
       doneAway('profile-save')
     }
@@ -939,9 +947,11 @@ export function ProfileSection({ user }: { user: User }) {
         question={TEXT.leaveConfirm}
         actLabel="移る"
         cancelLabel="残る"
-        onAct={confirmLeave}
+        // 保存前のアップロード・途中のもの・タブに覚えた欄は、移り終わって画面が消える時に消す
+        //（押した時に消すと、移れずに残った時に、画面の欄と食いちがう）。
+        onAct={leaveNow}
         onClose={onLeaveClose}
-        // 戻し先は closeLeave が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
+        // 戻し先は onLeaveClose が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
         // ここは、それが済まなかったときの見出し。
         returnFocus={() => headingRef.current}
         // 同じ画面のまま移って閉じ、行き場がなくなったら「プロフィール」の見出しへ（Q-335）。

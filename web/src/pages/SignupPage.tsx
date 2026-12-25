@@ -248,7 +248,7 @@ export function SignupPage() {
       <p className="switch">
         {/* state は、招待リンクから来たときの覚え書き（ワークスペースの名前）。ログインの画面にも持ちこす。 */}
         もう登録している人は{' '}
-        <OnceLink to={loginPath} state={location.state}>
+        <OnceLink swap to={loginPath} state={location.state}>
           ログイン
         </OnceLink>
       </p>

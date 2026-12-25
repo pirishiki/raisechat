@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { createMemoryRouter } from 'react-router'
+import { mirrorHistory } from './mirrorHistory.ts'
 import { AppRouter } from '../AppRouter.tsx'
 import { vi } from 'vitest'
 import App from '../App.tsx'
@@ -94,6 +95,7 @@ export function renderApp(path: string, opts: { strict?: boolean } = {}) {
     ),
     { initialEntries: [path] },
   )
+  mirrorHistory(router, 0)
   lastRouter = router
   const app = <AppRouter router={router} />
 
