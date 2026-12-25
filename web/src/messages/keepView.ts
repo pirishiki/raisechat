@@ -8,15 +8,18 @@ import {
   INPUT_HOLD_MS,
   MIN_FIX_PX,
   innerCanScrollDown,
+  outOfRange,
   NOTICE_MIN_FRAME,
   MOTION_IDLE_MS,
   TIMER_MIN_MS,
+  TEXT,
+  TEXT_END,
+  TEXT_START,
   TOP_ROUND_PX,
   atBottom,
   movedBy,
   pointsOf,
   type Point,
-  fromBottom,
   fromTop,
   isShown,
   pickPart,
@@ -58,20 +61,20 @@ type Mark = { el: Element; points: Point[] }
 
 type Rec = {
   part: Mark | null
-  text: Mark | null // 部品が入っている行の、本文の始まり（本文が作り直されて、部品がなくなった時に使う）
+  // 部品が入っている行の文（部品がなくなった時に使う：本文が作り直された・薄い行が本物に替わった・札が閉じた、など）。
+  // 覚えた時に、文が枠の上の端より下まで続いていれば（文を読んでいた）文の始まりの場所、
+  // もう通りすぎて文の下（添付など）を見ていれば文の終わりの場所。
+  row: Mark | null
   next: Mark | null
   prev: Mark | null
   // 覚えた時の scrollTop（書いたら読み返した値に取り直す＝N18）。
   base: number
-  // 覚えた時の scrollHeight（クランプの見分けに使う。書くのは、選んだ時と、戻す手順を通った時は毎回。
-  // クランプの回も新しくする：古い値を残すと、あとで人が 1 回で端へ着いた時をクランプと読みまちがえるため）。
-  scrollHeight: number
   // 頼みで出した行そのものを保っているか（N3）。
   kept: boolean
-  // ブラウザーに寄せられた所で覚えたか（Q-525）。寄せられたら、寄せられた所を新しい「見ている所」として保ち、
-  // 寄せる前の所へは戻らない（あとで場所ができた時に、人の操作なしに画面が動かないため）。
-  // 寄せられて一番下にいるのは、人が着いたのではないので、人が動かすまで「一番下に着いた」にしない（Q-489 ア）。
-  pushed: boolean
+  // 人が一番下に着いて、そのままそこにいるか：途中を出している間に動かして着いた・押した物を見せて着いた（reveal）。
+  // 途中を出していなければ（終わったら）、手順 6 で「ついていく」にする。
+  // 寄せられた・縮んだ・隠れて出た、で一番下にいるのは、人が着いたのではないので、偽のまま（Q-489 ア・Q-525・L-116）。
+  arrived: boolean
 }
 
 // スクロールを起こすキー。
@@ -266,25 +269,49 @@ export function createKeepView(deps: KeepViewDeps) {
   }
 
   // shift：いまの場所が、保ちたい場所からずれている分。距離は、いつも保ちたい場所の値で持つ。
+  function measure(el: Element, shift: number, spots?: Parameters<typeof pointsOf>[2]): Mark {
+    return { el, points: pointsOf(frame, el, spots).map((p) => ({ ...p, dist: p.dist - shift })) }
+  }
+
   function markOf(el: Element | null, shift = 0): Mark | null {
-    return el === null ? null : { el, points: pointsOf(frame, el).map((p) => ({ ...p, dist: p.dist - shift })) }
+    return el === null ? null : measure(el, shift)
   }
 
-  // 部品が入っている行と、その本文の始まりの点（Q-628）。
+  // 部品が入っている行の文（Q-628・L-116）。文のない行（「削除されました」・ボタンの行など）なら null。
   // 本文は、編集されるたびに別の要素に作り直される（MessageBody の key）。読んでいた部品はなくなるが、文は同じ行に残っている。
-  // 本文がもう枠の上へ通りすぎていて、その下（リアクションなど）を見ている時は、覚えない（すぐ下の行を保つ）。
-  function textOf(part: Element, shift = 0): Mark | null {
-    const row = rowCandidates(body).find((r) => r.contains(part))
-    const mark = markOf(row ?? null, shift)
-    const text = mark === null ? null : { el: mark.el, points: mark.points.filter((p) => p.role === '.msg-body') }
-    return text !== null && textReaches(text) ? text : null
+  function rowOf(part: Element, shift = 0): Mark | null {
+    const el = rowCandidates(body).find((r) => r.contains(part))
+    if (el === undefined || el.querySelector(TEXT) === null) {
+      return null
+    }
+    const start = measure(el, shift, TEXT_START)
+    return textReaches(start) ? start : measure(el, shift, TEXT_END)
   }
 
-  // 始まりを保ちたい所に置いた時に、本文の終わりが、枠の上の端より下にあるか。覚える時と使う時の両方で見る。
+  // 覚えた所に戻した時に、文の終わりが、枠の上の端より下にあるか。覚える時と使う時の両方で見る。
   // 短く直されて、読んでいた所が文の外になったら、すぐ下の行を保つ（始まりを保つと、見えている下の行が大きく上へ動くため）。
   function textReaches({ el, points }: Mark): boolean {
-    const text = el.querySelector('.msg-body')
-    return text !== null && isShown(text) && points.length > 0 && points[0].dist + text.getBoundingClientRect().height > 0
+    const text = el.querySelector(TEXT)
+    return text !== null && isShown(text) && text.getBoundingClientRect().bottom - frame.getBoundingClientRect().top - movedBy(frame, el, points) > 0
+  }
+
+  // 部品。文と添付の間の余白で止まっていると、文をふくむ入れ物が部品になる。文を通りすぎて下を見ているので、
+  // 文の終わりを先に計る（L-116）。始まりで計ると、文が伸びた時に、見えている添付が動く。
+  // 文がない行（添付だけ。本文の箱は高さ 0）は、通りすぎたとは言えないので、ふつうの点で計る（名前を押して札が開いても、名前が動かない）。
+  function partOf(el: Element | null, shift = 0): Mark | null {
+    const mark = markOf(el, shift)
+    const text = mark === null ? null : mark.el.querySelector(TEXT)
+    if (mark === null || text === null || !isShown(text) || textReaches(measure(mark.el, shift, TEXT_START))) {
+      return mark
+    }
+    return { ...mark, points: [...measure(mark.el, shift, TEXT_END).points, ...mark.points] }
+  }
+
+  // 薄いメッセージ（送信中）は、送れると、同じ合言葉の本物の行に替わる。覚えた行がそれなら、本物の行で計る（L-116）。
+  function followSent<T extends Mark>(mark: T | null): T | null {
+    const key = mark === null || mark.el.isConnected ? null : mark.el.getAttribute('data-client-key')
+    const el = key === null ? undefined : rowCandidates(body).find((r) => r.getAttribute('data-client-key') === key)
+    return mark === null || el === undefined ? mark : { ...mark, el }
   }
 
   // 部品の前後の行（部品が入っている行の、前と次の見える行）。
@@ -303,14 +330,13 @@ export function createKeepView(deps: KeepViewDeps) {
   function remember(part: Element | null, kept: boolean) {
     const nb = part === null ? { next: null, prev: null } : neighbors(part)
     rec = {
-      part: markOf(part),
-      text: part === null ? null : textOf(part),
+      part: partOf(part),
+      row: part === null ? null : rowOf(part),
       next: markOf(nb.next),
       prev: markOf(nb.prev),
       base: readTop(frame),
-      scrollHeight: frame.scrollHeight,
       kept,
-      pushed: false,
+      arrived: false,
     }
   }
 
@@ -325,42 +351,41 @@ export function createKeepView(deps: KeepViewDeps) {
     const { el, points } = rec.part
     const shift = movedBy(frame, el, points)
     const nb = neighbors(el)
-    rec.part = markOf(el, shift)
-    rec.text = textOf(el, shift)
+    rec.part = partOf(el, shift)
+    rec.row = rowOf(el, shift)
     rec.next = markOf(nb.next, shift)
     rec.prev = markOf(nb.prev, shift)
   }
 
   // 選び直し：一番下で（途中を出していないか、今ついていくなら）ついていく。そうでなければ今の部品を覚える。
-  // クランプの回（clamp が真）は、一番下でも「ついていく」にせず、今の部品を覚える（Q-489 ア。手順 6 と同じ決まり）。
-  // 覚えていた部品が縮んで見えなくなった（中身が枠より低くなるほど縮んだ、など）時に、選び直しの道から
-  // 「ついていく」になり、隠した行を描いて既読にしてしまわないため。
-  function repick(clamp = false) {
-    if (!clamp && atBottom(frame) && (!deps.isMiddle() || following)) {
+  // 人が動かしたのでない選び直し（human が偽）は、一番下でも「ついていく」にせず、今の部品を覚える（Q-489 ア・L-116）。
+  // 端に寄せられた・覚えていた部品がなくなった・隠れて出た所がちょうど一番下だった、などで「ついていく」になり、
+  // 隠した行を描いて既読にしてしまわないため。
+  function repick(human = true) {
+    if (human && atBottom(frame) && (!deps.isMiddle() || following)) {
       rec = null
       setFollowing(true)
       return
     }
+    const arrived = rec !== null && rec.arrived
     remember(pickPart(frame, body), false)
-    if (clamp && rec !== null) {
-      // 寄せられた所で覚えた（Q-525）。人が動かすまで、一番下にいても「着いた」にしない。
-      rec.pushed = true
+    if (rec !== null) {
+      // 人が着いた一番下に、そのままいる間は、覚え直しても残す（途中の終わりに、読む新しい分が 0 件だった、など）。
+      rec.arrived = (human || arrived) && atBottom(frame)
     }
     setFollowing(false)
   }
 
-  // ブラウザーが端に寄せた（クランプ）か：次の 2 つがそろった時。
-  //   ① 覚えた時より中身が縮んだ＝寄せられる理由がある
-  //   ② 今、上か下の端にいる（丸めの分のゆとりをつける。上は TOP_ROUND_PX）＝寄せられた先
+  // ブラウザーが端に寄せた（クランプ）か：次の 2 つがそろった時（L-116）。
+  //   ① 覚えた時の位置が、今の中身と枠の高さではもう取れない＝寄せられる理由がある
+  //   ② 今、上の端にいる（丸めの分のゆとりをつける）＝寄せられた先。枠は下から積むので、寄せられる先はいつも上の端
+  //      （中身が枠より低くなった時は、上の端と一番下が同じ所になる）
+  // 「縮んだ」と「端にいる」だけで決めると、人が一番下へ動かした直後に中身が縮んだ時も、寄せられたと読みまちがえる。
   // 人の入力のすぐあと（1 秒以内）でも、クランプと読む（Q-523）。前は入力から 1 秒は人の動きと読んだため、
   // ホイールのすぐあとに中身が縮むと「人が一番下に着いた」になり、隠した行を描いて既読にした。
   // 人が下へ行きたかったなら、もう一度下へ動かせば着く（Q-512）。
   function isClamp(): boolean {
-    return (
-      rec !== null &&
-      frame.scrollHeight < rec.scrollHeight &&
-      (fromTop(frame) <= TOP_ROUND_PX || fromBottom(frame) <= 0.5)
-    )
+    return rec !== null && outOfRange(frame, rec.base) && fromTop(frame) <= TOP_ROUND_PX
   }
 
   // どこから呼んでも同じ手順（N20）。opts.human は自分のでない scroll（クランプでない）から来た時。
@@ -457,10 +482,23 @@ export function createKeepView(deps: KeepViewDeps) {
       // クランプ：寄せられた分を「人が動かした」と読まないよう、計る前に base を今に取り直す。
       rec.base = readTop(frame)
       clampHit = true
+      // あとから来る、寄せられた分の scroll の出来事も、人が動かしたと読まない（L-116）。読むと、中身が枠より低くなった時に、
+      // 人が一番下に着いたことになり、隠していた新着を描いて既読にする。
+      noteOwnMove()
+    }
+    // 位置が変わったのに、scroll の出来事がまだ届いていない＝人が動かしている最中（入力の出来事が来ないスクロールバーなど）。
+    // ここで書くと、人が動かした分を前の所へ戻してしまう。すぐあとに来る出来事が、人の動きとして整える（L-116）。
+    if (Math.abs(readTop(frame) - (ownMark ?? lastKnown)) >= 1) {
+      return
     }
     if (!needRepick && rec !== null && canWrite()) {
-      const text = rec.text !== null && textReaches(rec.text) ? rec.text : null
-      const use = [rec.part, text, rec.next, rec.prev].find((m) => m !== null && isShown(m.el)) ?? null
+      rec.row = followSent(rec.row)
+      rec.next = followSent(rec.next)
+      const row = rec.row !== null && rec.row.el.querySelector(TEXT) !== null ? rec.row : null
+      const text = row !== null && textReaches(row) ? row : null
+      // 使う順：部品 → 読んでいた文 → すぐ下の行 → 部品があった行の文 → すぐ上の行（L-116）。
+      // 一番下の行を読んでいて、すぐ下の行がない時に、上の行より先に同じ行の文を使う：上の行だと、間の札や名前の行の分だけ動くため。
+      const use = [rec.part, text, rec.next, row, rec.prev].find((m) => m !== null && isShown(m.el)) ?? null
       if (use === null) {
         needRepick = true
       } else {
@@ -475,11 +513,7 @@ export function createKeepView(deps: KeepViewDeps) {
             // （すると、隠していた新着を描いて既読にする）。
             clampHit = true
             needRepick = true
-          } else {
-            rec.scrollHeight = frame.scrollHeight
           }
-        } else {
-          rec.scrollHeight = frame.scrollHeight
         }
         if (use !== rec.part) {
           needRepick = true
@@ -503,13 +537,15 @@ export function createKeepView(deps: KeepViewDeps) {
     if (!needRepick) {
       freshen()
     }
-    // 5. 選び直し（待っている間は、人の scroll のたびに毎回）。寄せられた所で覚えていて、人が動かしたのでない選び直し
-    //    （覚えた行が見えなくなった、など）は、寄せられたままとして選ぶ（Q-525）。
+    // 5. 選び直し（待っている間は、人の scroll のたびに毎回）。「ついていく」になるのは、人が動かした時だけ。
     if (needRepick) {
-      repick(clampHit || (opts.human !== true && rec !== null && rec.pushed))
+      repick(opts.human === true && !clampHit)
     }
-    // 6. 一番下に着いた（クランプの回と、寄せられた所で覚えている間は飛ばす＝Q-489 ア・Q-525）。
-    if (!clampHit && !following && rec !== null && !rec.kept && !rec.pushed && !deps.isMiddle() && atBottom(frame)) {
+    // 6. 人が一番下に着いていて、途中を出すのが終わった。下に行が足されて一番下でなくなったら、着いた印は消す。
+    if (rec !== null && rec.arrived && !atBottom(frame)) {
+      rec.arrived = false
+    }
+    if (rec !== null && rec.arrived && !deps.isMiddle()) {
       rec = null
       setFollowing(true)
     }
@@ -692,15 +728,18 @@ export function createKeepView(deps: KeepViewDeps) {
     // 先に、描き直しで伸び縮みした分を整える（L-107）。整える前に動かすと、次の settle が「動かした分」と
     // 「縮んだ分」を足して戻し、見せたい物が枠の外へ出る（長い行の編集を開くと、行が 1,000px ほど縮む）。
     settle()
+    const from = ownMark ?? lastKnown
     intoView(tallerThanFrame(whole) ? el : whole, 'nearest')
+    // 押した結果で動いたか（先にブラウザーの focus が動かした分もふくむ）。動いて一番下に着いたのは、人が着いたのと同じ（L-116）。
+    const moved = Math.abs(readTop(frame) - from) >= 1
     noteOwnMove()
     // 動かしたあとの場所を、新しい「見ている所」として覚え直す（L-114）。動かす前の場所のままだと、
     // 次に中身が縮んで端に寄せられた時に、動かす前の場所へ戻してしまう。
     // 枠が隠れている間（スマホの幅でスレッドを開いている、など）は覚え直さない：どこも 0 に見え、出た時に飛ぶため。
     if (rec !== null && rec.part !== null && frame.clientHeight !== 0) {
-      const pushed = rec.pushed
+      const arrived = rec.arrived || (moved && !rec.kept)
       remember(rec.part.el, rec.kept)
-      rec.pushed = pushed
+      rec.arrived = arrived && atBottom(frame)
     }
     // 「ついていく」のまま一番下から離れたら「覚えている」にする。そうしないと、次の新着で画面が動き、知らせも出ない。
     // 上の intoView が動かなくても見る：先にブラウザーの focus が枠を動かしていることがあるため。
