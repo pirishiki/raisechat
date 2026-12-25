@@ -51,6 +51,33 @@ it('取り直しを 1 回捨てたあとでも、黙った読み込みは、次�
   expect(loads.map((s) => s.aborted)).toEqual([true, false])
 })
 
+it('途中を出している間にやめた取り直しの分（編集・新着）は、まわりの読み込みと「最新のメッセージへ」で出る/T21', async () => {
+  const w = makeJumpWorld({ count: 300 })
+  await openAt('/w/3/c/7?at=150')
+  await waitMainRow(150)
+  await connect()
+  // 取り直しは、最後まで返事をしない。中身がここから出ることはない。
+  const rereads: AbortSignal[] = []
+  w.when(CHANGED, held(rereads))
+  const cursor = w.changedCount()
+  w.base.editExt(150, '直した本文')
+  w.addNewer(301, 301)
+  push({ type: 'message_changed', workspace_id: 3, conversation_id: 7, change: 9999 })
+  push({ type: 'message', workspace_id: 3, conversation_id: 7, seq: 301 })
+  await settleFor(50)
+  expect(w.changedCount()).toBeGreaterThan(cursor)
+  expect(screen.queryByText('直した本文')).toBeNull()
+  // 読めない画面になって、取り直しがやめられる。
+  w.when(LATEST_URL, () => json(409, { code: 'user_changed', message: '人が変わっています' }), 1)
+  await userEvent.click(screen.getByRole('button', { name: /最新のメッセージへ/ }))
+  await userEvent.click(await screen.findByRole('button', { name: 'もう一度試す' }))
+  await waitMainRow(150)
+  expect(rereads[0].aborted).toBe(true)
+  expect(screen.getByText('直した本文')).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /最新のメッセージへ/ }))
+  await waitMainRow(301)
+})
+
 it('取り直しを 1 回捨てたあとの「読めなかった」の画面でも、つなぎ直したらすぐ読み込み直す/T18', async () => {
   const { loads } = await retryWhileStuck(true, true, true, false)
   setSpreadForTest(() => 90)
