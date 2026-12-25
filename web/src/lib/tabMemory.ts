@@ -40,7 +40,7 @@ export const USER_KEY_KINDS = [
   'settings-demoted',
   // 自分の設定（S-08）の、保存していない変えた欄（ログインが切れたときに覚え、ログインし直したら戻す。lib/profileDraft.ts・Q-320）。
   'profile-draft',
-  // 送った会話・スレッドと、そのあとに開いた途中（検索の結果など）の場所（「戻る」で最新を出すため。lib/sentJumps.ts・Q-661）。
+  // 送った会話・スレッドと、送った順番の番号（「戻る」で最新を出すため。lib/sentJumps.ts・Q-661）。
   'sent-jumps',
 ] as const
 

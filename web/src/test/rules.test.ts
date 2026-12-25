@@ -500,6 +500,7 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
   const allowed: Record<string, string> = {
     'useAuth は AuthProvider の中で使ってください': '作る人向けの間違いの知らせ（部品の置き方を間違えたときに、プログラムが止まる）。画面には出ない',
     'useWorkspaces は WorkspacesProvider の中で使ってください': '作る人向けの間違いの知らせ（useAuth と同じ）。画面には出ない',
+    'AppRouter の中で使ってください': '作る人向けの間違いの知らせ（useAuth と同じ。lib/liveLocation.ts）。画面には出ない',
     'updateList で途中かどうかを変えた。replaceList か endPage を使う':
       '作る人向けの間違いの知らせ（messages/useMiddleView.ts。開発中・テストのときだけ止める）。画面には出ない',
     '途中でないのに endPage で hasNewer を渡した。呼ぶ前に flags.middle を確かめる': '同じく、作る人向けの間違いの知らせ。画面には出ない',

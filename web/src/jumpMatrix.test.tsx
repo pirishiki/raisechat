@@ -1519,7 +1519,7 @@ describe('表 D 履歴', () => {
     await waitFor(() => expect(mainIds()).toEqual(span(11, 60)))
   })
 
-  it('M-D2 同じ at を、印（jumpNonce）を付けてもう一度開く：読み直して目立たせる・履歴は増やさない', async () => {
+  it('M-D2 同じ at を、印（openedAt）を付けてもう一度開く：読み直して目立たせる・履歴は増やさない', async () => {
     const w = makeJumpWorld({ count: 300 })
     await openPushed('/w/3/c/8', '/w/3/c/7?at=150')
     await waitMainRow(150)

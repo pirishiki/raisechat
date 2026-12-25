@@ -33,6 +33,14 @@ import {
 } from './test/searchWorld.tsx'
 import { startNewPageForTest } from './search/searchMemory.ts'
 
+// 移った場所を、画面に出た順に全部覚える（呼んだ時の場所はふくめない）。
+function watchPlaces(): () => string[] {
+  const places: string[] = []
+  const probe = screen.getByTestId('location')
+  new MutationObserver(() => places.push(probe.textContent ?? '')).observe(probe, { childList: true, subtree: true, characterData: true })
+  return () => places
+}
+
 // 「かたまり 16 画面②：検索の画面（S-06）」のテスト（結果から会話へ移る・戻る・ブラウザに覚える）。
 // 根拠は、画面設計書の S-06「移る」「戻ったとき（Q-238）」、機能定義書の F-19「そのメッセージへ移る」・F-02「ログアウトで、ブラウザに覚えたものを消す」、
 // 場面の一覧（s06-scenes.md）だけ。覚える名前（sessionStorage の鍵）は設計書にないので、中身（結果の本文）で探す。
@@ -96,8 +104,10 @@ describe('D1〜D5 移る', () => {
     const target = list[34] as (typeof list)[number]
     const link = topLink(cardWith('会議の発言35'))
     expect(link).toHaveAttribute('href', `/w/3/c/${GENERAL}?at=${target.seq}`)
+    // 最新まで届く会話なので、at は、出たあとすぐに外れる。通った場所を全部覚えて、最初に at の場所へ移ったことを見る。
+    const places = watchPlaces()
     await user.click(link)
-    await waitFor(() => expect(currentLocation()).toBe(`/w/3/c/${GENERAL}?at=${target.seq}`))
+    await waitFor(() => expect(places()[0]).toBe(`/w/3/c/${GENERAL}?at=${target.seq}`))
     const row = await waitMainRow(target.seq)
     await waitFor(() => expect(highlighted(row)).toBe(true))
     // 履歴を足している：戻ると、検索の画面。
@@ -114,12 +124,13 @@ describe('D1〜D5 移る', () => {
     await waitCards(1)
     const link = topLink(cards()[0] as HTMLElement)
     expect(link).toHaveAttribute('href', `/w/3/c/${GENERAL}?thread=${parent.id}&thread_at=${reply.seq}`)
+    const places = watchPlaces()
     await user.click(link)
-    await waitFor(() => expect(currentLocation()).toBe(`/w/3/c/${GENERAL}?thread=${parent.id}&thread_at=${reply.seq}`))
+    await waitFor(() => expect(places()[0]).toBe(`/w/3/c/${GENERAL}?thread=${parent.id}&thread_at=${reply.seq}`))
     expect(await screen.findByRole('heading', { name: 'スレッド' })).toBeInTheDocument()
   })
 
-  it('S06-D3 戻ってから同じ結果をもう一度押す：読み直して（?around=）目立たせ直す（押すたびに jumpNonce が違う）', async () => {
+  it('S06-D3 戻ってから同じ結果をもう一度押す：読み直して（?around=）目立たせ直す（押すたびに openedAt が違う）', async () => {
     const user = userEvent.setup()
     const w = makeSearchWorld()
     const list = addGeneral(w, 30)

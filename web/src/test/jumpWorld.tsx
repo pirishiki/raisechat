@@ -7,6 +7,7 @@ import { ch, type Ch, type Handler } from './editWorld.tsx'
 import { currentLocation, json, renderApp, taro } from './helpers.tsx'
 import { jumpTo, pressBack, pressForward } from './LocationProbe.tsx'
 import { installWatch, removeWatch } from './unreadWorld.tsx'
+import { nextOpenOrder } from '../lib/sentJumps.ts'
 import { jiroUser, makeThreadWorld, rep, threadColumn, tmk, trange, type TMsg } from './threadWorld.tsx'
 
 // 「かたまり 16 画面①：検索の結果から、会話の途中へ移る」のテスト（jump.*.test.tsx）が使う、偽物のサーバーと、画面を触る手伝い。
@@ -597,13 +598,12 @@ export async function goTo(path: string): Promise<void> {
   })
 }
 
-// 今出ている場所と同じ結果をもう一度押した（同じ場所へ、毎回違う印 jumpNonce を付けて移る。Q-242）。
+// 今出ている場所と同じ結果をもう一度押した（同じ場所へ、毎回違う番号 openedAt を付けて移る。Q-242）。
 // リンク（Link）は、今と同じ場所へは置き換えで移る（履歴を足さない）ので、それをまねる。
-let againCount = 0
 export async function goToAgain(path: string): Promise<void> {
-  againCount += 1
+  const order = nextOpenOrder(1)
   await act(async () => {
-    jumpTo(path, { jumpNonce: `again-${againCount}` }, true)
+    jumpTo(path, { openedAt: { at: order, thread_at: order } }, true)
   })
 }
 

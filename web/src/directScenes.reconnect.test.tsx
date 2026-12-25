@@ -10,8 +10,10 @@ import { OUTBOX_EVENT } from './messages/outbox.ts'
 import { findBox } from './test/editWorld.tsx'
 import { closeButton, queryThreadColumn } from './test/threadWorld.tsx'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
-import { currentLocation, json, renderApp, routerLocation, stubServer, taro } from './test/helpers.tsx'
-import { jumpTo, pressBack } from './test/LocationProbe.tsx'
+import { currentLocation, holdHistoryGo, json, renderApp, routerLocation, stubServer, taro } from './test/helpers.tsx'
+import { jumpTo, pressBack, pressForward } from './test/LocationProbe.tsx'
+import { saveReturnState } from './lib/returnState.ts'
+import { nextOpenOrder } from './lib/sentJumps.ts'
 import { flush, holdClock, pass } from './test/heldClock.ts'
 import {
   AFTER, AROUND, CHANGED, J, LATEST_URL, POST_MSG, back as jumpBack, forward as jumpForward, down, frame, goTo, mainButton, hasParam, mainIds, param, replyIds, waitNoParam, makeJumpWorld, notFound404, openAt, openPushed, queryMainRow, rep, setupJumpSuite, threadButton, userChanged409,
@@ -1164,9 +1166,9 @@ describe('最新のメッセージへ', () => {
       await openPushed('/w/3/c/7', '/w/3/c/8')
       await connect()
       await act(async () => {
-        jumpTo('/w/3/c/7?at=150', { jumpNonce: 'a' })
+        jumpTo('/w/3/c/7?at=150', { openedAt: { at: nextOpenOrder(1) } })
         for (let i = 0; i < 50; i += 1) await Promise.resolve()
-        jumpTo('/w/3/c/7?at=150', { jumpNonce: 'b' })
+        jumpTo('/w/3/c/7?at=150', { openedAt: { at: nextOpenOrder(1) } })
       })
       await waitMainRow(150)
       w.when(LATEST_URL, down, 1)
@@ -1206,7 +1208,7 @@ describe('最新のメッセージへ', () => {
     it('最新が出たその瞬間に「戻る」：途中が開き、アドレスと画面が合う/L33', async () => {
       await atSettle(() => pressBack())
       await waitMainRow(150)
-      expect(currentLocation()).toBe('/w/3/c/7?at=150')
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
       expect(queryMainRow(300)).toBeNull()
       expect(queryThreadColumn()).toBeNull()
     })
@@ -1214,7 +1216,7 @@ describe('最新のメッセージへ', () => {
     it('最新が出たその瞬間に、スレッドの「閉じる」：スレッドだけが閉じ、本流は最新のまま/L34', async () => {
       await atSettle(() => fireEvent.click(closeButton()))
       await waitFor(() => expect(queryThreadColumn()).toBeNull())
-      expect(currentLocation()).toBe('/w/3/c/7')
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
       expect(queryMainRow(300)).not.toBeNull()
       expect(queryMainRow(150)).toBeNull()
     })
@@ -1223,7 +1225,7 @@ describe('最新のメッセージへ', () => {
       let latest = -1
       const w = await atSettle(() => fireEvent.click(within(queryMainRow(151) as HTMLElement).getByRole('button', { name: 'スレッドで返信' })))
       latest = w.latestCount()
-      expect(currentLocation()).toBe('/w/3/c/7?thread=151')
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?thread=151'))
       expect(queryMainRow(300)).not.toBeNull()
       // 作り直すと、最新をもう一度読む（押した 1 回だけのはず）。
       expect(latest).toBe(1)
@@ -1244,12 +1246,12 @@ describe('最新のメッセージへ', () => {
         for (let i = 0; i < 50; i += 1) await Promise.resolve()
         // ルーターは戻ったあと、画面はまだ戻る前。
         expect(routerLocation().pathname).toBe('/w/3/c/8')
-        expect(currentLocation()).toBe(from)
+        await waitFor(() => expect(currentLocation()).toBe(from))
         go()
         for (let i = 0; i < 2000; i += 1) await Promise.resolve()
       })
       await settle(300)
-      expect(currentLocation()).toBe('/w/3/c/8')
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     })
 
     it('送ったことのある会話の検索結果を、アドレス欄に打って開く：途中が開き、読み込み直しても途中のまま/L37', async () => {
@@ -1267,6 +1269,24 @@ describe('最新のメッセージへ', () => {
       await jumpBack()
       await waitMainRow(150)
       expect(param('at')).toBe('150')
+    })
+
+    it('アドレス欄に打つ前に、端末の時計が戻っていた：新しく開いたものなので、途中が開く/L24', async () => {
+      const w = await open()
+      await userEvent.type(screen.getByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await waitMainRow(301)
+      expect(w.count(POST_MSG)).toBe(1)
+      cleanup()
+      const now = Date.now
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now.call(Date) - 3_600_000)
+      try {
+        await openAt('/w/3/c/7?at=150')
+        await waitMainRow(150)
+        await settle()
+        expect(param('at')).toBe('150')
+      } finally {
+        clock.mockRestore()
+      }
     })
 
     // スレッドの途中（60 番）を開き、「最新のメッセージへ」を押す（履歴には、thread_at のある 1 件が残る）。
@@ -1311,6 +1331,240 @@ describe('最新のメッセージへ', () => {
       await waitNoParam('at')
       watch.disconnect()
       expect(new Set(seen)).toEqual(new Set(['/w/3/c/7']))
+    })
+
+    // 150 番の途中で送り、送れたが、最新は読めないまま（途中を出している）。
+    async function sentUnread() {
+      const w = makeJumpWorld({ count: 300 })
+      w.base.msgs.push(rep(1001, 150))
+      await openPushed('/w/3/c/8', '/w/3/c/7?at=150')
+      await waitMainRow(150)
+      await connect()
+      w.when(LATEST_URL, down, 1)
+      await userEvent.type(screen.getByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await screen.findByText(FAILED)
+      return { w, sentId: w.base.msgs.at(-1)?.id as number }
+    }
+    const openReplies = async (id: number) => {
+      await userEvent.click(within(queryMainRow(id) as HTMLElement).getByRole('button', { name: /^返信 1 件/ }))
+      await waitFor(() => expect(queryThreadColumn()).not.toBeNull())
+    }
+
+    it('途中で送り、最新が読めないままログインが切れて、同じ人が入り直す：最新が開き、送った文が出る/L38', async () => {
+      const { sentId } = await sentUnread()
+      // ログインが切れると、場所の印を覚えて、ログインの画面へ置き換わる。入り直すと、印を付けて、もとの場所へ置き換わる（App.tsx）。
+      const path = '/w/3/c/7?at=150'
+      saveReturnState(1, path, routerLocation().state)
+      await act(async () => jumpTo(`/login?next=${encodeURIComponent(path)}&for=1`, null, true))
+      await waitMainRow(sentId)
+      expect(queryMainRow(150)).toBeNull()
+      await waitNoParam('at')
+    })
+
+    it('送って返事が来る前に検索の結果を開き、会話を押して最新に戻ってから返事が届く。「戻る」：送った文が出る/L39', async () => {
+      const w = makeJumpWorld({ count: 300 })
+      await openAt('/w/3/c/7')
+      await connect()
+      let go = () => {}
+      w.when(POST_MSG, (() => new Promise<undefined>((resolve) => { go = () => resolve(undefined) })) as never, 1)
+      await userEvent.type(await screen.findByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await goTo('/w/3/c/7?at=150')
+      await waitMainRow(150)
+      await goTo('/w/3/c/7')
+      await waitMainRow(300)
+      act(() => go())
+      await settle(200)
+      const sentId = w.base.msgs.at(-1)?.id as number
+      await waitMainRow(sentId)
+      await jumpBack()
+      await waitNoParam('at')
+      await waitMainRow(sentId)
+      expect(queryMainRow(150)).toBeNull()
+    })
+
+    it('途中でスレッドを開いて送り、同じ検索の結果をもう一度開く。2 つ以上まとめて戻る：最新が開き、送った文が出る/L40', async () => {
+      const { w } = await sentUnread()
+      await openReplies(150)
+      w.when(LATEST_URL, down, 1)
+      await userEvent.type(screen.getByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await waitFor(() => expect(w.count(POST_MSG)).toBe(2))
+      await settle()
+      const sentId = w.base.msgs.at(-1)?.id as number
+      await goTo('/w/3/search?q=a')
+      await goTo('/w/3/c/7?at=150')
+      await waitMainRow(150)
+      await settle()
+      expect(param('at')).toBe('150')
+      await act(async () => {
+        pressBack()
+        for (let i = 0; i < 50; i += 1) await Promise.resolve()
+        pressBack()
+      })
+      await waitMainRow(sentId)
+      expect(queryMainRow(150)).toBeNull()
+      expect(queryThreadColumn()).not.toBeNull()
+      await waitNoParam('at')
+    })
+
+    it('途中で送り、最新が出る前にワークスペースから外され、入り直す：最新が開き、送った文が出る/L41', async () => {
+      const { w, sentId } = await sentUnread()
+      // 外されるまで、最新は読めないまま（自動の聞き直しも届かない）。
+      w.when(LATEST_URL, down)
+      w.when(/^GET \/api\/workspaces\/3$/, () => json(404, { code: 'kicked', message: 'このワークスペースから外されました' }))
+      act(() => lastSocket().serverSend({ type: 'resync' }))
+      await waitFor(() => expect(document.querySelector('[data-msg-id]')).toBeNull(), { timeout: 3000 })
+      expect(queryMainRow(sentId)).toBeNull()
+      w.rules.length = 0
+      act(() => lastSocket().serverSend({ type: 'resync' }))
+      await waitFor(() => expect(queryMainRow(sentId)).not.toBeNull(), { timeout: 3000 })
+      expect(queryMainRow(150)).toBeNull()
+      await waitNoParam('at')
+    })
+
+    it('アドレスを打って途中を開いたが、つながらない。会話へ移ってから試し直して送り、もとの 1 件へ着く：最新が開き、送った文が出る/L42', async () => {
+      const w = makeJumpWorld({ count: 300 })
+      w.when(/^GET \/api\/me$/, down)
+      renderApp('/w/3/c/7?at=150')
+      const retry = await screen.findByRole('button', { name: 'もう一度試す' })
+      w.rules.length = 0
+      await goTo('/w/3/c/7')
+      await userEvent.click(retry)
+      await waitMainRow(300)
+      await connect()
+      await userEvent.type(screen.getByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await waitFor(() => expect(w.count(POST_MSG)).toBe(1))
+      const sentId = w.base.msgs.at(-1)?.id as number
+      await waitMainRow(sentId)
+      await jumpBack()
+      await waitNoParam('at')
+      await waitMainRow(sentId)
+      expect(queryMainRow(150)).toBeNull()
+    })
+
+    // 途中（150 番）で「最新のメッセージへ」を押し、返事を止めておく。
+    async function heldLatest() {
+      const w = makeJumpWorld({ count: 300 })
+      w.base.msgs.push(rep(1001, 150), rep(1002, 151))
+      await openPushed('/w/3/c/8', '/w/3/c/7?at=150')
+      await waitMainRow(150)
+      await connect()
+      let go = () => {}
+      w.when(LATEST_URL, (() => new Promise<undefined>((resolve) => { go = () => resolve(undefined) })) as never, 1)
+      return { w, go: () => go() }
+    }
+
+    it('「最新のメッセージへ」を押してすぐスレッドを「閉じる」、戻り終わる前に最新が届く：本流は最新のまま/L43', async () => {
+      const { w, go } = await heldLatest()
+      await openReplies(150)
+      press()
+      await settle()
+      const finish = holdHistoryGo()
+      await userEvent.click(closeButton())
+      act(() => go())
+      await waitMainRow(300)
+      await finish()
+      await waitFor(() => expect(queryThreadColumn()).toBeNull())
+      await waitNoParam('at')
+      await settle(200)
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
+      expect(queryMainRow(300)).not.toBeNull()
+      expect(queryMainRow(150)).toBeNull()
+      expect(w.latestCount()).toBe(1)
+    })
+
+    it('スレッドを開いた瞬間に最新が届く：最新が出て、アドレスに at が残らない。「閉じる」でスレッドだけが閉じる/L44', async () => {
+      const { w, go } = await heldLatest()
+      press()
+      await settle()
+      await act(async () => {
+        // fireEvent だと、押したあとの描き直しまで済ませてしまい、ねらった間に入れない。
+        within(queryMainRow(150) as HTMLElement).getByRole('button', { name: /^返信 1 件/ }).click()
+        // この隙間は、押した処理が終わった直後の一瞬だけ（次の処理の番には、もう描き直している）。
+        expect(routerLocation().search).toContain('thread=150')
+        expect(param('thread')).toBeNull()
+        go()
+        for (let i = 0; i < 2000; i += 1) await Promise.resolve()
+      })
+      await waitMainRow(300)
+      await waitNoParam('at')
+      expect(param('thread')).toBe('150')
+      await userEvent.click(closeButton())
+      await waitFor(() => expect(queryThreadColumn()).toBeNull())
+      await settle(200)
+      expect(queryMainRow(300)).not.toBeNull()
+      expect(hasParam('at')).toBe(false)
+      expect(w.latestCount()).toBe(1)
+    })
+
+    // スレッドを開いた 1 件で「戻る」を押し、ルーターは戻ったが、画面はまだ戻る前の時に f をする。
+    async function atBack(f: () => void) {
+      await heldLatest()
+      await openReplies(150)
+      await act(async () => {
+        pressBack()
+        for (let i = 0; i < 50; i += 1) await Promise.resolve()
+        expect(routerLocation().search).toBe('?at=150')
+        expect(param('thread')).toBe('150')
+        f()
+      })
+      await settle(200)
+    }
+
+    it('「戻る」を押した瞬間に、続けて「閉じる」：戻りすぎない/L45', async () => {
+      await atBack(() => fireEvent.click(closeButton()))
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
+      expect(queryThreadColumn()).toBeNull()
+      expect(queryMainRow(150)).not.toBeNull()
+    })
+
+    it('スレッドを直接開いた 1 件から、別の会話へ「戻る」を押した瞬間に、続けて「閉じる」：戻った先の会話のまま/L45', async () => {
+      const { w } = await heldLatest()
+      expect(w.base.msgs.length).toBeGreaterThan(0)
+      await goTo('/w/3/c/8')
+      await goTo('/w/3/c/7?thread=150')
+      await waitFor(() => expect(queryThreadColumn()).not.toBeNull())
+      await act(async () => {
+        pressBack()
+        for (let i = 0; i < 50; i += 1) await Promise.resolve()
+        expect(routerLocation().pathname).toBe('/w/3/c/8')
+        expect(param('thread')).toBe('150')
+        fireEvent.click(closeButton())
+      })
+      await settle(200)
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
+    })
+
+    it('送ったあとに開いた途中でスレッドを開き、描く前に「戻る」。そのあと「進む」：途中のまま/L18', async () => {
+      const w = await open()
+      w.base.msgs.push(rep(1001, 150))
+      await userEvent.type(screen.getByRole('textbox', { name: 'メッセージ' }), 'みえる{Enter}')
+      await waitMainRow(301)
+      await goTo('/w/3/c/7?at=150')
+      await waitMainRow(150)
+      await settle()
+      await act(async () => {
+        within(queryMainRow(150) as HTMLElement).getByRole('button', { name: /^返信 1 件/ }).click()
+        expect(param('thread')).toBeNull()
+        // 開いた番号は、描くのを待たずに引きついでいる。
+        expect(routerLocation().state).toMatchObject({ openedAt: { at: expect.any(Number) as number } })
+        pressBack()
+      })
+      await settle(200)
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
+      await act(async () => pressForward())
+      await waitFor(() => expect(param('thread')).toBe('150'))
+      await settle(200)
+      expect(param('at')).toBe('150')
+      expect(queryMainRow(150)).not.toBeNull()
+    })
+
+    it('「戻る」を押した瞬間に、続けて別のスレッド：開き、閉じると会話に戻る。戻った先の 1 件はつぶれない/L45', async () => {
+      await atBack(() => fireEvent.click(within(queryMainRow(151) as HTMLElement).getByRole('button', { name: /^返信 1 件/ })))
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150&thread=151'))
+      await userEvent.click(closeButton())
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
+      await jumpBack()
+      await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     })
   })
 

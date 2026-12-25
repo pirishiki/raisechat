@@ -475,7 +475,7 @@ describe('E 移り方', () => {
     await openPushed('/w/3/c/8', '/w/3/c/7?at=150')
     await waitMainRow(150)
     await advance(2000)
-    // 検索の結果をもう一度押した形（場所の印 jumpNonce が変わる）。印のない同じ場所への移り（スレッドを開くなど）では作り直さない。
+    // 検索の結果をもう一度押した形（場所の印 openedAt が変わる）。印のない同じ場所への移り（スレッドを開くなど）では作り直さない。
     // 目立たせの 3 秒の待ちを製品が置き直した瞬間に印をつける（画面設計書 5・L-73・Q-563）。
     const clock = await freezeWhen(async () => {
       await goToAgain('/w/3/c/7?at=150')

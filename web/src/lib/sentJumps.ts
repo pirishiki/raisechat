@@ -1,61 +1,84 @@
-// 途中（検索の結果など。?at=・thread_at）を開いたあとに、その会話で自分が送ったことを覚える（Q-661・Q-665・Q-668）。
+// 途中（検索の結果など。?at=・thread_at）を開いたあとに、その会話で自分が送ったことを覚える（Q-661・Q-665・Q-669）。
 // 送ったあとで、前に開いた途中へ「戻る」（読み込み直しもふくむ）と、送った文が見えない（送れなかったと思って打ち直し、
-// 同じ文が 2 つになる）。そこで、送る前に開いた 1 件へ戻った時は、途中でなく最新を開く。
+// 同じ文が 2 つになる）。そこで、送る前に開いた 1 件を開く時は、途中でなく最新を開く。
 //
-// 覚えるのは 2 つだけ：
-//   sent：自分が送った列（place。本流なら会話、スレッドなら会話と親）。
-//   fresh：その列で、最後に送ったあとに新しく開いた途中の 1 件（履歴の番号 location.key。読み込み直しても変わらない）。
-// 送った列で fresh にない 1 件へ戻ったら、最新を開く。覚えがない・あふれて忘れた時は最新が出るので、送った文が隠れることはない。
+// しくみ：開いた順番の番号と、送った順番の番号をくらべる。
+//   開いた番号は、履歴のその 1 件（location.state の openedAt。lib/jumpTrack.ts）が持つ。履歴と一緒に動くので、
+//   読み込み直し・飛ばして戻る・ログインし直しでも、どの 1 件のものかがずれない。
+//   送った番号は、列（place。本流なら会話、スレッドなら会話と親）ごとに 1 つだけ、ここに覚える。
 //
 // 名前は「raisechat:sent-jumps:人の番号」（tabMemory.ts の USER_KEY_KINDS に入れてあり、ログアウトで消える）。
 // 置き場は tabStore.ts：書けない時はページの中に控え、ログアウトした人の分は書かない。
 import { readTab, writeTab } from './tabStore.ts'
 
-const keyOf = (userId: number) => `raisechat:sent-jumps:${userId}`
+const KEY = 'raisechat:sent-jumps:'
+const keyOf = (userId: number) => `${KEY}${userId}`
 
-// fresh の数の上限（長く開いたタブで入れ物をふさがないため）。あふれたら古い順に忘れる（忘れた 1 件は、戻ると最新が出る）。
-// sent には上限を付けない：忘れると送った文が隠れるため。増えるのは、人が新しい会話・スレッドで送った時だけ（1 つ十数文字）。
-const MAX_FRESH = 500
+// last：これまでに付けた・見た、いちばん大きい番号。sent：列ごとの、最後に送った番号。
+// sent に上限は付けない：忘れると送った文が隠れるため。増えるのは、人が新しい会話・スレッドで送った時だけ（1 つ数十文字）。
+type Orders = { last: number; sent: Record<string, number> }
 
-type Fresh = { key: string; place: string }
-type Marks = { sent: string[]; fresh: Fresh[] }
+const isOrder = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
-function isFresh(value: unknown): value is Fresh {
-  const v = value as Partial<Fresh> | null
-  return typeof v === 'object' && v !== null && typeof v.key === 'string' && typeof v.place === 'string'
-}
-
-function load(userId: number): Marks {
+function load(userId: number): Orders {
   try {
-    const data = JSON.parse(readTab(keyOf(userId)) ?? '{}') as { sent?: unknown; fresh?: unknown } | null
-    return {
-      sent: Array.isArray(data?.sent) ? data.sent.filter((p): p is string => typeof p === 'string') : [],
-      fresh: Array.isArray(data?.fresh) ? data.fresh.filter(isFresh) : [],
-    }
+    const data = JSON.parse(readTab(keyOf(userId)) ?? '{}') as { last?: unknown; sent?: unknown } | null
+    const sent = typeof data?.sent === 'object' && data.sent !== null ? Object.entries(data.sent).filter((e): e is [string, number] => isOrder(e[1])) : []
+    return { last: isOrder(data?.last) ? data.last : 0, sent: Object.fromEntries(sent) }
   } catch {
     // 壊れている時は、覚えがないものとして扱う（途中を開く）。
-    return { sent: [], fresh: [] }
+    return { last: 0, sent: {} }
   }
 }
 
-const save = (userId: number, marks: Marks) => writeTab(userId, keyOf(userId), JSON.stringify(marks))
+const save = (userId: number, orders: Orders) => writeTab(userId, keyOf(userId), JSON.stringify(orders))
 
-// 列（place）で自分が送った（最新を出したあとでも）。ここまでに開いた途中は、どれも「送る前に開いたもの」になる。
+// 次の番号。時刻を使うので、ふつうはそのまま大きくなる。端末の時計が戻っても、前の番号より必ず大きくする。
+const after = (last: number) => Math.max(Date.now(), last + 1)
+
+// 途中を新しく開く時の番号。
+export function nextOpenOrder(userId: number): number {
+  const orders = load(userId)
+  const order = after(orders.last)
+  save(userId, { ...orders, last: order })
+  return order
+}
+
+// アドレスを打って開いた最初の 1 件の番号（AppRouter.tsx）。だれがログインしているかはまだ分からないので、このタブに
+// 覚えのある人みんなの番号より大きくする（端末の時計が戻っていても、新しく開いたものを「送る前」とまちがえない）。
+export function firstOpenOrder(): number {
+  let last = 0
+  try {
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const name = window.sessionStorage.key(i) ?? ''
+      if (name.startsWith(KEY)) {
+        last = Math.max(last, load(Number(name.slice(KEY.length))).last)
+      }
+    }
+  } catch {
+    // 読めない時は、覚えがないものとして扱う（ページを開いたばかりなので、ページの中の控えもない）。
+  }
+  return after(last)
+}
+
+// 履歴の 1 件が持っていた番号を見た。これより後の番号は、必ずこれより大きくする（時計が戻った・覚えが消えた時のため）。
+export function noteOpenOrder(userId: number, order: number): void {
+  const orders = load(userId)
+  if (order > orders.last) {
+    save(userId, { ...orders, last: order })
+  }
+}
+
+// 列（place）で自分が送った（途中を出していない時もふくむ）。
 export function noteJumpSent(userId: number, place: string): void {
-  const { sent, fresh } = load(userId)
-  save(userId, { sent: [...sent.filter((p) => p !== place), place], fresh: fresh.filter((f) => f.place !== place) })
+  const orders = load(userId)
+  const order = after(orders.last)
+  save(userId, { last: order, sent: { ...orders.sent, [place]: order } })
 }
 
-// 送ったことのある列で、途中を新しく開いた（履歴の 1 件が key）。送ったことのない列なら、覚えることはない。
-export function noteFreshJump(userId: number, key: string, place: string): void {
-  const { sent, fresh } = load(userId)
-  if (sent.includes(place) && !fresh.some((f) => f.key === key && f.place === place)) {
-    save(userId, { sent, fresh: [...fresh, { key, place }].slice(-MAX_FRESH) })
-  }
-}
-
-// 「戻る・進む」・読み込み直しで着いた 1 件（key）は、列（place）で最後に送る前に開いたものか。
-export function openedBeforeSend(userId: number, key: string, place: string): boolean {
-  const { sent, fresh } = load(userId)
-  return sent.includes(place) && !fresh.some((f) => f.key === key && f.place === place)
+// 番号 order で開いた途中は、列（place）で最後に送る前のものか。
+// 番号のない 1 件（画面に出る前に離れた、など）は、いつ開いたか分からないので、送ったことがあれば送る前のものとみなす。
+export function openedBeforeSend(userId: number, place: string, order: number | undefined): boolean {
+  const sent = load(userId).sent[place]
+  return sent !== undefined && (order === undefined || sent > order)
 }

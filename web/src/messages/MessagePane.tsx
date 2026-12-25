@@ -1477,6 +1477,8 @@ export function MessagePane({
         // 返信が入った。本流の親の「返信 〇〇 件」・最後の返信の時刻を、知らせを待たずに変える（本流の列が聞き直す）。
         tellOtherPane([])
       }
+      // どの形で出ている時でも、送れたことを外側に覚えてもらう（前に開いた途中へ「戻る」と、最新を出す。Q-669）。
+      onOwnSend?.()
       if (stateRef.current.status !== 'ready') {
         // 一覧がまだ出ていない（読み込み中・読めなかった）。送れたメッセージを出すために、読み込み直す。
         // 移る先のまわりを読もうとしていたときも、途中のままにせず、新しい 50 件を読む（Q-240）。
@@ -1496,7 +1498,7 @@ export function MessagePane({
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
-    [parentId, tellOtherPane, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags, reloadList],
+    [parentId, tellOtherPane, onOwnSend, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags, reloadList],
   )
 
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う

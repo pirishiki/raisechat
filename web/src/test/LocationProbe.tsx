@@ -20,7 +20,7 @@ export function LocationProbe() {
 }
 
 // ブラウザの履歴のメニューなどで、ほかの場所へ直接飛ぶ（アプリのボタンを通らずに場所が変わる）。act の中で呼ぶ。
-// state は、場所に付ける印（検索の結果を押したときの jumpNonce など、アプリのボタンが付ける印をまねる）。
+// state は、場所に付ける印（検索の結果を押したときの openedAt など、アプリのボタンが付ける印をまねる）。
 // replace：履歴を足さずに置き換える（React Router の Link は、今と同じ場所へのリンクを押すと、自分で置き換えにする）。
 export function jumpTo(path: string, state?: unknown, replace = false): void {
   if (navigateNow === null) {
