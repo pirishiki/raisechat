@@ -988,7 +988,7 @@ type asyncAllow struct {
 // Go・TryGo）は、下の許し（数と理由つき）のほかは落とす。
 func TestPublishBeforeResponse(t *testing.T) {
 	allowedGo := map[string]asyncAllow{
-		"internal/httpapi/realtime.go realtimeHandlers.serve go": {1, "WebSocket の線から読み続ける流れ（画面からの閉じる合図・決まり違反の送信を受け取る）。知らせは配らない"},
+		"internal/httpapi/realtime.go realtimeHandlers.serve go": {2, "1 つ目は、WebSocket の線から読み続ける流れ（画面からの閉じる合図・決まり違反の送信を受け取る）。2 つ目は、「聞こえる？」の返事を待つ流れ（待つだけ。1 本の線に 1 つまで）。どちらも知らせは配らない"},
 	}
 	got := map[string][]int{}
 	for _, cf := range loadServer(t) {

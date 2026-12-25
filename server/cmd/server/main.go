@@ -183,7 +183,8 @@ func run() error {
 	// つなぎっぱなしの線が、閉じる番号（1001）を書き終えるのを、最大 5 秒待つ。
 	// 待たずにプログラムを終えると、画面には番号が届かず、「急に切れた」としか見えない。
 	// 上の Shutdown のあとに待つのは、待ち受けを止めてからなら、新しい線がもう来ないため。
-	// 5 秒は、部品が相手の「閉じます」の返事を待つ長さと同じ。返事をしない相手は、待たずに切る。
+	// 番号を書き始めるまでは、長くて、書いている途中の 1 つ（4 秒。httpapi の wsWriteTimeout）なので、5 秒に収まる。
+	// 番号を書いたあと返事をしない相手の線は、ここの 5 秒をこえることがある。番号はもう書いたので、待たずに止める。
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), closeWriteWait)
 	defer cancelWait()
 	if !hub.Wait(waitCtx) {

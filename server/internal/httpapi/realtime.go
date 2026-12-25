@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,8 +41,14 @@ const (
 	defaultPingInterval = 10 * time.Second
 	// つないだままの線の札が、まだ使えるかを確かめる間隔。
 	defaultSessionCheckInterval = time.Minute
-	// 1 回の書き込み・「聞こえる？」の返事を待つ長さ。これをこえたら、切れたものとして閉じる。
-	wsWriteTimeout = 10 * time.Second
+	// 1 つ書くのを待つ長さ。これをこえたら、切れたものとして閉じる。
+	// 部品が自分で書くもの（1002・Pong など）は、前の書きこみを 5 秒しか待たない。それより短くして、先に必ず片づける。
+	// サーバーを止めるときの待ち（5 秒）の中で、閉じる番号を書き始めるためでもある。
+	wsWriteTimeout = 4 * time.Second
+	// 「聞こえる？」の返事を待つ長さ。これをこえたら、切れたものとして閉じる。
+	wsPongTimeout = 10 * time.Second
+	// 閉じ始めてから、番号を書いて相手の返事を待つまでの、全部の長さ。相手が何をしても、これで終わる。
+	wsCloseTimeout = 4 * time.Second
 	// 札の確かめ・知らせる相手の調べで、DB を待つ長さ。
 	wsQueryTimeout = 3 * time.Second
 )
@@ -65,7 +74,60 @@ func sessionKey(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// errWSClosing は、閉じる理由がもうあるので、書かずにやめたことを表す。
+var errWSClosing = errors.New("線を閉じるところなので、書きません")
+
+// wsPingFirstByte は、WebSocket の Ping のフレームの 1 バイト目（終わりの印＋種類 9）。
+const wsPingFirstByte = 0x89
+
+// wsRawConn は、生の線。WebSocket の Ping を書き終えたことだけを知らせる（部品の Ping は、書き終えたことを教えない）。
+type wsRawConn struct {
+	net.Conn
+	pinged chan struct{} // 口は 1 つ分。受け取る人がいなくても、書く側を止めない
+}
+
+func (c *wsRawConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	// 部品は、フレーム 1 つを 1 回で書く（ためる大きさをこえる知らせだけは分ける）。
+	if err == nil && len(p) > 0 && p[0] == wsPingFirstByte {
+		select {
+		case c.pinged <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+// hijackKeeper は、つなぎっぱなしに切り替えるときの生の線を覚える、返事の口。
+// 線の部品は生の線を外に見せないので、切り替え（Hijack）が通るときに覚えて、上の wsRawConn に包んで渡す。
+type hijackKeeper struct {
+	http.ResponseWriter
+	raw *wsRawConn
+}
+
+func (k *hijackKeeper) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	raw, brw, err := http.NewResponseController(k.ResponseWriter).Hijack()
+	if err != nil {
+		return raw, brw, err
+	}
+	k.raw = &wsRawConn{Conn: raw, pinged: make(chan struct{}, 1)}
+	// 書くほうの入れ物は、元の線に直接書くので、包んだ線に書くものに替える（切り替えの返事は、もう流し出してある）。
+	// 読むほうは、もう届いている分が入っているかもしれないので、そのまま渡す。
+	return k.raw, bufio.NewReadWriter(brw.Reader, bufio.NewWriter(k.raw)), nil
+}
+
+// closeWS は、番号を付けて線を閉じる。こちらから番号を書くのは、ここだけ。
+//
+// 部品の Close は、番号を書いたあと、相手が「これから送る」と名乗った長さを読み終えるまで、上限なしで待つ。
+// 大きい長さを名乗って黙る相手がいると、いつまでも終わらない。先に生の線へ期限を付ければ、
+// どの読み方・書き方で待っていても、期限で必ず終わる（部品は、この期限を消さない）。
+func closeWS(conn *websocket.Conn, raw net.Conn, code websocket.StatusCode, reason string) {
+	_ = raw.SetDeadline(time.Now().Add(wsCloseTimeout))
+	_ = conn.Close(code, reason)
+}
+
 // serve は、線を 1 本受け付けて、閉じるまで知らせを送り続ける。
+// どの状態で何が起きるとどう閉じるかは、設計書の「線を閉じるときの表」（docs/matrix-ws-close.md）。
 func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// この線を扱っている間は、集まりに「扱っている流れが 1 つある」と数えてもらう。
 	// サーバーを止めるとき、閉じる番号（1001）を書き終えるまで、止めるのを少し待つため。
@@ -93,7 +155,8 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// ブラウザは、よそのサイトのページからの頼みにも Cookie を付けることがある。確かめないと、
 	// わなのページが、ログイン中の人の線をつないで、知らせをのぞける。
 	// nil は「書かないときの値を使う」。Origin を広げる設定（OriginPatterns）は、足さない。
-	conn, err := websocket.Accept(w, r, nil)
+	keeper := &hijackKeeper{ResponseWriter: w}
+	conn, err := websocket.Accept(keeper, r, nil)
 	if err != nil {
 		// 断る返事は、Accept がもう書いている。
 		slog.InfoContext(r.Context(), "線をつなげませんでした", "error", err)
@@ -107,21 +170,21 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case authErr != nil:
 		// 記録は、乗っ取る前に書いた。
-		_ = conn.Close(websocket.StatusInternalError, "internal")
+		closeWS(conn, keeper.raw, websocket.StatusInternalError, "internal")
 		return
 	case !loggedIn:
-		_ = conn.Close(closeUnauthenticated, "unauthenticated")
+		closeWS(conn, keeper.raw, closeUnauthenticated, "unauthenticated")
 		return
 	}
 	// 画面が「自分は、この人のつもり」と付けた番号（C-11）。付いていなければ、比べない。
 	if raw := r.URL.Query().Get("user"); raw != "" {
 		expected, ok := parseID(raw)
 		if !ok {
-			_ = conn.Close(websocket.StatusPolicyViolation, "bad user")
+			closeWS(conn, keeper.raw, websocket.StatusPolicyViolation, "bad user")
 			return
 		}
 		if expected != user.ID {
-			_ = conn.Close(closeUserChanged, "user_changed")
+			closeWS(conn, keeper.raw, closeUserChanged, "user_changed")
 			return
 		}
 	}
@@ -134,52 +197,94 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 
 	// 画面からは、何も送らない決まり。それでも、後ろで読み続ける流れが 1 つ要る。
 	// 読んでいる間に、部品が「聞こえるよ」（Pong）や「閉じます」の合図を受け取ってくれる。
-	// 読む流れが終わる（相手が閉じた・切れた・何か送ってきた）と、ctx が終わり、下の流れも終わる。
+	//
+	// 読む流れが知らせることは 2 つで、1 本の線では、どちらか 1 つしか起きない：
+	//   - gotData：画面が、決まりを破って何か送ってきた（1008 で閉じる）。
+	//   - ctx の終わり：何も届かないまま、読めなくなった（相手が閉じた・切れた）。
+	// 届いたあとに読めなくなっても、ctx は終わらせない。両方起きると、どちらを先に見るかの運で、番号が消える。
+	//
+	// 中身は、ためずに捨てる。だから大きさの上限も外す：上限があると、部品がその場で線を切り、番号が届かないことがある。
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	// 画面が、決まりを破って何か送ってきたか。
-	var gotData atomic.Bool
+	gotData := make(chan struct{})
+	conn.SetReadLimit(-1)
 	go func() {
-		defer cancel()
-		if _, _, err := conn.Read(ctx); err == nil {
-			gotData.Store(true)
+		_, first, err := conn.Reader(ctx)
+		if err != nil {
+			cancel()
+			return
+		}
+		close(gotData) // 届き始めた時点で知らせる（終わりまで待つと、終わらない送り方で閉じられない）
+		// 読むのをやめると、相手の「閉じます」も受け取れないので、読めなくなるまで捨て続ける。
+		for m := first; err == nil; _, m, err = conn.Reader(ctx) {
+			if _, err := io.Copy(io.Discard, m); err != nil {
+				return
+			}
 		}
 	}()
 
+	// 線を閉じる出口。どの道から出ても、ここを 1 回だけ通る（番号を書く場所を 1 つにして、書き忘れる道をなくす）。
+	// あとに登録した defer が先に動くので、上の cancel より前に番号を書ける（cancel が先だと、線がその場で切れる）。
+	var closeCode websocket.StatusCode // 札を確かめて分かった番号。0 なら、まだない。
+	var closeReason string
+	defer func() {
+		if closeCode == 0 {
+			// 集まりのほうから閉じられた理由・画面から届いた印があれば、その番号にする。
+			switch sub.Reason() {
+			case realtime.ReasonLoggedOut:
+				closeCode, closeReason = closeUnauthenticated, "unauthenticated"
+			case realtime.ReasonSlow:
+				closeCode, closeReason = websocket.StatusTryAgainLater, "slow"
+			case realtime.ReasonShutdown:
+				closeCode, closeReason = websocket.StatusGoingAway, "shutdown"
+			default:
+				select {
+				case <-gotData:
+					closeCode, closeReason = websocket.StatusPolicyViolation, "unexpected message"
+				default:
+				}
+			}
+		}
+		// 先に、集まりから外す（閉じるのを待つ間、使わない線を集まりに残さない）。
+		h.hub.Unsubscribe(sub)
+		if closeCode != 0 {
+			closeWS(conn, keeper.raw, closeCode, closeReason)
+		}
+		// 理由がないとき（相手が閉じた・切れた・書けない）は、番号なしで切る（最初の CloseNow）。
+	}()
+
+	// 閉じる理由が、もうあるか。
+	closing := func() bool {
+		select {
+		case <-sub.Done():
+			return true
+		case <-gotData:
+			return true
+		default:
+			return false
+		}
+	}
 	write := func(ev realtime.Event) error {
 		data, err := json.Marshal(ev)
 		if err != nil {
 			return err
 		}
+		// 書く直前に、毎回見る。select は用意のできたものから運で選ぶので、ここで見ないと、
+		// ログアウトしたあとに、たまっていた知らせ（通知の中身もふくむ）を書いてしまう。
+		if closing() {
+			return errWSClosing
+		}
 		// 相手が受け取らないまま、いつまでも待たない。
-		wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+		// ctx とは切り離す：相手が送るのをやめても、受け取りはできることがある。ctx で打ち切ると、
+		// 部品が線ごと切ってしまい、閉じる番号を伝えられない。
+		wctx, cancel := context.WithTimeout(context.Background(), wsWriteTimeout)
 		defer cancel()
 		return conn.Write(wctx, websocket.MessageText, data)
 	}
-	// 番号を付けて閉じる。先に、集まりから外す（もう知らせを受け取らない）。
-	// 閉じる処理は、相手の「閉じます」の返事を少し待つ。その間、使わない線を集まりに残さない。
-	closeWith := func(code websocket.StatusCode, reason string) {
-		h.hub.Unsubscribe(sub)
-		_ = conn.Close(code, reason)
-	}
-	// 集まりのほうから閉じられたとき、理由に合った番号で閉じる。
-	closeForReason := func() {
-		switch sub.Reason() {
-		case realtime.ReasonLoggedOut:
-			closeWith(closeUnauthenticated, "unauthenticated")
-		case realtime.ReasonSlow:
-			closeWith(websocket.StatusTryAgainLater, "slow")
-		case realtime.ReasonShutdown:
-			closeWith(websocket.StatusGoingAway, "shutdown")
-		}
-	}
 
-	select {
-	case <-sub.Done():
-		// サーバーを止めている最中に、つなぎに来た。hello を送らずに閉じる。
-		closeForReason()
+	// サーバーを止めている最中に、つなぎに来た。札を確かめずに閉じる。
+	if closing() {
 		return
-	default:
 	}
 	// 登録したあとで、札をもう一度確かめる。
 	// 上でログインを確かめてから登録するまでの短い間にログアウトされると、ログアウトの側は
@@ -197,11 +302,11 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reqctx.LogFailure(ctx, slog.LevelError, "線の札を確かめられませんでした", err)
-			closeWith(websocket.StatusInternalError, "internal")
+			closeCode, closeReason = websocket.StatusInternalError, "internal"
 			return
 		}
 		if !alive {
-			closeWith(closeUnauthenticated, "unauthenticated")
+			closeCode, closeReason = closeUnauthenticated, "unauthenticated"
 			return
 		}
 	}
@@ -213,19 +318,25 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	defer ping.Stop()
 	check := time.NewTicker(h.sessionCheckInterval)
 	defer check.Stop()
+	// 「聞こえる？」の返事を待った結果。口を 1 つ分空けておくので、先に線を閉じても、待つ流れは必ず終わる。
+	pong := make(chan error, 1)
+	waitingPong := false
 
-	// この線に書くのは、この流れ 1 つだけ（知らせ・「聞こえる？」・閉じる、が混ざらない）。
+	// 知らせを書くのと、番号を書くのは、この流れ 1 つだけ（順番が混ざらない）。
 	for {
+		// 閉じる理由があるのに、札の確かめ（最大 3 秒）などを始めない。
+		if closing() {
+			return
+		}
 		select {
 		case <-ctx.Done():
-			if gotData.Load() {
-				// 画面から何か届いた。決まりを破った線として閉じる。
-				closeWith(websocket.StatusPolicyViolation, "unexpected message")
-			}
-			// そのほかは、相手が閉じた・切れた・サーバーが呼び出しを終わらせた。
+			// 相手が閉じた・切れた・サーバーが呼び出しを終わらせた。
+			return
+		case <-gotData:
+			// 画面から何か届いた。決まりを破った線として閉じる（番号は出口で決める）。
 			return
 		case <-sub.Done():
-			closeForReason()
+			// ログアウト・あふれた・サーバーを止める（番号は出口で決める）。
 			return
 		case ev := <-sub.Events():
 			if err := write(ev); err != nil {
@@ -237,14 +348,45 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 			//      サーバーから見て相手はもういないので、閉じる（つながっていない線を持ち続けない）。
 			//   2. 知らせとしての ping。ブラウザの画面のプログラムからは 1. が見えないので、
 			//      画面が「線は生きている」と分かるように、普通の知らせでも送る。
-			// 先に 2. を書く。1. は返事を最大 10 秒待つので、あとに書くと、返事の遅い線では
-			// 知らせの間隔が延びて、画面が「何も届かない」と見てつなぎ直してしまう（遅いだけで、切れていないのに）。
+			// 1. の返事（最大 10 秒）は、別の流れで待つ。ここで待つと、その間のログアウトやサーバーを止める合図に
+			// 気づけず、2. の間隔も延びて、画面が「何も届かない」と見てつなぎ直してしまう。
 			if err := write(realtime.Event{Type: realtime.TypePing}); err != nil {
 				return
 			}
-			pctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
-			err := conn.Ping(pctx)
-			cancel()
+			// 前の返事をまだ待っているときは、重ねて送らない（待つ流れは、1 本の線に 1 つまで）。
+			if !waitingPong {
+				// 上の知らせを書いている間に、閉じる理由ができたかもしれない。見ないと、書くのをもう 1 つ待つことになり、
+				// サーバーを止めるときの待ち（5 秒）の中で番号を書けない。
+				if closing() {
+					return
+				}
+				waitingPong = true
+				select {
+				case <-keeper.raw.pinged: // 前の回の合図が残っていたら、捨てる
+				default:
+				}
+				go func() {
+					// ctx と切り離す理由は、write と同じ。線が閉じれば、Ping も終わる。
+					pctx, cancel := context.WithTimeout(context.Background(), wsPongTimeout)
+					defer cancel()
+					pong <- conn.Ping(pctx)
+				}()
+				// 書き終えるまでは、ここで待つ（返事は待たない）。待たずに次の知らせを書くと、部品の中で順番を取り合い、
+				// 順番を待つ間にログアウトしても、その知らせを書いてしまう。待った分だけ、書く期限も短くなる。
+				select {
+				case <-keeper.raw.pinged:
+				case err := <-pong:
+					// もう返事が来た。または、書けなかった（相手がいなくなったか、線が切れた）。
+					waitingPong = false
+					if err != nil {
+						return
+					}
+				case <-time.After(wsWriteTimeout):
+					return // 相手が受け取らない（1 つ書くのを待つ長さは、知らせと同じ）
+				}
+			}
+		case err := <-pong:
+			waitingPong = false
 			if err != nil {
 				return
 			}
@@ -263,7 +405,7 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if !alive {
-				closeWith(closeUnauthenticated, "unauthenticated")
+				closeCode, closeReason = closeUnauthenticated, "unauthenticated"
 				return
 			}
 		}
