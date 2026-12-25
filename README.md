@@ -148,6 +148,7 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 | `db/` | 手元の DB の組み立て方（PostgreSQL 18 と、テスト用の DB を作る SQL） |
 | `docs/` | 設計書 |
 | `.github/workflows/` | PR ごとに動く自動のチェック（`ci.yml`）と、Claude Code（クロード コード）の自動レビュー（`claude-review.yml`） |
+| `.claude/skills/` | Claude Code に渡す短い手引き（スキル）。`frontend`（画面）・`backend`（サーバー）・`db-migration`（DB の変更）・`check`（確かめるコマンド）。決まりの本体は設計書にあり、手引きは読む場所と間違えやすい所だけを書く |
 
 ## 手元で動かす
 
