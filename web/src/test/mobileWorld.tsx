@@ -2,7 +2,8 @@
 // このファイルは、部品を 1 つも出さない手伝いだけ（テストの道具）。部品の入れ替えの警告は、ここでは関係ない。
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter } from 'react-router'
+import { AppRouter } from '../AppRouter.tsx'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import App from '../App.tsx'
 import { appRoutes } from '../appRoutes.tsx'
@@ -134,7 +135,7 @@ export function renderMobile(entries: Entry | Entry[], initialIndex?: number) {
     { initialEntries: list, initialIndex },
   )
   lastRouter = router
-  return { router, ...render(<RouterProvider router={router} />) }
+  return { router, ...render(<AppRouter router={router} />) }
 }
 
 // 今の場所（読み込み直しのまねで、同じ画面を出し直すときに使う）。

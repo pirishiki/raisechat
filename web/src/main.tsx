@@ -1,10 +1,11 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, RouterProvider } from 'react-router'
+import { createBrowserRouter } from 'react-router'
 // 文字（K9・Q-293）：Noto Sans JP をアプリに入れて配る（外へ読みに行かない）。アプリの CSS より先に読む。
 import '@fontsource-variable/noto-sans-jp'
 import './index.css'
 import App from './App.tsx'
+import { AppRouter } from './AppRouter.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { installDragPointer } from './lib/dragPointer.ts'
@@ -28,7 +29,7 @@ installEnterRepeatGuard()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <RouterProvider router={router} />
+      <AppRouter router={router} />
     </ErrorBoundary>
   </StrictMode>,
 )

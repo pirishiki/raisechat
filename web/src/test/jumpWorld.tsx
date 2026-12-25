@@ -5,7 +5,7 @@ import { expect, vi } from 'vitest'
 import { afterEach, beforeEach } from 'vitest'
 import { ch, type Ch, type Handler } from './editWorld.tsx'
 import { currentLocation, json, renderApp, taro } from './helpers.tsx'
-import { jumpTo, pressBack } from './LocationProbe.tsx'
+import { jumpTo, pressBack, pressForward } from './LocationProbe.tsx'
 import { installWatch, removeWatch } from './unreadWorld.tsx'
 import { jiroUser, makeThreadWorld, rep, threadColumn, tmk, trange, type TMsg } from './threadWorld.tsx'
 
@@ -610,6 +610,13 @@ export async function goToAgain(path: string): Promise<void> {
 export async function back(): Promise<void> {
   await act(async () => {
     pressBack()
+  })
+}
+
+// ブラウザの「進む」。
+export async function forward(): Promise<void> {
+  await act(async () => {
+    pressForward()
   })
 }
 

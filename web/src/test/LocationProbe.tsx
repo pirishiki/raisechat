@@ -36,3 +36,11 @@ export function pressBack(): void {
   }
   void navigateNow(-1)
 }
+
+// ブラウザの「進む」。
+export function pressForward(): void {
+  if (navigateNow === null) {
+    throw new Error('画面が出ていない')
+  }
+  void navigateNow(1)
+}

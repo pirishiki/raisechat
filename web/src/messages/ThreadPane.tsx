@@ -23,6 +23,7 @@ export function ThreadPane({
   onStartedDm,
   jumpTo = null,
   onJumpSettled,
+  onOwnSend,
   narrow = false,
   notices = null,
   onDeleteFailedAway,
@@ -40,6 +41,8 @@ export function ThreadPane({
   jumpTo?: number | null
   // 途中を出すのをやめたとき。外側が、場所から thread_at を外す。
   onJumpSettled?: () => void
+  // 自分が送った・取り消した時（MessagePane の説明を見る）。
+  onOwnSend?: () => void
   user: User
   workspaceId: number
   // チャンネルのとき：名前・プライベートか・入っているか。DM のときは、名前の代わりに dmPartner の表示名を出す。
@@ -127,6 +130,7 @@ export function ThreadPane({
         onStartedDm={onStartedDm}
         jumpTo={jumpTo}
         onJumpSettled={onJumpSettled}
+        onOwnSend={onOwnSend}
         onDeleteFailedAway={onDeleteFailedAway}
         awayPlace={awayPlace}
       />

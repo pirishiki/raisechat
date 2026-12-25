@@ -318,6 +318,12 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
     const listed = new Set<string>([...USER_KEY_KINDS, ...USER_LOCAL_KEY_KINDS, ...Object.keys(NOT_USER_KEY_KINDS)])
     const missing = [...kinds].filter((k) => !listed.has(k))
     expect(missing, 'lib/tabMemory.ts の USER_KEY_KINDS・USER_LOCAL_KEY_KINDS か NOT_USER_KEY_KINDS に足す').toEqual([])
+    // 区切りが「:」でない名前（「raisechat.〇〇」など）は、上の突き合わせをすり抜けて、ログアウトしても残る。
+    const notStored = ['raisechatReadingDestination（ほかの場所を読むための、型の印）', 'raisechat-upload-（ブラウザの鍵〔Web Locks〕の名前。中身を置かない）'].map((x) => x.split('（')[0])
+    const wrong = Object.entries(libSources).flatMap(([path, text]) =>
+      [...text.matchAll(/['"`](raisechat[^:'"`\s][^'"`$]*)/g)].filter((m) => !notStored.includes(m[1])).map((m) => `${path} ${m[1]}`),
+    )
+    expect(wrong, '覚える名前は「raisechat:種類」の形にする').toEqual([])
   })
 
   it('sessionStorage・localStorage に書く lib の関数は、ログアウトした人の分を書かない（関数ごとに isClosed で止める）', () => {
@@ -2110,5 +2116,15 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
       .filter(([, text]) => /data-closes-on-outside|closesOnOutside\b/.test(codeOnly(text)))
       .map(([p]) => p)
     expect(left).toEqual([])
+  })
+})
+
+describe('機械の検査：ルーターのつなぎ方（Q-668）', () => {
+  it('ルーターを画面につなぐのは AppRouter だけで、場所が変わったらすぐ描き直す設定（useTransitions={false}）がある', () => {
+    const users = Object.entries(sources)
+      .filter(([, text]) => text.includes('<RouterProvider'))
+      .map(([path]) => path)
+    expect(users).toEqual(['../AppRouter.tsx'])
+    expect(sources['../AppRouter.tsx']).toContain('<RouterProvider router={router} useTransitions={false} />')
   })
 })

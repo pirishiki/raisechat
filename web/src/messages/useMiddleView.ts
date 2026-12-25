@@ -4,6 +4,10 @@ import { isAbortError, type ApiError, type ApiResult } from '../api/client.ts'
 import type { Message, MessagePage, MessageRange } from '../api/messages.ts'
 import { applyKnownChanges, type KnownChanges } from '../lib/messageChanges.ts'
 import { loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { useSpreadReader } from '../lib/useSpreadReader.ts'
+import { isReconnect } from '../realtime/connection.ts'
+import { useRealtime } from '../realtime/context.ts'
 
 // 会話の列（MessagePane）の、一覧の状態と「途中を出している会話の列」（検索の結果から移った。F-19・Q-235）の部分。
 // 会話の列が大きくなりすぎたので、ここに分けた（要件定義書の L-42）。動きは分ける前と同じ。ただし、分けるときに次だけ直した：
@@ -102,7 +106,7 @@ function createMiddleFlags(
   //   ・開いたときの読み込み：一覧は loading（ボタンが出ていない）で、どの終わり方でも replaceList で置き換わる。
   const pageLoading: Record<PageSide, boolean> = { older: false, newer: false }
   // 「最新のメッセージへ」の読み直しの最中か。latestLoad が 'loading' なのと同じ。
-  let latestLoading = false
+  let latestPhase: LatestLoad = 'idle'
   // 読み込みを頼んだときに、フォーカスがあった所（押したボタン・検索の結果のリンク・どこにもない。会話の列の mayTakeFocus）。
   let focusAtLoad: Element | null = null
   // まわりを読んだときの「どこまで読んだか」。読み足して最初の未読が出てきたら、そこに線を引く（Q-159）。
@@ -124,7 +128,10 @@ function createMiddleFlags(
       return listGen
     },
     get latestLoading() {
-      return latestLoading
+      return latestPhase === 'loading'
+    },
+    get latestPhase() {
+      return latestPhase
     },
     get focusAtLoad() {
       return focusAtLoad
@@ -235,7 +242,7 @@ function createMiddleFlags(
 
     // 「最新のメッセージへ」の読み直しの状態を変える。
     setLatest(phase: LatestLoad) {
-      latestLoading = phase === 'loading'
+      latestPhase = phase
       setLatest(phase)
     },
 
@@ -305,9 +312,10 @@ export function useListState(jumpTo: number | null, onJumpSettled: (() => void) 
   return { state, stateRef, flags, initialJump, jumpView, setJumpView, latestLoad, settleJump, goLatestRef }
 }
 
-// 新しい分の取り直し・送れたあとの最新の読み直しに失敗したとき、もう一度聞くまでに待つ長さ（会話の列の両方で使う）。
-// 失敗が続くたびに、次の段へ進む（最後の段が上限）。
-export const REFRESH_RETRY_STEPS_MS = [2000, 4000, 8000, 16000, 30000]
+// 会話の列の読みを、知らせでずらす幅（本流・スレッドの取り直しと同じ 0〜99ms）。
+export const PANE_SPREAD_MAX_MS = 100
+// 失敗したときの聞き直しの段（本体は共通の部品）。
+export { READ_RETRY_STEPS_MS as REFRESH_RETRY_STEPS_MS } from '../lib/spreadReader.ts'
 
 type LoadPage = (range: MessageRange, signal?: AbortSignal) => Promise<ApiResult<MessagePage & { parent?: Message }>>
 
@@ -335,7 +343,9 @@ export function useMiddleLoads({
   refreshNew,
   setJumpView,
   settleJump,
+  onOwnSend,
   goLatestRef,
+  listStatus,
   mayTakeFocus,
   focusListOrNext,
 }: {
@@ -363,7 +373,11 @@ export function useMiddleLoads({
   refreshNew: () => Promise<void>
   setJumpView: Dispatch<SetStateAction<JumpView | null>>
   settleJump: () => void
+  // 途中を出している間に、自分が送った・取り消した（外側が、履歴のこの 1 件を覚える。Q-661）。
+  onOwnSend: (() => void) | undefined
   goLatestRef: { current: (focusList: boolean) => Promise<void> }
+  // 描いた一覧の状態（出す一覧がなくなったら、最新の読み直しもやめるため）。
+  listStatus: ListState['status']
   mayTakeFocus: () => boolean
   focusListOrNext: () => void
 }) {
@@ -533,153 +547,159 @@ export function useMiddleLoads({
   // ---- 最新のメッセージへ（途中を出している間。F-19「最新のメッセージへ」・Q-240） ----
   // ふつうに開いたときと同じく、新しい 50 件を読み直して一番下を出す。
   const [focusListSoon, setFocusListSoon] = useState(0)
-  // 送れたあとの最新の読み直しを、間を空けてもう一度読む待ちと、続けて失敗した回数（下の scheduleLatestRetry）。
-  const latestRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const latestFailuresRef = useRef(0)
-  // 人が押した「最新のメッセージへ」の読み込みの最中に、自分の送信が送れた・取り消した。その読み込みが失敗したら、
-  // 送れたあとの読み直しと同じく、自動でもう一度読む（送った文がまだ出ていないため。Q-247）。
+  // 送れた・取り消した分が、まだ出ていないか。最新を読めるまで、失敗しても間を空けて自動で読み直す（Q-247。
+  // 送った文は、薄いメッセージが消えて一覧にもまだ出ていない。送れなかったと思って打ち直し、同じ文が 2 つになるのを防ぐ）。
   const ownSendPendingRef = useRef(false)
-  const scheduleLatestRetry = useCallback(() => {
-    if (abortRef.current?.signal.aborted === true) {
-      return
+  const onOwnSendRef = useRef(onOwnSend)
+  useLayoutEffect(() => {
+    onOwnSendRef.current = onOwnSend
+  }, [onOwnSend])
+  // 今の読みは、人が「最新のメッセージへ」を押したものか（つなぎ直しで捨てて読み直しても、押したもののまま。失敗したら下ろす）。
+  const pressedRef = useRef(false)
+  // 押したあとの、最初の読みか（「頼んだときのフォーカス」を覚えるのは、そのときだけ）。
+  const pressStartRef = useRef(false)
+  // 最新を 1 回読む。いつ読むか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-658）。
+  const readLatest = async (signal: AbortSignal): Promise<ReadOutcome> => {
+    if (!flags.middle) {
+      // 途中を出していない（読み足しで最新まで出た・出す一覧がなくなった）。もう要らない。
+      flags.setLatest('idle')
+      return 'ok'
     }
-    const step = Math.min(latestFailuresRef.current, REFRESH_RETRY_STEPS_MS.length - 1)
-    latestFailuresRef.current += 1
-    latestRetryTimerRef.current = setTimeout(() => {
-      latestRetryTimerRef.current = null
-      // まだ途中を出しているときだけ（その間に人が押して読めた・ほかの道で最新になったなら、もう要らない）。
-      if (flags.middle) {
-        void goLatestRef.current(false)
-      }
-    }, REFRESH_RETRY_STEPS_MS[step])
-  }, [abortRef, flags, goLatestRef])
-  // この画面が消えたら、待っている「もう一度読む」をやめる。
-  useEffect(() => {
-    return () => {
-      if (latestRetryTimerRef.current !== null) {
-        clearTimeout(latestRetryTimerRef.current)
-        latestRetryTimerRef.current = null
-      }
+    if (!pressedRef.current && !ownSendPendingRef.current) {
+      // だれも頼んでいない（途中を出しているだけ・押した読みが失敗したあと）。途中を読んでいる人を、勝手に最新へ移さない（Q-235）。
+      return 'ok'
     }
-  }, [])
-  // 送れたあと（focusList が false）の最新の読み直しが、通信の失敗で終わったときの、もう一度読む待ち（Q-247）。
-  // 送った文は、薄いメッセージが消えて一覧にもまだ出ていない。押さずに待っても出るよう、取り直しと同じ間隔（2・4・8・16・30 秒）で読み直す
-  // （送れなかったと思って打ち直し、同じ文が 2 つになるのを防ぐ）。
+    const start = pressStartRef.current
+    pressStartRef.current = false
+    flags.setLatest('loading')
+    // これより前に頼んだ読み足し・古い分の返事は、もう使わない（番号で捨てる）。待っている印も下ろし、
+    // 読めたらすぐ読みにいけるようにする（捨てる返事が遅いと、押しても何もしない、が長く続くため）。
+    // 読み直しの最中は、古い分・読み足しは始まらない（上の latestLoading）。
+    flags.newGeneration(pressedRef.current && !start)
+    const fail = (retryable: boolean): ReadOutcome => {
+      flags.setLatest('error')
+      // 待つ間に捨てた読み足し・古い分のボタンを、押せる見た目に戻す。
+      flags.releasePageButtons()
+      pressedRef.current = false
+      // 送れたあとの読み直しで、届かない・サーバーの中の失敗なら、間を空けてもう一度読む（聞き直しても変わらない断りは繰り返さない）。
+      return ownSendPendingRef.current && retryable ? 'retry' : 'stop'
+    }
+    try {
+      const result = await loadPage({ kind: 'latest' }, signal)
+      if (signal.aborted) {
+        // やめた読み。見た目は、次に始めた読みか、やめた側が決める。
+        return 'stop'
+      }
+      if (!result.ok) {
+        // 画面が替わった（ログイン切れ・見つからない・削除）ときも、ボタンを押せる見た目に戻す（また途中を出したときに残さない）。
+        if (showGoneIfSo(result.error)) {
+          // 印と見た目は、画面が替わったあとで戻す（下の「出す一覧がなくなった」）。
+          return 'stop'
+        }
+        return fail(result.error.kind === 'network' || result.error.status >= 500)
+      }
+      const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
+      const pressed = pressedRef.current
+      pressedRef.current = false
+      ownSendPendingRef.current = false
+      syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
+      if (parentId === null) {
+        noteSeen('both', lastSeq)
+        if (readSeq !== null) {
+          countsUnreadRef.current = true
+          readUpToRef.current = Math.max(readUpToRef.current, readSeq)
+          // 開いたときと同じく、この返事の「どこまで読んだか」で線を引き直す（F-19「ここから未読」の線）。
+          const hasUnread = messages.some((m) => m.seq > readSeq && m.userId !== userId && !m.deleted)
+          setUnreadLineAfter(hasUnread ? readSeq : null)
+        }
+      }
+      if (lastChange !== null) {
+        changeCursorRef.current = Math.max(changeCursorRef.current ?? 0, lastChange)
+      }
+      if (parent !== undefined) {
+        takeParent(parent)
+      }
+      setJumpView(null)
+      flags.setLatest('idle')
+      flags.replaceList({
+        status: 'ready',
+        messages: applyKnownChanges(messages, knownRef.current),
+        hasOlder,
+        older: 'idle',
+        hasNewer: false,
+        newer: 'idle',
+      })
+      // 一覧を入れてから一番下へ（K4）。人が押した「最新のメッセージへ」は press（その場で）、自動は auto（動きが止まってから）。
+      followBottomRef.current(pressed ? 'press' : 'auto')
+      settleJump()
+      if (pressed) {
+        setFocusListSoon((n) => n + 1)
+      }
+      // 待つ間に届いた知らせ（新しい発言・編集・削除・つなぎ直し）・送れた発言は、この返事に入っていないことがある
+      // （途中の間は、知らせを受けても新しい分を聞かない）。読めたら、いつも 1 回取り直す（F-19「読み込みの返事を待つ間」）。
+      void refreshNew()
+      return 'ok'
+    } catch (err) {
+      if (err instanceof FlagsMisuseError) {
+        // 印の使いまちがい（開発中・テストだけ）。共通の部品に飲みこませず、見えるように投げる。
+        queueMicrotask(() => {
+          throw err
+        })
+        return 'stop'
+      }
+      if (signal.aborted || isAbortError(err)) {
+        return 'stop'
+      }
+      return fail(true)
+    }
+  }
+  const latestReader = useSpreadReader({ part: 'latest', max: PANE_SPREAD_MAX_MS, read: readLatest })
+  // focusList が true なら人が押した「最新のメッセージへ」、false なら送れた・取り消したあとの自動の分。
   const goLatest = useCallback(
     async (focusList: boolean) => {
+      if (!focusList) {
+        ownSendPendingRef.current = true
+        // 次の読み込みは最新。離れて「戻る」・読み込み直した時も、途中に戻さない（Q-661）。
+        flags.endJump()
+        onOwnSendRef.current?.()
+      }
       if (flags.latestLoading) {
         return
       }
-      // 待っている「もう一度読む」は、今読むのでやめる（ボタンを押したときも）。
-      if (latestRetryTimerRef.current !== null) {
-        clearTimeout(latestRetryTimerRef.current)
-        latestRetryTimerRef.current = null
-      }
-      // 人が押したときは、間隔を最初（2 秒）から数え直す。
       if (focusList) {
-        latestFailuresRef.current = 0
+        pressedRef.current = true
+        pressStartRef.current = true
+        // 人が押したときは、待っている聞き直しをやめ、間隔を最初（2 秒）から数え直す。
+        latestReader.cancel()
       }
-      flags.setLatest('loading')
-      // これより前に頼んだ読み足し・古い分の返事は、もう使わない（番号で捨てる）。待っている印も下ろし、
-      // 読めたらすぐ読みにいけるようにする（捨てる返事が遅いと、押しても何もしない、が長く続くため）。
-      // 読み直しの最中は、古い分・読み足しは始まらない（上の latestLoading）。
-      flags.newGeneration()
-      const signal = abortRef.current?.signal
-      try {
-        const result = await loadPage({ kind: 'latest' }, signal)
-        if (signal?.aborted === true) {
-          flags.setLatest('idle')
-          return
-        }
-        if (!result.ok) {
-          // 画面が替わった（ログイン切れ・見つからない・削除）ときも、ボタンを押せる見た目に戻す（また途中を出したときに残さない）。
-          const gone = showGoneIfSo(result.error)
-          flags.setLatest(gone ? 'idle' : 'error')
-          // 送れたあとの読み直しで、届かない・サーバーの中の失敗なら、間を空けてもう一度読む（聞き直しても変わらない断りは繰り返さない）。
-          if (gone) {
-            ownSendPendingRef.current = false
-          } else if ((!focusList || ownSendPendingRef.current) && (result.error.kind === 'network' || result.error.status >= 500)) {
-            scheduleLatestRetry()
-          }
-          // 待つ間に捨てた読み足し・古い分のボタンを、押せる見た目に戻す。
-          flags.releasePageButtons()
-          return
-        }
-        const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
-        latestFailuresRef.current = 0
-        ownSendPendingRef.current = false
-        syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
-        if (parentId === null) {
-          noteSeen('both', lastSeq)
-          if (readSeq !== null) {
-            countsUnreadRef.current = true
-            readUpToRef.current = Math.max(readUpToRef.current, readSeq)
-            // 開いたときと同じく、この返事の「どこまで読んだか」で線を引き直す（F-19「ここから未読」の線）。
-            const hasUnread = messages.some((m) => m.seq > readSeq && m.userId !== userId && !m.deleted)
-            setUnreadLineAfter(hasUnread ? readSeq : null)
-          }
-        }
-        if (lastChange !== null) {
-          changeCursorRef.current = Math.max(changeCursorRef.current ?? 0, lastChange)
-        }
-        if (parent !== undefined) {
-          takeParent(parent)
-        }
-        setJumpView(null)
-        flags.setLatest('idle')
-        flags.replaceList({
-          status: 'ready',
-          messages: applyKnownChanges(messages, knownRef.current),
-          hasOlder,
-          older: 'idle',
-          hasNewer: false,
-          newer: 'idle',
-        })
-        // 一覧を入れてから一番下へ（K4）。人が押した「最新のメッセージへ」は press（その場で）、自動は auto（動きが止まってから）。
-        followBottomRef.current(focusList ? 'press' : 'auto')
-        settleJump()
-        if (focusList) {
-          setFocusListSoon((n) => n + 1)
-        }
-        // 待つ間に届いた知らせ（新しい発言・編集・削除・つなぎ直し）・送れた発言は、この返事に入っていないことがある
-        // （途中の間は、知らせを受けても新しい分を聞かない）。読めたら、いつも 1 回取り直す（F-19「読み込みの返事を待つ間」）。
-        void refreshNew()
-      } catch (err) {
-        if (err instanceof FlagsMisuseError) {
-          throw err
-        }
-        if (isAbortError(err)) {
-          flags.setLatest('idle')
-          return
-        }
-        flags.setLatest('error')
-        flags.releasePageButtons()
-        if (!focusList || ownSendPendingRef.current) {
-          scheduleLatestRetry()
-        }
-      }
+      await latestReader.now()
     },
-    [
-      flags,
-      abortRef,
-      loadPage,
-      showGoneIfSo,
-      scheduleLatestRetry,
-      syncedSeqRef,
-      parentId,
-      noteSeen,
-      countsUnreadRef,
-      readUpToRef,
-      userId,
-      setUnreadLineAfter,
-      changeCursorRef,
-      takeParent,
-      followBottomRef,
-      setJumpView,
-      knownRef,
-      settleJump,
-      refreshNew,
-    ],
+    [flags, latestReader],
+  )
+  // 出す一覧がなくなった（読めない・見つからない・削除・読み込み直し）。最新の読み直しも、待ちも読みもやめる
+  // （読めない会話を、もう一度読みにいかない。次に一覧を出す時は、丸ごと読む）。
+  // 送れた分がまだ出ていないまま「読めなかった」になっても、送れた時に「移る先」を消してある（goLatest）ので、次の読み込みは最新になる。
+  useLayoutEffect(() => {
+    if (listStatus !== 'ready') {
+      latestReader.cancel()
+      ownSendPendingRef.current = false
+      pressedRef.current = false
+      if (flags.latestPhase !== 'idle') {
+        flags.setLatest('idle')
+      }
+    }
+  }, [listStatus, latestReader, flags])
+  // つながった・つなぎ直した：最新を読んでいる途中か、送れた分がまだ出ていなければ、読み直す（Q-658）。
+  // 要るかどうかは readLatest の初めで決める（途中を出しているだけ・押して読めなかっただけの時は、読まずに終わる。Q-235）。
+  const { subscribe } = useRealtime()
+  useEffect(
+    () =>
+      subscribe((event) => {
+        if (event.type === 'resync') {
+          latestReader.soon(isReconnect(event))
+        }
+      }),
+    [subscribe, latestReader],
   )
   useEffect(() => {
     goLatestRef.current = goLatest
@@ -701,17 +721,13 @@ export function useMiddleLoads({
   // 途中を出している間に、自分の送信が送れた・「取り消す」を押した。最新を読み直す。
   // もう読み直しの最中なら、二重に読まない（読めたあとに、いつも新しい分を取り直すので、送ったものも出る）。
   const latestAfterOwn = useCallback(() => {
-    if (flags.latestLoading) {
-      // 最中の読み直しが失敗したら、自動でもう一度読んでもらう（上の ownSendPendingRef）。
-      ownSendPendingRef.current = true
-      return
-    }
     void goLatest(false)
-  }, [flags, goLatest])
+  }, [goLatest])
 
   // 自分の送信が送れた・「取り消す」を押したあと（Q-240）。途中を出している間は、最新を読み直して見せる。
   // 開いたときの読み込みの最中なら、読めたあとに読み直す。ふつうのときは、今までどおり新しい分を取り直す。
   const afterOwnSend = useCallback(() => {
+    onOwnSendRef.current?.()
     if (flags.middle) {
       latestAfterOwn()
       return

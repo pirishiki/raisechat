@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter } from 'react-router'
+import { AppRouter } from '../AppRouter.tsx'
 import { vi } from 'vitest'
 import App from '../App.tsx'
 import { appRoutes } from '../appRoutes.tsx'
@@ -94,7 +95,7 @@ export function renderApp(path: string, opts: { strict?: boolean } = {}) {
     { initialEntries: [path] },
   )
   lastRouter = router
-  const app = <RouterProvider router={router} />
+  const app = <AppRouter router={router} />
 
   return render(opts.strict === true ? <StrictMode>{app}</StrictMode> : app)
 }
@@ -122,6 +123,14 @@ export async function browserPush(path: string): Promise<void> {
   await act(async () => {
     await router.navigate(path)
   })
+}
+
+// ルーターが持っている今の場所（画面の描き直しを待たない）。場所が変わってから描き直すまでの間をねらうテストで使う。
+export function routerLocation(): { pathname: string; search: string } {
+  if (lastRouter === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  return lastRouter.state.location
 }
 
 export function currentLocation(): string {
