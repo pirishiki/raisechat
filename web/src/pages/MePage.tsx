@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
+import { canNameEntry, hasPreviousInApp } from '../lib/stepBack.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import type { User } from '../api/auth.ts'
 import { leaveWorkspace } from '../api/members.ts'
@@ -18,44 +19,28 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
-import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
 // ブラウザの通知のまとまりは、かたまり 13 で「そのほか」の上に足した。プロフィール（かたまり 15）は一番上に足した。
 export function MePage({ user }: { user: User }) {
-  const navigate = useNavigate()
-  const location = useLocation()
-  // 「戻る」を続けて 2 回押しても、動くのは 1 回だけ（U-01・Q-300。2 つ戻ってアプリの外へ出ない）。
-  const once = useOncePerPlace()
+  // 行き先を名指しできない古いブラウザーで「今から数えて」戻ると、ブラウザの「戻る」と重なった時に確かめが飛ばされ、
+  // 変えた欄が消える。変えた欄がある間は、履歴を動かさずに止められる「置き換え」にする（Q-676）。
+  const unsavedRef = useRef(false)
+  // 止めた移動を戻している途中に「戻る」を押した時、確かめを出し直す（ProfileSection が入れる）。
+  const askBackRef = useRef<() => void>(() => {})
+  const canStepBack = () => hasPreviousInApp() && (canNameEntry() || !unsavedRef.current)
   return (
     <main className="settings-page">
       <h1>自分の設定</h1>
       <p>
         {/* 前の画面へ。このアプリの中から来ていなければ（URL を直接開いた）、今の場所を最初の画面「/」に置き換える（U-01・Q-328）。 */}
-        <Link
-          to="/"
-          onClick={(e) => {
-            // 新しいタブで開く押し方（Ctrl・中ボタンなど）は、ブラウザに任せる（この画面は移らないので、覚えない）。
-            if (!isPlainLeftClick(e)) {
-              return
-            }
-            e.preventDefault()
-            if (!once.claim()) {
-              return
-            }
-            if (location.key !== 'default') {
-              void navigate(-1)
-            } else {
-              void navigate('/', { replace: true })
-            }
-          }}
-        >
+        <FromWorkspaceBackLink to="/" canStepBack={canStepBack} onLeft={() => askBackRef.current()}>
           戻る
-        </Link>
+        </FromWorkspaceBackLink>
       </p>
       {/* 変えた欄があって確かめを出し、「残る」を押したら、移るのは取りやめ。「戻る」をまた押せるようにする。 */}
-      <ProfileSection user={user} />
+      <ProfileSection user={user} unsavedRef={unsavedRef} askBackRef={askBackRef} />
       <NotifySettings userId={user.id} />
       <section className="settings-section" aria-labelledby="me-other-heading">
         <h2 id="me-other-heading">そのほか</h2>

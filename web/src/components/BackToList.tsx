@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from 'react-router'
 import { cameFromList } from '../lib/narrow.ts'
+import { usePlaceLeft, useStepBack } from '../lib/stepBack.ts'
 import { useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { countLabel } from '../unread/context.ts'
 
@@ -10,6 +11,8 @@ import { countLabel } from '../unread/context.ts'
 export function BackToList({ workspaceId, badgeCount }: { workspaceId: number; badgeCount: number | null }) {
   const location = useLocation()
   const navigate = useNavigate()
+  const left = usePlaceLeft()
+  const stepBack = useStepBack()
   // 続けて 2 回押したとき、履歴を 2 つ戻ってアプリの外へ出ないように、2 回目は何もしない（U-01）。
   const once = useOncePerPlace()
 
@@ -26,13 +29,15 @@ export function BackToList({ workspaceId, badgeCount }: { workspaceId: number; b
       data-twin="back"
       aria-label={label}
       onClick={() => {
-        if (!once.claim()) {
+        // もうほかの 1 件へ移っている（この画面は描き直しの前）・止めた移動を戻している途中。重ねて動かさない。
+        if (left() || !once.claim()) {
           return
         }
+        const toList = () => void navigate(`/w/${workspaceId}`, { replace: true })
         if (cameFromList(location.state)) {
-          navigate(-1)
+          stepBack(toList)
         } else {
-          navigate(`/w/${workspaceId}`, { replace: true })
+          toList()
         }
       }}
     >
