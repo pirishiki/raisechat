@@ -16,6 +16,7 @@ import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { MessageAttachments } from '../messages/MessageAttachments.tsx'
 import { MessageBody } from '../messages/MessageBody.tsx'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { readSearchMemory, writeSearchMemory, type SearchMemoryEntry } from './searchMemory.ts'
 import { splitSearchWords } from './searchWords.ts'
@@ -295,7 +296,7 @@ export function SearchPane({
   }, [refresher])
 
   // 結果の札の読み直しを頼む。when：知らせ（大ぜいに同時に届く）なら soon、自分の合図なら now。
-  const requestRefresh = useCallback((target: 'all' | number, when: 'soon' | 'now') => {
+  const requestRefresh = useCallback((target: 'all' | number, when: 'soon' | 'now', reconnected = false) => {
     const status = resultRef.current.status
     if (status === 'loading') {
       // 探している間：返事を出したあとで全部読み直す。
@@ -311,7 +312,7 @@ export function SearchPane({
       refreshPendingRef.current.conversations.add(target)
     }
     if (when === 'soon') {
-      refresher.soon()
+      refresher.soon(reconnected)
     } else {
       void refresher.now()
     }
@@ -587,9 +588,9 @@ export function SearchPane({
         if (refresher.retrying) {
           refresher.cancel()
         }
-        requestRefresh('all', 'soon')
+        requestRefresh('all', 'soon', isReconnect(event))
         markWhileMore()
-        peopleReader.soon()
+        peopleReader.soon(isReconnect(event))
         return
       }
       if (event.type === 'profile') {

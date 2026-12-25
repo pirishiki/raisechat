@@ -7,12 +7,14 @@
 import { UNAUTHENTICATED_EVENT } from '../api/client.ts'
 
 // 画面の部品に渡す知らせ。
-//   resync：開いている会話を取り直す（つながった・サーバーが「何か変わったかもしれない」と言った）
+//   resync：開いている会話を取り直す（つながった・サーバーが「何か変わったかもしれない」と言った）。
+//     reconnected は、つなぎ直した時（最初のつなぎに失敗してからの時も）だけ付く。切れている間に出した読みは、
+//     返事がもう来ないことがあるので、受けた画面が捨てて読み直す（Q-654）。サーバーが送る resync には付けない。
 //   message：会話に新しいメッセージが入った
 //   channels：ワークスペースの、チャンネルの一覧か人数が変わった（作った・削除した・入った・抜けた・招待した）
 //   members：ワークスペースの、メンバーかオーナーが変わった（キック・やめる・譲る。Q-84）
 export type RealtimeEvent =
-  | { type: 'resync' }
+  | { type: 'resync'; reconnected?: true }
   | { type: 'message'; workspaceId: number; conversationId: number; seq: number }
   // 会話のメッセージが編集・削除された。change は、進んだ「変わった回数」の番号（Q-93）。
   | { type: 'message_changed'; workspaceId: number; conversationId: number; change: number }
@@ -24,6 +26,11 @@ export type RealtimeEvent =
   | { type: 'notify'; workspaceId: number; conversationId: number; notify: NotifyContent }
   // ある人のプロフィールが変わった（F-03。Q-199）。画面は、その人を名簿に持っていれば、その人だけ読み直す。
   | { type: 'profile'; userId: number }
+
+// つなぎ直した合図か（読んでいる途中の読みを、捨ててよいか）。
+export function isReconnect(event: RealtimeEvent): boolean {
+  return event.type === 'resync' && event.reconnected === true
+}
 
 // ブラウザの通知に出す中身（サーバーの realtime.NotifyPayload と同じ）。
 export type NotifyContent = {
@@ -278,8 +285,10 @@ export function startRealtime(
         helloed = true
         failures = 0
         armSilenceTimer(ws, SILENCE_TIMEOUT_MS)
+        // 状態を「つながっている」に変える前に見る（変えたあとでは、つなぎ直しかどうかが分からない）。
+        const reconnected = status === 'reconnecting'
         setStatus('open')
-        handlers.onEvent({ type: 'resync' })
+        handlers.onEvent(reconnected ? { type: 'resync', reconnected: true } : { type: 'resync' })
         return
       }
       if (!helloed) {

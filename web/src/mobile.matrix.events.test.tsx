@@ -1184,7 +1184,7 @@ describe('4.8 表 1 の続き：つながり直し', () => {
     await loc('/w/3')
   })
 
-  it('読み込み中のワークスペース × つながり直し：読み込みを続ける', async () => {
+  it('読み込み中のワークスペース × つながり直し：前の読みを捨てて読み直す（Q-654）。「読み込んでいます」のまま', async () => {
     const s = await ROWS.読み込み中()
     const before = await cutLine()
     await restoreLine(before)
@@ -1194,7 +1194,7 @@ describe('4.8 表 1 の続き：つながり直し', () => {
     await waitKind('list')
   })
 
-  it('検索の読み込み途中 × つながり直し：一覧の読み込みを続ける。結果は変えない', async () => {
+  it('検索の読み込み途中 × つながり直し：一覧は前の読みを捨てて読み直す（Q-654）。結果は変えない', async () => {
     const s = await ROWS.検索の読み込み途中()
     await waitFor(() => expect(bodyHas('会議の件')).toBe(true))
     const before = await cutLine()

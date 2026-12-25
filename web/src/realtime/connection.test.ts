@@ -272,7 +272,7 @@ describe('切れたとき・つなぎ直す待ち時間', () => {
     expect(onStatus.mock.calls.at(-1)).toEqual(['open'])
   })
 
-  it('つなぎ直して hello が届くと、もう一度 resync を渡す（切れていた間の分を取り直すため）', () => {
+  it('つなぎ直して hello が届くと、「つなぎ直した」印つきの resync を渡す（切れていた間の分を取り直すため。Q-654）', () => {
     const { onEvent } = start()
     hello()
     lastSocket().serverClose(1006)
@@ -281,7 +281,7 @@ describe('切れたとき・つなぎ直す待ち時間', () => {
 
     hello()
 
-    expect(onEvent.mock.calls).toEqual([[{ type: 'resync' }]])
+    expect(onEvent.mock.calls).toEqual([[{ type: 'resync', reconnected: true }]])
   })
 })
 

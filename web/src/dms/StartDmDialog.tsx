@@ -4,6 +4,7 @@ import { isAbortError } from '../api/client.ts'
 import { fetchPeople, startDm, type Person } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -131,7 +132,7 @@ export function StartDmDialog({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
-        reader.soon()
+        reader.soon(isReconnect(event))
       }
     })
   }, [subscribe, workspaceId, reader])

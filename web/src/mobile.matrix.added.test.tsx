@@ -827,13 +827,15 @@ describe('4.8 表 1 の続き：S-03 の中へ進む操作・ログイン切れ�
     expect(screen.getByRole('link', { name: 'ログイン' })).toBeInTheDocument()
   })
 
-  it('S-03 リンクを確かめている途中 × つながり直し：（変えない：確かめの途中）確かめ直さない', async () => {
+  it('S-03 リンクを確かめている途中 × つながり直し：前の確かめを捨てて、1 回だけ確かめ直す（Q-654）。画面は移らない', async () => {
     const s = rowChecking.build()
     await rowChecking.ok(s)
     const before = await cutLine()
     const calls = s.L.count(/^GET .*invites/)
     await restoreLine(before)
-    expect(s.L.count(/^GET .*invites/)).toBe(calls)
+    await waitFor(() => expect(s.L.count(/^GET .*invites/)).toBe(calls + 1))
+    await settleFor(120)
+    expect(s.L.count(/^GET .*invites/)).toBe(calls + 1)
     await loc(INVITE)
     s.release()
   })

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchWorkspaces, type WorkspaceListItem } from '../api/workspaces.ts'
 import { loadFailureOf } from '../lib/messages.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -86,7 +87,7 @@ export function WorkspacesProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'members' || event.type === 'resync') {
-        reader.soon()
+        reader.soon(isReconnect(event))
       }
     })
   }, [subscribe, reader])

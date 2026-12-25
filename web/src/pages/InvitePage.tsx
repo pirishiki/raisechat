@@ -24,6 +24,7 @@ import { useWorkspaces } from '../workspaces/context.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { LOGGED_OUT_MESSAGE, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
@@ -121,8 +122,14 @@ type PreviewState =
   | { status: 'error'; failure: LoadFailure; retrying?: boolean }
 
 // リンクをサーバーに確かめる。「もう一度試す」で聞き直せる。
-// lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。「届きません」のときだけ確かめ直す。
-function usePreview(token: string): { state: PreviewState; retry: () => void; lineBack: () => void; setUnusable: () => void } {
+// lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。確かめ直すのは、「届きません」のときと、
+// 確かめている途中のとき（つなぎ直した＝reconnected なら、今の確かめを捨てて確かめ直す。Q-654）だけ。
+function usePreview(token: string): {
+  state: PreviewState
+  retry: () => void
+  lineBack: (reconnected: boolean) => void
+  setUnusable: () => void
+} {
   const [state, setState] = useState<PreviewState>({ status: 'loading' })
   // 今の状態の写し。画面に描く前でも正しいように、画面と同じ所（show）で一緒に書く
   // （描いたあとに写すと、返事から描き直しまでの間に来た合図が、古い状態を見て捨てられる。Q-589）。
@@ -193,9 +200,9 @@ function usePreview(token: string): { state: PreviewState; retry: () => void; li
   const setUnusable = useCallback(() => show({ status: 'unusable' }), [show])
 
   // つながった合図は大ぜいに同時に届くので、ずらしてから確かめる。
-  const lineBack = useCallback(() => {
+  const lineBack = useCallback((reconnected: boolean) => {
     if (reader.busy || (stateRef.current.status === 'error' && stateRef.current.failure === 'network')) {
-      reader.soon()
+      reader.soon(reconnected)
     }
   }, [reader])
 
@@ -325,7 +332,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync') {
-        lineBack()
+        lineBack(isReconnect(event))
       }
     })
   }, [subscribe, lineBack])

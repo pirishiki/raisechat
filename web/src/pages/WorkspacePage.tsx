@@ -53,6 +53,7 @@ import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailu
 import { MessagePane } from '../messages/MessagePane.tsx'
 import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -463,7 +464,7 @@ function WorkspaceView({
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
         // 大ぜいに同時に届くので、ずらして読む（L-70）。
-        reader.soon()
+        reader.soon(isReconnect(event))
         return
       }
       // message：DM に新しいメッセージが届いた（自分が送ったもの・ほかのタブで送ったものも）。

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchUnread, markRead as postRead, type UnreadConversation } from '../api/unread.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import {
   BASE_TITLE,
@@ -114,7 +115,7 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
         case 'channels':
         case 'members':
         case 'resync':
-          reader.soon()
+          reader.soon(isReconnect(event))
           return
         case 'read':
           load()

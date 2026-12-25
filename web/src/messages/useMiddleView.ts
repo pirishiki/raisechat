@@ -157,11 +157,15 @@ function createMiddleFlags(
 
     // 一覧を読み直し始める（開いたときの読み込み・最新へ）。これより前に頼んだ古い分・読み足しの返事は使わない。
     // 待っている印も下ろす（捨てる返事を待って、ボタンが押しても何もしない、にしない）。
-    newGeneration() {
+    // keepFocus は、人が頼んだのでない読み込み（知らせ・つなぎ直し）：「頼んだときのフォーカス」を書きかえない。書きかえると、
+    // 待つ間に人が移った先（検索の欄など）を「頼んだときのまま」と見て、返事でフォーカスを取り上げてしまう（F-19）。
+    newGeneration(keepFocus = false) {
       generation += 1
       pageLoading.older = false
       pageLoading.newer = false
-      focusAtLoad = document.activeElement
+      if (!keepFocus) {
+        focusAtLoad = document.activeElement
+      }
     },
     // 古い分・新しい分を読み始める。戻り値は、頼んだときの番号（endPage に渡す）。
     beginPage(side: PageSide): number {
