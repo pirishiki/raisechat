@@ -23,6 +23,7 @@ import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -262,7 +263,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
         event.type === 'resync' ||
         ((event.type === 'channels' || event.type === 'members') && event.workspaceId === workspaceId)
       ) {
-        reader.soon()
+        reader.soon(isReconnect(event))
       }
     })
   }, [subscribe, workspaceId, reader])

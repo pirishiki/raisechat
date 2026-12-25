@@ -72,6 +72,7 @@ import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -620,25 +621,49 @@ export function MessagePane({
   // 今の待ちが切れた時、まだ「読めなかった」の画面なら、一覧ごと読み直すか（Q-510 の知らせ・つなぎ直しで頼まれた）。
   // 印がなければ読み直さない（取り直しの聞き直しの待ちが残っていただけで、「もう一度試す」を押す前に勝手に読まない）。
   const rereadErrorRef = useRef(false)
+  // 今の、開いたときの読み込み（返事を待っている間だけ。返事が来たら、画面に出るのを待たずに null に戻す）。
+  // 一覧の状態（stateRef）は描いたあとに変わるので、「まだ返事を待っているか」はここで見る。
+  //   reconnected：読み込みの途中に、つなぎ直した。ずらす待ちが切れた時、まだ返事がなければ、やめて読み込み直す
+  //   （読む部品の「捨てて読み直す」と同じ。Q-654。この読み込みは部品の外にあるので、印をここに持つ）。
+  const listLoadRef = useRef<{ controller: AbortController; reconnected: boolean } | null>(null)
+  // その捨てる読み込み直しを、もうしたか。読み込みが 1 回終わるまで、次は捨てない（始め直しでは戻さない。
+  // 戻すと、線が何度も切れた時に、いつまでも読み終わらない）。
+  const droppedLoadRef = useRef(false)
+  // 次の読み込みは、人が頼んだものでないか（知らせ・つなぎ直しなどで、自分から読み込み直す）。
+  const autoLoadRef = useRef(false)
+  // 一覧ごと読み込み直す。前の読み込みは、ここですぐやめる（次に描いたあとの片づけに任せると、その間に届いた返事で
+  // 一覧が出たあとに、もう 1 回読み込んでしまう）。
+  const reloadList = useCallback((by: 'user' | 'auto') => {
+    listLoadRef.current?.controller.abort()
+    listLoadRef.current = null
+    autoLoadRef.current = by === 'auto'
+    setReloadCount((n) => n + 1)
+  }, [])
   // ---- 開いたときの読み込み（新しい 50 件。移る先があれば、そのまわり） ----
   useEffect(() => {
     const controller = new AbortController()
     resyncDuringLoadRef.current = false
     noticeDuringLoadRef.current = false
     rereadErrorRef.current = false
-    // 今から一覧ごと読むので、前に立てた取り直しの待ちは要らない（この読み込みは、待ちを立てた知らせより後に始まる）。
-    newReader.dropWait()
+    listLoadRef.current = { controller, reconnected: false }
     // 一覧を読み直す。これより前に頼んだ古い分・読み足しの返事は使わない（新しい一覧に、古い一覧の続きが混ざるため）。
     // 待っている印も下ろす（捨てる返事を待って、ボタンが押しても何もしない、にしない）。
-    flags.newGeneration()
+    flags.newGeneration(autoLoadRef.current)
     // 移る先は、読み直し（「もう一度試す」・つながった）でも同じまわりを読む。ふつうの動きに戻ったあとは、新しい 50 件。
     const jumpSeq = flags.jumpSeq
+    // 読み込みが終わった。画面に出るのを待たずに、返事の所で空にする
+    // （出るまでの間につなぎ直す・待ちが切れると、読めた一覧をもう一度読み込んでしまう）。
+    const noteLoadEnd = () => {
+      listLoadRef.current = null
+      droppedLoadRef.current = false
+    }
     const range: MessageRange = jumpSeq === null ? { kind: 'latest' } : { kind: 'around', seq: jumpSeq }
     loadPage(range, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
           return
         }
+        noteLoadEnd()
         if (result.ok) {
           const { messages, hasOlder, hasNewer, lastChange, parent, lastSeq, readSeq } = result.data
           // まわりを読んで、まだ新しい側にある＝途中を出す。新しい側までもう出ていれば、ふつうの動きと同じ。
@@ -727,13 +752,22 @@ export function MessagePane({
         if (controller.signal.aborted || isAbortError(err)) {
           return
         }
+        noteLoadEnd()
         if (flags.takeLatestAfterLoad()) {
           settleJump()
         }
         flags.replaceList({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef, newReader])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef])
+
+  // 出す一覧がなくなった（読み込み直し・読めなかった・見つからない）。前に頼んだ取り直しは、待ちも読みもやめる
+  // （次に一覧を出す時は、必ず丸ごと読むので要らない。黙ったまま残すと、つなぎ直した時の読み直しが、その終わりを待つ）。
+  useLayoutEffect(() => {
+    if (state.status !== 'ready') {
+      newReader.cancel()
+    }
+  }, [state, newReader])
 
   // 読めなかったあと：読み込みの間に、つなぎ直していた・新着の知らせが来ていたら、「もう一度試す」を待たずに、ずらして
   // 1 回読み直す（Q-534）。印は、「読めなかった」を画面に出したここで見る（失敗の返事の所で見ると、返事から画面に出る
@@ -751,10 +785,11 @@ export function MessagePane({
     }
   }, [state, newReader])
 
-  const retry = useCallback(() => {
+  // 「読めなかった」から、一覧ごと読み込み直す。by は、「もう一度試す」を押した（user）か、知らせなどで自分から（auto）か。
+  const retry = useCallback((by: 'user' | 'auto') => {
     flags.replaceList({ status: 'loading' })
-    setReloadCount((n) => n + 1)
-  }, [flags])
+    reloadList(by)
+  }, [flags, reloadList])
 
   // ---- 押したものが消えるときの、フォーカスの行き先 ----
   // 押したボタンが画面から消えると、フォーカスは行き場を失い、キーボードや読み上げの人が場所を見失う。
@@ -960,11 +995,16 @@ export function MessagePane({
     if (status === 'loading') {
       // 待つ間に、一覧ごとの読み込みが始まっていた。読めたあとに取り直す。
       refreshAfterLoadRef.current = true
+      if (listLoadRef.current?.reconnected === true) {
+        // つなぎ直しの待ちが切れても、まだ返事がない。読み込みをやめて、読み込み直す。
+        droppedLoadRef.current = true
+        reloadList('auto')
+      }
       return 'ok'
     }
     if (status !== 'ready') {
       if (status === 'error' && rereadErrorRef.current) {
-        retry()
+        retry('auto')
       }
       return 'ok'
     }
@@ -1080,7 +1120,7 @@ export function MessagePane({
       newReader.soon()
     }
     return outcome
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags, retry, newReader])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags, retry, reloadList, newReader])
   useLayoutEffect(() => {
     readNewRef.current = readNew
   }, [readNew])
@@ -1092,7 +1132,7 @@ export function MessagePane({
       // 読み直すのは通信の失敗の時だけ。ログインが切れた・別の人に替わった（userChanged・loggedOut）は、
       // 読み直しても同じに断られるので、知らせや窓に戻るたびに通信を出さない（その知らせの画面のまま）。
       if (stateRef.current.failure === 'network') {
-        retry()
+        retry('auto')
       }
       return
     }
@@ -1119,9 +1159,9 @@ export function MessagePane({
   const { subscribe } = useRealtime()
   useEffect(() => {
     // 大ぜいに同時に届く知らせでの取り直し：ずらして読む（Q-580）。
-    const refreshSoon = (kind: RefreshKind) => {
+    const refreshSoon = (kind: RefreshKind, reconnected = false) => {
       if (wantRefresh(kind)) {
-        newReader.soon()
+        newReader.soon(reconnected)
       }
     }
     // 新着の知らせ（本流のメッセージ・スレッドの列の返信）を受けた。一覧を読めなかった間は、ずらして読み直す（Q-510・Q-519）。
@@ -1145,15 +1185,22 @@ export function MessagePane({
       if (event.type === 'resync') {
         if (stateRef.current.status === 'error') {
           // 一覧を読めなかったままのところへ、「つながった」の知らせが来た。
-          // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、ずらして読み直す。
+          // 通信が戻ったので、「もう一度試す」を押してもらうのを待たずに、ずらして読み直す。ログインが切れた・人が替わった
+          // 画面でも読み直す（線はログインしていないとつながらないので、今度は読める見込みがある。Q-656）。
           rereadErrorRef.current = true
-          newReader.soon()
+          newReader.soon(isReconnect(event))
           return
         }
         if (stateRef.current.status === 'loading') {
           resyncDuringLoadRef.current = true
+          const load = listLoadRef.current
+          if (isReconnect(event) && load !== null && !droppedLoadRef.current) {
+            // 読み込みが、切れた線の向こうに残されたかもしれない。ずらしてから、前をやめて読み込み直す（readNew の先頭）。
+            load.reconnected = true
+            newReader.soon(true)
+          }
         }
-        refreshSoon('full')
+        refreshSoon('full', isReconnect(event))
         return
       }
       if (event.type === 'message_changed') {
@@ -1403,7 +1450,7 @@ export function MessagePane({
         // 移る先のまわりを読もうとしていたときも、途中のままにせず、新しい 50 件を読む（Q-240）。
         settleJump()
         flags.replaceList({ status: 'loading' })
-        setReloadCount((n) => n + 1)
+        reloadList('auto')
         return
       }
       if (flags.middle) {
@@ -1417,7 +1464,7 @@ export function MessagePane({
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
-    [parentId, tellOtherPane, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags],
+    [parentId, tellOtherPane, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags, reloadList],
   )
 
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
@@ -3935,7 +3982,7 @@ export function MessagePane({
             {/* スレッドが届かなかったときは、スレッドのことだと分かる文にする（F-14）。人が変わった・ログインが切れたは、本流と同じ文。 */}
             {threadMode && state.failure === 'network' ? 'スレッドを読み込めませんでした。' : loadFailureMessage(state.failure)}
           </p>
-          <button type="button" className="secondary" onClick={retry}>
+          <button type="button" className="secondary" onClick={() => retry('user')}>
             もう一度試す
           </button>
         </div>

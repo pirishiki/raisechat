@@ -9,6 +9,7 @@ import { actionErrorMessage } from '../lib/actionError.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -146,7 +147,7 @@ export function MemberSection({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === 'resync' || (event.type === 'members' && event.workspaceId === workspaceId)) {
-        reader.soon()
+        reader.soon(isReconnect(event))
       }
     })
   }, [subscribe, workspaceId, reader])

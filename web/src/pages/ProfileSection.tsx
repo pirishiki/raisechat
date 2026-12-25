@@ -37,6 +37,7 @@ import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 import { releaseAllPlaceClaims } from '../lib/useOncePerPlace.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { useAwayDone } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
@@ -262,7 +263,7 @@ export function ProfileSection({ user }: { user: User }) {
 
   // ほかのタブで変わった（自分の profile の知らせ）・つなぎ直した（resync）：読み直して、変えていない欄だけ替える。
   // resync は全員に同時に来るのでずらす。自分の profile は自分のタブにだけ来るので、待たずに読む（Q-582）。
-  // ただし読んでいる途中なら、その読みはやめず、終わってからもう 1 回読む（Q-583）。
+  // ただし読んでいる途中なら、その読みはやめず、終わってからもう 1 回読む（Q-583）。つなぎ直した時だけは、前の読みを捨てて読み直す（Q-654）。
   useEffect(
     () =>
       subscribe((event) => {
@@ -273,7 +274,7 @@ export function ProfileSection({ user }: { user: User }) {
         if (own && !reader.busy) {
           void reader.now()
         } else {
-          reader.soon()
+          reader.soon(isReconnect(event))
         }
       }),
     [subscribe, user.id, reader],

@@ -12,6 +12,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { listProfiles, type Profile } from '../api/profiles.ts'
+import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { READ_RETRY_STEPS_MS, SpreadReader, type ReadOutcome } from './spreadReader.ts'
 import { useAuth } from '../auth/context.ts'
@@ -102,13 +103,13 @@ export class Roster {
     }
   }
 
-  // 名簿の全員を読み直す（hello・resync。大ぜいに同時に届くので、ずらす）。
-  refreshAll(): void {
+  // 名簿の全員を読み直す（hello・resync。大ぜいに同時に届くので、ずらす）。reconnected は、つなぎ直した合図か。
+  refreshAll(reconnected = false): void {
     for (const id of this.entries.keys()) {
       this.pending.add(id)
     }
     if (this.pending.size > 0) {
-      this.reader.soon()
+      this.reader.soon(reconnected)
     }
   }
 
@@ -218,7 +219,7 @@ export function RosterProvider({ children }: { children: ReactNode }) {
           void recheck()
         }
       } else if (event.type === 'resync') {
-        roster.refreshAll()
+        roster.refreshAll(isReconnect(event))
       }
     })
     return off
