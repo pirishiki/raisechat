@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
+import { AppRouter } from './AppRouter.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
 import { json, loggedIn, notLoggedIn, pending, returnToTab, simulateLogoutInOtherTab, stubServer, taro, type Handler } from './test/helpers.tsx'
@@ -66,7 +67,7 @@ function mount(path: string) {
     ),
     { initialEntries: [path] },
   )
-  return render(<RouterProvider router={router} />)
+  return render(<AppRouter router={router} />)
 }
 
 const hashNow = () => decodeURIComponent(router.state.location.hash)
@@ -235,6 +236,7 @@ async function openFresh(k: Kind, row: Row = 'out', suffix = '') {
   vi.resetModules()
   const fresh = await import('react-router')
   const { default: FreshApp } = await import('./App.tsx')
+  const { AppRouter: FreshRouter } = await import('./AppRouter.tsx')
   const { appRoutes: freshRoutes } = await import('./appRoutes.tsx')
   const { LocationProbe: FreshProbe } = await import('./test/LocationProbe.tsx')
   const r = fresh.createMemoryRouter(
@@ -247,7 +249,7 @@ async function openFresh(k: Kind, row: Row = 'out', suffix = '') {
     { initialEntries: [`${DOCS[k].path}${suffix}`] },
   )
   router = r as unknown as typeof router
-  render(<fresh.RouterProvider router={r} />)
+  render(<FreshRouter router={r} />)
   await h1(k)
 }
 

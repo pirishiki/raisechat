@@ -74,7 +74,7 @@ import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { isLoggingOut } from '../lib/tabGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
-import type { ReadOutcome } from '../lib/spreadReader.ts'
+import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
 import { ActionLabel } from './ActionLabel.tsx'
@@ -115,7 +115,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
-import { type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { PANE_SPREAD_MAX_MS, type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
 import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, moveByWheel, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
@@ -153,8 +153,6 @@ function hasHiddenReal(list: Message[], after: number): boolean {
 // 本流とスレッドの列は別々に変化を覚えているので、知らせ（message_changed）がまだ来ていなくても、
 // 本流で直した親がスレッドの列にすぐ出るように、返信を送った・消したら本流の「返信 〇〇 件」がすぐ変わるようにする。
 const LOCAL_CHANGES_EVENT = 'raisechat:local-message-changes'
-// 大ぜいに同時に届く知らせでの読み直しを、0 以上この値未満のミリ秒ずらす（Q-580・Q-584）。
-const PANE_SPREAD_MAX_MS = 100
 type LocalChanges = { from: string; userId: number; conversationId: number; messages: Message[] }
 
 function announceLocalChanges(detail: LocalChanges): void {
@@ -332,6 +330,7 @@ export function MessagePane({
   mentionScope,
   jumpTo = null,
   onJumpSettled,
+  onOwnSend,
   onDeleteFailedAway,
   awayPlace,
 }: {
@@ -348,6 +347,9 @@ export function MessagePane({
   // 途中を出すのをやめて、ふつうの動きに戻ったとき（最新まで届いた・最新を読み直した）に呼ぶ。
   // 外側が、場所から at（thread_at）を外す（読み込み直すたびに昔の位置へ戻さないため。Q-239）。作り直しはしない。
   onJumpSettled?: () => void
+  // 自分が送る・送り直す・取り消すを押した、または送れた時に呼ぶ。途中を出していれば、外側が履歴のこの 1 件を覚え、
+  // ほかの会話へ移って「戻る」・読み込み直した時に、途中でなく最新を開く（送った文が見えるように。Q-661）。
+  onOwnSend?: () => void
   // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補に自分だけを出す。
   mentionScope?: MentionScope
   // この列が隠れているか（スマホの幅で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
@@ -419,22 +421,43 @@ export function MessagePane({
     return p.active ? [self, { id: p.id, loginId: p.loginId, displayName: p.displayName }] : [self]
   }, [mentionScope, self])
   const [channelPeople, setChannelPeople] = useState<MentionPerson[]>([])
-  const peopleAbortRef = useRef<AbortController | null>(null)
+  // この列で、候補を 1 回でも開いたか（開いていない列では、つなぎ直しても読まない）。
+  const peopleWantedRef = useRef(false)
+  const peopleReader = useSpreadReader({
+    part: 'mention-people',
+    max: PANE_SPREAD_MAX_MS,
+    read: (signal): Promise<ReadOutcome> =>
+      fetchChannelMembers(workspaceId, conversationId, signal).then((result) => {
+        if (signal.aborted) {
+          return 'stop'
+        }
+        if (!result.ok) {
+          // 出すボタンがないので、まだ読めていなくても聞き直す（検索の人の箱と同じ）。
+          return rereadOutcome(true, result.error)
+        }
+        setChannelPeople(result.data.members)
+        return 'ok'
+      }),
+  })
   const loadMentionPeople = useCallback(() => {
     if (mentionScope?.kind !== 'channel') {
       return
     }
-    peopleAbortRef.current?.abort()
-    const controller = new AbortController()
-    peopleAbortRef.current = controller
-    void fetchChannelMembers(workspaceId, conversationId, controller.signal).then((result) => {
-      if (controller.signal.aborted || !result.ok) {
-        return
-      }
-      setChannelPeople(result.data.members)
-    })
-  }, [mentionScope?.kind, workspaceId, conversationId])
-  useEffect(() => () => peopleAbortRef.current?.abort(), [])
+    peopleWantedRef.current = true
+    void peopleReader.now()
+  }, [mentionScope?.kind, peopleReader])
+  const { subscribe: subscribePeople } = useRealtime()
+  useEffect(
+    () =>
+      subscribePeople((event) => {
+        // 人が入った・抜けた知らせでも、候補を作り直す（F-18）。
+        const changed = (event.type === 'members' || event.type === 'channels') && event.workspaceId === workspaceId
+        if (peopleWantedRef.current && (event.type === 'resync' || changed)) {
+          peopleReader.soon(isReconnect(event))
+        }
+      }),
+    [subscribePeople, peopleReader, workspaceId],
+  )
   const composerMention = useMemo<ComposerMention>(
     () => ({
       people: dmPeople ?? (channelPeople.length > 0 ? channelPeople : [self]),
@@ -724,6 +747,8 @@ export function MessagePane({
           if (jumpSeq === null) {
             // 読めたら、一番下（新しいところ）を見せる。一覧を入れてから頼む（K4。人の操作でない＝auto）。
             followBottomRef.current('auto')
+            // 途中を開いたあとに送れて、最新を読む列に変わっていた時は、場所からも at を外す（外す物がなければ何もしない）。
+            settleJump()
           }
           if (jumpSeq !== null && !middle) {
             // まわりを読んだら、もう一番新しいところまで出ていた。ふつうの動きに戻す（場所から at を外す）。
@@ -1309,7 +1334,9 @@ export function MessagePane({
     refreshNew,
     setJumpView,
     settleJump,
+    onOwnSend,
     goLatestRef,
+    listStatus,
     mayTakeFocus,
     focusListOrNext,
   })
@@ -1450,6 +1477,8 @@ export function MessagePane({
         // 返信が入った。本流の親の「返信 〇〇 件」・最後の返信の時刻を、知らせを待たずに変える（本流の列が聞き直す）。
         tellOtherPane([])
       }
+      // どの形で出ている時でも、送れたことを外側に覚えてもらう（前に開いた途中へ「戻る」と、最新を出す。Q-669）。
+      onOwnSend?.()
       if (stateRef.current.status !== 'ready') {
         // 一覧がまだ出ていない（読み込み中・読めなかった）。送れたメッセージを出すために、読み込み直す。
         // 移る先のまわりを読もうとしていたときも、途中のままにせず、新しい 50 件を読む（Q-240）。
@@ -1469,7 +1498,7 @@ export function MessagePane({
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
-    [parentId, tellOtherPane, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags, reloadList],
+    [parentId, tellOtherPane, onOwnSend, refreshNew, mergeKnown, settleJump, latestAfterOwn, stateRef, flags, reloadList],
   )
 
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
@@ -1652,6 +1681,7 @@ export function MessagePane({
     setBody('')
     setError(null)
     setOutbox({ ...pending, status: 'sending' })
+    onOwnSend?.()
     // 送った文が見えるように、一番下を見せる。途中を出している間は、一番下に貼り付けない（送れたら最新を読み直す。Q-240）。
     if (!flags.middle) {
       // 人が押した送信：その場で一番下へ（press。動いている最中でも止めて送る）。
@@ -1670,6 +1700,7 @@ export function MessagePane({
       return
     }
     setOutbox({ ...current, status: 'sending' })
+    onOwnSend?.()
     if (!flags.middle) {
       followBottomRef.current('press')
     }
@@ -1917,85 +1948,96 @@ export function MessagePane({
   //   - スレッドを開いている間に消された（開いている間は、本流は動かさず列に任せる。列が読み込めずにいたら、列も知らない。閉じたときに確かめる）
   //   - 閉じたスレッドへの送信が、届かずに終わった（送れなかった文が残る。そのときに確かめる）
   // 親は本流の一覧にも出ないので、確かめないと文が取り出せないまま残る。聞けなかったときは、間を空けてもう一度聞く。
-  const checkingThreadsRef = useRef(new Set<number>())
-  const checkClosedThreadsRef = useRef<(parentIds: number[], failures?: number) => void>(() => {})
-  useEffect(() => {
-    // 聞けずに、もう一度聞くのを待っている親（親ごとに 1 本だけ）。
-    const timers = new Map<number, ReturnType<typeof setTimeout>>()
-    checkClosedThreadsRef.current = (parentIds, failures = 0) => {
-      const signal = abortRef.current?.signal
-      if (threadMode || signal?.aborted === true) {
+  // いつ聞くか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-657）。
+  // まだ答えを聞けていない親。答えが分かった親から外す。残っていれば、間を空けて残りだけ聞き直す。
+  const askingThreadsRef = useRef(new Set<number>())
+  const closedReader = useSpreadReader({
+    part: 'closed-threads',
+    max: PANE_SPREAD_MAX_MS,
+    read: async (signal): Promise<ReadOutcome> => {
+      const asking = askingThreadsRef.current
+      const withText = new Set(threadParentsWithText(user.id, conversationId))
+      for (const id of asking) {
+        // 文が残っていない・開いている（列が自分で見る。閉じたときに、また頼まれる）親は、聞かない。
+        if (!withText.has(id) || id === openThreadIdRef.current) {
+          asking.delete(id)
+        }
+      }
+      let again = false
+      await Promise.all(
+        [...asking].map(async (id) => {
+          // スレッドの読み込みで聞く（親の今の形と「返信 〇〇 件」が一緒に返る。消された親も、消された形で返る）。
+          // 404 は、ない番号・返信の番号のときだけ（消されて返信が残る親は 404 にならない）。
+          const result = await fetchThread(workspaceId, conversationId, id, { kind: 'latest' }, signal).catch(() => null)
+          if (signal.aborted) {
+            return
+          }
+          if (result === null || (!result.ok && (result.error.kind === 'network' || result.error.status >= 500))) {
+            // 聞けなかった（通信・サーバーの中の失敗）。文はそのまま残し、もう一度聞く。
+            again = true
+            return
+          }
+          // 聞き直しても変わらない断り（ログインが切れた・会話に入っていない、など）は、自分からは聞き直さない。答えは
+          // まだ分かっていないので、親は残し、次につながった・つなぎ直した時に聞く。
+          // 会話ごと使えなくなったときは、外側が会話の知らせに切り替え、文はその知らせの枠に出す（F-14「会話が使えなくなったとき」）。
+          const missing = !result.ok && result.error.kind === 'http' && result.error.code === 'not_found'
+          if (result.ok || missing) {
+            asking.delete(id)
+          }
+          if (missing || (result.ok && isGoneParent(result.data.parent))) {
+            moveClosedThreadRef.current([id])
+          }
+        }),
+      )
+      return again ? 'retry' : 'ok'
+    },
+  })
+  const checkClosedThreads = useCallback(
+    (parentIds: number[]) => {
+      if (threadMode) {
         return
       }
       const withText = new Set(threadParentsWithText(user.id, conversationId))
-      for (const id of parentIds) {
-        // 文が残っていない・開いている（列が自分で見る）・もう聞いている親は、聞かない。
-        if (!withText.has(id) || id === openThreadIdRef.current || checkingThreadsRef.current.has(id)) {
-          continue
-        }
-        // 待っている聞き直しがあれば、それをやめて今聞く（同じ親の聞き直しを 2 本並べない）。
-        const waiting = timers.get(id)
-        if (waiting !== undefined) {
-          clearTimeout(waiting)
-          timers.delete(id)
-        }
-        checkingThreadsRef.current.add(id)
-        // スレッドの読み込みで聞く（親の今の形と「返信 〇〇 件」が一緒に返る。消された親も、消された形で返る）。
-        // 404 は、ない番号・返信の番号のときだけ（消されて返信が残る親は 404 にならない）。
-        const ask = fetchThread(workspaceId, conversationId, id, { kind: 'latest' }, signal).catch(() => null)
-        void ask.then((result) => {
-          checkingThreadsRef.current.delete(id)
-          if (signal?.aborted === true) {
-            return
-          }
-          if (result !== null && result.ok) {
-            if (isGoneParent(result.data.parent)) {
-              moveClosedThreadRef.current([id])
-            }
-            return
-          }
-          if (result !== null && result.error.kind === 'http' && result.error.code === 'not_found') {
-            moveClosedThreadRef.current([id])
-            return
-          }
-          // 聞き直しても変わらない断り（ログインが切れた・会話に入っていない、など）は、聞き直さない。
-          // 会話ごと使えなくなったときは、外側が会話の知らせに切り替え、文はその知らせの枠に出す（F-14「会話が使えなくなったとき」）。
-          if (result !== null && result.error.kind === 'http' && result.error.status < 500) {
-            return
-          }
-          // 聞けなかった（通信・サーバーの中の失敗）。文はそのまま残し、間を空けてもう一度聞く（取り直しと同じく、だんだん長く。最長 1 分）。
-          const timer = setTimeout(() => {
-            timers.delete(id)
-            checkClosedThreadsRef.current([id], failures + 1)
-          }, Math.min(2000 * 2 ** failures, 60_000))
-          timers.set(id, timer)
-        })
+      const wanted = parentIds.filter((id) => withText.has(id) && id !== openThreadIdRef.current)
+      if (wanted.length === 0) {
+        return
       }
-    }
-    return () => {
-      for (const timer of timers.values()) {
-        clearTimeout(timer)
+      for (const id of wanted) {
+        askingThreadsRef.current.add(id)
       }
-    }
-  }, [threadMode, user.id, workspaceId, conversationId])
-  // 会話を開いて一覧が出たら、1 回確かめる。
-  const checkedOnOpenRef = useRef(false)
+      // 今の失敗の続きではないので、聞き直しの間は最初（2 秒）から数え直す。
+      closedReader.cancel()
+      void closedReader.now()
+    },
+    [threadMode, user.id, conversationId, closedReader],
+  )
+  const { subscribe: subscribeClosed } = useRealtime()
+  useEffect(
+    () =>
+      subscribeClosed((event) => {
+        // 答えを聞けていない親があるときだけ。聞き終えた親が切れている間に消えた分は、会話の取り直しが受ける。
+        if (event.type === 'resync' && askingThreadsRef.current.size > 0) {
+          closedReader.soon(isReconnect(event))
+        }
+      }),
+    [subscribeClosed, closedReader],
+  )
+  // 会話を開いて一覧が出たら確かめる。読めなくなって、また出た時も（その間に閉じたスレッドの分を落とさない）。
   useEffect(() => {
-    if (threadMode || state.status !== 'ready' || checkedOnOpenRef.current) {
+    if (threadMode || state.status !== 'ready') {
       return
     }
-    checkedOnOpenRef.current = true
-    checkClosedThreadsRef.current(threadParentsWithText(user.id, conversationId))
-  }, [threadMode, state.status, user.id, conversationId])
+    checkClosedThreads(threadParentsWithText(user.id, conversationId))
+  }, [threadMode, state.status, user.id, conversationId, checkClosedThreads])
   // スレッドを閉じた（または別のスレッドへ移った）ら、それまで開いていたスレッドを確かめる。
   const prevOpenThreadRef = useRef(openThreadId)
   useEffect(() => {
     const prev = prevOpenThreadRef.current
     prevOpenThreadRef.current = openThreadId
     if (prev !== null && prev !== openThreadId && stateRef.current.status === 'ready') {
-      checkClosedThreadsRef.current([prev])
+      checkClosedThreads([prev])
     }
-  }, [openThreadId, stateRef])
+  }, [openThreadId, stateRef, checkClosedThreads])
   // 閉じたスレッドへの送信が、届かずに終わった（返事を待っていた送信は、親が消えた知らせのときに残してある）。確かめる。
   useEffect(() => {
     if (threadMode) {
@@ -2009,12 +2051,12 @@ export function MessagePane({
         detail.parentId !== null &&
         detail.result.kind === 'failed'
       ) {
-        checkClosedThreadsRef.current([detail.parentId])
+        checkClosedThreads([detail.parentId])
       }
     }
     window.addEventListener(OUTBOX_EVENT, onOutbox)
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [threadMode, user.id, conversationId])
+  }, [threadMode, user.id, conversationId, checkClosedThreads])
 
   // 知っている変化が増えたら、編集中のメッセージが消されていないかを見る（保存の返事を待っている間でも、すぐ。Q-541）。
   useEffect(() => {

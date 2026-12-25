@@ -13,6 +13,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { listProfiles, type Profile } from '../api/profiles.ts'
 import { isReconnect } from '../realtime/connection.ts'
+import { useSpreadReader } from './useSpreadReader.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { READ_RETRY_STEPS_MS, SpreadReader, type ReadOutcome } from './spreadReader.ts'
 import { useAuth } from '../auth/context.ts'
@@ -209,6 +210,13 @@ export function RosterProvider({ children }: { children: ReactNode }) {
       roster.seed(self.id, self.displayName, self.loginId)
     }
   }, [roster, self])
+  // 自分のログインの確かめ直し（自分のプロフィールが変わった・つなぎ直した）。いつ読むかは共通の部品が持つ（L-93）。
+  // ほかの確かめ直し（窓に戻った、など）に取って代わられた・届かなかったときは、間を空けて聞き直す。
+  const meReader = useSpreadReader({
+    part: 'me',
+    read: (signal): Promise<ReadOutcome> =>
+      recheck(signal).then((result) => (result === 'unknown' ? 'retry' : result === 'authenticated' ? 'ok' : 'stop')),
+  })
   useEffect(() => {
     const off = subscribe((event) => {
       if (event.type === 'profile') {
@@ -216,14 +224,17 @@ export function RosterProvider({ children }: { children: ReactNode }) {
         // 自分のプロフィールが変わった（このタブか、ほかのタブで保存した）。ログインの状態に持っている
         // 自分の表示名も、画面はそのままで新しくする（名簿の外の画面＝招待のページなども古い名前を出さない）。
         if (event.userId === selfId) {
-          void recheck()
+          void meReader.now()
         }
       } else if (event.type === 'resync') {
         roster.refreshAll(isReconnect(event))
+        // 切れていた間に変わった自分の名前は、知らせが来ない。サーバーも、profile を送る相手を調べられなかったときは、
+        // 代わりに resync を送る。前の確かめ直しの返事が来ないこともある（Q-659）。
+        meReader.soon(isReconnect(event))
       }
     })
     return off
-  }, [roster, subscribe, selfId, recheck])
+  }, [roster, subscribe, selfId, meReader])
   // 「外れた」は、画面が書き換わるのと同じ瞬間に付ける（useAliveRef と同じ理由）。
   useLayoutEffect(() => () => roster.detach(), [roster])
   useEffect(() => {

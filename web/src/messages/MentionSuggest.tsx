@@ -187,14 +187,28 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
   // 表示名は名簿の今の名前で探し・出す（F-03「反映」。メンバーを読み直す前に名前が変わっても、新しい名前で見つかる）。
   useSeedPeople(people)
   const nameOf = useNameOf()
-  const options =
-    query === null
-      ? []
-      : filterMentionOptions(
-          people.map((p) => ({ ...p, displayName: nameOf(p.id, p.displayName) })),
-          query.query,
-          allowChannel,
-        )
+  const named = people.map((p) => ({ ...p, displayName: nameOf(p.id, p.displayName) }))
+  const optionsOf = (list: readonly MentionPerson[]) => (query === null ? [] : filterMentionOptions(list, query.query, allowChannel))
+  // 候補を出している間に、人の顔ぶれ・名前が変わった（読み直した）。Enter で別の人をメンションしないように（L-93）：
+  //   選んでいる人がまだいれば、新しい候補に替え、選んでいる行は番号でなく人で追う。
+  //   いなくなっていたら（抜けた・8 人の外へ出た）、前の候補のまま替えない。続きを打つ・ほかの人を選ぶ・閉じると替わる。
+  const namesKey = named.map((p) => `${p.id}:${p.loginId}:${p.displayName}`).join('\n')
+  const wordKey = query === null ? null : `${query.start}:${query.query}`
+  const [shown, setShown] = useState({ key: namesKey, people: named, word: wordKey })
+  let candidates = shown.people
+  if (shown.key !== namesKey || shown.word !== wordKey) {
+    const before = shown.word === wordKey ? optionsOf(shown.people) : []
+    const was = before[Math.min(active, before.length - 1)]
+    const at = was?.kind === 'person' ? optionsOf(named).findIndex((o) => o.kind === 'person' && o.person.id === was.person.id) : null
+    if (at !== -1) {
+      candidates = named
+      setShown({ key: namesKey, people: named, word: wordKey })
+      if (at !== null && at !== active) {
+        setActive(at)
+      }
+    }
+  }
+  const options = optionsOf(candidates)
   const open = query !== null && options.length > 0
   const activeIndex = open ? Math.min(active, options.length - 1) : 0
 

@@ -9,6 +9,7 @@ import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { isComposingKey } from '../lib/composing.ts'
 import { mentionsMe } from '../lib/mentions.ts'
 import { carryFromList } from '../lib/narrow.ts'
+import { nextOpenOrder } from '../lib/sentJumps.ts'
 import { formatDateLine, formatTime } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useNameOf } from '../lib/roster.tsx'
@@ -773,8 +774,10 @@ export function SearchPane({
         clickedTop: top,
       })
     }
-    // 押すたびに違う印を付ける（同じ結果をもう一度押しても、読み直して目立たせ直す。Q-242）。
-    navigate(pathOf(hit), { state: { jumpNonce: `${Date.now()}-${Math.random()}` } })
+    // 押すたびに、新しい番号を付ける（同じ結果をもう一度押しても、読み直して目立たせ直す。Q-242。
+    // 開いたあとに送ったかも、この番号で見分ける。lib/sentJumps.ts・Q-669）。
+    const order = nextOpenOrder(userId)
+    navigate(pathOf(hit), { state: { openedAt: { at: order, thread_at: order } } })
   }
   const onLinkClick = (event: MouseEvent<HTMLAnchorElement>, hit: SearchHit) => {
     // Ctrl・Shift・⌘・Alt つき・左以外のボタンは、ブラウザのふつうの動き（新しいタブ）にする（J1）。

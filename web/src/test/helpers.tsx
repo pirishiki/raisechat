@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter } from 'react-router'
+import { AppRouter } from '../AppRouter.tsx'
 import { vi } from 'vitest'
 import App from '../App.tsx'
 import { appRoutes } from '../appRoutes.tsx'
@@ -94,7 +95,7 @@ export function renderApp(path: string, opts: { strict?: boolean } = {}) {
     { initialEntries: [path] },
   )
   lastRouter = router
-  const app = <RouterProvider router={router} />
+  const app = <AppRouter router={router} />
 
   return render(opts.strict === true ? <StrictMode>{app}</StrictMode> : app)
 }
@@ -122,6 +123,39 @@ export async function browserPush(path: string): Promise<void> {
   await act(async () => {
     await router.navigate(path)
   })
+}
+
+// ルーターが持っている今の場所（画面の描き直しを待たない）。場所が変わってから描き直すまでの間をねらうテストで使う。
+export function routerLocation(): { pathname: string; search: string; state: unknown } {
+  if (lastRouter === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  return lastRouter.state.location
+}
+
+// 本物のブラウザのまね：アプリが「1 つ戻る」（navigate(-1)）をしてから、戻り終わる（popstate）までの間を空ける。返す関数で、戻り終わる。
+export function holdHistoryGo(): () => Promise<void> {
+  const router = lastRouter
+  if (router === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  const real = router.navigate
+  const held: number[] = []
+  router.navigate = ((to: unknown, opts?: never) => {
+    if (typeof to === 'number') {
+      held.push(to)
+      return Promise.resolve()
+    }
+    return real(to as string, opts)
+  }) as typeof router.navigate
+  return async () => {
+    router.navigate = real
+    await act(async () => {
+      for (const delta of held) {
+        await real(delta)
+      }
+    })
+  }
 }
 
 export function currentLocation(): string {

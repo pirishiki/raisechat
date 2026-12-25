@@ -501,9 +501,6 @@ function InviteSection({
   // コピーの結果（どのリンクで、できたか）。
   const [copied, setCopied] = useState<{ id: number; ok: boolean } | null>(null)
 
-  // 今出している一覧の読み込み。新しく聞くときは、前のものをやめる
-  // （遅い古い答えが、あとから届いて、新しい答えを上書きしないように）。
-  const currentRef = useRef<AbortController | null>(null)
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
@@ -520,51 +517,62 @@ function InviteSection({
   const focusTargetRef = useRef<FocusTarget | null>(null)
 
   // 一覧をサーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書き換える。
-  const load = useCallback(() => {
-    currentRef.current?.abort()
-    const controller = new AbortController()
-    currentRef.current = controller
-    fetchInvites(workspaceId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) {
-          return
+  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
+    fetchInvites(workspaceId, signal)
+      .then((result): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         if (result.ok) {
           const received = readClock()
           loadedRef.current = true
           setNow(received)
           setList({ status: 'ready', rows: result.data.map((invite) => ({ invite, received })) })
-          return
+          return 'ok'
         }
         if (result.error.kind === 'http' && result.error.code === 'not_found') {
           // もうオーナーでない・メンバーでない。設定の画面ごと「見つかりません」にする。
           onNotFound()
-          return
+          return 'stop'
         }
         // 読めなかった。前に読めた一覧があれば、それを出し続ける（通信が少し切れただけで、一覧を消さない）。
         // まだ 1 回も読めていないときだけ、「読めなかった」にする（「0 個」とは出さない）。
         // ログインが切れていた・人が変わっていたときは、通信のせいにしない。
         const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure }))
+        // 前に読めていれば、間を空けて聞き直す（Q-586 と同じ）。
+        return rereadOutcome(loadedRef.current, result.error)
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
+      .catch((): ReadOutcome => {
+        if (signal.aborted) {
+          return 'stop'
         }
-        currentRef.current = null
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
+        return loadedRef.current ? 'retry' : 'stop'
       })
-  }, [workspaceId, onNotFound])
+  // いつ読むか（つなぎ直しではずらす・1 本ずつ・聞き直し・片づけ）は、共通の部品が持つ（L-93）。
+  const reader = useSpreadReader({ part: 'invites', read })
+  // 待たずに今読む。前の読みは捨てる（遅い古い答えが、あとから届いて、新しい答えを上書きしないように）。
+  const load = useCallback(() => {
+    void reader.now()
+  }, [reader])
 
   // 最初に 1 回読む。
   useEffect(() => {
     load()
-    return () => {
-      currentRef.current?.abort()
-      currentRef.current = null
-    }
   }, [load])
+
+  // つながった・つなぎ直した（resync）：切れていた間の分を読み直す（U-04）。
+  const { subscribe } = useRealtime()
+  useEffect(
+    () =>
+      subscribe((event) => {
+        if (event.type === 'resync') {
+          reader.soon(isReconnect(event))
+        }
+      }),
+    [subscribe, reader],
+  )
 
   // このタブに戻ってきたときに、後ろで読み直す（ほかのタブで作った・無効にしたリンクを、一覧に合わせる）。
   // 一覧が「読めなかった」のまま止まっているときも、ここで読み直される。
@@ -677,7 +685,7 @@ function InviteSection({
   // まだ 1 回も一覧を読めていないとき（読み込み中・読めなかった）も、聞き直す。
   // そのときは、結果を当てはめる一覧がないので、聞き直さないと、作ったリンクが画面に出ないままになる。
   function reloadIfLoading() {
-    if (currentRef.current !== null || !loadedRef.current) {
+    if (reader.busy || !loadedRef.current) {
       load()
     }
   }

@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
+import { AppRouter } from './AppRouter.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
 import { json, loggedIn, notLoggedIn, pending, returnToTab, simulateLogoutInOtherTab, stubServer, type Handler } from './test/helpers.tsx'
@@ -72,7 +73,7 @@ function mount(path: string) {
     ),
     { initialEntries: [{ pathname, search: '', hash, key: `more-${++keySeq}` }] },
   )
-  return render(<RouterProvider router={router} />)
+  return render(<AppRouter router={router} />)
 }
 
 const hashNow = () => decodeURIComponent(router.state.location.hash)
@@ -307,15 +308,16 @@ async function openAsFreshDocument(row: Row, path: string, navigationType: 'relo
     value: (type: string) => (type === 'navigation' ? [{ type: navigationType }] : []),
   })
   vi.resetModules()
-  const { createMemoryRouter: freshCreate, RouterProvider: FreshProvider } = await import('react-router')
+  const { createMemoryRouter: freshCreate } = await import('react-router')
   const { default: FreshApp } = await import('./App.tsx')
+  const { AppRouter: FreshRouter } = await import('./AppRouter.tsx')
   const { appRoutes: freshRoutes } = await import('./appRoutes.tsx')
   const hashAt = path.indexOf('#')
   const pathname = hashAt < 0 ? path : path.slice(0, hashAt)
   const hash = hashAt < 0 ? '' : path.slice(hashAt)
   const r = freshCreate(freshRoutes(<FreshApp />), { initialEntries: [{ pathname, search: '', hash, key: `fresh-${++keySeq}` }] })
   router = r as unknown as typeof router
-  render(<FreshProvider router={r} />)
+  render(<FreshRouter router={r} />)
   await screen.findByRole('heading', { level: 1 })
   await quiet(80)
 }
