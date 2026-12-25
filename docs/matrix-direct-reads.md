@@ -1,4 +1,4 @@
-# 共通の部品に載せた 6 つの読みの表（L-93・Q-657〜Q-669）
+# 共通の部品に載せた 6 つの読みの表（L-93・Q-657〜Q-670）
 
 テスト：`web/src/directReads.reconnect.test.tsx`（部品 × 場面）、`latestReads.reconnect.test.tsx`（最新のメッセージへ）、`closedThreads.reconnect.test.tsx`（閉じたスレッドの親）、`directScenes.reconnect.test.tsx`・`directMentions.reconnect.test.tsx`・`lib/sentJumps.reconnect.test.ts`・`lib/jumpTrack.reconnect.test.ts`（部品ごとの場面）。テストの名前の終わりが、表のマスの番号。文中の「試作」は、製品に入れる前に同じテストを流した写し。
 
@@ -438,6 +438,8 @@ Z7〜Z10 は、作ったあとのレビューで見つかり、ユーザーが�
 | Z22 | 「最新のメッセージへ」→ すぐ「閉じる」の間に最新が届く（L43） | 押したのに途中へ戻る | 前から |
 | Z23 | スレッドを開いた瞬間に最新が届く（L44） | アドレスは途中、画面は最新のまま残る | 今回 |
 | Z24 | 「戻る」の瞬間に「閉じる」・別のスレッド（L45） | 戻りすぎる・戻った先の 1 件がつぶれる | 前から |
+
+L45 で守るのは、ルーターが戻ったあと（描き直しの前）の「閉じる」。ブラウザが戻り終わる前の「閉じる」は、まだ 2 つ戻る。L-98 で直す（Q-670）。
 
 ## 段 5：続けて起きる順番
 
