@@ -34,7 +34,9 @@ func TestDefaultDurations(t *testing.T) {
 		{"ping の間隔（定数）", defaultPingInterval, 10 * time.Second},
 		{"札の確かめの間隔（定数）", defaultSessionCheckInterval, time.Minute},
 		{"検索の打ち切り（定数）", defaultSearchTimeout, 5 * time.Second},
-		{"線に 1 つ書く・Ping の返事を待つ長さ", wsWriteTimeout, 10 * time.Second},
+		{"線に 1 つ書くのを待つ長さ", wsWriteTimeout, 4 * time.Second},
+		{"Ping の返事を待つ長さ", wsPongTimeout, 10 * time.Second},
+		{"線を閉じ終わるのを待つ長さ", wsCloseTimeout, 4 * time.Second},
 		{"線の札を確かめ直す長さ", wsQueryTimeout, 3 * time.Second},
 		{"生きているかの確かめで DB を待つ長さ", healthTimeout, 2 * time.Second},
 	} {
