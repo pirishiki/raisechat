@@ -749,7 +749,7 @@ export function createKeepView(deps: KeepViewDeps) {
     noteOwnMove()
     // 動かしたあとの場所を、新しい「見ている所」として覚え直す（L-114）。動かす前の場所のままだと、
     // 次に中身が縮んで端に寄せられた時に、動かす前の場所へ戻してしまう。
-    // 枠が隠れている間（スマホの幅でスレッドを開いている、など）は覚え直さない：どこも 0 に見え、出た時に飛ぶため。
+    // 枠が隠れている間（スレッドだけを出している、など）は覚え直さない：どこも 0 に見え、出た時に飛ぶため。
     if (rec !== null && rec.part !== null && frame.clientHeight !== 0) {
       const arrived = rec.arrived || (moved && !rec.kept)
       remember(rec.part.el, rec.kept)

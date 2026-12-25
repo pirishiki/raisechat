@@ -748,13 +748,13 @@ button.secondary {
   border-top: 1px solid var(--line);
 }
 
-/* スマホの幅では、会話の列の代わりに出す（Q-118）。列の幅いっぱいに使う。
+/* 1100px より狭い窓では、会話の列の代わりに出す（画面設計書 4.13。幅の決まりの本体は lib/narrow.ts の THREAD_ALONE_QUERY）。列の幅いっぱいに使う。
    会話の列は hidden で隠す（.ws-main の display: flex が hidden に勝たないように、ここで消す）。 */
 .ws-main[hidden] {
   display: none;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 1099px) {
   .ws-thread {
     flex: 1;
     border-left: none;
@@ -1418,7 +1418,7 @@ button.secondary {
   margin-top: 4px;
 }
 
-/* 知らせの丸の場所（丸の列）を空ける。欄が細いとき（スレッドを開いた、幅 768〜980px ほどの会話の列）は、
+/* 知らせの丸の場所（丸の列）を空ける。欄が細いとき（スマホの幅と、スレッドだけを出す時の細い窓）は、
    空ける幅を減らして、欄をつぶさない。 */
 .msg-edit,
 .reactions-box,
