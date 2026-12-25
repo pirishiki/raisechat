@@ -57,6 +57,17 @@ export function fromTop(frame: HTMLElement): number {
   return frame.scrollHeight - frame.clientHeight + frame.scrollTop
 }
 
+// 動ける長さ（中身の高さ − 枠の高さ）。
+export function rangeOf(frame: HTMLElement): number {
+  return frame.scrollHeight - frame.clientHeight
+}
+
+// その位置が、今の中身と枠の高さではもう取れない（範囲の外の）位置か。取れなくなった時、ブラウザーは一番上の端へ寄せる。
+// 高さは整数に丸めて返るので、本当は端にいても、丸めの分だけ外に見えることがある。その分は、外と数えない。
+export function outOfRange(frame: HTMLElement, st: number): boolean {
+  return rangeOf(frame) + st < -TOP_ROUND_PX
+}
+
 export function atBottom(frame: HTMLElement): boolean {
   return fromBottom(frame) <= AT_BOTTOM_PX
 }
@@ -219,23 +230,38 @@ export function pickPart(frame: HTMLElement, body: HTMLElement): Element | null 
 //   本文と編集の欄は、上の余白がちがうので、別の役にする。「削除されました」の行には頭が付かないので、行の上の端で足りる。
 const POINTS = [
   { role: '.msg-meta', edge: 'bottom' },
-  { role: '.msg-body', edge: 'top' },
   { role: '.msg-edit', edge: 'top' },
+  { role: '.msg-body', edge: 'top' },
   { role: '', edge: 'top' },
 ] as const
-export type Point = (typeof POINTS)[number] & { dist: number }
+type Spot = { role: string; edge: 'top' | 'bottom' }
+export type Point = Spot & { dist: number }
+// 行の中の文（編集中なら、編集の欄）と、その始まり・終わりの点（L-116）。
+export const TEXT = '.msg-edit, .msg-body'
+export const TEXT_START: Spot[] = [{ role: '.msg-edit', edge: 'top' }, { role: '.msg-body', edge: 'top' }]
+export const TEXT_END: Spot[] = [{ role: '.msg-body', edge: 'bottom' }]
 
 // その点の、枠の上の端からの距離。その役の物が今なければ null。
 // 要素は覚えず、計るたびに役の名前で引く：本文は書きかわるたびに別の要素に作り直され（MessageBody の key）、
 // 反対に、React が同じ要素を別の役（名前の行 → 「削除されました」）に使い回すこともあるため。
-function distOf(frame: HTMLElement, el: Element, { role, edge }: (typeof POINTS)[number]): number | null {
+function distOf(frame: HTMLElement, el: Element, { role, edge }: Spot): number | null {
   const node = role === '' ? el : el.querySelector(role)
-  return node === null ? null : node.getBoundingClientRect()[edge] - frame.getBoundingClientRect().top
+  if (node !== null) {
+    return node.getBoundingClientRect()[edge] - frame.getBoundingClientRect().top
+  }
+  // 編集中の行には本文がない。代わりに、本文が出るはずの所を計る（L-116）：始まりは欄の上の余白の上の端、終わりは欄の下の端。
+  // これがないと、保存した時に名前の行も同時に消えた時、頭の分だけ動く行の上の端でしか計れない。
+  const field = role === '.msg-body' ? el.querySelector('.msg-edit') : null
+  if (field === null) {
+    return null
+  }
+  const margin = edge === 'top' ? parseFloat(getComputedStyle(field).marginTop) || 0 : 0
+  return field.getBoundingClientRect()[edge] - margin - frame.getBoundingClientRect().top
 }
 
-// その要素にある点を、全部計って覚える。
-export function pointsOf(frame: HTMLElement, el: Element): Point[] {
-  return POINTS.flatMap((p) => {
+// その要素にある点（spots を渡せば、その点だけ）を、全部計って覚える。
+export function pointsOf(frame: HTMLElement, el: Element, spots: readonly Spot[] = POINTS): Point[] {
+  return spots.flatMap((p) => {
     const dist = distOf(frame, el, p)
     return dist === null ? [] : [{ ...p, dist }]
   })

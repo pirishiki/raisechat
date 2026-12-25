@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { readMessageDraft } from './lib/messageDrafts.ts'
@@ -207,24 +207,20 @@ describe.each(STATES)('2.1 返事 × %s', (state) => {
 })
 
 describe('2.1 返事のあとのフォーカス（R6）', () => {
-  it.each(['S1', 'S3'] as const)('%s：入力欄で打っている間は、成功でも消されていたでも、取り上げない（O4）', async (state) => {
+  it.each((['S1', 'S3'] as const).flatMap((state) => (['ok', 'deleted'] as const).map((kind) => ({ state, kind }))))('$state・$kind：入力欄で打っている間は、成功でも消されていたでも、取り上げない（O4）', async ({ state, kind }) => {
     const user = userEvent.setup()
-    for (const kind of ['ok', 'deleted']) {
-      const w = await open()
-      const release = await save(user, w)
-      await moveTo(state, user, w)
-      await user.click(composer())
-      await user.keyboard('次の')
-      if (kind === 'deleted') {
-        w.base.deleteExt(20)
-      }
-      release()
-      await waitFor(() => expect(draft().edit ?? null).toBeNull())
-      await settle()
-      expect(composer()).toHaveFocus()
-      sessionStorage.clear()
-      cleanup()
+    const w = await open()
+    const release = await save(user, w)
+    await moveTo(state, user, w)
+    await user.click(composer())
+    await user.keyboard('次の')
+    if (kind === 'deleted') {
+      w.base.deleteExt(20)
     }
+    release()
+    await waitFor(() => expect(draft().edit ?? null).toBeNull())
+    await settle()
+    expect(composer()).toHaveFocus()
   })
 
   it.each(['S1', 'S3'] as const)('%s：欄の中にいたら、成功は「編集」へ', async (state) => {
@@ -261,29 +257,25 @@ async function openLookupFailed(w: ReturnType<typeof makeJumpWorld>) {
 }
 
 describe('「読み込めませんでした」の枠にいるときの返事（R6）', () => {
-  it('成功：枠が消え、会話の名前へ。消されていた：知らせの枠へ。失敗：枠のまま、理由が出る', async () => {
-    for (const kind of ['ok', 'deleted', 'failed']) {
-      const user = userEvent.setup()
-      const w = await open()
-      const release = await save(user, w, kind === 'failed' ? server500 : undefined)
-      const button = await openLookupFailed(w)
-      button.focus()
-      if (kind === 'deleted') {
-        w.base.deleteExt(20)
-      }
-      release()
-      await waitFor(() => expect(isEditSaving(1, 20)).toBe(false))
-      await settle()
-      if (kind === 'ok') {
-        expect(screen.getByRole('heading', { name: '# general' })).toHaveFocus()
-      } else if (kind === 'deleted') {
-        expect(screen.getByText(LOST)).toHaveFocus()
-      } else {
-        expect(button).toHaveFocus()
-        expect(screen.getByText('保存できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
-      }
-      cleanup()
-      sessionStorage.clear()
+  it.each(['ok', 'deleted', 'failed'])('%s：成功なら枠が消え、会話の名前へ。消されていたら知らせの枠へ。失敗なら枠のまま、理由が出る', async (kind) => {
+    const user = userEvent.setup()
+    const w = await open()
+    const release = await save(user, w, kind === 'failed' ? server500 : undefined)
+    const button = await openLookupFailed(w)
+    button.focus()
+    if (kind === 'deleted') {
+      w.base.deleteExt(20)
+    }
+    release()
+    await waitFor(() => expect(isEditSaving(1, 20)).toBe(false))
+    await settle()
+    if (kind === 'ok') {
+      expect(screen.getByRole('heading', { name: '# general' })).toHaveFocus()
+    } else if (kind === 'deleted') {
+      expect(screen.getByText(LOST)).toHaveFocus()
+    } else {
+      expect(button).toHaveFocus()
+      expect(screen.getByText('保存できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
     }
   })
 })
@@ -523,32 +515,29 @@ describe('2.2 待つ間の人の操作', () => {
 })
 
 describe('2.3 待つ間のほかの人・ログイン', () => {
-  it.each(['S1', 'S3', 'S2'] as const)(
-    '%s：消されたと知ったら、すぐ知らせの枠へ。別のメッセージの編集を始められ、遅れた返事で消えない（O2）',
-    async (state) => {
-      const answers: (Handler | undefined)[] = [undefined, networkDown, () => json(200, { nani: 1 })]
-      for (const answer of answers) {
-        const user = userEvent.setup()
-        const w = await open()
-        const release = await save(user, w, answer)
-        await moveTo(state, user, w)
-        w.base.deleteExt(20)
-        push(changedNotice(1))
-        await waitFor(() => expect(readonlyBoxWith(MINE)).toBeDefined())
-        const other = state === 'S2' ? 119 : 21
-        const input = await startEdit(user, mainRow(other))
-        fireEvent.change(input, { target: { value: 'べつの直し' } })
-        release()
-        await settle()
-        expect(box(mainRow(other))).toHaveValue('べつの直し')
-        expect(within(mainRow(other)).queryByRole('alert')).toBeNull()
-        expect(box(mainRow(other))).toHaveFocus()
-        expect(draft().edit).toMatchObject({ messageId: other, body: 'べつの直し' })
-        expect(screen.getAllByText(LOST)).toHaveLength(1)
-        expect(screen.queryByText(AWAY)).toBeNull()
-        cleanup()
-        sessionStorage.clear()
-      }
+  // 返事の 3 つの形（成功・通信の失敗・読めない返事）を、1 つずつのテストにする（まとめると、時間の上限に近づく）。
+  const answers: [string, Handler | undefined][] = [['成功', undefined], ['通信の失敗', networkDown], ['読めない返事', () => json(200, { nani: 1 })]]
+  it.each((['S1', 'S2', 'S3'] as const).flatMap((state) => answers.map(([name, answer]) => ({ state, name, answer }))))(
+    '$state・$name：消されたと知ったら、すぐ知らせの枠へ。別のメッセージの編集を始められ、遅れた返事で消えない（O2）',
+    async ({ state, answer }) => {
+      const user = userEvent.setup()
+      const w = await open()
+      const release = await save(user, w, answer)
+      await moveTo(state, user, w)
+      w.base.deleteExt(20)
+      push(changedNotice(1))
+      await waitFor(() => expect(readonlyBoxWith(MINE)).toBeDefined())
+      const other = state === 'S2' ? 119 : 21
+      const input = await startEdit(user, mainRow(other))
+      fireEvent.change(input, { target: { value: 'べつの直し' } })
+      release()
+      await settle()
+      expect(box(mainRow(other))).toHaveValue('べつの直し')
+      expect(within(mainRow(other)).queryByRole('alert')).toBeNull()
+      expect(box(mainRow(other))).toHaveFocus()
+      expect(draft().edit).toMatchObject({ messageId: other, body: 'べつの直し' })
+      expect(screen.getAllByText(LOST)).toHaveLength(1)
+      expect(screen.queryByText(AWAY)).toBeNull()
     },
   )
 
