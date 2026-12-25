@@ -120,6 +120,11 @@ import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, moveByWheel, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
 
+// 隠している所（cut より後ろ）に、自分の行（削除済みでない）があるか。あれば隠すのをやめて全部描く（Q-488）。
+function hidesOwn(list: Message[], cut: number, userId: number): boolean {
+  return list.some((m) => !m.deleted && m.userId === userId && m.seq > cut)
+}
+
 // 一覧の最後の seq（削除済みの行もふくむ。0 件なら 0）。K10 の cut に使う（fixlist 2）。
 function maxSeq(list: Message[]): number {
   let max = 0
@@ -1571,9 +1576,14 @@ export function MessagePane({
   // 描く行（K10）：cut があれば seq ≤ cut の行だけ（一覧の先頭からの続き）。画面に関わる値（日付の線・続けての名前・
   // 未読の線・届いたかの見分け・消したあとのフォーカスの行き先）はここから作る。データの同期（取り直しの番号・既読の候補・
   // 編集の対象を探す）は一覧（messages）から（fixlist 8）。
+  // 自分の行が隠れる所に届いたら、cut が進む（描いたあと）のを待たずに、この描き直しで描く（L-116）。
+  // 待つと、薄いメッセージだけが先に消えた描き直しが 1 回はさまり、中身が縮んで、読んでいる所が一番下へ飛ぶ。
   const shownMessages = useMemo(
-    () => (messages === null || cutState === null ? messages : messages.filter((m) => m.seq <= cutState)),
-    [messages, cutState],
+    () =>
+      messages === null || cutState === null || hidesOwn(messages, cutState, user.id)
+        ? messages
+        : messages.filter((m) => m.seq <= cutState),
+    [messages, cutState, user.id],
   )
   const shownRef = useRef<Message[] | null>(shownMessages)
   useLayoutEffect(() => {
@@ -3206,7 +3216,7 @@ export function MessagePane({
     } else if (gen !== prevListGenRef.current) {
       // 隠す間に一覧を丸ごと入れかえた：新しい一覧は全部描く（N34）。
       next = maxSeq(list)
-    } else if (list.some((m) => !m.deleted && m.userId === user.id && m.seq > cut)) {
+    } else if (hidesOwn(list, cut, user.id)) {
       // 隠している後ろに自分の行が来た：隠すのをやめて全部描く（Q-488。自分の文が見えないのは、黙って消えるのと同じ）。
       next = maxSeq(list)
     }
@@ -3496,6 +3506,8 @@ export function MessagePane({
       <li
         key="outbox"
         className="msg msg-head msg-pending"
+        // 送れると、同じ合言葉の本物の行に替わる。見ている所を保つしくみ（keepView）が、2 つを結びつけるのに使う（L-116）。
+        data-client-key={shownOutbox.clientKey}
         aria-label={shownOutbox.status === 'sending' ? '送信中のメッセージ' : '送れなかったメッセージ'}
       >
         <div className="msg-row">
@@ -3829,6 +3841,7 @@ export function MessagePane({
           key={message.id}
           className={className}
           data-msg-id={message.id}
+          data-client-key={message.clientKey}
           data-highlight={highlightId === message.id ? 'true' : undefined}
           tabIndex={-1}
         >
@@ -3848,6 +3861,7 @@ export function MessagePane({
       key={message.id}
       className={className}
       data-msg-id={message.id}
+      data-client-key={message.clientKey}
       data-highlight={highlightId === message.id ? 'true' : undefined}
       // tabIndex -1：プログラムからだけフォーカスを移せる（消したあとの行き先・検索の結果から移った先）。
       tabIndex={-1}
