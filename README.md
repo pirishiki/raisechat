@@ -302,7 +302,7 @@ Redis が止まっている間は、新しいログインができない（画�
 | 札の確かめ直し | 1 分ごと | `server/internal/httpapi/realtime.go` の `defaultSessionCheckInterval` |
 | 1 本の線にためておける知らせ | 64 | `server/internal/realtime/hub.go` の `BufferSize` |
 | 閉じる番号 | 4401（ログインしていない）・4409（人が違う）・1001（サーバーを止める）・1013（受け取りが遅い）・1008（決まりを破った）・1002（WebSocket の決まりに反する形。部品が書く）・1011（サーバーの中の失敗。札を確かめられなかった） | `server/internal/httpapi/realtime.go` |
-| 線を待つ長さ | 1 つ書く：4 秒。「聞こえる？」の返事：10 秒。閉じ始めてから終わるまで：4 秒 | `server/internal/httpapi/realtime.go` の `wsWriteTimeout`・`wsPongTimeout`・`wsCloseTimeout` |
+| 線を待つ長さ | 1 つ書く：4 秒。「聞こえる？」の返事：10 秒。閉じ始めてから終わるまで：4 秒 | `server/internal/httpapi/realtime.go` の `wsWriteTimeout`・`wsPongTimeout`・`wsCloseTimeout`（返事を待つ長さは、テストだけ `Options.PongTimeout` で変える） |
 
 公開するときは、入り口の仕組み（リバースプロキシ）が、つなぎっぱなしの通信を通す設定になっているかと、宛先（Host）を書き換えずにサーバーへ渡しているかを確かめる（要件定義書の L-03・L-10）。宛先を書き換えると、サーバーは送り元（Origin）と合わないと見て、正しい画面からの線も全部 403 で断る。
 

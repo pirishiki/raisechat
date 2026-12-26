@@ -804,18 +804,15 @@ func TestWSCloseEdge(t *testing.T) {
 		want  int
 	}{"B17": {"E11", 1001}, "B18": {"E10", 4401}, "B19": {"E2", 1008}} {
 		run(id, func(t *testing.T) {
-			e := env(t, Options{PingInterval: 20 * time.Millisecond})
+			// 返事を待つ長さを、見切り（60 秒）の 10 倍にする。待ち切ってから書く作りは、下の waitFor の見切りで落ちる。
+			// 気づくまでの時間は測らない（正しい作りでも、PC が混むと長くなる。要件定義書の Q-686）。
+			e := env(t, Options{PingInterval: 20 * time.Millisecond, PongTimeout: 10 * testwait.GiveUp})
 			l, _ := wcSetup(t, e, "S5", "")
 			l.mu.Lock()
 			l.answer = false
 			l.mu.Unlock()
-			start := time.Now()
 			wcFire(t, e, l, ev.event)
 			l.waitFor(t, "閉じる番号", func() bool { return l.hasOp(8) })
-			// 返事を待ち切ってから書く作りは、10 秒かかる。すぐ気づく作りは数ミリ秒。線は、その半分。
-			if took := time.Since(start); took > wsPongTimeout/2 {
-				t.Errorf("番号が届くまで %v。返事を待つ間、気づいていません", took)
-			}
 			l.wantEnd(t, e.hub, ev.want)
 		})
 	}

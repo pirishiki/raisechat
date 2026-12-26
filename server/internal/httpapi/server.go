@@ -30,6 +30,9 @@ type Options struct {
 	CookieSecure bool
 	// PingInterval は、つなぎっぱなしの線に「聞こえる？」を送る間隔。0 なら 10 秒。
 	PingInterval time.Duration
+	// PongTimeout は、「聞こえる？」の返事を待つ長さ。0 なら 10 秒。本番は書かない
+	// （テストが、待ち切る作りを本物の時計の線なしで見分けるために長くする。要件定義書の Q-686）。
+	PongTimeout time.Duration
 	// SessionCheckInterval は、つないだままの線の札が、まだ使えるかを確かめる間隔。0 なら 1 分。
 	SessionCheckInterval time.Duration
 	// SearchTimeout は、検索を打ち切るまでの長さ（F-19「時間がかかりすぎたとき」）。0 なら 5 秒。
@@ -47,6 +50,9 @@ type Options struct {
 func (o Options) withDefaults() Options {
 	if o.PingInterval <= 0 {
 		o.PingInterval = defaultPingInterval
+	}
+	if o.PongTimeout <= 0 {
+		o.PongTimeout = wsPongTimeout
 	}
 	if o.SessionCheckInterval <= 0 {
 		o.SessionCheckInterval = defaultSessionCheckInterval
@@ -72,6 +78,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 		messages:             messageService,
 		channels:             channelService,
 		pingInterval:         opts.PingInterval,
+		pongTimeout:          opts.PongTimeout,
 		sessionCheckInterval: opts.SessionCheckInterval,
 	}
 	msg := &messageHandlers{auth: a, service: messageService, realtime: rt}

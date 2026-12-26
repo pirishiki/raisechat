@@ -32,6 +32,9 @@ func TestOpen(t *testing.T) {
 		if opts.DialTimeout != commandTimeout || opts.ReadTimeout != commandTimeout || opts.WriteTimeout != commandTimeout {
 			t.Errorf("待つ長さ = %v・%v・%v（ほしいのは %v）", opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, commandTimeout)
 		}
+		if !opts.ContextTimeoutEnabled {
+			t.Error("頼みに付けた期限（ctx）が効かない設定です")
+		}
 		if opts.MaxRetries != 1 {
 			t.Errorf("やり直しの回数 = %d（ほしいのは 1）", opts.MaxRetries)
 		}
