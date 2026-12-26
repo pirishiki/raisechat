@@ -1485,7 +1485,7 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
   })
 })
 
-describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書く（U-01・Q-671）', () => {
+describe('履歴を戻るのは、共通の部品 lib/stepBack.ts と lib/moveOrder.ts だけで書く（U-01・Q-671）', () => {
   // なぜ：「今から数えて 1 つ戻る」は、ブラウザの「戻る」と重なると足し算になり、2 つ戻る（L-98。画面ごとに書いた 5 か所で起きた）。
   // 行き先の 1 件を名指しする useStepBack()・moveToEntry() を使う。
   // 途中で行を替えた書き方も拾えるように、行ごとでなく全文で見る。
@@ -1502,11 +1502,16 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書�
   ]
   const stepsOf = (text: string) => STEPS.flatMap((re) => [...codeOnly(text).matchAll(re)].map((m) => m[0].trim()))
 
-  it('stepBack.ts の中の、戻る書き方を拾えている（検査の検査）', () => {
-    const own = Object.entries(all).filter(([path]) => /(?:^|\/)stepBack\.ts$/.test(path))
-    expect(own).toHaveLength(1)
-    // 名指し（traverseTo）と、名指しできない古いブラウザーの navigate(-1)・navigate(to.idx - here.idx)。
-    expect(stepsOf(own[0][1])).toHaveLength(3)
+  const OWN = /(?:^|\/)(?:stepBack|moveOrder)\.ts$/
+
+  it('stepBack.ts と moveOrder.ts の中の、戻る書き方を拾えている（検査の検査）', () => {
+    const own = Object.entries(all).filter(([path]) => OWN.test(path))
+    const stepsIn = (name: string) => own.filter(([path]) => path.endsWith(name)).flatMap(([, text]) => stepsOf(text))
+    expect(own).toHaveLength(2)
+    // 名指しできない古いブラウザーの navigate(-1)・navigate(to.idx - here.idx)。
+    expect(stepsIn('stepBack.ts')).toHaveLength(2)
+    // 名指し（traverseTo）・移った 1 件へ数で帰す history.go・場所を足し直す navigate(createPath(…))・待たせた移動を行う navigate(target …)。
+    expect(stepsIn('moveOrder.ts')).toHaveLength(4)
     for (const bad of [
       'navigate(-1)',
       'void navigate( -2 )',
@@ -1535,9 +1540,18 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書�
 
   it('ほかの画面のコードに、履歴を戻る書き方がない', () => {
     const found = Object.entries(all)
-      .filter(([path]) => !/(?:^|\/)stepBack\.ts$/.test(path))
+      .filter(([path]) => !OWN.test(path))
       .flatMap(([path, text]) => stepsOf(text).map((step) => `${path}: ${step}`))
     expect(found, 'lib/stepBack.ts の useStepBack() か moveToEntry() を使う').toEqual([])
+  })
+
+  it('ルーターは lib/moveOrder.ts の createAppRouter() で作り、main.tsx がそれを使う（L-126・L-127）', () => {
+    // なぜ：移動の順番は、ここで包んだ navigate が守る。ほかで作ったルーターは、「戻る」の途中の移動で画面とアドレスがずれる。
+    const makers = Object.entries(all).filter(([, text]) => /\bcreate(?:Browser|Hash|Memory)Router\b|<(?:Browser|Hash|Memory)Router\b/.test(codeOnly(text))).map(([path]) => path)
+    expect(makers).toHaveLength(1)
+    expect(makers[0]).toMatch(/moveOrder\.ts$/)
+    const main = Object.entries(all).find(([path]) => /(?:^|\/)main\.tsx$/.test(path))?.[1] ?? ''
+    expect(codeOnly(main)).toMatch(/const router = createAppRouter\(/)
   })
 
   it('useNavigate() の受け取り名は navigate だけ（名前を変えると、上の検査をすり抜ける）', () => {

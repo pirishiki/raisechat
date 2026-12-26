@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lastSocket } from './test/fakeWebSocket.ts'
-import { currentLocation, json } from './test/helpers.tsx'
+import { currentLocation, json, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { closeBrowserApp, installBrowser, openBrowserApp, quiet, resetBrowser, type BrowserRouter, type FakeBrowser } from './test/browserHistory.tsx'
 import { connect, installViewport, makeMobileWorld, setupMobileSuite, type MobileOptions, type MobileWorld, type Viewport } from './test/mobileWorld.tsx'
 
@@ -140,7 +140,7 @@ const E: Record<string, Happening> = {
     post: (p) => { const l = p.r.state.location; void p.r.navigate({ pathname: l.pathname, search: l.search }, { replace: true, state: l.state as unknown }) },
     want: own,
   },
-  E9: { name: '押した直後に、ほかの会話へ移る', post: (p) => void p.r.navigate(O), want: (s) => (s.mark ? [one(s), next] : [next]) },
+  E9: { name: '押した直後に、ほかの会話へ移る', post: (p) => void p.r.navigate(O), want: () => [next] },
   E10: { name: '古いブラウザーで、押すだけ', old: true, want: own },
   E11: { name: '古いブラウザーで、「戻る」と重ねる', old: true, pre: back, want: (s) => (s.mark ? [one(s), two(s)] : [one(s), swap(s)]) },
 }
@@ -1277,6 +1277,347 @@ describe('表 2：単独の場面', () => {
   }
 })
 
+describe('表 4：履歴が動いている途中に、アプリが移る（L-126・L-127）', () => {
+  // 履歴を止めて、戻る途中を長くする。
+  // 移った先へ帰す動き（2 つ目の名指し）を頼んだ所で止める。
+  const holdWhenHoming = (p: Page) => {
+    const native = window.navigation.traverseTo.bind(window.navigation)
+    let n = 0
+    Object.assign(window.navigation, { traverseTo: (key: string) => { n += 1; if (n === 2) { p.b.hold() } return native(key) } })
+  }
+  // 画面は移った先のまま、アドレスだけが 1 つ前にある。
+  const expectHoming = (p: Page) => expect([window.location.pathname + window.location.search, p.r.state.location.pathname]).toEqual([C, D])
+  const slowly = async (p: Page, f: () => void | Promise<void>) => { p.b.hold(); await f(); await wait(60); p.b.release(); await quiet(p.b) }
+  const addressFits = () => waitFor(() => expect(currentLocation()).toBe(window.location.pathname + window.location.search))
+
+  it('N1：「閉じる」の途中に左の列の会話を押すと、その会話が開き、「戻る」で押す前の画面（スレッド）に戻る', async () => {
+    const p = await S.S1!.setup()
+    const [button, to] = [await closeButton(), await find(`a[href="${O}"]`)]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.click(to) })
+    await until(O)
+    await addressFits()
+    expect(p.b.urls).toEqual([G, C, `${C}?thread=2`, O])
+    act(() => back())
+    await quiet(p.b)
+    await until(`${C}?thread=2`)
+  })
+  it('N2：「閉じる」の途中に、左の列の会話を続けて 2 つ押すと、後に押した会話が開く', async () => {
+    const p = await S.S1!.setup()
+    const [button, one1, two2] = [await closeButton(), await find(`a[href="${O}"]`), await find(`a[href="${D}"]`)]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.click(one1); fireEvent.click(two2) })
+    await until(D)
+    await addressFits()
+  })
+  it('N3：「作る」の返事を待つ間に「戻る」を押し、戻り終わる前に返事が届くと、作った先が開く', async () => {
+    const p = await S.S7!.setup()
+    let release = () => {}
+    const gate = new Promise<void>((ok) => { release = ok })
+    p.mw.w.overrides['POST /api/workspaces'] = async () => { await gate; return json(201, { workspace: { id: 3, name: 'つくる', icon_url: null }, general_conversation_id: 7, replayed: false }) }
+    fireEvent.change(document.querySelector('form input')!, { target: { value: 'つくる' } })
+    fireEvent.submit(document.querySelector('form')!)
+    await wait(30)
+    const link1 = await backLink()
+    await slowly(p, async () => { fireEvent.click(link1); await act(async () => { release(); await gate }) })
+    await until(G)
+    await addressFits()
+    expect(p.b.urls).toEqual([G, C, '/workspaces/new', G])
+  })
+  const logout = () => simulateLogoutInOtherTab(1)
+  it('N4：止めた「戻る」を戻している途中に、ほかのタブでログアウトすると、ログインの画面とアドレスが合い、履歴の 1 つ前は残る', async () => {
+    const p = await dirty()
+    onPop(() => { p.b.hold(); logout() })
+    act(() => back())
+    await wait(60)
+    p.b.release()
+    await quiet(p.b)
+    await screen.findByRole('button', { name: 'ログイン' })
+    await until('/login')
+    await addressFits()
+    expect(p.b.urls).toEqual([G, C, '/login'])
+  })
+  it('N5：止めた「戻る」を戻している途中に、ログインが切れると、ログインの画面とアドレスが合う', async () => {
+    const p = await dirty()
+    p.mw.w.overrides['GET /api/me'] = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
+    p.mw.w.overrides['GET /api/workspaces'] = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
+    onPop(() => { p.b.hold(); window.dispatchEvent(new Event('focus')); pushEvent({ type: 'workspaces' }) })
+    act(() => back())
+    await wait(200)
+    p.b.release()
+    await quiet(p.b)
+    await waitFor(() => expect(window.location.pathname).toBe('/login'))
+    expect(currentLocation().split('?')[0]).toBe('/login')
+    expect(p.b.urls.slice(0, 2)).toEqual([G, C])
+  })
+  it('N6：「戻る」が 2 つ重なって戻している途中に、ほかのタブでログアウトすると、ログインの画面とアドレスが合う', async () => {
+    const p = await dirty()
+    onSecondPop(logout)
+    act(() => { back(); back() })
+    await wait(1200)
+    await quiet(p.b)
+    await screen.findByRole('button', { name: 'ログイン' })
+    expect(window.location.pathname).toBe('/login')
+    await until('/login')
+  })
+  it('N7：「戻る」が 2 つ重なって戻している途中にリンクを押すと、確かめが出て、入力は残り、「移る」でリンクの先か 1 つ前に着く', async () => {
+    const p = await dirty()
+    onSecondPop(() => void p.r.navigate('/workspaces/new'))
+    act(() => { back(); back() })
+    await box()
+    await quiet(p.b)
+    await stays()
+    await wait()
+    await leaveBox(p)
+    expect([C, '/workspaces/new']).toContain(window.location.pathname)
+    await addressFits()
+  })
+  it('N26：「戻る」が 2 つ重なって戻している途中にリンクが待っていて、先に「移る」を押しても、押しっぱなしのまま残らず、どちらかの先に着く', async () => {
+    const p = await dirty()
+    onSecondPop(() => { p.b.hold(); void p.r.navigate('/workspaces/new') })
+    act(() => { back(); back() })
+    await box()
+    fireEvent.click(await screen.findByRole('button', { name: '移る' }))
+    // まだ戻している途中（リンクは待っている）。
+    expect([p.b.idle, p.r.state.location.pathname]).toEqual([false, '/me'])
+    p.b.release()
+    await wait(1200)
+    await quiet(p.b)
+    expect([C, '/workspaces/new']).toContain(window.location.pathname)
+    await addressFits()
+  })
+  it('N8：「移る」で戻っている途中にリンクを押すと、確かめは済んでいるので、リンクの先が開く', async () => {
+    const p = await dirty()
+    fireEvent.click(await backLink())
+    await box()
+    await wait()
+    const go = await screen.findByRole('button', { name: '移る' })
+    await slowly(p, () => { fireEvent.click(go); act(() => void p.r.navigate(O)) })
+    await until(O)
+    await addressFits()
+    expect(p.b.urls).toEqual([G, C, '/me', O])
+  })
+  it('N9：「閉じる」の途中に会話を押しても、フォーカスは迷子にならない（押したリンクか、開いた会話の中）', async () => {
+    const p = await S.S1!.setup()
+    const [button, to] = [await closeButton(), await find(`a[href="${O}"]`)]
+    await slowly(p, () => { fireEvent.click(button); to.focus(); fireEvent.click(to) })
+    await until(O)
+    await wait(50)
+    const at = document.activeElement
+    expect(at).not.toBeNull()
+    expect(at === to || at?.closest('main, .ws-main') !== null, at?.outerHTML.slice(0, 80)).toBe(true)
+    expect(at).not.toBe(document.body)
+  })
+  it('N10：「戻る」が終わる知らせが来なくても、押した会話はすぐ開き、1 秒より後の「戻る」も 1 つずつ効く', async () => {
+    const p = await S.S1!.setup()
+    const never = new Promise<never>(() => {})
+    Object.assign(window.navigation, { traverseTo: () => ({ committed: never, finished: never }) })
+    const [button, to] = [await closeButton(), await find(`a[href="${O}"]`)]
+    fireEvent.click(button)
+    fireEvent.click(to)
+    await until(O)
+    await wait(1100)
+    act(() => back())
+    await quiet(p.b)
+    await until(`${C}?thread=2`)
+    await addressFits()
+  })
+  it('N11：消えたチャンネルから移る途中に会話を押すと、その会話が開き、「戻る」を続けると、消えた会話の所で全員のチャンネルになる', async () => {
+    const p = await S.S12!.setup()
+    const to = await find(`a[href="${O}"]`)
+    p.b.hold()
+    p.mw.deleteChannelAndNotify(8)
+    await wait(200)
+    fireEvent.click(to)
+    p.b.release()
+    await quiet(p.b)
+    await until(O)
+    await addressFits()
+    act(() => back())
+    await quiet(p.b)
+    // スレッドの 1 件は残る（matrix-step-back.md の X5）。もう 1 つ戻ると、全員のチャンネルになる。
+    act(() => back())
+    await quiet(p.b)
+    await until(G)
+  })
+  it('N13：スマホの「←」の途中に「返信」を押すと、スレッドが開き、「閉じる」で会話に戻り、「←」で一覧に戻る', async () => {
+    const p = await S.S3!.setup()
+    const [button, reply] = [await arrow(), await screen.findByRole('button', { name: /^返信 2 件/ })]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.click(reply) })
+    await until(`${C}?thread=2`)
+    await addressFits()
+    fireEvent.click(await closeButton())
+    await quiet(p.b)
+    await until(C)
+    fireEvent.click(await arrow())
+    await quiet(p.b)
+    await until(W)
+  })
+  it('N14：「作る」の返事を待つ間に「戻る」と、ほかの場所への移動が続き、そのあと返事が届いても、押した場所のまま', async () => {
+    const p = await S.S7!.setup()
+    let release = () => {}
+    const gate = new Promise<void>((ok) => { release = ok })
+    p.mw.w.overrides['POST /api/workspaces'] = async () => { await gate; return json(201, { workspace: { id: 3, name: 'つくる', icon_url: null }, general_conversation_id: 7, replayed: false }) }
+    fireEvent.change(document.querySelector('form input')!, { target: { value: 'つくる' } })
+    fireEvent.submit(document.querySelector('form')!)
+    await wait(30)
+    const link1 = await backLink()
+    await slowly(p, async () => { fireEvent.click(link1); act(() => void p.r.navigate(O)); await act(async () => { release(); await gate }) })
+    await until(O)
+    await addressFits()
+  })
+  it('N15：「閉じる」の途中に別のスレッドの場所へ移り、帰している途中に、その「閉じる」を押しても、効く（着いてから戻る）', async () => {
+    const p = await S.S1!.setup()
+    const button = await closeButton()
+    const D2 = `${D}?thread=2`
+    holdWhenHoming(p)
+    act(() => { button.click(); void p.r.navigate(D2, { state: { threadPushed: true } }) })
+    await until(D2)
+    await wait(60)
+    expectHoming(p)
+    fireEvent.click(await closeButton())
+    p.b.release()
+    await quiet(p.b)
+    // 履歴の 1 つ前（押す前のスレッド）へ 1 つ戻る。
+    await until(`${C}?thread=2`)
+    await addressFits()
+    expect(p.b.at).toBe(2)
+  })
+  it('N16：変えた欄がないまま「戻る」を押し、着く前に欄を変えたら、確かめが出て、入力は残る', async () => {
+    const p = await settings()
+    const [button, input] = [await backLink(), await nameBox()]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.change(input, { target: { value: 'かえた名前' } }) })
+    await box()
+    await stays()
+    await addressFits()
+  })
+  it('N17：Firefox：「閉じる」の途中にほかの会話へ移り、「戻る」でスレッドに帰ったあと、「閉じる」がまた効く', async () => {
+    const p = await S.S1!.setup()
+    p.b.swallow()
+    const button = await closeButton()
+    await slowly(p, () => { fireEvent.click(button); act(() => void p.r.navigate(O)) })
+    await until(O)
+    act(() => back())
+    await quiet(p.b)
+    await until(`${C}?thread=2`)
+    fireEvent.click(await closeButton())
+    await quiet(p.b)
+    await until(C)
+    await addressFits()
+    // 1 つだけ戻っている（元の会話の 1 件にいる）。
+    expect(p.b.at).toBe(p.b.urls.lastIndexOf(C))
+  })
+  it('N18：「閉じる」の途中にほかの会話のリンクを押すと、フォーカスは押したリンクに残る（会話の枠に奪われない）', async () => {
+    const p = await S.S1!.setup()
+    const button = await closeButton()
+    const link = document.querySelector<HTMLElement>(`a[href="${O}"]`)!
+    await slowly(p, () => { fireEvent.click(button); link.focus(); fireEvent.click(link) })
+    await until(O)
+    expect(document.activeElement?.getAttribute('href')).toBe(O)
+  })
+  it('N19：戻している途中にリンクを押し、続けてほかのタブでログアウトすると、ログインの画面とアドレスが合う', async () => {
+    const p = await dirty()
+    onPop(() => { p.b.hold(); void p.r.navigate(O); logout() })
+    act(() => back())
+    await wait(60)
+    p.b.release()
+    await quiet(p.b)
+    await screen.findByRole('button', { name: 'ログイン' })
+    await waitFor(() => expect(window.location.pathname).toBe('/login'))
+    expect(currentLocation().split('?')[0]).toBe('/login')
+  })
+  it('N20：戻し終わる知らせが、「移る」を押したあとにおくれて届いても、移る', async () => {
+    const p = await dirty()
+    onPop(() => p.b.hold())
+    act(() => back())
+    await box()
+    await wait()
+    fireEvent.click(await screen.findByRole('button', { name: '移る' }))
+    await wait(100)
+    p.b.release()
+    await quiet(p.b)
+    await until(C)
+    await addressFits()
+  })
+  it('N22：戻し終わる知らせがずっと来なくても、アドレスと画面は合い、「残る」で入力が残る', async () => {
+    const p = await dirty()
+    onPop(() => p.b.hold())
+    act(() => back())
+    await box()
+    await wait(1350)
+    await addressFits()
+    p.b.release()
+    await quiet(p.b)
+    await press('残る')
+    await stays()
+    await addressFits()
+  })
+  it('N21：帰している途中に会話を押し、続けて古い画面の「閉じる」を押しても、押した会話が開く', async () => {
+    const p = await S.S1!.setup()
+    const button = await closeButton()
+    holdWhenHoming(p)
+    act(() => { button.click(); void p.r.navigate(`${D}?thread=2`, { state: { threadPushed: true } }) })
+    await until(`${D}?thread=2`)
+    await wait(60)
+    expectHoming(p)
+    const close = await closeButton()
+    fireEvent.click(await find(`a[href="${O}"]`))
+    fireEvent.click(close)
+    p.b.release()
+    await quiet(p.b)
+    await until(O)
+    await addressFits()
+  })
+  it('N12：途中で押した会話で送る文は、その会話へ行く（入力欄は押した会話のもの）', async () => {
+    const p = await S.S1!.setup()
+    const [button, to] = [await closeButton(), await find(`a[href="${O}"]`)]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.click(to) })
+    await until(O)
+    expect(document.querySelector('.ws-thread')).toBeNull()
+    expect(document.querySelector(`a[href="${O}"]`)?.getAttribute('aria-current')).toBe('page')
+    const asked: string[] = []
+    const real = window.fetch
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => { if (init?.method === 'POST') { asked.push(String(input)) } return real(input, init) }) as typeof fetch
+    const text = await find('.composer textarea')
+    fireEvent.change(text, { target: { value: 'やあ' } })
+    fireEvent.click(await screen.findByRole('button', { name: '送信' }))
+    await waitFor(() => expect(asked.some((u) => u.includes('/conversations/20/messages'))).toBe(true))
+    window.fetch = real
+  })
+  it('N23：「閉じる」の途中に、ほかのタブでログアウトすると、ログインの画面とアドレスが合う', async () => {
+    const p = await S.S1!.setup()
+    const button = await closeButton()
+    await slowly(p, () => { fireEvent.click(button); logout() })
+    await screen.findByRole('button', { name: 'ログイン' })
+    await waitFor(() => expect(window.location.pathname).toBe('/login'))
+    expect(currentLocation().split('?')[0]).toBe('/login')
+  })
+  it('N24：「閉じる」の途中にチャンネルが消えると、全員のチャンネルになり、消えた会話は残らない', async () => {
+    const p = await open(O)
+    await link(p, D)
+    await openThread(p, D)
+    await connect()
+    const button = await closeButton()
+    await slowly(p, async () => { fireEvent.click(button); p.mw.deleteChannelAndNotify(8); await wait(60) })
+    await until(G)
+    await addressFits()
+    expect(p.b.urls.slice(0, p.b.at + 1).some((u) => u.startsWith(D))).toBe(false)
+  })
+  it('N25：戻している途中にリンクを押し、着く前に別の人の画面に替わったら、前の人が押した場所へは移らない', async () => {
+    const p = await dirty()
+    onPop(() => { p.b.hold(); void p.r.navigate(O) })
+    act(() => back())
+    await wait(60)
+    p.mw.w.overrides['GET /api/me'] = () => json(200, { user: { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' } })
+    await returnToTab()
+    const shown = () => document.body.textContent + [...document.querySelectorAll('input')].map((i) => i.value).join()
+    await waitFor(() => expect(shown()).toContain('次郎'))
+    p.b.release()
+    await quiet(p.b)
+    await wait(100)
+    expect(p.b.urls).not.toContain(O)
+    await addressFits()
+  })
+})
+
 // 順番を混ぜて、いつも守ること（docs/matrix-step-back.md の X1〜X4）を見る。種は決まっているので、落ちたら同じ順番でもう一度流せる。
 describe('表 3：自分の設定で、順番を混ぜる', () => {
   const random = (seed: number) => () => {
@@ -1303,8 +1644,7 @@ describe('表 3：自分の設定で、順番を混ぜる', () => {
           [0.45, '戻る', () => back()],
           // 「移る」のあとの「進む」は、人が自分の設定を開き直しただけなので、混ぜない。
           [0.55, '進む', () => { if (!left) { window.history.forward() } }],
-          // 「移る」で戻っている途中に、ほかへ移る形は L-126（Q-673。別の PR）。
-          [0.65, 'リンク', () => { if (!left) { void p.r.navigate('/workspaces/new') } }],
+          [0.65, 'リンク', () => void p.r.navigate('/workspaces/new')],
           [0.75, '画面の戻る', () => screen.queryByRole('link', { name: '戻る' })?.click()],
           [0.9, '移る', () => { const b = button('移る'); if (b !== null) { left = true; b.click() } }],
           [1, '残る', () => { const b = button('残る'); if (b !== null) { left = false; b.click() } }],

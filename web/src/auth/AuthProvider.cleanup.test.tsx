@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { User } from '../api/auth.ts'
 import { AuthProvider } from './AuthProvider.tsx'
 import { useAuth, type AuthContextValue } from './context.ts'
+import { createAppRouter } from '../lib/moveOrder.ts'
+import { installBrowser, resetBrowser } from '../test/browserHistory.tsx'
 
 // AuthProvider の後片づけ（PR 前のレビューの直し。Q-344・2026-12-17）：
 //   - ログインできたら、S-03 の「ログインが切れた」の印（Q-308・Q-327）を消す（/login から入り直したときも）
@@ -96,5 +98,43 @@ describe('AuthProvider の後片づけ：保存していない変えた欄（Q-3
     act(() => auth?.setUser(taro))
     await waitFor(() => expect(auth?.state.status).toBe('authenticated'))
     expect(sessionStorage.getItem(draftKey(1))).not.toBeNull()
+  })
+})
+
+// 待たせてある移動（lib/moveOrder.ts）は、人が替わったら捨てる（U-03）。捨てるのは前の人の分だけ。
+describe('履歴が動いている途中に人が替わる', () => {
+  afterEach(resetBrowser)
+  it('N27：前の人が押して待っている移動は捨て、次の人の画面が出た瞬間に頼んだ置き換えは残る', async () => {
+    const b = installBrowser('/0')
+    const router = createAppRouter([{ path: '*', element: null }])
+    await router.navigate('/a')
+    // 次の人の画面の部品が、画面に出る直前（useLayoutEffect）に置き換えを頼む。
+    function OnShow() {
+      const { state } = useAuth()
+      const id = state.status === 'authenticated' ? state.user.id : null
+      useLayoutEffect(() => {
+        if (id === jiro.id) {
+          void router.navigate('/jiro', { replace: true })
+        }
+      }, [id])
+      return null
+    }
+    me.user = taro
+    render(<AuthProvider><Probe /><OnShow /></AuthProvider>)
+    await waitFor(() => expect(auth?.state.status).toBe('authenticated'))
+    // 止めた「戻る」を戻している途中で、前の人がリンクを押す。
+    router.getBlocker('g', () => true)
+    await new Promise<void>((resolve) => {
+      window.addEventListener('popstate', () => { router.deleteBlocker('g'); b.hold(); resolve() }, { once: true })
+      window.history.back()
+    })
+    void router.navigate('/taro')
+    me.user = jiro
+    await act(async () => { await auth?.recheck() })
+    expect(auth?.state.status === 'authenticated' && auth.state.user.id).toBe(2)
+    b.release()
+    await waitFor(() => expect(b.urls).toEqual(['/0', '/jiro']))
+    expect(router.state.location.pathname).toBe('/jiro')
+    router.dispose()
   })
 })
