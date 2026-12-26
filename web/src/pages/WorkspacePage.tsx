@@ -48,10 +48,10 @@ import {
   rememberWorkspaceName,
   workspacesWithKnownChannels,
 } from '../lib/leftDrafts.ts'
-import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft } from '../lib/messageDrafts.ts'
+import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft, type DraftPlace } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
-import { DM_PARTNER_GONE_MESSAGE, isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { channelReasonOf, DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -705,45 +705,27 @@ function WorkspaceView({
 
   // ---- 入り直したチャンネルの片づけ ----
   // 一覧を読めたとき、画面に出す前に動かす（会話の列が、古い理由を読んで出す前に片づける）。
-  // 「入っていなかった・一覧になかった・抜けましたの枠が出ている」チャンネルが、「入っている」で届いたら：
+  // 「入っている」で届いたチャンネルは：
   //   - 「#〇〇 から抜けました」の枠を外す（もう抜けていない。書きかけは入力欄に戻るので、枠にも出すと二重になる）
-  //   - 覚えてある「このチャンネルに入っていません。送れませんでした。」の理由を消す（文は残す）
+  //   - 覚えてある「このチャンネルに入っていません」「この会話は見つかりません」の理由を消す（文は残す。L-140）。
+  //     「入っていない」から変わった時だけにはしない：断られてから一覧を読むまでに入り直すと、一覧は一度も「入っていない」に
+  //     ならず、理由が残り続ける。断られたときは、すぐに一覧を読み直し、途中の読みは捨てる。だから、断りのあとに読めた一覧は、
+  //     断りより新しい（出したばかりの、当てはまる理由を消すことはない）
   useEffect(() => {
     beforeShowRef.current = (next: WorkspaceDetail) => {
       for (const c of next.conversations) {
         if (!c.joined) {
           continue
         }
-        const before = knownRef.current.get(c.id)
-        const hadLeft = noticesRef.current.some((n) => n.kind === 'left' && n.conversationId === c.id)
-        if (before !== undefined && before.joined && !hadLeft) {
-          // 前から入っていた。何もしない（一覧が古いまま送って断られた理由を、ここで消さない）。
-          continue
-        }
-        // 本流と、そのチャンネルのスレッド（親ごと）の書きかけの両方（F-14「返信の書きかけ」）。
-        for (const place of [c.id, ...threadPlacesOf(user.id, c.id)]) {
-          const draft = readMessageDraft(user.id, place)
-          if (draft.returnedError === NOT_JOINED_MESSAGE) {
-            writeMessageDraft(user.id, place, { ...draft, returnedError: undefined })
-          }
-        }
-        if (hadLeft) {
+        clearReturnReasons(user.id, c.id, [NOT_JOINED_MESSAGE, NOT_FOUND_MESSAGE])
+        if (noticesRef.current.some((n) => n.kind === 'left' && n.conversationId === c.id)) {
           updateNotices((prev) => prev.filter((n) => !(n.kind === 'left' && n.conversationId === c.id)))
         }
       }
-      // 相手がいる DM の、「この人はワークスペースにいません。送れませんでした。」の理由も消す（本流とスレッドの両方。F-12・L-100）。
-      // 断られたときは、すぐに一覧を読み直し、途中の読みは捨てる。だから、断りのあとに読めた一覧は、断りより新しい
-      // （出したばかりの、当てはまる理由を消すことはない）。
+      // DM も同じ：一覧にあれば、「見つかりません」の理由を消す。相手がいれば、「この人はワークスペースにいません。送れませんでした。」の
+      // 理由も消す（F-12・L-100）。
       for (const d of next.dms) {
-        if (!d.partner.active) {
-          continue
-        }
-        for (const place of [d.id, ...threadPlacesOf(user.id, d.id)]) {
-          const draft = readMessageDraft(user.id, place)
-          if (draft.returnedError === DM_PARTNER_GONE_MESSAGE) {
-            writeMessageDraft(user.id, place, { ...draft, returnedError: undefined })
-          }
-        }
+        clearReturnReasons(user.id, d.id, d.partner.active ? [NOT_FOUND_MESSAGE, DM_PARTNER_GONE_MESSAGE] : [NOT_FOUND_MESSAGE])
       }
     }
   }, [user.id, updateNotices])
@@ -1588,8 +1570,7 @@ function WorkspaceView({
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const outbox = (event as CustomEvent<OutboxDetail>).detail
-      const { result } = outbox
-      if (outbox.userId === user.id && (result.kind === 'returned' || result.kind === 'gone') && isChannelReason(result.reason)) {
+      if (outbox.userId === user.id && channelReasonOf(outbox.result) !== undefined) {
         void load()
       }
     }
@@ -1671,6 +1652,8 @@ function WorkspaceView({
       return
     }
     const controller = new AbortController()
+    // 読めたら消す理由は、聞く前からあったものだけ（聞いている間に断られた、新しい理由は消さない）。
+    const reasonsBefore = placesWithReason(user.id, missingId, [NOT_FOUND_MESSAGE])
     fetchMessages(workspaceId, missingId, { kind: 'latest' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
@@ -1679,6 +1662,10 @@ function WorkspaceView({
         if (result.ok && result.data.dmPartner !== null) {
           // 読める DM。一覧にまだないのは、相手が始めた空の DM（Q-127）か、一覧が古いだけ。
           // 届いた相手で、その場で開く（「見つかりません」にしない）。一覧が古いだけのときのために、1 回だけ読み直す。
+          // 一覧に出ないので、「見つかりません」の理由は、一覧ではなくここで消す（L-140）。会話の列が出る前に消す。
+          for (const place of reasonsBefore) {
+            forgetReturnReason(user.id, place)
+          }
           setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
           if (staleReloadedRef.current !== missingId) {
             staleReloadedRef.current = missingId
@@ -1730,7 +1717,7 @@ function WorkspaceView({
       })
     return () => controller.abort()
     // stamp：一覧を読み直したあとにも、まだなければ、もう一度確かめる。
-  }, [workspaceId, missingId, stamp, probeCount, addNotice, goGeneral, setProbeFailed, load])
+  }, [workspaceId, missingId, user.id, stamp, probeCount, addNotice, goGeneral, setProbeFailed, load])
 
   // プライベートチャンネルから、この画面で抜けた（A-06）。全員のチャンネルに移して、知らせを出す。
   const handleLeftPrivate = useCallback(
@@ -2451,6 +2438,24 @@ function WorkspaceView({
   }
 
   return content
+}
+
+// その会話（本流と、そのスレッドの全部）のうち、断られた理由として reasons のどれかを覚えている場所。
+function placesWithReason(userId: number, conversationId: number, reasons: readonly string[]): DraftPlace[] {
+  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) =>
+    reasons.includes(readMessageDraft(userId, place).returnedError ?? ''),
+  )
+}
+
+// 覚えてある、断られた理由を消す。戻ってきた文は残す。出している画面には、覚えが変わった知らせで伝わる。
+function forgetReturnReason(userId: number, place: DraftPlace): void {
+  writeMessageDraft(userId, place, { ...readMessageDraft(userId, place), returnedError: undefined })
+}
+
+function clearReturnReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
+  for (const place of placesWithReason(userId, conversationId, reasons)) {
+    forgetReturnReason(userId, place)
+  }
 }
 
 // 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。

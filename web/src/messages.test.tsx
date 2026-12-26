@@ -799,7 +799,14 @@ describe('サーバーに断られたとき（F-11）', () => {
 
   it('404 のときは、「この会話は見つかりません。送れませんでした。」を出し、文は残る（場面 11）', async () => {
     const user = userEvent.setup()
-    stubServer(base({ [POST]: notFound }))
+    // 断られたあとの一覧は読めない（読めて、まだ入っていると分かれば、この理由は消える。L-140）。
+    let refused = false
+    const workspace = () => (refused ? json(500, { code: 'internal', message: 'x' }) : json(200, { workspace: team, conversations }))
+    const refuse: Handlers[string] = (...args) => {
+      refused = true
+      return notFound(...args)
+    }
+    stubServer(base({ [POST]: refuse, 'GET /api/workspaces/3': workspace }))
     renderApp('/w/3/c/7')
 
     const box = await typeAndClick(user, '消えた会話への文')

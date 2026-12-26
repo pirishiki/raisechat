@@ -82,7 +82,10 @@ describe('会話を開いていない間に断られた文は、理由と一緒�
   it('返事を待っている間に別の会話へ移り、その間に断られた → 戻ると、入力欄に文があり、下に理由が出ている。書き換えると理由は消える', async () => {
     const user = userEvent.setup()
     const slow = pending()
-    stubServer(base({ [POST]: slow.handler }))
+    // 断られたあとの一覧は読めない（読めて、まだ入っていると分かれば、この理由は消える。L-140）。
+    let refused = false
+    const workspace = () => (refused ? json(500, { code: 'internal', message: 'x' }) : json(200, { workspace: team, conversations }))
+    stubServer(base({ [POST]: slow.handler, 'GET /api/workspaces/3': workspace }))
     renderApp('/w/3/c/7')
 
     await user.type(await findBox(), '消えた会話への文')
@@ -91,6 +94,7 @@ describe('会話を開いていない間に断られた文は、理由と一緒�
 
     await user.click(await screen.findByRole('link', { name: /random/ }))
     await screen.findByRole('heading', { name: '# random' })
+    refused = true
     await act(async () => {
       slow.resolve(json(404, { code: 'not_found', message: '見つかりません' }))
       await new Promise((resolve) => setTimeout(resolve, 30))
