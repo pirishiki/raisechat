@@ -17,6 +17,7 @@ import type { PickerCloseReason } from './pickerClose.ts'
 import { moveVertical, type Section } from './pickerNav.ts'
 import { isComposingKey } from '../lib/composing.ts'
 import { readEmojiTone, readRecentEmojis, takeEmojiStamp, writeEmojiTone, type EmojiStamp, type EmojiTone } from '../lib/emojiMemory.ts'
+import { useCover } from '../lib/cover.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
@@ -161,6 +162,8 @@ export function EmojiPicker({
     boxRef.current = node
   }, [])
 
+  // 開いている間は、下に隠れた新着を既読にしない（どの幅でも。Q-702・Q-703）。
+  useCover()
   // 閉じたとき、開いた所のある列が隠れていたら、フォーカスは今出ている画面の見出しへ（4.12・Q-605）。
   useOpenerHiddenRescue(() => anchor)
   // 画面ごと移ったら閉じる（U-05 ④）。
