@@ -54,6 +54,10 @@ export default defineConfig({
     // ブラウザの代わりに、画面の部品を動かせる偽物の環境（jsdom）を使う。
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    // 手元の道具を、テスト全体が始まる前に 1 回だけ動かすための差しこみ口（Q-714）。
+    // 2 つの作業用フォルダーで全テストが重なって PC が重くならないよう、順番を待つ道具を入れている。
+    // 環境変数がなければ何も足さないので、自動のチェックと、ふだんの npm test には影響しない。
+    globalSetup: process.env.HEAVY_TEST_SETUP ? [process.env.HEAVY_TEST_SETUP] : [],
     // テストが終わるたびに、偽物にした関数を元に戻す（前のテストの設定が残らないように）。
     restoreMocks: true,
     unstubGlobals: true,
