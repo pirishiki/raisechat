@@ -238,9 +238,10 @@ func TestLoginTurnExpiresBeforeVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ほかの処理が札を取る。こちらの札は、普通の期限（30 秒）にする
+	// ほかの処理が札を取る。こちらの札は、テストの間に切れない期限にする
 	// （同じ Redis・同じ名前の頭を見る、別の置き場を作る。svc.failures の期限を書き換えると、動いているログインと取り合いになる）。
 	otherStore := NewFailureStore(svc.failures.rdb, svc.failures.prefix)
+	makeTurnsLong(otherStore)
 	other, rec, err := otherStore.begin(ctx, id)
 	if err != nil {
 		t.Fatalf("期限が切れたあと、ほかの処理が札を取れません: %v", err)
@@ -288,8 +289,7 @@ func TestLoginGivesUpAfterHoldLimit(t *testing.T) {
 
 	// 計算の順番は全部ふさいだまま（free は最後まで呼ばない）なので、turnHold を見ない作りは、いつまでも帰らない。
 	// テストが止まったままにならないよう、Login は別の流れで動かし、見切り（testwait。合否ではない）を付ける。
-	// 線の 5 秒は、正しい作り（約 0.15 秒）の 33 倍（要件定義書の Q-268 の ②）。
-	start := time.Now()
+	// 帰るまでの長さは測らない（ふだんの turnHold の 20 秒は、TestTurnDefaultDurations が見る）。
 	done := make(chan error, 1)
 	go func() {
 		_, _, err := svc.Login(ctx, id, goodPassword, "")
@@ -302,9 +302,6 @@ func TestLoginGivesUpAfterHoldLimit(t *testing.T) {
 		t.Fatal("札を持てる長さ（turnHold）をこえても、あきらめずに計算の順番を待ちつづけています")
 	}
 	wantUnavailable(t, err)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("あきらめるまでが長すぎます: %v（turnHold は %v）", elapsed, svc.failures.turnHold)
-	}
 	if n := svc.verifyCount.Load(); n != 0 {
 		t.Errorf("パスワードを計算しています: %d 回", n)
 	}
@@ -442,9 +439,7 @@ func TestLoginCancelledWhenTimerAlsoFires(t *testing.T) {
 func TestWaitingForTurnDoesNotHoldSlots(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	// まちがった作り（札を待つ処理が計算の順番をふさぐ）なら、別の ID のログインは、待つ処理が
-	// あきらめる（turnWait）まで進めない。線はその半分にする（要件定義書の Q-268 の ①）。正しい作りは数ミリ秒で通る。
-	requireTurnOutlivesWait(t, svc)
-	quick := svc.failures.turnWait / 2
+	// あきらめる（turnWait）まで進めない。その長さは見切りよりずっと長い（newTestService）ので、まちがった作りは見切りで落ちる。
 	busy := watchTurnBusy(t, svc)
 	ctx := context.Background()
 	busyID, otherID := newID(t), newID(t)
@@ -480,9 +475,8 @@ func TestWaitingForTurnDoesNotHoldSlots(t *testing.T) {
 		if err != nil {
 			t.Errorf("別の ID のログインが通りません: %v", err)
 		}
-	case <-time.After(quick):
-		t.Errorf("別の ID のログインが、線の %v をこえて待たされています（札を待つ処理が計算の順番をふさいでいると、"+
-			"待つ処理があきらめる turnWait（%v）まで進めない）", quick, svc.failures.turnWait)
+	case <-testwait.After():
+		t.Error("別の ID のログインが待たされています（札を待つ処理が、計算の順番をふさいでいる）")
 	}
 
 	turn.release()

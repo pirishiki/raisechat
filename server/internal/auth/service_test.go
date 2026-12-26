@@ -70,6 +70,7 @@ func newTestService(t *testing.T) (*Service, *clock, *pgxpool.Pool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeTurnsLong(svc.failures)
 	return svc, c, pool
 }
 
