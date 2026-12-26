@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { addCover } from './cover.ts'
 import { useMovedAway } from './useCloseOnMove.ts'
 
 // 後ろを暗くした窓（aria-modal）を開いている間、窓のほかの画面を inert にする（画面の動きの決まり U-05 ⑥・Q-336）。
@@ -56,6 +57,8 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = tr
       }
     }
     markAll()
+    // 後ろの会話は、窓を開いている間「見ていない」（既読にしない。lib/cover.ts）。
+    const uncover = addCover()
     const observer = new MutationObserver(markAll)
     for (const parent of parents) {
       observer.observe(parent, { childList: true })
@@ -68,6 +71,7 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = tr
     // テストの準備（test/setup.ts）は、inert の中への focus() を何もしない形にして、この誤りを落とす。
     return () => {
       observer.disconnect()
+      uncover()
       for (const el of marked) {
         removeInert(el)
       }

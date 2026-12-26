@@ -15,6 +15,7 @@ import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '.
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
+import { coverWhileFullscreen } from '../lib/cover.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 縦横が分からない動画の形（Q-183）。
@@ -105,6 +106,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
         // 動画はその場で再生する（自動では再生しない。F-16「表示」）。最初は長さなどだけを読む。
         <video
           key={retry}
+          ref={coverWhileFullscreen}
           src={src}
           aria-label={label}
           controls

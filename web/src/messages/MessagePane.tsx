@@ -1,4 +1,5 @@
 import { isComposingKey } from '../lib/composing.ts'
+import { useCovered } from '../lib/cover.ts'
 import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
@@ -617,7 +618,10 @@ export function MessagePane({
   const lineCandRef = useRef<number | null>(null)
   const { markRead, retryTick } = useUnread()
   // 今この列を「見ている」か（Q-152・K3）：枠が見えている（隠れた列は clientHeight が 0）・タブが見えている・
-  // ブラウザの窓にフォーカスがある・本当の位置が一番下から READ_BAND_PX 未満（Q-437）。
+  // ブラウザの窓にフォーカスがある・本当の位置が一番下から READ_BAND_PX 未満（Q-437）・
+  // 会話の上に重なるもの（窓・絵文字を選ぶ部品・全画面の動画）がない（Q-701〜Q-704）。
+  // 重なるものが開いてから、閉じて UNCOVER_MS たつまで true（下の CoverWatch が変える）。
+  const coveredRef = useRef(false)
   const isWatching = useCallback(() => {
     const list = listRef.current
     return (
@@ -626,6 +630,7 @@ export function MessagePane({
       fromBottom(list) < READ_BAND_PX &&
       document.visibilityState === 'visible' &&
       document.hasFocus() &&
+      !coveredRef.current &&
       // 途中を出している間は、一番下に見えているのが最新ではないので、見ていることにしない（F-19）。
       !flags.middle
     )
@@ -3431,6 +3436,12 @@ export function MessagePane({
     }
   }, [parentId])
 
+  // 会話の上に重なるものが開いた・閉じた時も、フォーカスと同じに確かめる（下の CoverWatch が呼ぶ。Q-701）。
+  const onCoverChange = useCallback(() => {
+    checkReadRef.current()
+    decideLineRef.current()
+  }, [])
+
   // ---- スレッドの列の親（F-14） ----
   // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない。
   const parentGone =
@@ -4419,6 +4430,7 @@ export function MessagePane({
           }}
         />
       )}
+      {parentId === null && <CoverWatch coveredRef={coveredRef} onChange={onCoverChange} />}
       {picker !== null && (
         <EmojiPicker
           // 入れ先（メッセージ・編集の欄）が替わったら、別の部品として開き直す（「最近」・探す文字・印を、前の部品から持ちこさない）。
@@ -4432,6 +4444,41 @@ export function MessagePane({
       )}
     </>
   )
+}
+
+// 重なるものを閉じてから、会話が見え続けて「見ている」とみなすまでの長さ（Q-707）。
+const UNCOVER_MS = 1000
+
+// 会話の上に重なるもの（窓・絵文字を選ぶ部品・全画面の動画）が開いた・閉じたら知らせる（何も描かない）。
+// 会話の列が自分で受けないわけ：重なるものが消えた瞬間に列ごと描き直すと、行き場をなくしたフォーカスを、
+// 消えた部品が決まりの場所へ戻す前に、列が一覧の枠へ移してしまう（U-05 ④・Q-335）。
+// 閉じたことは、UNCOVER_MS 待ってから知らせる：
+// - ほかの会話や「←」を押して離れる時、部品は指を置いた瞬間に閉じ、移るまでの一瞬だけ会話が見える。
+//   その一瞬で既読にすると、読んでいない新着の印が消える（待つ間に移れば、この部品ごと消えて知らせない）。
+// - 閉じると開いたボタンへ戻って枠が動くことがある。動く前の位置で決めない（Q-700 と同じ）。
+function CoverWatch({ coveredRef, onChange }: { coveredRef: RefObject<boolean>; onChange: () => void }) {
+  const covered = useCovered()
+  // 印は、描いたのと同じ瞬間に付ける（会話の列が既読や線を確かめるより先）。
+  useLayoutEffect(() => {
+    if (covered) {
+      coveredRef.current = true
+    }
+  }, [covered, coveredRef])
+  useEffect(() => {
+    if (covered) {
+      onChange()
+      return
+    }
+    if (!coveredRef.current) {
+      return
+    }
+    const timer = setTimeout(() => {
+      coveredRef.current = false
+      onChange()
+    }, UNCOVER_MS)
+    return () => clearTimeout(timer)
+  }, [covered, coveredRef, onChange])
+  return null
 }
 
 // DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。
