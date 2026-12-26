@@ -272,7 +272,7 @@ var timingAllowed = []timingAllow{
 	{"internal/httpapi/realtime_test.go", "TestWSExpiredSessionIsClosedByPeriodicCheck", "durpass", 1, reasonSooner + "（札の確かめを 50 ミリ秒ごとに）"},
 	{"internal/httpapi/realtime_test.go", "TestWSPingIsRepeated", "durpass", 1, reasonSooner + "（ping を 50 ミリ秒ごとに）"},
 	{"internal/httpapi/ws_client_message_test.go", "TestWSClientMessageAlwaysClosesWith1008", "durpass", 5, reasonSooner + "（ping と札の確かめを 1 ミリ秒ごとに回し、画面から届く瞬間と重ねる。合否は閉じる番号だけで決める）"},
-	{"internal/httpapi/ws_close_matrix_test.go", "TestWSCloseEdge", "durpass", 4, reasonSooner + "（ping を 20 ミリ秒ごとに。返事を待っている状態を作る。残りの 1 件は、返事を待つ長さを見切りの 2 倍にするもので、待ち切る作りを見切りで落とす。Q-686）"},
+	{"internal/httpapi/ws_close_matrix_test.go", "TestWSCloseEdge", "durpass", 4, reasonSooner + "（ping を 20 ミリ秒ごとに。返事を待っている状態を作る。残りの 1 件は、返事を待つ長さを見切りの 10 倍にするもので、待ち切る作りを見切りで落とす。Q-686）"},
 	{"internal/httpapi/ws_close_matrix_test.go", "TestWSCloseMatrix", "durpass", 2, reasonSooner + "（ping と札の確かめを 20 ミリ秒ごとに。そのマスの状態を作る）"},
 	{"internal/httpapi/ws_close_matrix_test.go", "TestWSCloseMix", "durpass", 2, reasonSooner + "（ping と札の確かめを 20・30 ミリ秒ごとに回し、出来事と重ねる。合否は、終わるか・番号の数だけで決める）"},
 	{"internal/httpapi/ws_close_matrix_test.go", "wcPingStuck", "durpass", 1, reasonSooner + "（ping を 20 ミリ秒ごとに）"},

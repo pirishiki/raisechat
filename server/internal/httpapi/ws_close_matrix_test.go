@@ -804,10 +804,9 @@ func TestWSCloseEdge(t *testing.T) {
 		want  int
 	}{"B17": {"E11", 1001}, "B18": {"E10", 4401}, "B19": {"E2", 1008}} {
 		run(id, func(t *testing.T) {
-			// 返事を待つ長さを、見切り（60 秒）の 2 倍にする。待ち切ってから書く作りは、下の waitFor の見切りで落ちる。
-			// もっと長くしないのは、落ちたあとの片づけが、その返事の待ちが終わるまで進まないため。
+			// 返事を待つ長さを、見切り（60 秒）の 10 倍にする。待ち切ってから書く作りは、下の waitFor の見切りで落ちる。
 			// 気づくまでの時間は測らない（正しい作りでも、PC が混むと長くなる。要件定義書の Q-686）。
-			e := env(t, Options{PingInterval: 20 * time.Millisecond, PongTimeout: 2 * testwait.GiveUp})
+			e := env(t, Options{PingInterval: 20 * time.Millisecond, PongTimeout: 10 * testwait.GiveUp})
 			l, _ := wcSetup(t, e, "S5", "")
 			l.mu.Lock()
 			l.answer = false
