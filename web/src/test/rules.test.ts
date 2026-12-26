@@ -2166,7 +2166,7 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
   const closerCount = (code: string) => [...code.matchAll(/\b(?:useClosesOnOutside|useInertOutside)\(/g)].length
   // 浮かぶ部品だが、外を押して閉じる部品ではないもの（理由つき）。
   const NOT_PARTS: Record<string, string> = {
-    '../messages/ReactionBar.tsx': 'リアクションの説明（role="tooltip"）は、長押し・マウスで出す。閉じるのは長押しの見張り（lib/longPress.ts の「ほかを押した」）',
+    '../messages/ReactionTip.tsx': 'リアクションの説明（role="tooltip"）は、長押し・マウスで出す。閉じるのは長押しの見張り（lib/longPress.ts の「ほかを押した」）',
   }
 
   it('浮かぶ部品は、共通の部品で閉じる。1 つのファイルに 2 つあれば 2 回呼ぶ（窓の形・理由を書いたものを除く）', () => {
