@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/channel"
+	"github.com/pirishiki/raisechat/server/internal/testconn"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
@@ -712,24 +713,24 @@ func TestUnreadFormsT4Fail(t *testing.T) {
 	t.Run("C5/失敗/通信が切れる", func(t *testing.T) {
 		svc, n := crBrokenService(t)
 		unreadFmSame(t, "準備", svc, w.me, want)
-		n.read.Store(0)
+		n.ResetRead()
 		unreadFmSame(t, "2 回目", svc, w.me, want)
-		total := n.read.Load()
+		total := n.BytesRead()
 		if total < 200 {
 			t.Fatalf("返事が小さい: %d", total)
 		}
 		cuts := 0
 		for at := int64(0); at < total; at += max(7, total/60) {
 			unreadFmSame(t, "切る前", svc, w.me, want)
-			n.left.Store(at)
+			n.CutAt(at)
 			c, cancel := context.WithTimeout(ctx, testwait.GiveUp)
 			got, err := svc.Unread(c, w.me)
 			cancel()
 			unreadFmFailed(t, fmt.Sprintf("%d/%d バイトで切れた", at, total), got, err)
-			if err != nil && !errors.Is(err, errCRCut) {
+			if err != nil && !errors.Is(err, testconn.ErrCut) {
 				t.Errorf("%d バイト: 別のエラー %v", at, err)
 			}
-			n.heal()
+			n.Heal()
 			cuts++
 		}
 		unreadFmSame(t, "最後", svc, w.me, want)
@@ -901,23 +902,23 @@ func TestUnreadFormsT4Fail(t *testing.T) {
 	t.Run("C7/T10/離れる/答えの途中", func(t *testing.T) {
 		svc, n := crBrokenService(t)
 		unreadFmSame(t, "準備", svc, w.me, want)
-		n.read.Store(0)
+		n.ResetRead()
 		unreadFmSame(t, "2 回目", svc, w.me, want)
-		total := n.read.Load()
+		total := n.BytesRead()
 		for _, at := range []int64{0, 3, 60, 180, total / 2, total - 20} {
 			unreadFmSame(t, "前", svc, w.me, want)
 			c, cancel := context.WithCancel(ctx)
-			n.hang(at, cancel)
+			n.LeaveAt(at, cancel)
 			got, err := svc.Unread(c, w.me)
 			cancel()
-			if n.left.Load() != 0 {
+			if !n.Reached() {
 				t.Fatalf("%d バイトまで届かなかった（全部で %d）", at, total)
 			}
 			unreadFmFailed(t, fmt.Sprintf("%d バイトで離れた", at), got, err)
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v", err)
 			}
-			n.heal()
+			n.Heal()
 		}
 		unreadFmSame(t, "最後", svc, w.me, want)
 	})

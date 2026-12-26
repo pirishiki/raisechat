@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,6 +18,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
+	"github.com/pirishiki/raisechat/server/internal/testconn"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
@@ -483,32 +481,6 @@ func TestOpenReadSendsOneStatement(t *testing.T) {
 	}
 }
 
-// openCutConn は、決めたバイト数を読んだところで切れる通信（DB・通信の故障のまね）。limit が負なら切れない。
-type openCutConn struct {
-	net.Conn
-	left *atomic.Int64
-	read *atomic.Int64
-}
-
-var errOpenCut = errors.New("テスト：通信が切れた")
-
-func (c *openCutConn) Read(b []byte) (int, error) {
-	left := c.left.Load()
-	if left == 0 {
-		_ = c.Close()
-		return 0, errOpenCut
-	}
-	if left > 0 && int64(len(b)) > left {
-		b = b[:left]
-	}
-	n, err := c.Conn.Read(b)
-	c.read.Add(int64(n))
-	if left > 0 {
-		c.left.Add(-int64(n))
-	}
-	return n, err
-}
-
 // V4：返事のどこで通信が切れても、エラーになる。「見つかりません」・「退出になりました」・途中までの一覧にはならない。
 // 切れたあとも、つかんだままの接続は残らない（束は 1 本だけなので、残れば次の読みが進まない）。
 func TestOpenReadCutAnywhere(t *testing.T) {
@@ -522,25 +494,17 @@ func TestOpenReadCutAnywhere(t *testing.T) {
 		w.send(t, w.startDM(t, member, w.member(t, fmt.Sprintf("相手%d", i))), member, "こんにちは")
 	}
 
-	var left, read atomic.Int64
-	left.Store(-1)
+	n := testconn.New()
 	pool := openPoolWith(t, func(cfg *pgxpool.Config) {
 		cfg.MaxConns = 1
-		dial := cfg.ConnConfig.DialFunc
-		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &openCutConn{Conn: c, left: &left, read: &read}, nil
-		}
+		cfg.ConnConfig.DialFunc = n.Dial(cfg.ConnConfig.DialFunc)
 	})
 	svc := NewService(pool)
 	// 切れない読み。接続を作り、文の準備も済ませておく（切るのは、答えの行だけになるように）。
 	// 束は 1 本だけなので、前の切れた読みが接続をつかんだままなら、ここが進まず、見切りで落ちる。
 	get := func() Detail {
 		t.Helper()
-		left.Store(-1)
+		n.Heal()
 		ctx, cancel := context.WithTimeout(ctx, testwait.GiveUp)
 		defer cancel()
 		d, err := svc.Get(ctx, member, w.wid)
@@ -550,16 +514,16 @@ func TestOpenReadCutAnywhere(t *testing.T) {
 		return d
 	}
 	get()
-	read.Store(0)
+	n.ResetRead()
 	want := get()
-	total := read.Load()
+	total := n.BytesRead()
 	if len(want.Conversations) != 6 || len(want.DMs) != 5 || total < 200 {
 		t.Fatalf("用意がちがう: チャンネル %d・DM %d・返事 %d バイト", len(want.Conversations), len(want.DMs), total)
 	}
 	cuts := 0
 	for at := int64(0); at < total; at += 7 { // 行の中でも境目でも切れるように、半端な数ずつ進める
 		get()
-		left.Store(at)
+		n.CutAt(at)
 		d, err := svc.Get(ctx, member, w.wid)
 		if err == nil {
 			t.Fatalf("%d バイトで切れたのに、成功を返した: %+v", at, d)
@@ -567,7 +531,7 @@ func TestOpenReadCutAnywhere(t *testing.T) {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLeft) || errors.Is(err, ErrKicked) {
 			t.Fatalf("%d バイトで切れたのが、「%v」になった（画面が覚えた場所を消す）", at, err)
 		}
-		if !errors.Is(err, errOpenCut) {
+		if !errors.Is(err, testconn.ErrCut) {
 			t.Fatalf("%d バイトで切れた訳が、エラーから分からない: %v", at, err)
 		}
 		if !reflect.DeepEqual(d, Detail{}) {
@@ -579,63 +543,6 @@ func TestOpenReadCutAnywhere(t *testing.T) {
 		t.Error("切れたあとの読み直しが、前と同じでない")
 	}
 	t.Logf("返事 %d バイトを %d か所で切った", total, cuts)
-}
-
-// openHangConn は、決めたバイト数を読んだところで相手が離れる通信。離れたあと、pgx が通信を打ち切る（期限を過去にする）まで待ってから
-// 続きを読む。だから、打ち切りより先に答えが届ききってしまうことはない。
-type openHangConn struct {
-	net.Conn
-	h *openHang
-}
-
-type openHang struct {
-	left   atomic.Int64 // 負なら離れない
-	mu     sync.Mutex
-	leave  func()        // 離れる（読みの札を打ち切る）
-	halted chan struct{} // pgx が通信を打ち切ったら閉じる
-}
-
-func (h *openHang) arm(at int64, leave func()) {
-	h.mu.Lock()
-	h.leave, h.halted = leave, make(chan struct{})
-	h.mu.Unlock()
-	h.left.Store(at)
-}
-
-func (c *openHangConn) SetDeadline(at time.Time) error {
-	err := c.Conn.SetDeadline(at)
-	c.h.mu.Lock()
-	defer c.h.mu.Unlock()
-	if c.h.left.Load() == 0 && c.h.halted != nil {
-		close(c.h.halted)
-		c.h.halted = nil
-	}
-	return err
-}
-
-func (c *openHangConn) Read(b []byte) (int, error) {
-	left := c.h.left.Load()
-	if left == 0 {
-		c.h.mu.Lock()
-		leave, halted := c.h.leave, c.h.halted
-		c.h.mu.Unlock()
-		if halted != nil {
-			leave()
-			select {
-			case <-halted:
-			case <-testwait.After():
-				return 0, errors.New("テスト：離れたのに、通信が打ち切られない")
-			}
-		}
-	}
-	if left > 0 && int64(len(b)) > left {
-		b = b[:left]
-	}
-	n, err := c.Conn.Read(b)
-	if left > 0 {
-		c.h.left.Add(-int64(n))
-	}
-	return n, err
 }
 
 // openAcquireTracer は、接続を取りに行くたびに知らせる。
@@ -720,30 +627,22 @@ func TestOpenReadCanceled(t *testing.T) {
 	})
 
 	t.Run("答えを読む途中", func(t *testing.T) {
-		h := &openHang{}
-		h.left.Store(-1)
+		n := testconn.New()
 		svc := NewService(openPoolWith(t, func(cfg *pgxpool.Config) {
 			cfg.MaxConns = 1
-			dial := cfg.ConnConfig.DialFunc
-			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				c, err := dial(ctx, network, addr)
-				if err != nil {
-					return nil, err
-				}
-				return &openHangConn{Conn: c, h: h}, nil
-			}
+			cfg.ConnConfig.DialFunc = n.Dial(cfg.ConnConfig.DialFunc)
 		}))
 		for _, at := range []int64{0, 3, 40, 90, 150} { // 答えが来る前・行の頭・行の途中
 			open(t, svc) // 接続を作り、文の準備も済ませておく
 			ctx, cancel := context.WithCancel(context.Background())
-			h.arm(at, cancel)
+			n.LeaveAt(at, cancel)
 			d, err := svc.Get(ctx, w.owner, w.wid)
 			cancel()
-			if h.left.Load() != 0 {
+			if !n.Reached() {
 				t.Fatalf("%d バイトまで届かず、離れる場面にならなかった", at)
 			}
 			canceled(t, fmt.Sprintf("%d バイト読んだところ", at), d, err)
-			h.left.Store(-1)
+			n.Heal()
 		}
 		open(t, svc)
 	})

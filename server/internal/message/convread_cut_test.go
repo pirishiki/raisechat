@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pirishiki/raisechat/server/internal/testconn"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -707,17 +708,17 @@ func TestConvReadCutAspects(t *testing.T) {
 				}
 				crFailed(t, "DB が断る", got, err, err)
 				same(t, "切れる前", cut, a)
-				n.left.Store(150)
+				n.CutAt(150)
 				got, err = crRead(ctx, cut, a)
-				crFailed(t, "途中で切れる", got, err, errCRCut)
-				n.heal()
+				crFailed(t, "途中で切れる", got, err, testconn.ErrCut)
+				n.Heal()
 				same(t, "つなぎ直し", cut, a)
-				n.read.Store(0)
+				n.ResetRead()
 				same(t, "返事の長さを測る", cut, a)
-				n.left.Store(n.read.Load() * 2 / 3) // 行をいくつか読めたあと
+				n.CutAt(n.BytesRead() * 2 / 3) // 行をいくつか読めたあと
 				got, err = crRead(ctx, cut, a)
-				crFailed(t, "行を読めたあとに切れる", got, err, errCRCut)
-				n.heal()
+				crFailed(t, "行を読めたあとに切れる", got, err, testconn.ErrCut)
+				n.Heal()
 			}
 		}},
 		{"C6", func(t *testing.T) { // 途中で状態が変わる：まだ確定していない削除は見えない。待たない。確定すると見える
@@ -752,11 +753,11 @@ func TestConvReadCutAspects(t *testing.T) {
 			for _, a := range asks {
 				same(t, "離れる前", svc, a)
 				ctx, cancel := context.WithCancel(ctx)
-				n.hang(60, cancel)
+				n.LeaveAt(60, cancel)
 				got, err := crRead(ctx, svc, a)
 				cancel()
 				crFailed(t, "離れた", got, err, context.Canceled)
-				n.heal()
+				n.Heal()
 				same(t, "離れたあと", svc, a)
 			}
 		}},
@@ -775,11 +776,11 @@ func TestConvReadCutAspects(t *testing.T) {
 			svc, n := crBrokenService(t)
 			for _, a := range asks {
 				same(t, "切れる前", svc, a)
-				n.left.Store(3)
-				if _, err := crRead(ctx, svc, a); !errors.Is(err, errCRCut) {
+				n.CutAt(3)
+				if _, err := crRead(ctx, svc, a); !errors.Is(err, testconn.ErrCut) {
 					t.Fatalf("切れていない: %v", err)
 				}
-				n.heal()
+				n.Heal()
 				same(t, "やり直し", svc, a)
 			}
 		}},
