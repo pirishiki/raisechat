@@ -1,24 +1,14 @@
 import { useCallback, useLayoutEffect, useRef } from 'react'
 import { useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import { useLiveLocation } from './liveLocation.ts'
+import { beginMove, currentEntry, isReturning, isStuck, placeEntry, sameEntry, traverse, whenInPlace, type HistoryEntry } from './moveOrder.ts'
 import { releaseAllPlaceClaims } from './useOncePerPlace.ts'
+
+export { currentEntry } from './moveOrder.ts'
 
 // 履歴の 1 件を名指しして移る（「今から数えて 1 つ戻る」は、人の「戻る」と重なると足し算になる。Q-671）。
 // 古いブラウザー（Chrome 101・Firefox 146・Safari 26.1 以前）にはない（Q-672）。
 const historyEntries = () => window.navigation as Navigation | undefined
-
-type RouterMark = { key?: string; idx?: number } | null
-const browserMark = () => window.history.state as RouterMark
-
-// 履歴の 1 件。key：ブラウザが付けた名前（置き換えても変わらない。名指しできないブラウザーでは null）。
-// idx：ルーターが付けた順番の番号（アプリを開いた 1 件が 0）。
-export type HistoryEntry = { key: string | null; idx: number }
-
-export function currentEntry(): HistoryEntry {
-  return { key: historyEntries()?.currentEntry?.key ?? null, idx: browserMark()?.idx ?? 0 }
-}
-
-const sameEntry = (a: HistoryEntry, b: HistoryEntry) => a.key === b.key && a.idx === b.idx
 
 // 1 つ前も、このアプリの画面か。
 export function hasPreviousInApp(): boolean {
@@ -38,11 +28,6 @@ export function entryBefore(entry: HistoryEntry): HistoryEntry | null {
   return previous === undefined ? null : { key: previous.key, idx: entry.idx - 1 }
 }
 
-// ブラウザの 1 件と、ルーターの場所が食いちがっているか（移動を止めたルーターが、元の 1 件へ戻している途中など）。
-export function isReturning(routerKey: string): boolean {
-  return (browserMark()?.key ?? 'default') !== routerKey
-}
-
 // 行き先を名指しできるブラウザーか。
 export function canNameEntry(): boolean {
   return historyEntries() !== undefined
@@ -59,14 +44,16 @@ type Failure = {
 export function moveToEntry(to: HistoryEntry, navigate: NavigateFunction, failure: Failure): void {
   const here = currentEntry()
   const entries = historyEntries()
-  if (entries === undefined || to.key === null) {
+  if (entries === undefined || to.key === null || isStuck(to.key)) {
     if (to.idx !== here.idx) {
       void navigate(to.idx - here.idx)
     }
     return
   }
-  const moving = entries.traverseTo(to.key)
-  moving.committed?.catch((error: unknown) => {
+  // もうその 1 件にいるなら、着く知らせは来ない。
+  const failed = to.key === here.key ? () => {} : beginMove(to.key)
+  traverse(entries, to.key).committed?.catch((error: unknown) => {
+    failed()
     if (!sameEntry(here, currentEntry())) {
       return
     }
@@ -77,26 +64,26 @@ export function moveToEntry(to: HistoryEntry, navigate: NavigateFunction, failur
       failure.cancelled?.()
     }
   })
-  moving.finished?.catch(() => {})
 }
 
 // 履歴を 1 つ戻る（「戻る」「閉じる」「←」。U-01）。1 つ前がなければ・捨てられていたら、otherwise（置き換え）を呼ぶ。
 export function useStepBack(): (otherwise: () => void, cancelled?: () => void) => void {
   const navigate = useNavigate()
   return useCallback(
-    (otherwise, cancelled) => {
-      const entries = historyEntries()
-      if (entries === undefined || entries.currentEntry === null) {
-        void navigate(-1)
-        return
-      }
-      const previous = entries.entries()[entries.currentEntry.index - 1]
-      if (previous === undefined) {
-        otherwise()
-        return
-      }
-      moveToEntry({ key: previous.key, idx: currentEntry().idx - 1 }, navigate, { gone: otherwise, cancelled })
-    },
+    (otherwise, cancelled) =>
+      whenInPlace(() => {
+        const entries = historyEntries()
+        if (entries === undefined || entries.currentEntry === null) {
+          void navigate(-1)
+          return
+        }
+        const previous = entries.entries()[entries.currentEntry.index - 1]
+        if (previous === undefined) {
+          otherwise()
+          return
+        }
+        moveToEntry({ key: previous.key, idx: currentEntry().idx - 1 }, navigate, { gone: otherwise, cancelled })
+      }),
     [navigate],
   )
 }
@@ -115,6 +102,6 @@ export function usePlaceLeft(): () => boolean {
   }, [location.key])
   return useCallback(() => {
     const drawn = drawnRef.current
-    return live().pathname !== location.pathname || (drawn !== null && !sameEntry(drawn, currentEntry()))
+    return live().pathname !== location.pathname || (drawn !== null && !sameEntry(drawn, placeEntry()))
   }, [live, location.pathname])
 }

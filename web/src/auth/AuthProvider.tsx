@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fetchMe, type User } from '../api/auth.ts'
 import { isAbortError, setExpectedUser, UNAUTHENTICATED_EVENT } from '../api/client.ts'
+import { setMovePerson } from '../lib/moveOrder.ts'
 import { setEmojiUser } from '../lib/emojiMemory.ts'
 import { clearInviteExpired } from '../lib/invite.ts'
 import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
@@ -43,6 +44,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 人が替わったら、前の人の「保存していない変えた欄」の覚え（Q-320）を捨てる（同じ人がログインし直したときは残る）。
     if (state.status === 'authenticated') {
       clearOtherProfileDrafts(state.user.id)
+    }
+  }, [state])
+
+  // 人が替わったら、前の人が押して待たせてある移動を捨てる（U-03）。
+  // 次の人の画面の部品が、出る直前（useLayoutEffect）に頼む移動まで捨てないように、それより必ず先に動く useInsertionEffect で行う。
+  useInsertionEffect(() => {
+    if (state.status === 'authenticated') {
+      setMovePerson(state.user.id)
+    } else if (state.status === 'anonymous') {
+      setMovePerson(null)
     }
   }, [state])
 

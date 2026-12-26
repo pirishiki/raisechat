@@ -878,7 +878,7 @@ function WorkspaceView({
   type ThreadOpener = { conversationId: number; messageId: number; from: 'thread' | 'replies' }
   const openerRef = useRef<ThreadOpener | null>(null)
   // 閉じたあと、画面を書き換えた直後にフォーカスを戻す先。null は戻さない。messageId が null は、押したボタンがない（リンクから開いた）。
-  const returnFocusRef = useRef<{ messageId: number | null; from: 'thread' | 'replies' } | null>(null)
+  const returnFocusRef = useRef<{ conversationId: number; messageId: number | null; from: 'thread' | 'replies' } | null>(null)
   const location = useLocation()
 
   // ---- 一覧の画面の行（画面設計書 4.2） ----
@@ -1118,8 +1118,8 @@ function WorkspaceView({
       // 押したボタンが、この会話のものなら、そこへ戻す。リンクから開いたなど、ないときは、決めた順の行き先へ。
       returnFocusRef.current =
         opener !== null && opener.conversationId === convId
-          ? { messageId: opener.messageId, from: opener.from }
-          : { messageId: null, from: 'thread' }
+          ? { conversationId: convId, messageId: opener.messageId, from: opener.from }
+          : { conversationId: convId, messageId: null, from: 'thread' }
       const closeByReplace = () => {
         // 失敗の知らせを待つ間に、最新が届いて at を外していることがある。今の場所を読み直す。
         const now = liveSpot()
@@ -1345,7 +1345,12 @@ function WorkspaceView({
       return
     }
     // 閉じた（「閉じる」・Esc・ブラウザの「戻る」・ほかの会話へ移った）。足した履歴は、もう戻す相手ではない。
-    let target = returnFocusRef.current
+    let target: { messageId: number | null; from: 'thread' | 'replies' } | null = returnFocusRef.current
+    if (returnFocusRef.current !== null && returnFocusRef.current.conversationId !== conversationId) {
+      // 「閉じる」の途中に、ほかの会話へ移った。閉じたあとの行き先ではなく、押したリンクに残す（行き場をなくした時だけ、下で移す）。
+      returnFocusRef.current = null
+      target = null
+    }
     if (target === null && wasOpen !== null && refocusMovedNotice()) {
       // 知らせの文にフォーカスがあるまま、スレッドの画面ごと閉じた（上の refocusMovedNotice が、同じ知らせの今見える枠へ移した）。
       openerRef.current = null

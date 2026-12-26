@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useBlocker, useLocation, useNavigate, type Location } from 'react-router'
 import { useLiveLocation } from './liveLocation.ts'
-import { canNameEntry, currentEntry, entryBefore, isReturning, moveToEntry, type HistoryEntry } from './stepBack.ts'
+import { currentEntry, isReturning, whenInPlace, type HistoryEntry } from './moveOrder.ts'
+import { canNameEntry, entryBefore, moveToEntry } from './stepBack.ts'
 import { releaseAllPlaceClaims } from './useOncePerPlace.ts'
 
 // 保存していない変更があるまま移ろうとしたら、止めて覚える部品（F-03「保存しないで離れるとき」・Q-677）。
@@ -40,8 +41,6 @@ export function useLeaveGuard(mustAsk: () => boolean) {
   const homewardRef = useRef(false)
   const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
     const pop = historyAction === 'POP'
-    // ブラウザがほかの 1 件にいる間に、リンク・置き換えを通すと、ほかの 1 件をつぶす。止めて、戻り終わってから移る。
-    const away = !pop && isReturning(currentLocation.key)
     const moving =
       currentLocation.pathname !== nextLocation.pathname ||
       currentLocation.search !== nextLocation.search ||
@@ -53,7 +52,7 @@ export function useLeaveGuard(mustAsk: () => boolean) {
       routerReturnsRef.current = true
       return true
     }
-    if (!away && (!moving || now?.stage === 'going' || !mustAsk())) {
+    if (!moving || now?.stage === 'going' || !mustAsk()) {
       return false
     }
     put({
@@ -74,8 +73,7 @@ export function useLeaveGuard(mustAsk: () => boolean) {
 
   const go = useCallback(() => {
     const now = leaveRef.current
-    // 元の 1 件へ戻り終わっていなければ、着いた時（下の popstate）にもう一度呼ばれる。
-    if (now?.stage !== 'going' || isReturning(live().key)) {
+    if (now?.stage !== 'going') {
       return
     }
     const { target } = now
@@ -95,7 +93,7 @@ export function useLeaveGuard(mustAsk: () => boolean) {
       // 変えた欄があれば確かめに戻り、また「移る」を押せる。なければ、この画面に残る。
       cancelled: failed(() => put(mustAsk() ? { ...now, stage: 'asked' } : null)),
     })
-  }, [live, navigate, put, mustAsk])
+  }, [navigate, put, mustAsk])
 
   useEffect(() => {
     // ルーターの受け取りのあとに呼ばれる（ルーターのほうが先に登録している）。
@@ -110,7 +108,6 @@ export function useLeaveGuard(mustAsk: () => boolean) {
       }
       if (!isReturning(now.key)) {
         homewardRef.current = false
-        go()
         return
       }
       // 「戻る」が続けて来ると、ルーターは 1 つを「戻し終わった」と取りちがえ、ブラウザをほかの 1 件に残す。名指しして戻す。
@@ -124,14 +121,15 @@ export function useLeaveGuard(mustAsk: () => boolean) {
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [go, live, navigate, location.pathname])
+  }, [live, navigate, location.pathname])
 
   // 移る。移り終わるまでは going のまま（移り終わると、画面ごと消える）。
   const proceed = useCallback(() => {
     const now = leaveRef.current
     if (now?.stage === 'asked') {
       put({ ...now, stage: 'going' })
-      go()
+      // 止めた移動を元の 1 件へ戻し終わっていなければ、着いてから移る。
+      whenInPlace(go)
     }
   }, [go, put])
   // 残る。移ろうとした時にフォーカスがあったものを返す。

@@ -1485,9 +1485,9 @@ describe('確かめの部品の表（画面設計書 4.8）のマスと、部品
   })
 })
 
-describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書く（U-01・Q-671）', () => {
+describe('履歴を戻るのは、共通の部品 lib/stepBack.ts と lib/moveOrder.ts だけで書く（U-01・Q-671）', () => {
   // なぜ：「今から数えて 1 つ戻る」は、ブラウザの「戻る」と重なると足し算になり、2 つ戻る（L-98。画面ごとに書いた 5 か所で起きた）。
-  // 行き先の 1 件を名指しする useStepBack()・moveToEntry() を使う。
+  // 行き先の 1 件を名指しする useStepBack() を使う。
   // 途中で行を替えた書き方も拾えるように、行ごとでなく全文で見る。
   const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], { query: '?raw', import: 'default', eager: true })
   const all = { ...sources, ...tsSources }
@@ -1502,11 +1502,16 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書�
   ]
   const stepsOf = (text: string) => STEPS.flatMap((re) => [...codeOnly(text).matchAll(re)].map((m) => m[0].trim()))
 
-  it('stepBack.ts の中の、戻る書き方を拾えている（検査の検査）', () => {
-    const own = Object.entries(all).filter(([path]) => /(?:^|\/)stepBack\.ts$/.test(path))
-    expect(own).toHaveLength(1)
-    // 名指し（traverseTo）と、名指しできない古いブラウザーの navigate(-1)・navigate(to.idx - here.idx)。
-    expect(stepsOf(own[0][1])).toHaveLength(3)
+  const OWN = /(?:^|\/)(?:stepBack|moveOrder)\.ts$/
+
+  it('stepBack.ts と moveOrder.ts の中の、戻る書き方を拾えている（検査の検査）', () => {
+    const own = Object.entries(all).filter(([path]) => OWN.test(path))
+    const stepsIn = (name: string) => own.filter(([path]) => path.endsWith(name)).flatMap(([, text]) => stepsOf(text))
+    expect(own).toHaveLength(2)
+    // 名指しできない古いブラウザーの navigate(-1)・navigate(to.idx - here.idx)。
+    expect(stepsIn('stepBack.ts')).toHaveLength(2)
+    // 名指し（traverseTo）・移った 1 件へ数で帰す history.go・場所を足し直す navigate(createPath(…))。
+    expect(stepsIn('moveOrder.ts')).toHaveLength(3)
     for (const bad of [
       'navigate(-1)',
       'void navigate( -2 )',
@@ -1535,9 +1540,37 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts だけで書�
 
   it('ほかの画面のコードに、履歴を戻る書き方がない', () => {
     const found = Object.entries(all)
-      .filter(([path]) => !/(?:^|\/)stepBack\.ts$/.test(path))
+      .filter(([path]) => !OWN.test(path))
       .flatMap(([path, text]) => stepsOf(text).map((step) => `${path}: ${step}`))
-    expect(found, 'lib/stepBack.ts の useStepBack() か moveToEntry() を使う').toEqual([])
+    expect(found, 'lib/stepBack.ts の useStepBack() を使う').toEqual([])
+  })
+
+  it('ルーターは lib/moveOrder.ts の createAppRouter() で作り、main.tsx がそれを使う（L-126・L-127）', () => {
+    // なぜ：移動の順番は、ここで包んだ navigate が守る。ほかで作ったルーターは、「戻る」の途中の移動で画面とアドレスがずれる。
+    const makers = Object.entries(all).filter(([, text]) => /\bcreate(?:Browser|Hash|Memory)Router\b|<(?:Browser|Hash|Memory)Router\b/.test(codeOnly(text))).map(([path]) => path)
+    expect(makers).toHaveLength(1)
+    expect(makers[0]).toMatch(/moveOrder\.ts$/)
+    const main = Object.entries(all).find(([path]) => /(?:^|\/)main\.tsx$/.test(path))?.[1] ?? ''
+    expect(codeOnly(main)).toMatch(/const router = createAppRouter\(/)
+  })
+
+  it('順番を守る部品の中身と、履歴を直接書きかえる書き方を、ほかの画面で使っていない（L-126）', () => {
+    // なぜ：moveToEntry・beginMove・traverse を直に呼ぶと、着くまで待つ所（whenInPlace）を通らない。pushState などは、ルーターを通らない。
+    const LIMITS: [RegExp, RegExp][] = [
+      [/\bmoveToEntry\b/, /(?:^|\/)(?:stepBack|useLeaveGuard)\.ts$/],
+      [/\b(?:beginMove|traverse)\b/, OWN],
+      [/\b(?:pushState|replaceState)\b|\blocation\s*\.\s*(?:(?:hash|href|pathname|search)\s*\+?=(?!=)|(?:assign|replace)\s*\()|\b(?:window|document)\s*\.\s*location\s*=(?!=)/, /^$/],
+    ]
+    const found = Object.entries(all).flatMap(([path, text]) => LIMITS.filter(([word, home]) => word.test(codeOnly(text)) && !home.test(path)).map(([word]) => `${path}: ${word.source}`))
+    expect(found).toEqual([])
+    // 検査の検査：部品の中では拾えている。
+    for (const [word] of LIMITS.slice(0, 2)) {
+      expect(Object.values(all).some((text) => word.test(codeOnly(text)))).toBe(true)
+    }
+    for (const bad of ["history.pushState(null, '', to)", "window.location.hash = 'a'", "location.href = to", 'location.assign(to)', 'location.pathname = to', 'window.location = to']) {
+      expect(LIMITS[2]![0].test(bad), bad).toBe(true)
+    }
+    expect(LIMITS[2]![0].test("location.hash === ''")).toBe(false)
   })
 
   it('useNavigate() の受け取り名は navigate だけ（名前を変えると、上の検査をすり抜ける）', () => {
