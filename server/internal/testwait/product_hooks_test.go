@@ -42,6 +42,7 @@ var testHookAllowed = map[string]bool{
 // 本番のファイルに testing を 1 行足して検査を外す形を止めるため、名前で持つ（新しく足すときは、ここに理由つきで足す）。
 var testHelperDirs = map[string]bool{
 	"internal/sqlwatch":  true, // SQL を数える見張り
+	"internal/testconn":  true, // DB との通信の故障のまね
 	"internal/testdb":    true, // テスト用の DB
 	"internal/testlog":   true, // 記録を受け取る手伝い
 	"internal/testredis": true, // テスト用の Redis
@@ -93,7 +94,7 @@ func isHookPassThrough(e ast.Expr) bool {
 	return ok && testHookNames[sel.Sel.Name]
 }
 
-// productHookUses は、1 つのファイルの中身から、口の名前（名前・文字の中）と testwait の読みこみを探す。
+// productHookUses は、1 つのファイルの中身から、口の名前（名前・文字の中）と、テスト用の手伝い（testwait・testconn など）の読みこみを探す。
 // product が false（テストのファイル・testHelperDirs の手伝い）なら、何も返さない。
 func productHookUses(filename string, src []byte) (uses []hookUse, product bool, err error) {
 	fset := token.NewFileSet()
@@ -107,8 +108,11 @@ func productHookUses(filename string, src []byte) (uses []hookUse, product bool,
 	for _, im := range f.Imports {
 		p, _ := strconv.Unquote(im.Path.Value)
 		// 別名・ドット・_ の読みこみも、道で見る。
-		if strings.HasSuffix(p, "/internal/testwait") {
-			uses = append(uses, hookUse{fset.Position(im.Pos()).Line, "testwait の読みこみ", true})
+		for dir := range testHelperDirs {
+			// sqlwatch だけは、本番の db.go も読みこむ（見張りの口を DB の接続に付けるため）。
+			if dir != "internal/sqlwatch" && strings.HasSuffix(p, "/"+dir) {
+				uses = append(uses, hookUse{fset.Position(im.Pos()).Line, path.Base(dir) + " の読みこみ", true})
+			}
 		}
 		if p == "testing" {
 			uses = append(uses, hookUse{fset.Position(im.Pos()).Line, "testing の読みこみ（テスト用の手伝いの一覧 testHelperDirs にないファイル）", true})
@@ -271,6 +275,9 @@ func TestProductHookCheckCatches(t *testing.T) {
 		{"testwait を別名で読みこむ", "internal/x/a.go", "package x\nimport tw \"github.com/p/server/internal/testwait\"\nvar _ = tw.NewWindow\n", true},
 		{"testwait をドットで読みこむ", "internal/x/a.go", "package x\nimport . \"github.com/p/server/internal/testwait\"\nvar _ = NewWindow\n", true},
 		{"testwait を _ で読みこむ", "internal/x/a.go", "package x\nimport _ \"github.com/p/server/internal/testwait\"\n", true},
+		{"testconn を読みこむ", "internal/x/a.go", "package x\nimport \"github.com/p/server/internal/testconn\"\nvar _ = testconn.New\n", true},
+		{"testdb を読みこむ", "internal/x/a.go", "package x\nimport \"github.com/p/server/internal/testdb\"\nvar _ = testdb.Open\n", true},
+		{"sqlwatch は本番も読みこむ", "internal/db/db.go", "package db\nimport \"github.com/p/server/internal/sqlwatch\"\nvar _ = sqlwatch.Allowed\n", false},
 		{"テストのファイル", "internal/x/a_test.go", "package x\nvar in = SearchInput{WindowForTest: f}\n", false},
 		{"一覧にあるテスト用の手伝い", "internal/testdb/a.go", "package testdb\nimport \"testing\"\nvar in = SearchInput{WindowForTest: f}\nvar _ testing.TB\n", false},
 		{"本番のファイルに testing を足して外そうとする", "internal/x/a.go", "package x\nimport \"testing\"\nvar _ testing.TB\n", true},

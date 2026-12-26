@@ -14,14 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -30,6 +28,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
+	"github.com/pirishiki/raisechat/server/internal/testconn"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
@@ -935,94 +934,14 @@ func TestConvReadPlans(t *testing.T) {
 	}
 }
 
-// crNet は、テストで壊す通信。left は、あと何バイト読めるか（負なら壊さない）。
-// 0 になったら、hang なら相手が離れて（leave）、pgx が通信を打ち切るまで待ってから続きを読む（打ち切りより先に答えが
-// 届ききることをなくすため）。hang でなければ、通信が切れる。
-type crNet struct {
-	left, read atomic.Int64
-	mu         sync.Mutex
-	leave      func()
-	halted     chan struct{}
-}
-
-var errCRCut = errors.New("テスト：通信が切れた")
-
-type crConn struct {
-	net.Conn
-	n *crNet
-}
-
-func (n *crNet) hang(at int64, leave func()) {
-	n.mu.Lock()
-	n.leave, n.halted = leave, make(chan struct{})
-	n.mu.Unlock()
-	n.left.Store(at)
-}
-
-func (n *crNet) heal() {
-	n.mu.Lock()
-	n.leave, n.halted = nil, nil
-	n.mu.Unlock()
-	n.left.Store(-1)
-}
-
-func (c *crConn) SetDeadline(at time.Time) error {
-	err := c.Conn.SetDeadline(at)
-	c.n.mu.Lock()
-	defer c.n.mu.Unlock()
-	if c.n.left.Load() == 0 && c.n.halted != nil {
-		close(c.n.halted)
-		c.n.halted = nil
-	}
-	return err
-}
-
-func (c *crConn) Read(b []byte) (int, error) {
-	left := c.n.left.Load()
-	if left == 0 {
-		c.n.mu.Lock()
-		leave, halted := c.n.leave, c.n.halted
-		c.n.mu.Unlock()
-		if leave == nil {
-			_ = c.Close()
-			return 0, errCRCut
-		}
-		if halted != nil {
-			leave()
-			select {
-			case <-halted:
-			case <-testwait.After():
-				return 0, errors.New("テスト：離れたのに、通信が打ち切られない")
-			}
-		}
-	}
-	if left > 0 && int64(len(b)) > left {
-		b = b[:left]
-	}
-	n, err := c.Conn.Read(b)
-	c.n.read.Add(int64(n))
-	if left > 0 {
-		c.n.left.Add(-int64(n))
-	}
-	return n, err
-}
-
 // crBrokenService は、通信を壊せる、接続 1 本だけの束を使う Service（つかんだ接続が残れば、次の読みが進まない）。
-func crBrokenService(t *testing.T) (*Service, *crNet) {
-	n := &crNet{}
-	n.left.Store(-1)
+func crBrokenService(t *testing.T) (*Service, *testconn.Breaker) {
+	n := testconn.New()
 	return NewService(crPool(t, func(cfg *pgxpool.Config) {
 		cfg.MaxConns = 1
 		// 暗号化を試してから、なしでつなぎ直す動きを止める（1 回の作り直しで接続を 2 つ使うため）。
 		cfg.ConnConfig.TLSConfig, cfg.ConnConfig.Fallbacks = nil, nil
-		dial := cfg.ConnConfig.DialFunc
-		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &crConn{Conn: c, n: n}, nil
-		}
+		cfg.ConnConfig.DialFunc = n.Dial(cfg.ConnConfig.DialFunc)
 	})), n
 }
 
@@ -1052,7 +971,7 @@ func TestConvReadCutAnywhere(t *testing.T) {
 			// 切れない読み。接続を作り、文の準備も済ませておく（切るのは、答えの行だけになるように）。
 			read := func() any {
 				t.Helper()
-				n.heal()
+				n.Heal()
 				ctx, cancel := context.WithTimeout(ctx, testwait.GiveUp)
 				defer cancel()
 				got, err := crRead(ctx, svc, a)
@@ -1062,18 +981,18 @@ func TestConvReadCutAnywhere(t *testing.T) {
 				return got
 			}
 			read()
-			n.read.Store(0)
+			n.ResetRead()
 			want := read()
-			total := n.read.Load()
+			total := n.BytesRead()
 			if total < 200 {
 				t.Fatalf("用意がちがう：返事が %d バイトしかない", total)
 			}
 			cuts := 0
 			for at := int64(0); at < total; at += max(7, total/30) { // 行の中でも境目でも切れるように進める（切るたびに接続を作り直すので、増やしすぎると PC の接続の番号を使い切る）
 				read()
-				n.left.Store(at)
+				n.CutAt(at)
 				got, err := crRead(ctx, svc, a)
-				crFailed(t, fmt.Sprintf("%d バイトで切れた", at), got, err, errCRCut)
+				crFailed(t, fmt.Sprintf("%d バイトで切れた", at), got, err, testconn.ErrCut)
 				cuts++
 			}
 			if !reflect.DeepEqual(read(), want) {
@@ -1142,14 +1061,14 @@ func TestConvReadCanceled(t *testing.T) {
 			for _, at := range []int64{0, 3, 60, 180} { // 答えが来る前・行の頭・行の途中
 				open(svc)
 				ctx, cancel := context.WithCancel(context.Background())
-				n.hang(at, cancel)
+				n.LeaveAt(at, cancel)
 				got, err := crRead(ctx, svc, a)
 				cancel()
-				if n.left.Load() != 0 {
+				if !n.Reached() {
 					t.Fatalf("%d バイトまで届かず、離れる場面にならなかった", at)
 				}
 				crFailed(t, fmt.Sprintf("%d バイト読んだところで離れた", at), got, err, context.Canceled)
-				n.heal()
+				n.Heal()
 			}
 			open(svc)
 		})
