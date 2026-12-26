@@ -15,12 +15,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# テストは組に分けて、同時に動かす（要件定義書の Q-685）。
+# server（Go）と web（React）は、組の結果をまとめるだけの仕事で、必須のチェックはこの 2 つ
 jobs:
-  server:
-    name: server（Go）
+  server-check:
+    name: server の検査
     runs-on: ubuntu-latest
-    # go test の -timeout 30m（下）より長くする。短いと、go test が止まったテストの名前を出す前に、仕事ごと切られる（Q-280）
-    timeout-minutes: 35
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -29,6 +30,9 @@ jobs:
           # 手元と同じ版を使う（server/go.mod に書いてある版）
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+          # 控え（キャッシュ）は使わない。この仕事が先に終わって控えを残すと、-race の部品が入っていない控えになり、
+          # テストの組が毎回組み立て直して遅くなるため（控えは、先に成功して終わった 1 つの仕事のものだけが残る）
+          cache: false
 
       - name: 書き方がそろっているか（gofmt）
         working-directory: server
@@ -44,12 +48,34 @@ jobs:
         working-directory: server
         run: go vet ./...
 
+  server-tests:
+    name: server のテスト（${{ matrix.group }}）
+    runs-on: ubuntu-latest
+    # go test の -timeout 30m（server-test-group.sh）より長くする。短いと、go test が止まったテストの名前を出す前に、仕事ごと切られる（Q-280）
+    timeout-minutes: 35
+    strategy:
+      # 1 つの組が落ちても、ほかの組は最後まで動かす（落ちたテストが 1 回で全部分かる）
+      fail-fast: false
+      matrix:
+        # 画面に出す名前。何を動かすかは、並びの順番で server-test-group.sh が決める（順番と数を、台本とそろえる）
+        group: [message, httpapi, そのほか]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          # 手元と同じ版を使う（server/go.mod に書いてある版）
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
       - name: DB と Redis と置き場を立ち上げる
         run: docker compose up -d --build --wait db redis storage
 
       - name: テスト
-        working-directory: server
         env:
+          # 何番目の組か（0 から）と、組の数。GitHub が数えた値を渡すので、上の group と数がずれない
+          GROUP_INDEX: ${{ strategy.job-index }}
+          GROUP_TOTAL: ${{ strategy.job-total }}
           # docker-compose.yml の手元用の値と同じ。秘密ではない
           RAISECHAT_TEST_DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat_test
           # テスト用は、Redis の中の 1 番の場所（末尾の /1）。ふだん使う 0 番とは分けてある
@@ -59,16 +85,34 @@ jobs:
           RAISECHAT_TEST_STORAGE_ACCESS_KEY: raisechat-local
           RAISECHAT_TEST_STORAGE_SECRET_KEY: raisechat-local-secret
           RAISECHAT_TEST_STORAGE_BUCKET: raisechat-files-test
-        # -race は、同時に動く処理どうしのぶつかりを見つける
-        # -timeout 30m：テストの見切り（testwait の 60 秒）がいくつも重なっても、包みごとの上限（既定 10 分）に先に当たって
-        # 原因の文が消えないようにする（要件定義書の Q-280）
-        run: go test -race -timeout 30m ./...
+        run: bash .github/scripts/server-test-group.sh "$GROUP_INDEX" "$GROUP_TOTAL"
 
-  web:
-    name: web（React）
+  # 必須のチェックの名前は、この「server（Go）」（GitHub のルールセットに登録してある。変えるとマージできなくなる）。
+  # if: always() は、前の仕事が落ちた・取り消されたときも、必ず動かして赤にするため。
+  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう。
+  # 続けて push して古い回が取り消された時も、古い回のここは赤になる（新しい回の結果を見ればよい）
+  server:
+    name: server（Go）
+    needs: [server-check, server-tests]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    # 30 分：K10 の表のテスト（1 マス 1 本）が増えて、テストだけで 14〜15 分かかるため（Q-538）。速くする仕事は L-102
-    timeout-minutes: 30
+    timeout-minutes: 5
+    steps:
+      - name: 検査とテストの組が、全部成功したか
+        env:
+          CHECK_RESULT: ${{ needs.server-check.result }}
+          TESTS_RESULT: ${{ needs.server-tests.result }}
+        run: |
+          echo "検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
+          if [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
+            echo "::error::成功していない仕事があります。「server の検査」と「server のテスト」のうち、赤いものの記録を見てください"
+            exit 1
+          fi
+
+  web-check:
+    name: web の検査と組み立て
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -86,10 +130,60 @@ jobs:
         working-directory: web
         run: npm run lint
 
-      - name: テスト
-        working-directory: web
-        run: npm test
-
       - name: 型の検査と組み立て
         working-directory: web
         run: npm run build
+
+  web-tests:
+    name: web のテスト（${{ matrix.group }}）
+    runs-on: ubuntu-latest
+    # 1 組の見込みは 6〜10 分。GitHub の機械の速さは揺れるので、余裕を見る
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 組を増やすときは、ここに数字を足すだけでよい（分け方は、下で組の数から決まる）
+        group: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 部品を入れる
+        working-directory: web
+        run: npm ci
+
+      - name: テスト
+        working-directory: web
+        env:
+          GROUP_INDEX: ${{ strategy.job-index }}
+          GROUP_TOTAL: ${{ strategy.job-total }}
+        # --shard は、テストのファイルを組に分ける Vitest の機能（何番目か／全部でいくつか）。
+        # 新しいファイルも、書き足さなくても、どれか 1 つの組に入る
+        run: npm test -- --shard="$((GROUP_INDEX + 1))/$GROUP_TOTAL"
+
+  # 必須のチェックの名前は、この「web（React）」（GitHub のルールセットに登録してある。変えるとマージできなくなる）。
+  # if: always() は、前の仕事が落ちた・取り消されたときも、必ず動かして赤にするため。
+  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう。
+  # 続けて push して古い回が取り消された時も、古い回のここは赤になる（新しい回の結果を見ればよい）
+  web:
+    name: web（React）
+    needs: [web-check, web-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 検査とテストの組が、全部成功したか
+        env:
+          CHECK_RESULT: ${{ needs.web-check.result }}
+          TESTS_RESULT: ${{ needs.web-tests.result }}
+        run: |
+          echo "検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
+          if [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
+            echo "::error::成功していない仕事があります。「web の検査と組み立て」と「web のテスト」のうち、赤いものの記録を見てください"
+            exit 1
+          fi

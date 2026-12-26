@@ -152,6 +152,7 @@ PostgreSQL を 17 から 18 に上げたとき（2026-12-09）、手元の DB �
 | `db/` | 手元の DB の組み立て方（PostgreSQL 18 と、テスト用の DB を作る SQL） |
 | `docs/` | 設計書 |
 | `.github/workflows/` | PR ごとに動く自動のチェック（`ci.yml`）と、Claude Code（クロード コード）の自動レビュー（`claude-review.yml`） |
+| `.github/scripts/` | 自動のチェックが使う台本（`server-test-group.sh`：サーバーのテストを組に分けて動かす） |
 | `.claude/skills/` | Claude Code に渡す短い手引き（スキル）。`frontend`（画面）・`backend`（サーバー）・`db-migration`（DB の変更）・`check`（確かめるコマンド）。決まりの本体は設計書にあり、手引きは読む場所と間違えやすい所だけを書く |
 
 ## 手元で動かす
@@ -349,6 +350,7 @@ Windows で気をつけること：
 
 - 画面のテストは PowerShell から動かす。Git Bash（ギット バッシュ）から動かすと、ドライブ名の大文字・小文字の違いで、テストの道具（Vitest：ヴィテスト）が「Vitest failed to find the current suite」と出して止まる。
 - `docs/privacy-policy.md`・`docs/terms.md` を変えたあとに、画面のテストが「Denied ID」と出して 0 本で止まることがある（Vitest の控えが古いまま残るため。自動のチェックでは起きない）。`web` で `npx.cmd vitest --clearCache` を動かすと直る。
+- 自動のチェックでは、待ち時間を短くするため、テストを組に分けて同時に動かす（画面 3 組・サーバー 3 組。要件定義書の Q-685）。落ちたときは、「server の検査」「server のテスト（…）」「web の検査と組み立て」「web のテスト（…）」のうち、赤いものの記録を見る。「server（Go）」「web（React）」は、組の結果をまとめるだけの仕事。手元では、上の表のとおり全部をまとめて動かす。
 - 自動のチェックでは、サーバーのテストに `-race`（同時に動く処理どうしのぶつかりを見つける）を付けている。手元の Windows では、C のコンパイラーがないと `-race` は使えない。
 
 ## 自動レビュー
