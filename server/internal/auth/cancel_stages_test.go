@@ -212,7 +212,7 @@ func TestLoginStageA(t *testing.T) {
 // TestLoginStageBF は、D3 の b（Redis・DB の本当の失敗）と f（Redis 5 秒）：各段階の頼みが失敗したら、ErrLoginUnavailable（503）。
 // 相手は去っていないので Canceled は含めない。ログインの札は作らない。
 // f は、Redis の 1 回の頼みの期限（5 秒）が切れた形（context.DeadlineExceeded）を、頼みの失敗として入れる
-// （本物の 5 秒待ちは、failures_scene_test.go の場面 15 が確かめている）。
+// （頼みに 5 秒の期限が付いていることは、failures_scene_test.go の場面 15 が確かめている）。
 func TestLoginStageBF(t *testing.T) {
 	kinds := []struct {
 		name string

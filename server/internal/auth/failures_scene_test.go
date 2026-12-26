@@ -118,6 +118,59 @@ func (w *turnBusyWatch) waitRetried(t *testing.T, n int, stopIfDone <-chan error
 	}, stopIfDone)
 }
 
+// longWait は、「待ってはいけない」を確かめるテストで、まちがった作りが待つ長さ。見切り（testwait の 60 秒）より
+// ずっと長くするので、待つ作りは必ず見切りで落ち、正しい作りは、PC がどれだけ混んでも見切りまでに返ればよい
+// （本物の時計で「何秒以内」と線を引かない。要件定義書の Q-686）。
+const longWait time.Duration = 10 * testwait.GiveUp
+
+// makeTurnsLong は、順番の札の 3 つの長さ（待つ・持てる・期限）を longWait 以上にする。newTestService が、どのテストにも使う。
+// ふだんの長さ（10 秒・20 秒・30 秒）のままだと、PC が混んでその間止まった時に、正しい作りでもあきらめたり、
+// 札が消えたりして落ちる。長さを見るテストは、使う長さだけを自分で縮める。ふだんの長さは TestTurnDefaultDurations が見る。
+func makeTurnsLong(f *FailureStore) {
+	f.turnWait = longWait
+	f.turnHold = longWait
+	f.turnTTL = 2 * longWait // 待つ・持てる長さより長くする（製品と同じ。先に札が消えると、待つ作りも通ってしまう）
+}
+
+// wantBeforeGiveUp は、見切りの ctx が切れる前に帰ってきたかを見る。見切りが Redis の返事待ちの最中に切れると、
+// いつまでも待つ作りでも ErrLoginUnavailable が返る（正しい作りと同じ答えになる）ので、答えだけでは見分けられない。
+func wantBeforeGiveUp(t *testing.T, giveUp context.Context) {
+	t.Helper()
+	if giveUp.Err() != nil {
+		t.Fatal("見切りまで帰ってきませんでした（待ち続けています）")
+	}
+}
+
+// deadlineHook は、Redis への頼みごとに、名前と、頼んだ時に残っていた期限を記録する部品（redis.Hook）。
+type deadlineHook struct {
+	mu    sync.Mutex
+	calls []redisCall
+}
+
+type redisCall struct {
+	name string
+	left time.Duration // 期限までの残り。期限が付いていなければ -1
+}
+
+func (h *deadlineHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *deadlineHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		c := redisCall{name: cmd.Name(), left: -1}
+		if d, ok := ctx.Deadline(); ok {
+			c.left = max(0, time.Until(d))
+		}
+		h.mu.Lock()
+		h.calls = append(h.calls, c)
+		h.mu.Unlock()
+		return next(ctx, cmd)
+	}
+}
+
+func (h *deadlineHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
 var errSwitchDown = errors.New("擬似的に Redis へ届かない")
 
 func (h *switchHook) DialHook(next redis.DialHook) redis.DialHook {
@@ -279,7 +332,10 @@ func TestScene14RedisDownSignup(t *testing.T) {
 	}
 }
 
-// 場面 15：返事をしない Redis → 数秒のうちに ErrLoginUnavailable で帰る（上限は 17 秒で見る）。
+// 場面 15：返事をしない Redis → 数秒のうちに ErrLoginUnavailable で帰る。
+// 帰るまでの長さは測らない（PC が混むとタイマーが遅れ、正しい作りでも落ちた。L-136）。待とうとした長さで見る：
+// Redis への頼みは「札を取る」「札を返す」の 2 回だけで、期限は 5 秒と 2 秒（合わせて 7 秒まで）。
+// 期限が効く設定になっているかは、redisconn のテストが見る。
 func TestScene15RedisSilentLoginReturnsSoon(t *testing.T) {
 	live, _, pool := newTestService(t)
 	id := newID(t)
@@ -317,20 +373,34 @@ func TestScene15RedisSilentLoginReturnsSoon(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rdb.Close() })
+	calls := &deadlineHook{}
+	rdb.AddHook(calls)
+	// 裏の返し直しはしない（混んだ PC で、下で数える前に 3 回目の頼みが入らないように）。
+	setRetryDelays(t)
 	svc, err := NewService(pool, NewFailureStore(rdb, "test:silent:"), testParams, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 正しい作りでも、札を取る頼みの期限（redisStepTimeout）と、札を返す最初の頼みの待ち（turnReleaseTimeout）を
-	// 待ってから帰る。線は、その合計より 10 秒長くする（要件定義書の Q-268 の ②）。
-	limit := redisStepTimeout + turnReleaseTimeout + 10*time.Second
-	start := time.Now()
-	_, _, err = svc.Login(context.Background(), id, goodPassword, "")
-	elapsed := time.Since(start)
+	// ctx は、いつまでも帰らない作りで止まらないための見切り。
+	giveUp := testwait.Context(t)
+	_, _, err = svc.Login(giveUp, id, goodPassword, "")
+	wantBeforeGiveUp(t, giveUp)
 	wantUnavailable(t, err)
-	if elapsed > limit {
-		t.Errorf("返事をしない Redis を待ちすぎです: %v（線は %v）", elapsed, limit)
+	calls.mu.Lock()
+	got := slices.Clone(calls.calls)
+	calls.mu.Unlock()
+	// つなぎ始めの挨拶（hello）は、つなぐ部品が頼みの中で送るもので、その頼みと同じ期限で切れる。数えるのは製品の頼みだけ。
+	got = slices.DeleteFunc(got, func(c redisCall) bool { return c.name == "hello" })
+	limits := []time.Duration{5 * time.Second, 2 * time.Second}
+	if len(got) != len(limits) {
+		t.Fatalf("Redis への頼み = %v、札を取る・返すの 2 回のはず", got)
+	}
+	for i, limit := range limits {
+		// 残りは、頼むまでに遅れた分だけ短くなる。長くなることはないので、混んだ PC でも正しい作りは落ちない。
+		if got[i].left < 0 || got[i].left > limit {
+			t.Errorf("%d 回目の頼み（%s）の期限 = %v、%v 以下のはず（-1ns は、期限なし）", i+1, got[i].name, got[i].left, limit)
+		}
 	}
 	if n := svc.verifyCount.Load(); n != 0 {
 		t.Errorf("パスワードの計算をしています: %d 回", n)
@@ -393,12 +463,6 @@ func TestScene18DownAfterReadWrongPassword(t *testing.T) {
 // 順番の札 A：ほかの処理が同じ ID の札を持っている間、Login は待つ。札が返ると進む。
 func TestTurnAWaitsWhileHeld(t *testing.T) {
 	svc, _, pool := newTestService(t)
-	// 待ちの長さを見切りより長くする（既定の 10 秒のままだと、2 回断られたのを見てから札を返すまでに遅い PC で
-	// 10 秒止まると、正しい作りでもあきらめて落ちる。再レビュー）。札の期限は、待ちの長さよりさらに長くする
-	// （短いと、待っている間に持ち主の札が期限で消えて、札を無視する作りと見分けられない）。
-	svc.failures.turnWait = 2 * testwait.GiveUp
-	svc.failures.turnTTL = 4 * testwait.GiveUp
-	requireTurnOutlivesWait(t, svc)
 	busy := watchTurnBusy(t, svc)
 	id := newID(t)
 	mustSignup(t, svc, id)
@@ -465,9 +529,7 @@ func turnOwner(t *testing.T, svc *Service, loginID, testToken string) string {
 // 同じ ID のログインは、札の期限（30 秒）まで待たされずに進む（DB 設計書「3.1 Redis に置くもの」の「札を返せなかったとき」）。
 func TestTurnA2ReleaseRetriesAfterFailure(t *testing.T) {
 	svc, hook, _ := newHookedService(t)
-	// 待ちの長さ（既定 10 秒）は札の期限（30 秒）より短い。返し直さない作りなら、札は期限まで残るので、
-	// Login は待ちの長さをこえて「今はログインできません」になる。返し直せば通る。時間の線は要らない（要件定義書の Q-275）。
-	requireTurnOutlivesWait(t, svc)
+	// 返し直さない作りなら、札は期限まで残るので、Login は見切りの期限切れになる。返し直せば通る。
 	id := newID(t)
 	mustSignup(t, svc, id)
 	ctx := context.Background()
@@ -486,7 +548,7 @@ func TestTurnA2ReleaseRetriesAfterFailure(t *testing.T) {
 		t.Fatalf("届かなくする回数が残っています: %d（失敗を作れていない）", n)
 	}
 
-	if _, _, err := svc.Login(ctx, id, goodPassword, ""); err != nil {
+	if _, _, err := svc.Login(testwait.Context(t), id, goodPassword, ""); err != nil {
 		t.Fatalf("札を返し直さず、Login が札を取れませんでした: %v", err)
 	}
 }
@@ -566,8 +628,7 @@ func TestTurnA4ReleaseAfterClosedNoRetry(t *testing.T) {
 // テストは時間で合否を決めないよう、長さを変えたり札を消したりして動かす（要件定義書の Q-268）。
 // そのため、本番で使う長さそのものは、ここで数として確かめる（PR 前のレビュー）。
 func TestTurnDefaultDurations(t *testing.T) {
-	svc, _, _ := newTestService(t)
-	f := svc.failures
+	f := NewFailureStore(nil, "durations:") // newTestService は長さを変えるので使わない
 	for _, c := range []struct {
 		name      string
 		got, want time.Duration
@@ -614,10 +675,8 @@ func setRetryDelays(t *testing.T, delays ...time.Duration) {
 // その ID のログインが「今はログインできません」になる（Claude のレビュー、PR #32）。
 func TestTurnA5ShutdownFlushesRetries(t *testing.T) {
 	svc, hook, _ := newHookedService(t)
-	// 返し直しは 20 秒眠る。Shutdown が起こさなければ、その半分の線（10 秒）では返せない（要件定義書の Q-268 の ①）。
-	// 正しい作りはすぐ起こして返すので、重い PC で少し遅れても線には届かない。
-	const sleepLong = 20 * time.Second
-	setRetryDelays(t, sleepLong)
+	// 返し直しは longWait だけ眠る。Shutdown が起こさなければ、見切りまでに返せない。
+	setRetryDelays(t, longWait)
 	id := newID(t)
 	mustSignup(t, svc, id)
 
@@ -632,11 +691,8 @@ func TestTurnA5ShutdownFlushesRetries(t *testing.T) {
 		t.Fatal("台本が届かないのに、札が消えています（失敗を作れていない）")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), sleepLong/2)
-	defer cancel()
-	start := time.Now()
-	if !svc.failures.Shutdown(ctx) {
-		t.Errorf("Shutdown が、返し直しの終わりを待ちきれませんでした（%v）", time.Since(start))
+	if !svc.failures.Shutdown(testwait.Context(t)) {
+		t.Error("Shutdown が、返し直しの終わりを待ちきれませんでした（眠っている返し直しを起こしていない）")
 	}
 	if turnExists(t, svc, id) {
 		t.Error("止めたあとも、札が残っています（眠っている返し直しを起こしていない）")
@@ -669,11 +725,7 @@ func TestTurnA6ReleaseAfterShutdownNoRetry(t *testing.T) {
 // あとで取った札を返せず期限まで残る（Opus のレビュー、2026-12-14。ユーザーが C に決めた）。パスワードの計算はしない。
 func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	svc, _, _ := newTestService(t)
-	// 待ちの期限は長くし、「すぐ返る」の線はその半分にする。
-	// まちがった作りなら期限まで待つので、半分の線ではっきり分かれ、重い PC で少し遅れても落ちない。
-	svc.failures.turnWait = 20 * time.Second
-	quick := svc.failures.turnWait / 2
-	requireTurnOutlivesWait(t, svc)
+	// 待ちの長さは見切りよりずっと長い（newTestService）ので、待ち続けるまちがった作りは、見切りで落ちる。
 	busy := watchTurnBusy(t, svc)
 	id := newID(t)
 	mustSignup(t, svc, id)
@@ -691,15 +743,11 @@ func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	// 待ち始めたのを数で見てから止める（眠って待つと、遅い PC では待ち始める前に止めてしまい、
 	// 「待っている最中に起こす」を確かめられない。要件定義書の Q-275）。
 	busy.waitWaiters(t, 1, done)
-	start := time.Now()
 	svc.failures.StopWaiting()
 	select {
 	case err := <-done:
 		wantUnavailable(t, err)
-		if waited := time.Since(start); waited > quick {
-			t.Errorf("止め始めてから %v 待ちました（すぐ返すはず）", waited)
-		}
-	case <-time.After(quick):
+	case <-testwait.After():
 		t.Fatal("止め始めたのに、ログインが順番を待ち続けています")
 	}
 	if n := svc.verifyCount.Load(); n != 0 {
@@ -707,12 +755,10 @@ func TestTurnA8StopWaitingEndsTurnWait(t *testing.T) {
 	}
 	// 2 回呼んでもよい。止めたあとに来たログインも、待たずに返す。
 	svc.failures.StopWaiting()
-	start = time.Now()
-	_, _, err = svc.Login(context.Background(), id, goodPassword, "")
+	giveUp := testwait.Context(t)
+	_, _, err = svc.Login(giveUp, id, goodPassword, "")
+	wantBeforeGiveUp(t, giveUp)
 	wantUnavailable(t, err)
-	if waited := time.Since(start); waited > quick {
-		t.Errorf("止めたあとのログインが %v 待ちました", waited)
-	}
 }
 
 // lockedBuffer は、いくつもの流れから同時に書かれてもよい、記録の受け皿。
@@ -833,37 +879,26 @@ func TestTurnBWaitTimeout(t *testing.T) {
 	}
 	defer turn.release()
 
+	giveUp := testwait.Context(t)
 	start := time.Now()
-	_, _, err = svc.Login(ctx, id, goodPassword, "")
+	_, _, err = svc.Login(giveUp, id, goodPassword, "")
 	elapsed := time.Since(start)
+	wantBeforeGiveUp(t, giveUp)
 	wantUnavailable(t, err)
-	// 下限：製品は、計り始め（start）よりあとに「今＋turnWait」を締め切りにするので、正しい作りは turnWait より
+	// 下限だけを見る：製品は、計り始め（start）よりあとに「今＋turnWait」を締め切りにするので、正しい作りは turnWait より
 	// 早くは返らない（同じ単調な時計で測る。要件定義書の Q-268 の下限）。
-	// 上限：5 秒は、正しい作りの約 0.2 秒の 25 倍（Q-268 の ②）。
-	if elapsed < svc.failures.turnWait || elapsed > 5*time.Second {
-		t.Errorf("待った長さが turnWait（%v）から外れています: %v", svc.failures.turnWait, elapsed)
+	if elapsed < svc.failures.turnWait {
+		t.Errorf("turnWait（%v）より早くあきらめました: %v", svc.failures.turnWait, elapsed)
 	}
 	if n := svc.verifyCount.Load(); n != 0 {
 		t.Errorf("パスワードの計算をしています: %d 回", n)
 	}
 }
 
-// requireTurnOutlivesWait は、テストが持つ札の期限（turnTTL）が、待ちの期限（turnWait）より長いことを確かめる。
-// 短いと、まちがった作りでも、待っている間に持ち主の札が期限で消えて先へ進めてしまい、
-// 「期限まで待つ」まちがいと「すぐ返る」正しさを見分けられなくなる。
-func requireTurnOutlivesWait(t *testing.T, svc *Service) {
-	t.Helper()
-	if svc.failures.turnTTL <= svc.failures.turnWait {
-		t.Fatalf("札の期限 %s が、待ちの期限 %s より長くありません（テストの前提がくずれています）", svc.failures.turnTTL, svc.failures.turnWait)
-	}
-}
-
 // 順番の札 C：違う ID の札が取られていても、別の ID の Login は待たない。
 func TestTurnCOtherIDNotBlocked(t *testing.T) {
 	svc, _, _ := newTestService(t)
-	// A8 と同じく、待ちの期限は長くし、「待っていない」の線はその半分にする（重い PC で少し遅れても落ちない）。
-	svc.failures.turnWait = 20 * time.Second
-	requireTurnOutlivesWait(t, svc)
+	// 待ちの長さは見切りよりずっと長い（newTestService）ので、別の ID の札を待つまちがった作りは、見切りの期限切れで落ちる。
 	idA, idB := newID(t), newID(t)
 	mustSignup(t, svc, idA)
 	mustSignup(t, svc, idB)
@@ -875,26 +910,22 @@ func TestTurnCOtherIDNotBlocked(t *testing.T) {
 	}
 	defer turn.release()
 
-	start := time.Now()
-	if _, _, err := svc.Login(ctx, idB, goodPassword, ""); err != nil {
-		t.Fatalf("別の ID の Login が通りません: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > svc.failures.turnWait/2 {
-		t.Errorf("別の ID の札を待ったようです: %v", elapsed)
+	if _, _, err := svc.Login(testwait.Context(t), idB, goodPassword, ""); err != nil {
+		t.Fatalf("別の ID の Login が通りません（期限切れなら、別の ID の札を待っています）: %v", err)
 	}
 }
 
 // 順番の札 D0：札には必ず期限が付く（新しく取る・同じ合言葉で取り直す・のばす、の 3 か所）。期限がないと、
 // 札を返さないまま止まった処理の札が永遠に残り、その ID はずっとログインできない（DB 設計書 3.1）。
 // D・期限切れのテストは札を消して期限切れを作るので、期限を付けることそのものは、ここで確かめる（PR 前のレビュー）。
-// 時計に頼らない：先に期限を 10 秒に縮めてから台本を動かし、10 秒より長く（札の期限の 30 秒まで）のびたかを見る。
-// 縮める長さは、隣り合う 2 つの Redis の頼みの間で札が切れないよう、10 秒にする（Q-268 の ②。遅い PC でも切れない）。
+// 時計に頼らない：先に期限を半分に縮めてから台本を動かし、その長さより長くのびたかを見る。
+// 札の期限も縮めた長さも、見切りよりずっと長くするので、PC がどれだけ混んでも、頼みと頼みの間で札は切れない（Q-686）。
 func TestTurnD0TurnHasTTL(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	ctx := context.Background()
 	id := newID(t)
 	key := svc.failures.turnKey(id)
-	const shrunk = 10 * time.Second
+	const shrunk = longWait
 	pttl := func(what string) time.Duration {
 		t.Helper()
 		d, err := svc.failures.rdb.PTTL(ctx, key).Result()
@@ -951,7 +982,7 @@ func TestTurnDStaleTurnCannotWrite(t *testing.T) {
 	ctx := context.Background()
 	// 期限切れは、期限を短くして眠るのではなく、Redis の札を消して作る（要件定義書の Q-275）。
 	// 眠る形だと、遅い PC では新しい処理の札まで期限で切れ、「ほかの処理に札が渡った」場面にならない。
-	// 札の期限は既定（30 秒）のままなので、新しい処理の札はテストの間ずっと残る。
+	// 札の期限は見切りよりずっと長い（newTestService）ので、新しい処理の札はテストの間ずっと残る。
 	expire := func(loginID string) {
 		t.Helper()
 		if err := svc.failures.rdb.Del(ctx, svc.failures.turnKey(loginID)).Err(); err != nil {
