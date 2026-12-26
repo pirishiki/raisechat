@@ -27,6 +27,9 @@ export const NOT_JOINED_MESSAGE = 'このチャンネルに入っていません
 // DM の相手が、もうワークスペースにいない（F-12・Q-131）。相手が戻ったら、入力欄の下から消す。
 export const DM_PARTNER_GONE_MESSAGE = 'この人はワークスペースにいません。送れませんでした。'
 
+// 送った文は届いていて、そのあと消されていた（L-100・Q-687・Q-688）。文は画面に出ていないので、「この文」とは言わない。
+export const SENT_THEN_DELETED_MESSAGE = '送った文は、届いたあとに削除されました。'
+
 // 送信の結果の知らせの名前。
 export const OUTBOX_EVENT = 'raisechat:outbox'
 
@@ -38,11 +41,15 @@ export const OUTBOX_EVENT = 'raisechat:outbox'
 //             （入っていない・削除されていた）。受け取った画面は、チャンネルの一覧を読み直す。
 //             返信先（スレッドの親）が消えていた・見つからなかったときは、parent_deleted・parent_not_found が付く。
 //             このときの文は、入力欄ではなく「行き場のなくなった文」に移してある（F-14「親が消えたあとの返信」）。
+//   gone：届いていたが、もう消されている。文も添付も戻さない（消した文なので）。error は、「もう一度送る」で分かったときの理由。
+//         reason は、返事がチャンネルの様子の断りだったときに付く（returned と同じに、受けた画面が一覧を読み直す）。
+//         消えたという知らせで先に分かったときは null（ふつうに送れた文が消されたときと同じに、何も言わない）。
 export type ChannelReason = 'not_joined' | 'channel_deleted' | 'not_found' | 'dm_partner_gone'
 export type ParentReason = 'parent_deleted' | 'parent_not_found'
 export type OutboxResult =
   | { kind: 'sent'; message: Message }
   | { kind: 'failed' }
+  | { kind: 'gone'; error: string | null; reason?: ChannelReason }
   | { kind: 'returned'; error: string; reason?: ChannelReason | ParentReason }
 
 // 会話（チャンネル・DM）の様子が違っていた断りか（外側が、会話の一覧を読み直す）。
@@ -83,6 +90,16 @@ export function isInFlight(userId: number, clientKey: string): boolean {
 // （本当の読み込み直しでは、ページの中の覚えは全部消える）。
 export function resetOutboxInFlight(): void {
   inFlight.clear()
+  gone.clear()
+}
+
+// 届いたあとに消されていたと分かった送信（人の番号と合言葉）。このページの間だけ覚える（L-100）。
+// 消える前に作られた「送れた」の返事が、あとから届くことがある。それを使うと、消えた文を見せるために最新を読み直し、
+// 途中を読んでいる人の場所が動く。だから「送れた」とは知らせない。
+const gone = new Set<string>()
+
+export function wasGone(userId: number, clientKey: string): boolean {
+  return gone.has(flightKey(userId, clientKey))
 }
 
 // 送る。結果は OUTBOX_EVENT で知らせる。同じ送信の返事を待っている最中なら、何もしない（2 回送らない）。
@@ -171,8 +188,8 @@ export async function deliver(
         result = { kind: 'returned', error: 'メッセージのデータが大きすぎます。絵文字や記号を減らしてください' }
       } else if (err.code === 'message_deleted') {
         // 同じ合言葉の 2 回目の送信だが、届いていたメッセージはもう消されていた（Q-98）。入れ直さない。
-        // 文は書きかけに戻す（本人は送ったつもりの文なので、黙って捨てない）。
-        result = { kind: 'returned', error: 'このメッセージは削除されました。送れませんでした。' }
+        // 文は戻さない（戻すと、消した文をもう一度送れてしまう。Q-687）。理由だけを出す。
+        result = { kind: 'gone', error: SENT_THEN_DELETED_MESSAGE }
       } else if (err.code === 'parent_deleted') {
         // 返信先が消えていて、返信も残っていなかった（Q-116）。文は、スレッドの列の知らせの枠に移す。
         result = { kind: 'returned', error: '返信先のメッセージは削除されました。送れませんでした。', reason: 'parent_deleted' }
@@ -200,6 +217,15 @@ export async function deliver(
     result = { kind: 'failed' }
   }
 
+  if (result.kind === 'gone') {
+    gone.add(key)
+  } else if (gone.has(key)) {
+    // 消えたことが、返事より先に分かって、もう片づけてある。
+    // 返事がチャンネルの様子の断りだったら、一覧を読み直す合図（reason）だけは残す。
+    const reason = result.kind === 'returned' && isChannelReason(result.reason) ? result.reason : undefined
+    result = { kind: 'gone', error: null, reason }
+  }
+
   // 返事を待っている間に、この人の分をログアウトで消していた（このタブで押した・ほかのタブで押した）。
   // 断られた文を入力欄に書き戻すと、消した文が生き返る。なので、文は戻さない。
   if (generation(userId) !== sentGeneration) {
@@ -220,6 +246,10 @@ export async function deliver(
       // 送れていた：今までどおり、合言葉を忘れて「送れた」と知らせる（消すだけなので、生き返らせることはない）。
       forgetSentMessage(userId, place, pending.clientKey)
       late = result
+    } else if (result.kind === 'gone') {
+      // 届いていて、もう消されていた：これも消すだけ。理由は決まった文なので、覚えても消した文は生き返らない。
+      forgetSentMessage(userId, place, pending.clientKey, result.error ?? undefined)
+      late = result
     } else {
       // 断られた・届かなかった：文は戻さず、「送れなかった」として知らせる（「もう一度送る」「取り消す」が出る）。
       // もう一度送れば、そのときの返事で、直す必要があれば理由が出る。
@@ -237,6 +267,9 @@ export async function deliver(
   // 覚える場所は人ごとなので、待っている間に別の人の画面に切り替わっていても、その人のものには触れない（C-11）。
   if (result.kind === 'sent') {
     forgetSentMessage(userId, place, pending.clientKey)
+  } else if (result.kind === 'gone') {
+    // 送った文と添付は捨てる（添付は、文を消したときにサーバーが消している）。理由は、戻ったときにも出せるように覚える。
+    forgetSentMessage(userId, place, pending.clientKey, result.error ?? undefined)
   } else if (result.kind === 'returned' && parentId !== null && (result.reason === 'parent_deleted' || result.reason === 'parent_not_found')) {
     // 返信先がもうない。入力欄に戻しても送れないので、送った文と書きかけを「行き場のなくなった文」に移す（F-14）。
     // 覚えてある送信が、この送信のときだけ（ほかの送信の文を、知らないうちに動かさない）。
@@ -263,4 +296,28 @@ export async function deliver(
       detail: { userId, conversationId, parentId, clientKey: pending.clientKey, result },
     }),
   )
+}
+
+// 変わったもの（編集・削除）の読みに、まだ「送れた」と分かっていない自分の送信の、消された行があれば、片づける（L-100）。
+// 合言葉つきの行があるのは、サーバーに入った送信だけなので、届いていたと言い切れる（届いていない文は消さない）。
+//
+// どの列（本流・スレッド）が読んでも、その行の場所の覚えを片づけ、結果の知らせで、その場所を出している列にも伝える。
+// 列ごとに分担すると、スレッドを開け閉めするすき間で、どちらも片づけないことがある。
+export function settleGoneSends(userId: number, conversationId: number, changed: readonly Message[]): void {
+  for (const m of changed) {
+    if (!m.deleted || m.clientKey === undefined) {
+      continue
+    }
+    const place: DraftPlace = m.parentId === null ? conversationId : { conversationId, parentId: m.parentId }
+    if (readMessageDraft(userId, place).pending?.clientKey !== m.clientKey) {
+      continue
+    }
+    gone.add(flightKey(userId, m.clientKey))
+    forgetSentMessage(userId, place, m.clientKey)
+    window.dispatchEvent(
+      new CustomEvent<OutboxDetail>(OUTBOX_EVENT, {
+        detail: { userId, conversationId, parentId: m.parentId, clientKey: m.clientKey, result: { kind: 'gone', error: null } },
+      }),
+    )
+  }
 }

@@ -51,7 +51,7 @@ import {
 import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
-import { isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { DM_PARTNER_GONE_MESSAGE, isChannelReason, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -729,6 +729,20 @@ function WorkspaceView({
         }
         if (hadLeft) {
           updateNotices((prev) => prev.filter((n) => !(n.kind === 'left' && n.conversationId === c.id)))
+        }
+      }
+      // 相手がいる DM の、「この人はワークスペースにいません。送れませんでした。」の理由も消す（本流とスレッドの両方。F-12・L-100）。
+      // 断られたときは、すぐに一覧を読み直し、途中の読みは捨てる。だから、断りのあとに読めた一覧は、断りより新しい
+      // （出したばかりの、当てはまる理由を消すことはない）。
+      for (const d of next.dms) {
+        if (!d.partner.active) {
+          continue
+        }
+        for (const place of [d.id, ...threadPlacesOf(user.id, d.id)]) {
+          const draft = readMessageDraft(user.id, place)
+          if (draft.returnedError === DM_PARTNER_GONE_MESSAGE) {
+            writeMessageDraft(user.id, place, { ...draft, returnedError: undefined })
+          }
         }
       }
     }
@@ -1574,7 +1588,8 @@ function WorkspaceView({
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const outbox = (event as CustomEvent<OutboxDetail>).detail
-      if (outbox.userId === user.id && outbox.result.kind === 'returned' && isChannelReason(outbox.result.reason)) {
+      const { result } = outbox
+      if (outbox.userId === user.id && (result.kind === 'returned' || result.kind === 'gone') && isChannelReason(result.reason)) {
         void load()
       }
     }
