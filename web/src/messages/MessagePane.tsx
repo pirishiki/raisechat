@@ -37,6 +37,7 @@ import { isNarrowNow } from '../lib/narrow.ts'
 import { insertRange, noteFieldPressed, noteFieldUsed } from '../lib/insertRange.ts'
 import { useLongPress } from '../lib/longPress.ts'
 import { watchActionsShown } from '../lib/pressHold.ts'
+import { watchTipClose } from '../lib/tipInput.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -3029,6 +3030,8 @@ export function MessagePane({
     // もう一方の一覧で、長押しが効いた（出せるのは全部で 1 つ。4.10）。もう一方の列のボタンの押しは、上の「ほかの所」で閉じる。
     closeShown,
   )
+  // キーを押した・マウスを動かした・札を押したら、長押しの札だけを閉じる（出した操作は残す。Q-411・Q-715・Q-716）。
+  useEffect(() => watchTipClose(() => setTip(null)), [])
   // ブラウザの「戻る」「進む」で場所が変わったら、出したものを閉じる（別の会話・スレッドへ移る。4.10）。
   // 同じ会話のままスレッドを開く・閉じるときは、この列は作り直されないので、待っているコピーの返事も捨てる。
   useEffect(() => {

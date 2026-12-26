@@ -989,23 +989,25 @@ describe('D 状態3（札を出している）', () => {
     expect(tipsOpenCount()).toBe(0)
   })
 
-  it('D 状態3×キーボードで行に入る — 出たまま', async () => {
+  it('D 状態3×キーボードで行に入る — 閉じる（最後に使ったものの札だけ。Q-715）', async () => {
     await open({ messages: reactMessages() })
     const btn = await toState3()
 
     await keyboardInto(row('本文2'))
 
-    expect(tipOpen(btn)).toBe(true)
+    expect(tipOpen(btn)).toBe(false)
   })
 
-  it('D 状態3×マウスを乗せる・押す — 出たまま（乗せて離れても閉じない）', async () => {
+  it('D 状態3×マウスを乗せる・押す — 閉じる（最後に使ったものの札だけ。Q-715）', async () => {
     await open({ messages: reactMessages() })
     const btn = await toState3()
 
-    await user.hover(row('本文2'))
-    await user.unhover(row('本文2'))
-
+    // 止まっているマウスの合図（場所が同じ）では閉じず、動いたら閉じる
+    fireEvent.pointerOver(row('本文2'), { pointerType: 'mouse', clientX: 5, clientY: 5 })
+    fireEvent.pointerMove(row('本文2'), { pointerType: 'mouse', clientX: 5, clientY: 5 })
     expect(tipOpen(btn)).toBe(true)
+    fireEvent.pointerMove(row('本文2'), { pointerType: 'mouse', clientX: 6, clientY: 5 })
+    expect(tipOpen(btn)).toBe(false)
   })
 })
 
