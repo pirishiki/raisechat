@@ -41,7 +41,8 @@ export type MessageDraft = {
   // attachments は、一緒に送った添付（F-16。なければ省く）。送り直すときも同じ添付を送る（Q-188）。
   pending: PendingSend | null
   // 送った文が「直さないと送れない」と断られて、入力欄に戻ってきたときの理由。
-  // 文と一緒に覚える。返事が届いたときにその会話を開いていなくても、戻ったときに理由を出せるように
+  // 文と一緒に覚える（届いたあとに消されていたときは、文を戻さないので、理由だけを覚える。L-100）。
+  // 返事が届いたときにその会話を開いていなくても、戻ったときに理由を出せるように
   // （文だけが黙って入力欄に戻ると、送れたのか、なぜ戻ったのかが分からない）。
   // 入力欄を書き換えたとき・次に送ったときに消える（そのときの書き込みが、これを付けない）。
   returnedError?: string
@@ -126,8 +127,15 @@ export function resetMessageDraftMemory(): void {
   memory.clear()
 }
 
+// 理由だけが残っているときも、覚える（文を戻さない断り・添付だけの送信の断りでも、戻ったときに理由を出す。L-100）。
 function isEmpty(draft: MessageDraft): boolean {
-  return draft.body === '' && draft.pending === null && (draft.edit ?? null) === null && (draft.lostEdits ?? []).length === 0
+  return (
+    draft.body === '' &&
+    draft.pending === null &&
+    (draft.returnedError ?? '') === '' &&
+    (draft.edit ?? null) === null &&
+    (draft.lostEdits ?? []).length === 0
+  )
 }
 
 // 正の整数か（メッセージの番号）。
@@ -228,11 +236,10 @@ function toDraft(v: unknown): MessageDraft {
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
-  // 理由は、戻ってきた文（body）があるときだけ意味がある。
   // 編集の分は、あるときだけ付ける（読む側は、ないときを null・空として扱う）。
   const edit = toEdit(v.edit)
   const lostEdits = toLostEdits(v.lostEdits)
-  return makeDraft(body, pending, typeof v.returnedError === 'string' && body !== '' ? v.returnedError : undefined, {
+  return makeDraft(body, pending, typeof v.returnedError === 'string' ? v.returnedError : undefined, {
     ...(edit !== null ? { edit } : {}),
     ...(lostEdits.length > 0 ? { lostEdits } : {}),
   })
@@ -418,13 +425,14 @@ export function discardPending(userId: number, place: DraftPlace, clientKey: str
 // 送れた送信の分だけを、覚えてある書きかけから消す。
 // 覚えてある合言葉が、送れた合言葉と違うときは、何もしない（返事を待っている間に書いた、別の書きかけ。消さない）。
 // 同じときは、合言葉を忘れる。文は、送った文のままなら消し、書き換えてあれば残す。
-export function forgetSentMessage(userId: number, place: DraftPlace, clientKey: string): void {
+// error は、届いたあとに消されていたと分かったときの理由（文は戻さず、理由だけを覚える。L-100）。
+export function forgetSentMessage(userId: number, place: DraftPlace, clientKey: string, error?: string): void {
   const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return
   }
   const body = cleanBody(draft.body) === draft.pending.body ? '' : draft.body
-  writeMessageDraft(userId, place, { body, pending: null })
+  writeMessageDraft(userId, place, makeDraft(body, null, error))
 }
 
 // その会話の書きかけを、全部消す（その会話のスレッドの分も。F-14「会話が使えなくなったとき」）。

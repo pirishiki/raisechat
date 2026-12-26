@@ -1278,19 +1278,19 @@ describe('削除のあとの、続きのまとまりと日付の線（F-13「削
 // ---- 7. 送信の 2 回目で、消えていた（Q-98） ----
 
 describe('2 回目の送信で、そのメッセージがもう消されていた（F-13「送ったときの本文」・Q-98）', () => {
-  it('「このメッセージは削除されました。送れませんでした。」を出し、文は入力欄に戻る', async () => {
+  it('「送った文は、届いたあとに削除されました。」を出し、文は入力欄に戻さない（Q-687・Q-688）', async () => {
     const user = userEvent.setup()
     const w = await open({ n: 1 })
     w.on('POST /api/workspaces/3/conversations/7/messages', () =>
-      json(409, { code: 'message_deleted', message: 'このメッセージは削除されました。送れませんでした。' }),
+      json(409, { code: 'message_deleted', message: '送った文は、届いたあとに削除されました。' }),
     )
 
     const box = await findBox()
     await user.type(box, '消されたあとに送り直した文')
     await user.click(screen.getByRole('button', { name: '送信' }))
 
-    expect(await screen.findByText('このメッセージは削除されました。送れませんでした。')).toBeInTheDocument()
-    await waitFor(() => expect(box).toHaveValue('消されたあとに送り直した文'))
+    expect(await screen.findByText('送った文は、届いたあとに削除されました。')).toBeInTheDocument()
+    expect(box).toHaveValue('')
     expect(screen.queryByRole('listitem', { name: /^(送信中のメッセージ|送れなかったメッセージ)$/ })).not.toBeInTheDocument()
   })
 })

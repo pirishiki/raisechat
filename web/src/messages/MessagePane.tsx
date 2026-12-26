@@ -91,6 +91,8 @@ import {
   isOutboxFor,
   NOT_JOINED_MESSAGE,
   OUTBOX_EVENT,
+  settleGoneSends,
+  wasGone,
   type OutboxDetail,
 } from './outbox.ts'
 import { EDIT_SAVE_EVENT, beginEditSave, isEditSaving, type EditSaveDetail } from './editSaves.ts'
@@ -1115,6 +1117,9 @@ export function MessagePane({
         const { messages: changed, hasMore, lastSeq: changesLastSeq } = result.data
         if (changed.length > 0) {
           rememberChanges(knownRef.current, changed)
+          // 届いていたのに消された、自分の送信を片づける（L-100）。下の、消えた親の片づけより先にする
+          // （あとだと、親も一緒に消えたときに、消した返信が「書いていた文がありました」の枠へ移る）。
+          settleGoneSends(user.id, conversationId, changed)
           changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
           // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
           moveClosedThreadRef.current(changed.filter((m) => m.parentId === null && isGoneParent(m)).map((m) => m.id))
@@ -1390,15 +1395,29 @@ export function MessagePane({
       setError(null)
     }
   }
-  // DM の相手が戻ったら、「この人はワークスペースにいません。送れませんでした。」の理由を消す（参加し直しと同じ形）。
-  // 覚えてある理由も消す。戻ってきた文は、入力欄に残す。
-  const [prevPartnerGone, setPrevPartnerGone] = useState(dmPartnerGone)
-  if (prevPartnerGone !== dmPartnerGone) {
-    setPrevPartnerGone(dmPartnerGone)
-    if (!dmPartnerGone && error === DM_PARTNER_GONE_MESSAGE) {
-      setError(null)
+  // DM の相手が戻ったら、「この人はワークスペースにいません。送れませんでした。」の理由を消す。戻ってきた文は、入力欄に残す。
+  // 覚えてある理由は、一覧を読めたときに外側（WorkspacePage の beforeShowRef）が、本流もスレッドもまとめて消す。
+  // ここは、その知らせを受けて、出ている理由を消す。「いない」から「いる」に変わったかだけでは足りない：
+  // 断られてから一覧を読み直すまでの間に相手が戻ると、一覧は一度も「いない」にならず、理由が残り続ける。
+  // 知らせを受けるのは、その理由を出している間だけ。
+  const showsPartnerGone = error === DM_PARTNER_GONE_MESSAGE
+  useEffect(() => {
+    if (!showsPartnerGone) {
+      return
     }
-  }
+    const sync = () => {
+      if (readMessageDraft(user.id, place).returnedError !== DM_PARTNER_GONE_MESSAGE) {
+        setError((shown) => (shown === DM_PARTNER_GONE_MESSAGE ? null : shown))
+      }
+    }
+    // 覚えは、ほかの列を描いている途中で書かれることもある。描いている途中に状態を変えないよう、描き終わってから見る。
+    const stop = subscribeDrafts(() => queueMicrotask(sync))
+    // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
+    sync()
+    return stop
+  }, [showsPartnerGone, user.id, place])
+  // 一覧に出ない DM（相手が始めた、まだ空の DM）は、外側の一覧では消せない。相手が戻ったと分かったときに、ここで覚えから消す
+  // （上の知らせで、出ている理由も消える）。
   const partnerGoneBeforeRef = useRef(dmPartnerGone)
   useEffect(() => {
     const was = partnerGoneBeforeRef.current
@@ -1406,11 +1425,11 @@ export function MessagePane({
     if (!was || dmPartnerGone) {
       return
     }
-    const draft = readMessageDraft(user.id, conversationId)
+    const draft = readMessageDraft(user.id, place)
     if (draft.returnedError === DM_PARTNER_GONE_MESSAGE) {
-      writeMessageDraft(user.id, conversationId, { body: draft.body, pending: draft.pending })
+      writeMessageDraft(user.id, place, { body: draft.body, pending: draft.pending })
     }
-  }, [dmPartnerGone, user.id, conversationId])
+  }, [dmPartnerGone, user.id, place])
 
   // DM を開いた直後（窓・札の「メッセージを送る」）は、入力欄へフォーカスを置く（画面設計書の S-05）。
   // 入力欄が出たときに 1 回だけ。相手がいなくて入力欄が出ないときは、「この人はワークスペースにいません」の文へ置いて、頼みを捨てる
@@ -1519,7 +1538,7 @@ export function MessagePane({
       const current = outboxRef.current
       const mine = current !== null && current.clientKey === detail.clientKey
       const result = detail.result
-      if (result.kind === 'returned' && isChannelReason(result.reason)) {
+      if ((result.kind === 'returned' || result.kind === 'gone') && isChannelReason(result.reason)) {
         // 入っていない・削除されていた・見つからなかった。チャンネルの一覧を読み直してもらう
         // （入力欄の場所を「参加する」に変える・全員のチャンネルへ移す）。
         staleRef.current()
@@ -1549,6 +1568,14 @@ export function MessagePane({
         // もう薄いメッセージがない（先に、取り直しで届いていた）。失敗の知らせは、使わない。
       } else if (result.kind === 'failed') {
         setOutbox({ ...current, status: 'failed' })
+      } else if (result.kind === 'gone') {
+        // 届いていて、もう消されていた（L-100）。薄いメッセージを消し、文は戻さない。理由があれば、入力欄の下に出す。
+        // 「送れた」とは分ける：見せる文がないので、最新を読み直さない（途中を読んでいる人の場所を動かさない）。
+        setOutbox(null)
+        setCanRemember(true)
+        if (result.error !== null) {
+          setError(result.error)
+        }
       } else {
         // 直さないと送れない断り。文は、もう書きかけに戻してある。入力欄に出して、下に理由を出す。
         setOutbox(null)
@@ -1571,7 +1598,10 @@ export function MessagePane({
         setError(draft.returnedError ?? null)
         setLostEdits(draft.lostEdits ?? [])
         // 途中を出しているなら（読み込み中なら、読めたあとに）最新を読み直す（Q-240）。
-        afterOwnSend()
+        // 届いたあとに消されていたなら、見せる文がないので、読んでいる場所を動かさない（L-100）。
+        if (!wasGone(user.id, current.clientKey)) {
+          afterOwnSend()
+        }
       } else if (current.status === 'sending' && !isInFlight(user.id, current.clientKey)) {
         setOutbox({ ...current, status: 'failed' })
       }

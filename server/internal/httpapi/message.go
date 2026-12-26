@@ -581,10 +581,10 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined})
 		return
 	case errors.Is(err, message.ErrMessageDeleted):
-		// 同じ合言葉の 2 回目の送信だが、前のメッセージはもう消されていた（Q-98）。入れ直さない。
+		// 同じ合言葉の 2 回目の送信だが、前のメッセージはもう消されていた（Q-98）。入れ直さない。文は、画面が自分で出すものと同じ（Q-688）。
 		writeError(w, http.StatusConflict, errorResponse{
 			Code:    codeMessageDeleted,
-			Message: "このメッセージは削除されました。送れませんでした。",
+			Message: "送った文は、届いたあとに削除されました。",
 		})
 		return
 	case errors.Is(err, message.ErrParentNotFound):
