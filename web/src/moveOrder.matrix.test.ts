@@ -441,6 +441,21 @@ describe('履歴が動いている途中の移動：移ったあとの、もう�
     await settle()
     expect(shape()).toBe('/0 /p /a [/b] /w')
   })
+  it('Q25：古いブラウザーで、1 つずつ帰している途中に人の「戻る」が入ったら、帰すのをやめ、次の「進む」は 1 つだけ進む', async () => {
+    legacy()
+    page.b.hold()
+    appBack()
+    go('/w')
+    // 帰す 1 歩目を頼むより先に、人の「戻る」が入る。
+    const real = vi.mocked(window.history.go).getMockImplementation()!
+    vi.mocked(window.history.go).mockImplementationOnce((delta) => { window.history.back(); real(delta) })
+    await settle()
+    expect(shape()).toBe('/0 /p [/a] /b /w')
+    window.history.forward()
+    await settle()
+    expect(shape()).toBe('/0 /p /a [/b] /w')
+    expect(page.r.state.location.pathname).toBe('/b')
+  })
   it('Q22：待たせた「戻る」（確かめの「移る」もふくむ）が、行う時にほかの場所へ移っても、あとから押した移動より後ろに回らない', async () => {
     const seen = visits()
     page.b.hold()

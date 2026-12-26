@@ -141,7 +141,7 @@ export function placeEntry(): HistoryEntry {
 
 function wait(run: () => void, kind: Waiting['kind'], at = waiting.length) {
   waiting.splice(at, 0, { run, kind })
-  // 続けて待たせても、数え直さない（1 つ目から 1 秒）。
+  // 続けて待たせても、数え直さない（1 つ目から 1 秒。移った先へ帰し始めた時だけ、そこから取り直す）。
   if (waiting.length === 1) {
     watch(WAIT_MS)
   }
@@ -234,6 +234,9 @@ function onPopFirst(event: PopStateEvent) {
       event.stopImmediatePropagation()
       stepHome(moved)
     } else {
+      // 人がほかの 1 件へ動いた。帰すのをやめる。
+      homing = false
+      moved = null
       dropBacks()
     }
     return
