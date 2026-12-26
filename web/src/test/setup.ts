@@ -16,6 +16,7 @@ import { startNewPageForTest } from '../search/searchMemory.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 import { finishInertWatch, installInertRules, startInertWatch } from './inertWatch.ts'
+import { forgetCoversForTest } from '../lib/cover.ts'
 import { resetGoneWorkspaces } from '../lib/goneWorkspaces.ts'
 import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
 import { resetLongPressForTest } from '../lib/longPress.ts'
@@ -94,6 +95,7 @@ afterEach(() => {
   // 黙って止まる。Q-418）。数えるのはここ（画面を片づけた直後）、落とすのは下（片づけを全部終えたあと）。
   const partsLeft = openPartCount()
   forgetOpenPartsForTest()
+  forgetCoversForTest()
   for (const storage of [window.localStorage, window.sessionStorage]) {
     for (const name of Object.keys(storage)) {
       if (/^raisechat:(logged-out|written|recent-emojis|emoji-tone):/.test(name)) {

@@ -303,8 +303,11 @@ const EVENTS: Event[] = [
     // I5：隠れている会話を、既読にしない。
     if (hidden) {
       expect(s.mw.w.reads(conv).length, '隠れている会話を既読にしない').toBe(before)
-    } else if (s.id !== '' && s.id !== 'S11') {
-      // 見えている会話は既読になる。S11（会話の上に確かめの窓が出ている）は、どちらとも決めていないので見ない。
+    } else if (s.id === 'S11' || s.id === 'S12') {
+      // 確かめの窓・絵文字の部品が会話に重なっている間は、既読にしない（Q-701・Q-703。docs/matrix-cover.md）。
+      expect(s.mw.w.reads(conv).length, '窓・部品を開いている間は既読にしない').toBe(before)
+    } else if (s.id !== '') {
+      // 見えている会話は既読になる。
       await waitFor(() => expect(s.mw.w.reads(conv), '見えている会話は既読になる').toContain(next))
     }
   } },
