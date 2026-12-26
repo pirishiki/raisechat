@@ -2048,7 +2048,7 @@ describe('P 操作を出したとき・閉じるとき（Q-407・Q-411・Q-412�
 })
 
 describe('P 誰が付けたかの札（Q-410）', () => {
-  // 一番下のメッセージの札が、一覧の下の端で切れないように（4.10「誰が付けたかの札」。Playwright で切れているのを見つけた）。
+  // 札が、一覧の端で切れないように（4.10「誰が付けたかの札」。並びが一覧の上へはみ出している時など）。
   it('P 長押しで出した札が切れるときのために、札の scrollIntoView({ block: "nearest" }) を呼ぶ', async () => {
     await open({ messages: reactMessages() })
     const li = row('本文2')
@@ -2085,7 +2085,7 @@ describe('P 誰が付けたかの札（Q-410）', () => {
     expect(btn).toHaveAccessibleDescription('鈴木 次郎、メンバー1 が付けました')
   })
 
-  it('P 札の置き場は、F-17 と同じ（並びのすぐ下。.reaction-wrap の中に札の要素がある）', async () => {
+  it('P 札の置き場は、F-17 と同じ（並びのすぐ上。.reaction-wrap の中に札の要素がある）', async () => {
     await open({ messages: reactMessages() })
     const btn = rx(row('本文2'), '👍 2 人')
 
@@ -2176,7 +2176,7 @@ describe('P 誰が付けたかの札（Q-410）', () => {
     expect(tipsOpenCount()).toBe(1)
   })
 
-  it('P 返事を待っている絵文字は、長押ししても札を出さない（「返事を待っています…」が出ているため）', async () => {
+  it('P 返事を待っている絵文字は、長押ししても札を出さない（人数と名前が、返事でこれから変わるため）', async () => {
     const w = await open({ messages: reactMessages() })
     const g = gate()
     w.on(addKey(2), g.handler)
