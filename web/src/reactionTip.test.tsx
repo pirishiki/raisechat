@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Reaction } from './api/messages.ts'
 import { reactorsText } from './lib/reactions.ts'
@@ -14,6 +14,8 @@ import { FakeResizeObserver, fireResize, installFakeResizeObserver } from './tes
 const TOP = 100
 let barTop = 0
 let shown = true
+// 1 行に入る文字の数（文字の形や幅で変わる）。
+let perLine = 18
 // 札の大きさを計った回数。
 let measured = 0
 let undo = () => {}
@@ -21,6 +23,7 @@ const lines = (n: number) => n * 18 + 10
 
 beforeEach(() => {
   shown = true
+  perLine = 18
   measured = 0
   barTop = TOP + 4 + 500
   undo = installFakeResizeObserver()
@@ -31,7 +34,7 @@ beforeEach(() => {
     if (this.className === 'reaction-tip') {
       measured += 1
     }
-    return this.className === 'reaction-tip' && shown ? lines(Math.ceil((this.textContent ?? '').length / 18)) : 0
+    return this.className === 'reaction-tip' && shown ? lines(Math.ceil((this.textContent ?? '').length / perLine)) : 0
   })
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const top = this.className === 'reactions' ? barTop : this.className === 'frame' ? TOP : 0
@@ -141,6 +144,112 @@ describe('入るだけ名前を出す（Q-710）', () => {
     room(500)
     fireResize()
     expect(tip().textContent).toBe(`${names(8)} が付けました`)
+  })
+
+  it('一覧を動かしている間は、同じ人数の高さを 2 度は計らない（スクロールを重くしない）', () => {
+    render(ui(rx(people(8))))
+    show()
+    room(10)
+    fireEvent.scroll(frame())
+    measured = 0
+    for (const px of [46, 28, 500, 99, -30, 46]) {
+      room(px)
+      fireEvent.scroll(frame())
+    }
+    expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
+    expect(measured).toBe(0)
+    // 大きさが変わったら、控えを捨てて計り直す。
+    fireResize()
+    expect(measured).toBeGreaterThan(0)
+  })
+
+  it('控えができたあとで、1 人も入らない所へ動いたら、人数だけに書きかえる', () => {
+    render(ui(rx(people(8))))
+    show()
+    for (const [px, want] of [[10, '8 人が付けました'], [500, `${names(8)} が付けました`], [10, '8 人が付けました']] as const) {
+      room(px)
+      fireEvent.scroll(frame())
+      expect(tip().textContent).toBe(want)
+    }
+  })
+
+  it('出ている間に、同じ人数で名前が長くなったら、新しい名前の高さで決める', () => {
+    room(46)
+    const { rerender } = render(ui(rx(people(8))))
+    show()
+    rerender(ui(rx(people(8, (i) => `長い名前${String(i).padStart(14, '0')}`))))
+    // 1 人でも「長い名前…（18 文字） ほか 7 人が付けました」で 2 行。2 人だと 3 行で入らない。
+    expect(tip().textContent).toBe('長い名前00000000000001 ほか 7 人が付けました')
+  })
+
+  it('全部の名前の文が同じでも、名前の区切りがちがえば計り直す', () => {
+    room(28)
+    const { rerender } = render(ui(rx([{ id: 1, displayName: 'あ'.repeat(20) + '、い' }, { id: 2, displayName: 'う' }])))
+    show()
+    expect(tip().textContent).toBe('2 人が付けました')
+    rerender(ui(rx([{ id: 1, displayName: 'え' }, { id: 2, displayName: 'お'.repeat(20) + '、い、う' }])))
+    expect(tip().textContent).toBe('え ほか 1 人が付けました')
+  })
+
+  it('隠れている間に幅が変わったあと、長押しで出したら、知らせを待たずに今の幅で決める', () => {
+    room(46)
+    const { rerender } = render(ui(rx(people(8))))
+    show()
+    show(false)
+    perLine = 36
+    fireResize()
+    shown = true
+    rerender(ui(rx(people(8)), { tipEmoji: '👍' }))
+    expect(tip().textContent).toBe(`${names(6)} ほか 2 人が付けました`)
+  })
+
+  it('隠れている間の高さ（0）は控えない', () => {
+    room(46)
+    shown = false
+    const { rerender } = render(ui(rx(people(8)), { tipEmoji: '👍' }))
+    shown = true
+    rerender(ui(rx(people(8)), { tipEmoji: '👍' }))
+    expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
+  })
+
+  it('文字があとから本来の形に差し替わったら、計り直す（読みこみ中なら ready を待つ）。その間に隠れたら計らない', async () => {
+    let done = () => {}
+    const fonts = { status: 'loading', ready: Promise.resolve() }
+    const load = () => {
+      fonts.status = 'loading'
+      fonts.ready = new Promise<void>((ok) => {
+        done = () => {
+          fonts.status = 'loaded'
+          ok()
+        }
+      })
+    }
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    try {
+      load()
+      room(46)
+      render(ui(rx(people(8))))
+      show()
+      expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
+      perLine = 36
+      await act(async () => done())
+      expect(tip().textContent).toBe(`${names(6)} ほか 2 人が付けました`)
+      // もう一度読みこみが始まっても、また待つ。隠れたあとに読み終わったら、計らない。
+      load()
+      fireEvent.scroll(frame())
+      show(false)
+      measured = 0
+      await act(async () => done())
+      expect(measured).toBe(0)
+      show()
+      load()
+      fireEvent.scroll(frame())
+      perLine = 18
+      await act(async () => done())
+      expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
+    } finally {
+      Reflect.deleteProperty(document, 'fonts')
+    }
   })
 
   it('出ている間に付けた人が変わったら、新しい文で計り直す', () => {

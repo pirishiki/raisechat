@@ -35,25 +35,52 @@ export function ReactionTip({
   // いま出す中身。減らした文は、計る時にだけ作る（隠れている札の分まで、描き直しのたびに作らない）。
   const nowRef = useRef({ reaction, nameOf })
   const shownRef = useRef(false)
+  // 計った高さの控え（札の文 → 高さ）。高さは文と幅と文字の形で決まり、スクロールでは変わらない。
+  // 控えないと、1 こま動くたびに人数の分だけ計り直し、一覧の動きが重くなる（Chromium で 1 回 20〜27ms だった）。
+  const heightsRef = useRef(new Map<string, number>())
+  const fontWaitRef = useRef(false)
 
   // 入る中で、名前が一番多い文を書く。
-  const fit = useCallback(() => {
+  const fit = useCallback(function fitNow() {
     const tip = tipRef.current
     const bar = tip?.closest<HTMLElement>('.reactions')
     const scroller = tip === null ? null : scrollerOf(tip)
     if (tip === null || !bar || scroller === null) {
       return
     }
-    const write = (show: number) => {
-      tip.textContent = reactorsText(nowRef.current.reaction, nowRef.current.nameOf, show)
-      return tip.offsetHeight
-    }
-    // 1 人も入らなければ、最後に書いた「〇 人が付けました」が残る。それも入らない時は、並びに重なる（下へ出ないのは CSS が守る）。
+    // 1 人も入らなければ、最後の「〇 人が付けました」にする。それも入らない時は、並びに重なる（下へ出ないのは CSS が守る）。
     const room = bar.getBoundingClientRect().top - GAP_PX - scroller.getBoundingClientRect().top
     for (let show = nowRef.current.reaction.users.length; show >= 0; show--) {
-      if (write(show) <= room) {
-        return
+      const text = reactorsText(nowRef.current.reaction, nowRef.current.nameOf, show)
+      let height = heightsRef.current.get(text)
+      if (height === undefined) {
+        tip.textContent = text
+        height = tip.offsetHeight
+        // 隠れている時の 0 は控えない。
+        if (height > 0) {
+          heightsRef.current.set(text, height)
+        }
       }
+      if (height <= room || show === 0) {
+        if (tip.textContent !== text) {
+          tip.textContent = text
+        }
+        break
+      }
+    }
+    // 文字は、あとから本来の形に差し替わる（font-display: swap）。札の中だけの変化は大きさの見張りに届かないので、
+    // 読みこみ中なら、読み終わってから控えを捨てて計り直す。知らせ（loadingdone）は Safari の中身で来なかったので、ready を使う。
+    // jsdom には document.fonts がない。
+    const fonts = document.fonts as FontFaceSet | undefined
+    if (fonts?.status === 'loading' && !fontWaitRef.current) {
+      fontWaitRef.current = true
+      void fonts.ready.then(() => {
+        fontWaitRef.current = false
+        heightsRef.current.clear()
+        if (shownRef.current) {
+          fitNow()
+        }
+      })
     }
   }, [])
 
@@ -68,6 +95,8 @@ export function ReactionTip({
       return
     }
     const sizes = new ResizeObserver(() => {
+      // 幅・文字の大きさ・見えているかが変わったかもしれないので、控えを捨てる。
+      heightsRef.current.clear()
       const shown = eye.offsetHeight > 0
       if (shown !== shownRef.current) {
         shownRef.current = shown
