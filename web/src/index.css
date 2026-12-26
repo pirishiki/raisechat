@@ -2522,14 +2522,45 @@ button.danger-text {
   font-size: 16px;
 }
 
-/* 誰が付けたかの札（F-17「誰が付けたか」）。マウスを乗せる・キーボードで止まると出す。
-   並びの下に、並びの左にそろえて出す（上に出すと、一覧の一番上の行で枠に切られるため）。幅は並びの幅と 240px の小さいほう。 */
-.reaction-tip {
+/* 誰が付けたかの札（F-17「誰が付けたか」）。マウスを乗せる・キーボードで止まる・指で長押しすると出す。
+   並びの上に、並びの左にそろえて出す。新着はいつも下に足されるので、札が上にあれば、読んでいない文を隠さない（Q-708）。
+   外の箱（.reaction-tip-box）は、並びとぴったり同じ大きさ。中の箱（.reaction-tip-range）は札が動ける範囲で、下の端は並びの下の端。
+   中の箱の下には、並びの高さ＋すき間 4px の余白（.reaction-tip-foot）を置くので、札は並びの 4px 上に来る。
+   一覧の上の端に当たって入りきらない時だけ、札は sticky で押し下げられる。中の箱より下へは出ないので、並びの下の行には重ならない。 */
+.reaction-tip-box {
   display: none;
   position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
+  inset: 0;
   z-index: 20;
+  /* 並びの高さを、中で 100cqh として使う（何段に折り返しても合う。JS は高さを書かない）。 */
+  container-type: size;
+  pointer-events: none;
+}
+
+.reaction-tip-range {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  max-width: 100%;
+}
+
+.reaction-tip-foot {
+  display: block;
+  height: calc(100cqh + 4px);
+}
+
+/* 箱が見えるようになったことを、大きさで見張るための点（ReactionTip）。大きさはいつも同じ。 */
+.reaction-tip-eye {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.reaction-tip {
+  display: block;
+  position: sticky;
+  top: 0;
   width: max-content;
   max-width: min(240px, 100%);
   /* 上限の幅に、余白と枠も入れる（入れないと、狭い幅で余白と枠の分だけ画面からはみ出した）。 */
@@ -2546,21 +2577,24 @@ button.danger-text {
 }
 
 /* 誰が付けたかの札：キーボードで止まった（:focus-visible）・指で長押しした（data-tip-open）ときは、どの画面でも。
-   マウスのある画面では、乗せた・押して中にフォーカスがあるときも（今まで）。指で短く押したときは出さない（Q-410）。 */
-.reaction-wrap:has(:focus-visible) .reaction-tip,
-.reaction-wrap[data-tip-open] .reaction-tip {
+   マウスのある画面では、乗せている間も。押して入ったフォーカスでは出さない（マウスが離れたら消える。Q-709）。
+   指で短く押したときも出さない（Q-410）。返事を待っている絵文字（data-waiting）の札は、どの出し方でも出さない
+   （人数と名前が、返事でこれから変わるため）。消す決まりをあとから重ねると、強さで負けて出たままになるので、出す条件に入れる。 */
+.reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box,
+.reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box {
   display: block;
 }
 
 @media (hover: hover) {
-  :root:not([data-input='touch']) .reaction-wrap:hover .reaction-tip,
-  :root:not([data-input='touch']) .reaction-wrap:focus-within .reaction-tip {
+  :root:not([data-input='touch']) .reaction-wrap:not([data-waiting]):hover .reaction-tip-box {
     display: block;
   }
 }
 
-/* 返事を待つ間は札を出さない（「返事を待っています…」と同じ所に出て、隠すため。ReactionBar）。 */
-.reactions-box-waiting .reaction-wrap .reaction-tip {
+/* 操作の箱にマウスを乗せている間は、札を引っこめる（スレッドの列では操作の箱も行の上に出るので、
+   キーボードで出した札が操作のボタンを隠し、見えないボタンを押してしまう）。札は何行にもなり、上の行の操作の箱にも
+   かかるので、同じ行の箱だけでなく、一覧の中のどの箱でも引っこめる（Q-713）。 */
+.msg-scroll-body:has(.msg-actions:hover) .reaction-wrap .reaction-tip-box {
   display: none;
 }
 

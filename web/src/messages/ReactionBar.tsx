@@ -1,7 +1,7 @@
 import { useId, useMemo, type MouseEvent } from 'react'
 import type { Reaction } from '../api/messages.ts'
-import { reactorsText } from '../lib/reactions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
+import { ReactionTip } from './ReactionTip.tsx'
 
 // メッセージの下のリアクションの並び（機能定義書の F-17、画面設計書の S-05「メッセージ 1 つの形」）。
 // 送る処理と、返事を待つ間・できなかったときの状態は、外側（MessagePane）が持つ。ここは、出すだけ。
@@ -47,9 +47,7 @@ export function ReactionBar({
   }
   const anyWaiting = reactions.some((r) => pending.includes(r.emoji))
   return (
-    // 返事を待つ間は、誰が付けたかの札を出さない（札は並びのすぐ下に出るので、押したマウスが乗ったままだと、
-    // 同じ所に出る「返事を待っています…」を隠す。読み上げには、どちらも結び付けたまま。2026-12-12 実物の画面で見つけた）。
-    <div className={anyWaiting ? 'reactions-box reactions-box-waiting' : 'reactions-box'}>
+    <div className="reactions-box">
       {/* 「+」から部品を開いている間に、ほかの人の取り消しで並びが空になっても、「+」は部品を閉じるまで残す
           （置き場・閉じたあとのフォーカスの行き先・「開いている」の印が、消えないように）。 */}
       {(reactions.length > 0 || pickerOpen) && (
@@ -58,7 +56,14 @@ export function ReactionBar({
             const tipId = `${idBase}-tip-${i}`
             const waiting = pending.includes(r.emoji)
             return (
-              <span key={r.emoji} className="reaction-wrap" data-tip-open={tipEmoji === r.emoji ? 'true' : undefined}>
+              // 返事を待っている絵文字は、誰が付けたかの札を出さない（人数と名前が、返事でこれから変わるため。index.css の data-waiting）。
+              // 読み上げには、札の文も「返事を待っています…」も結び付けたまま。
+              <span
+                key={r.emoji}
+                className="reaction-wrap"
+                data-waiting={waiting ? 'true' : undefined}
+                data-tip-open={tipEmoji === r.emoji ? 'true' : undefined}
+              >
                 <button
                   type="button"
                   className={r.mine ? 'reaction reaction-mine' : 'reaction'}
@@ -80,9 +85,7 @@ export function ReactionBar({
                     {r.count}
                   </span>
                 </button>
-                <span id={tipId} role="tooltip" className="reaction-tip">
-                  {reactorsText(r, nameOf)}
-                </span>
+                <ReactionTip id={tipId} reaction={r} nameOf={nameOf} open={tipEmoji === r.emoji} />
               </span>
             )
           })}

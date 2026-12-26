@@ -1760,7 +1760,7 @@ export function MessagePane({
   const [activeId, setActiveId] = useState<number | null>(null)
   // 長押しで出した直後に、操作の箱が見えるところまで一覧を動かすための印（Q-411）。
   const revealActionsRef = useRef(false)
-  // 長押しで出した札が一覧の下の端で切れるとき、札が見えるところまで一覧を動かすための印（4.10「誰が付けたかの札」）。
+  // 長押しで出した札が一覧の上の端で切れるとき、札が見えるところまで一覧を動かすための印（4.10「誰が付けたかの札」）。
   const revealTipRef = useRef(false)
   // 指の長押しで出している「誰が付けたか」の札（出せるのは 1 つだけ。Q-410）。
   const [tip, setTip] = useState<{ messageId: number; emoji: string } | null>(null)
@@ -2964,7 +2964,7 @@ export function MessagePane({
     listRef,
     (target) => {
       // 何も出さない長押しは、本当に何もしない（出しているもの・コピーの知らせも、そのまま。どの列でも同じ。4.10）。
-      // 出る操作が 1 つもない行（色も変えない）と、返事を待っている絵文字（F-17。「返事を待っています…」が同じ所に出ているため）。
+      // 出る操作が 1 つもない行（色も変えない）と、返事を待っている絵文字（F-17。待つ間は札を出さないため）。
       if (target.kind === 'row' ? target.element.querySelector('.msg-actions') === null : target.element.getAttribute('aria-disabled') === 'true') {
         return false
       }
