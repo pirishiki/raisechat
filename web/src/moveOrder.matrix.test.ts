@@ -329,6 +329,114 @@ describe('履歴が動いている途中の移動：ほかの 1 件・重なる�
   })
 })
 
+describe('履歴が動いている途中の移動：移ったあとの、もう一度の「戻る」', () => {
+  const visits = () => { const seen: string[] = []; page.r.subscribe((s) => { if (seen.at(-1) !== s.location.pathname) { seen.push(s.location.pathname) } }); return seen }
+  const settle = async () => { page.b.release(); await quiet(); await sleep(20); await quiet() }
+  for (const old of [false, true]) {
+    it(`Q13：${old ? '古いブラウザーで、' : ''}「戻る」の途中に移り、移った先でまた「戻る」を押すと、1 つ前は一瞬も出ずに、押す前の画面に戻る`, async () => {
+      if (old) {
+        legacy()
+      }
+      const seen = visits()
+      page.b.hold()
+      appBack()
+      go('/w')
+      plainBack()
+      await settle()
+      expect(seen).toEqual(['/w', '/b'])
+      expect(shape()).toBe('/0 /p /a [/b] /w')
+    })
+    it(`Q14：${old ? '古いブラウザーで、' : ''}Q13 のすぐあとにまた移ると、あとで押した先が出て、1 つ前は一瞬も出ない`, async () => {
+      if (old) {
+        legacy()
+      }
+      const seen = visits()
+      page.b.hold()
+      appBack()
+      go('/w')
+      plainBack()
+      go('/x')
+      await settle()
+      expect(seen).toEqual(['/w', '/x'])
+      expect(shape()).toBe('/0 /p /a /b /w [/x]')
+    })
+  }
+  it('Q15：前の「戻る」が取りやめられていても、移った先で押した「戻る」は 1 秒で効く', async () => {
+    page.b.swallow()
+    appBack()
+    go('/w')
+    plainBack()
+    await sleep(1400)
+    await quiet()
+    expect(shape()).toBe('/0 /p /a [/b] /w')
+  })
+  it('Q16：Q15 の待っている間に、人の「戻る」で押す前の画面に着いたら、もう 1 つは戻らない', async () => {
+    page.b.swallow()
+    appBack()
+    go('/w')
+    plainBack()
+    window.history.back()
+    await quiet()
+    await sleep(1400)
+    await quiet()
+    expect(shape()).toBe('/0 /p /a [/b] /w')
+  })
+  it('Q19：移った先で押した「戻る」が待っている間に、アプリが今の場所を書きかえても、「戻る」は早まらない（1 つ前は一瞬も出ない）', async () => {
+    const seen = visits()
+    page.b.hold()
+    appBack()
+    go('/w')
+    plainBack()
+    go('/w?x=1', true)
+    await settle()
+    expect(seen).toEqual(['/w', '/b'])
+    expect(shape()).toBe('/0 /p /a [/b] /w?x=1')
+  })
+  it('Q20：帰す動きが届かず、人の「戻る」でほかの 1 件に着いたあとも、「戻る」の途中に移れば、移った先が出る', async () => {
+    await S.T3!.enter({})
+    const native = window.navigation.traverseTo.bind(window.navigation)
+    const never = new Promise<never>(() => {})
+    await new Promise<void>((ok) => { Object.assign(window.navigation, { traverseTo: () => { ok(); return { committed: never, finished: never } } }); page.b.release() })
+    Object.assign(window.navigation, { traverseTo: native })
+    window.history.back()
+    await quiet()
+    expect([window.location.pathname, page.r.state.location.pathname]).toEqual(['/p', '/p'])
+    const seen = visits()
+    appBack()
+    go('/x')
+    await settle()
+    expect(seen).toEqual(['/x'])
+    expect(shape()).toBe('/0 /p [/x]')
+  })
+  it('Q17：待たせた移動の行き先は、押した時の場所から数える（相対の行き先）', async () => {
+    await page.r.navigate('/k/one')
+    await returning()
+    // 前に待っている置き換えで、行う時の場所が変わっている。
+    go('/z/z/z', true)
+    void page.r.navigate('../two', { relative: 'path' })
+    await settle()
+    expect(page.r.state.location.pathname).toBe('/k/two')
+  })
+  it('Q18：着いた「戻る」から移った先へ帰しても、待たせた移動は 1 つ目から 1 秒で行う（数え直さない）', async () => {
+    page.b.hold()
+    appBack()
+    go('/w')
+    plainBack()
+    await sleep(500)
+    // 着いて、帰す動きを頼んだ所で、また止める。
+    const native = window.navigation.traverseTo.bind(window.navigation)
+    Object.assign(window.navigation, { traverseTo: (key: string) => { page.b.hold(); return native(key) } })
+    page.b.release()
+    await sleep(100)
+    expect([window.location.pathname, page.r.state.location.pathname]).toEqual(['/a', '/w'])
+    Object.assign(window.navigation, { traverseTo: native })
+    await sleep(700)
+    // 帰せないまま 1 秒たったので、場所を足し直して、待たせた「戻る」を行っている。
+    expect(page.r.state.location.pathname + window.location.pathname).toBe('/w/w')
+    await settle()
+  })
+})
+
 // 続けて起きる順番：順番を混ぜて、いつも守ることを見る（種は決まっているので、落ちたら同じ順番でもう一度流せる）。
 describe('順番を混ぜる', () => {
   const random = (seed: number) => () => {

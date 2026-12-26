@@ -1346,7 +1346,8 @@ describe('表 4：履歴が動いている途中に、アプリが移る（L-126
     await quiet(p.b)
     await waitFor(() => expect(window.location.pathname).toBe('/login'))
     expect(currentLocation().split('?')[0]).toBe('/login')
-    expect(p.b.urls.slice(0, 2)).toEqual([G, C])
+    // /me の 1 件だけが、ログインの画面に置き換わる。前の 2 件はそのまま。
+    expect(p.b.urls.map((u) => u.split('?')[0])).toEqual([G, C, '/login'])
   })
   it('N6：「戻る」が 2 つ重なって戻している途中に、ほかのタブでログアウトすると、ログインの画面とアドレスが合う', async () => {
     const p = await dirty()
@@ -1414,7 +1415,7 @@ describe('表 4：履歴が動いている途中に、アプリが移る（L-126
     fireEvent.click(button)
     fireEvent.click(to)
     await until(O)
-    await wait(1100)
+    await wait(1500)
     act(() => back())
     await quiet(p.b)
     await until(`${C}?thread=2`)
@@ -1576,11 +1577,26 @@ describe('表 4：履歴が動いている途中に、アプリが移る（L-126
     const asked: string[] = []
     const real = window.fetch
     window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => { if (init?.method === 'POST') { asked.push(String(input)) } return real(input, init) }) as typeof fetch
-    const text = await find('.composer textarea')
-    fireEvent.change(text, { target: { value: 'やあ' } })
-    fireEvent.click(await screen.findByRole('button', { name: '送信' }))
-    await waitFor(() => expect(asked.some((u) => u.includes('/conversations/20/messages'))).toBe(true))
-    window.fetch = real
+    try {
+      const text = await find('.composer textarea')
+      fireEvent.change(text, { target: { value: 'やあ' } })
+      fireEvent.click(await screen.findByRole('button', { name: '送信' }))
+      await waitFor(() => expect(asked.some((u) => u.includes('/conversations/20/messages'))).toBe(true))
+    } finally {
+      window.fetch = real
+    }
+  })
+  it('N28：「戻る」が着く前に欄を変えてリンクを押すと、確かめの「移る」で、あとから押したリンクの先に着く', async () => {
+    const p = await settings()
+    const [button, input] = [await backLink(), await nameBox()]
+    await slowly(p, () => { fireEvent.click(button); fireEvent.change(input, { target: { value: 'かえた名前' } }); act(() => void p.r.navigate('/workspaces/new')) })
+    await box()
+    await stays()
+    await addressFits()
+    fireEvent.click(await screen.findByRole('button', { name: '移る' }))
+    await until('/workspaces/new')
+    await quiet(p.b)
+    await until('/workspaces/new')
   })
   it('N23：「閉じる」の途中に、ほかのタブでログアウトすると、ログインの画面とアドレスが合う', async () => {
     const p = await S.S1!.setup()
