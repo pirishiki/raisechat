@@ -107,7 +107,12 @@ export function installBrowser(startUrl: string): FakeBrowser {
   entries.push(make())
   // 頼んだあと、動く前に足しても、行き先は頼んだ時から数えた 1 件のまま（3 つの本物のブラウザーで確かめた）。
   let added = 0
+  // Chromium は、「戻る」の途中に足すと、先にある 1 件の数を 1 つ少なく覚える。2 つ以上「進む」と頼むと、黙って捨てる（本物で確かめた）。
+  let short = false
   const askBy = (delta: number) => {
+    if (short && delta > 1) {
+      return
+    }
     const then = added
     ask(() => delta - (added - then))
   }
@@ -116,6 +121,7 @@ export function installBrowser(startUrl: string): FakeBrowser {
   vi.spyOn(h, 'forward').mockImplementation(() => askBy(1))
   vi.spyOn(h, 'pushState').mockImplementation((state, title, url) => {
     real.push(state, title, url)
+    short ||= moving || jobs.length > 0
     if (aborting) {
       for (const { abort } of named.values()) {
         abort()

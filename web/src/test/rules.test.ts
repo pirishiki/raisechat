@@ -1559,7 +1559,7 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts と lib/moveOr
     const LIMITS: [RegExp, RegExp][] = [
       [/\bmoveToEntry\b/, /(?:^|\/)(?:stepBack|useLeaveGuard)\.ts$/],
       [/\b(?:beginMove|traverse)\b/, OWN],
-      [/\b(?:pushState|replaceState)\b|\blocation\s*\.\s*hash\s*=(?!=)/, /^$/],
+      [/\b(?:pushState|replaceState)\b|\blocation\s*\.\s*(?:(?:hash|href)\s*\+?=(?!=)|(?:assign|replace)\s*\()/, /^$/],
     ]
     const found = Object.entries(all).flatMap(([path, text]) => LIMITS.filter(([word, home]) => word.test(codeOnly(text)) && !home.test(path)).map(([word]) => `${path}: ${word.source}`))
     expect(found).toEqual([])
@@ -1567,7 +1567,7 @@ describe('履歴を戻るのは、共通の部品 lib/stepBack.ts と lib/moveOr
     for (const [word] of LIMITS.slice(0, 2)) {
       expect(Object.values(all).some((text) => word.test(codeOnly(text)))).toBe(true)
     }
-    for (const bad of ["history.pushState(null, '', to)", "window.location.hash = 'a'"]) {
+    for (const bad of ["history.pushState(null, '', to)", "window.location.hash = 'a'", "location.href = to", 'location.assign(to)']) {
       expect(LIMITS[2]![0].test(bad), bad).toBe(true)
     }
     expect(LIMITS[2]![0].test("location.hash === ''")).toBe(false)

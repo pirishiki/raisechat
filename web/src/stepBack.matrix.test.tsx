@@ -1586,7 +1586,7 @@ describe('表 4：履歴が動いている途中に、アプリが移る（L-126
       window.fetch = real
     }
   })
-  it('N28：「戻る」が着く前に欄を変えてリンクを押すと、確かめの「移る」で、あとから押したリンクの先に着く', async () => {
+  it('N28：「戻る」が着く前に欄を変えてほかへ移ると、確かめの「移る」で、あとから移ろうとした先に着く', async () => {
     const p = await settings()
     const [button, input] = [await backLink(), await nameBox()]
     await slowly(p, () => { fireEvent.click(button); fireEvent.change(input, { target: { value: 'かえた名前' } }); act(() => void p.r.navigate('/workspaces/new')) })

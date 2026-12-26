@@ -13,6 +13,8 @@ import { createBrowserRouter, createPath, resolvePath, type RouteObject } from '
 
 // 移動を待たせる長さの上限（押したことが、いつまでも効かないままにしない）。
 const WAIT_MS = 1000
+// 時計が鳴ってから打ち切るまでの間（たまった知らせは、一歩ずつおくれて届くことがある）。
+const LAST_MS = 100
 // 頼んだ「戻る」を覚えておく長さの上限（ほかへ移ったあとは WAIT_MS。Firefox は移ると取りやめるので、長く残すと、人が選んだ「戻る」まで帰してしまう）。
 const MOVE_MS = 5000
 
@@ -45,6 +47,8 @@ let moving: Move | null = null
 let moved: HistoryEntry | null = null
 // moved へ帰している途中。
 let homing = false
+// 数で帰している時に、次に着くはずの 1 件の番号。
+let nextStep: number | null = null
 // 待たせている移動。back：戻る（「移る」もふくむ）、add：履歴に足す、swap：今の 1 件を置き換える。
 type Waiting = { run: () => void; kind: 'back' | 'add' | 'swap' }
 let waiting: Waiting[] = []
@@ -64,9 +68,26 @@ function reset() {
   timer = undefined
 }
 
+// 待たせた移動を行う。行う間に頼まれる移動は、もう順番が来ているので、待たせない（並び直すと、あとから押した移動の後ろに回る）。
+let inTurn = false
+function take(run: () => void) {
+  const outer = inTurn
+  inTurn = true
+  try {
+    run()
+  } finally {
+    inTurn = outer
+  }
+}
+
+// 人がほかの 1 件へ動いた。前の画面で押して待たせていた「戻る」は行わない（重ねると 2 つ戻る）。
+function dropBacks() {
+  waiting = waiting.filter((w) => w.kind !== 'back')
+}
+
 function runWaiting() {
   while (waiting.length > 0 && !returning() && !(waiting[0]?.kind === 'back' && overtaken())) {
-    waiting.shift()?.run()
+    take(waiting.shift()!.run)
   }
   // 食いちがっているのに、続きの知らせが来ない時のために、時計で合わせる（ふつうは、すぐ元の 1 件に着く）。
   // 前の移動の時計が残っていても、ここで始め直すので、動きの途中で鳴らない。
@@ -85,8 +106,7 @@ function settleNow() {
   homing = false
   const all = waiting
   waiting = []
-  overdue = true
-  try {
+  take(() => {
     if (router !== null && returning()) {
       const { location } = router.state
       void router.navigate(createPath(location), { state: location.state as unknown })
@@ -94,20 +114,16 @@ function settleNow() {
     for (const { run } of all) {
       run()
     }
-  } finally {
-    overdue = false
-  }
+  })
 }
 
 function watch(ms: number) {
   clearTimeout(timer)
   timer = setTimeout(() => {
     // 画面が固まっていた時は、「着いた」の知らせもたまっている。それを先に受け取ってから打ち切る。
-    timer = setTimeout(settleNow)
+    timer = setTimeout(settleNow, LAST_MS)
   }, ms)
 }
-// 時間切れの分を行っている間（食いちがっていても、待たせない）。
-let overdue = false
 
 // 画面の人が替わった・ログアウトした。前の人が押して、待たせてある移動を捨てる（U-03）。ログインの画面へ送る置き換えは、このあとに頼まれる。
 let person: number | null = null
@@ -134,7 +150,7 @@ function wait(run: () => void, kind: Waiting['kind'], at = waiting.length) {
 // ブラウザが画面の場所の 1 件にいる時に、「戻る」を行う（いなければ、着いてから）。
 // 前に頼んだ「戻る」が着く前にほかへ移っていたら、それが片づくまで待つ。重ねると、前の「戻る」を隠せずに 1 つ前の画面が出る。
 export function whenInPlace(run: () => void): void {
-  if (overdue || (!returning() && !overtaken())) {
+  if (inTurn || (!returning() && !overtaken())) {
     run()
     return
   }
@@ -180,15 +196,22 @@ export function traverse(entries: Navigation, key: string): NavigationResult {
 // もう名指しでは動かない 1 件か（知らせが来ないまま、その「戻る」は終わっている）。
 export const isStuck = (key: string) => unanswered.has(key) && moving?.to !== key
 
+// 1 つずつ動く。Chromium は、「戻る」の途中に足すと、先にある 1 件の数を 1 つ少なく覚え、2 つ以上「進む」と頼むと黙って捨てる。
+function stepHome(home: HistoryEntry) {
+  const { idx } = currentEntry()
+  const step = home.idx > idx ? 1 : -1
+  nextStep = idx + step
+  window.history.go(step)
+}
+
 function goHome(home: HistoryEntry) {
   homing = true
-  // 待たせている移動があれば、その時計のまま（1 つ目から 1 秒）。
-  if (waiting.length === 0) {
-    watch(WAIT_MS)
-  }
+  // ここから 1 秒を取り直す。帰しきる前に打ち切ると、履歴の 1 件が抜ける。
+  watch(WAIT_MS)
   const entries = historyEntries()
+  nextStep = null
   if (entries === undefined || home.key === null || isStuck(home.key)) {
-    window.history.go(home.idx - currentEntry().idx)
+    stepHome(home)
     return
   }
   // 失敗と知らされても、着くことがある（Firefox）。別の動きを重ねず、来なければ時計で合わせる。
@@ -207,6 +230,11 @@ function onPopFirst(event: PopStateEvent) {
         event.stopImmediatePropagation()
         runWaiting()
       }
+    } else if (moved !== null && at.idx === nextStep) {
+      event.stopImmediatePropagation()
+      stepHome(moved)
+    } else {
+      dropBacks()
     }
     return
   }
@@ -217,11 +245,13 @@ function onPopFirst(event: PopStateEvent) {
   if (moved !== null && sameEntry(at, moving.from)) {
     moving = null
     moved = null
-    // 移った先で押して待たせていた「戻る」も、これで済んだ（重ねると 2 つ戻る）。
-    waiting = waiting.filter((w) => w.kind !== 'back')
+    dropBacks()
     return
   }
   if (moving.to !== null && moving.to !== at.key) {
+    if (moved !== null) {
+      dropBacks()
+    }
     return
   }
   moving = null
@@ -265,7 +295,7 @@ export function createAppRouter(routes: RouteObject[]): Router {
     }
     const adds = opts?.replace !== true
     // 待っている「戻る」より先に移ると、押した順が入れ替わる。
-    if (!overdue && (returning() || (adds && waiting.length > 0))) {
+    if (!inTurn && (returning() || (adds && waiting.length > 0))) {
       // 行き先は、頼まれた時の場所から決めておく。
       const target = to === null ? to : resolvePath(to as unknown as string, made.state.location.pathname)
       // 書きかえは今の 1 件に行うものなので、先に待っている「足す」より前に入れる（あとに行うと、足した 1 件をつぶす）。
