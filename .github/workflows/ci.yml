@@ -31,7 +31,7 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
           # 控え（キャッシュ）は使わない。この仕事が先に終わって控えを残すと、-race の部品が入っていない控えになり、
-          # テストの組が毎回組み立て直して遅くなるため
+          # テストの組が毎回組み立て直して遅くなるため（控えは、先に成功して終わった 1 つの仕事のものだけが残る）
           cache: false
 
       - name: 書き方がそろっているか（gofmt）
@@ -89,7 +89,8 @@ jobs:
 
   # 必須のチェックの名前は、この「server（Go）」（GitHub のルールセットに登録してある。変えるとマージできなくなる）。
   # if: always() は、前の仕事が落ちた・取り消されたときも、必ず動かして赤にするため。
-  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう
+  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう。
+  # 続けて push して古い回が取り消された時も、古い回のここは赤になる（新しい回の結果を見ればよい）
   server:
     name: server（Go）
     needs: [server-check, server-tests]
@@ -104,7 +105,7 @@ jobs:
         run: |
           echo "検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
           if [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
-            echo "::error::成功していない仕事があります。server-check か server-tests の記録を見てください"
+            echo "::error::成功していない仕事があります。「server の検査」と「server のテスト」のうち、赤いものの記録を見てください"
             exit 1
           fi
 
@@ -136,7 +137,7 @@ jobs:
   web-tests:
     name: web のテスト（${{ matrix.group }}）
     runs-on: ubuntu-latest
-    # 1 組の見込みは 6〜9 分。GitHub の機械の速さは揺れるので、余裕を見る
+    # 1 組の見込みは 6〜10 分。GitHub の機械の速さは揺れるので、余裕を見る
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -167,7 +168,8 @@ jobs:
 
   # 必須のチェックの名前は、この「web（React）」（GitHub のルールセットに登録してある。変えるとマージできなくなる）。
   # if: always() は、前の仕事が落ちた・取り消されたときも、必ず動かして赤にするため。
-  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう
+  # ないと「飛ばした」になり、必須のチェックは「飛ばした」を合格として扱うので、赤のままマージできてしまう。
+  # 続けて push して古い回が取り消された時も、古い回のここは赤になる（新しい回の結果を見ればよい）
   web:
     name: web（React）
     needs: [web-check, web-tests]
@@ -182,6 +184,6 @@ jobs:
         run: |
           echo "検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
           if [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
-            echo "::error::成功していない仕事があります。web-check か web-tests の記録を見てください"
+            echo "::error::成功していない仕事があります。「web の検査と組み立て」と「web のテスト」のうち、赤いものの記録を見てください"
             exit 1
           fi
