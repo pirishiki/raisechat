@@ -45,7 +45,7 @@ const (
 	// 部品が自分で書くもの（1002・Pong など）は、前の書きこみを 5 秒しか待たない。それより短くして、先に必ず片づける。
 	// サーバーを止めるときの待ち（5 秒）の中で、閉じる番号を書き始めるためでもある。
 	wsWriteTimeout = 4 * time.Second
-	// 「聞こえる？」の返事を待つ長さ。これをこえたら、切れたものとして閉じる。
+	// 「聞こえる？」の返事を待つ長さの、書かないときの値（Options.PongTimeout）。これをこえたら、切れたものとして閉じる。
 	wsPongTimeout = 10 * time.Second
 	// 閉じ始めてから、番号を書いて相手の返事を待つまでの、全部の長さ。相手が何をしても、これで終わる。
 	wsCloseTimeout = 4 * time.Second
@@ -59,8 +59,9 @@ type realtimeHandlers struct {
 	messages *message.Service
 	// チャンネルの一覧が変わったときに、知らせる相手を調べるのに使う。
 	channels *channel.Service
-	// 「聞こえる？」を送る間隔と、札を確かめる間隔。
+	// 「聞こえる？」を送る間隔・その返事を待つ長さ・札を確かめる間隔。
 	pingInterval         time.Duration
+	pongTimeout          time.Duration
 	sessionCheckInterval time.Duration
 }
 
@@ -367,7 +368,7 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				go func() {
 					// ctx と切り離す理由は、write と同じ。線が閉じれば、Ping も終わる。
-					pctx, cancel := context.WithTimeout(context.Background(), wsPongTimeout)
+					pctx, cancel := context.WithTimeout(context.Background(), h.pongTimeout)
 					defer cancel()
 					pong <- conn.Ping(pctx)
 				}()
