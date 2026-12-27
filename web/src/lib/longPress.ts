@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { partWasOpenAt } from './outsidePress.ts'
+import { isPointerClick } from './pointerClick.ts'
 import {
   holdOnClick,
   holdOnKeyDown,
@@ -273,8 +274,8 @@ const onGlobalKeyDown = (e: KeyboardEvent) => {
 // 画面全体の click を、いちばん先（document の capture）で見る。
 const onGlobalClick = (e: MouseEvent) => {
   holdOnClick()
-  // 指・マウスで押した click か。detail が 0 は、読み上げの道具・キーの Enter など（指の離しを待つ印は、使わずに残す）。
-  const byPointer = e.detail !== 0
+  // 指・マウスで押した click か。ちがうのは、読み上げの道具・キーの Enter など（lib/pointerClick.ts。指の離しを待つ印は、使わずに残す）。
+  const byPointer = isPointerClick(e)
   // 待っている指の印は、この click の仕事が済んでから付ける。
   if (byPointer && touchMarkLater !== null) {
     scheduleTouchMark(0)

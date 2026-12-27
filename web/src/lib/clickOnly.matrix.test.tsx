@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react'
+import { act, createEvent, fireEvent, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refocusAfterOutsidePress } from '../emoji/pickerClose.ts'
@@ -6,7 +6,9 @@ import { LONG_PRESS_MS, SWALLOW_AFTER_UP_MS, useLongPress } from './longPress.ts
 import { forgetOpenPartsForTest, RELEASE_WAIT_MS, useClosesOnOutside } from './outsidePress.ts'
 
 // 長押しのあとに捨てる click は、指の離しの分だけ（L-144・Q-719）。docs/matrix-click-only.md の全マス。
-// 読み上げの道具・キーの Enter は、指やマウスの合図なしに click だけを送る（detail が 0。3 つのブラウザーで測った）。
+// キーの Enter・click() は、指やマウスの合図なしに click だけを送る（detail が 0。3 つのブラウザーで測った）。
+// Windows の読み上げの道具（UI Automation）は、Chromium ではマウスと同じ合図を全部送り（E8 と同じ）、
+// Firefox では pointerdown を送らず、detail が 1・pointerType が空の click を送る（E11。どちらも実物で測った）。
 // テストの名前の終わりは、一覧の「/行/列」か「/行」。
 
 // どのボタンが何回動いたか
@@ -64,6 +66,14 @@ const down = (id: string, who: Who = finger, at = OUT) => fireEvent.pointerDown(
 const up = (id: string, who: Who = finger, at = OUT) => fireEvent.pointerUp(get(id), { ...who, ...at, buttons: 0 })
 const pointerClick = (id: string) => fireEvent.click(get(id), { detail: 1 })
 const toolClick = (id = 'other') => fireEvent.click(get(id), { detail: 0 })
+// Firefox で、Windows の読み上げの道具が押した形
+const firefoxToolClick = (id = 'other') => {
+  fireEvent.mouseDown(get(id), { detail: 1 })
+  fireEvent.mouseUp(get(id), { detail: 1 })
+  const e = createEvent.click(get(id), { detail: 1 })
+  Object.defineProperty(e, 'pointerType', { value: '' })
+  fireEvent(get(id), e)
+}
 // キーで絵文字に止まり、札が出ている形
 const keyTip = () => {
   fireEvent.keyDown(document.body, { key: 'Tab' })
@@ -362,6 +372,16 @@ const EVENTS: Event[] = [
     },
     want: () => ({ target: 1, other: 1 }),
   },
+  {
+    key: 'E11',
+    name: 'Firefox の道具（detail が 1）で押したあと、指の離しの click が来る',
+    run: (s) => {
+      firefoxToolClick()
+      markStays(s)
+      releaseClick(s)
+    },
+    want: (s) => ({ target: s.moves, other: 1 }),
+  },
 ]
 
 describe('長押しのあとに捨てる click（表 1）', () => {
@@ -372,7 +392,7 @@ describe('長押しのあとに捨てる click（表 1）', () => {
         e.run(s)
         expect(n).toEqual(e.want(s))
         // 待っていた指の印は、いつかは付く（付かないと、指で触っているのに「乗せると出る」のまま）
-        if (waitsMark(s) && ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E9', 'E10'].includes(e.key)) {
+        if (waitsMark(s) && ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E9', 'E10', 'E11'].includes(e.key)) {
           adv(1000)
           expect(mark()).toBe('touch')
         }
@@ -508,7 +528,7 @@ describe('表 1 のほか', () => {
             fireEvent.keyDown(document.body, { key: ['Shift', 'a', 'Escape', 'Enter'][pick(4)] })
             trace.push('キー')
           } else if (what < 6) {
-            check('道具', () => toolClick(), { target: 0, other: 1 })
+            check('道具', () => (pick(2) === 0 ? toolClick() : firefoxToolClick()), { target: 0, other: 1 })
           } else if (what === 6) {
             check('マウス', () => {
               down('other', mouse)
@@ -569,6 +589,7 @@ describe('表 1 のほか', () => {
   }
   const tools: [string, () => void][] = [
     ['道具', () => toolClick()],
+    ['Firefox の道具', () => firefoxToolClick()],
     [
       'Enter',
       () => {
@@ -640,5 +661,37 @@ describe('表 1 のほか', () => {
     expect(refocus).not.toHaveBeenCalled()
     adv(1)
     expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('部品の外をマウスで押したまま、道具や Enter で押しても、部品はまだ閉じない。離しの click で閉じる /B16', () => {
+    for (const [, tool] of tools) {
+      const onClose = openPart()
+      down('main-reaction', mouse)
+      tool()
+      adv(10)
+      expect(onClose).not.toHaveBeenCalled()
+      up('main-reaction', mouse)
+      pointerClick('main-reaction')
+      adv(0)
+      expect(onClose).toHaveBeenCalledTimes(1)
+      forgetOpenPartsForTest()
+    }
+  })
+
+  it('絵文字の部品の外をマウスで押したまま、道具や Enter で押しても、まだフォーカスを戻さない。離したら 1 回だけ戻す /B17', () => {
+    for (const [, tool] of tools) {
+      const refocus = vi.fn(() => get('other').focus())
+      get('main-reaction').addEventListener('pointerdown', () => refocusAfterOutsidePress(refocus), { once: true })
+      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      down('main-reaction', mouse)
+      adv(50)
+      tool()
+      adv(10)
+      expect(refocus).not.toHaveBeenCalled()
+      up('main-reaction', mouse)
+      pointerClick('main-reaction')
+      adv(1100)
+      expect(refocus).toHaveBeenCalledTimes(1)
+    }
   })
 })

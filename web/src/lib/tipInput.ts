@@ -10,6 +10,8 @@
 //
 // 合図は lib/longPress.ts の画面全体の見張りからもらう（聞く順番を 1 か所で決めるため）。
 
+import { isPointerClick } from './pointerClick.ts'
+
 type By = 'mouse' | 'key' | 'touch' | 'none'
 type Area = { left: number; right: number; top: number; bottom: number }
 
@@ -314,9 +316,9 @@ export function dropMenuIfOnTip(e: MouseEvent): void {
 
 // 札を押した click なら捨てて、札を閉じるだけにする（true を返す）。
 export function tipOnClick(e: MouseEvent): boolean {
-  // detail が 0 は、指・マウスで押していない click（読み上げの道具・キーの Enter など）。
+  // 指・マウスで押していない click（読み上げの道具・キーの Enter など。lib/pointerClick.ts）は、札の押しではない。
   // まだ押したまま（until が null）なら、この click は、同時に使っているほかのもの（指で札を押している間の、マウスの click）。
-  if (e.detail === 0 || press === null || press.until === null) {
+  if (!isPointerClick(e) || press === null || press.until === null) {
     return false
   }
   // 指を離したあとの click は、間にマウスで押していても来る。だから「最後に押したものか」は見ない。

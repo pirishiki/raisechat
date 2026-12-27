@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { isPointerClick } from './pointerClick.ts'
 
 // 「外を押したら閉じる部品」の共通の部品（画面設計書「4.10 長押し」の状態 5。Q-418・Q-419）。
 // 絵文字を選ぶ部品・名前の札・ワークスペースの一覧・メンションの候補は、どれもこれで閉じる。
@@ -19,7 +20,7 @@ import { useLayoutEffect, useRef } from 'react'
 // - 'release'（押し終わり）：画面の流れの中に場所を取る部品（名前の札・メンションの候補）。置いた瞬間に閉じると、
 //   その分だけ下の行がずれ、離したときの「押した」（click）が、ねらった物と別の物に当たるおそれがあるため、
 //   押した物が動き終わってから閉じる。押し終わりは、次のどれか早いもの：
-//     click が来た（その click の処理が済んでから）・スクロールになった（pointercancel。すぐ）・
+//     指・マウスの click が来た（その click の処理が済んでから）・スクロールになった（pointercancel。すぐ）・
 //     離してから RELEASE_WAIT_MS たっても click が来ない（長押し・動かして離した）・次の押しが始まった。
 //   （2026-12-19 ユーザーが A に決めた）
 
@@ -131,9 +132,9 @@ const onPointerCancel = () => {
 }
 
 // click が来た：押した物の処理（この click を受ける部品の処理）が先に済むよう、この合図の処理が終わってから閉じる。
-// 読み上げの道具・キーの Enter の click（detail が 0）は、押し終わりではない（まだ指を置いているかもしれない）。
+// 読み上げの道具・キーの Enter の click（lib/pointerClick.ts）は、押し終わりではない（まだ指を置いているかもしれない）。
 const onClick = (e: MouseEvent) => {
-  if (e.detail === 0 || !hasPending()) {
+  if (!isPointerClick(e) || !hasPending()) {
     return
   }
   if (releaseTimer !== null) {

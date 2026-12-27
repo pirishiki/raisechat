@@ -13,6 +13,7 @@ import { resetOutboxInFlight } from '../messages/outbox.ts'
 import { setSpreadForTest } from '../lib/spreadReader.ts'
 import { resetEditSaves } from '../messages/editSaves.ts'
 import { startNewPageForTest } from '../search/searchMemory.ts'
+import { installClickPointerType } from './clickPointerType.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
 import { finishFocusWatch, startFocusWatch } from './focusWatch.ts'
 import { finishInertWatch, installInertRules, startInertWatch } from './inertWatch.ts'
@@ -28,6 +29,9 @@ import { installFrameSize, removeFrameSize } from './frameSize.ts'
 // （本物のブラウザーではフォーカスが body に落ちる）を、テストが見つけられない（PR #40 の差分レビューの指摘）。
 // テストの間ずっと、窓の後ろが止まっているか・閉じたあとに inert が残っていないかも見張る（中身は inertWatch.ts）。
 installInertRules()
+
+// 本物のブラウザーと同じく、マウス・指の click に、押したものの種類（pointerType）を入れる（中身は clickPointerType.ts。L-144）。
+installClickPointerType()
 
 // タブどうしの連絡の線（BroadcastChannel）の名前を、テストのファイルごとに分ける。
 // Node の本物の線は、同じプロセスの別スレッドにも届く。並べて動かしている別のファイルの「見られている」（notify/tabWatch.ts）が
