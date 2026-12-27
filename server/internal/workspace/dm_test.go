@@ -102,7 +102,7 @@ func (w dmw) leave(t *testing.T, uid int64) {
 func (w dmw) rejoin(t *testing.T, uid int64) invite.Joined {
 	t.Helper()
 	time.Sleep(20 * time.Millisecond)
-	c, err := w.inv.Create(context.Background(), w.owner, w.wid, newKey(t))
+	c, err := w.inv.CreateAfter(context.Background(), w.owner, w.wid, newKey(t), another)
 	if err != nil {
 		t.Fatalf("リンクを作れません: %v", err)
 	}
@@ -1118,7 +1118,7 @@ func TestDMGoneAndRejoin(t *testing.T) {
 			// 初めて入る人の DMPartners は空。
 			newbie := w.named(t, "tn", "newbie")
 			time.Sleep(20 * time.Millisecond)
-			cr, err := w.inv.Create(ctx, w.owner, w.wid, newKey(t))
+			cr, err := w.inv.CreateAfter(ctx, w.owner, w.wid, newKey(t), another)
 			if err != nil {
 				t.Fatal(err)
 			}

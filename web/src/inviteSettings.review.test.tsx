@@ -250,7 +250,7 @@ describe('タブの中に覚え書きを置けないブラウザ（C-04）', () 
     expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
   })
 
-  it('覚えられないブラウザでは、設定の画面に知らせを出す。「作る」は、そのままできる', async () => {
+  it('覚えられないブラウザでも、招待リンクの知らせは出さない（2 つできる前に聞く。Q-696）。「作る」は、そのままできる', async () => {
     const user = userEvent.setup()
     // 書き込みが、いつも失敗するブラウザ（入れ物がいっぱい・設定で止められている）。
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -259,10 +259,9 @@ describe('タブの中に覚え書きを置けないブラウザ（C-04）', () 
     stubServer(ownerBase({ [LIST]: listOf(), [CREATE]: () => created(inviteOf(10, TOKEN_2)) }))
     await openSettings()
 
-    expect(await screen.findByText(CANNOT_REMEMBER)).toBeInTheDocument()
-
     await user.click(createButton())
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2)]))
+    expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
   })
 })
 

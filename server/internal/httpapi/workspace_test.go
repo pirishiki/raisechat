@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,10 +60,14 @@ func wsPost(t *testing.T, h http.Handler, c *http.Cookie, name, key string) *htt
 	return call(t, h, http.MethodPost, "/api/workspaces", map[string]string{"name": name, "client_key": key}, c, nil)
 }
 
-// wsMustCreate は、作って（201）、返事を返す。
+// wsAnother は、「もう 1 つ作る」で送る番号。今あるどの番号より大きいので、少し前に作ったものがあっても聞かれない（L-105）。
+// 続けて 2 つ以上作る用意に使う。
+const wsAnother int64 = math.MaxInt64
+
+// wsMustCreate は、作って（201）、返事を返す。少し前に同じ名前のものを作っていても、もう 1 つ作る。
 func wsMustCreate(t *testing.T, h http.Handler, c *http.Cookie, name string) wsCreateBody {
 	t.Helper()
-	rec := wsPost(t, h, c, name, wsKey(t))
+	rec := call(t, h, http.MethodPost, "/api/workspaces", map[string]any{"name": name, "client_key": wsKey(t), "after_id": wsAnother}, c, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("作るのステータス = %d（中身: %s）", rec.Code, rec.Body.String())
 	}
@@ -229,7 +234,7 @@ func TestWorkspaceAPIReplay(t *testing.T) {
 	}
 }
 
-// 場面 ⑤：前後の空白（全角も含む）を取る。同じ名前で 2 つ作れる。
+// 場面 ⑤：前後の空白（全角も含む）を取る。同じ名前でも、「もう 1 つ作る」なら 2 つ作れる。
 func TestWorkspaceAPINameTrimAndDuplicates(t *testing.T) {
 	h, pool := newHandlerAndPool(t, Options{}, time.Now)
 	id := newID(t)

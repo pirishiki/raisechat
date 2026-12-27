@@ -5,13 +5,15 @@ import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
 import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
 import type { User } from '../api/auth.ts'
-import { createWorkspace } from '../api/workspaces.ts'
+import { createWorkspace, recentWorkspaceOf, type RecentWorkspace } from '../api/workspaces.ts'
+import { AskAgainBox } from '../components/AskAgainBox.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
-import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
-import { clearDraft, draftKeyName, draftName, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
+import { ConfirmGroup, ConfirmGroupContext } from '../lib/confirmGroup.ts'
+import { takeCreateKey } from '../lib/createKeys.ts'
+import { clearDraft, draftKeyName, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
-import { useCanRemember } from '../lib/tabStore.ts'
+import { useAskAgain } from '../lib/useAskAgain.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
@@ -29,35 +31,50 @@ export function NewWorkspacePage({ user }: { user: User }) {
   // サーバーが 2 つ目を作らない（C-04）。名前を変えたときは、別の送信として、別の合言葉にする。
   const name = useDraft(user.id)
   const [fieldError, setFieldError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
   // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
   const submitting = useSending(user.id, SENDING)
   const inputRef = useRef<HTMLInputElement>(null)
+  const mainRef = useRef<HTMLButtonElement>(null)
+  // 少し前に同じ名前で作っていたときの「もう 1 つ作りますか？」と、「作る」の結果の文（L-105）。
+  // ログアウトの確かめとは、同時に出さない（confirmGroup）。
+  const [confirmGroup] = useState(() => new ConfirmGroup())
+  const ask = useAskAgain<RecentWorkspace>(confirmGroup, mainRef, inputRef)
   const takeTicket = usePlaceTicket()
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
   const reportAway = useAwayReporter()
 
-  // 作りかけを、タブの中に覚えられるか。
-  // 覚えられないブラウザ（入れ物がいっぱい・設定で止めている）では、「応答が届かないうちに読み込み直してやり直す」と
-  // 合言葉が変わり、同じ名前のワークスペースが 2 つできる。黙ってそうならないように、先に知らせを出す。
-  const canRemember = useCanRemember(draftName(user.id), createKeysPrefix(user.id))
-
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     if (isSending(user.id, SENDING)) {
       return
     }
+    // 前の名前についての確かめ・結果の文は、もう当てはまらない。空白を足しただけでも閉じる（押せば、また聞く）。
+    ask.close(false)
+    ask.clearResult()
+    setFieldError(null)
     writeDraft(user.id, event.target.value)
   }
 
-  async function handleSubmit(event: FormEvent) {
+  function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    void send()
+  }
+
+  // 「作ったほうを開く」。
+  function openExisting(existing: RecentWorkspace) {
+    clearDraft(user.id)
+    navigate(`/w/${existing.id}/c/${existing.generalConversationId}`)
+  }
+
+  // 送る。afterId は、「もう 1 つ作る」のとき、確かめで見せた番号（L-105）。
+  async function send(afterId?: number) {
     if (isSending(user.id, SENDING)) {
       return
     }
-    setError(null)
+    const more = afterId !== undefined
+    ask.begin(more)
     setFieldError(null)
 
     // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
@@ -77,7 +94,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     // 枠に出す文の頭（押した時の名前。操作の表）。
     const lead = `『${name}』を作れませんでした。`
     try {
-      const result = await createWorkspace(name, clientKey)
+      const result = await createWorkspace(name, clientKey, afterId)
       if (result.ok) {
         settle(true)
         if (result.data.replayed) {
@@ -109,6 +126,28 @@ export function NewWorkspacePage({ user }: { user: User }) {
       }
 
       const err = result.error
+      const existing = recentWorkspaceOf(err)
+      if (existing !== null) {
+        // 少し前に、同じ名前で作っていた（別のタブ・返事が届かなかった送信）。新しくは作られていない。
+        // 合言葉は捨てない：遅れている前の送信があとから届いても、「もう 1 つ作る」と合わせて 1 つしかできないように。
+        // 入っているワークスペースの一覧を読み直して、前に作ったものを出す（今の外側がどれでも、それが読む）。
+        announceWorkspacesChanged(user.id)
+        if (stillHere()) {
+          ask.refused(
+            existing,
+            more,
+            `『${existing.name}』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「作る」を押してください。`,
+          )
+        } else {
+          // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
+          reportAway(
+            `create-workspace:${keyName}`,
+            `『${existing.name}』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。`,
+            true,
+          )
+        }
+        return
+      }
       // はっきり断られた（作られていない）：この名前の合言葉を捨てて、次に押したときは新しい合言葉で送る。
       // それ以外の失敗は、作られたかどうか分からないので残す。
       if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request' || err.code === 'validation')) {
@@ -120,22 +159,25 @@ export function NewWorkspacePage({ user }: { user: User }) {
         failAway(`create-workspace:${keyName}`, lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
         return
       }
+      // 名前の決まりで断られたときだけ、フォーカスは名前の欄へ（下）。ほかは、閉じた確かめの中にあったら「作る」へ。
+      const nameRefused = err.kind === 'http' && err.code === 'validation' && err.fields?.name !== undefined
+      ask.close(!nameRefused)
       if (err.kind === 'network') {
         // 送れなかっただけなので、名前は残す。合言葉も残すので、もう一度押しても 2 つできない。
-        setError('送れませんでした。通信を確かめて、もう一度「作る」を押してください。')
+        ask.fail('送れませんでした。通信を確かめて、もう一度「作る」を押してください。')
         return
       }
       if (err.code === 'unauthenticated') {
         // ほかのタブでログアウトしていた。このあと、外側（RequireAuth）がログインの画面に移す。
         // 名前は上で覚えてあるので、同じ人がログインし直して戻ると、入力に残っている。
         // 移るまでの間・ログインの状態を確かめられなかったときのために、ここにも理由を出しておく。
-        setError('ログインが切れています。ログインし直してください。')
+        ask.fail('ログインが切れています。ログインし直してください。')
         return
       }
       if (err.code === 'user_changed') {
         // ほかのタブで、別の人がログインしていた。サーバーは作っていない（前の人の入力で、新しい人のものを作らない）。
         // このあと、外側が確かめ直して、新しい人の画面に作り直す。入れた名前は、前の人の作りかけとして残る。
-        setError(USER_CHANGED_MESSAGE)
+        ask.fail(USER_CHANGED_MESSAGE)
         return
       }
       if (err.code === 'validation' && err.fields?.name !== undefined) {
@@ -143,28 +185,34 @@ export function NewWorkspacePage({ user }: { user: User }) {
         inputRef.current?.focus()
         return
       }
-      setError(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
+      ask.fail(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
     } catch {
       if (!stillHere()) {
         failAway(`create-workspace:${keyName}`, lead, null)
         return
       }
-      setError('作れませんでした。少ししてから、もう一度試してください。')
+      ask.close(true)
+      ask.fail('作れませんでした。少ししてから、もう一度試してください。')
     } finally {
       finishSending()
     }
   }
 
   return (
+    <ConfirmGroupContext.Provider value={confirmGroup}>
     <main className="auth-page">
       <h1>RaiseChat</h1>
       <h2>ワークスペースを作る</h2>
 
-      {error !== null && (
+      {ask.error !== null && (
         <p role="alert" className="alert-box">
-          {error}
+          {ask.error}
         </p>
       )}
+      {/* 確かめを出せないときの、断りの文。入れ物は、いつも画面に置いておく（読み上げる道具が、入れた文を読むように）。 */}
+      <p role="status" className="sub status-line">
+        {ask.notice}
+      </p>
 
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">
@@ -194,19 +242,22 @@ export function NewWorkspacePage({ user }: { user: User }) {
           )}
         </div>
 
-        {!canRemember && (
-          <p role="status" className="info-box">
-            このブラウザでは、作りかけを覚えておけません。「作る」を押したあと、返事が来ないうちに画面を読み込み直してやり直すと、同じ名前のワークスペースが
-            2 つできることがあります。読み込み直したときは、先に、もうできていないかを確かめてください。
-          </p>
-        )}
-
         {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
             フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
-        <button type="submit" className="primary" aria-disabled={submitting}>
-          {submitting ? '作っています…' : '作る'}
-        </button>
+        {ask.asked === null && (
+          <button ref={mainRef} type="submit" className="primary" aria-disabled={submitting}>
+            {submitting ? '作っています…' : '作る'}
+          </button>
+        )}
       </form>
+      <AskAgainBox
+        ask={ask}
+        subject={(existing) => `『${existing.name}』`}
+        busy={submitting}
+        mainRef={mainRef}
+        onMore={(existing) => void send(existing.id)}
+        onOpen={openExisting}
+      />
 
       {/* 0 個と分かったときだけ出す。一覧を読めていないときは、0 個かどうか分からないので出さない。 */}
       {list.status === 'ready' && list.workspaces.length === 0 && (
@@ -227,5 +278,6 @@ export function NewWorkspacePage({ user }: { user: User }) {
       </p>
       <LogoutButton />
     </main>
+    </ConfirmGroupContext.Provider>
   )
 }

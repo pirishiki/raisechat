@@ -1553,7 +1553,8 @@ describe('作りかけを覚えられないとき（F-21）', () => {
     expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
   })
 
-  it('開いたときから覚えられないなら、押す前から知らせを出す。それでも作れる', async () => {
+  // 2 つできる前に、サーバーが見つけて聞くようになったので、「2 つできることがあります」の知らせは出さない（L-105・Q-696）。
+  it('覚えられなくても、知らせは出さない。作れる', async () => {
     const user = userEvent.setup()
     const spy = breakStorage()
     try {
@@ -1566,7 +1567,7 @@ describe('作りかけを覚えられないとき（F-21）', () => {
       renderApp('/workspaces/new')
 
       await screen.findByLabelText('ワークスペースの名前')
-      expect(screen.getByText(CANNOT_REMEMBER)).toBeInTheDocument()
+      expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
 
       await createWorkspace(user, '開発チーム')
       expect(await screen.findByRole('heading', { name: '# general' })).toBeInTheDocument()
@@ -1602,7 +1603,7 @@ describe('作りかけを覚えられないとき（F-21）', () => {
     }
   })
 
-  it('途中から覚えられなくなったら、そのときに知らせを出す', async () => {
+  it('途中から覚えられなくなっても、知らせは出さず、打った名前は残る', async () => {
     const user = userEvent.setup()
     stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': listOf() })
     renderApp('/workspaces/new')
@@ -1612,15 +1613,14 @@ describe('作りかけを覚えられないとき（F-21）', () => {
     const spy = breakStorage()
     try {
       await user.type(screen.getByLabelText('ワークスペースの名前'), 'チーム')
-      // 入力の途中で出る知らせなので、読み上げにも伝わる形（status）で出す。
-      expect(await screen.findByRole('status')).toHaveTextContent(CANNOT_REMEMBER)
+      expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
+      expect(screen.getByLabelText('ワークスペースの名前')).toHaveValue('開発チーム')
     } finally {
       spy.mockRestore()
     }
 
-    // また覚えられるようになったら、次に入力したときに、知らせを消す。
+    // また覚えられるようになったら、次に入力したときに、続きも覚える。
     await user.type(screen.getByLabelText('ワークスペースの名前'), '2')
-    await waitFor(() => expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument())
     expect(sessionStorage.getItem('raisechat:new-workspace-draft:1')).toContain('開発チーム2')
   })
 })

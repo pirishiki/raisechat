@@ -103,6 +103,8 @@ func (h *inviteHandlers) list(w http.ResponseWriter, r *http.Request) {
 
 type createInviteRequest struct {
 	ClientKey string `json:"client_key"`
+	// 「もう 1 つ作る」で送る、本人に見せた、前に作ったリンクの番号（L-105）。ない・null・0 以下は、見せていないのと同じ。
+	AfterID int64 `json:"after_id"`
 }
 
 // create は、招待リンクを作る。オーナーだけができる。
@@ -123,8 +125,16 @@ func (h *inviteHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.service.Create(r.Context(), user.ID, workspaceID, req.ClientKey)
+	created, err := h.service.CreateAfter(r.Context(), user.ID, workspaceID, req.ClientKey, req.AfterID)
+	var same *invite.RecentSameError
 	switch {
+	case errors.As(err, &same):
+		writeError(w, http.StatusConflict, errorResponse{
+			Code:     codeRecentSame,
+			Message:  "招待リンクは、少し前に作っています。" + msgRecentSameTail,
+			Existing: &existingResponse{ID: same.ExistingID},
+		})
+		return
 	case errors.Is(err, invite.ErrNotFound):
 		writeNotFound(w)
 		return

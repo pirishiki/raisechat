@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
+import { useConfirmGroup } from '../lib/confirmGroup.ts'
 import { focusAndReveal } from '../lib/focusFrame.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
@@ -17,7 +18,8 @@ import { ModalLayer } from './ModalLayer.tsx'
 //   ボタンが戻るまでの間、フォーカスがどこにもなくなる（機械の検査 rules.test.ts が「あとで」の focus() を落とす）。
 //   中の確かめの枠は、開くたびに作り直す（0.5 秒は、開いた時から数え直す）。
 
-export type ConfirmCloseReason = 'cancel' | 'escape' | 'move'
+// 'other'＝同じ画面で「作る」を押したので閉じる（lib/confirmGroup.ts。S-04・S-07 だけ）。フォーカスは動かさない。
+export type ConfirmCloseReason = 'cancel' | 'escape' | 'move' | 'other'
 
 type Props = {
   // 開いているか（使う側が持つ）。
@@ -29,7 +31,9 @@ type Props = {
   busyLabel?: string
   // 「やめる」（S-08 の「やめる」だけは「キャンセル」。Q-89）。
   cancelLabel?: string
-  actKind?: 'danger' | 'primary'
+  actKind?: 'danger' | 'primary' | 'secondary'
+  // 一番前に置く、もう 1 つのボタン（「作ったほうを開く」）。目立つ色。受けない間の決まりは、上のボタンと同じ。
+  leadAction?: { label: string; onAct: () => void }
   // 返事を待っている間（使う側が持つ）。
   busy?: boolean
   onAct: () => void
@@ -103,7 +107,7 @@ export function ConfirmBox({ open, returnFocus, onClose, onMoveFocusLost, ...res
       onClose={(reason, focusInside) => {
         // 画面ごと移ったときは、開いたボタンへは戻さない（移った先の画面のフォーカスを奪わない）。
         // ただし中にフォーカスがあったら、閉じたあとに行き場がなくなっていないかを見る（Q-335）。
-        returnPendingRef.current = reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
+        returnPendingRef.current = reason === 'other' ? null : reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
         onClose(reason)
       }}
     />
@@ -117,6 +121,7 @@ function ConfirmPanel({
   busyLabel,
   cancelLabel = 'やめる',
   actKind = 'danger',
+  leadAction,
   busy = false,
   onAct,
   onClose,
@@ -145,6 +150,17 @@ function ConfirmPanel({
 
   // 画面ごと移ったら閉じる（返事を待つ間でも）。
   useCloseOnMove(() => onClose('move', focusInside()))
+
+  // 同じ画面の「もう 1 つ作りますか？」に、開いていることを伝える（入れ物を置いた画面だけ。lib/confirmGroup.ts）。
+  const group = useConfirmGroup()
+  const entryRef = useRef({ busy, onClose })
+  useLayoutEffect(() => {
+    entryRef.current = { busy, onClose }
+  })
+  useLayoutEffect(
+    () => group?.join({ isBusy: () => entryRef.current.busy, close: () => entryRef.current.onClose('other', false) }),
+    [group],
+  )
 
   // 開いたら、フォーカスを問いの文（または「やめる」）へ。開いた時に 1 回だけなので、開いた時の値を覚えて使う。
   const initialFocusRef = useRef(initialFocus)
@@ -189,13 +205,13 @@ function ConfirmPanel({
     actedRef.current = false
   })
 
-  function pressAct() {
+  function pressAct(act: () => void) {
     // 開いて 0.5 秒未満・返事を待つ間・押したすぐあと（2 回押し）は受けない。
     if (!isArmed() || busy || actedRef.current) {
       return
     }
     actedRef.current = true
-    onAct()
+    act()
   }
 
   // 窓の形のとき、Tab で窓の外（後ろの画面）へ出ないようにする。中の押せるものの最初と最後で折り返す。
@@ -220,12 +236,17 @@ function ConfirmPanel({
   const buttons = (
     <>
       {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+      {leadAction !== undefined && (
+        <button type="button" className="primary" aria-disabled={busy || !armed} onClick={() => pressAct(leadAction.onAct)}>
+          {leadAction.label}
+        </button>
+      )}
       <button
         type="button"
         className={actKind}
         aria-describedby={actDescribedBy}
         aria-disabled={busy || !armed}
-        onClick={pressAct}
+        onClick={() => pressAct(onAct)}
       >
         {busy && busyLabel !== undefined ? busyLabel : actLabel}
       </button>

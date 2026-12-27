@@ -1694,6 +1694,11 @@ button.secondary {
   color: var(--text-sub);
 }
 
+/* 「もう 1 つ作りますか？」の確かめ（L-105）。元に戻せない操作ではないので、赤い枠にしない。 */
+.invite-confirm.ask-again {
+  border-color: var(--line-strong);
+}
+
 /* @channel の確かめ（A-10）。共通の確かめの部品（.invite-confirm）に、色だけ足す。
    元に戻せない操作（赤い枠）ではなく「全員に知らせる」なので、アクセントの色の枠と薄い地にする。
    .invite-confirm より後ろに書いた規則に負けないよう、2 つのクラスを重ねて書く。 */

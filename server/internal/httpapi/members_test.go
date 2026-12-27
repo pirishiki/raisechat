@@ -185,7 +185,7 @@ func (e memEnv) getWS(t *testing.T, p memP) *httptest.ResponseRecorder {
 
 func (e memEnv) newInvite(t *testing.T, p memP) *httptest.ResponseRecorder {
 	t.Helper()
-	return call(t, e.h, http.MethodPost, e.base()+"/invites", map[string]string{"client_key": wsKey(t)}, p.c, expectHeader(p.id))
+	return call(t, e.h, http.MethodPost, e.base()+"/invites", map[string]any{"client_key": wsKey(t), "after_id": wsAnother}, p.c, expectHeader(p.id))
 }
 
 // mustInvite は、リンクを作り（201）、リンクの文字を返す。

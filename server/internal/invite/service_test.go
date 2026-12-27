@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,6 +45,10 @@ func newPool(t *testing.T) *pgxpool.Pool {
 	}
 	return pool
 }
+
+// another は、「もう 1 つ作る」で渡す番号。今あるどの番号より大きいので、少し前に作ったものがあっても聞かれない（L-105）。
+// 続けて 2 つ以上作る用意に使う。
+const another = math.MaxInt64
 
 func randHex(t *testing.T, n int) string {
 	t.Helper()
@@ -119,7 +124,7 @@ func (e env) newWorkspaceOf(t *testing.T, owner int64) int64 {
 
 func (e env) mustCreate(t *testing.T) invite.Invite {
 	t.Helper()
-	c, err := e.svc.Create(context.Background(), e.owner, e.wid, newKey(t))
+	c, err := e.svc.CreateAfter(context.Background(), e.owner, e.wid, newKey(t), another)
 	if err != nil {
 		t.Fatalf("リンクを作れません: %v", err)
 	}
@@ -206,7 +211,7 @@ func TestScene1CreateAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := e.svc.Create(ctx, e.owner, e.wid, newKey(t))
+	c2, err := e.svc.CreateAfter(ctx, e.owner, e.wid, newKey(t), another)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +657,7 @@ func TestClientKeyShape(t *testing.T) {
 	}
 	// 境目の 16 文字・64 文字・使える記号は作れる。
 	for _, k := range []string{strings.Repeat("a", 16), strings.Repeat("b", 64), "ab-cd_EF-gh_IJ-12"} {
-		if _, err := e.svc.Create(ctx, e.owner, e.wid, k); err != nil && !errors.Is(err, invite.ErrClientKeyUsed) {
+		if _, err := e.svc.CreateAfter(ctx, e.owner, e.wid, k, another); err != nil && !errors.Is(err, invite.ErrClientKeyUsed) {
 			t.Errorf("合言葉 %q の err = %v、作れるはず", k, err)
 		}
 	}
@@ -859,7 +864,7 @@ func TestLimitConcurrentCreate(t *testing.T) {
 	const n = 20
 	errs := make([]error, n)
 	startTogether(n, func(i int) {
-		_, errs[i] = e.svc.Create(context.Background(), e.owner, e.wid, newKey(t))
+		_, errs[i] = e.svc.CreateAfter(context.Background(), e.owner, e.wid, newKey(t), another)
 	})
 
 	ok, limited := 0, 0
