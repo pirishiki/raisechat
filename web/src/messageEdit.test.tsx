@@ -82,7 +82,7 @@ async function longPress(el: HTMLElement) {
   fireEvent.pointerDown(el, { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 10, clientY: 10 })
   await act(() => new Promise((resolve) => setTimeout(resolve, 550)))
   fireEvent.pointerUp(el, { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 10, clientY: 10 })
-  fireEvent.click(el)
+  fireEvent.click(el, { detail: 1 })
 }
 
 async function openConfirm(user: User, row: HTMLElement) {
