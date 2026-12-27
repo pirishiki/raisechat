@@ -1,4 +1,5 @@
 import { LONG_PRESS_MS } from '../lib/longPress.ts'
+import { isPointerClick } from '../lib/pointerClick.ts'
 
 // 絵文字を選ぶ部品を閉じた理由（画面設計書の「絵文字を選ぶ部品」）。呼ぶ側は、理由でフォーカスの行き先を決める。
 //   esc     … Esc を押した（開いたボタン・入力欄へ戻す）
@@ -85,7 +86,11 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
       stop()
     }
   }
-  function onClick() {
+  // 読み上げの道具・キーの Enter の click（lib/pointerClick.ts）は、この押しの終わりではない。
+  function onClick(e: MouseEvent) {
+    if (!isPointerClick(e)) {
+      return
+    }
     stop()
     window.setTimeout(check, 0)
   }

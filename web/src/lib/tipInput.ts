@@ -10,6 +10,8 @@
 //
 // 合図は lib/longPress.ts の画面全体の見張りからもらう（聞く順番を 1 か所で決めるため）。
 
+import { isPointerClick } from './pointerClick.ts'
+
 type By = 'mouse' | 'key' | 'touch' | 'none'
 type Area = { left: number; right: number; top: number; bottom: number }
 
@@ -111,9 +113,9 @@ const pointerOf = (e: PointerEvent) => `${e.pointerType}:${e.pointerId}`
 
 export function tipOnKeyDown(e: KeyboardEvent): void {
   away = null
-  // 押している途中のキー（Ctrl を押したままのクリックなど）では、押しの覚えを消さない。
+  // 札の場所だけ忘れる（キーで出したメニューを捨てない）。押している途中のキー（Ctrl を押したままのクリックなど）では残す。
+  // 押しの覚え（press）は残す：離しの click は、キーのあとに来ても捨てる。
   if (press === null || press.until !== null) {
-    press = null
     pressedTip = null
   }
   // 変換中の Esc は、変換の取り消し。
@@ -314,9 +316,9 @@ export function dropMenuIfOnTip(e: MouseEvent): void {
 
 // 札を押した click なら捨てて、札を閉じるだけにする（true を返す）。
 export function tipOnClick(e: MouseEvent): boolean {
-  // detail が 0 は、指・マウスで押していない click（読み上げの道具・キーの Enter など）。
+  // 指・マウスで押していない click（読み上げの道具・キーの Enter など。lib/pointerClick.ts）は、札の押しではない。
   // まだ押したまま（until が null）なら、この click は、同時に使っているほかのもの（指で札を押している間の、マウスの click）。
-  if (e.detail === 0 || press === null || press.until === null) {
+  if (!isPointerClick(e) || press === null || press.until === null) {
     return false
   }
   // 指を離したあとの click は、間にマウスで押していても来る。だから「最後に押したものか」は見ない。

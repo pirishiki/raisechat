@@ -14,7 +14,7 @@ function pointer(type: 'pointerdown' | 'pointerup' | 'pointercancel', pointerTyp
 }
 
 function click(): void {
-  document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
 }
 
 let other: HTMLButtonElement | null = null

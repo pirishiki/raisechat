@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { partWasOpenAt } from './outsidePress.ts'
+import { isPointerClick } from './pointerClick.ts'
 import {
   holdOnClick,
   holdOnKeyDown,
@@ -107,7 +108,7 @@ const watchers = new Set<Watcher>()
 
 // 長押しのあとの、指の離しの click を 1 回だけ捨てる印（4.10。どちらの列の長押しでも、画面全体で 1 つ）。
 // until が null の間は、まだ指を置いたまま。離したら until に「ここまでに来た click だけ捨てる」時刻を入れる。
-let swallow: { pointerId: number; until: number | null } | null = null
+let swallow: { pointerId: number; pointerType: string; until: number | null } | null = null
 // 押している指・ペンの番号（2 本目の指を数える。一覧の外の指も数える。Q-406）。
 const pointersDown = new Set<number>()
 // 最後に使ったのが指（ペン）か、マウスか（Q-414）。右クリックのメニューを止めるか・乗せると出すかに使う。
@@ -143,8 +144,13 @@ const onGlobalPointerDown = (e: PointerEvent) => {
   // 指を置く前の入力の種類（下で指に書きかえる前に読む）。
   const before = document.documentElement.dataset.input
   // 指を置いたままの長押し（until が null）の 2 本目の指でなければ、捨てる印は消す（次のふつうの押しを捨てない）。
-  if (swallow !== null && !(swallow.until === null && pointersDown.has(swallow.pointerId))) {
-    swallow = null
+  // 同じ番号の指をまた置いたなら、前の指はもう離れている（離した合図が届かなかった）ので、これも消す（Q-722）。
+  // ペンと指の番号は重なることがあるので、種類も合わせて見る。
+  if (swallow !== null) {
+    const putAgain = swallow.pointerId === e.pointerId && swallow.pointerType === e.pointerType
+    if (putAgain || swallow.until !== null || !pointersDown.has(swallow.pointerId)) {
+      swallow = null
+    }
   }
   if (e.pointerType === 'mouse') {
     lastPointer = 'mouse'
@@ -163,7 +169,7 @@ const onGlobalPointerDown = (e: PointerEvent) => {
   const box = e.target instanceof Element ? e.target.closest('.msg-actions') : null
   const li = box?.closest('.msg') ?? null
   if (box !== null && li !== null && !actionsShown(li, before)) {
-    swallow = { pointerId: e.pointerId, until: null }
+    swallow = { pointerId: e.pointerId, pointerType: e.pointerType, until: null }
   }
   if (box !== null && li !== null && before !== 'touch' && actionsShown(li, before)) {
     // マウスで見えている操作のボタンを指で押した。今ここで指の印を付けると、CSS が箱を消して（pointer-events: none）、
@@ -266,19 +272,20 @@ const onGlobalPointerCancel = (e: PointerEvent) => {
 const onGlobalKeyDown = (e: KeyboardEvent) => {
   holdOnKeyDown(e)
   tipOnKeyDown(e)
-  // キーボードの Enter・Space で起きる click は捨てない。
-  swallow = null
+  // 捨てる印は消さない（指を置いたままキーを押しても、離しの click は捨てる）。Enter・Space の click は、下の onGlobalClick が見分ける。
   lastPointer = 'key'
 }
 
 // 画面全体の click を、いちばん先（document の capture）で見る。
 const onGlobalClick = (e: MouseEvent) => {
   holdOnClick()
+  // 指・マウスで押した click か。ちがうのは、読み上げの道具・キーの Enter など（lib/pointerClick.ts。指の離しを待つ印は、使わずに残す）。
+  const byPointer = isPointerClick(e)
   // 待っている指の印は、この click の仕事が済んでから付ける。
-  if (touchMarkLater !== null) {
+  if (byPointer && touchMarkLater !== null) {
     scheduleTouchMark(0)
   }
-  if (swallow !== null && swallow.until !== null) {
+  if (byPointer && swallow !== null && swallow.until !== null) {
     const fresh = Date.now() <= swallow.until
     swallow = null
     tipOnClickDropped()
@@ -430,7 +437,7 @@ export function useLongPress(
       if (target.kind !== 'browser') {
         container.dataset.touching = ''
       }
-      const pointerId = e.pointerId
+      const { pointerId, pointerType } = e
       press = {
         pointerId,
         x: e.clientX,
@@ -440,7 +447,7 @@ export function useLongPress(
           press = null
           // 0.5 秒押したので、離しの click は、どこに当たっても捨てる（押している間に行が消えて、
           // ずれて来た別の行のボタンに当たっても動かさない。Q-416）。
-          swallow = { pointerId, until: null }
+          swallow = { pointerId, pointerType, until: null }
           // 押している間に、行が一覧から消えた（ほかの人が消した）ときは、何も出さない。
           if ((target.kind === 'row' || target.kind === 'reaction') && target.element.isConnected && onLongPressRef.current(target)) {
             tipOnLongPressShown()

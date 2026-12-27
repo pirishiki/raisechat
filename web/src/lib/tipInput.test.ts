@@ -73,8 +73,8 @@ const key = (k: string, more: KeyboardEventInit = {}) => {
   tipOnKeyDown(e)
   return e.defaultPrevented && stop.mock.calls.length > 0
 }
-const click = () => {
-  const e = new MouseEvent('click', { cancelable: true, detail: 1 })
+const click = (detail = 1) => {
+  const e = new MouseEvent('click', { cancelable: true, detail })
   return tipOnClick(e) && e.defaultPrevented
 }
 const focus = (el: HTMLElement) => {
@@ -303,7 +303,7 @@ describe('札の上の押し（Q-716）', () => {
     expect(click()).toBe(true)
   })
 
-  it('押している途中のキー（Ctrl の押し続けなど）では、覚えを消さない。離したあとのキーでは消す', () => {
+  it('押している途中のキー（Ctrl の押し続けなど）では、覚えを消さない。離したあとのキーでも消さない（Enter の click だけ通す。L-144）', () => {
     keyTip()
     tipOnPointerDown(pointer(200, 120))
     key('Control', { repeat: true })
@@ -313,7 +313,8 @@ describe('札の上の押し（Q-716）', () => {
     tipOnPointerDown(finger(200, 120))
     tipOnPointerUp(finger(200, 120))
     key('Enter')
-    expect(click()).toBe(false)
+    expect(click(0)).toBe(false)
+    expect(click()).toBe(true)
   })
 
   it('札を押しても、フォーカスを動かさない', () => {
