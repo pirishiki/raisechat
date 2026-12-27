@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -59,6 +60,10 @@ func sentSeq(body []byte) (id, seq, change int64) {
 }
 
 var keySeq atomic.Int64
+
+// another は、「もう 1 つ作る」で渡す番号。今あるどの番号より大きいので、少し前に作ったものがあっても断られない（L-105）。
+// 計測は、同じ人で続けてワークスペース・招待リンクを作る。重さは本物と同じ（「少し前に作ったか」は調べる）。
+const another int64 = math.MaxInt64
 
 // newKey は、2 回押しの合言葉（16〜64 文字）。測る回の中で重ならない。
 func newKey(kind string) string {

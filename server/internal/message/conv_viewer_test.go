@@ -68,7 +68,7 @@ type convViewerWS struct {
 func convViewerNewWS(t *testing.T, e *convViewerEnv) *convViewerWS {
 	t.Helper()
 	owner := tNewUser(t, e.pool)
-	c, err := e.ws.Create(context.Background(), owner, "読みの場面", tKey())
+	c, err := e.ws.CreateAfter(context.Background(), owner, "読みの場面", tKey(), another)
 	convViewerMust(t, "ワークスペースを作る", err)
 	return &convViewerWS{convViewerEnv: e, owner: owner, id: c.Workspace.ID, general: c.GeneralConversationID}
 }
@@ -91,7 +91,7 @@ func (w *convViewerWS) enter(t *testing.T, uid int64) invite.Joined {
 		if w.link.ID != 0 {
 			convViewerMust(t, "招待を無効にする", w.inv.Revoke(ctx, w.owner, w.id, w.link.ID))
 		}
-		in, cerr := w.inv.Create(ctx, w.owner, w.id, tKey())
+		in, cerr := w.inv.CreateAfter(ctx, w.owner, w.id, tKey(), another)
 		convViewerMust(t, "招待を作る", cerr)
 		w.link = in.Invite
 		got, err = w.inv.Join(ctx, uid, w.link.Token)

@@ -80,14 +80,14 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, plan SeedPlan) (Seeded, error
 
 	// ② ワークスペースと参加（製品の部品）。general が大きいチャンネル（全員が入る）。
 	wsSvc := workspace.NewService(pool)
-	created, err := wsSvc.Create(ctx, userIDs[0], "測る場所 "+head, key(head, "ws", 0))
+	created, err := wsSvc.CreateAfter(ctx, userIDs[0], "測る場所 "+head, key(head, "ws", 0), another)
 	if err != nil {
 		return out, fmt.Errorf("ワークスペースを作れません: %w", err)
 	}
 	wsID := created.Workspace.ID
 	out.WorkspaceID = wsID
 	invSvc := invite.NewService(pool)
-	inv, err := invSvc.Create(ctx, userIDs[0], wsID, key(head, "inv", 0))
+	inv, err := invSvc.CreateAfter(ctx, userIDs[0], wsID, key(head, "inv", 0), another)
 	if err != nil {
 		return out, fmt.Errorf("招待リンクを作れません: %w", err)
 	}

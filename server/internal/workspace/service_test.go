@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,10 @@ const (
 	wantMsgMarks   = "名前に、記号を重ねすぎた文字があります"
 	wantMsgControl = "名前に、改行などの見えない文字や、空白に見える文字は使えません"
 )
+
+// another は、「もう 1 つ作る」で渡す番号。今あるどの番号より大きいので、少し前に作ったものがあっても聞かれない（L-105）。
+// 続けて 2 つ以上作る用意に使う。
+const another = math.MaxInt64
 
 func r(code rune) string { return string(code) }
 
@@ -112,7 +117,7 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, userID int64) (workspaces, members
 
 func mustCreate(t *testing.T, svc *Service, userID int64, name string) Created {
 	t.Helper()
-	c, err := svc.Create(context.Background(), userID, name, newKey(t))
+	c, err := svc.CreateAfter(context.Background(), userID, name, newKey(t), another)
 	if err != nil {
 		t.Fatalf("作れません: %v", err)
 	}
@@ -223,7 +228,7 @@ func TestCreateNormalizesName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := svc.Create(ctx, uid, tt.in, newKey(t))
+			c, err := svc.CreateAfter(ctx, uid, tt.in, newKey(t), another)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +281,7 @@ func TestCreateCountsEmojiAsOne(t *testing.T) {
 	}
 }
 
-// 場面 ⑤：名前が同じでも、合言葉が違えば 2 つ作れる。
+// 場面 ⑤：名前が同じでも、「もう 1 つ作る」なら 2 つ作れる（聞く・聞かないの表は、httpapi の create_duplicate_test.go）。
 func TestCreateSameNameTwice(t *testing.T) {
 	svc, pool := newTestService(t)
 	uid := newUser(t, pool)
@@ -591,11 +596,11 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 		second, secondErr = svc.Create(context.Background(), uid, "あと", key)
 	}()
 
-	// 2 本目が、1 本目の行の鍵を待っていることを、DB の中の様子で確かめる。
+	// 2 本目が、作る人の行の鍵（1 本目が持っている）を待っていることを、DB の中の様子で確かめる。
 	deadline := time.Now().Add(testwait.GiveUp)
 	for {
 		waiting := count(t, pool, `SELECT count(*) FROM pg_stat_activity
-			WHERE application_name = $1 AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO workspaces%'`, app)
+			WHERE application_name = $1 AND wait_event_type = 'Lock' AND query LIKE '%FROM users WHERE id = $1 FOR NO KEY UPDATE%'`, app)
 		if waiting >= 1 {
 			break
 		}
@@ -626,7 +631,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	}
 }
 
-// 場面 ⑪(b)：同じ人が違う合言葉で同時に 8 本 → 8 つできる。どれにも general が 1 つずつ、オーナーが入っている。
+// 場面 ⑪(b)：同じ人が違う合言葉で「もう 1 つ作る」を同時に 8 本 → 8 つできる。どれにも general が 1 つずつ、オーナーが入っている。
 func TestCreateConcurrentDifferentKeys(t *testing.T) {
 	svc, pool := newTestService(t)
 	uid := newUser(t, pool)
@@ -639,7 +644,7 @@ func TestCreateConcurrentDifferentKeys(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = svc.Create(context.Background(), uid, "同時", newKey(t))
+			results[i], errs[i] = svc.CreateAfter(context.Background(), uid, "同時", newKey(t), another)
 		}()
 	}
 	wg.Wait()

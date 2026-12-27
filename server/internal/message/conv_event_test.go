@@ -528,7 +528,7 @@ func convEventBaseOn(t *testing.T, svc *Service, ws *workspace.Service, pool *pg
 	w := &convEventWorld{svc: svc, ws: ws, pool: pool, ch: channel.NewService(pool),
 		inv: invite.NewService(pool)}
 	w.owner = w.newUser(t, "オーナー")
-	created, err := ws.Create(context.Background(), w.owner.id, "出来事のテスト", tKey())
+	created, err := ws.CreateAfter(context.Background(), w.owner.id, "出来事のテスト", tKey(), another)
 	convEventOK(t, err)
 	w.wsID = created.Workspace.ID
 	w.me = w.member(t, "わたし")
@@ -563,7 +563,7 @@ func (w *convEventWorld) setName(t *testing.T, uid int64, name string) {
 func (w *convEventWorld) invite(t *testing.T, uid int64) {
 	t.Helper()
 	if w.token == "" {
-		c, err := w.inv.Create(context.Background(), w.owner.id, w.wsID, tKey())
+		c, err := w.inv.CreateAfter(context.Background(), w.owner.id, w.wsID, tKey(), another)
 		convEventOK(t, err)
 		w.token = c.Invite.Token
 	}

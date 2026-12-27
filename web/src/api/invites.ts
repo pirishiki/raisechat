@@ -1,4 +1,4 @@
-import { isReplayed, request, type ApiResult } from './client.ts'
+import { isReplayed, request, type ApiError, type ApiResult } from './client.ts'
 import { convertResult, isId, isRecord, toList, type Workspace } from './workspaces.ts'
 
 // 招待リンク 1 つ（オーナーの一覧に出すもの）。
@@ -50,15 +50,30 @@ export async function fetchInvites(workspaceId: number, signal?: AbortSignal): P
 
 // 招待リンクを作る。clientKey は、同じ送信が 2 回届いても 1 つしか作らないための合言葉（C-04）。
 // replayed は、新しく作らずに、前に作ったリンクが返ったとき true（Q-601）。
+// afterId は、「もう 1 つ作る」のときだけ渡す：本人に見せた、前に作ったリンクの番号（L-105）。
+// 少し前に作った、使えるリンクがあれば、code が recent_same の失敗が返る（recentInviteOf で中身を読む）。
 export async function createInvite(
   workspaceId: number,
   clientKey: string,
+  afterId?: number,
 ): Promise<ApiResult<{ invite: Invite; replayed: boolean }>> {
-  const result = await request<unknown>('POST', `/api/workspaces/${workspaceId}/invites`, { client_key: clientKey })
+  const result = await request<unknown>('POST', `/api/workspaces/${workspaceId}/invites`, {
+    client_key: clientKey,
+    after_id: afterId,
+  })
   return convertResult(result, (data) => {
     const invite = isRecord(data) ? toInvite(data.invite) : null
     return invite === null ? null : { invite, replayed: isReplayed(result) }
   })
+}
+
+// 「少し前に作っています」（recent_same）の断りから、前に作ったリンクの番号を読む。ほかの失敗・中身が読めないときは null。
+export function recentInviteOf(error: ApiError): { id: number } | null {
+  if (error.kind !== 'http' || error.code !== 'recent_same') {
+    return null
+  }
+  const existing = error.raw?.existing
+  return isRecord(existing) && isId(existing.id) ? { id: existing.id } : null
 }
 
 // 招待リンクを無効にする。もう無効・期限切れのリンクでも、成功が返る。

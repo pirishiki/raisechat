@@ -14,8 +14,12 @@ import (
 const (
 	codeNotFound      = "not_found"       // ない・開けない（あるかどうかは教えない。C-02）
 	codeClientKeyUsed = "client_key_used" // 同じ合言葉で前に作ったものが、もう開けない
+	codeRecentSame    = "recent_same"     // 少し前に、同じものを作っている（existing にその番号。L-105）
 	codeUserChanged   = "user_changed"    // 画面が思っている人と、ログインの札の人が違う（別のタブで入れ替わった）
 )
+
+// 少し前に同じものを作っていて、断るときの文の後半（ワークスペースと招待リンクで同じ。機能定義書の 2.2）。
+const msgRecentSameTail = "新しくは作っていません。もう 1 つ作るときは、画面を読み込み直してから、もう一度作ってください。"
 
 type workspaceResponse struct {
 	ID   int64  `json:"id"`
@@ -146,6 +150,8 @@ func (h *workspaceHandlers) list(w http.ResponseWriter, r *http.Request) {
 type createWorkspaceRequest struct {
 	Name      string `json:"name"`
 	ClientKey string `json:"client_key"`
+	// 「もう 1 つ作る」で送る、本人に見せた、前に作ったものの番号（L-105）。ない・null・0 以下は、見せていないのと同じ。
+	AfterID int64 `json:"after_id"`
 }
 
 // create は、ワークスペースを作る（F-21）。
@@ -161,9 +167,20 @@ func (h *workspaceHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.service.Create(r.Context(), user.ID, req.Name, req.ClientKey)
+	created, err := h.service.CreateAfter(r.Context(), user.ID, req.Name, req.ClientKey, req.AfterID)
 	var verr *workspace.ValidationError
+	var same *workspace.RecentSameError
 	switch {
+	case errors.As(err, &same):
+		writeError(w, http.StatusConflict, errorResponse{
+			Code: codeRecentSame,
+			// この文を見るのは、確かめを知らない前の版の画面だけ。次にすることが分かるように書く。
+			Message: "『" + same.Existing.Name + "』は、少し前に作っています。" + msgRecentSameTail,
+			Existing: &existingResponse{
+				ID: same.Existing.ID, Name: same.Existing.Name, GeneralConversationID: same.GeneralConversationID,
+			},
+		})
+		return
 	case errors.As(err, &verr):
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{
 			Code:    codeValidation,

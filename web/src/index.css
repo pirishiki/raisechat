@@ -57,7 +57,9 @@ button {
 
 /* 登録・ログインなど、まん中に 1 列で出す画面（S-01・S-02）。 */
 .auth-page {
-  max-width: 400px;
+  /* 右の 100% - 32px（左右の余白）：入力欄のもともとの幅より狭い画面（320px）でも、画面の外へはみ出さないように
+     （Firefox は入力欄のもともとの幅が広く、箱ごと押し広げる）。 */
+  max-width: min(400px, 100% - 32px);
   margin: 0 auto;
   padding: 48px 16px;
   display: flex;
@@ -1694,6 +1696,17 @@ button.secondary {
   color: var(--text-sub);
 }
 
+/* 「もう 1 つ作りますか？」の確かめ（L-105）。元に戻せない操作ではないので、赤い枠にしない。 */
+.invite-confirm.ask-again {
+  border-color: var(--line-strong);
+}
+
+/* 問いの文を、押したボタンの高さ以上にする。確かめは「作る」のあった所に出るので、すばやく 2 回押したときの 2 回目が、
+   下に並ぶボタン（「やめる」）に当たらないように。 */
+.invite-confirm.ask-again > p {
+  min-height: 44px;
+}
+
 /* @channel の確かめ（A-10）。共通の確かめの部品（.invite-confirm）に、色だけ足す。
    元に戻せない操作（赤い枠）ではなく「全員に知らせる」なので、アクセントの色の枠と薄い地にする。
    .invite-confirm より後ろに書いた規則に負けないよう、2 つのクラスを重ねて書く。 */
@@ -1712,7 +1725,8 @@ button.secondary {
 
 /* ---- ワークスペースの設定（S-07） ---- */
 .settings-page {
-  max-width: 720px;
+  /* 右の 100% - 32px は、.auth-page と同じ理由。 */
+  max-width: min(720px, 100% - 32px);
   margin: 0 auto;
   padding: 32px 16px;
   display: flex;

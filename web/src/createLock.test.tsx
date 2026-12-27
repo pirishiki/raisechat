@@ -196,8 +196,8 @@ describe.each(PAGES)('「$name を作る」の応答を待つ間', (page) => {
     start(page.call)
     await openPage(page)
     await user.type(page.box(), 'a')
-    // 読み込み直すと消えるので、「覚えておけません」も出す。
-    expect(screen.getByText(/覚えておけません/)).toBeInTheDocument()
+    // 読み込み直すと消えるので、チャンネルでは「覚えておけません」も出す（ワークスペースは、2 つできる前に聞くので出さない。Q-696）。
+    expect(screen.queryAllByText(/覚えておけません/)).toHaveLength(page.call === CHANNEL.call ? 1 : 0)
     await act(async () => void window.dispatchEvent(new Event('focus')))
     await settle()
     await leave()
@@ -580,15 +580,15 @@ describe('同じ形のほかの画面（Q-548）', () => {
     expect(id).toHaveValue('taro2')
   })
 
-  it('招待リンク：開いたあとに覚えられなくなったら、押したときに「覚えておけません」を出す', async () => {
+  it('招待リンク：覚えられなくなっても、「覚えておけません」は出さない（2 つできる前に聞く。Q-696）', async () => {
     const user = userEvent.setup()
     start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [] }) })
     await openPage(CHANNEL)
     const invites = () => within(screen.getByRole('region', { name: '招待リンク' }))
-    expect(invites().queryByText(/覚えておけません/)).toBeNull()
     breakStorage()
     await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
-    expect(await invites().findByText(/覚えておけません/)).toBeInTheDocument()
+    await settle()
+    expect(invites().queryByText(/覚えておけません/)).toBeNull()
   })
 
   it('招待リンク：結果が分からないまま入り直して押し直しても、同じ合言葉で送る（2 本作らない。Q-600）', async () => {
@@ -612,7 +612,7 @@ describe('同じ形のほかの画面（Q-548）', () => {
 
   // 前に作ったものが返ったとき（サーバーは 200。新しく作ったときは 201）。Q-601
   const inviteBody = { invite: { id: 1, token: 'A'.repeat(43), remaining_seconds: 604800 } }
-  const REPLAYED_LINK = '前に作ったリンクです。新しくは作っていません。もう一度押すと、新しく作ります。'
+  const REPLAYED_LINK = '前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。'
   it('招待リンク：前に作ったものが返ったら、そう知らせる。もう一度押して新しくできたら「リンクを作りました。」（Q-601）', async () => {
     const user = userEvent.setup()
     const s = start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [inviteBody.invite] }) })

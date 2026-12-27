@@ -168,7 +168,7 @@ func (w *openW) openTransfer(t *testing.T, from, to int64) {
 func (w *openW) openLink(t *testing.T, uid int64) (alreadyMember bool) {
 	t.Helper()
 	ctx := context.Background()
-	c, err := w.inv.Create(ctx, w.openOwnerNow(t), w.wid, newKey(t))
+	c, err := w.inv.CreateAfter(ctx, w.openOwnerNow(t), w.wid, newKey(t), another)
 	if err != nil {
 		t.Fatalf("リンクを作れません: %v", err)
 	}

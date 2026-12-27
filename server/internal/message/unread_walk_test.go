@@ -186,7 +186,7 @@ func uwWalk(t *testing.T, seed uint64) map[string]int {
 			if len(away) == 0 {
 				return errors.New("みんな入っている")
 			}
-			made, err := inv.Create(ctx, c.w.owner, c.w.id, tKey())
+			made, err := inv.CreateAfter(ctx, c.w.owner, c.w.id, tKey(), another)
 			must(err)
 			_, joinErr := inv.Join(ctx, one(away), made.Invite.Token)
 			must(inv.Revoke(ctx, c.w.owner, c.w.id, made.Invite.ID))

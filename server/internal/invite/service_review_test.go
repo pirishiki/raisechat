@@ -221,7 +221,7 @@ func TestReviewCreateDoesNotWaitForJoiningMember(t *testing.T) {
 	// 待ってしまったら、見切り（合否ではない）で打ち切って失敗にする。
 	ctx, cancel := context.WithTimeout(bg, testwait.GiveUp)
 	defer cancel()
-	if _, err := e.svc.Create(ctx, e.owner, e.wid, newKey(t)); err != nil {
+	if _, err := e.svc.CreateAfter(ctx, e.owner, e.wid, newKey(t), another); err != nil {
 		t.Errorf("参加の途中の人がいる間の Create の err = %v、待たずに成功のはず", err)
 	}
 	if err := e.svc.Revoke(ctx, e.owner, e.wid, inv.ID); err != nil {
@@ -270,7 +270,7 @@ func TestReviewNoDeadlockUnderMixedLoad(t *testing.T) {
 				_, err := e.svc.Join(ctx, users[i], tokens[i%2])
 				note(err)
 			case i < joiners+3:
-				_, err := e.svc.Create(ctx, e.owner, e.wid, keys[i-joiners])
+				_, err := e.svc.CreateAfter(ctx, e.owner, e.wid, keys[i-joiners], another)
 				note(err)
 			case i < joiners+5:
 				note(e.svc.Revoke(ctx, e.owner, e.wid, []int64{a.ID, b.ID}[i-joiners-3]))

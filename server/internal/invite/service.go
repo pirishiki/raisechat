@@ -16,6 +16,7 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
+	"github.com/pirishiki/raisechat/server/internal/recent"
 )
 
 // MaxActive は、1 つのワークスペースで、同時に使えるリンクの数（Q-43）。
@@ -50,6 +51,17 @@ var ErrBadClientKey = errors.New("合言葉の形が違います")
 // ErrClientKeyUsed は、同じ合言葉で前に作ったリンクが、もう使えない・別のワークスペースのものだったとき。
 // 前のものを返すと使えないリンクを渡すことになるので、断って、画面に新しい合言葉でやり直してもらう。
 var ErrClientKeyUsed = errors.New("この合言葉は、もう使われています")
+
+// RecentSameError は、同じ人が、少し前に、同じワークスペースのリンクを作っていて、それが今も使えるとき（L-105・Q-695）。
+// 新しくは作っていない。画面は、本人に「もう 1 つ作りますか？」と聞く。
+type RecentSameError struct {
+	// ExistingID は、その中で一番新しいもの（番号が一番大きいもの）。リンクの文字は入れない（一覧で見せる）。
+	ExistingID int64
+}
+
+func (e *RecentSameError) Error() string {
+	return fmt.Sprintf("少し前に、招待リンクを作っています: 番号 %d", e.ExistingID)
+}
 
 // Invite は、招待リンク 1 つ。
 type Invite struct {
@@ -138,7 +150,15 @@ func scanInvite(row pgx.Row, extra ...any) (Invite, error) {
 //
 // clientKey は、画面が送信ごとに作る合言葉。同じ人から同じ合言葉がもう一度届いたら、新しく作らず、
 // 前に作ったリンクを返す（2 回押し・返事が届かなかったあとのやり直しで、2 つできないように。C-04）。
+// 少し前に作った、今も使えるリンクがあれば、作らずに *RecentSameError を返す（L-105）。
 func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientKey string) (Created, error) {
+	return s.CreateAfter(ctx, userID, workspaceID, clientKey, 0)
+}
+
+// CreateAfter は、「もう 1 つ作る」。afterID は、画面が本人に見せた、前に作ったリンクの番号（0 以下なら、見せていない）。
+// それより番号が大きい（あとからできた、本人がまだ見ていない）ものがあれば、もう一度 *RecentSameError を返す。
+// 上限（MaxActive）は、afterID があっても先に見る。
+func (s *Service) CreateAfter(ctx context.Context, userID, workspaceID int64, clientKey string, afterID int64) (Created, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Created{}, ErrBadClientKey
 	}
@@ -198,6 +218,14 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientK
 		return Created{}, ErrLimit
 	}
 
+	at, err := recent.Now(ctx, tx)
+	if err != nil {
+		return Created{}, err
+	}
+	if err := findRecentSame(ctx, tx, userID, workspaceID, afterID, at); err != nil {
+		return Created{}, err
+	}
+
 	token, err := newToken()
 	if err != nil {
 		return Created{}, err
@@ -226,6 +254,26 @@ func (s *Service) Create(ctx context.Context, userID, workspaceID int64, clientK
 		return Created{}, fmt.Errorf("招待リンクを確定できません: %w", err)
 	}
 	return Created{Invite: inv}, nil
+}
+
+// findRecentSame は、同じ人が at から見て少し前に作った、このワークスペースの、今も使えるリンクがあれば、
+// *RecentSameError を返す。見るのは、afterID より番号が大きいものだけ。
+func findRecentSame(ctx context.Context, tx pgx.Tx, userID, workspaceID, afterID int64, at time.Time) error {
+	var same RecentSameError
+	err := tx.QueryRow(ctx,
+		`SELECT i.id
+		   FROM invites i
+		  WHERE i.workspace_id = $1 AND i.created_by = $2 AND i.id > $3 AND i.created_at >= $4 AND `+sqlUsable+`
+		  ORDER BY i.id DESC
+		  LIMIT 1`,
+		workspaceID, userID, afterID, recent.Since(at)).Scan(&same.ExistingID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("少し前に作ったリンクを調べられません: %w", err)
+	}
+	return &same
 }
 
 // List は、今使えるリンクを、新しい順に返す。オーナーだけが見られる。

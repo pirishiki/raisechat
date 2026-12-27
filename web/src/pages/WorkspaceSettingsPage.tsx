@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router'
+import { AskAgainBox } from '../components/AskAgainBox.tsx'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { SettingsBackLink } from '../components/SettingsBackLink.tsx'
 import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
-import { createInvite, fetchInvites, revokeInvite, type Invite } from '../api/invites.ts'
+import { createInvite, fetchInvites, recentInviteOf, revokeInvite, type Invite } from '../api/invites.ts'
 import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
 import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.tsx'
 import { useChannelDraft } from '../lib/newChannelDraft.ts'
@@ -19,15 +20,16 @@ import {
   remainingLabel,
 } from '../lib/invite.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
-import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
+import { ConfirmGroup, ConfirmGroupContext, useConfirmGroup } from '../lib/confirmGroup.ts'
+import { takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
-import { useCanRemember } from '../lib/tabStore.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
@@ -109,6 +111,8 @@ function leftState(
 const DEFAULT_CHANNEL_LIMIT = 100
 
 function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }) {
+  // 招待リンクの「もう 1 つ作りますか？」を、この画面のほかの確かめと同時に出さないための入れ物（L-105）。
+  const [confirmGroup] = useState(() => new ConfirmGroup())
   const [state, setState] = useState<WorkspaceState>({ status: 'loading' })
   // 読めた回数。読めるたびに 1 増える。
   const [stamp, setStamp] = useState(0)
@@ -306,6 +310,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
       const count = (detail.channelCount ?? all.length) - (all.length - channels.length)
       const limit = detail.channelLimit ?? DEFAULT_CHANNEL_LIMIT
       return (
+        <ConfirmGroupContext.Provider value={confirmGroup}>
         <main className="settings-page">
           <h1>{detail.workspace.name} の設定</h1>
           <p>
@@ -336,6 +341,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
             onNotFound={onNotFound}
           />
         </main>
+        </ConfirmGroupContext.Provider>
       )
     }
   }
@@ -469,6 +475,9 @@ const TICK_MS = 60_000
 //   - heading：見出し「招待リンク」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
 type FocusTarget = { kind: 'revoke'; id: number } | { kind: 'heading' }
 
+// 招待リンクを作れず、サーバーが理由の文を返さなかったときの文。
+const CREATE_FAILED = 'リンクを作れませんでした。少ししてから、もう一度試してください。'
+
 // 「招待リンク」のまとまり（F-24・F-31）。
 function InviteSection({
   userId,
@@ -488,11 +497,15 @@ function InviteSection({
   const [error, setError] = useState<string | null>(null)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
   const [notice, setNotice] = useState('')
+  // 「無効にできませんでした」が出ているリンクの番号。
+  const [errorId, setErrorId] = useState<number | null>(null)
   // 「新しいリンクを作る」のサーバーの応答を待っているか。離れて戻った画面でも押せないように、ページの中に 1 つだけ覚える（Q-548）。
   const sendingName = `invite-create:${workspaceId}`
   const creating = useSending(userId, sendingName)
-  // このブラウザが、合言葉（同じ送信をやり直すときに使う。C-04）をタブの中に覚えておけるか。覚えられないときは、知らせを出す。
-  const canRemember = useCanRemember(createKeysPrefix(userId))
+  // 少し前に作っていたときの「もう 1 つ作りますか？」と、「作る」の結果の文（L-105）。
+  // 上の error・notice とは別に持つ（「無効にする」の結果で、作れなかった理由が消えないように）。
+  const mainRef = useRef<HTMLButtonElement>(null)
+  const ask = useAskAgain<{ id: number }>(useConfirmGroup(), mainRef)
   // 「無効にしますか？」と確かめているリンクの番号。
   const [confirmId, setConfirmId] = useState<number | null>(null)
   // 無効にする返事を待っているリンクの番号（表示用と、2 回押しを止める用）。
@@ -645,6 +658,11 @@ function InviteSection({
   if (confirmId !== null && !confirmVisible && list.status === 'ready') {
     setConfirmId(null)
   }
+  // 無効にできなかったと出したリンクが、一覧から消えた（返事だけが届かず、無効にはなっていた・期限が切れた）。もう当てはまらない文を消す。
+  if (errorId !== null && list.status === 'ready' && !rows.some((row) => row.invite.id === errorId)) {
+    setErrorId(null)
+    setError(null)
+  }
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
 
@@ -690,12 +708,14 @@ function InviteSection({
     }
   }
 
-  async function handleCreate() {
+  // afterId は、「もう 1 つ作る」のとき、確かめで見せた番号（L-105）。
+  async function handleCreate(afterId?: number) {
     if (isSending(userId, sendingName)) {
       return
     }
-    setError(null)
-    setNotice('')
+    const more = afterId !== undefined
+    // ほかの操作（「無効にする」）の結果の文は消さない（無効にできていないことに、気づけなくなる）。
+    ask.begin(more)
 
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
     const { clientKey, settled } = takeCreateKey(userId, sendingName, '')
@@ -718,7 +738,7 @@ function InviteSection({
     const awayKey = `invite-create:${workspaceId}`
     const awayLead = `『${workspaceName}』の招待リンクを作れませんでした。`
     try {
-      const result = await createInvite(workspaceId, clientKey)
+      const result = await createInvite(workspaceId, clientKey, afterId)
       if (result.ok) {
         settle(true)
         doneAway(awayKey)
@@ -729,8 +749,13 @@ function InviteSection({
           if (replayed) {
             reportAway(awayKey, `『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`, true)
           }
+          if (aliveRef.current) {
+            // 同じ画面が残ったまま、場所だけが変わった。一覧は、自分で読み直す。
+            load()
+          }
           return
         }
+        ask.close(true)
         const row: Row = { invite, received: readClock() }
         // 一覧の先頭に足す（新しい順）。もうあれば（同じ送信が 2 回届いたときなど）、入れ替えるだけ。
         setList((prev) =>
@@ -739,15 +764,42 @@ function InviteSection({
             : prev,
         )
         // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
-        setNotice(
-          replayed
-            ? '前に作ったリンクです。新しくは作っていません。もう一度押すと、新しく作ります。'
-            : 'リンクを作りました。',
-        )
+        // この知らせは、あとから届いた「無効にする」の結果で消えないように、「作る」の結果の所に出す。
+        if (replayed) {
+          ask.tell('前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。')
+        } else {
+          ask.tell('リンクを作りました。')
+        }
         reloadIfLoading()
         return
       }
       const err = result.error
+      const existing = recentInviteOf(err)
+      if (existing !== null) {
+        // 少し前に作った、使えるリンクがある（別のタブ・返事が届かなかった送信）。新しくは作られていない。
+        // 合言葉は捨てない：遅れている前の送信があとから届いても、「もう 1 つ作る」と合わせて 1 つしかできないように。
+        // 一覧を読み直して、前に作ったリンクを出す。
+        if (aliveRef.current) {
+          load()
+        } else {
+          announceInviteCreateSettled({ workspaceId, created: true })
+        }
+        if (away()) {
+          // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
+          reportAway(
+            awayKey,
+            `『${workspaceName}』の招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。`,
+            true,
+          )
+        } else {
+          ask.refused(
+            existing,
+            more,
+            '招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。',
+          )
+        }
+        return
+      }
       // 届かなかった・サーバーの中の失敗（500 番台）・ログインが切れていたときは、作られたかどうかが
       // 分からない・やり直す送信なので、合言葉を残す。
       // はっきり断られたとき（もうオーナーでない・上限・合言葉がもう使えない・形が違う）は、作られていないので、捨てる。
@@ -769,12 +821,19 @@ function InviteSection({
         onNotFound()
         return
       }
-      setError(actionErrorMessage(err, 'リンクを作れませんでした。少ししてから、もう一度試してください。'))
+      ask.close(true)
+      // 近くに「無効にする」のボタンもあるので、どのボタンを押すかを文に入れる。
+      ask.fail(
+        err.kind === 'network'
+          ? '送れませんでした。通信を確かめて、もう一度「新しいリンクを作る」を押してください。'
+          : actionErrorMessage(err, CREATE_FAILED),
+      )
     } catch {
       if (away()) {
         failAway(awayKey, awayLead, null)
       } else {
-        setError('リンクを作れませんでした。少ししてから、もう一度試してください。')
+        ask.close(true)
+        ask.fail(CREATE_FAILED)
       }
     } finally {
       finishSending()
@@ -785,6 +844,8 @@ function InviteSection({
   function openConfirm(inviteId: number) {
     setError(null)
     setNotice('')
+    // 前の「作る」の結果も消す（作ったリンクを無効にしたあとに「作りました。」、上限が空いたあとに「10 個までです」を残さない）。
+    ask.clearResult()
     setConfirmId(inviteId)
   }
 
@@ -849,11 +910,13 @@ function InviteSection({
         return
       }
       // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
+      setErrorId(inviteId)
       setError(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。'))
     } catch {
       if (away()) {
         failAway(awayKey, awayLead, null)
       } else {
+        setErrorId(inviteId)
         setError('無効にできませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
@@ -898,13 +961,6 @@ function InviteSection({
         個までです。
       </p>
 
-      {!canRemember && (
-        <p className="info-box">
-          このブラウザでは、送信の控えを覚えておけません。「新しいリンクを作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、リンクが
-          2 つできることがあります。そのときは、一覧を確かめて、要らないほうを無効にしてください。
-        </p>
-      )}
-
       {error !== null && (
         <p role="alert" className="alert-box">
           {error}
@@ -916,11 +972,30 @@ function InviteSection({
         {notice}
       </p>
 
+      {/* 「作る」の結果（作れなかった理由と、確かめを出せないときの断りの文）。上の、ほかの操作の知らせとは分ける。 */}
+      {ask.error !== null && (
+        <p role="alert" className="alert-box">
+          {ask.error}
+        </p>
+      )}
+      <p role="status" className="sub status-line">
+        {ask.notice}
+      </p>
+
       {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
           フォーカスが、ボタンから外れてどこにもなくなる。押されても、handleCreate が何もしない。 */}
-      <button type="button" className="primary" onClick={() => void handleCreate()} aria-disabled={creating}>
-        {creating ? '作っています…' : '新しいリンクを作る'}
-      </button>
+      {ask.asked === null && (
+        <button ref={mainRef} type="button" className="primary" onClick={() => void handleCreate()} aria-disabled={creating}>
+          {creating ? '作っています…' : '新しいリンクを作る'}
+        </button>
+      )}
+      <AskAgainBox
+        ask={ask}
+        subject={() => '招待リンク'}
+        busy={creating}
+        mainRef={mainRef}
+        onMore={(existing) => void handleCreate(existing.id)}
+      />
 
       {list.status === 'loading' && (
         <p role="status" className="sub">

@@ -35,7 +35,7 @@ func extraPeople(ctx context.Context, pool *pgxpool.Pool, n int, joinWS, ownerID
 	}
 	if joinWS != 0 {
 		svc := invite.NewService(pool)
-		inv, err := svc.Create(ctx, ownerID, joinWS, key(head, "xinv", 0))
+		inv, err := svc.CreateAfter(ctx, ownerID, joinWS, key(head, "xinv", 0), another)
 		if err != nil {
 			return nil, fmt.Errorf("招待リンクを作れません: %w", err)
 		}

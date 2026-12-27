@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -37,6 +38,10 @@ const (
 )
 
 func tChar(code rune) string { return string(code) }
+
+// another は、「少し前に作ったもの」を見たうえで、もう 1 つ作る形（どの番号より大きいので、断られない）。
+// 同じ人で続けて作るテストの用意に使う（L-105・Q-695）。
+const another = math.MaxInt64
 
 // tKey は、テストごとに別の合言葉を作る（16〜64 文字の決まりに合う）。
 // goroutine の中からも呼ぶので、t を受け取らず、失敗したら panic にする。
@@ -158,7 +163,7 @@ type tChat struct {
 func tNewChat(t *testing.T, ws *workspace.Service, pool *pgxpool.Pool) tChat {
 	t.Helper()
 	owner := tNewUser(t, pool)
-	c, err := ws.Create(context.Background(), owner, "メッセージのテスト", tKey())
+	c, err := ws.CreateAfter(context.Background(), owner, "メッセージのテスト", tKey(), another)
 	if err != nil {
 		t.Fatal(err)
 	}

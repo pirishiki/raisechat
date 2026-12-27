@@ -141,13 +141,13 @@ func (r *s3) messages(ctx context.Context, n int) (ids, changes []int64, err err
 // チャンネル・招待を増やす受け口は、新しいワークスペースで測る。
 func (r *s3) fresh(ctx context.Context) (int64, error) {
 	k := newKey("fws")
-	created, err := workspace.NewService(r.env.Pool).Create(ctx, r.owner.ID, "測る用意 "+k[len(k)-8:], k)
+	created, err := workspace.NewService(r.env.Pool).CreateAfter(ctx, r.owner.ID, "測る用意 "+k[len(k)-8:], k, another)
 	if err != nil {
 		return 0, fmt.Errorf("ワークスペースを作れません: %w", err)
 	}
 	ws := created.Workspace.ID
 	svc := invite.NewService(r.env.Pool)
-	inv, err := svc.Create(ctx, r.owner.ID, ws, newKey("finv"))
+	inv, err := svc.CreateAfter(ctx, r.owner.ID, ws, newKey("finv"), another)
 	if err != nil {
 		return 0, fmt.Errorf("招待リンクを作れません: %w", err)
 	}
@@ -313,7 +313,7 @@ func (r *s3) routes() []route {
 			return func(c context.Context, _ int) (int, error) { return r.get(c, path, m.Token) }, nil
 		}},
 		{name: "GET /api/invites/{token}", prepare: func(ctx context.Context, _ int) (call, error) {
-			inv, err := invite.NewService(env.Pool).Create(ctx, o.ID, r.ws, newKey("pinv"))
+			inv, err := invite.NewService(env.Pool).CreateAfter(ctx, o.ID, r.ws, newKey("pinv"), another)
 			if err != nil {
 				return nil, err
 			}
@@ -525,7 +525,7 @@ func (r *s3) routes() []route {
 		// ---- ワークスペース・チャンネル・DM（POST 6） ----
 		{name: "POST /api/workspaces（作る）", prepare: func(context.Context, int) (call, error) {
 			return func(c context.Context, i int) (int, error) {
-				st, _, err := r.post(c, "/api/workspaces", m.Token, map[string]any{"name": "測る作成 " + strconv.Itoa(i), "client_key": newKey("ws")})
+				st, _, err := r.post(c, "/api/workspaces", m.Token, map[string]any{"name": "測る作成 " + strconv.Itoa(i), "client_key": newKey("ws"), "after_id": another})
 				return st, err
 			}, nil
 		}},
@@ -604,7 +604,7 @@ func (r *s3) routes() []route {
 				return nil, err
 			}
 			return func(c context.Context, i int) (int, error) {
-				st, _, err := r.post(c, fmt.Sprintf("/api/workspaces/%d/invites", wss[i/inviteRoom]), o.Token, map[string]any{"client_key": newKey("inv")})
+				st, _, err := r.post(c, fmt.Sprintf("/api/workspaces/%d/invites", wss[i/inviteRoom]), o.Token, map[string]any{"client_key": newKey("inv"), "after_id": another})
 				return st, err
 			}, nil
 		}},
@@ -616,7 +616,7 @@ func (r *s3) routes() []route {
 			svc := invite.NewService(env.Pool)
 			invs := make([]int64, n)
 			for i := range n {
-				inv, err := svc.Create(ctx, o.ID, wss[i/inviteRoom], newKey("rinv"))
+				inv, err := svc.CreateAfter(ctx, o.ID, wss[i/inviteRoom], newKey("rinv"), another)
 				if err != nil {
 					return nil, err
 				}
@@ -636,7 +636,7 @@ func (r *s3) routes() []route {
 			if err != nil {
 				return nil, err
 			}
-			inv, err := invite.NewService(env.Pool).Create(ctx, o.ID, ws, newKey("jinv"))
+			inv, err := invite.NewService(env.Pool).CreateAfter(ctx, o.ID, ws, newKey("jinv"), another)
 			if err != nil {
 				return nil, err
 			}

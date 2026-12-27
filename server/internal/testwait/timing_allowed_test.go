@@ -89,6 +89,7 @@ var timingAllowed = []timingAllow{
 	{"internal/invite/service_test.go", "TestScene14LeftUserRejoins", "add", 1, reasonDateValue + "。入り直した日時が、前の日時＋24 時間よりあとかを見る（DB の日時を書き換えて作った値）"},
 	{"internal/invite/service_test.go", "TestScene1CreateAndList", "add", 1, reasonDateValue + "。リンクの期限が「作る前の時刻＋7 日」の前後 2 分以内かを見る（DB の時計と手元の時計のずれの分。期限の値の確かめで、速さの上限ではない）"},
 	{"internal/invite/service_review_test.go", "waitLocked", "sleep", 1, reasonPollGap},
+	{"internal/invite/recent_edge_test.go", "TestCreateDuplicateEdge", "add", 2, reasonDateValue + "。「今」として渡す日時を、作った日時のちょうど 10 分あとと、その 100 万分の 1 秒あとにする（10 分の境目。U-08）"},
 
 	// --- lockorder（L-85：鍵の順を決める道具の共通の部品） ---
 	{"internal/lockorder/lockorder_test.go", "loWaitSeen", "sleep", 1, reasonPollGap},
@@ -186,6 +187,7 @@ var timingAllowed = []timingAllow{
 	{"internal/workspace/dm_test.go", "dmw.rejoin", "sleep", 1, reasonOrder},
 	{"internal/workspace/dm_test.go", "dmwWaitFor", "sleep", 1, reasonPollGap},
 	{"internal/workspace/service_test.go", "TestCreateConcurrentSameKeyFirstRollsBack", "sleep", 1, reasonPollGap},
+	{"internal/workspace/recent_edge_test.go", "TestCreateDuplicateEdge", "add", 2, reasonDateValue + "。「今」として渡す日時を、作った日時のちょうど 10 分あとと、その 100 万分の 1 秒あとにする（10 分の境目。U-08）"},
 
 	// --- L-72（Q-552）：同じパッケージの製品の型・項目・関数へ渡す長さ（前は数えていなかった形）---
 	// bench（負荷の道具）

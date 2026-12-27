@@ -52,6 +52,15 @@ type errorResponse struct {
 	// 本人の送信のことだけ。文の中身や番号は返さない。
 	Delivered bool `json:"delivered,omitempty"`
 	Deleted   bool `json:"deleted,omitempty"`
+	// 少し前に作っていた、同じもの（code が recent_same のとき。L-105）。作った本人にだけ返す。
+	Existing *existingResponse `json:"existing,omitempty"`
+}
+
+// existingResponse は、少し前に作っていた、同じもの。招待リンクでは、番号だけ（リンクの文字は返さない）。
+type existingResponse struct {
+	ID                    int64  `json:"id"`
+	Name                  string `json:"name,omitempty"`
+	GeneralConversationID int64  `json:"general_conversation_id,omitempty"`
 }
 
 type userResponse struct {

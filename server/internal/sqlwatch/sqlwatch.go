@@ -69,7 +69,7 @@ var Allowed = map[string]Allow{
 	"workspace/members.go:Service.Kick":          {1, "キックの本体（status を kicked に書きかえる）。読む確かめは membership を使う", nil, nil},
 	"workspace/members.go:Service.Leave":         {1, "やめるの本体（status を left に書きかえる）。読む確かめは membership を使う", nil, nil},
 	"workspace/members.go:Service.TransferOwner": {1, "オーナーを譲る本体（owner_id を書きかえる）。読む確かめは membership を使う", nil, nil},
-	"workspace/service.go:Service.Create":        {2, "ワークスペースを作る本体（owner_id を入れ、作った人の行を作る）", nil, nil},
+	"workspace/service.go:Service.CreateAfter":   {3, "ワークスペースを作る本体（owner_id を入れ、作った人の行を作る。あと 1 つは、自分が同じ合言葉で前に作ったかだけを見る。メンバーかの判定はしない。L-105）", nil, nil},
 
 	// ---- 1 つのワークスペース（会話）の全員を並べる一覧。1 人分の門番ではないので、部品の範囲外（Q-270） ----
 	"channel/service.go:Service.Members":   {2, "チャンネルのメンバーと、招待できる人の一覧（ワークスペースの今のメンバー全員から選ぶ）。SQL は手伝いの queryPeople が送る", nil, []string{"channel/service.go:queryPeople"}},
@@ -95,6 +95,7 @@ var Allowed = map[string]Allow{
 	// ---- 1 人分を、ほかの表と同じ瞬間に 1 つの問い合わせで決めるもの（部品に分けると、その良さが崩れる） ----
 	"channel/service.go:AccessSQL":        {1, "会話を読めるかの決まりの本体（削除・パブリック・入っているか・今のメンバーかを 1 つの文で決める）。AccessOf のほか、メッセージも同じ瞬間に読む 2 つが、この文に列を足して使う：編集・削除・リアクションの入り口の確かめ（entryCheck。分けると往復が増え、読めるかとメッセージが別の瞬間になる。Q-391・L-65）と、会話の列を開く読み（readConversation。Q-593）", []string{"channel/service.go:AccessOf", "message/lockfree.go:entryCheck", "message/convread.go:Service.readConversation"}, nil},
 	"invite/service.go:Service.Preview":   {1, "招待リンクとメンバーの状態とワークスペースの名前を、1 つの問い合わせで同じ瞬間に読んで判定する（鍵は要らない。書きかえないため）", nil, nil},
+	"workspace/service.go:findRecentSame": {1, "少し前に作った、同じ名前のワークスペースを探す（作った人が今もメンバーのものだけを、名前・時刻・general と一緒に 1 回で選ぶ。1 つに決まったワークスペースの門番ではない。L-105）", nil, nil},
 	"workspace/service.go:Service.replay": {1, "同じ作成を 2 回送ったときに、前に作ったワークスペースを返す（作った人が今もメンバーかを、ワークスペース・general と一緒に 1 回で読む。D-03）", nil, nil},
 }
 

@@ -58,7 +58,7 @@ func TestL65_U04_OrderByWorkspaceThenConversationID(t *testing.T) {
 	type space struct{ wsID, general, extra int64 }
 	var spaces []space
 	for i := 0; i < 2; i++ {
-		c, err := ws.Create(ctx, reader, "並びのテスト", tKey())
+		c, err := ws.CreateAfter(ctx, reader, "並びのテスト", tKey(), another)
 		if err != nil {
 			t.Fatal(err)
 		}
