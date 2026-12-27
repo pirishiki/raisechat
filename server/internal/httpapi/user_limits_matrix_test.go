@@ -379,8 +379,8 @@ func TestUserLimitDrainsBody(t *testing.T) {
 		req.AddCookie(e.owner)
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusTooManyRequests || body.n < size {
-			t.Errorf("H9・H23 %s = %d、読んだのは %d バイト（送ったのは %d）", path, rec.Code, body.n, size)
+		if rec.Code != http.StatusTooManyRequests || body.n.Load() < size {
+			t.Errorf("H9・H23 %s = %d、読んだのは %d バイト（送ったのは %d）", path, rec.Code, body.n.Load(), size)
 		}
 	}
 	// H24：終わりのない本文。読む量は、種類ごとの上限まで（送る側・受ける側のためる分として 8MB の余裕を見る）。
@@ -391,8 +391,8 @@ func TestUserLimitDrainsBody(t *testing.T) {
 	}{"送信": {send, 1 << 20}, "添付": {attach, media.MaxVideoBytes}, "アバター": {"/api/me/avatar-uploads", media.MaxAvatarBytes}} {
 		body := &endlessBody{cap: tt.max + 4*slack}
 		_, _ = post(tt.path, body)
-		if body.n > tt.max+slack {
-			t.Errorf("H24 %s：%d バイトまで読まれた（上限は %d）", name, body.n, tt.max)
+		if n := body.n.Load(); n < tt.max || n > tt.max+slack {
+			t.Errorf("H24 %s：読まれたのは %d バイト（ほしいのは、上限の %d から、ためる分の余裕まで）", name, n, tt.max)
 		}
 	}
 	// H10：断られても、保存前の画像は残っている（進んでいるアップロードを打ち切る所は、数えたあとにしか通らない）。

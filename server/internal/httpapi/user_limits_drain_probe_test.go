@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pirishiki/raisechat/server/internal/testwait"
@@ -14,19 +15,21 @@ import (
 
 // endlessBody は、終わりのない本文。測る側の歯止めとして、cap で止める（ためないので、メモリーは増えない）。
 type endlessBody struct {
-	n, cap int64
+	// n は、読まれた量。返事を受け取ったあとも、通信の部品が裏で読み続けることがあるので、同時に触ってよい形で持つ。
+	n   atomic.Int64
+	cap int64
 }
 
 var errProbeCap = errors.New("歯止めまで読まれた")
 
 func (b *endlessBody) Read(p []byte) (int, error) {
-	if b.n >= b.cap {
+	if b.n.Load() >= b.cap {
 		return 0, errProbeCap
 	}
 	for i := range p {
 		p[i] = 'a'
 	}
-	b.n += int64(len(p))
+	b.n.Add(int64(len(p)))
 	return len(p), nil
 }
 
