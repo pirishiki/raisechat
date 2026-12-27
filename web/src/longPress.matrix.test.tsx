@@ -232,7 +232,7 @@ function cancel(el: Element, f: Finger = {}) {
 // 指を離して click まで（本物のブラウザと同じ順）。
 function release(el: Element, f: Finger = {}) {
   up(el, f)
-  fireEvent.click(el)
+  fireEvent.click(el, { detail: 1 })
 }
 
 // 長押し：指を置いて 0.5 秒（500ms ちょうど）待つ。離さない。
@@ -254,7 +254,7 @@ async function tap(el: Element, f: Finger = {}) {
   up(el, f)
   fireEvent.mouseDown(el)
   fireEvent.mouseUp(el)
-  fireEvent.click(el)
+  fireEvent.click(el, { detail: 1 })
 }
 
 // マウスが止まっている場所に、今ある要素（テストの環境は配置を計算しないので、答えを置く）。
@@ -3404,7 +3404,7 @@ describe('R 長押しのあとの click を捨てる印（4.10。捨てるのは
     up(btn)
     await adv(1100)
 
-    fireEvent.click(rx(row('本文2'), '👍 2 人'))
+    fireEvent.click(rx(row('本文2'), '👍 2 人'), { detail: 1 })
     await adv(100)
 
     expect(reactCalls(w)).toBe(1)
@@ -3453,7 +3453,7 @@ describe('R 長押しのあとの click を捨てる印（4.10。捨てるのは
     up(btn)
     await adv(1000)
 
-    fireEvent.click(rx(row('本文2'), '👍 2 人'))
+    fireEvent.click(rx(row('本文2'), '👍 2 人'), { detail: 1 })
     await adv(100)
 
     expect(reactCalls(w)).toBe(0)
@@ -3727,7 +3727,7 @@ describe('R 外を押すと閉じる部品が開く（足した出来事の表�
     down(outside)
     expect(suggestList()).not.toBeNull()
     up(outside)
-    fireEvent.click(outside)
+    fireEvent.click(outside, { detail: 1 })
     await adv(10)
     expect(suggestList()).toBeNull()
     expect(editBoxIn(row('本文1'))).toBeDefined()
@@ -3828,7 +3828,7 @@ describe('R マウスもある画面（タッチの画面のノート PC。Q-414
     expect(document.documentElement.dataset.input).toBe('mouse')
     await adv(100)
     up(btn)
-    fireEvent.click(btn)
+    fireEvent.click(btn, { detail: 1 })
     await adv(10)
 
     expect(screen.getByRole('alertdialog')).toBeInTheDocument()
@@ -4047,7 +4047,7 @@ describe('R 外を押すと閉じる部品は、共通の部品の名簿で見�
 
     fireEvent.pointerUp(outside, { pointerType: 'mouse' })
     fireEvent.mouseUp(outside)
-    fireEvent.click(outside)
+    fireEvent.click(outside, { detail: 1 })
     await adv(10)
     expect(screen.queryByRole('listbox', { name: 'メンションの候補' })).toBeNull()
   })

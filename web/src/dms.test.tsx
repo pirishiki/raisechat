@@ -793,7 +793,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
     fireEvent.pointerUp(document.body, { pointerType: 'mouse' })
     fireEvent.mouseUp(document.body)
-    fireEvent.click(document.body)
+    fireEvent.click(document.body, { detail: 1 })
 
     await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
     expect(nameButton).toHaveFocus()

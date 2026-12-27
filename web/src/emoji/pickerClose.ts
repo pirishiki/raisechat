@@ -85,7 +85,11 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
       stop()
     }
   }
-  function onClick() {
+  // 読み上げの道具・キーの Enter の click（detail が 0）は、この押しの終わりではない。
+  function onClick(e: MouseEvent) {
+    if (e.detail === 0) {
+      return
+    }
     stop()
     window.setTimeout(check, 0)
   }

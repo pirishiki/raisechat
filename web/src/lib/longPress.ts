@@ -266,19 +266,20 @@ const onGlobalPointerCancel = (e: PointerEvent) => {
 const onGlobalKeyDown = (e: KeyboardEvent) => {
   holdOnKeyDown(e)
   tipOnKeyDown(e)
-  // キーボードの Enter・Space で起きる click は捨てない。
-  swallow = null
+  // 捨てる印は消さない（指を置いたままキーを押しても、離しの click は捨てる）。Enter・Space の click は、下の onGlobalClick が見分ける。
   lastPointer = 'key'
 }
 
 // 画面全体の click を、いちばん先（document の capture）で見る。
 const onGlobalClick = (e: MouseEvent) => {
   holdOnClick()
+  // 指・マウスで押した click か。detail が 0 は、読み上げの道具・キーの Enter など（指の離しを待つ印は、使わずに残す）。
+  const byPointer = e.detail !== 0
   // 待っている指の印は、この click の仕事が済んでから付ける。
-  if (touchMarkLater !== null) {
+  if (byPointer && touchMarkLater !== null) {
     scheduleTouchMark(0)
   }
-  if (swallow !== null && swallow.until !== null) {
+  if (byPointer && swallow !== null && swallow.until !== null) {
     const fresh = Date.now() <= swallow.until
     swallow = null
     tipOnClickDropped()

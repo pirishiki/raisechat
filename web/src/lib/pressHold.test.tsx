@@ -80,7 +80,7 @@ function lift(id: string, kind: Kind = 'mouse', n = 1) {
   if (kind === 'touch') {
     get(id).focus()
   }
-  fireEvent.click(get(id))
+  fireEvent.click(get(id), { detail: 1 })
 }
 const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 
@@ -182,7 +182,7 @@ describe('4.11 押している間は、行の操作を出し入れしない（�
     fireEvent.pointerDown(get('b-link'), finger(5))
     fireEvent.pointerDown(get('b-link'), finger(6))
     fireEvent.pointerUp(get('b-link'), finger(6))
-    fireEvent.click(get('b-link'))
+    fireEvent.click(get('b-link'), { detail: 1 })
     expect(open()).toBe('a')
     wait(HOLD_MS)
     expect(open()).toBe('')
@@ -359,7 +359,7 @@ describe('4.11 指', () => {
     press('b-link', 'touch')
     fireEvent.pointerUp(get('b-link'), ptr('touch'))
     wait(300)
-    fireEvent.click(get('b-link'))
+    fireEvent.click(get('b-link'), { detail: 1 })
     wait(HOLD_MS - 1)
     expect(open()).toBe('a')
     wait(1)

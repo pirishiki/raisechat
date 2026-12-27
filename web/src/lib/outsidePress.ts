@@ -131,8 +131,9 @@ const onPointerCancel = () => {
 }
 
 // click が来た：押した物の処理（この click を受ける部品の処理）が先に済むよう、この合図の処理が終わってから閉じる。
-const onClick = () => {
-  if (!hasPending()) {
+// 読み上げの道具・キーの Enter の click（detail が 0）は、押し終わりではない（まだ指を置いているかもしれない）。
+const onClick = (e: MouseEvent) => {
+  if (e.detail === 0 || !hasPending()) {
     return
   }
   if (releaseTimer !== null) {

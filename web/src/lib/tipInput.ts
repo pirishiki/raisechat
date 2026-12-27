@@ -111,9 +111,9 @@ const pointerOf = (e: PointerEvent) => `${e.pointerType}:${e.pointerId}`
 
 export function tipOnKeyDown(e: KeyboardEvent): void {
   away = null
-  // 押している途中のキー（Ctrl を押したままのクリックなど）では、押しの覚えを消さない。
+  // 札の場所だけ忘れる（キーで出したメニューを捨てない）。押している途中のキー（Ctrl を押したままのクリックなど）では残す。
+  // 押しの覚え（press）は残す：離しの click は、キーのあとに来ても捨てる。
   if (press === null || press.until !== null) {
-    press = null
     pressedTip = null
   }
   // 変換中の Esc は、変換の取り消し。
