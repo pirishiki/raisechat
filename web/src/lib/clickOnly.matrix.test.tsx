@@ -496,6 +496,35 @@ describe('表 1 のほか', () => {
     expect(n).toEqual({ target: 1, other: 1 })
   })
 
+  // 離した合図が届かなかった指（Q-722）。ブラウザーは、次の指に同じ番号を使うことがある。
+  describe('長押しのあと、離した合図が届かないまま、次に指で短く押すと動く', () => {
+    for (const [name, pointerId] of [['同じ番号', 5], ['ちがう番号', 7]] as const) {
+      it.each([['そのまま', false], ['間にキーを押す', true]] as const)(`${name}・%s`, (_name, key) => {
+        down('main-reaction')
+        adv(LONG_PRESS_MS + 5000)
+        if (key) {
+          fireEvent.keyDown(document.body, { key: 'Shift' })
+        }
+        const next = { ...finger, pointerId }
+        down('main-reaction', next)
+        adv(50)
+        up('main-reaction', next)
+        pointerClick('main-reaction')
+        expect(n.target).toBe(1)
+      })
+    }
+
+    // ペンを置いた時だけを見る。同じ番号のペンを離した後は、まだ正しくない（要件定義書の L-155）。
+    it('番号が同じでもペンなら、置いただけでは、置いたままの指の印を消さない', () => {
+      down('main-reaction')
+      adv(LONG_PRESS_MS)
+      down('other', { ...pen, pointerId: finger.pointerId })
+      up('main-reaction')
+      pointerClick('main-reaction')
+      expect(n.target).toBe(0)
+    })
+  })
+
   // 続けて起きる順番：合図を混ぜて 600 通り流し、1 つごとに決まりを確かめる。
   it('合図の順番を混ぜても、道具の押しは必ず動き、長押しの離しは動かない /B11', () => {
     // 決まった種から作る乱数（落ちたら同じ順番で流し直せる）
