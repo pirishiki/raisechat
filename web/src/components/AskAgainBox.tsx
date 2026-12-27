@@ -46,7 +46,7 @@ export function AskAgainBox<E>({
         actKind={onOpen === undefined ? 'primary' : 'secondary'}
         busy={busy}
         onAct={() => asked !== null && onMore(asked.existing)}
-        onClose={() => ask.close(false)}
+        onClose={ask.closedByBox}
         returnFocus={() => mainRef.current}
         onMoveFocusLost={() => mainRef.current?.focus()}
       />

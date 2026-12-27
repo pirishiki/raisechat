@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import type { ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import type { ConfirmGroup } from './confirmGroup.ts'
 
 // 「もう 1 つ作りますか？」の状態（L-105・Q-695）。ワークスペースと招待リンクの「作る」が使う。
@@ -9,7 +10,8 @@ import type { ConfirmGroup } from './confirmGroup.ts'
 export const ASK_AGAIN_CLASS = 'ask-again'
 
 // 出している確かめ。more は、「もう 1 つ作る」がまた断られて、聞き直しているか。
-export type Asked<E> = { existing: E; more: boolean }
+// text は、確かめを出せないとき・すぐ閉じたときに、代わりに出す文。
+export type Asked<E> = { existing: E; more: boolean; text: string }
 
 export type AskAgain<E> = {
   asked: Asked<E> | null
@@ -25,6 +27,8 @@ export type AskAgain<E> = {
   refused: (existing: E, more: boolean, text: string) => void
   // 閉じる。focusMain なら、フォーカスが確かめの中にあった・どこにもないとき、「作る」へ移す。
   close: (focusMain: boolean) => void
+  // 「やめる」・Esc など、確かめの枠の側で閉じた。
+  closedByBox: (reason: ConfirmCloseReason, early: boolean) => void
   clearResult: () => void
 }
 
@@ -83,6 +87,16 @@ export function useAskAgain<E>(
     [put],
   )
 
+  // 「作る」をすばやく 2 回押すと、2 回目が、ボタンのあった所に出た「やめる」に当たることがある（返事が速く、知らせの文が消えて
+  // 場所がずれたときなど）。確かめが一瞬で消えると、何が起きたか分からないので、出て 0.5 秒より前の「やめる」では、断りの文を残す。
+  function closedByBox(reason: ConfirmCloseReason, early: boolean) {
+    const text = asked?.text
+    close(false)
+    if (reason === 'cancel' && early && text !== undefined) {
+      setNotice(text)
+    }
+  }
+
   function begin(more: boolean) {
     pressedRef.current = document.activeElement
     clearResult()
@@ -103,7 +117,7 @@ export function useAskAgain<E>(
       active === (nameRef?.current ?? null) ||
       active?.closest(`.${ASK_AGAIN_CLASS}`) != null
     if (stayed && group?.anyOpen() !== true) {
-      put({ existing, more })
+      put({ existing, more, text })
       setRound((n) => n + 1)
       return
     }
@@ -111,5 +125,5 @@ export function useAskAgain<E>(
     setNotice(text)
   }
 
-  return { asked, round, notice, error, fail: setError, begin, refused, close, clearResult }
+  return { asked, round, notice, error, fail: setError, begin, refused, close, closedByBox, clearResult }
 }

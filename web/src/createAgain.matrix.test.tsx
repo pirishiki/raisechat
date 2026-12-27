@@ -703,6 +703,30 @@ for (const k of ['W', 'I'] as const) {
     await waitFor(() => expect(currentLocation()).toBe(s.page.path))
     expect(question(s)).toBeInTheDocument()
   })
+  it(`${k}：出て 0.5 秒より前の「やめる」では、閉じて、断りの文を残す（W-b5・I-b5）`, async () => {
+    // 「作る」の 2 回押しの 2 回目が当たっても、黙って消えたように見えない。0.5 秒たってからの「やめる」では出さない。
+    const user = userEvent.setup()
+    const s = start(k)
+    await open(s)
+    if (k === 'W') {
+      await user.type(box(), 'a')
+    }
+    await pressMain(user, s)
+    await act(async () => undefined)
+    const answered = s.answer(0, again(k, 21))
+    await waitFor(() => expect(question(s)).toBeInTheDocument(), { interval: 5 })
+    await user.click(button('やめる') as HTMLElement)
+    await answered
+    noQuestion(s)
+    expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'status')
+    await pressMain(user, s)
+    await s.answer(1, again(k, 21))
+    expect(screen.queryByText(s.page.notice)).toBeNull()
+    await waitFor(() => expect(button(MORE)).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(button('やめる') as HTMLElement)
+    noQuestion(s)
+    expect(screen.queryByText(s.page.notice)).toBeNull()
+  })
   it(`${k}-x3`, async () => {
     // 断りの中身が読めない（番号がない）：行き止まりにせず、サーバーの文を出す。
     const user = userEvent.setup()

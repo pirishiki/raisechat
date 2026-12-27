@@ -38,7 +38,8 @@ type Props = {
   busy?: boolean
   onAct: () => void
   // 閉じる（使う側が open を false にする）。reason が 'move' のときは、返事を待つ間でも閉じる。
-  onClose: (reason: ConfirmCloseReason) => void
+  // early：開いてから 0.5 秒たつ前に閉じたか（開く前に押したつもりの 2 回目が、「やめる」に当たったかもしれない）。
+  onClose: (reason: ConfirmCloseReason, early: boolean) => void
   // やめる・Esc のあとに、フォーカスを戻す先（開いたボタン）。必ず渡す（渡し忘れは型で止める。Q-331 ④）。
   // 閉じた書き直しのあとに呼ぶ（そのとき画面にあるものを返す）。
   returnFocus: () => HTMLElement | null
@@ -104,11 +105,11 @@ export function ConfirmBox({ open, returnFocus, onClose, onMoveFocusLost, ...res
   return (
     <ConfirmPanel
       {...rest}
-      onClose={(reason, focusInside) => {
+      onClose={(reason, focusInside, early) => {
         // 画面ごと移ったときは、開いたボタンへは戻さない（移った先の画面のフォーカスを奪わない）。
         // ただし中にフォーカスがあったら、閉じたあとに行き場がなくなっていないかを見る（Q-335）。
         returnPendingRef.current = reason === 'other' ? null : reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
-        onClose(reason)
+        onClose(reason, early)
       }}
     />
   )
@@ -135,7 +136,7 @@ function ConfirmPanel({
   detail,
 }: Omit<Props, 'open' | 'returnFocus' | 'onClose' | 'onMoveFocusLost'> & {
   // focusInside：閉じる時に、フォーカスがこの枠の中にあったか。
-  onClose: (reason: ConfirmCloseReason, focusInside: boolean) => void
+  onClose: (reason: ConfirmCloseReason, focusInside: boolean, early: boolean) => void
 }) {
   const { armed, isArmed } = useArmed()
   const questionRef = useRef<HTMLHeadingElement & HTMLParagraphElement>(null)
@@ -149,7 +150,7 @@ function ConfirmPanel({
   useInertOutside(rootRef, form === 'dialog')
 
   // 画面ごと移ったら閉じる（返事を待つ間でも）。
-  useCloseOnMove(() => onClose('move', focusInside()))
+  useCloseOnMove(() => onClose('move', focusInside(), !isArmed()))
 
   // 同じ画面の「もう 1 つ作りますか？」に、開いていることを伝える（入れ物を置いた画面だけ。lib/confirmGroup.ts）。
   const group = useConfirmGroup()
@@ -158,7 +159,7 @@ function ConfirmPanel({
     entryRef.current = { busy, onClose }
   })
   useLayoutEffect(
-    () => group?.join({ isBusy: () => entryRef.current.busy, close: () => entryRef.current.onClose('other', false) }),
+    () => group?.join({ isBusy: () => entryRef.current.busy, close: () => entryRef.current.onClose('other', false, false) }),
     [group],
   )
 
@@ -178,7 +179,7 @@ function ConfirmPanel({
       // 返事を待っている間は、やめられない（もう送っている）。
       return
     }
-    onClose(reason, focusInside())
+    onClose(reason, focusInside(), !isArmed())
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
