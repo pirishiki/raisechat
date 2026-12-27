@@ -11,6 +11,26 @@ import {
   isActionsHeld,
   resetPressHoldForTest,
 } from './pressHold.ts'
+import {
+  dropMenuIfOnTip,
+  forgetTipPress,
+  isPressOnTip,
+  resetTipInputForTest,
+  tipOnClick,
+  tipOnClickDropped,
+  tipOnFocusIn,
+  tipOnKeyDown,
+  tipOnLongPressShown,
+  tipOnMouseDown,
+  tipOnPointerOut,
+  tipOnPointerCancel,
+  tipOnPointerDown,
+  tipOnPointerMove,
+  tipOnPointerOver,
+  tipOnPointerUp,
+  tipOnWindowBlur,
+  tipOnWindowFocus,
+} from './tipInput.ts'
 
 // 指（とペン）の長押し（画面設計書「4.10 長押し」。Q-406〜Q-416・L-20・L-28）。
 // マウスは長押しにしない（乗せると出る、の今の形のまま。Q-407）。
@@ -114,6 +134,7 @@ function setInputMark(kind: 'touch' | 'mouse') {
 const onGlobalPointerDown = (e: PointerEvent) => {
   // 押した瞬間に出ていた行の操作を覚える（下で入力の種類の印を書きかえると、消えることがあるので、いちばん先に）。
   holdOnPointerDown(e)
+  tipOnPointerDown(e)
   partOpenAtDown = partWasOpenAt(e)
   if (touchMarkLater !== null) {
     clearTimeout(touchMarkLater)
@@ -191,6 +212,7 @@ function actionsShown(li: Element, before: string | undefined): boolean {
 
 const onGlobalPointerMove = (e: PointerEvent) => {
   holdOnPointerMove(e)
+  tipOnPointerMove(e)
   // マウスを動かしたら、また「乗せると出る」に戻す（Q-414）。
   if (e.pointerType === 'mouse') {
     if (touchMarkLater !== null) {
@@ -212,6 +234,7 @@ const onGlobalPointerOut = (e: PointerEvent) => {
 // マウスの番号は、指の番号と重なることがある（どちらも 1 など）。マウスの合図では、指の数え・捨てる印・長押しにさわらない。
 const onGlobalPointerUp = (e: PointerEvent) => {
   holdOnPointerEnd(e)
+  tipOnPointerUp(e)
   if (e.pointerType === 'mouse') {
     return
   }
@@ -223,6 +246,7 @@ const onGlobalPointerUp = (e: PointerEvent) => {
 
 const onGlobalPointerCancel = (e: PointerEvent) => {
   holdOnPointerEnd(e)
+  tipOnPointerCancel(e)
   if (e.pointerType === 'mouse') {
     return
   }
@@ -241,6 +265,7 @@ const onGlobalPointerCancel = (e: PointerEvent) => {
 
 const onGlobalKeyDown = (e: KeyboardEvent) => {
   holdOnKeyDown(e)
+  tipOnKeyDown(e)
   // キーボードの Enter・Space で起きる click は捨てない。
   swallow = null
   lastPointer = 'key'
@@ -256,12 +281,16 @@ const onGlobalClick = (e: MouseEvent) => {
   if (swallow !== null && swallow.until !== null) {
     const fresh = Date.now() <= swallow.until
     swallow = null
+    tipOnClickDropped()
     if (fresh) {
       // 長押しのあとの離し：付ける・取り消す、リンクを開く、などを動かさない。
       e.preventDefault()
       e.stopPropagation()
       return
     }
+  }
+  if (tipOnClick(e)) {
+    return
   }
   for (const w of watchers) {
     w.onOtherClick(e.target)
@@ -282,6 +311,17 @@ function install() {
   window.addEventListener('pointerup', onGlobalPointerUp, true)
   window.addEventListener('pointercancel', onGlobalPointerCancel, true)
   window.addEventListener('keydown', onGlobalKeyDown, true)
+  window.addEventListener('focusin', tipOnFocusIn, true)
+  // 札の上の中クリック・右クリックでも、下に隠れたリンクを開かない・メニューを出さない。
+  window.addEventListener('auxclick', dropMenuIfOnTip, true)
+  window.addEventListener('contextmenu', dropMenuIfOnTip, true)
+  window.addEventListener('mousedown', tipOnMouseDown, true)
+  window.addEventListener('pointerover', tipOnPointerOver, true)
+  window.addEventListener('pointerout', tipOnPointerOut, true)
+  window.addEventListener('blur', tipOnWindowBlur)
+  // 「戻る」「進む」で画面が替わったら、札を押した覚えを持ちこさない。
+  window.addEventListener('popstate', forgetTipPress)
+  window.addEventListener('focus', tipOnWindowFocus)
   document.addEventListener('click', onGlobalClick, true)
   window.addEventListener('blur', holdOnWindowBlur)
   window.addEventListener('wheel', holdOnWheel, { capture: true, passive: true })
@@ -290,6 +330,7 @@ function install() {
 // テストの間で、前のテストの覚え（入力の種類・マウスの場所・捨てる印など）を持ちこさない（test/setup.ts の afterEach）。
 export function resetLongPressForTest(): void {
   resetPressHoldForTest()
+  resetTipInputForTest()
   forgetPresses()
   lastPointer = null
   lastMouse = null
@@ -380,7 +421,7 @@ export function useLongPress(
       if (partOpenAtDown) {
         return
       }
-      const target = pressTargetOf(e.target)
+      const target: PressTarget | null = isPressOnTip() ? { kind: 'quiet' } : pressTargetOf(e.target)
       if (target === null || (target.kind === 'browser' && !target.media)) {
         return
       }
@@ -402,6 +443,7 @@ export function useLongPress(
           swallow = { pointerId, until: null }
           // 押している間に、行が一覧から消えた（ほかの人が消した）ときは、何も出さない。
           if ((target.kind === 'row' || target.kind === 'reaction') && target.element.isConnected && onLongPressRef.current(target)) {
+            tipOnLongPressShown()
             // 出せるのは全部で 1 つ：何かを出したときは、もう一方の一覧で出していたものを閉じる（何も出さなかった長押しは、どの列も閉じない）。
             for (const w of watchers) {
               if (w !== me) {

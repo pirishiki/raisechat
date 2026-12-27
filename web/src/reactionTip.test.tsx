@@ -348,22 +348,23 @@ describe('札の CSS（Q-708・Q-709）', () => {
   })
 
   it('マウスを乗せて出す決まりは、マウスのある画面だけ（指の画面で、短く押して出さない。Q-410）', () => {
-    expect(plain).toMatch(/@media \(hover: hover\) \{\s*:root:not\(\[data-input='touch'\]\) \.reaction-wrap:not\(\[data-waiting\]\):hover \.reaction-tip-box \{/)
+    expect(plain).toMatch(/@media \(hover: hover\) \{\s*:root\[data-tip-by='mouse'\] \.reaction-wrap:not\(\[data-waiting\]\) \.reaction:hover ~ \.reaction-tip-box \{/)
   })
 
-  it('札は押しを受けない（下の文やリンクをふさがない）', () => {
+  it('マウスで乗せた札は押しを受けない。キー・長押しの札は受ける（下に隠れたリンクを押さない。Q-716）', () => {
     expect(body('.reaction-tip-box')).toMatch(/pointer-events:\s*none;/)
     expect(body('.reaction-tip')).toMatch(/pointer-events:\s*none;/)
+    expect(body(":root[data-tip-by='key'] .reaction-tip")).toMatch(/pointer-events:\s*auto;/)
+    expect(body(":root[data-tip-by='touch'] .reaction-tip")).toMatch(/pointer-events:\s*auto;/)
   })
 
-  it('ふだんは出さない。出すのは、待っていない絵文字の、キーボードで止まった・長押し・マウスを乗せている間だけ', () => {
+  it('ふだんは出さない。出すのは、待っていない絵文字の、最後に使ったもの（キー・指・マウス）の札だけ。3 つの道は重ならない（Q-715）', () => {
     const box = rules.flatMap((r) => r.selectors.filter((x) => x.endsWith('.reaction-tip-box')).map((x) => [x, r.body.match(/display:\s*([\w-]+)/)?.[1]] as const)).filter(([, d]) => d !== undefined)
     expect(box).toEqual([
       ['.reaction-tip-box', 'none'],
-      ['.reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box', 'block'],
-      ['.reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box', 'block'],
-      [":root:not([data-input='touch']) .reaction-wrap:not([data-waiting]):hover .reaction-tip-box", 'block'],
-      ['.msg-scroll-body:has(.msg-actions:hover) .reaction-wrap .reaction-tip-box', 'none'],
+      [":root[data-tip-by='key'] .reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box", 'block'],
+      [":root[data-tip-by='touch'] .reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box", 'block'],
+      [":root[data-tip-by='mouse'] .reaction-wrap:not([data-waiting]) .reaction:hover ~ .reaction-tip-box", 'block'],
     ])
   })
 })

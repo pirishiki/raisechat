@@ -2577,25 +2577,26 @@ button.danger-text {
 }
 
 /* 誰が付けたかの札：キーボードで止まった（:focus-visible）・指で長押しした（data-tip-open）ときは、どの画面でも。
-   マウスのある画面では、乗せている間も。押して入ったフォーカスでは出さない（マウスが離れたら消える。Q-709）。
+   マウスのある画面では、乗せている間も。効くのは、最後に使ったもの（キー・マウス・指）の 1 つだけ（data-tip-by。Q-715）。押して入ったフォーカスでは出さない（マウスが離れたら消える。Q-709）。
    指で短く押したときも出さない（Q-410）。返事を待っている絵文字（data-waiting）の札は、どの出し方でも出さない
    （人数と名前が、返事でこれから変わるため）。消す決まりをあとから重ねると、強さで負けて出たままになるので、出す条件に入れる。 */
-.reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box,
-.reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box {
+:root[data-tip-by='key'] .reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box,
+:root[data-tip-by='touch'] .reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box {
   display: block;
 }
 
 @media (hover: hover) {
-  :root:not([data-input='touch']) .reaction-wrap:not([data-waiting]):hover .reaction-tip-box {
+  :root[data-tip-by='mouse'] .reaction-wrap:not([data-waiting]) .reaction:hover ~ .reaction-tip-box {
     display: block;
   }
 }
 
-/* 操作の箱にマウスを乗せている間は、札を引っこめる（スレッドの列では操作の箱も行の上に出るので、
-   キーボードで出した札が操作のボタンを隠し、見えないボタンを押してしまう）。札は何行にもなり、上の行の操作の箱にも
-   かかるので、同じ行の箱だけでなく、一覧の中のどの箱でも引っこめる（Q-713）。 */
-.msg-scroll-body:has(.msg-actions:hover) .reaction-wrap .reaction-tip-box {
-  display: none;
+/* キー・長押しの札は、押しを受ける：下に隠れたリンクや操作のボタンを、見えないまま押さないように（押すと札が閉じるだけ。Q-716。
+   lib/tipInput.ts）。マウスで乗せた札は受けない（受けると、札の上へ動かしても消えない）。
+   操作の箱へマウスを動かすと、キー・長押しの札は消えるので、ボタンは押せる（Q-713 の代わり）。 */
+:root[data-tip-by='key'] .reaction-tip,
+:root[data-tip-by='touch'] .reaction-tip {
+  pointer-events: auto;
 }
 
 /* 入力欄の絵文字のボタン（S-05。Q-147）。 */
