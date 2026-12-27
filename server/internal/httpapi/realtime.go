@@ -33,6 +33,8 @@ const (
 	closeUnauthenticated websocket.StatusCode = 4401
 	// 画面が思っている人と、ログインの札の人が違う（C-11）。
 	closeUserChanged websocket.StatusCode = 4409
+	// 1 人がつないでいる線が多すぎる（機能定義書の 2.1）。
+	closeTooManyLines websocket.StatusCode = 4429
 )
 
 // 線の設定の、書かないときの値。
@@ -238,6 +240,8 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 				closeCode, closeReason = websocket.StatusTryAgainLater, "slow"
 			case realtime.ReasonShutdown:
 				closeCode, closeReason = websocket.StatusGoingAway, "shutdown"
+			case realtime.ReasonTooMany:
+				closeCode, closeReason = closeTooManyLines, "too many lines"
 			default:
 				select {
 				case <-gotData:
@@ -283,7 +287,7 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 		return conn.Write(wctx, websocket.MessageText, data)
 	}
 
-	// サーバーを止めている最中に、つなぎに来た。札を確かめずに閉じる。
+	// サーバーを止めている最中に、つなぎに来た・線が多すぎて登録されなかった。札を確かめずに閉じる。
 	if closing() {
 		return
 	}

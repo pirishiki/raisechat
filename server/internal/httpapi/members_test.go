@@ -71,6 +71,12 @@ func newMemEnv(t *testing.T) memEnv {
 	return memEnv{chnEnv: newChnEnv(t)}.fresh(t)
 }
 
+// newMemEnvNoLimits は、人ごとの回数の上限を外した newMemEnv（1 人で上限より多く打つテストだけが使う）。
+func newMemEnvNoLimits(t *testing.T) memEnv {
+	t.Helper()
+	return memEnv{chnEnv: chnEnv{newRTEnv(t, Options{UserLimitsOff: true})}}.fresh(t)
+}
+
 // fresh は、新しいオーナーと新しいワークスペースを作る（サーバー・DB・Hub はそのまま使う）。
 func (e memEnv) fresh(t *testing.T) memEnv {
 	t.Helper()

@@ -12,12 +12,16 @@ export const LOGGED_OUT_MESSAGE = 'ログインが切れています。ログイ
 // サーバーに届かなかったときの文。
 export const UNREACHABLE_MESSAGE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 
+// 短い時間に操作しすぎて断られた（機能定義書の 2.6。サーバーの文と同じ）。
+export const RATE_LIMITED_MESSAGE = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
+
 // 読み込みが失敗した理由。理由の違う失敗を、同じ文にまとめない
 // （ログインが切れただけの人に「通信を確かめて」と出すと、直しようのないことを確かめさせてしまう）。
 //   network：届かない・サーバーの中の失敗
 //   userChanged：ログインしている人が変わっている（C-11）
 //   loggedOut：ログインが切れている
-export type LoadFailure = 'network' | 'userChanged' | 'loggedOut'
+//   rateLimited：短い時間に確かめすぎた（機能定義書の 2.6。読み込みで断られるのは、招待リンクの確かめだけ）
+export type LoadFailure = 'network' | 'userChanged' | 'loggedOut' | 'rateLimited'
 
 // サーバーの返事の失敗から、理由を決める。code は、http の失敗のときの種類（届かなかったときは undefined）。
 export function loadFailureOf(code: string | undefined): LoadFailure {
@@ -26,6 +30,9 @@ export function loadFailureOf(code: string | undefined): LoadFailure {
   }
   if (code === 'unauthenticated') {
     return 'loggedOut'
+  }
+  if (code === 'rate_limited') {
+    return 'rateLimited'
   }
   return 'network'
 }
@@ -37,6 +44,8 @@ export function loadFailureMessage(failure: LoadFailure | undefined): string {
       return USER_CHANGED_MESSAGE
     case 'loggedOut':
       return LOGGED_OUT_MESSAGE
+    case 'rateLimited':
+      return RATE_LIMITED_MESSAGE
     default:
       return UNREACHABLE_MESSAGE
   }

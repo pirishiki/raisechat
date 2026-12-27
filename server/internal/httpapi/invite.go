@@ -204,6 +204,10 @@ func (h *inviteHandlers) preview(w http.ResponseWriter, r *http.Request) {
 		if !checkExpectedUser(w, r, user) {
 			return
 		}
+		// requireUser を通らない受け口なので、ここで数える。ログインしていない人の分は数えない（接続元ごとの制限で決める）。
+		if !h.auth.takeTurn(w, r, user) {
+			return
+		}
 		userID = user.ID
 	case r.Header.Get(expectedUserHeader) != "":
 		// 画面は「ログインしているつもり」なのに、札がない（ほかのタブでログアウトした）。

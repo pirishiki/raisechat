@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { ch, connect, networkDown, push, server500, settle, type Handler } from './test/editWorld.tsx'
-import { browserPush, json, renderApp } from './test/helpers.tsx'
+import { browserPush, json, pending, renderApp } from './test/helpers.tsx'
 import { type Rx, ME, person, R, withR, ADD, REMOVE, ANY_REACT, add, remove, mutate, installReactions, reactExt } from './test/reactionWorld.tsx'
 import {
   gate,
@@ -835,6 +835,34 @@ describe('R21 返事を待つ間に部品で選んだ（F-17「返事を待つ�
     await waitFor(() => expect(rxButton(row, '👍 2 人')).toHaveAttribute('aria-pressed', 'true'))
     await settle()
     expect(w.count(ANY_REACT)).toBe(2)
+  })
+
+  // 操作の回数の上限（docs/matrix-user-limits.md の P36）。
+  it.each([
+    ['付けるのは通る', false],
+    ['付けるのも断られる', true],
+  ])('P36 取り消しを待つ間に同じ絵文字を選び、取り消しが回数の上限（429）で断られる：あとに回した「付ける」は送る（%s）', async (_name, addRefused) => {
+    const LIMIT = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
+    const refused = () => json(429, { code: 'rate_limited', message: LIMIT, retry_after_seconds: 1 })
+    const user = userEvent.setup()
+    const w = await open({ messages: [withR(tmk(1), R('👍', ME, jiroUser))] })
+    const waiting = pending()
+    w.on(remove(7, 1), waiting.handler)
+    if (addRefused) {
+      w.on(add(7, 1), refused)
+    }
+    const row = mainRowWith('本文1')
+    await user.click(rxButton(row, '👍 2 人'))
+    await waitFor(() => expect(w.count(REMOVE)).toBe(1))
+    const dialog = await openPickerByPlus(user, row)
+    await pickByName(user, dialog, 'いいね', 'サムズアップ')
+    expect(w.count(ADD)).toBe(0)
+    waiting.resolve(refused())
+    await waitFor(() => expect(w.count(ADD)).toBe(1))
+    if (addRefused) {
+      expect(await within(row).findByRole('alert')).toHaveTextContent(LIMIT)
+    }
+    await waitFor(() => expect(isInert(rxButton(row, '👍 2 人'))).toBe(false)) // 付いたまま
   })
 
   it('R21-b 返事を待っていない別の絵文字を部品で選んだときは、すぐ add が送られる（待たせない）', async () => {

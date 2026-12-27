@@ -319,7 +319,12 @@ const ROWS: Row[] = [
   {
     id: 'r4',
     kinds: ['W', 'I'],
-    res: [() => null, () => json(500, { code: 'internal', message: 'サーバーで問題が起きました' })],
+    // 3 つ目は、操作の回数の上限（docs/matrix-user-limits.md の P21・P22・P35）。
+    res: [
+      () => null,
+      () => json(500, { code: 'internal', message: 'サーバーで問題が起きました' }),
+      () => json(429, { code: 'rate_limited', message: '短い時間に操作が多すぎます。6 分ほど待ってから、もう一度試してください。', retry_after_seconds: 360 }),
+    ],
     here: async (user, s) => {
       noQuestion(s)
       expect(screen.getByRole('alert')).toBeInTheDocument()

@@ -89,7 +89,12 @@ const (
 	ReasonSlow
 	// ReasonShutdown は、サーバーを止める。
 	ReasonShutdown
+	// ReasonTooMany は、その人の線がもう上限までつながっているので、登録しなかった。
+	ReasonTooMany
 )
+
+// MaxLinesPerUser は、1 人が同時につなげる線の数（タブの数。ユーザーが 2026-12-28 に決めた）。
+const MaxLinesPerUser = 30
 
 // BufferSize は、1 本の線が、ためておける知らせの数。
 // これをこえたら、知らせを黙って捨てずに、線を閉じる（画面は、つなぎ直して取り直す）。
@@ -127,6 +132,8 @@ type Hub struct {
 	// 人の番号 → その人の線の集まり（同じ人が、いくつものタブでつなぐ）。
 	byUser map[int64]map[*Subscriber]struct{}
 	closed bool
+	// 1 人がつなげる線の数。0 なら上限なし。
+	maxPerUser int
 	// 線を扱っている流れ（httpapi の serve）の数。登録を外したあと、閉じる番号を書いている間も数える。
 	serving int
 	// 流れが 0 になるのを待っている人がいるとき、0 になったら閉じる。待っている人がいなければ nil。
@@ -175,12 +182,19 @@ func (h *Hub) Wait(ctx context.Context) bool {
 
 // NewHub は Hub を作る。
 func NewHub() *Hub {
-	return &Hub{byUser: make(map[int64]map[*Subscriber]struct{})}
+	return &Hub{byUser: make(map[int64]map[*Subscriber]struct{}), maxPerUser: MaxLinesPerUser}
+}
+
+// LiftUserLimit は、1 人がつなげる線の数の上限を外す（測る道具のための設定 USER_LIMITS=off だけが使う）。
+func (h *Hub) LiftUserLimit() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.maxPerUser = 0
 }
 
 // Subscribe は、線を 1 本登録する。sessionKey は、その線が使っている札を見分ける文字
 // （ログアウトのときに、その札の線だけを閉じるため）。
-// サーバーを止めたあとなら、もう閉じた線を返す。
+// サーバーを止めたあと・その人の線が上限までつながっているときは、登録せずに、もう閉じた線を返す（理由は Reason で見る）。
 func (h *Hub) Subscribe(userID int64, sessionKey string) *Subscriber {
 	s := &Subscriber{
 		userID:     userID,
@@ -196,6 +210,13 @@ func (h *Hub) Subscribe(userID int64, sessionKey string) *Subscriber {
 		return s
 	}
 	set := h.byUser[userID]
+	// 数えるのと登録を、同じ鍵の中で行う（同時に 2 本来ても、上限をこえない）。
+	// 前からの線は閉じない：閉じられたタブがつなぎ直して、タブどうしで追い出し合うため。
+	if h.maxPerUser > 0 && len(set) >= h.maxPerUser {
+		s.reason = ReasonTooMany
+		close(s.done)
+		return s
+	}
 	if set == nil {
 		set = make(map[*Subscriber]struct{})
 		h.byUser[userID] = set

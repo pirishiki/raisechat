@@ -14,6 +14,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/userlimit"
 )
 
 // ログインの札を入れる Cookie（クッキー）の名前。
@@ -82,6 +83,8 @@ type authHandlers struct {
 	cookieSecure bool
 	// つなぎっぱなしの線の集まり。札を使えなくしたとき、その札の線を閉じるのに使う。
 	hub *realtime.Hub
+	// 人ごとの操作の回数。nil なら上限なし（Options.UserLimitsOff）。
+	limits *userlimit.Limiter
 }
 
 // closeSessionLines は、その札でつないでいた線を閉じる（機能定義書の 2.1「ログアウトしたとき」）。

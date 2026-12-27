@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { pauseTabWatch } from '../notify/tabWatch.ts'
 import { startRealtime, type RealtimeStatus } from './connection.ts'
 import { RealtimeContext, useRealtime, type RealtimeContextValue, type RealtimeListener } from './context.ts'
 
@@ -22,6 +23,11 @@ export function RealtimeProvider({ userId, children }: { userId: number; childre
     return stop
   }, [userId])
 
+  // タブが多すぎてつながらない間は、このタブを見ていても、ほかのタブに「見られている」と送らない（F-42）。
+  // 送ると、ほかのタブの通知が止まり、このタブにも新着が出ないので、メンションに気づけない。
+  // この状態から出たら（つながった・切れた・画面を離れた）、効果の片づけが必ず元に戻す。
+  useEffect(() => (status === 'tooMany' ? pauseTabWatch() : undefined), [status])
+
   const subscribe = useCallback((listener: RealtimeListener) => {
     const listeners = listenersRef.current
     listeners.add(listener)
@@ -38,12 +44,14 @@ export function RealtimeProvider({ userId, children }: { userId: number; childre
 // 帯が出ている間も、出ているメッセージは読め、送信もできる（送信は、線とは別の呼び出し）。
 export function ConnectionBanner() {
   const { status } = useRealtime()
-  if (status !== 'reconnecting') {
+  if (status !== 'reconnecting' && status !== 'tooMany') {
     return null
   }
   return (
     <p role="status" className="connection-banner">
-      接続が切れています。つなぎ直しています…
+      {status === 'tooMany'
+        ? '開いているタブが多すぎるため、新しいメッセージがすぐに届きません。使っていないタブを閉じてください。'
+        : '接続が切れています。つなぎ直しています…'}
     </p>
   )
 }

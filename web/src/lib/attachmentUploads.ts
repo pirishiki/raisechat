@@ -468,6 +468,11 @@ async function start(localId: string): Promise<void> {
     updateItem(slotKey, localId, { status: 'failed', error: err.kind === 'network' ? MSG_NETWORK : MSG_SERVER })
     return
   }
+  if (err.status === 429) {
+    // 短い時間に選びすぎた（機能定義書の 2.6）。待てば通るので、ファイルは外さず、理由と「もう一度」を出す。
+    updateItem(slotKey, localId, { status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER })
+    return
+  }
   // もう一度送っても通らない断り。見本から外して、理由を並びの下に出す（F-16「アップロードの失敗」）。
   let notice: string
   switch (err.code) {

@@ -57,7 +57,16 @@ var timingAllowed = []timingAllow{
 	{"internal/channel/service_test.go", "TestS25InviteAndKickRace", "sleep", 1, reasonJitter},
 	{"internal/channel/service_test.go", "tWaitBlockedBy", "sleep", 1, reasonPollGap + "（鍵の待ちが pg_blocking_pids に見えるまで。DB を休みなく読まない）"},
 
+	// --- userlimit ---
+	{"internal/userlimit/userlimit_test.go", "(top)", "durpass", 3, reasonValueOnly + "。操作の回数の、手で進める時計を進める（状態を作る）"},
+	{"internal/userlimit/userlimit_test.go", "TestMatrix", "durpass", 1, reasonValueOnly + "。手で進める時計の今を、片づけへ渡す"},
+	{"internal/userlimit/userlimit_test.go", "TestRandomMix", "durconv", 2, reasonValueOnly + "。手で進める時計を進める長さを、乱数で作る"},
+	{"internal/userlimit/userlimit_test.go", "TestRandomMix", "durpass", 3, reasonValueOnly + "。手で進める時計を進める長さを、乱数で作る・片づけへ渡す"},
+
 	// --- httpapi ---
+	{"internal/httpapi/user_limits_matrix_test.go", "TestUserLimitRealClock", "sleep", 1, reasonPollGap},
+	{"internal/httpapi/user_limits_matrix_test.go", "ulClock.add", "durpass", 1, reasonValueOnly + "。操作の回数の、手で進める時計そのもの"},
+	{"internal/httpapi/user_limits_matrix_test.go", "ulClock.now", "durconv", 1, reasonValueOnly + "。操作の回数の、手で進める時計そのもの"},
 	{"internal/httpapi/auth_test.go", "TestSessionCookieIsRenewed", "add", 1, reasonDateValue + "。のびた Cookie の期限が「進められる時計＋ログインの長さ」と同じかを見る"},
 	{"internal/httpapi/auth_test.go", "testClock.Advance", "add", 1, reasonDateValue + "（テストの進められる時計そのもの）"},
 	{"internal/httpapi/auth_test.go", "TestSignupSetsSessionCookie", "until", 1,

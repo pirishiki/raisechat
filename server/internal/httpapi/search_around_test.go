@@ -113,7 +113,7 @@ func srchWantAroundMain(t *testing.T, label string, rec *httptest.ResponseRecord
 
 // S28：本流で、N より小さい 25 件と、N 以上の 25 件（古い順）。has_older・has_newer。返信は本流の around に入らない。
 func TestSearchAroundS28MainStream(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	main := srchBuildMain(t, e, o, e.pub, tok, 90)
@@ -133,7 +133,7 @@ func TestSearchAroundS28MainStream(t *testing.T) {
 
 // S54：会話の最初・最後のあたり → 片側は少なく、has_* が false。
 func TestSearchAroundS54Edges(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	main := srchBuildMain(t, e, o, e.pub, tok, 60)
@@ -168,7 +168,7 @@ func TestSearchAroundS54Edges(t *testing.T) {
 
 // S29：N が消されていても、その場所のまわりを返す。
 func TestSearchAroundS29DeletedTarget(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	main := srchBuildMain(t, e, o, e.pub, tok, 90)
@@ -277,7 +277,7 @@ func TestSearchAroundS30Unreadable(t *testing.T) {
 
 // S53：スレッドの返信の around（長いスレッド、60 件以上）。親のスレッドの返信だけを数える。
 func TestSearchAroundS53Thread(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	parent := edxSend(t, e, o, e.pub, tok+" 親")
@@ -386,7 +386,7 @@ func TestSearchAroundBadQuery(t *testing.T) {
 
 // S29（消された親）：返信が残っている消された親は、本流に出す行なので、N 自身として数える（F-19「そのメッセージへ移る」）。
 func TestSearchAroundS29DeletedParentWithReplies(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	main := srchBuildMain(t, e, o, e.pub, tok, 60)
@@ -410,7 +410,7 @@ func TestSearchAroundS29DeletedParentWithReplies(t *testing.T) {
 
 // S53（消された返信）：スレッドの窓の中に消された返信があれば、数えずに、その先から数える。
 func TestSearchAroundS53ThreadWithDeletedReplies(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	tok := srchTok(t)
 	parent := edxSend(t, e, o, e.pub, tok+" 親")

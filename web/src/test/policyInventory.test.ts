@@ -268,8 +268,8 @@ function loadRealCode(): Code {
 // 本文（プライバシーポリシー）から読む
 // ---------------------------------------------------------------------
 
-// サーバーの記録（Q-375）は、コードから拾う名前がないので、名前の突き合わせをしない（置き場（ファイル）と同じ）。
-const SECTIONS = ['DB', 'Redis', '置き場（ファイル）', 'Cookie', 'サーバーの記録', 'ブラウザ（localStorage）', 'ブラウザ（sessionStorage）'] as const
+// サーバーの記録（Q-375）・サーバーのメモリー（操作の回数。Q-736）は、コードから拾う名前がないので、名前の突き合わせをしない（置き場（ファイル）と同じ）。
+const SECTIONS = ['DB', 'Redis', 'サーバーのメモリー', '置き場（ファイル）', 'Cookie', 'サーバーの記録', 'ブラウザ（localStorage）', 'ブラウザ（sessionStorage）'] as const
 type Section = (typeof SECTIONS)[number]
 
 type Line = { section: Section; raw: string; names: string[]; ref: string | null }
@@ -346,7 +346,7 @@ export function parseInventory(text: string): Parsed {
         found.add(name)
       } else {
         section = null
-        format.push(`付録の小見出し「${name}」が、決まった 7 つのどれでもない`)
+        format.push(`付録の小見出し「${name}」が、決まった 8 つのどれでもない`)
       }
       continue
     }
@@ -374,7 +374,7 @@ export function parseInventory(text: string): Parsed {
       } else {
         names = [...(m[1] ?? '').matchAll(/`([^`]+)`/g)].map((c) => c[1] ?? '')
       }
-    } else if (section !== '置き場（ファイル）' && section !== 'サーバーの記録') {
+    } else if (section !== '置き場（ファイル）' && section !== 'サーバーの記録' && section !== 'サーバーのメモリー') {
       const m = /^- `([^`]+)`：/.exec(l)
       if (m === null) {
         format.push(`${section} の行が「\`名前\`：」の形でない：${l}`)
@@ -605,7 +605,7 @@ describe('本物の本文と本物のコードを突き合わせる（A-20・Q-3
     expect(names.filter((n) => !/: (?:\w+\.)?(?:cookieName\(\)|\w*CookieName)$/.test(n)), 'Cookie の名前は …CookieName の定数で書き、付録に足す').toEqual([])
   })
 
-  it('[I7] 書き方：読む表は 4 列（何を・中身・使う目的・いつまで持つか）でコードの名前がなく、付録は一番下で 7 つの小見出しがそろい、行の形が合っている', () => {
+  it('[I7] 書き方：読む表は 4 列（何を・中身・使う目的・いつまで持つか）でコードの名前がなく、付録は一番下で 8 つの小見出しがそろい、行の形が合っている', () => {
     expect(realReport.format).toEqual([])
   })
 
@@ -716,7 +716,7 @@ describe('Redis・ブラウザ・Cookie の名前の拾い方', () => {
 })
 
 describe('付録の読み取り（書き方：機能定義書「持っている情報の表の書き方」）', () => {
-  it('[X11] 本物の付録から、7 つの小見出しの行を読む。DB は 1 行に 1 つの表と全部の列、Cookie は名前をいくつも', () => {
+  it('[X11] 本物の付録から、8 つの小見出しの行を読む。DB は 1 行に 1 つの表と全部の列、Cookie は名前をいくつも', () => {
     const p = parseInventory(realPolicy)
     expect(p.format).toEqual([])
     const bySection = (s: Section) => p.lines.filter((l) => l.section === s)
@@ -770,6 +770,10 @@ const smallPolicy = [
   '### Redis',
   '',
   '- `raisechat:login:fail:{ユーザー ID}`：回数。使う目的：4。いつまで：1 時間（一覧の「アカウント」）',
+  '',
+  '### サーバーのメモリー',
+  '',
+  '- 操作の回数：人の番号ごとの回数。使う目的：5。いつまで：1 時間（一覧の「アカウント」）',
   '',
   '### 置き場（ファイル）',
   '',

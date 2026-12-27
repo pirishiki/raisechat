@@ -76,7 +76,8 @@ type workspaceHandlers struct {
 	service *workspace.Service
 }
 
-// requireUser は、ログインしている人を返す。ログインしていない・確かめられないときは、返事を書いて false を返す。
+// requireUser は、ログインしている人を返す。ログインしていない・確かめられない・人が替わった・操作が多すぎるときは、返事を書いて false を返す。
+// 操作の回数は、ここで数える（user_limits.go）。1 つの呼び出しの中で 2 回呼ばない（2 回と数えてしまう）。
 func (a *authHandlers) requireUser(w http.ResponseWriter, r *http.Request) (auth.User, bool) {
 	user, loggedIn, err := a.currentUser(w, r)
 	if err != nil {
@@ -90,6 +91,9 @@ func (a *authHandlers) requireUser(w http.ResponseWriter, r *http.Request) (auth
 		return auth.User{}, false
 	}
 	if !checkExpectedUser(w, r, user) {
+		return auth.User{}, false
+	}
+	if !a.takeTurn(w, r, user) {
 		return auth.User{}, false
 	}
 	return user, true

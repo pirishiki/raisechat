@@ -56,7 +56,13 @@ type atxPerson struct {
 
 func newAtxEnv(t *testing.T) atxEnv {
 	t.Helper()
-	s := newTestServer(t, testServerConfig{})
+	return newAtxEnvWith(t, testServerConfig{})
+}
+
+// newAtxEnvWith は、組み立ての違い（回数の時計など）を渡せる newAtxEnv。
+func newAtxEnvWith(t *testing.T, cfg testServerConfig) atxEnv {
+	t.Helper()
+	s := newTestServer(t, cfg)
 	t.Cleanup(s.hub.Shutdown)
 	h, pool := s.h, s.pool
 	id := newID(t)

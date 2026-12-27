@@ -24,7 +24,8 @@ var testHookNames = map[string]bool{
 	"WindowForTest": true, "PauseForTest": true,
 	"searchWindowForTest": true, "searchPauseForTest": true,
 	"windowForTest": true, "pauseForTest": true,
-	"SearchWindow": true, "SearchPause": true, "searchWindow": true,
+	"userLimitClockForTest": true, // 操作の回数を数える時計
+	"SearchWindow":          true, "SearchPause": true, "searchWindow": true,
 }
 
 // testHookStructs は、口を持つ構造体。名前なしの書き方（SearchInput{a, b, …}）だと口の名前が出ないので、その形も見つける。

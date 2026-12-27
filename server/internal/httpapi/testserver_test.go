@@ -75,6 +75,8 @@ type testServerConfig struct {
 	failures *auth.FailureStore
 	// tracer は、DB へ送る SQL を見る QueryTracer。nil なら付けない（L-47 の打ち切りのテストが使う）。
 	tracer pgx.QueryTracer
+	// realLimitClock が true なら、操作の回数の時計を差し替えない（本番と同じ時計で動かす）。
+	realLimitClock bool
 }
 
 // newTestServer は、テスト用の DB・置き場（メモリー）・Hub をつないだ受け口を作る。
@@ -110,6 +112,11 @@ func newTestServer(t *testing.T, cfg testServerConfig) testServer {
 	msg := message.NewService(pool)
 	msg.SetStore(store)
 	hub := realtime.NewHub()
+	// 回数の時計は、ふだんは止めておく。動かすと、上限の近くまで打つテストが、PC の速さで通ったり落ちたりする。
+	// 上限より多く打つテストは、UserLimitsOff で上限を外す（newMemEnvNoLimits など）。
+	if cfg.opts.userLimitClockForTest == nil && !cfg.realLimitClock {
+		cfg.opts.userLimitClockForTest = func() time.Duration { return 0 }
+	}
 	h := NewHandler(pool, authSvc, workspace.NewService(pool), msg, invite.NewService(pool), channel.NewService(pool), hub, cfg.opts)
 	return testServer{h: h, pool: pool, hub: hub, store: store}
 }

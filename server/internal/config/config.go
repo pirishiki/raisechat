@@ -17,6 +17,8 @@ type Config struct {
 	ListenAddr string
 	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
 	CookieSecure bool
+	// UserLimitsOff が true なら、人ごとの操作の回数と線の本数の上限を外す（測る道具だけが使う。機能定義書の 2.6）。
+	UserLimitsOff bool
 }
 
 // 手元で動かすときの待ち受け先。127.0.0.1 にして、この PC の中からだけつながるようにする。
@@ -54,6 +56,18 @@ func Load() (Config, error) {
 	default:
 		// 読めない値を、どちらかに決めつけない。
 		return Config{}, fmt.Errorf("環境変数 COOKIE_SECURE の値 %q が読めません（true か false にしてください）", v)
+	}
+
+	// 人ごとの上限を外せるのは、手元の設定（COOKIE_SECURE=false）と一緒の時だけ。外したまま公開する道をなくす。
+	switch v := os.Getenv("USER_LIMITS"); v {
+	case "", "on":
+	case "off":
+		if cfg.CookieSecure {
+			return Config{}, errors.New("環境変数 USER_LIMITS=off は、手元で測るとき（COOKIE_SECURE=false）だけ使えます")
+		}
+		cfg.UserLimitsOff = true
+	default:
+		return Config{}, fmt.Errorf("環境変数 USER_LIMITS の値 %q が読めません（on か off にしてください）", v)
 	}
 	return cfg, nil
 }
