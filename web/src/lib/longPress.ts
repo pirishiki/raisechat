@@ -17,6 +17,7 @@ import {
   isPressOnTip,
   resetTipInputForTest,
   tipOnClick,
+  tipOnClickDropped,
   tipOnFocusIn,
   tipOnKeyDown,
   tipOnLongPressShown,
@@ -280,7 +281,7 @@ const onGlobalClick = (e: MouseEvent) => {
   if (swallow !== null && swallow.until !== null) {
     const fresh = Date.now() <= swallow.until
     swallow = null
-    forgetTipPress()
+    tipOnClickDropped()
     if (fresh) {
       // 長押しのあとの離し：付ける・取り消す、リンクを開く、などを動かさない。
       e.preventDefault()
@@ -318,6 +319,8 @@ function install() {
   window.addEventListener('pointerover', tipOnPointerOver, true)
   window.addEventListener('pointerout', tipOnPointerOut, true)
   window.addEventListener('blur', tipOnWindowBlur)
+  // 「戻る」「進む」で画面が替わったら、札を押した覚えを持ちこさない。
+  window.addEventListener('popstate', forgetTipPress)
   window.addEventListener('focus', tipOnWindowFocus)
   document.addEventListener('click', onGlobalClick, true)
   window.addEventListener('blur', holdOnWindowBlur)

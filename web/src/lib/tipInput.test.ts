@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  dropIfOnTip,
+  dropMenuIfOnTip,
   forgetTipPress,
   isPressOnTip,
   REPRESS_MS,
@@ -65,7 +65,7 @@ afterEach(() => {
 
 const by = () => document.documentElement.dataset.tipBy ?? 'mouse'
 const pointer = (x: number, y: number, more: Partial<PointerEvent> = {}) =>
-  ({ clientX: x, clientY: y, pointerType: 'mouse', pointerId: 1, isPrimary: true, buttons: 0, movementX: 0, movementY: 0, target: document.body, ...more }) as PointerEvent
+  ({ clientX: x, clientY: y, pointerType: 'mouse', pointerId: 1, isPrimary: true, buttons: 0, movementX: 0, movementY: 0, target: document.querySelector('.ws-messages'), ...more }) as PointerEvent
 const finger = (x: number, y: number, more: Partial<PointerEvent> = {}) => pointer(x, y, { pointerType: 'touch', pointerId: 5, ...more })
 const key = (k: string, more: KeyboardEventInit = {}) => {
   const e = new KeyboardEvent('keydown', { key: k, cancelable: true, ...more })
@@ -74,7 +74,7 @@ const key = (k: string, more: KeyboardEventInit = {}) => {
   return e.defaultPrevented && stop.mock.calls.length > 0
 }
 const click = () => {
-  const e = new MouseEvent('click', { cancelable: true })
+  const e = new MouseEvent('click', { cancelable: true, detail: 1 })
   return tipOnClick(e) && e.defaultPrevented
 }
 const focus = (el: HTMLElement) => {
@@ -233,8 +233,8 @@ describe('札の上の押し（Q-716）', () => {
   it('札の上なら click・中クリック・メニューを捨てる。外なら捨てない', () => {
     keyTip()
     tipOnPointerDown(finger(200, 120))
-    const menu = new MouseEvent('contextmenu', { cancelable: true })
-    expect(dropIfOnTip(menu)).toBe(true)
+    const menu = new MouseEvent('contextmenu', { cancelable: true, clientX: 200, clientY: 120 })
+    dropMenuIfOnTip(menu)
     expect(menu.defaultPrevented).toBe(true)
     tipOnPointerUp(finger(200, 120))
     expect(click()).toBe(true)
@@ -271,13 +271,19 @@ describe('札の上の押し（Q-716）', () => {
     expect(isPressOnTip()).toBe(false)
   })
 
-  it('スクロールになった・窓を離れたら、すぐ覚えを捨てる', () => {
-    for (const end of [() => tipOnPointerCancel(finger(200, 120)), () => tipOnWindowBlur()]) {
-      keyTip()
-      tipOnPointerDown(finger(200, 120))
-      end()
-      expect(isPressOnTip()).toBe(false)
-    }
+  it('スクロールになったら、すぐ覚えを捨てる。窓を離れただけなら残す（離した合図と click は、この画面に来る）', () => {
+    keyTip()
+    tipOnPointerDown(finger(200, 120))
+    tipOnPointerCancel(finger(200, 120))
+    expect(isPressOnTip()).toBe(false)
+    keyTip()
+    tipOnPointerDown(pointer(200, 120))
+    tipOnWindowBlur()
+    expect(isPressOnTip()).toBe(true)
+    keyTip()
+    tipOnPointerDown(finger(200, 120))
+    tipOnWindowBlur()
+    expect(isPressOnTip()).toBe(true)
   })
 
   it('離した合図が届かず、マウスがボタンなしで動いたら、覚えを捨てる', () => {
@@ -417,6 +423,8 @@ describe('混ぜた順', () => {
           quietUntil = Date.now() + REPRESS_MS
           did.札を押す++
         } else if (!quiet) {
+          // ほかを押したら、同じ所の次の押しは捨てない
+          quietUntil = -1
           did.外を押す++
         }
       } else if (k === 7) {

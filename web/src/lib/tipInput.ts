@@ -27,12 +27,17 @@ export function watchTipClose(close: () => void): () => void {
   }
 }
 
-// マウス（と、浮かせたペン）の最後の場所。
+// マウス（と、浮かせたペン）の最後の場所。どの合図（動いた・上に来た・押した）で知った場所でも入れる。
 let lastMouse: { x: number; y: number } | null = null
+// 「動いた」かを比べるための、前の場所。上に来た合図は、動く前にも同じ場所で来るので、ここには（はじめの 1 回のほかは）入れない。
+let movedFrom: { x: number; y: number } | null = null
 // 札の上で始めた押し（どの指・マウスか）。until は、離したあと、ここまでに来た click を捨てる時刻（押している間は null）。
 let press: { pointer: string; until: number | null } | null = null
-// 最後に押した札の場所と、離した時刻（押している間は null）。
-let pressedTip: { area: Area; upAt: number | null } | null = null
+// 最後に押した札の場所・その一覧と、離した時刻（押している間は null）。
+let pressedTip: { area: Area; list: Element; upAt: number | null } | null = null
+// 最後に押した指・マウス。離した合図が来ないと press が残るので、
+// 「札を押したもの」と「最後に押したもの」が同じ時だけ止める。ちがえば、いまの押しは札と関係がない。
+let lastDown: string | null = null
 // Esc で札を閉じた時に、フォーカスのあったもの。
 let escAt: Element | null = null
 // 画面からフォーカスが離れている（別の窓・アドレスの欄。開いた直後も）。at は、離れた時にフォーカスのあったもの。
@@ -68,8 +73,8 @@ function canHover(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches
 }
 
-// いま一覧の中に見えている札の場所（一覧の枠で切れた分は除く）。なければ null。
-function seenTip(): Area | null {
+// いま一覧の中に見えている札の場所（一覧の枠で切れた分は除く）と、その一覧。なければ null。
+function seenTip(): { area: Area; list: Element } | null {
   const way = by()
   let wrap: Element | null = null
   if (way === 'key') {
@@ -96,7 +101,7 @@ function seenTip(): Area | null {
   box.style.display = shown
   const l = list.getBoundingClientRect()
   const area = { left: Math.max(t.left, l.left), right: Math.min(t.right, l.right), top: Math.max(t.top, l.top), bottom: Math.min(t.bottom, l.bottom) }
-  return area.left < area.right && area.top < area.bottom ? area : null
+  return area.left < area.right && area.top < area.bottom ? { area, list } : null
 }
 
 const isIn = (a: Area, e: MouseEvent) => e.clientX >= a.left && e.clientX <= a.right && e.clientY >= a.top && e.clientY <= a.bottom
@@ -114,7 +119,8 @@ export function tipOnKeyDown(e: KeyboardEvent): void {
   // 変換中の Esc は、変換の取り消し。
   if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) {
     // Esc で閉じた札は、フォーカスが動くまで出し直さない。
-    if (by() !== 'none' || document.activeElement !== escAt) {
+    // 押し続けの合図では替えない（Shift などを押したままマウスを動かすと、札がちらつく）。
+    if (!e.repeat && (by() !== 'none' || document.activeElement !== escAt)) {
       setBy('key')
     }
     return
@@ -144,10 +150,9 @@ export function tipOnFocusIn(e: FocusEvent): void {
   }
 }
 
-// 別の窓・アドレスの欄へ移った。離した合図が来ないことがあるので、押しの覚えも捨てる（次の Enter を捨てないように）。
+// 別の窓・アドレスの欄へ移った。押しの覚えは捨てない（窓のフォーカスだけが移った時は、離した合図と click がこの画面に来る）。
 export function tipOnWindowBlur(): void {
   away = { at: document.activeElement }
-  forgetTipPress()
 }
 
 // 窓に戻った。離れている間にアプリがフォーカスを移していたら、そこから入ってきたのは人ではない（次の focusin で札を出さない）。
@@ -178,24 +183,34 @@ function isPressOnHovered(e: PointerEvent): boolean {
 
 export function tipOnPointerDown(e: PointerEvent): void {
   away = null
-  const area = seenTip()
-  if (area !== null && isIn(area, e) && !isPressOnHovered(e)) {
+  if (e.pointerType === 'mouse') {
+    // 引きずりや右クリックのメニューのあとは、動いた合図が来ないまま押すことがある。
+    lastMouse = { x: e.clientX, y: e.clientY }
+    movedFrom = lastMouse
+  }
+  lastDown = pointerOf(e)
+  const seen = seenTip()
+  // 札の上に、ほかの部品（絵文字を選ぶ部品など）が重なっていれば、押したのはその部品。
+  // 一覧の外でも「新しいメッセージ ↓」の丸だけは、札より下にある（index.css の z-index）ので、札を押したと見る。
+  const under = e.target instanceof Element && e.target.closest('.ws-messages, .msg-new-wrap') !== null
+  if (seen !== null && isIn(seen.area, e) && under && !isPressOnHovered(e)) {
     // 札は、離すまで残す（すぐ消すと、このあとの合図やブラウザのメニューが、下に隠れたリンクに届く）。
     press = { pointer: pointerOf(e), until: null }
-    pressedTip = { area, upAt: null }
+    pressedTip = { ...seen, upAt: null }
     return
   }
   if (press !== null && press.until === null && press.pointer !== pointerOf(e) && !e.isPrimary) {
     // 札を押している間の、2 本目の指。
     return
   }
-  const again = pressedTip !== null && pressedTip.upAt !== null && Date.now() - pressedTip.upAt <= REPRESS_MS && isIn(pressedTip.area, e)
+  // 札のあった一覧がもうなければ、同じ場所でも別の画面。
+  const again = pressedTip !== null && pressedTip.upAt !== null && pressedTip.list.isConnected && Date.now() - pressedTip.upAt <= REPRESS_MS && isIn(pressedTip.area, e)
   if (again) {
     press = { pointer: pointerOf(e), until: null }
-  } else if (press === null || press.until !== null || press.pointer.startsWith(`${e.pointerType}:`)) {
-    // 同じ種類の 1 本目がまた来た＝前の指を離した合図は届いていない。覚えを残すと、次の長押しや右クリックまで捨てる。
+  } else if (press === null || press.until !== null || press.pointer === pointerOf(e)) {
     // 指で札を押している間に、マウスでほかの所を押しても、指の覚えは残す。
-    press = null
+    // ほかを押したあとは、同じ所の押しも「続けて押した 2 回目」ではない。
+    forgetTipPress()
   }
   setBy(wayOf(e))
 }
@@ -217,8 +232,9 @@ export function tipOnPointerMove(e: PointerEvent): void {
     forgetTipPress()
   }
   // Safari は、マウスが止まっていても、一覧が動くと同じ場所の合図を出す。場所が変わった時だけ「マウスを使った」と見る。
-  const moved = lastMouse === null ? Boolean(e.movementX || e.movementY) : lastMouse.x !== e.clientX || lastMouse.y !== e.clientY
+  const moved = movedFrom === null ? Boolean(e.movementX || e.movementY) : movedFrom.x !== e.clientX || movedFrom.y !== e.clientY
   lastMouse = { x: e.clientX, y: e.clientY }
+  movedFrom = lastMouse
   showMouseTipIfUnused()
   // ペンで押したあと離して浮いただけでは、札を出さない（短く押した時は出さない。Q-410）。
   if (moved && !(e.pointerType === 'pen' && by() === 'touch')) {
@@ -228,8 +244,9 @@ export function tipOnPointerMove(e: PointerEvent): void {
 
 // マウスが何かの上に来た（開いた直後は、動かさなくても来る）。
 export function tipOnPointerOver(e: PointerEvent): void {
-  if (lastMouse === null && (e.pointerType === 'mouse' || (e.pointerType === 'pen' && e.buttons === 0))) {
+  if (e.pointerType === 'mouse' || (e.pointerType === 'pen' && e.buttons === 0)) {
     lastMouse = { x: e.clientX, y: e.clientY }
+    movedFrom ??= lastMouse
     showMouseTipIfUnused()
   }
 }
@@ -238,6 +255,7 @@ export function tipOnPointerOver(e: PointerEvent): void {
 export function tipOnPointerOut(e: PointerEvent): void {
   if (e.pointerType !== 'touch' && e.relatedTarget === null) {
     lastMouse = null
+    movedFrom = null
   }
 }
 
@@ -264,46 +282,50 @@ export function tipOnLongPressShown(): void {
   setBy('touch')
 }
 
-// いまの押しが、札の上で始まったか。
+// いちばん新しい押しが、札の上で始まったか（ほかの指やマウスが札を押さえていても、こちらの長押し・右クリックは止めない）。
 export function isPressOnTip(): boolean {
-  return press !== null && (press.until === null || Date.now() <= press.until)
+  return press !== null && press.pointer === lastDown && (press.until === null || Date.now() <= press.until)
+}
+
+// 長押しのあとの離し（lib/longPress.ts が click を捨てた）。続けて押した 2 回目を捨てるため、札の場所は残す。
+export function tipOnClickDropped(): void {
+  press = null
 }
 
 // 札を押しても、フォーカスは動かさない（札の下の行へ移ると、キーで見ていた所を見失う）。
 export function tipOnMouseDown(e: MouseEvent): void {
-  if (isPressOnTip() && pressedTip !== null && isIn(pressedTip.area, e)) {
+  if (isPressOnTip()) {
     e.preventDefault()
   }
 }
 
-// 札の上で始めた押しなら捨てて true を返す（下のリンク・画像・ボタンを動かさない）。
-export function dropIfOnTip(e: Event): boolean {
-  if (!isPressOnTip()) {
-    return false
-  }
+function drop(e: Event) {
   e.preventDefault()
   e.stopPropagation()
-  return true
 }
 
-// 中クリック・右クリックのメニュー：札の上の時だけ捨てる（指で札を押している間に、マウスでほかの所を押したものは捨てない）。
+// 札の上で始めた押しの、中クリックと右クリックのメニュー：捨てる（下に隠れたリンクなどを動かさない）。
+// 場所も見るのは、マウスを離した合図が来なかったあとに、キーで出したメニューまで捨てないため。
 export function dropMenuIfOnTip(e: MouseEvent): void {
-  if (pressedTip !== null && isIn(pressedTip.area, e)) {
-    dropIfOnTip(e)
+  if (isPressOnTip() && pressedTip !== null && isIn(pressedTip.area, e)) {
+    drop(e)
   }
 }
 
-// 札を押した click：札を閉じるだけ。
+// 札を押した click なら捨てて、札を閉じるだけにする（true を返す）。
 export function tipOnClick(e: MouseEvent): boolean {
-  if (press !== null && press.until === null) {
-    // まだ押したまま＝この click は、同時に使っているほかのもの（指で札を押している間の、マウスの click）。
+  // detail が 0 は、指・マウスで押していない click（読み上げの道具・キーの Enter など）。
+  // まだ押したまま（until が null）なら、この click は、同時に使っているほかのもの（指で札を押している間の、マウスの click）。
+  if (e.detail === 0 || press === null || press.until === null) {
     return false
   }
-  if (!dropIfOnTip(e)) {
-    press = null
-    return false
-  }
+  // 指を離したあとの click は、間にマウスで押していても来る。だから「最後に押したものか」は見ない。
+  const fresh = Date.now() <= press.until
   press = null
+  if (!fresh) {
+    return false
+  }
+  drop(e)
   for (const close of closers) {
     close()
   }
@@ -314,6 +336,8 @@ export function resetTipInputForTest(): void {
   setBy('mouse')
   delete document.documentElement.dataset.tipBy
   lastMouse = null
+  movedFrom = null
+  lastDown = null
   forgetTipPress()
   escAt = null
   away = { at: null }

@@ -1009,6 +1009,14 @@ describe('D 状態3（札を出している）', () => {
     fireEvent.pointerMove(row('本文2'), { pointerType: 'mouse', clientX: 6, clientY: 5 })
     expect(tipOpen(btn)).toBe(false)
   })
+
+  it('D 状態3×マウスを動かさずに押す — 閉じる（Q-715）', async () => {
+    await open({ messages: reactMessages() })
+    const btn = await toState3()
+
+    fireEvent.pointerDown(row('本文2'), { pointerType: 'mouse', clientX: 5, clientY: 5, buttons: 1 })
+    expect(tipOpen(btn)).toBe(false)
+  })
 })
 
 describe('D 状態4（その行を編集中）', () => {
