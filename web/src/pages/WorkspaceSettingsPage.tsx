@@ -475,10 +475,10 @@ const TICK_MS = 60_000
 //   - heading：見出し「招待リンク」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
 type FocusTarget = { kind: 'revoke'; id: number } | { kind: 'heading' }
 
-// 「招待リンク」のまとまり（F-24・F-31）。
-// サーバーが理由の文を返さなかったときの文。
+// 招待リンクを作れず、サーバーが理由の文を返さなかったときの文。
 const CREATE_FAILED = 'リンクを作れませんでした。少ししてから、もう一度試してください。'
 
+// 「招待リンク」のまとまり（F-24・F-31）。
 function InviteSection({
   userId,
   workspaceId,
@@ -707,9 +707,8 @@ function InviteSection({
       return
     }
     const more = afterId !== undefined
+    // ほかの操作（「無効にする」）の結果の文は消さない（無効にできていないことに、気づけなくなる）。
     ask.begin(more)
-    setError(null)
-    setNotice('')
 
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
     const { clientKey, settled } = takeCreateKey(userId, sendingName, '')
@@ -758,11 +757,12 @@ function InviteSection({
             : prev,
         )
         // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
-        setNotice(
-          replayed
-            ? '前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。'
-            : 'リンクを作りました。',
-        )
+        // この知らせは、あとから届いた「無効にする」の結果で消えないように、「作る」の結果の所に出す。
+        if (replayed) {
+          ask.tell('前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。')
+        } else {
+          ask.tell('リンクを作りました。')
+        }
         reloadIfLoading()
         return
       }

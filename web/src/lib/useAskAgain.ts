@@ -21,6 +21,8 @@ export type AskAgain<E> = {
   notice: string
   error: string | null
   fail: (text: string) => void
+  // 前に作ったものが返った、などの知らせ。
+  tell: (text: string) => void
   // 送る前に呼ぶ。more は、「もう 1 つ作る」で送るか。
   begin: (more: boolean) => void
   // 「前に作っている」と断られた。確かめを出すか、出せないときは文だけを出す。
@@ -125,5 +127,5 @@ export function useAskAgain<E>(
     setNotice(text)
   }
 
-  return { asked, round, notice, error, fail: setError, begin, refused, close, closedByBox, clearResult }
+  return { asked, round, notice, error, fail: setError, tell: setNotice, begin, refused, close, closedByBox, clearResult }
 }

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
 import { useConfirmGroup } from '../lib/confirmGroup.ts'
+import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { focusAndReveal } from '../lib/focusFrame.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
@@ -257,7 +258,14 @@ function ConfirmPanel({
         className="secondary"
         aria-describedby={cancelDescribedBy}
         aria-disabled={busy}
-        onClick={() => close('cancel')}
+        onClick={(event) => {
+          if (!busy) {
+            // 閉じると、下の部品が「やめる」のあった所へ上がってくる。すばやく 2 回押した 2 回目を、そこへ当てない
+            // （ワークスペースを作る画面では「ログアウト」に当たり、確かめなしでログアウトした。L-105 のレビュー）。
+            ignoreRepeatedPressAt(event)
+          }
+          close('cancel')
+        }}
       >
         {cancelLabel}
       </button>

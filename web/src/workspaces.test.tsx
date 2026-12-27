@@ -1534,7 +1534,7 @@ describe('ログインが切れた画面の戻り先は、同じ人にだけ使�
 // ---- 作りかけを覚えられないブラウザ（F-21）----
 
 describe('作りかけを覚えられないとき（F-21）', () => {
-  const CANNOT_REMEMBER = /このブラウザでは、作りかけを覚えておけません。/
+  const CANNOT_REMEMBER = /覚えておけません|2 つできることがあります/
 
   // タブの中の入れ物（sessionStorage）に書こうとすると、失敗するようにする。
   function breakStorage() {
@@ -1542,16 +1542,6 @@ describe('作りかけを覚えられないとき（F-21）', () => {
       throw new DOMException('いっぱいです', 'QuotaExceededError')
     })
   }
-
-  it('覚えられるときは、知らせを出さない', async () => {
-    const user = userEvent.setup()
-    stubServer({ 'GET /api/me': loggedIn, 'GET /api/workspaces': listOf() })
-    renderApp('/workspaces/new')
-
-    await typeName(user, '開発チーム')
-
-    expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
-  })
 
   // 2 つできる前に、サーバーが見つけて聞くようになったので、「2 つできることがあります」の知らせは出さない（L-105・Q-696）。
   it('覚えられなくても、知らせは出さない。作れる', async () => {

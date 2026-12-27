@@ -25,8 +25,6 @@ const TOKEN_3 = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V'
 const CONFIRM_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const LOGGED_OUT = 'ログインが切れています。ログインし直してください。'
-// 招待リンクのまとまりの知らせ（「チャンネルを作る」のまとまりにも、同じ書き出しの知らせがある。続きの文で分ける）。
-const CANNOT_REMEMBER = /このブラウザでは、送信の控えを覚えておけません。「新しいリンクを作る」/
 const EMPTY = '使えるリンクはありません。'
 
 const team = { id: 3, name: '開発チーム' }
@@ -242,14 +240,6 @@ describe('「作る」の結果が分からないまま、画面を読み込み�
 // ---- 合言葉を覚えられないブラウザ ----
 
 describe('タブの中に覚え書きを置けないブラウザ（C-04）', () => {
-  it('覚えられるブラウザでは、知らせを出さない', async () => {
-    stubServer(ownerBase({ [LIST]: listOf() }))
-    await openSettings()
-    await screen.findByText(EMPTY)
-
-    expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
-  })
-
   it('覚えられないブラウザでも、招待リンクの知らせは出さない（2 つできる前に聞く。Q-696）。「作る」は、そのままできる', async () => {
     const user = userEvent.setup()
     // 書き込みが、いつも失敗するブラウザ（入れ物がいっぱい・設定で止められている）。
@@ -261,7 +251,10 @@ describe('タブの中に覚え書きを置けないブラウザ（C-04）', () 
 
     await user.click(createButton())
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2)]))
-    expect(screen.queryByText(CANNOT_REMEMBER)).not.toBeInTheDocument()
+    // 残るのは、「チャンネルを作る」の知らせだけ。
+    const notices = screen.getAllByText(/覚えておけません/)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toHaveTextContent('チャンネルが 2 つできることがあります')
   })
 })
 

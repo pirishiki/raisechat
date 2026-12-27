@@ -54,3 +54,42 @@ export function isPlainLeftClick(event: MouseEvent<HTMLElement>) {
 export function isRepeatedClick(event: MouseEvent<HTMLElement>) {
   return event.detail > 1
 }
+
+// 押した物が消えて、下の部品が同じ場所へ上がってくるとき（確かめの「やめる」など）に、続けて押した 2 回目を捨てる。
+// 押した場所から REPEAT_PX 以内を、REPEAT_MS より前に押したものを、1 回だけ捨てる。ほかの場所の押し・キーボードは受ける。
+// 上の isRepeatedClick だけにしないのは、指の 2 回目は、回数を数えないブラウザがあるため。
+// 場所のない押し（キーボード・読み上げる道具は、場所を 0,0 で送る）は、2 回目かどうかを場所で決められないので、見ない。
+const REPEAT_MS = 500
+const REPEAT_PX = 24
+
+export function ignoreRepeatedPressAt(event: { clientX: number; clientY: number; detail: number }): void {
+  const { clientX: x, clientY: y } = event
+  if (event.detail === 0 || (x === 0 && y === 0)) {
+    return
+  }
+  const isRepeat = (e: globalThis.MouseEvent) =>
+    e.detail !== 0 && Math.abs(e.clientX - x) <= REPEAT_PX && Math.abs(e.clientY - y) <= REPEAT_PX
+  // 押した瞬間に、下の部品へフォーカスが移らないように。
+  const onDown = (e: globalThis.MouseEvent) => {
+    if (isRepeat(e)) {
+      e.preventDefault()
+    }
+  }
+  const onClick = (e: globalThis.MouseEvent) => {
+    stop()
+    if (isRepeat(e)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+  const stop = () => {
+    clearTimeout(timer)
+    window.removeEventListener('mousedown', onDown, true)
+    window.removeEventListener('click', onClick, true)
+  }
+  const timer = setTimeout(stop, REPEAT_MS)
+  // 外を押して閉じる処理ではない：続けて押した 2 回目を、1 回だけ捨てるため。
+  window.addEventListener('mousedown', onDown, true)
+  // 外を押して閉じる処理ではない：続けて押した 2 回目を、1 回だけ捨てるため。
+  window.addEventListener('click', onClick, true)
+}

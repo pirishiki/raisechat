@@ -5,6 +5,7 @@ import { resetSending } from './lib/sending.ts'
 import { resetTabStore } from './lib/tabStore.ts'
 import { discardPending, hasUnsentMessages, writeMessageDraft } from './lib/messageDrafts.ts'
 import { realArmTime } from './test/armTime.ts'
+import { ARM_MS, setArmMsForTest } from './lib/useArmed.ts'
 import { WORKSPACES_CHANGED_EVENT } from './workspaces/changedEvent.ts'
 import { browserBack, browserPush as goTo, currentLocation, json, renderApp, returnToTab, simulateLogoutInOtherTab, stubServer, taro, type Handler } from './test/helpers.tsx'
 
@@ -107,10 +108,14 @@ function start(k: Kind, opts: { none?: boolean; over?: Record<string, Handler> }
     server,
     sent: () => server.calls.filter((c) => c.key === page.call).map((c) => c.body as Sent),
     answer: async (i: number, res: Response | null) => {
+      const wait = waits[i]
+      if (wait === undefined) {
+        throw new Error(`${i + 1} 本目の送信が、まだ来ていない`)
+      }
       if (res === null) {
-        waits[i]?.reject(new TypeError('Failed to fetch'))
+        wait.reject(new TypeError('Failed to fetch'))
       } else {
-        waits[i]?.resolve(res)
+        wait.resolve(res)
       }
       await settle()
     },
@@ -153,6 +158,7 @@ async function reach(user: User, s: S, state: State) {
     return
   }
   await pressMain(user, s)
+  await waitFor(() => expect(s.sent()).toHaveLength(1))
   if (state === 'A') {
     return
   }
@@ -684,6 +690,8 @@ for (const k of ['W', 'I'] as const) {
   })
   it(`${k}-x2`, async () => {
     // 出て 0.5 秒は、どのボタン（「やめる」のほか）も受けない（「作る」の 2 回押しが当たらないように）。
+    // PC が重くても、押す前に 0.5 秒がたってしまわないように、長くする。
+    setArmMsForTest(60_000)
     const user = userEvent.setup()
     const s = start(k)
     await open(s)
@@ -705,6 +713,7 @@ for (const k of ['W', 'I'] as const) {
   })
   it(`${k}：出て 0.5 秒より前の「やめる」では、閉じて、断りの文を残す（W-b5・I-b5）`, async () => {
     // 「作る」の 2 回押しの 2 回目が当たっても、黙って消えたように見えない。0.5 秒たってからの「やめる」では出さない。
+    setArmMsForTest(60_000) // PC が重くても、押す前に 0.5 秒がたってしまわないように。
     const user = userEvent.setup()
     const s = start(k)
     await open(s)
@@ -719,6 +728,7 @@ for (const k of ['W', 'I'] as const) {
     await answered
     noQuestion(s)
     expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'status')
+    setArmMsForTest(ARM_MS)
     await pressMain(user, s)
     await s.answer(1, again(k, 21))
     expect(screen.queryByText(s.page.notice)).toBeNull()
@@ -1083,6 +1093,65 @@ it('I-x31', async () => {
   expect(screen.getByText('リンクを無効にしました。')).toBeInTheDocument()
   expect(screen.getByText(s.page.notice)).toBeInTheDocument()
 })
+it('I：「無効にする」の結果で、「前に作ったリンクです。」が消えない', async () => {
+  const user = userEvent.setup()
+  let done: (r: Response) => void = () => undefined
+  const s = start('I', { over: { 'POST /api/workspaces/3/invites/21/revoke': () => new Promise<Response>((r) => (done = r)) } })
+  s.now.links = [21]
+  await reach(user, s, 'A')
+  await user.click(button('無効にする') as HTMLElement)
+  await arm()
+  const acts = screen.getAllByRole('button', { name: '無効にする' })
+  await user.click(acts[acts.length - 1])
+  await s.answer(0, made('I', 200))
+  expect(screen.getByText(/^前に作ったリンクです。/)).toBeInTheDocument()
+  await act(async () => done(new Response(null, { status: 204 })))
+  await settle()
+  expect(screen.getByText('リンクを無効にしました。')).toBeInTheDocument()
+  expect(screen.getByText(/^前に作ったリンクです。/)).toBeInTheDocument()
+})
+it('I：「作る」を押しても、「無効にできませんでした」の理由が消えない', async () => {
+  const user = userEvent.setup()
+  const s = start('I', { over: { 'POST /api/workspaces/3/invites/21/revoke': () => json(500, { code: 'internal', message: '' }) } })
+  s.now.links = [21]
+  await open(s)
+  await user.click(button('無効にする') as HTMLElement)
+  await arm()
+  const acts = screen.getAllByRole('button', { name: '無効にする' })
+  await user.click(acts[acts.length - 1])
+  await screen.findByText(/^無効にできませんでした。/)
+  await pressMain(user, s)
+  await s.answer(0, made('I'))
+  expect(screen.getByText(/^無効にできませんでした。/)).toBeInTheDocument()
+})
+for (const k of ['W', 'I'] as const) {
+  it(`${k}：「やめる」をすばやく 2 回押しても、2 回目は、上がってきた部品に当たらない`, async () => {
+    // jsdom は場所を持たないので、同じ場所の押しを、別のボタンへ送ってまねる。本物の場所は、ブラウザで見た。
+    const user = userEvent.setup()
+    const s = start(k)
+    await reach(user, s, 'Q')
+    const at = { clientX: 50, clientY: 400, detail: 1 }
+    fireEvent.click(button('やめる') as HTMLElement, at)
+    noQuestion(s)
+    fireEvent.click(mainButton(s) as HTMLElement, { ...at, clientX: 55, detail: 2 })
+    await settle()
+    expect(s.sent()).toHaveLength(1)
+    // 捨てるのは 1 回だけ。
+    fireEvent.click(mainButton(s) as HTMLElement, at)
+    await waitFor(() => expect(s.sent()).toHaveLength(2))
+    await s.answer(1, again(k, 21))
+    await arm()
+    // 離れた場所の押し・キーボードの押しは、すぐでも受ける。
+    for (const next of [{ clientX: 50, clientY: 200, detail: 1 }, { clientX: 0, clientY: 0, detail: 0 }]) {
+      const sent = s.sent().length
+      fireEvent.click(button('やめる') as HTMLElement, at)
+      fireEvent.click(mainButton(s) as HTMLElement, next)
+      await waitFor(() => expect(s.sent()).toHaveLength(sent + 1))
+      await s.answer(sent, again(k, 21))
+      await arm()
+    }
+  })
+}
 for (const [name, res, text] of [
   ['I-x32', () => again('I', 22), PAGE.I.notice],
   ['I-x33', () => null, PAGE.I.failed],
