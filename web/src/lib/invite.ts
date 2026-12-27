@@ -223,7 +223,7 @@ export const INVITE_CREATE_SETTLED_EVENT = 'raisechat:invite-create-settled'
 
 export type InviteCreateSettled = {
   workspaceId: number
-  // リンクが作られたか（はっきり断られたときは false）。
+  // 一覧を読み直すべきか：リンクが作られた・少し前に作ったリンクがあると分かった（L-105）ときに true。はっきり断られたときは false。
   created: boolean
 }
 

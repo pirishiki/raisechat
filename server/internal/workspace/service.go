@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -14,6 +15,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
+	"github.com/pirishiki/raisechat/server/internal/recent"
 )
 
 // ワークスペースの名前の、文字の数の上限（F-21）。
@@ -48,6 +50,19 @@ var ErrBadClientKey = errors.New("合言葉の形が違います")
 // 前のものを返すと開けない場所へ送ることになり、黙って新しく作ると「前のものを返す」という決まりとずれる。
 // 画面に知らせて、新しい合言葉でやり直してもらう。
 var ErrClientKeyUsed = errors.New("この合言葉は、もう使われています")
+
+// RecentSameError は、同じ人が、少し前に、同じ名前のワークスペースを作っていたとき（L-105・Q-695）。
+// 新しくは作っていない。画面は、本人に「もう 1 つ作りますか？」と聞く。
+type RecentSameError struct {
+	// Existing は、その中で一番新しいもの（番号が一番大きいもの）。
+	Existing Workspace
+	// GeneralConversationID は、その全員のチャンネルの番号（「作ったほうを開く」で開く）。
+	GeneralConversationID int64
+}
+
+func (e *RecentSameError) Error() string {
+	return fmt.Sprintf("少し前に、同じ名前のワークスペースを作っています: 番号 %d", e.Existing.ID)
+}
 
 // ValidationError は、入力が決まりに合わないとき。
 type ValidationError struct {
@@ -154,7 +169,15 @@ func (s *Service) step(name string) error {
 // 前に作ったものを返す（2 回押し・返事が届かなかったあとのやり直しで、2 つできないように。C-04）。
 //
 // 名前が決まりに合わないときは *ValidationError、合言葉の形が違うときは ErrBadClientKey を返す。
+// 少し前に同じ名前のものを作っていれば、作らずに *RecentSameError を返す（L-105）。
 func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey string) (Created, error) {
+	return s.CreateAfter(ctx, userID, rawName, clientKey, 0)
+}
+
+// CreateAfter は、「もう 1 つ作る」。afterID は、画面が本人に見せた、前に作ったものの番号（0 以下なら、見せていない）。
+// それより番号が大きい（あとからできた、本人がまだ見ていない）ものがあれば、もう一度 *RecentSameError を返す。
+// 「はい」だけを受け取ると、2 つのタブで「はい」を押したときに、本人が見ていないものが 2 つできる。
+func (s *Service) CreateAfter(ctx context.Context, userID int64, rawName, clientKey string, afterID int64) (Created, error) {
 	if !clientKeyPattern.MatchString(clientKey) {
 		return Created{}, ErrBadClientKey
 	}
@@ -172,12 +195,41 @@ func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey s
 	}
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
+	// 作る人の行に鍵をかける。同じ人の「作る」は、ここで 1 つずつ順に進む。
+	// 鍵がないと、同時に届いた 2 つが、2 つとも「前に作ったものはない」と見て、2 つできる。
+	// 鍵の強さと順（一番先に取る）は、プロフィールの保存・添付と同じ（DB 設計書の 5）。
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
+		return Created{}, fmt.Errorf("作る人の行に鍵をかけられません: %w", err)
+	}
+
+	// 先に、同じ合言葉を見る。前に届いた送信のやり直しなら、「少し前に作っています」と聞かずに、前のものを返す。
+	var sent bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM workspaces WHERE created_by = $1 AND client_key = $2)`,
+		userID, clientKey).Scan(&sent); err != nil {
+		return Created{}, fmt.Errorf("前に届いた送信を調べられません: %w", err)
+	}
+	if sent {
+		return s.replay(ctx, tx, userID, clientKey)
+	}
+
+	at, err := recent.Now(ctx, tx)
+	if err != nil {
+		return Created{}, err
+	}
+	if err := findRecentSame(ctx, tx, userID, name, afterID, at); err != nil {
+		return Created{}, err
+	}
+
 	created := Created{Workspace: Workspace{Name: name}}
 	// 同じ人の同じ合言葉がもうあれば、何も入れない（DO NOTHING）。そのときは 1 行も返らない。
-	// 先に「あるか」を調べる作りにすると、同じ送信が同時に 2 つ届いたときに、2 つとも「ない」と見てしまう。
-	// DB の重なり禁止に任せると、あとから届いたほうは、先のものが入り終わる（か、取り消される）のをここで待つ（D-03）。
+	// 上の鍵があるので、ふだんはここで重ならない。新しい版に入れかえている数分の間だけ、
+	// 鍵を取らない前の版のサーバーが、同じ合言葉を同時に入れることがある。そのために残す（D-03）。
+	//
+	// 作った日時は、now()（まとまりを始めた時刻）ではなく、鍵を取ったあとの時刻にする。
+	// 鍵を待っていた分だけ古く書くと、次に「少し前か」を数えるときに、10 分より早く外れる。
 	err = tx.QueryRow(ctx,
-		`INSERT INTO workspaces (name, owner_id, created_by, client_key) VALUES ($1, $2, $2, $3)
+		`INSERT INTO workspaces (name, owner_id, created_by, client_key, created_at) VALUES ($1, $2, $2, $3, clock_timestamp())
 		 ON CONFLICT (created_by, client_key) DO NOTHING
 		 RETURNING id`,
 		name, userID, clientKey).Scan(&created.Workspace.ID)
@@ -226,6 +278,29 @@ func (s *Service) Create(ctx context.Context, userID int64, rawName, clientKey s
 		return Created{}, fmt.Errorf("ワークスペースを確定できません: %w", err)
 	}
 	return created, nil
+}
+
+// findRecentSame は、同じ人が at から見て少し前に作った、同じ名前のワークスペースがあれば、*RecentSameError を返す。
+// 見るのは、afterID より番号が大きく、今もメンバーとして入っているものだけ（やめたものは、開けない）。
+// 名前は、整えたあとの形どうしで比べる（大文字と小文字は、別の名前）。
+func findRecentSame(ctx context.Context, tx pgx.Tx, userID int64, name string, afterID int64, at time.Time) error {
+	var same RecentSameError
+	err := tx.QueryRow(ctx,
+		`SELECT w.id, w.name, c.id
+		   FROM workspaces w
+		   JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = w.created_by AND m.status = 'active'
+		   JOIN conversations c ON c.workspace_id = w.id AND c.is_general
+		  WHERE w.created_by = $1 AND w.name = $2 AND w.id > $3 AND w.created_at >= $4
+		  ORDER BY w.id DESC
+		  LIMIT 1`,
+		userID, name, afterID, recent.Since(at)).Scan(&same.Existing.ID, &same.Existing.Name, &same.GeneralConversationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("少し前に作ったワークスペースを調べられません: %w", err)
+	}
+	return &same
 }
 
 // replay は、同じ合言葉で前に作ったワークスペースを読んで返す。

@@ -280,7 +280,7 @@ func openCompareWalk(t *testing.T, seed uint64) map[string]int {
 		{"リンクで入る・入り直す", func() error {
 			// 使ったリンクは無効にする。残すと、使えるリンクの上限（10 個）に当たり、途中からだれも入り直せなくなる。
 			// リンク作りと無効化は必ずできるはずなので、断られたらテストを落とす。
-			c, err := w.inv.Create(ctx, owner(), w.wid, newKey(t))
+			c, err := w.inv.CreateAfter(ctx, owner(), w.wid, newKey(t), another)
 			if err != nil {
 				t.Fatalf("リンクを作れない: %v", err)
 			}

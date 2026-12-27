@@ -1,5 +1,7 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
+import { useConfirmGroup } from '../lib/confirmGroup.ts'
+import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { focusAndReveal } from '../lib/focusFrame.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
@@ -17,7 +19,8 @@ import { ModalLayer } from './ModalLayer.tsx'
 //   ボタンが戻るまでの間、フォーカスがどこにもなくなる（機械の検査 rules.test.ts が「あとで」の focus() を落とす）。
 //   中の確かめの枠は、開くたびに作り直す（0.5 秒は、開いた時から数え直す）。
 
-export type ConfirmCloseReason = 'cancel' | 'escape' | 'move'
+// 'other'＝同じ画面で「作る」を押したので閉じる（lib/confirmGroup.ts。S-04・S-07 だけ）。フォーカスは動かさない。
+export type ConfirmCloseReason = 'cancel' | 'escape' | 'move' | 'other'
 
 type Props = {
   // 開いているか（使う側が持つ）。
@@ -29,12 +32,15 @@ type Props = {
   busyLabel?: string
   // 「やめる」（S-08 の「やめる」だけは「キャンセル」。Q-89）。
   cancelLabel?: string
-  actKind?: 'danger' | 'primary'
+  actKind?: 'danger' | 'primary' | 'secondary'
+  // 一番前に置く、もう 1 つのボタン（「作ったほうを開く」）。目立つ色。受けない間の決まりは、上のボタンと同じ。
+  leadAction?: { label: string; onAct: () => void }
   // 返事を待っている間（使う側が持つ）。
   busy?: boolean
   onAct: () => void
   // 閉じる（使う側が open を false にする）。reason が 'move' のときは、返事を待つ間でも閉じる。
-  onClose: (reason: ConfirmCloseReason) => void
+  // early：開いてから 0.5 秒たつ前に閉じたか（開く前に押したつもりの 2 回目が、「やめる」に当たったかもしれない）。
+  onClose: (reason: ConfirmCloseReason, early: boolean) => void
   // やめる・Esc のあとに、フォーカスを戻す先（開いたボタン）。必ず渡す（渡し忘れは型で止める。Q-331 ④）。
   // 閉じた書き直しのあとに呼ぶ（そのとき画面にあるものを返す）。
   returnFocus: () => HTMLElement | null
@@ -100,11 +106,11 @@ export function ConfirmBox({ open, returnFocus, onClose, onMoveFocusLost, ...res
   return (
     <ConfirmPanel
       {...rest}
-      onClose={(reason, focusInside) => {
+      onClose={(reason, focusInside, early) => {
         // 画面ごと移ったときは、開いたボタンへは戻さない（移った先の画面のフォーカスを奪わない）。
         // ただし中にフォーカスがあったら、閉じたあとに行き場がなくなっていないかを見る（Q-335）。
-        returnPendingRef.current = reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
-        onClose(reason)
+        returnPendingRef.current = reason === 'other' ? null : reason !== 'move' ? 'return' : focusInside ? 'rescue' : null
+        onClose(reason, early)
       }}
     />
   )
@@ -117,6 +123,7 @@ function ConfirmPanel({
   busyLabel,
   cancelLabel = 'やめる',
   actKind = 'danger',
+  leadAction,
   busy = false,
   onAct,
   onClose,
@@ -130,7 +137,7 @@ function ConfirmPanel({
   detail,
 }: Omit<Props, 'open' | 'returnFocus' | 'onClose' | 'onMoveFocusLost'> & {
   // focusInside：閉じる時に、フォーカスがこの枠の中にあったか。
-  onClose: (reason: ConfirmCloseReason, focusInside: boolean) => void
+  onClose: (reason: ConfirmCloseReason, focusInside: boolean, early: boolean) => void
 }) {
   const { armed, isArmed } = useArmed()
   const questionRef = useRef<HTMLHeadingElement & HTMLParagraphElement>(null)
@@ -144,7 +151,18 @@ function ConfirmPanel({
   useInertOutside(rootRef, form === 'dialog')
 
   // 画面ごと移ったら閉じる（返事を待つ間でも）。
-  useCloseOnMove(() => onClose('move', focusInside()))
+  useCloseOnMove(() => onClose('move', focusInside(), !isArmed()))
+
+  // 同じ画面の「もう 1 つ作りますか？」に、開いていることを伝える（入れ物を置いた画面だけ。lib/confirmGroup.ts）。
+  const group = useConfirmGroup()
+  const entryRef = useRef({ busy, onClose })
+  useLayoutEffect(() => {
+    entryRef.current = { busy, onClose }
+  })
+  useLayoutEffect(
+    () => group?.join({ isBusy: () => entryRef.current.busy, close: () => entryRef.current.onClose('other', false, false) }),
+    [group],
+  )
 
   // 開いたら、フォーカスを問いの文（または「やめる」）へ。開いた時に 1 回だけなので、開いた時の値を覚えて使う。
   const initialFocusRef = useRef(initialFocus)
@@ -162,7 +180,7 @@ function ConfirmPanel({
       // 返事を待っている間は、やめられない（もう送っている）。
       return
     }
-    onClose(reason, focusInside())
+    onClose(reason, focusInside(), !isArmed())
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -189,13 +207,15 @@ function ConfirmPanel({
     actedRef.current = false
   })
 
-  function pressAct() {
+  function pressAct(event: MouseEvent<HTMLElement>, act: () => void) {
     // 開いて 0.5 秒未満・返事を待つ間・押したすぐあと（2 回押し）は受けない。
     if (!isArmed() || busy || actedRef.current) {
       return
     }
     actedRef.current = true
-    onAct()
+    // すぐ失敗して閉じると（通信が切れている、など）、2 回目が、上がってきた部品に当たる。「やめる」と同じに捨てる。
+    ignoreRepeatedPressAt(event)
+    act()
   }
 
   // 窓の形のとき、Tab で窓の外（後ろの画面）へ出ないようにする。中の押せるものの最初と最後で折り返す。
@@ -220,12 +240,17 @@ function ConfirmPanel({
   const buttons = (
     <>
       {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
+      {leadAction !== undefined && (
+        <button type="button" className="primary" aria-disabled={busy || !armed} onClick={(event) => pressAct(event, leadAction.onAct)}>
+          {leadAction.label}
+        </button>
+      )}
       <button
         type="button"
         className={actKind}
         aria-describedby={actDescribedBy}
         aria-disabled={busy || !armed}
-        onClick={pressAct}
+        onClick={(event) => pressAct(event, onAct)}
       >
         {busy && busyLabel !== undefined ? busyLabel : actLabel}
       </button>
@@ -235,7 +260,14 @@ function ConfirmPanel({
         className="secondary"
         aria-describedby={cancelDescribedBy}
         aria-disabled={busy}
-        onClick={() => close('cancel')}
+        onClick={(event) => {
+          if (!busy) {
+            // 閉じると、下の部品が「やめる」のあった所へ上がってくる。すばやく 2 回押した 2 回目を、そこへ当てない
+            // （ワークスペースを作る画面では「ログアウト」に当たり、確かめなしでログアウトした。L-105 のレビュー）。
+            ignoreRepeatedPressAt(event)
+          }
+          close('cancel')
+        }}
       >
         {cancelLabel}
       </button>
@@ -255,6 +287,10 @@ function ConfirmPanel({
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               e.preventDefault()
+              if (!busy) {
+                // 幕を続けて 2 回押した 2 回目を、後ろの画面の部品に当てない（「やめる」と同じ）。
+                ignoreRepeatedPressAt(e)
+              }
               close('cancel')
             }
           }}

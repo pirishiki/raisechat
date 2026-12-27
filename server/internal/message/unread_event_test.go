@@ -928,7 +928,7 @@ func unreadEvEvents() []unreadEvEvent {
 			}
 		}},
 		{"E15", func(t *testing.T, s *unreadEvSt) {
-			c, err := s.e.ws.Create(context.Background(), s.v, "自分の新しいもの", tKey())
+			c, err := s.e.ws.CreateAfter(context.Background(), s.v, "自分の新しいもの", tKey(), another)
 			convViewerMust(t, "作る", err)
 			s.want[c.Workspace.ID] = map[int64]*unreadEvEnt{}
 			s.check(t, "ワークスペースを作る")

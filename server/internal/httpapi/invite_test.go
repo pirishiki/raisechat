@@ -92,10 +92,10 @@ func (e ivEnv) create(t *testing.T, c *http.Cookie, key string) *httptest.Respon
 	return call(t, e.h, http.MethodPost, ivInvitesPath(e.wid), map[string]string{"client_key": key}, c, nil)
 }
 
-// mustCreate は、新しく作れた（201）ことまで確かめて、返ったリンクを返す。
+// mustCreate は、（少し前に作っていても、もう 1 つ）新しく作れた（201）ことまで確かめて、返ったリンクを返す。
 func (e ivEnv) mustCreate(t *testing.T) ivJSON {
 	t.Helper()
-	rec := e.create(t, e.owner, wsKey(t))
+	rec := call(t, e.h, http.MethodPost, ivInvitesPath(e.wid), map[string]any{"client_key": wsKey(t), "after_id": wsAnother}, e.owner, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("リンクを作るのステータス = %d（中身: %s）", rec.Code, rec.Body.String())
 	}

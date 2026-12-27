@@ -34,6 +34,8 @@ const TOKEN_3 = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V'
 
 const CONFIRM_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
 const SEND_FAILED = '送れませんでした。通信を確かめて、もう一度押してください。'
+// 「新しいリンクを作る」だけは、近くの「無効にする」と取りちがえないように、押すボタンの名前を入れる（L-105）。
+const CREATE_SEND_FAILED = '送れませんでした。通信を確かめて、もう一度「新しいリンクを作る」を押してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const LIMIT_MESSAGE = '使えるリンクは 10 個までです。古いものを無効にしてください'
@@ -462,7 +464,7 @@ describe('「新しいリンクを作る」の 2 回押しと合言葉（C-04）
     const keys = () => server.calls.filter((c) => c.key === CREATE).map((c) => (c.body as { client_key: string }).client_key)
 
     await user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(SEND_FAILED)
+    expect(await screen.findByRole('alert')).toHaveTextContent(CREATE_SEND_FAILED)
     expect(screen.getByRole('button', { name: '新しいリンクを作る' })).toBeEnabled()
     expect(linkInputs()).toHaveLength(0)
 
@@ -749,7 +751,7 @@ describe('通信が届かないとき（C-07）', () => {
 
     await user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(SEND_FAILED)
+    expect(await screen.findByRole('alert')).toHaveTextContent(CREATE_SEND_FAILED)
     expect(linkValues()).toEqual([urlOf(TOKEN_1)])
     await user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2), urlOf(TOKEN_1)]))

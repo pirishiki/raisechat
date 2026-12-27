@@ -1,4 +1,4 @@
-import { isReplayed, request, type ApiResult } from './client.ts'
+import { isReplayed, request, type ApiError, type ApiResult } from './client.ts'
 
 // ワークスペース。
 export type Workspace = {
@@ -209,8 +209,11 @@ export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<
 }
 
 // ワークスペースを作る（F-21）。clientKey は、同じ送信が 2 回届いても 1 つしか作らないための合言葉。
-export async function createWorkspace(name: string, clientKey: string): Promise<ApiResult<CreatedWorkspace>> {
-  const result = await request<unknown>('POST', '/api/workspaces', { name, client_key: clientKey })
+// afterId は、「もう 1 つ作る」のときだけ渡す：本人に見せた、前に作ったものの番号（L-105）。
+// 少し前に同じ名前のものを作っていれば、code が recent_same の失敗が返る（recentWorkspaceOf で中身を読む）。
+export async function createWorkspace(name: string, clientKey: string, afterId?: number): Promise<ApiResult<CreatedWorkspace>> {
+  // afterId がないときは項目ごと省かれる（JSON にすると undefined は消える）。
+  const result = await request<unknown>('POST', '/api/workspaces', { name, client_key: clientKey, after_id: afterId })
   return convertResult(result, (data) => {
     if (!isRecord(data) || !isId(data.general_conversation_id)) {
       return null
@@ -221,4 +224,20 @@ export async function createWorkspace(name: string, clientKey: string): Promise<
     }
     return { workspace, generalConversationId: data.general_conversation_id, replayed: isReplayed(result) }
   })
+}
+
+// 少し前に作っていた、同じ名前のワークスペース。
+export type RecentWorkspace = Workspace & { generalConversationId: number }
+
+// 「少し前に作っています」（recent_same）の断りから、前に作ったものを読む。ほかの失敗・中身が読めないときは null。
+export function recentWorkspaceOf(error: ApiError): RecentWorkspace | null {
+  if (error.kind !== 'http' || error.code !== 'recent_same') {
+    return null
+  }
+  const existing = error.raw?.existing
+  const workspace = toWorkspace(existing)
+  if (workspace === null || !isRecord(existing) || !isId(existing.general_conversation_id)) {
+    return null
+  }
+  return { ...workspace, generalConversationId: existing.general_conversation_id }
 }
