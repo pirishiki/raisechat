@@ -3,7 +3,8 @@ import type { Reaction } from '../api/messages.ts'
 import { reactorsText } from '../lib/reactions.ts'
 
 // 「誰が付けたか」の札（機能定義書の F-17、画面設計書の「4.10 長押し」）。並びのすぐ上に出す（置き場は index.css の .reaction-tip-box）。
-// 出す・消すは CSS だけ（乗せた・キーボードで止まった・長押しの印）。ここは、上のすき間に入るだけの名前を書く（Q-710）。
+// 出す・消すは CSS だけ（乗せた・キーボードで止まった・長押しの印のうち、最後に使ったものの分。<html> の data-tip-by＝lib/tipInput.ts）。
+// ここは、上のすき間に入るだけの名前を書く（Q-710）。
 // 札の中の文は React に書かせず、ここだけが書く（計りながら書きかえるため）。読み上げの説明は、別に全部の文を置く。
 
 // 並びとのすき間。
