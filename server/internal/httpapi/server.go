@@ -14,6 +14,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/userlimit"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
 
@@ -43,6 +44,10 @@ type Options struct {
 	// searchWindowForTest は、テストだけで使う（本番では nil）。検索・読み直しの時間の枠を、SearchTimeout の
 	// context.WithTimeout の代わりに作る（message.SearchWindow。枠を本物の時間を待たずに切るため。要件定義書の Q-550）。
 	searchWindowForTest message.SearchWindow
+	// UserLimitsOff が true なら、人ごとの回数と線の本数の上限を外す（測る道具だけが使う。機能定義書の 2.6）。
+	UserLimitsOff bool
+	// userLimitClockForTest は、テストだけで使う（本番では nil）。回数を数える時計（作った時からたった長さ）を差し替える。
+	userLimitClockForTest func() time.Duration
 }
 
 // withDefaults は、書かなかった（0 以下の）長さに、決まりの長さを入れて返す。
@@ -71,6 +76,15 @@ const healthTimeout = 2 * time.Second
 func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspace.Service, messageService *message.Service, inviteService *invite.Service, channelService *channel.Service, hub *realtime.Hub, opts Options) http.Handler {
 	opts = opts.withDefaults()
 	a := &authHandlers{service: authService, cookieSecure: opts.CookieSecure, hub: hub}
+	if opts.UserLimitsOff {
+		hub.LiftUserLimit()
+	} else {
+		clock := opts.userLimitClockForTest
+		if clock == nil {
+			clock = userlimit.Clock()
+		}
+		a.limits = userlimit.New(userLimitRules, clock)
+	}
 	ws := &workspaceHandlers{auth: a, service: workspaceService}
 	rt := &realtimeHandlers{
 		auth:                 a,

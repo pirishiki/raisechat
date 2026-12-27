@@ -523,7 +523,8 @@ export function ProfileSection({
       } else if (FINAL_UPLOAD_CODES.has(err.code)) {
         setUpload({ status: 'failed', message: err.message !== '' ? err.message : TEXT.unsupported, retry: null })
       } else {
-        setUpload({ status: 'failed', message: actionErrorMessage(err, TEXT.upServer), retry: null })
+        // 短い時間に選びすぎた（429。機能定義書の 2.6）ときは、待てば通るので「もう一度」も出す。
+        setUpload({ status: 'failed', message: actionErrorMessage(err, TEXT.upServer), retry: err.status === 429 ? file : null })
       }
     })
   }

@@ -49,6 +49,11 @@ const (
 	readHeaderWait = 10 * time.Second
 )
 
+// handlerOptions は、読んだ設定のうち、受け口に渡すもの。
+func handlerOptions(cfg config.Config) httpapi.Options {
+	return httpapi.Options{CookieSecure: cfg.CookieSecure, UserLimitsOff: cfg.UserLimitsOff}
+}
+
 func main() {
 	if err := run(); err != nil {
 		reqctx.LogFailure(context.Background(), slog.LevelError, "サーバーを止めます", err)
@@ -127,10 +132,13 @@ func run() error {
 
 	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。
 	hub := realtime.NewHub()
+	if cfg.UserLimitsOff {
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "人ごとの操作の回数と線の本数の上限を外して動かします", errors.New("USER_LIMITS=off"))
+	}
 
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), messageService, invite.NewService(pool), channel.NewService(pool), hub, httpapi.Options{CookieSecure: cfg.CookieSecure}),
+		Handler: httpapi.NewHandler(pool, authService, workspace.NewService(pool), messageService, invite.NewService(pool), channel.NewService(pool), hub, handlerOptions(cfg)),
 		// 相手がヘッダーをいつまでも送り終えないとき、つなぎを持ち続けないようにする。
 		ReadHeaderTimeout: readHeaderWait,
 		// net/http が自分で書く記録（パニック・接続の失敗）から、相手の IP アドレスを伏せる（Q-375）。

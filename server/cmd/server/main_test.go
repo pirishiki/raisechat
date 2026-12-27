@@ -3,7 +3,21 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/config"
 )
+
+// 読んだ設定が、受け口に渡っているか（つなぎ忘れると、測るときに上限が外れない・本番の Cookie の印が付かない）。
+func TestHandlerOptions(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		if o := handlerOptions(config.Config{CookieSecure: on}); o.CookieSecure != on || o.UserLimitsOff {
+			t.Errorf("CookieSecure = %v のとき %+v", on, o)
+		}
+		if o := handlerOptions(config.Config{UserLimitsOff: on}); o.UserLimitsOff != on || o.CookieSecure {
+			t.Errorf("UserLimitsOff = %v のとき %+v", on, o)
+		}
+	}
+}
 
 // サーバーを止めるときに待つ長さが、決まり（DB 設計書 3.1「サーバーを止めるときの順番」の 2・3、
 // 「添付の片づけ」の 25 秒、機能定義書の 2.1「サーバーを止めるとき」の 5 秒）と同じかを、数として確かめる。

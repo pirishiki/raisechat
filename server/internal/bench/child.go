@@ -33,7 +33,7 @@ type ServerOptions struct {
 // ProductEnvNames は、製品のコードが os.Getenv で読む環境変数の名前の全部。
 // 子のサーバーに渡す前に、シェルから受け継いだ分から消す（TestProductEnvNamesMatchCode がコードとそろっているかを見る）。
 var ProductEnvNames = []string{
-	"DATABASE_URL", "REDIS_URL", "LISTEN_ADDR", "COOKIE_SECURE",
+	"DATABASE_URL", "REDIS_URL", "LISTEN_ADDR", "COOKIE_SECURE", "USER_LIMITS",
 	"STORAGE_ENDPOINT", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY", "STORAGE_BUCKET",
 	"RAISECHAT_SQLWATCH_LOG",
 	// テストの部品（testdb・testredis）が読む。製品のサーバーは使わないが、同じく渡さない。
@@ -98,6 +98,8 @@ func serverEnv(base []string, o ServerOptions, dbURL string) []string {
 		"REDIS_URL="+o.RedisURL,
 		"LISTEN_ADDR="+o.Listen,
 		"COOKIE_SECURE=false",
+		// 測るときは、1 人の札でたくさん打ち、たくさんつなぐ。上限に当たると、断る速さを測ってしまう。
+		"USER_LIMITS=off",
 		"GOMAXPROCS="+strconv.Itoa(o.Procs),
 		"STORAGE_ENDPOINT="+BenchStorageEndpoint,
 		"STORAGE_ACCESS_KEY=raisechat-local",

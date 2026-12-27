@@ -1,6 +1,6 @@
 // 画面のテストで「画面に出ているか」などを確かめる言い方（toBeInTheDocument など）を足す。
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
 import { setArmMsForTest } from '../lib/useArmed.ts'
@@ -29,6 +29,11 @@ import { installFrameSize, removeFrameSize } from './frameSize.ts'
 // （本物のブラウザーではフォーカスが body に落ちる）を、テストが見つけられない（PR #40 の差分レビューの指摘）。
 // テストの間ずっと、窓の後ろが止まっているか・閉じたあとに inert が残っていないかも見張る（中身は inertWatch.ts）。
 installInertRules()
+
+// 画面に出るのを待つ長さ（waitFor・findBy）の見切り。標準の 1 秒だと、PC が重くて最初の表示が 1 秒をこえた時に、正しい画面でも落ちる
+// （2026-12-28 に全テストの中で 1 本落ちた）。出たらすぐ先へ進むので、テストは遅くならない。
+// テスト 1 本の見切り（5 秒）より短くして、出なかった時に「何が見つからないか」の理由が残るようにする。
+configure({ asyncUtilTimeout: 4000 })
 
 // 本物のブラウザーと同じく、マウス・指の click に、押したものの種類（pointerType）を入れる（中身は clickPointerType.ts。L-144）。
 installClickPointerType()

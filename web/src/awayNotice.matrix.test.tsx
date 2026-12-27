@@ -3112,3 +3112,70 @@ describe('あとに回した「付ける」の表', () => {
     await waitFor(() => expect(s.count(ADD5)).toBe(1))
   })
 })
+
+// ---- 操作の回数の上限（docs/matrix-user-limits.md の P17〜P22・P27・P29〜P33）----
+// 断り（429）の扱いを変えていない操作も、全部、理由が出て、もう一度押せて、同じ合言葉で送る。操作の表（OPS）をそのまま使う。
+
+describe('操作の表：回数の断り（429）', () => {
+  const LIMIT = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
+  const refused = () => json(429, { code: 'rate_limited', message: LIMIT, retry_after_seconds: 1 })
+  const press = (name: string | RegExp) => async (r: Run) => r.s.user.click(await screen.findByRole('button', { name }))
+  // 断りのあと、入力や窓が残っている操作は、ボタンだけをもう一度押す。ほかは最初から押し直す。
+  const AGAIN: Record<string, (r: Run) => Promise<void>> = {
+    メッセージの編集: press('保存'),
+    チャンネルに招待: press('招待する'),
+    'DM を始める': async (r) => r.s.user.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /佐藤 三郎/ })),
+    チャンネルを作る: press('作る'),
+    ワークスペースを作る: press('作る'),
+    プロフィールの保存: press('保存する'),
+    // 確かめの行は、断られても開いたまま残る。決めるほうを、もう一度押す。
+    チャンネルの削除: (r) => pressConfirmOk(r.s, /を削除しますか？/),
+    招待リンクを無効にする: (r) => pressConfirmOk(r.s, 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'),
+    退出させる: (r) => pressConfirmOk(r.s, '鈴木 次郎さんを退出させますか？'),
+    オーナーを譲る: (r) => pressConfirmOk(r.s, '鈴木 次郎さんにオーナーを譲りますか？ あなたはオーナーではなくなります'),
+    ワークスペースをやめる: (r) => pressConfirmOk(r.s, 'デザイン をやめますか？ 入っていたチャンネルから外れます。また入るには、招待リンクが要ります。', 'キャンセル'),
+  }
+  // 断りのあとも残る入力。
+  const KEPT: Record<string, string[]> = {
+    メッセージの編集: ['直した文'],
+    チャンネルを作る: ['planning'],
+    ワークスペースを作る: ['テスト工房'],
+    プロフィールの保存: ['山田 新太郎'],
+  }
+  // ログイン・登録・ログアウトは、人ごとの上限で数えない。招待リンクの無効も数えないが、ほかと同じ扱いになることを一緒に見る。
+  const counted = OPS.filter((o) => !['ログイン', '登録', 'ログアウト'].includes(o.name))
+
+  it('429 を当てる操作は 18 個（表がやせたら気づく）', () => expect(counted).toHaveLength(18))
+
+  for (const op of counted) {
+    it(`回数の断り：${op.name}：理由が出て、入力が残り、もう一度押すと同じ合言葉で送る`, async () => {
+      const r = await op.make(false)
+      const keys: unknown[] = []
+      let limited = true
+      r.s.on(r.key, (body) => {
+        keys.push((body as { client_key?: string } | undefined)?.client_key)
+        return limited ? refused() : r.ok()
+      })
+      await r.start()
+      expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
+      expect(frameOf()).toBeNull()
+      for (const text of KEPT[op.name] ?? []) {
+        expect(screen.getByDisplayValue(text)).toBeInTheDocument()
+      }
+      limited = false
+      await (AGAIN[op.name] ?? (() => r.start()))(r)
+      await waitFor(() => expect(r.s.count(r.key)).toBe(2))
+      expect(keys[1]).toBe(keys[0])
+      await waitFor(() => expect(screen.queryByText(new RegExp(LIMIT))).toBeNull())
+    })
+
+    if (op.name !== 'プロフィールの保存') {
+      it(`回数の断り：${op.name}：待つ間に離れたら、枠に「操作の文＋理由」`, async () => {
+        const r = await op.make(false)
+        await startAndLeave(r)
+        await reply(r.p, refused())
+        await expectTexts([r.text(LIMIT)])
+      })
+    }
+  }
+})

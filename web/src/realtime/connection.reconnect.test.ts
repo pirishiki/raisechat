@@ -45,6 +45,23 @@ describe('hello と resync の印', () => {
     again()
     expect(got).toEqual([PLAIN, MARKED])
   })
+  // タブが多すぎて断られていた間（4429。docs/matrix-user-limits.md の N2・d2/B3）も、知らせは届いていない。
+  it('最初から 4429 で断られたあとの hello：付く/N2', () => {
+    const got = start()
+    lastSocket().serverClose(4429)
+    again()
+    expect(got).toEqual([MARKED])
+  })
+  it('切れて、4429 で断られたあとの hello：付く/d2/B3', () => {
+    const got = start()
+    lastSocket().serverHello()
+    lastSocket().serverClose(1006)
+    vi.advanceTimersByTime(1000)
+    lastSocket().serverClose(4429)
+    vi.advanceTimersByTime(1000) // 2 回目の待ちは長いので、2 回に分けて進める
+    again()
+    expect(got).toEqual([PLAIN, MARKED])
+  })
   it('25 秒の無音のあとの hello：付く/B8', () => {
     const got = start()
     lastSocket().serverHello()

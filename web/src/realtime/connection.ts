@@ -77,7 +77,8 @@ function parseNotifyContent(v: unknown): NotifyContent | null {
 //   connecting：最初につないでいる途中（帯は出さない）
 //   open：つながっている
 //   reconnecting：切れて、つなぎ直している（黄色い帯を出す）
-export type RealtimeStatus = 'connecting' | 'open' | 'reconnecting'
+//   tooMany：同じ人のタブが多すぎて断られた。つなぎ直しは続ける（ほかのタブを閉じれば、つながる）。帯の文だけが違う
+export type RealtimeStatus = 'connecting' | 'open' | 'reconnecting' | 'tooMany'
 
 // つなぎ直すまでに待つ長さの目安。失敗が続くたびに、次の段へ進む（最後の段が上限）。
 // すぐに何度もつなぎに行くと、サーバーが立ち上がり直した瞬間に、全員が一度に押し寄せる。
@@ -91,6 +92,7 @@ export const SILENCE_TIMEOUT_MS = 25_000
 // サーバーが線を閉じるときの番号（サーバーの httpapi/realtime.go と同じ）。
 const CLOSE_UNAUTHENTICATED = 4401 // ログインしていない・ログアウトした
 const CLOSE_USER_CHANGED = 4409 // ログインしている人が、この画面の人と違う（C-11）
+const CLOSE_TOO_MANY = 4429 // 同じ人の線が多すぎる（1 人 30 本まで）
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -222,12 +224,12 @@ export function startRealtime(
     clearSilenceTimer()
   }
 
-  // 少し待ってから、つなぎ直す。
-  function scheduleReconnect() {
+  // 少し待ってから、つなぎ直す。待っている間の状態は next（切れた・タブが多すぎる）。
+  function scheduleReconnect(next: 'reconnecting' | 'tooMany' = 'reconnecting') {
     if (stopped || reconnectTimer !== null) {
       return
     }
-    setStatus('reconnecting')
+    setStatus(next)
     const base = RECONNECT_STEPS_MS[Math.min(failures, RECONNECT_STEPS_MS.length - 1)]
     failures += 1
     // 目安の 50〜100% の間で、毎回ばらつかせる（全員が同じ瞬間につなぎに来ないように）。
@@ -286,7 +288,8 @@ export function startRealtime(
         failures = 0
         armSilenceTimer(ws, SILENCE_TIMEOUT_MS)
         // 状態を「つながっている」に変える前に見る（変えたあとでは、つなぎ直しかどうかが分からない）。
-        const reconnected = status === 'reconnecting'
+        // タブが多すぎて断られていた間も、知らせは届いていないので、つなぎ直しに入れる。
+        const reconnected = status === 'reconnecting' || status === 'tooMany'
         setStatus('open')
         handlers.onEvent(reconnected ? { type: 'resync', reconnected: true } : { type: 'resync' })
         return
@@ -314,7 +317,7 @@ export function startRealtime(
         // 外側がこの線ごと作り直す。変わっていなければ、下のつなぎ直しで元に戻る。
         window.dispatchEvent(new Event(UNAUTHENTICATED_EVENT))
       }
-      scheduleReconnect()
+      scheduleReconnect(close.code === CLOSE_TOO_MANY ? 'tooMany' : 'reconnecting')
     }
     // 失敗の合図（error）のあとには、必ず「閉じた」（close）が届く。つなぎ直しは、そちらで行う。
     ws.onerror = () => {}

@@ -748,7 +748,7 @@ func TestSearchRefreshR06BadIDs(t *testing.T) {
 
 // R06（100 個の本物）：100 個とも読めるメッセージのとき、100 件が送った順で返る。101 個目を足すと断る。
 func TestSearchRefreshR06HundredReal(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	o := e.ownerP()
 	v := e.newPerson(t, "active")
 	tok := srchTok(t)

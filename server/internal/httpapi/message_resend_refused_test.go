@@ -90,7 +90,7 @@ func lateArrive(t *testing.T, e memEnv, p memP, conv int64, body map[string]any)
 
 // 出て行き方 × 届いたか × 場所。
 func TestResendRefusedMark(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	other := e.newPerson(t, "active")
 	type way struct {
 		name   string

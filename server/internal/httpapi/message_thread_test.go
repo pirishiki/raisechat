@@ -551,7 +551,7 @@ func TestThreadAPIRepliesRead(t *testing.T) {
 }
 
 func TestThreadAPIRepliesPaging(t *testing.T) {
-	e := newMemEnv(t)
+	e := newMemEnvNoLimits(t)
 	a := e.newPerson(t, "active")
 	parent := thxMain(t, e, a, e.pub, "親")
 	noise := thxMain(t, e, a, e.pub, "ほかの親")

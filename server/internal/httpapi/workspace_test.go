@@ -308,7 +308,7 @@ func TestWorkspaceAPIEmojiLimit(t *testing.T) {
 
 // client_key の形が違う・ない・読めない JSON・壊れた文字 → 400 bad_request。
 func TestWorkspaceAPIBadRequest(t *testing.T) {
-	h, pool := newHandlerAndPool(t, Options{}, time.Now)
+	h, pool := newHandlerAndPool(t, Options{UserLimitsOff: true}, time.Now) // 1 人で、作る上限（10 回）より多く打つ
 	id := newID(t)
 	c := signup(t, h, id)
 	uid := wsUserID(t, pool, id)

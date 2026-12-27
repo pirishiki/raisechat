@@ -113,7 +113,7 @@ function InviteExpired({ token }: { token: string }) {
 
 // リンクを確かめた結果。
 // error（聞けなかった）と unusable（使えない）は分ける。聞けなかっただけの人に「使えません」と出さない。
-// error の failure は、聞けなかった理由（届かない・人が変わっている・ログインが切れている）。
+// error の failure は、聞けなかった理由（届かない・確かめすぎ・人が変わっている・ログインが切れている）。
 type PreviewState =
   | { status: 'loading' }
   | { status: 'ready'; preview: InvitePreview }
@@ -122,7 +122,7 @@ type PreviewState =
   | { status: 'error'; failure: LoadFailure; retrying?: boolean }
 
 // リンクをサーバーに確かめる。「もう一度試す」で聞き直せる。
-// lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。確かめ直すのは、「届きません」のときと、
+// lineBack は、線（/ws）がつながった・つながり直した合図（Q-309）。確かめ直すのは、「届きません」「操作が多すぎます」のときと、
 // 確かめている途中のとき（つなぎ直した＝reconnected なら、今の確かめを捨てて確かめ直す。Q-654）だけ。
 function usePreview(token: string): {
   state: PreviewState
@@ -201,7 +201,8 @@ function usePreview(token: string): {
 
   // つながった合図は大ぜいに同時に届くので、ずらしてから確かめる。
   const lineBack = useCallback((reconnected: boolean) => {
-    if (reader.busy || (stateRef.current.status === 'error' && stateRef.current.failure === 'network')) {
+    const now = stateRef.current
+    if (reader.busy || (now.status === 'error' && (now.failure === 'network' || now.failure === 'rateLimited'))) {
       reader.soon(reconnected)
     }
   }, [reader])
@@ -325,7 +326,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   const failAway = useAwayFailure()
   // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
   const doneAway = useAwayDone()
-  // 「サーバーに届きません」のまま止まっているときは、線（/ws）がつながり直したときにも、押さなくても確かめ直す（Q-309）。
+  // 「サーバーに届きません」「操作が多すぎます」のまま止まっているときは、線（/ws）がつながり直したときにも、押さなくても確かめ直す（Q-309）。
   // ほかの答え（参加しますか？・使えない・見つからない）は、つながり直しで聞き直さない（Q-313）。
   const { subscribe } = useRealtime()
   // 確かめている途中に来た分も受け取る（その確かめが届かなかったら、もう 1 回確かめる）。
