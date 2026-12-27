@@ -1174,6 +1174,49 @@ for (const k of ['W', 'I'] as const) {
     }
   })
 }
+// 続けて押した 2 回目を捨てる見張り：2 回目を押し始めてから離すまでの間に、ほかの出来事がはさまっても、2 回目は下の部品に当たらない。
+const SAME_PLACE = { clientX: 50, clientY: 400, detail: 1 }
+for (const [name, between] of [
+  ['キーボード・読み上げる道具の押し（場所のない click）が来る', async (s: ReturnType<typeof start>) => {
+    // はさまった押しそのものは、受ける（別の部品へ。ここでは、送信の数が変わらないように、画面の外の要素に送る）。
+    const other = document.createElement('button')
+    const heard = vi.fn()
+    other.addEventListener('click', heard)
+    document.body.append(other)
+    fireEvent.click(other, { clientX: 0, clientY: 0, detail: 0 })
+    expect(heard).toHaveBeenCalledTimes(1)
+    other.remove()
+    expect(s.sent()).toHaveLength(1)
+  }],
+  ['0.5 秒を過ぎる（押したまま、少しして離す）', async () => arm()],
+] as const) {
+  it(`2 回押しの見張り：2 回目を押している間に、${name}`, async () => {
+    const user = userEvent.setup()
+    const s = start('W')
+    await reach(user, s, 'Q')
+    fireEvent.click(button('やめる') as HTMLElement, SAME_PLACE)
+    expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)).toBe(false)
+    await between(s)
+    fireEvent.click(mainButton(s) as HTMLElement, { ...SAME_PLACE, detail: 2 })
+    await settle()
+    expect(s.sent()).toHaveLength(1)
+    // 捨てるのは 1 回だけ。次に押したものは受ける。
+    fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)
+    fireEvent.click(mainButton(s) as HTMLElement, SAME_PLACE)
+    await waitFor(() => expect(s.sent()).toHaveLength(2))
+  })
+}
+it('2 回押しの見張り：2 回目を押し始めて、外へずらして離した（click が来ない）あと、0.5 秒を過ぎてから同じ場所を押したら、受ける', async () => {
+  const user = userEvent.setup()
+  const s = start('W')
+  await reach(user, s, 'Q')
+  fireEvent.click(button('やめる') as HTMLElement, SAME_PLACE)
+  fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)
+  await arm()
+  expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)).toBe(true)
+  fireEvent.click(mainButton(s) as HTMLElement, SAME_PLACE)
+  await waitFor(() => expect(s.sent()).toHaveLength(2))
+})
 for (const [name, res, text] of [
   ['I-x32', () => again('I', 22), PAGE.I.notice],
   ['I-x33', () => null, PAGE.I.failed],

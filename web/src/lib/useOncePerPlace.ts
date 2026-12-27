@@ -71,8 +71,10 @@ export function ignoreRepeatedPressAt(event: { clientX: number; clientY: number;
     e.detail !== 0 && Math.abs(e.clientX - x) <= REPEAT_PX && Math.abs(e.clientY - y) <= REPEAT_PX
   // 2 回目を押し始めたか。見張りを始めた押しの click が、あとから来ることがある（窓の後ろの幕は、押した瞬間に閉じる）ので、数えない。
   let pressed = false
+  // 0.5 秒を過ぎたか。過ぎてから押し始めたものは、2 回目ではない。
+  let late = false
   const onDown = (e: globalThis.MouseEvent) => {
-    if (!isRepeat(e)) {
+    if (late || !isRepeat(e)) {
       stop()
       return
     }
@@ -81,7 +83,8 @@ export function ignoreRepeatedPressAt(event: { clientX: number; clientY: number;
     e.preventDefault()
   }
   const onClick = (e: globalThis.MouseEvent) => {
-    if (!pressed) {
+    // 場所のない click（キーボード・読み上げる道具）は、2 回目を押している間にはさまっても、受けて、見張りは続ける。
+    if (!pressed || e.detail === 0) {
       return
     }
     stop()
@@ -95,7 +98,14 @@ export function ignoreRepeatedPressAt(event: { clientX: number; clientY: number;
     window.removeEventListener('mousedown', onDown, true)
     window.removeEventListener('click', onClick, true)
   }
-  const timer = setTimeout(stop, REPEAT_MS)
+  const timer = setTimeout(() => {
+    late = true
+    // 2 回目をもう押し始めていたら、離す（click）まで待つ。ここで終えると、その click が下の部品に当たる。
+    // 外へずらして離し、click が来なかったときは、次の押し始め（onDown）で終わる。
+    if (!pressed) {
+      stop()
+    }
+  }, REPEAT_MS)
   // 外を押して閉じる処理ではない：続けて押した 2 回目を、1 回だけ捨てるため。
   window.addEventListener('mousedown', onDown, true)
   // 外を押して閉じる処理ではない：続けて押した 2 回目を、1 回だけ捨てるため。
