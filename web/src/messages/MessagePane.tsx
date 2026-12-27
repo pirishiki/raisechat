@@ -87,9 +87,10 @@ import {
   deliver,
   ATTACHMENT_UNAVAILABLE_MESSAGE,
   DM_PARTNER_GONE_MESSAGE,
-  isChannelReason,
+  channelReasonOf,
   isInFlight,
   isOutboxFor,
+  NOT_FOUND_MESSAGE,
   NOT_JOINED_MESSAGE,
   OUTBOX_EVENT,
   settleGoneSends,
@@ -171,7 +172,11 @@ type RefreshKind = 'full' | 'changes'
 // 送って、まだ「送れた」と分かっていないメッセージ（画面には、薄く出す。C-07）。会話に 1 つまで（Q-38）。
 //   sending：返事を待っている（「送っています…」）
 //   failed：送れなかった（「送れませんでした」「もう一度送る」「取り消す」）
-type Outbox = { body: string; clientKey: string; attachments?: Attachment[]; status: 'sending' | 'failed' }
+// error は、「もう一度送る」が、届いたか分からないまま断られたときの理由（ログイン切れなど。L-139）。薄いメッセージと一緒に消える。
+// unreadable は、その理由が「読めない」（「本文をコピー」を出す。Q-693）。
+type Outbox = { body: string; clientKey: string; attachments?: Attachment[]; status: 'sending' | 'failed'; error?: string; unreadable?: boolean }
+// 「本文をコピー」の知らせを出す所。メッセージの番号か、送れなかった薄いメッセージ。
+type CopyTarget = number | 'outbox'
 
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
 // notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
@@ -593,11 +598,22 @@ export function MessagePane({
   //   seenChangesRef：変わったものを、最後まで読み終えた読み込み（開いたとき・変わったもの）の番号
   const seenAfterRef = useRef(0)
   const seenChangesRef = useRef(0)
+  // この列の一覧を、新しいほうの端まで読み終えた読み込みの番号（スレッドの列でも覚える）。遅れて届いた「送れた」の返事を、
+  // 一覧に足すかを決める（L-138）。変わったものだけの読み・まだ続きのある読み・途中の読みの番号は入れない
+  // （一覧に出していない行まで「もう読んだ」ことになり、自分の文がいつまでも出ない）。
+  const listEndRef = useRef(0)
   // 覚えた番号が進んだら 1 増える（「既読になるとき」を確かめ直す合図）。
   const [seenVersion, setSeenVersion] = useState(0)
   const noteSeen = useCallback((which: 'after' | 'changes' | 'both', lastSeq: number | null) => {
     // 番号を返さない古いサーバーの返事は、使わない（どこまで出したか分からないため）。
     if (lastSeq === null) {
+      return
+    }
+    if (which !== 'changes') {
+      listEndRef.current = Math.max(listEndRef.current, lastSeq)
+    }
+    if (parentId !== null) {
+      // スレッドの列からは既読にしない（Q-152）。
       return
     }
     if (which !== 'changes') {
@@ -607,7 +623,7 @@ export function MessagePane({
       seenChangesRef.current = Math.max(seenChangesRef.current, lastSeq)
     }
     setSeenVersion((n) => n + 1)
-  }, [])
+  }, [parentId])
   // この列で、自分が読んだ一番大きい番号（開いたときの「どこまで読んだか」か、この列が既読にした番号）。
   // 見ていない間に届いたメッセージに「ここから未読」の線を引く場所に使う。
   const readUpToRef = useRef(0)
@@ -705,12 +721,12 @@ export function MessagePane({
           // まわりを読んで、まだ新しい側にある＝途中を出す。新しい側までもう出ていれば、ふつうの動きと同じ。
           const middle = jumpSeq !== null && hasNewer
           syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
+          // 開いたときの読み込みは、新しい端と、その瞬間の返信の数を両方読んでいる（どちらも出し終えた）。
+          // 途中を出しているときは、新しい端をまだ出していないので、出し終えたことにしない（既読にしない。Q-153）。
+          if (!middle) {
+            noteSeen('both', lastSeq)
+          }
           if (parentId === null) {
-            // 開いたときの読み込みは、本流の新しい端と、その瞬間の返信の数を両方読んでいる（どちらも出し終えた）。
-            // 途中を出しているときは、新しい端をまだ出していないので、出し終えたことにしない（既読にしない。Q-153）。
-            if (!middle) {
-              noteSeen('both', lastSeq)
-            }
             if (readSeq !== null) {
               countsUnreadRef.current = true
               readUpToRef.current = Math.max(readUpToRef.current, readSeq)
@@ -1096,10 +1112,8 @@ export function MessagePane({
           }
         }
         if (!hasNewer || messages.length === 0) {
-          // 本流を、新しいほうの端まで読み終えた（Q-153）。
-          if (parentId === null) {
-            noteSeen('after', lastSeq)
-          }
+          // 新しいほうの端まで読み終えた（Q-153・L-138）。
+          noteSeen('after', lastSeq)
           break
         }
       }
@@ -1401,14 +1415,15 @@ export function MessagePane({
   // ここは、その知らせを受けて、出ている理由を消す。「いない」から「いる」に変わったかだけでは足りない：
   // 断られてから一覧を読み直すまでの間に相手が戻ると、一覧は一度も「いない」にならず、理由が残り続ける。
   // 知らせを受けるのは、その理由を出している間だけ。
-  const showsPartnerGone = error === DM_PARTNER_GONE_MESSAGE
+  // 「入っていません」「見つかりません」も同じ（入り直したのに、一覧が一度も「入っていない」にならないと、理由が残る。L-140）。
+  const listReason = error === DM_PARTNER_GONE_MESSAGE || error === NOT_JOINED_MESSAGE || error === NOT_FOUND_MESSAGE ? error : null
   useEffect(() => {
-    if (!showsPartnerGone) {
+    if (listReason === null) {
       return
     }
     const sync = () => {
-      if (readMessageDraft(user.id, place).returnedError !== DM_PARTNER_GONE_MESSAGE) {
-        setError((shown) => (shown === DM_PARTNER_GONE_MESSAGE ? null : shown))
+      if (readMessageDraft(user.id, place).returnedError !== listReason) {
+        setError((shown) => (shown === listReason ? null : shown))
       }
     }
     // 覚えは、ほかの列を描いている途中で書かれることもある。描いている途中に状態を変えないよう、描き終わってから見る。
@@ -1416,7 +1431,7 @@ export function MessagePane({
     // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
     sync()
     return stop
-  }, [showsPartnerGone, user.id, place])
+  }, [listReason, user.id, place])
   // 一覧に出ない DM（相手が始めた、まだ空の DM）は、外側の一覧では消せない。相手が戻ったと分かったときに、ここで覚えから消す
   // （上の知らせで、出ている理由も消える）。
   const partnerGoneBeforeRef = useRef(dmPartnerGone)
@@ -1496,8 +1511,9 @@ export function MessagePane({
   }, [joined, user.id, place])
 
   // ---- 送れたとき ----
+  // message が null なのは、断られたが届いていたとき（delivered。L-139）。行の中身はないので、読み直しで出す。
   const handleSent = useCallback(
-    (message: Message) => {
+    (message: Message | null) => {
       if (parentId !== null) {
         // 返信が入った。本流の親の「返信 〇〇 件」・最後の返信の時刻を、知らせを待たずに変える（本流の列が聞き直す）。
         tellOtherPane([])
@@ -1519,7 +1535,18 @@ export function MessagePane({
       }
       // 送れた返事では一番下へ動かさない（Q-442・Q-500）。一番下へ行くのは送った時（押した時）だけ。そのあと人が上へ戻って
       // 読んでいれば、その位置のまま。自分の行は隠さない（Q-488）ので、一番下へ戻れば見える。
-      flags.updateList((prev) => (prev.status === 'ready' ? { ...prev, messages: mergeKnown(prev.messages, [message]) } : prev))
+      //
+      // 返事の行は、送信が入った瞬間の形。遅れて届くと、一覧のほうが新しいことがある（消された・直された・ほかの文がたくさん入った。L-138）。
+      // なので、一覧がまだ読んでいない番号のときだけ足す。もう読んだ番号なら、一覧が正しい（出ていないのは、消されたか、古い分へ流れたから）。
+      // もう出ている行も置きかえない（あとから変わった分は、変わったものの読みが運ぶ）。
+      const readTo = Math.max(syncedSeqRef.current, listEndRef.current)
+      if (message !== null && message.seq > readTo) {
+        flags.updateList((prev) =>
+          prev.status === 'ready' && !prev.messages.some((m) => m.id === message.id)
+            ? { ...prev, messages: mergeKnown(prev.messages, [message]) }
+            : prev,
+        )
+      }
       // 間に入った、ほかの画面からの発言も取り直す。
       void refreshNew()
     },
@@ -1539,7 +1566,7 @@ export function MessagePane({
       const current = outboxRef.current
       const mine = current !== null && current.clientKey === detail.clientKey
       const result = detail.result
-      if ((result.kind === 'returned' || result.kind === 'gone') && isChannelReason(result.reason)) {
+      if (channelReasonOf(result) !== undefined) {
         // 入っていない・削除されていた・見つからなかった。チャンネルの一覧を読み直してもらう
         // （入力欄の場所を「参加する」に変える・全員のチャンネルへ移す）。
         staleRef.current()
@@ -1565,10 +1592,18 @@ export function MessagePane({
         }
         setCanRemember(true)
         handleSent(result.message)
+      } else if (result.kind === 'delivered') {
+        // 断られたが、文は届いていた（L-139）。送れたときと同じに片づける。入力欄に別の文があれば、それは残る。
+        if (mine) {
+          setOutbox(null)
+        }
+        setCanRemember(true)
+        handleSent(null)
       } else if (!mine) {
         // もう薄いメッセージがない（先に、取り直しで届いていた）。失敗の知らせは、使わない。
       } else if (result.kind === 'failed') {
-        setOutbox({ ...current, status: 'failed' })
+        // 届いたか分からないまま断られた（ログイン切れなど。L-139）ときは、理由も付く。
+        setOutbox({ ...current, status: 'failed', error: result.error, unreadable: result.unreadable })
       } else if (result.kind === 'gone') {
         // 届いていて、もう消されていた（L-100）。薄いメッセージを消し、文は戻さない。理由があれば、入力欄の下に出す。
         // 「送れた」とは分ける：見せる文がないので、最新を読み直さない（途中を読んでいる人の場所を動かさない）。
@@ -1609,6 +1644,10 @@ export function MessagePane({
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
   }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags])
+
+  // 送れなかった理由。薄いメッセージの理由（「もう一度送る」が断られた）は、薄いメッセージと一緒に消える。
+  // 入力欄・「参加する」・「相手がいない」のどの画面でも、同じものを出す。
+  const sendError = outbox?.error ?? error
 
   const messages = state.status === 'ready' ? state.messages : null
   // 描く行（K10）：cut があれば seq ≤ cut の行だけ（一覧の先頭からの続き）。画面に関わる値（日付の線・続けての名前・
@@ -1726,7 +1765,7 @@ export function MessagePane({
     // 「送信」ボタンは、入力欄が空になると押せなくなる。ボタンを押して送った人のフォーカスが
     // 行き場を失わないように、入力欄へ移す（Enter で送った人は、もう入力欄にいる）。
     focusNoScroll(inputRef.current)
-    void deliver(user.id, workspaceId, place, pending, body)
+    void deliver(user.id, workspaceId, place, pending, { rawBody: body })
   }
 
   // 「もう一度送る」。同じ合言葉で送り直す（じつは届いていたときも、2 つにならない）。
@@ -1735,7 +1774,8 @@ export function MessagePane({
     if (current === null || current.status !== 'failed' || isLoggingOut(user.id)) {
       return
     }
-    setOutbox({ ...current, status: 'sending' })
+    // 前の「もう一度送る」が断られた理由は、もう済んだこと。
+    setOutbox({ ...current, status: 'sending', error: undefined, unreadable: undefined })
     onOwnSend?.()
     if (!flags.middle) {
       followBottomRef.current('press')
@@ -1743,11 +1783,17 @@ export function MessagePane({
     // 「送信」と同じに、自分で入力欄へ移す（Q-522）。押してもボタンにフォーカスが移らないブラウザー（Safari）では、
     // ボタンが消えた時の行き先の決まり（useVanishWatch）が働かず、フォーカスがメッセージの枠に残るため。
     focusNoScroll(inputRef.current)
-    void deliver(user.id, workspaceId, place, {
-      body: current.body,
-      clientKey: current.clientKey,
-      ...(current.attachments !== undefined ? { attachments: current.attachments } : {}),
-    })
+    void deliver(
+      user.id,
+      workspaceId,
+      place,
+      {
+        body: current.body,
+        clientKey: current.clientKey,
+        ...(current.attachments !== undefined ? { attachments: current.attachments } : {}),
+      },
+      { again: true },
+    )
   }
 
   // 「取り消す」。薄いメッセージと合言葉を捨てる。文は、入力欄に戻さない（Q-39）。
@@ -1797,7 +1843,7 @@ export function MessagePane({
   const [tip, setTip] = useState<{ messageId: number; emoji: string } | null>(null)
   // 「本文をコピー」の知らせ（出せるのは 1 つだけ。A-11・Q-408）。
   // n は知らせを出した回数。同じ行で 2 回コピーしても、知らせを作り直して、読み上げの道具に読み直させる（key に使う）。
-  const [copyNote, setCopyNote] = useState<{ messageId: number; ok: boolean; n: number } | null>(null)
+  const [copyNote, setCopyNote] = useState<{ target: CopyTarget; ok: boolean; n: number } | null>(null)
   // コピーの返事を待つ間に、別の押しがあったら、古い返事の知らせを出さないための番号。
   const copyTokenRef = useRef(0)
   // 長押しが効いた回数。同じ行・同じ絵文字をもう一度長押ししたときも、見えるところまで動かす（Q-411）。
@@ -3058,7 +3104,7 @@ export function MessagePane({
     if (tip !== null && (!alive(tip.messageId) || find(tip.messageId)?.reactions.some((r) => r.emoji === tip.emoji) !== true)) {
       setTip(null)
     }
-    if (copyNote !== null && !alive(copyNote.messageId)) {
+    if (copyNote !== null && !(copyNote.target === 'outbox' ? outbox?.unreadable === true : alive(copyNote.target))) {
       setCopyNote(null)
     }
   }
@@ -3097,7 +3143,7 @@ export function MessagePane({
   }, [tip, pressCount])
 
   // 「本文をコピー」を押した（A-11・Q-408）。コピーするのは、書いたとおりの本文（押した時点の画面の本文）。
-  async function copyBody(message: Message) {
+  async function copyBody(target: CopyTarget, text: string) {
     setActiveId(null)
     copyTokenRef.current += 1
     const token = copyTokenRef.current
@@ -3105,7 +3151,7 @@ export function MessagePane({
     let ok = false
     if (navigator.clipboard !== undefined) {
       try {
-        await navigator.clipboard.writeText(message.body)
+        await navigator.clipboard.writeText(text)
         ok = true
       } catch {
         ok = false
@@ -3117,7 +3163,7 @@ export function MessagePane({
       return
     }
     // 待つ間に、その行が一覧から消えた（ほかの人が消した）ときは、上の「描く間に合わせる」所が、知らせを捨てる。
-    setCopyNote((prev) => ({ messageId: message.id, ok, n: (prev?.n ?? 0) + 1 }))
+    setCopyNote((prev) => ({ target, ok, n: (prev?.n ?? 0) + 1 }))
   }
   // 一覧の外を押した（何もない所を押してフォーカスが body に落ちた、もふくむ）ら、覚えを捨てる。
   // 捨てないと、そのあとで行が消えたときに、人が一覧を離れたのに、フォーカスを一覧へ取り戻してしまう。
@@ -3549,6 +3595,19 @@ export function MessagePane({
   // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
   // 読み込み中（仮の行の下）・読めなかった・読めた、のどの形でも、同じ名前（key）の一覧と行にして、
   // 形が変わっても作り直さない（「もう一度送る」にあるフォーカスを、読み込みが終わったときに失わないため）。
+  // 「本文をコピー」の知らせ（A-11・Q-408）。ほかの所を押す・行が消える・別の会話へ移ると消す。
+  // 本文の左の端（アバターの右）にそろえる（CSS の .msg-copy-note）。
+  const copyNoteOf = (target: CopyTarget) =>
+    copyNote === null || copyNote.target !== target ? null : copyNote.ok ? (
+      <p key={copyNote.n} role="status" className="msg-copy-note">
+        本文をコピーしました。
+      </p>
+    ) : (
+      <p key={copyNote.n} role="alert" className="field-error msg-copy-note">
+        コピーできませんでした。
+      </p>
+    )
+
   const outboxItem =
     shownOutbox === null ? null : (
       <li
@@ -3581,6 +3640,12 @@ export function MessagePane({
                 <button type="button" className="secondary" onClick={resend} aria-disabled={loggingOut || undefined}>
                   もう一度送る
                 </button>
+                {/* 「読めない」は、何度押しても続くことがある。「取り消す」の前に、文を写せるようにする（Q-693）。 */}
+                {shownOutbox.unreadable === true && shownOutbox.body !== '' && (
+                  <button type="button" className="secondary" onClick={() => void copyBody('outbox', shownOutbox.body)}>
+                    本文をコピー
+                  </button>
+                )}
                 <button type="button" className="secondary" onClick={cancelOutbox}>
                   取り消す
                 </button>
@@ -3588,6 +3653,7 @@ export function MessagePane({
             )}
           </div>
         </div>
+        {copyNoteOf('outbox')}
       </li>
     )
 
@@ -3867,7 +3933,7 @@ export function MessagePane({
             </button>
           )}
           {canCopy && (
-            <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message)}>
+            <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message.id, message.body)}>
               <ActionLabel kind="copy">本文をコピー</ActionLabel>
             </button>
           )}
@@ -4033,18 +4099,7 @@ export function MessagePane({
             （広い幅で右上に出すとき、線の文字に重ならないように。CSS の .msg-row）。 */}
         {actions}
       </div>
-      {/* 「本文をコピー」の知らせ（A-11・Q-408）。ほかの所を押す・行が消える・別の会話へ移ると消す。
-          本文の左の端（アバターの右）にそろえる（CSS の .msg-copy-note）。 */}
-      {copyNote !== null && copyNote.messageId === message.id &&
-        (copyNote.ok ? (
-          <p key={copyNote.n} role="status" className="msg-copy-note">
-            本文をコピーしました。
-          </p>
-        ) : (
-          <p key={copyNote.n} role="alert" className="field-error msg-copy-note">
-            コピーできませんでした。
-          </p>
-        ))}
+      {copyNoteOf(message.id)}
     </li>
     )
   }
@@ -4418,7 +4473,7 @@ export function MessagePane({
           conversationId={conversationId}
           // 送ろうとして断られた理由（「このチャンネルに入っていません。送れませんでした。」）は、ここにも出す。
           // 文は、書きかけとして残っている。参加すると、入力欄に戻る。
-          notice={error}
+          notice={sendError}
           hasDraft={body !== '' || outbox !== null}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
@@ -4429,7 +4484,7 @@ export function MessagePane({
         <DmGoneBox
           boxRef={goneBoxRef}
           textRef={goneTextRef}
-          notice={error}
+          notice={sendError}
           text={[outbox?.body ?? '', body].filter((part) => part !== '').join('\n')}
         />
       )}
@@ -4442,7 +4497,7 @@ export function MessagePane({
           label={threadMode ? '返信' : 'メッセージ'}
           placeholder={threadMode ? '返信を書く' : 'メッセージを書く'}
           body={body}
-          error={error}
+          error={sendError}
           locked={outbox !== null}
           hasFailed={outbox !== null && outbox.status === 'failed'}
           loggingOut={loggingOut}

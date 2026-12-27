@@ -509,10 +509,8 @@ export function useMiddleLoads({
       const reached = !hasNewer || messages.length === 0
       flags.endPage('newer', gen, 'idle', { messages: (prev) => mergeKnown(prev, messages), hasNewer: !reached })
       if (reached) {
-        if (parentId === null) {
-          // 本流を、新しいほうの端まで読み終えた（Q-153）。
-          noteSeen('after', lastSeq)
-        }
+        // 新しいほうの端まで読み終えた（Q-153・L-138）。
+        noteSeen('after', lastSeq)
         settleJump()
         // 途中の間に足さなかった知らせを読み落とさないよう、1 回取り直す（F-19）。
         void refreshNew()
@@ -603,8 +601,8 @@ export function useMiddleLoads({
       pressedRef.current = false
       ownSendPendingRef.current = false
       syncedSeqRef.current = messages.length > 0 ? messages[messages.length - 1].seq : 0
+      noteSeen('both', lastSeq)
       if (parentId === null) {
-        noteSeen('both', lastSeq)
         if (readSeq !== null) {
           countsUnreadRef.current = true
           readUpToRef.current = Math.max(readUpToRef.current, readSeq)

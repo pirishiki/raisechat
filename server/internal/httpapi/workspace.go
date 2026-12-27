@@ -251,5 +251,9 @@ func parseID(s string) (int64, bool) {
 }
 
 func writeNotFound(w http.ResponseWriter) {
-	writeError(w, http.StatusNotFound, errorResponse{Code: codeNotFound, Message: "見つかりません"})
+	writeError(w, http.StatusNotFound, notFoundResponse())
+}
+
+func notFoundResponse() errorResponse {
+	return errorResponse{Code: codeNotFound, Message: "見つかりません"}
 }

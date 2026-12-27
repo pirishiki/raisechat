@@ -505,9 +505,18 @@ describe('直さないと送れない断り（F-11「直さないと送れない
 
   it.each(REJECTIONS)('%s → 薄いメッセージが消え、文が入力欄に戻り、入力欄の下に理由が出る。直して送ると、別の合言葉', async (_name, rejection, reason) => {
     const user = userEvent.setup()
-    const server = stubServer(
-      base({ [POST]: sequence(rejection, sent(msg(1, 'なおした文'))), ...emptyAfter(0) }),
-    )
+    // 「見つかりません」と断られたあとの一覧は読めない（読めて、まだ入っていると分かれば、この理由は消える。L-140）。
+    let refused = false
+    const world = base({ [POST]: sequence(rejection, sent(msg(1, 'なおした文'))), ...emptyAfter(0) })
+    const post = world[POST]
+    const workspace = world['GET /api/workspaces/3']
+    world[POST] = (...args) => {
+      refused = true
+      return post(...args)
+    }
+    world['GET /api/workspaces/3'] = (...args) =>
+      refused && reason === NOT_FOUND_ALERT ? json(500, { code: 'internal', message: 'x' }) : workspace(...args)
+    const server = stubServer(world)
     renderApp('/w/3/c/7')
 
     const box = await typeAndSend(user, 'なおす前の文')

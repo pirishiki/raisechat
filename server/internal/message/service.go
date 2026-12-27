@@ -59,6 +59,23 @@ var ErrDeleted = errors.New("このチャンネルは削除されました")
 // 入っていないプライベートチャンネルは、あることを教えないので、ErrNotFound のまま（Q-63）。
 var ErrNotJoined = errors.New("このチャンネルに入っていません")
 
+// DeliveredError は、書けない人の送信を断るときに、同じ送信（合言葉・会話・返信先・本文・添付が同じ）がもう届いていたことを添える。
+// 返事が届かずに「もう一度送る」を押すまでの間に、抜けた・外された・やめたとき（L-139・Q-690）。
+// 画面は、文を入力欄に戻さない（戻すと、入り直してから同じ文をもう 1 つ送ってしまう）。
+// 断りの種類は変えない（errors.Is は、元の ErrNotJoined・ErrNotFound に当たる）。
+type DeliveredError struct {
+	// Err は、元の断り。
+	Err error
+	// Deleted は、届いたあとに消されていたか。
+	Deleted bool
+}
+
+func (e *DeliveredError) Error() string {
+	return e.Err.Error() + "（同じ送信は、もう届いています）"
+}
+
+func (e *DeliveredError) Unwrap() error { return e.Err }
+
 // ErrMessageNotFound は、その会話に、その番号のメッセージがないとき（会話は読める）。
 var ErrMessageNotFound = errors.New("メッセージが見つかりません")
 
@@ -322,6 +339,38 @@ func (s *Service) send(ctx context.Context, userID, workspaceID, conversationID,
 		return Sent{}, &ValidationError{Fields: map[string]string{FieldBody: msg}}
 	}
 
+	sent, err := s.sendChecked(ctx, userID, workspaceID, conversationID, parentID, body, clientKey, mentions, attIDs, attachmentIDs)
+	if errors.Is(err, ErrNotJoined) || errors.Is(err, ErrNotFound) {
+		// 書けないので断る。届いているかは、断ると決まった**あとに**見る。先に見ると、見たあとに 1 回目の送信が入るすき間ができ、
+		// 届いているのに「届いていない」と答えてしまう（会話から外す処理は、送信と同じ行の鍵を取るので、
+		// 「入っていない」と分かった時には、その前の送信はもう終わっている）。
+		// ここは sendChecked の外なので、鍵は放してある（断る人の確かめで、ほかの人の送信を待たせない）。
+		return Sent{}, s.withDelivered(ctx, err, userID, conversationID, parentID, body, clientKey, attIDs)
+	}
+	return sent, err
+}
+
+// withDelivered は、書けない人への断りに、同じ送信がもう届いていれば、それを添える（DeliveredError）。
+// 読めなかったときは、断りではなく、その失敗を返す（印のない断りにすると、画面が文を戻して、二重に送れてしまう）。
+func (s *Service) withDelivered(ctx context.Context, refusal error, userID, conversationID, parentID int64, body, clientKey string, attIDs []int64) error {
+	prev, err := readPrevSend(ctx, s.pool, userID, clientKey)
+	if err != nil {
+		return err
+	}
+	switch err := prev.matches(conversationID, parentID, body, attIDs); {
+	case err == nil:
+		return &DeliveredError{Err: refusal}
+	case errors.Is(err, ErrMessageDeleted):
+		return &DeliveredError{Err: refusal, Deleted: true}
+	default:
+		// 届いていない・同じ合言葉の別の送信。
+		return refusal
+	}
+}
+
+// sendChecked は、入力を直し終えた送信の中身。body は直したあとの本文、attIDs は小さい順に並べた添付、attachmentIDs は送られたままの添付。
+func (s *Service) sendChecked(ctx context.Context, userID, workspaceID, conversationID, parentID int64, body, clientKey string,
+	mentions MentionInput, attIDs, attachmentIDs []int64) (Sent, error) {
 	// 先に、鍵をかけずに「入っているか」を見る。入っていない人（会話の番号を当てただけの、よその人）の送信で、
 	// 会話の行に鍵をかけない（かけると、その会話の本当の送信を、そのたびに少し待たせてしまう）。
 	// ここは入り口で早く断るためだけのもの。正しい確かめは、下で鍵を取ったあとにもう一度行う。
@@ -663,6 +712,55 @@ func senderAndPartner(ctx context.Context, tx pgx.Tx, userID, workspaceID, conve
 	}
 }
 
+// prevSend は、同じ合言葉で前に入れたメッセージの、2 回目かを比べるための中身。id が 0 なら、前のものはない。
+type prevSend struct {
+	id, conversationID, parentID int64
+	deleted                      bool
+	digest                       []byte
+	attachmentIDs                []int64
+}
+
+// readPrevSend は、その人が同じ合言葉で前に入れたメッセージを読む（ほかの人の合言葉は見ない）。
+func readPrevSend(ctx context.Context, q querier, userID int64, clientKey string) (prevSend, error) {
+	var p prevSend
+	err := q.QueryRow(ctx,
+		`SELECT id, conversation_id, COALESCE(parent_id, 0), deleted_at IS NOT NULL, sent_body_sha256, sent_attachment_ids
+		   FROM messages
+		  WHERE user_id = $1 AND client_key = $2`,
+		userID, clientKey).Scan(&p.id, &p.conversationID, &p.parentID, &p.deleted, &p.digest, &p.attachmentIDs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return prevSend{}, nil
+	}
+	if err != nil {
+		return prevSend{}, fmt.Errorf("前に入れたメッセージを読めません: %w", err)
+	}
+	return p, nil
+}
+
+// matches は、今回の送信が、前に入れたものの 2 回目か。2 回目なら nil、2 回目だがもう消されていれば ErrMessageDeleted、
+// 前のものがない・別の送信なら ErrClientKeyMismatch。
+//
+// 比べるのは、今の本文ではなく、最初に送ったときの本文の指紋（Q-98）。
+// 今の本文と比べると、返事が届かないうちにほかのタブで編集されたとき、同じ送信なのに「違う」と断ってしまい、
+// 画面が文を入力欄に戻して、同じ文がもう 1 つ送られる。
+// 返信先だけが違う送信も、別の送信として断る（前の返信を返すと、今送った文が黙って捨てられる。Q-122）。
+// 添付の組も、今の組ではなく、最初に送ったときの組と比べる（編集で足し外ししたあとでも同じ送信と分かる。Q-188）。
+// どちらも小さい順に並べてある。
+func (p prevSend) matches(conversationID, parentID int64, body string, attachmentIDs []int64) error {
+	if p.id == 0 || p.conversationID != conversationID || p.parentID != parentID {
+		return ErrClientKeyMismatch
+	}
+	// もう消されている。消したときに本文の指紋も消した（Q-370）ので、本文・添付は比べられない。
+	// 会話・返信先が同じなら、同じ送信が消されたものとして扱う（送れたことにしない・入れ直しもしない）。
+	if p.deleted {
+		return ErrMessageDeleted
+	}
+	if !bytes.Equal(p.digest, bodyDigest(body)) || !slices.Equal(p.attachmentIDs, attachmentIDs) {
+		return ErrClientKeyMismatch
+	}
+	return nil
+}
+
 // replay は、同じ合言葉で前に入れたメッセージを読んで返す。
 // 会話・本文・返信先（親）が今回の送信と違うときは、ErrClientKeyMismatch を返す（Q-31・Q-122）。
 // 呼ぶ前に、今回の会話に入っていることは確かめてある。
@@ -677,42 +775,16 @@ func (s *Service) replay(ctx context.Context, userID, conversationID, parentID i
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	sent := Sent{Replayed: true}
-	var prevID, prevConversationID, prevParentID int64
-	var prevDeleted bool
-	var sentDigest []byte
-	var sentAttachments []int64
-	err = tx.QueryRow(ctx,
-		`SELECT id, conversation_id, COALESCE(parent_id, 0), deleted_at IS NOT NULL, sent_body_sha256, sent_attachment_ids
-		   FROM messages
-		  WHERE user_id = $1 AND client_key = $2`,
-		userID, clientKey).Scan(&prevID, &prevConversationID, &prevParentID, &prevDeleted, &sentDigest, &sentAttachments)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）。前のものは返せない。
-		return Sent{}, ErrClientKeyMismatch
-	}
+	prev, err := readPrevSend(ctx, tx, userID, clientKey)
 	if err != nil {
-		return Sent{}, fmt.Errorf("前に入れたメッセージを読めません: %w", err)
+		return Sent{}, err
 	}
-	// 比べるのは、今の本文ではなく、最初に送ったときの本文の指紋（Q-98）。
-	// 今の本文と比べると、返事が届かないうちにほかのタブで編集されたとき、同じ送信なのに「違う」と断ってしまい、
-	// 画面が文を入力欄に戻して、同じ文がもう 1 つ送られる。
-	// 返信先だけが違う送信も、別の送信として断る（前の返信を返すと、今送った文が黙って捨てられる。Q-122）。
-	// 添付の組も、今の組ではなく、最初に送ったときの組と比べる（編集で足し外ししたあとでも同じ送信と分かる。Q-188）。
-	// どちらも小さい順に並べてある。
-	// もう消されている。消したときに本文の指紋も消した（Q-370）ので、本文・添付は比べられない。
-	// 会話・返信先が同じなら、同じ送信が消されたものとして扱う（送れたことにしない・入れ直しもしない）。
-	if prevDeleted {
-		if prevConversationID != conversationID || prevParentID != parentID {
-			return Sent{}, ErrClientKeyMismatch
-		}
-		return Sent{}, ErrMessageDeleted
-	}
-	if prevConversationID != conversationID || prevParentID != parentID || !bytes.Equal(sentDigest, bodyDigest(body)) ||
-		!slices.Equal(sentAttachments, attachmentIDs) {
-		return Sent{}, ErrClientKeyMismatch
+	// 重なりで入らなかったのに、読むと無い（間に会話ごと消された）ときも、前のものは返せないので、食いちがいとして断る。
+	if err := prev.matches(conversationID, parentID, body, attachmentIDs); err != nil {
+		return Sent{}, err
 	}
 	// 2 回目の送信の返事でも、今のリアクションを返す（返事の形で行を置き換える画面が、付いたものを消さないように。F-17）。
-	if sent.Message, err = s.readOne(ctx, tx, userID, conversationID, prevID); err != nil {
+	if sent.Message, err = s.readOne(ctx, tx, userID, conversationID, prev.id); err != nil {
 		return Sent{}, err
 	}
 	if parentID != 0 {

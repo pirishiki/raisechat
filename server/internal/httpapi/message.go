@@ -555,6 +555,12 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		parentID = *req.ParentID
 	}
 	sent, err := h.service.SendWithAttachments(r.Context(), user.ID, workspaceID, conversationID, parentID, req.Body, req.ClientKey, req.AttachmentIDs, req.input())
+	// 書けないので断るが、同じ送信がもう届いていたときの印（L-139）。断りの番号・種類・文は、印がないときと同じ。
+	var delivered *message.DeliveredError
+	arrived, arrivedDeleted := false, false
+	if errors.As(err, &delivered) {
+		arrived, arrivedDeleted = true, delivered.Deleted
+	}
 	var verr *message.ValidationError
 	switch {
 	case err != nil && writeAttachmentRefError(w, err):
@@ -571,14 +577,16 @@ func (h *messageHandlers) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 		return
 	case errors.Is(err, message.ErrNotFound):
-		writeNotFound(w)
+		res := notFoundResponse()
+		res.Delivered, res.Deleted = arrived, arrivedDeleted
+		writeError(w, http.StatusNotFound, res)
 		return
 	case errors.Is(err, message.ErrDeleted):
 		writeChannelDeleted(w)
 		return
 	case errors.Is(err, message.ErrNotJoined):
 		// 入っていないパブリックチャンネル。読めるが、書けない（403：誰かは分かっているが、させない）。
-		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined})
+		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotJoined, Message: msgChannelNotJoined, Delivered: arrived, Deleted: arrivedDeleted})
 		return
 	case errors.Is(err, message.ErrMessageDeleted):
 		// 同じ合言葉の 2 回目の送信だが、前のメッセージはもう消されていた（Q-98）。入れ直さない。文は、画面が自分で出すものと同じ（Q-688）。

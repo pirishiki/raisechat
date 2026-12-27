@@ -47,6 +47,9 @@ export type JumpOptions = {
   dm?: { active?: boolean; hidden?: boolean }
   me?: typeof taro | null
   isOwner?: boolean
+  // 本物のサーバーと同じに、通し番号を会話で 1 つにする：last_seq は返信もふくむ一番新しい番号で、スレッドの読みにも付ける。
+  // 返信の seq を、本流と重ならない番号で渡すテストだけが使う（ほかのテストの返信は、スレッドごとの 1・2・3…）。
+  oneSeq?: boolean
 }
 
 export const partner = { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }
@@ -132,7 +135,7 @@ export function makeJumpWorld(opts: JumpOptions = {}) {
       }
     },
     topSeq(): number {
-      return Math.max(0, ...base.msgs.filter((m) => m.parent_id === null).map((m) => m.seq))
+      return Math.max(0, ...base.msgs.filter((m) => m.parent_id === null || opts.oneSeq === true).map((m) => m.seq))
     },
     // 画面から呼ばれなかったことの確認用に、決まりの返事を作る（呼び出しは数えない）。
     dispatchDefault(call: JumpCall): Promise<Response> | Response {
@@ -156,7 +159,7 @@ export function makeJumpWorld(opts: JumpOptions = {}) {
 
   function extras(isMain: boolean, joined: boolean, withOpenInfo: boolean): Record<string, unknown> {
     const o: Record<string, unknown> = { last_change: base.lastChange }
-    if (isMain) {
+    if (isMain || opts.oneSeq === true) {
       o.last_seq = w.topSeq()
     }
     if (withOpenInfo && joined && w.readSeq !== undefined) {
