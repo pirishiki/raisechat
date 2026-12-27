@@ -543,7 +543,7 @@ func TestUnreadFormsB(t *testing.T) {
 		me, x := tNewUser(t, e.pool), tNewUser(t, e.pool)
 		var ws [2]int64
 		for i := range ws {
-			c, err := e.ws.Create(ctx, x, "並び", tKey())
+			c, err := e.ws.CreateAfter(ctx, x, "並び", tKey(), another)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -669,7 +669,7 @@ func unreadFmScene(t *testing.T, e unreadFmEnv) (*unreadFmW, []UnreadWorkspace) 
 		body, in := w.mention("自分だけ", w.x)
 		w.reply(w.x, p.ID, body, in)
 	}
-	if _, err := e.ws.Create(ctx, w.me, "未読なし", tKey()); err != nil {
+	if _, err := e.ws.CreateAfter(ctx, w.me, "未読なし", tKey(), another); err != nil {
 		t.Fatal(err)
 	}
 	s, err := e.ws.StartDM(ctx, w.me, w.wsID, w.x)
@@ -1030,7 +1030,7 @@ func TestUnreadFormsT4Edge(t *testing.T) {
 		}
 		check(0)
 		for i := 1; i <= 60; i++ {
-			c, err := e.ws.Create(ctx, x, "w", tKey())
+			c, err := e.ws.CreateAfter(ctx, x, "w", tKey(), another)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1076,7 +1076,7 @@ func TestUnreadFormsT4Edge(t *testing.T) {
 		}
 		// 未読のあるワークスペースと、ないワークスペースが両方残る。
 		w.send(w.x, "1", MentionInput{})
-		c, err := e.ws.Create(ctx, w.me, "未読なし", tKey())
+		c, err := e.ws.CreateAfter(ctx, w.me, "未読なし", tKey(), another)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1100,7 +1100,7 @@ func TestUnreadFormsT4Edge(t *testing.T) {
 		me := tNewUser(t, e.pool)
 		var ids []int64
 		for i := 0; i < 2; i++ {
-			c, err := e.ws.Create(ctx, me, "空の行", tKey())
+			c, err := e.ws.CreateAfter(ctx, me, "空の行", tKey(), another)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -183,7 +183,7 @@ func crWalk(t *testing.T, seed uint64) map[string]int {
 
 	// 人は、オーナー 1・メンバー 4・まだ入っていない 1。会話は、全員のチャンネル・パブリック・プライベート・DM 2 つ。
 	owner := tNewUser(t, e.pool)
-	made, err := e.ws.Create(ctx, owner, "混ぜる", tKey())
+	made, err := e.ws.CreateAfter(ctx, owner, "混ぜる", tKey(), another)
 	must(err)
 	wsID := made.Workspace.ID
 	people := []int64{owner}
@@ -363,7 +363,7 @@ func crWalk(t *testing.T, seed uint64) map[string]int {
 		}},
 		{"やめる", 1, func(int64) error { _, err := e.ws.Leave(ctx, people[1+rnd.IntN(5)], wsID, tKey()); return err }},
 		{"リンクで入る・入り直す", 3, func(int64) error {
-			c, err := inv.Create(ctx, owner, wsID, tKey())
+			c, err := inv.CreateAfter(ctx, owner, wsID, tKey(), another)
 			must(err)
 			away := pickIDs(`SELECT id FROM users u WHERE id = ANY($2) AND NOT EXISTS (SELECT 1 FROM workspace_members m
 				WHERE m.workspace_id = $1 AND m.user_id = u.id AND m.status = 'active') ORDER BY id`, wsID, people)
@@ -838,7 +838,7 @@ func TestConvReadPeopleInOtherWorkspaces(t *testing.T) {
 					if dm {
 						w = e.dmWorld(t)
 					}
-					made, err := e.ws.Create(ctx, w.owner, "二つ目", tKey())
+					made, err := e.ws.CreateAfter(ctx, w.owner, "二つ目", tKey(), another)
 					if err != nil {
 						t.Fatal(err)
 					}

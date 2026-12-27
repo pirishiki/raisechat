@@ -69,7 +69,7 @@ var Allowed = map[string]Allow{
 	"workspace/members.go:Service.Kick":          {1, "キックの本体（status を kicked に書きかえる）。読む確かめは membership を使う", nil, nil},
 	"workspace/members.go:Service.Leave":         {1, "やめるの本体（status を left に書きかえる）。読む確かめは membership を使う", nil, nil},
 	"workspace/members.go:Service.TransferOwner": {1, "オーナーを譲る本体（owner_id を書きかえる）。読む確かめは membership を使う", nil, nil},
-	"workspace/service.go:Service.CreateAfter":   {2, "ワークスペースを作る本体（owner_id を入れ、作った人の行を作る）", nil, nil},
+	"workspace/service.go:Service.CreateAfter":   {3, "ワークスペースを作る本体（owner_id を入れ、作った人の行を作る。あと 1 つは、自分が同じ合言葉で前に作ったかだけを見る。メンバーかの判定はしない。L-105）", nil, nil},
 
 	// ---- 1 つのワークスペース（会話）の全員を並べる一覧。1 人分の門番ではないので、部品の範囲外（Q-270） ----
 	"channel/service.go:Service.Members":   {2, "チャンネルのメンバーと、招待できる人の一覧（ワークスペースの今のメンバー全員から選ぶ）。SQL は手伝いの queryPeople が送る", nil, []string{"channel/service.go:queryPeople"}},
