@@ -69,13 +69,21 @@ export function ignoreRepeatedPressAt(event: { clientX: number; clientY: number;
   }
   const isRepeat = (e: globalThis.MouseEvent) =>
     e.detail !== 0 && Math.abs(e.clientX - x) <= REPEAT_PX && Math.abs(e.clientY - y) <= REPEAT_PX
-  // 押した瞬間に、下の部品へフォーカスが移らないように。
+  // 2 回目を押し始めたか。見張りを始めた押しの click が、あとから来ることがある（窓の後ろの幕は、押した瞬間に閉じる）ので、数えない。
+  let pressed = false
   const onDown = (e: globalThis.MouseEvent) => {
-    if (isRepeat(e)) {
-      e.preventDefault()
+    if (!isRepeat(e)) {
+      stop()
+      return
     }
+    pressed = true
+    // 押した瞬間に、下の部品へフォーカスが移らないように。
+    e.preventDefault()
   }
   const onClick = (e: globalThis.MouseEvent) => {
+    if (!pressed) {
+      return
+    }
     stop()
     if (isRepeat(e)) {
       e.preventDefault()

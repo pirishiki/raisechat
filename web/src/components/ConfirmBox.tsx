@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
 import { useConfirmGroup } from '../lib/confirmGroup.ts'
 import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
@@ -207,12 +207,14 @@ function ConfirmPanel({
     actedRef.current = false
   })
 
-  function pressAct(act: () => void) {
+  function pressAct(event: MouseEvent<HTMLElement>, act: () => void) {
     // 開いて 0.5 秒未満・返事を待つ間・押したすぐあと（2 回押し）は受けない。
     if (!isArmed() || busy || actedRef.current) {
       return
     }
     actedRef.current = true
+    // すぐ失敗して閉じると（通信が切れている、など）、2 回目が、上がってきた部品に当たる。「やめる」と同じに捨てる。
+    ignoreRepeatedPressAt(event)
     act()
   }
 
@@ -239,7 +241,7 @@ function ConfirmPanel({
     <>
       {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
       {leadAction !== undefined && (
-        <button type="button" className="primary" aria-disabled={busy || !armed} onClick={() => pressAct(leadAction.onAct)}>
+        <button type="button" className="primary" aria-disabled={busy || !armed} onClick={(event) => pressAct(event, leadAction.onAct)}>
           {leadAction.label}
         </button>
       )}
@@ -248,7 +250,7 @@ function ConfirmPanel({
         className={actKind}
         aria-describedby={actDescribedBy}
         aria-disabled={busy || !armed}
-        onClick={() => pressAct(onAct)}
+        onClick={(event) => pressAct(event, onAct)}
       >
         {busy && busyLabel !== undefined ? busyLabel : actLabel}
       </button>
@@ -285,6 +287,10 @@ function ConfirmPanel({
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               e.preventDefault()
+              if (!busy) {
+                // 幕を続けて 2 回押した 2 回目を、後ろの画面の部品に当てない（「やめる」と同じ）。
+                ignoreRepeatedPressAt(e)
+              }
               close('cancel')
             }
           }}

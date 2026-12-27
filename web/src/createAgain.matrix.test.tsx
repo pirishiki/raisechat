@@ -1123,6 +1123,20 @@ it('I：「作る」を押しても、「無効にできませんでした」の
   await pressMain(user, s)
   await s.answer(0, made('I'))
   expect(screen.getByText(/^無効にできませんでした。/)).toBeInTheDocument()
+  // 読み直したら、その行がなかった（返事だけが届かず、無効にはなっていた）→ 文も消える。
+  s.now.links = []
+  await returnToTab()
+  await waitFor(() => expect(screen.queryByText(/^無効にできませんでした。/)).toBeNull())
+})
+it('I：「無効にする」を開いたら、前の「作る」の結果の文は消える（無効にしたあとに、古い文を残さない）', async () => {
+  const user = userEvent.setup()
+  const s = start('I')
+  await reach(user, s, 'A')
+  s.now.links = [21]
+  await s.answer(0, made('I'))
+  expect(screen.getByText('リンクを作りました。')).toBeInTheDocument()
+  await user.click(await screen.findByRole('button', { name: '無効にする' }))
+  expect(screen.queryByText('リンクを作りました。')).toBeNull()
 })
 for (const k of ['W', 'I'] as const) {
   it(`${k}：「やめる」をすばやく 2 回押しても、2 回目は、上がってきた部品に当たらない`, async () => {
@@ -1133,7 +1147,9 @@ for (const k of ['W', 'I'] as const) {
     const at = { clientX: 50, clientY: 400, detail: 1 }
     fireEvent.click(button('やめる') as HTMLElement, at)
     noQuestion(s)
-    fireEvent.click(mainButton(s) as HTMLElement, { ...at, clientX: 55, detail: 2 })
+    // 押し始めも止める（下の部品へフォーカスを移さない）。
+    expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, { ...at, clientX: 74 })).toBe(false)
+    fireEvent.click(mainButton(s) as HTMLElement, { ...at, clientX: 74, detail: 2 })
     await settle()
     expect(s.sent()).toHaveLength(1)
     // 捨てるのは 1 回だけ。
@@ -1141,10 +1157,16 @@ for (const k of ['W', 'I'] as const) {
     await waitFor(() => expect(s.sent()).toHaveLength(2))
     await s.answer(1, again(k, 21))
     await arm()
-    // 離れた場所の押し・キーボードの押しは、すぐでも受ける。
-    for (const next of [{ clientX: 50, clientY: 200, detail: 1 }, { clientX: 0, clientY: 0, detail: 0 }]) {
+    // 離れた場所（25px から）の押し・キーボードの押しは、すぐでも受ける。同じ場所でも、0.5 秒たったら受ける。
+    for (const [next, wait] of [[{ clientX: 75, clientY: 400, detail: 1 }, 0], [{ clientX: 0, clientY: 0, detail: 0 }, 0], [at, 1]] as const) {
       const sent = s.sent().length
       fireEvent.click(button('やめる') as HTMLElement, at)
+      if (wait === 1) {
+        await arm()
+      }
+      if (next.detail === 1) {
+        fireEvent.mouseDown(mainButton(s) as HTMLElement, next)
+      }
       fireEvent.click(mainButton(s) as HTMLElement, next)
       await waitFor(() => expect(s.sent()).toHaveLength(sent + 1))
       await s.answer(sent, again(k, 21))

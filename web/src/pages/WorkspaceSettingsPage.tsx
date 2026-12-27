@@ -497,6 +497,8 @@ function InviteSection({
   const [error, setError] = useState<string | null>(null)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
   const [notice, setNotice] = useState('')
+  // 「無効にできませんでした」が出ているリンクの番号。
+  const [errorId, setErrorId] = useState<number | null>(null)
   // 「新しいリンクを作る」のサーバーの応答を待っているか。離れて戻った画面でも押せないように、ページの中に 1 つだけ覚える（Q-548）。
   const sendingName = `invite-create:${workspaceId}`
   const creating = useSending(userId, sendingName)
@@ -655,6 +657,11 @@ function InviteSection({
   // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
   if (confirmId !== null && !confirmVisible && list.status === 'ready') {
     setConfirmId(null)
+  }
+  // 無効にできなかったと出したリンクが、一覧から消えた（返事だけが届かず、無効にはなっていた・期限が切れた）。もう当てはまらない文を消す。
+  if (errorId !== null && list.status === 'ready' && !rows.some((row) => row.invite.id === errorId)) {
+    setErrorId(null)
+    setError(null)
   }
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
@@ -837,6 +844,8 @@ function InviteSection({
   function openConfirm(inviteId: number) {
     setError(null)
     setNotice('')
+    // 前の「作る」の結果も消す（作ったリンクを無効にしたあとに「作りました。」、上限が空いたあとに「10 個までです」を残さない）。
+    ask.clearResult()
     setConfirmId(inviteId)
   }
 
@@ -901,11 +910,13 @@ function InviteSection({
         return
       }
       // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
+      setErrorId(inviteId)
       setError(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。'))
     } catch {
       if (away()) {
         failAway(awayKey, awayLead, null)
       } else {
+        setErrorId(inviteId)
         setError('無効にできませんでした。少ししてから、もう一度試してください。')
       }
     } finally {
