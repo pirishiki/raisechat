@@ -578,7 +578,7 @@ describe('L-100 で直した（あとから足した場面）', () => {
   })
 
   // 出来事の順番を混ぜて、守ること（H1・H2。H3 は R5・R6、H4 は R11・R12 で見る）を毎回確かめる。乱数の種は決めてあるので、いつも同じ順番になる。
-  // 会話に戻ったあとの「返事が成功（消える前の形）」は、別の PR で直す（X1）ので入れない。
+  // 会話に戻ったあとの「返事が成功（消える前の形）」は、X1 と lateAnswers.test.tsx（L-138）で見る。
   it.each(Array.from({ length: 16 }, (_, i) => i + 1))('順番を混ぜる（種 %i）：消えた文は戻らず、最後は必ず片づく：/R31', { timeout: 30000 }, async (seed) => {
     let n = seed * 7919
     const pick = <T,>(xs: T[]): T => {
@@ -777,22 +777,25 @@ describe('レビューで直した', () => {
   })
 })
 
-describe('別の PR で直す（今の動き）', () => {
-  it('会話に戻ってから、消える前の形の返事が届くと、消えた文が行に出る：/X1', async () => {
+describe('L-138・L-139 で直した 2 つ（全部の場面は lateAnswers.test.tsx）', () => {
+  it('会話に戻ってから、消える前の形の返事が届いても、消えた文は行に出ない：/X1', async () => {
     const s = await reach('S4', 'm')
     s.remove()
+    // この偽のサーバーは、会話の一番新しい番号を返さない。一覧の一番下の行の番号で分かるように、あとの文を足しておく。
+    s.w.msgs.push(tmk(5))
     await back('m')
     await s.answer('E3')
     await settle(300)
     expect(screen.queryByRole('listitem', { name: THIN_NAME })).toBeNull()
-    expect(screen.queryByText(TEXT)).toBeInTheDocument()
+    expect(screen.queryByText(TEXT)).toBeNull()
   })
 
-  it('届いていた文の送り直しが、チャンネルを抜けていて断られると、文が入力欄に戻る：/X2', async () => {
+  it('届いていた文の送り直しが、チャンネルを抜けていて断られても、「届いている」の印があれば、文を入力欄に戻さない：/X2', async () => {
     const s = await reach('S2', 'm')
-    s.w.on(POST, () => json(403, { code: 'not_joined', message: 'x' }))
+    s.w.on(POST, () => json(403, { code: 'not_joined', message: 'x', delivered: true }))
     await s.user.click(await resendButton('m'))
     await settle(300)
-    expect(readMessageDraft(1, 7)).toMatchObject({ body: TEXT, pending: null })
+    expect(readMessageDraft(1, 7)).toMatchObject({ body: '', pending: null })
+    expect(readMessageDraft(1, 7).returnedError).toBeUndefined()
   })
 })

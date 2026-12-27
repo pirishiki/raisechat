@@ -6,6 +6,7 @@
 //   だから、送る処理は部品の外に置き、結果は「ページ全体の知らせ」で配る。受け取るのは、そのとき出ている部品。
 //   出ている部品がなくても、結果は覚える場所（messageDrafts）に書くので、次に開いたときに正しく出る。
 
+import type { ApiError } from '../api/client.ts'
 import { sendMessage, type Message } from '../api/messages.ts'
 import {
   forgetSentMessage,
@@ -24,6 +25,8 @@ export const ATTACHMENT_UNAVAILABLE_MESSAGE = '送れなかった添付があり
 // 入っていないパブリックチャンネルに送って、断られたときの文（F-22）。
 // 会話の列が、「参加し直したら、この理由を消す」ために、同じ文かどうかを見る。
 export const NOT_JOINED_MESSAGE = 'このチャンネルに入っていません。送れませんでした。'
+// 会話そのものが見つからないと断られたときの文（プライベートチャンネルから外された・ワークスペースをやめた、など）。入り直したら消す。
+export const NOT_FOUND_MESSAGE = 'この会話は見つかりません。送れませんでした。'
 // DM の相手が、もうワークスペースにいない（F-12・Q-131）。相手が戻ったら、入力欄の下から消す。
 export const DM_PARTNER_GONE_MESSAGE = 'この人はワークスペースにいません。送れませんでした。'
 
@@ -35,7 +38,10 @@ export const OUTBOX_EVENT = 'raisechat:outbox'
 
 // 送信の結果。
 //   sent：送れた。
+//   delivered：書けないので断られたが、同じ送信がもう届いていた（L-139・Q-690）。文も添付も戻さず、理由も出さない（ふつうに送れたのと同じ）。
+//              返事に行の中身はないので、受けた画面が一覧を読む。
 //   failed：もう一度送れば通るかもしれない失敗（届かない・時間切れ・サーバーの中の失敗）。薄いメッセージは残す。
+//           error は、「もう一度送る」が、届いたか分からないまま断られたときの理由（ログイン切れなど。L-139・Q-691）。覚えない。
 //   returned：直さないと送れない断り。文は、もう書きかけに戻してある。error は、入力欄の下に出す理由。
 //             reason は、チャンネルの今の様子が、画面の思っているものと違っていたときに付く
 //             （入っていない・削除されていた）。受け取った画面は、チャンネルの一覧を読み直す。
@@ -48,15 +54,32 @@ export type ChannelReason = 'not_joined' | 'channel_deleted' | 'not_found' | 'dm
 export type ParentReason = 'parent_deleted' | 'parent_not_found'
 export type OutboxResult =
   | { kind: 'sent'; message: Message }
-  | { kind: 'failed' }
+  | { kind: 'delivered'; reason: ChannelReason }
+  // unreadable：「読めない」と断られた。薄いメッセージに「本文をコピー」を出す（Q-693）。
+  | { kind: 'failed'; error?: string; unreadable?: boolean }
   | { kind: 'gone'; error: string | null; reason?: ChannelReason }
   | { kind: 'returned'; error: string; reason?: ChannelReason | ParentReason }
 
 // 会話（チャンネル・DM）の様子が違っていた断りか（外側が、会話の一覧を読み直す）。
 // DM の相手がいなくなった（dm_partner_gone）も入れる（一覧の相手の表示を直す。かたまり 11）。
 // 返信先の断りは、スレッドの列だけの話なので入れない。
-export function isChannelReason(reason: ChannelReason | ParentReason | undefined): reason is ChannelReason {
+function isChannelReason(reason: ChannelReason | ParentReason | undefined): reason is ChannelReason {
   return reason === 'not_joined' || reason === 'channel_deleted' || reason === 'not_found' || reason === 'dm_partner_gone'
+}
+
+// 送信の結果が、会話の様子が違っていた断りだったか（受けた画面が、チャンネルの一覧を読み直す合図）。
+export function channelReasonOf(result: OutboxResult): ChannelReason | undefined {
+  return 'reason' in result && isChannelReason(result.reason) ? result.reason : undefined
+}
+
+// 「入っていない」「見つからない」の断りを、結果に直す。同じ送信がもう届いていたという印があれば、文を戻さない
+// （戻すと、入り直してから同じ文をもう 1 つ送ってしまう。L-139・Q-690）。印は、サーバーが断ると決めたあとに確かめて付ける。
+function refusedByChannel(err: Extract<ApiError, { kind: 'http' }>, error: string, reason: ChannelReason): OutboxResult {
+  if (err.raw?.delivered !== true) {
+    return { kind: 'returned', error, reason }
+  }
+  // 届いたあとに消されていた：「もう一度送る」で分かったときと同じ（Q-687）。
+  return err.raw.deleted === true ? { kind: 'gone', error: SENT_THEN_DELETED_MESSAGE, reason } : { kind: 'delivered', reason }
 }
 
 export type OutboxDetail = {
@@ -102,18 +125,35 @@ export function wasGone(userId: number, clientKey: string): boolean {
   return gone.has(flightKey(userId, clientKey))
 }
 
+// 「読めない」と断られて薄いメッセージが残るときに、理由の後ろに足す文（Q-693）。画面が古いと、何度押しても断られる。
+// 「取り消す」は文も添付も戻さない（Q-39）ので、なくさない方法を伝える。指の画面では文を選べない（Q-408）ので、ボタンを使ってもらう。
+function keepHint(pending: PendingSend): string {
+  if (pending.body === '') {
+    return '続くときは、「取り消す」を押して、添付を付け直してください。'
+  }
+  const hint = '続くときは、「本文をコピー」を押してから「取り消す」を押してください。'
+  return (pending.attachments ?? []).length > 0 ? hint + '添付は、付け直してください。' : hint
+}
+
+// だれの送信かを見る前に断る返事の種類。同じ合言葉の前の送信が届いていたかは、サーバーも見ていない。
+const UNKNOWN_ARRIVAL_CODES: ReadonlySet<string> = new Set(['unauthenticated', 'user_changed', 'bad_request'])
+
 // 送る。結果は OUTBOX_EVENT で知らせる。同じ送信の返事を待っている最中なら、何もしない（2 回送らない）。
 // 呼ぶ前に、呼ぶ側が、送る文と合言葉を覚える場所に書いておく（読み込み直しても、同じ合言葉で送り直せるように）。
 //
 // rawBody は、入力欄に入れたままの文（前後の空白を取る前）。最初に送るときに渡す。
 // 文を直すのはサーバーの仕事なので、入れたままを送る（F-11「本文の直し方」）。
-// 送り直すときは、覚えてある文（pending.body。空白を取ったあと）を送る。サーバーが直した結果は同じになる。
+// 送り直すとき（again）は、覚えてある文（pending.body。空白を取ったあと）を送る。サーバーが直した結果は同じになる。
+//
+// 送り直しが、だれの送信かを見る前に断られた（ログイン切れ・別の人のログイン・中身を読めない）ときは、前の送信が届いていたか分からない。
+// 合言葉を捨てると、届いていた文を 2 つ目として送ってしまうので、薄いメッセージのまま残す（L-139・Q-691）。
+// 初めての送信なら、入っていないと言い切れるので、今までどおり入力欄に戻す。
 export async function deliver(
   userId: number,
   workspaceId: number,
   place: DraftPlace,
   pending: PendingSend,
-  rawBody: string = pending.body,
+  { rawBody = pending.body, again = false }: { rawBody?: string; again?: boolean } = {},
 ): Promise<void> {
   const conversationId = typeof place === 'number' ? place : place.conversationId
   const parentId = typeof place === 'number' ? null : place.parentId
@@ -162,10 +202,10 @@ export async function deliver(
           error: err.fields?.body ?? (err.message !== '' ? err.message : '送れませんでした。もう一度送ってください。'),
         }
       } else if (err.code === 'not_found') {
-        result = { kind: 'returned', error: 'この会話は見つかりません。送れませんでした。', reason: 'not_found' }
+        result = refusedByChannel(err, NOT_FOUND_MESSAGE, 'not_found')
       } else if (err.code === 'not_joined') {
         // 入っていないパブリックチャンネルに送った（ほかのタブで抜けたあとの、古い画面。F-22）。
-        result = { kind: 'returned', error: NOT_JOINED_MESSAGE, reason: 'not_joined' }
+        result = refusedByChannel(err, NOT_JOINED_MESSAGE, 'not_joined')
       } else if (err.code === 'dm_partner_gone') {
         // DM の相手が、もうワークスペースにいなかった（F-12・Q-131）。文は書きかけに戻す。
         // 画面は一覧を読み直して、入力欄の場所を「この人はワークスペースにいません」に変える（Q-128）。
@@ -212,6 +252,16 @@ export async function deliver(
         // サーバーの中の失敗など。もう一度送れば、通るかもしれない。
         result = { kind: 'failed' }
       }
+      // 413（データが大きすぎる）の種類も bad_request だが、残さない。大きさは中身だけで決まるので、1 回目も届いていないと
+      // 言い切れる。残すと、文を短く直せないまま、何度押しても断られる。
+      if (again && result.kind === 'returned' && err.kind === 'http' && err.status !== 413 && UNKNOWN_ARRIVAL_CODES.has(err.code)) {
+        if (err.code === 'bad_request') {
+          const sentence = result.error.endsWith('。') ? result.error : `${result.error}。`
+          result = { kind: 'failed', error: sentence + keepHint(pending), unreadable: true }
+        } else {
+          result = { kind: 'failed', error: result.error }
+        }
+      }
     }
   } catch {
     result = { kind: 'failed' }
@@ -222,8 +272,7 @@ export async function deliver(
   } else if (gone.has(key)) {
     // 消えたことが、返事より先に分かって、もう片づけてある。
     // 返事がチャンネルの様子の断りだったら、一覧を読み直す合図（reason）だけは残す。
-    const reason = result.kind === 'returned' && isChannelReason(result.reason) ? result.reason : undefined
-    result = { kind: 'gone', error: null, reason }
+    result = { kind: 'gone', error: null, reason: channelReasonOf(result) }
   }
 
   // 返事を待っている間に、この人の分をログアウトで消していた（このタブで押した・ほかのタブで押した）。
@@ -242,7 +291,7 @@ export async function deliver(
       return
     }
     let late: OutboxResult
-    if (result.kind === 'sent') {
+    if (result.kind === 'sent' || result.kind === 'delivered') {
       // 送れていた：今までどおり、合言葉を忘れて「送れた」と知らせる（消すだけなので、生き返らせることはない）。
       forgetSentMessage(userId, place, pending.clientKey)
       late = result
@@ -265,7 +314,8 @@ export async function deliver(
 
   // 知らせる前に、覚える場所を結果に合わせる。知らせを受ける部品が出ていなくても、次に開いたときに正しく出る。
   // 覚える場所は人ごとなので、待っている間に別の人の画面に切り替わっていても、その人のものには触れない（C-11）。
-  if (result.kind === 'sent') {
+  if (result.kind === 'sent' || result.kind === 'delivered') {
+    // 添付も戻さない（届いたメッセージに付いている）。
     forgetSentMessage(userId, place, pending.clientKey)
   } else if (result.kind === 'gone') {
     // 送った文と添付は捨てる（添付は、文を消したときにサーバーが消している）。理由は、戻ったときにも出せるように覚える。

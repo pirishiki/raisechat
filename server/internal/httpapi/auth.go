@@ -48,6 +48,10 @@ type errorResponse struct {
 	Fields  map[string]string `json:"fields,omitempty"`
 	// また試せるようになるまでの秒数（code が locked のとき）。
 	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
+	// 送信を「入っていない」「見つからない」で断るとき、同じ送信がもう届いていたか・届いたあとに消されていたか（L-139・Q-690）。
+	// 本人の送信のことだけ。文の中身や番号は返さない。
+	Delivered bool `json:"delivered,omitempty"`
+	Deleted   bool `json:"deleted,omitempty"`
 }
 
 type userResponse struct {
