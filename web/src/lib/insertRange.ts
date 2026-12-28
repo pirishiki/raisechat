@@ -11,9 +11,18 @@ let pressed: HTMLTextAreaElement | null = null
 
 // 欄の onPointerDown と onMouseDown で呼ぶ（指では、離したあとにブラウザがまねの mousedown を出し、そこでフォーカスが入る。
 // 長く押した時は、押している間に入る）。離したら捨てる：スクロールバーを触っただけ・なぞっただけで、使ったことにしない。
+// 離した合図が届かないこともあるので、次のキー・別の所の押し・窓やタブを離れた時にも捨てる（L-159）。
 export function noteFieldPressed(input: HTMLTextAreaElement): void {
   pressed = input
-  const release = () => {
+  const release = (e: Event) => {
+    // 要素の blur もここを通る。窓を離れた時（window の blur）だけ見る。
+    if (e.type === 'blur' && e.target instanceof Node) {
+      return
+    }
+    // 同じ押しの続き（指のあとの、まねの mousedown）・2 本目の指では捨てない。
+    if (e.type === 'pointerdown' && ((e as PointerEvent).isPrimary === false || (e.target instanceof Node && input.contains(e.target)))) {
+      return
+    }
     pressed = null
     for (const type of RELEASES) {
       window.removeEventListener(type, release, true)
@@ -24,7 +33,7 @@ export function noteFieldPressed(input: HTMLTextAreaElement): void {
     window.addEventListener(type, release, true)
   }
 }
-const RELEASES = ['pointerup', 'pointercancel', 'mouseup'] as const
+const RELEASES = ['pointerup', 'pointercancel', 'mouseup', 'blur', 'visibilitychange', 'keydown', 'pointerdown'] as const
 
 // 欄の onFocus で呼ぶ。初めてフォーカスが入ったとき、カーソルが先頭のままなら、文の最後へ置く
 // （Tab や画面の側のフォーカスで入って続きを打つと、文の先頭に入ってしまうため）。

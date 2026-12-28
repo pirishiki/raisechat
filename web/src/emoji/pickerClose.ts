@@ -24,6 +24,7 @@ export type PickerCloseReason = 'esc' | 'outside' | 'blur' | 'move'
 // 呼ぶ側は、欄ではなく開いたボタンへ戻す（Q-608）。
 export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void): void {
   const startedAt = performance.now()
+  const pointerType = (window.event as PointerEvent | null | undefined)?.pointerType
   let byGesture = false
   // 押す操作が終わったあとに見る。押した場所がフォーカスを取っていれば（入力欄・ボタン）、何もしない。
   const check = () => {
@@ -83,9 +84,13 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
     window.setTimeout(check, 0)
   }
   // 次に押した（同じ操作の 2 本目の指は数えない）。前の押しの見張りは終わり。
+  // ただし、指を置いたままマウスで押した時（種類がちがう）は、今度の押しもフォーカスを外すことがあるので、見張りを今度の押しへ移す。
   function onNextPress(e: PointerEvent) {
     if (e.isPrimary !== false) {
       stop()
+      if (pointerType !== undefined && e.pointerType !== pointerType) {
+        refocusAfterOutsidePress(refocus)
+      }
     }
   }
   // 読み上げの道具・キーの Enter の click（lib/pointerClick.ts）は、この押しの終わりではない。
