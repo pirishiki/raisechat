@@ -305,7 +305,7 @@ func TestFileDeletionQueueStoreCuts(t *testing.T) {
 		stopPut(t, e, k2)
 		atcQueueFirst(t, e, k1)
 		// k2 は k1 のあとの古い日付（片づけは古い順に取る）。
-		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, created_at) VALUES ($1, '1970-01-02')`, k2); err != nil {
+		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, created_at, locked_until) VALUES ($1, '1970-01-02', NULL)`, k2); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {

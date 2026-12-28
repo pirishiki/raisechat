@@ -48,6 +48,15 @@ func (e atcEnv) drainDeletions(ctx context.Context, keys ...string) (int, error)
 	return total, fmt.Errorf("消す待ち行列の片づけが、%d 回続けても終わりません", drainMaxRounds)
 }
 
+// waited は、待ち行列に入ってから 10 分たったことにする（どの名前も、入れてから 10 分は片づけが取らない。DB の変更 00019）。
+func (e atcEnv) waited(t *testing.T, keys ...string) {
+	t.Helper()
+	if _, err := e.pool.Exec(context.Background(),
+		`UPDATE file_deletions SET locked_until = clock_timestamp() - interval '1 second' WHERE object_key = ANY($1)`, keys); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // mustDrainDeletions は drainDeletions の、失敗したらテストを止める形。
 func (e atcEnv) mustDrainDeletions(t *testing.T, ctx context.Context, keys ...string) int {
 	t.Helper()
@@ -124,8 +133,12 @@ func TestCleanupDrainReachesOwnRowsBehindBacklog(t *testing.T) {
 
 	// 消す待ち行列：自分の名前より古い名前を、1 回に取る数の 2 倍（上の片づけで入った名前もある）。
 	if _, err := e.pool.Exec(ctx,
-		`INSERT INTO file_deletions (object_key, created_at)
-		 SELECT $1 || 'q' || g, clock_timestamp() - interval '1 day' FROM generate_series(1, $2::int) g`, prefix, 2*fileDeletionBatch); err != nil {
+		`INSERT INTO file_deletions (object_key, created_at, locked_until)
+		 SELECT $1 || 'q' || g, clock_timestamp() - interval '1 day', NULL FROM generate_series(1, $2::int) g`, prefix, 2*fileDeletionBatch); err != nil {
+		t.Fatal(err)
+	}
+	// 上の片づけで入った名前は、入れてから 10 分待つ。もうたったことにする。
+	if _, err := e.pool.Exec(ctx, `UPDATE file_deletions SET locked_until = NULL WHERE starts_with(object_key, $1)`, prefix); err != nil {
 		t.Fatal(err)
 	}
 	key := "atc-own-" + tKey()

@@ -18,6 +18,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/pirishiki/raisechat/server/internal/connurl"
+	"github.com/pirishiki/raisechat/server/internal/tmpfile"
 )
 
 // ErrNotFound は、その名前のファイルが置き場にないとき。
@@ -74,6 +75,8 @@ func ConfigFromEnv() (Config, error) {
 type S3 struct {
 	client *minio.Client
 	bucket string
+	// putLimit は、1 つのファイルを送る時間の上限（putLimit の値。テストだけが短くする）。
+	putLimit time.Duration
 }
 
 // Open は、置き場へのつなぎを作る（ここでは、まだ通信しない）。
@@ -91,7 +94,7 @@ func Open(cfg Config) (*S3, error) {
 	if err != nil {
 		return nil, connurl.Unreadable("STORAGE_ENDPOINT", "http://場所:ポート か https://場所")
 	}
-	return &S3{client: client, bucket: cfg.Bucket}, nil
+	return &S3{client: client, bucket: cfg.Bucket, putLimit: putLimit}, nil
 }
 
 // CheckBucket は、置き場が答えて、バケット（入れ物）があるかを確かめる。ないときは ErrNoBucket。
@@ -133,13 +136,77 @@ func (s *S3) EnsureBucket(ctx context.Context) (created bool, err error) {
 	return true, nil
 }
 
+// putLimit は、1 つのファイルを置き場へ送る時間の上限。部品のやり直しも合わせて数える。
+// 部品には「送っている途中で相手が黙った」時の上限がなく、付けないと、同時に送れる数（1 人 10 個）をふさいだまま終わらない。
+// 添付の画面は、送り終えて 30 秒で失敗にするので、これより長く送っても使われない。
+// 通信を閉じるのに時間がかかると、終わるのは少しのびる（手元の Windows で 50 秒ほどになったことがある）。
+// 消す名前を 10 分待たせる決まり（DB の変更 00019）は、送る処理がそれまでに終わることが前提。
+const putLimit = 30 * time.Second
+
+// tooSlow は、putLimit の中で送り終わらなかった失敗。
+// 置き場が黙ったのか、遅いだけなのか、断り続けたのかは、部品が教えないので、言い切らない。
+type tooSlow struct {
+	limit time.Duration
+	err   error
+}
+
+func (e tooSlow) Error() string {
+	return fmt.Sprintf("%v 秒で送り終わりませんでした（置き場が答えない・遅い・断り続けている、のどれか）", e.limit.Seconds())
+}
+func (e tooSlow) Unwrap() error { return e.err }
+
+// readFile は、途中から読める中身（一時ファイル・メモリーの中の画像）。部品は、この形ならやり直せる。
+type readFile interface {
+	io.ReadSeeker
+	io.ReaderAt
+}
+
+// watchedFile は、送る元のファイルを読めなかったら、理由を残してすぐやめさせる。
+// 部品は、読む失敗と通信の失敗を分けず、10 回送り直したうえで「相手に届きません」に見える失敗を返すため。
+type watchedFile struct {
+	readFile
+	stop context.CancelCauseFunc
+}
+
+func (w watchedFile) check(n int, err error) (int, error) {
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = fmt.Errorf("%w（読む）: %w", tmpfile.ErrDisk, err)
+		w.stop(err)
+	}
+	return n, err
+}
+func (w watchedFile) Read(p []byte) (int, error) { return w.check(w.readFile.Read(p)) }
+func (w watchedFile) ReadAt(p []byte, off int64) (int, error) {
+	return w.check(w.readFile.ReadAt(p, off))
+}
+
 // Put は Store の Put。
 func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
-	_, err := s.client.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType})
-	if err != nil {
+	reading, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	limited, cancel := context.WithTimeout(reading, s.putLimit)
+	defer cancel()
+	if f, ok := r.(readFile); ok {
+		r = watchedFile{f, stop}
+	}
+	// 大きいファイルも、分けずに 1 回で送る。分けると、途中でやめた時に、送りかけのかけらが置き場に残り、
+	// 部品がその片づけを（打ち切りも上限も効かない形で）最長 1 分待つ。
+	_, err := s.client.PutObject(limited, s.bucket, key, r, size, minio.PutObjectOptions{
+		ContentType:      contentType,
+		DisableMultipart: true,
+	})
+	switch cause := context.Cause(reading); {
+	case err == nil:
+		return nil
+	case errors.Is(cause, tmpfile.ErrDisk):
+		// 置き場ではなく、送る元のファイルを読めなかった。
+		return cause
+	case errors.Is(limited.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded):
+		// 相手が去るより先に、上限が来た（相手が先に去っていれば、limited は「打ち切り」になる）。
+		return fmt.Errorf("置き場に入れられません: %w", tooSlow{s.putLimit, err})
+	default:
 		return fmt.Errorf("置き場に入れられません: %w", failure(err))
 	}
-	return nil
 }
 
 // Open は Store の Open。

@@ -258,10 +258,16 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 		defer cancel()
 		if _, err := db.ExecToEnd(cleanupCtx, s.pool, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID); err != nil {
 			reqctx.LogFailure(cleanupCtx, slog.LevelWarn, "アップロードに失敗した添付の行を消せませんでした。定期の片づけが消します", err, "attachment", a.ID)
+		} else if _, err := db.RequeueFile(cleanupCtx, s.pool, key); err != nil {
+			// 失敗と返っても、置き場には入ったかもしれない。行が残っている時（使われているかもしれない）は、RequeueFile が入れない。
+			reqctx.LogFailure(cleanupCtx, slog.LevelWarn, "アップロードに失敗した添付の名前を、消す待ち行列に入れ直せませんでした", err, "key", key)
 		}
 		return Attachment{}, cause
 	}
 	if err := s.store.Put(ctx, key, file.Body(), a.SizeBytes, contentType); err != nil {
+		if errors.Is(err, tmpfile.ErrDisk) {
+			return fail(err) // サーバーのディスクの故障。置き場のせいにしない。
+		}
 		// 元の失敗を包んだまま返す。去ったことが原因なら打ち切りを含むので、記録されない（機能定義書 2.5）。
 		return fail(fmt.Errorf("%w: %w", ErrStorage, err))
 	}
@@ -274,18 +280,14 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 	if tag.RowsAffected() == 0 {
 		// 置き場に入れている間に、行が消えた（会話が消された、など）。行が消えたときに待ち行列に入った名前は、
-		// 入れ終わる前に片づけが処理したかもしれない（まだファイルがないのに消して、行を外す）。
-		// 先に待ち行列（file_deletions）へ入れ直してから、置き場から消す（DB 設計書 5.1）。
-		// 逆の順番だと、置き場から消す途中でサーバーが止められたとき、名前がどこにも残らず、ファイルが残り続ける。
-		// 入れ直しは DO UPDATE で、処理中の期限（locked_until）を空に戻す：片づけが同じ名前を処理している途中でも、
-		// 片づけは「自分が付けた期限のままの行」だけを消すので、この行は残り、次の回に消される
-		// （DO NOTHING だと「もうある」で何もせず、そのあと片づけが行を消し、入れ終わったファイルが残り続ける）。
-		// 置き場から消せたあとも、待ち行列の名前は残る。次の片づけが、もうない名前を消して（消すのは何度でも同じ結果）行を外す。
+		// もう片づけが外したかもしれないので、入れ直す（db.RequeueFile）。
+		// 先に入れ直してから、置き場から消す（DB 設計書 5.1）。逆の順番だと、置き場から消す途中でサーバーが止められたとき、
+		// 名前がどこにも残らず、ファイルが残り続ける。
+		// 置き場から消せたあとも、名前は残す：部品がやり直す前の 1 回目が、あとから置き場でできることがあり、
+		// 10 分後の片づけがもう一度消す（消すのは何度でも同じ結果）。
 		cleanupCtx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
-		_, qErr := db.ExecToEnd(cleanupCtx, s.pool,
-			`INSERT INTO file_deletions (object_key) VALUES ($1)
-			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
+		_, qErr := db.RequeueFile(cleanupCtx, s.pool, key)
 		if rmErr := s.store.Remove(cleanupCtx, key); rmErr != nil && qErr != nil {
 			// 待ち行列にも入らず、置き場からも消せなかった。ファイルが残り続けるので、黙らずに記録する。
 			reqctx.LogFailure(cleanupCtx, slog.LevelError, "入れ終わる前に行が消えた添付のファイルを、消せず、待ち行列にも入れられませんでした", qErr, "key", key, "remove_error", rmErr)

@@ -849,7 +849,7 @@ func TestDetailsAspects(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = hold.Rollback(ctx) }()
-		if _, err := hold.Exec(ctx, `INSERT INTO file_deletions (object_key) VALUES ($1)`, prefix+"10"); err != nil {
+		if _, err := hold.Exec(ctx, `INSERT INTO file_deletions (object_key, locked_until) VALUES ($1, NULL)`, prefix+"10"); err != nil {
 			t.Fatal(err)
 		}
 		var holder int32

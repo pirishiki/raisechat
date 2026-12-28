@@ -374,6 +374,11 @@ var timingAllowed = []timingAllow{
 	{"internal/message/search_window_test.go", "TestSearchWindowWithoutMakerIsReal", "durpass", 1, reasonGiveUpWindow + "（口がないときに本物の枠になるかを見る）"},
 	{"internal/message/search_window_test.go", "windowSpy.window", "durpass", 1, "口が受け取った長さを、そのまま試しの枠へ渡す（製品の context.WithTimeout と同じ長さにするため）"},
 	{"internal/message/upload_cancel_test.go", "TestUploadCancelCleanup", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（UnsentLifetime）"},
+	{"internal/message/upload_matrix_test.go", "upCell.settle", "durpass", 1, reasonValueOnly + "。入れ終わらなかった添付の古さの境目（1 時間）"},
+	// storage
+	{"internal/storage/put_test.go", "fakeStorage.ServeHTTP", "sleep", 3, "遅い置き場のまね。「とても遅い」の眠りは送る上限から決め、足すと必ず上限をこえる（眠りは短くならない）。「少し遅い」は 1MB ごとに 5 ミリ秒で、上限は本番の 30 秒"},
+	{"internal/storage/put_test.go", "TestPutDurations", "durpass", 1, reasonValueOnly + "。記録の文に出る秒の数を見る"},
+	{"internal/storage/put_test.go", "runPutCell", "durpass", 1, "送る上限を短くして、上限が来る場面を早く起こす。出来事の前に上限が来た時（PC が詰まった時）は、長くしてやり直すので、遅い PC でも合否は変わらない"},
 	// testwait
 	{"internal/testwait/testwait.go", "NewWindow", "timeout", 1, "試しの枠の中の本物の枠（製品の context.WithTimeout と同じ長さ・期限を見せる）。長さは呼び出し側が決める（検索のテストは見切りか、テストの間に切れない長さ）。打ち切りの場面は Expire で作る（Q-550）"},
 	{"internal/testwait/window_test.go", "openWindow", "durpass", 1, reasonGiveUpWindow + "（試しの枠の決まりのテスト）"},

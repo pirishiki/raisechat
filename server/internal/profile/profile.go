@@ -498,16 +498,23 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		return AvatarUpload{}, fmt.Errorf("保存前のアバターを入れられません: %w", err)
 	}
 
-	deleteRow := func(ctx context.Context) {
+	deleteRow := func(ctx context.Context) bool {
 		if _, err := db.ExecToEnd(ctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id); err != nil {
 			reqctx.LogFailure(ctx, slog.LevelWarn, "使わないアバターの行を消せませんでした。定期の片づけが消します", err, "avatar_upload", id)
+			return false
 		}
+		return true
 	}
 	// ここから先で失敗したら、行を消す（置き場の名前は、トリガーで消す待ち行列に入る）。
 	fail := func(cause error) (AvatarUpload, error) {
 		cctx, cancel := db.KeepGoing(ctx, uploadFailCleanupTimeout)
 		defer cancel()
-		deleteRow(cctx)
+		if deleteRow(cctx) {
+			// 失敗と返っても、置き場には入ったかもしれない（添付の Upload と同じ）。
+			if _, err := db.RequeueFile(cctx, s.pool, key); err != nil {
+				reqctx.LogFailure(cctx, slog.LevelWarn, "使わないアバターの名前を、消す待ち行列に入れ直せませんでした", err, "key", key)
+			}
+		}
 		return AvatarUpload{}, cause
 	}
 	// ②
@@ -560,20 +567,22 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		return db.CommitOrStop(ctx, tx)
 	}()
 	// 置き場に入れたあとで、使わずに終える（③ の失敗・呼び出しが切られた・新しいほうに負けた・行が消えていた）。
-	// 行が消えたときにトリガーが待ち行列へ入れた名前は、入れ終わる前に片づけが処理したかもしれない
-	// （まだファイルがないのに消して、行を外す）。行がまだあれば消したうえで、ここで置き場から消し、
-	// 消せなければ待ち行列に入れ直す（添付の Upload と同じ。DO UPDATE で処理中の期限を空に戻し、
-	// 片づけの途中でも次の回に消させる）。この名前は一度も ready になっていないので、使っている画像ではない。
-	// 待ち行列へは、置き場から消す前に入れ直す（DB 設計書 5.1。逆だと、消す途中で止められたとき名前がどこにも残らない）。
+	// 行がまだあれば消したうえで、名前を待ち行列に入れ直してから、ここで置き場から消す（添付の Upload と同じ。DB 設計書 5.1）。
+	// 確定の結果が分からない時は、ready になっているかもしれない。行が残っている・使っている名前なら、RequeueFile が入れないので、
+	// 置き場からも消さない（行は、あとの片づけが名前と一緒に消す）。
 	discard := func(cause error) (AvatarUpload, error) {
 		cctx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
 		deleteRow(cctx)
-		_, qErr := db.ExecToEnd(cctx, s.pool,
-			`INSERT INTO file_deletions (object_key) VALUES ($1)
-			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
-		if rmErr := s.store.Remove(cctx, key); rmErr != nil && qErr != nil {
-			// 待ち行列にも入らず、置き場からも消せなかった。ファイルが残り続けるので、黙らずに記録する。
+		queued, qErr := db.RequeueFile(cctx, s.pool, key)
+		// 入れ直しに失敗しても、自分の行が ready になっていないと分かっている時（負けた・行が消えていた）は、使っていないので消す。
+		unused := queued || (qErr != nil && (superseded || gone))
+		var rmErr error
+		if unused {
+			rmErr = s.store.Remove(cctx, key)
+		}
+		if qErr != nil && (!unused || rmErr != nil) {
+			// 待ち行列にも入らず、置き場からも消していない。ファイルが残り続けるかもしれないので、黙らずに記録する。
 			reqctx.LogFailure(cctx, slog.LevelError, "使わなかったアバターのファイルを、消せず、待ち行列にも入れられませんでした", qErr, "key", key, "remove_error", rmErr)
 		}
 		return AvatarUpload{}, cause
