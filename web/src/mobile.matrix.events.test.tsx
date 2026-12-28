@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { currentLocation, json, returnToTab } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import {
   backToConv,
   backToList,
@@ -119,7 +120,7 @@ async function rowAction(s: Scene, bodyText: string, name: string): Promise<HTML
   const row = (text.closest('li') ?? text.parentElement) as HTMLElement
   await s.user.hover(row)
   act(() => row.focus())
-  return within(row).queryByRole('button', { name })
+  return rowAct(s.user, row, name).catch(() => null)
 }
 
 // 「スレッドで返信」を押して、スレッドの画面を出す（親は 2 番）。

@@ -655,7 +655,7 @@ describe('G 見た目・キーボード・読み上げ', () => {
 
   it('J82 狭い画面：会話の画面が出て、N が真ん中あたり（scrollIntoView が center）', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(max-width: 767px)',
+      matches: query.split(', ').includes('(max-width: 767px)'),
       media: query,
       onchange: null,
       addEventListener: () => {},

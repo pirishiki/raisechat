@@ -222,32 +222,14 @@ describe('操作のボタンの絵と名前（L-110）', () => {
   })
 })
 
-describe('index.css：丸の列（右の端の 52px）を空ける決まり', () => {
+describe('index.css：丸と操作の箱の決まり', () => {
   const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: m[1].split(',').map((s) => s.trim().replace(/\s+/g, ' ')), body: m[2] }))
   const bodies = (selector: string) => rules.filter((r) => r.selectors.includes(selector)).map((r) => r.body)
 
-  it('重ねて出す箱は右から 52px。場所を取って出す箱（スマホの幅・長押し）は、右の余白が 52px', () => {
-    expect(bodies('.msg-actions').some((b) => /right:\s*52px/.test(b))).toBe(true)
-    const flows = bodies('.msg-actions').filter((b) => /position:\s*static/.test(b))
-    expect(flows).toHaveLength(1)
-    expect(flows[0]).toMatch(/padding:\s*0 52px 0 0/)
-    // 右・余白を決めるのは、この決まりだけ（あとで書き直していない）。
-    const sets = rules.filter((r) => r.selectors.some((s) => s.endsWith('.msg-actions')) && /(^|[\s;])(right|inset|padding|padding-right):/.test(r.body))
-    expect(sets.filter((r) => !/52px/.test(r.body)).map((r) => r.selectors)).toEqual([])
-    expect(bodies('.msg-active .msg-actions').some((b) => /padding:\s*0 52px 0 0/.test(b))).toBe(true)
-  })
-
-  it.each(['.msg-edit', '.reactions-box', '.msg-older', '.msg-newer', '.ws-messages .msg-failed'])('%s は、右を空ける', (selector) => {
-    expect(bodies(selector).some((b) => /margin-right:\s*clamp\(0px, 100% - 190px, 52px\)/.test(b))).toBe(true)
-  })
-
-  it('空けた右の余白を、あとの決まりが消していない（margin をまとめて書き直さない）', () => {
-    const at = (needle: string) => css.indexOf(needle)
-    for (const s of ['.msg-edit', '.reactions-box', '.msg-older', '.msg-newer', '.msg-failed']) {
-      const later = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => (m.index ?? 0) > at('margin-right: clamp(') && m[1].split(',').some((x) => x.trim().endsWith(s)))
-      expect(later.filter((m) => /(^|[\s;])margin(-right|-inline)?:/.test(m[2])).map((m) => m[0].trim())).toEqual([])
-    }
+  it('右の端に、丸のための場所を空けない（丸は中央。Q-750）', () => {
+    expect(css).not.toMatch(/52px/)
+    expect(bodies('.msg-actions').some((b) => /right:\s*0/.test(b))).toBe(true)
   })
 
   it('出て 0.5 秒と、枠を押している間は、丸が押しを取らない', () => {
@@ -255,22 +237,21 @@ describe('index.css：丸の列（右の端の 52px）を空ける決まり', ()
     expect(bodies('.ws-messages:active + .msg-new-wrap .msg-new-notice').some((b) => /pointer-events:\s*none/.test(b))).toBe(true)
   })
 
-  it('丸は 44×44px で、右から 20px・下から 8px（R1）', () => {
+  it('丸は 44×44px で、左右の中央・下から 8px（Q-750）', () => {
     const base = bodies('.msg-new-notice').join()
-    for (const want of [/width:\s*44px/, /height:\s*44px/, /right:\s*20px/, /bottom:\s*8px/, /border-radius:\s*50%/]) {
+    for (const want of [/width:\s*44px/, /height:\s*44px/, /left:\s*calc\(50% - 22px\)/, /bottom:\s*8px/, /border-radius:\s*50%/]) {
       expect(base).toMatch(want)
     }
   })
 
-  it('絵と名前（L-110）：ふだんは名前だけ。重ねて出す箱では絵だけで、名前はキーボード・マウスの時に出し、マウスを先にする', () => {
+  it('絵と名前（L-110）：操作の箱では絵だけで、名前はキーボード・マウスの時に出し、マウスを先にする', () => {
     expect(bodies('.act-icon')).toEqual([expect.stringMatching(/display:\s*none/)])
-    const box = '.msg:not(.msg-active)'
+    const box = '.msg'
     expect(bodies(`${box} .act-icon`)).toEqual([expect.stringMatching(/display:\s*block/)])
     expect(bodies(`${box} .act-name`)).toEqual([expect.stringMatching(/opacity:\s*0;\s*pointer-events:\s*none/)])
-    const touch = ":root:not([data-input='touch'])"
     expect(bodies(`${box} .msg-actions button:focus-visible .act-name`)).toEqual([expect.stringMatching(/opacity:\s*1/)])
-    expect(bodies(`${touch} ${box} .msg-actions button:hover .act-name`)).toEqual([expect.stringMatching(/opacity:\s*1/)])
-    expect(bodies(`${touch}:has(.msg-actions button:hover) ${box} .msg-actions button:focus-visible:not(:hover) .act-name`)).toEqual([expect.stringMatching(/opacity:\s*0/)])
+    expect(bodies(`${box} .msg-actions button:hover .act-name`)).toEqual([expect.stringMatching(/opacity:\s*1/)])
+    expect(bodies(`:root:has(.msg-actions button:hover) ${box} .msg-actions button:focus-visible:not(:hover) .act-name`)).toEqual([expect.stringMatching(/opacity:\s*0/)])
   })
 
   it('文を書く枠は、包みの幅まで縮む（L-111）', () => {

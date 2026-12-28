@@ -1,5 +1,7 @@
 # L-133「誰が付けたか」の札が、新着の文を隠す：場面の一覧
 
+> 2026-12-28 に変わったこと：長押しをやめたので、長押しの札（下の L）はなくなった（Q-751。[matrix-row-menu.md](matrix-row-menu.md)）。下の長押しのマスは、その前の形の記録。乗せた時（H）とキー（K）の札の決まりは、今も同じ。
+
 - 置き場：C:/Users/pirishik/cursor/raisechat
 - 枝：fix/reaction-tip-above
 

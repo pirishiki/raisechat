@@ -33,9 +33,9 @@ describe('表 2：数え方（lib/cover.ts）', () => {
     const fixed = [...css.matchAll(/^\.([\w-]+)[^{}]*\{[^}]*position:\s*fixed/gm)].map((m) => m[1])
     // 書き方がちがう（@media の中・div.a など）ものを見落とさないよう、総数も合わせる。
     expect(css.match(/position:\s*(fixed|sticky)/g)?.filter((x) => x.includes('fixed'))).toHaveLength(fixed.length)
-    expect(fixed.sort()).toEqual(['dialog-backdrop', 'emoji-picker', 'lightbox'])
+    expect(fixed.sort()).toEqual(['dialog-backdrop', 'emoji-picker', 'lightbox', 'row-menu-back'])
     const users = Object.entries(files).filter(([, t]) => fixed.some((c) => new RegExp(`className=.*['"\\s]${c}['"\\s]`).test(t)))
-    expect(users.map(([f]) => f).sort()).toEqual(['./channels/MembersDialog.tsx', './components/ConfirmBox.tsx', './dms/StartDmDialog.tsx', './emoji/EmojiPicker.tsx', './messages/MessageAttachments.tsx'])
+    expect(users.map(([f]) => f).sort()).toEqual(['./channels/MembersDialog.tsx', './components/ConfirmBox.tsx', './dms/StartDmDialog.tsx', './emoji/EmojiPicker.tsx', './messages/MessageAttachments.tsx', './messages/ReactorsDialog.tsx', './messages/RowMenu.tsx'])
     expect(users.filter(([, t]) => !/^\s*(useInertOutside|useCover)\(/m.test(t)).map(([f]) => f)).toEqual([])
     // CSS に出ない重なり方：body の直下に出す（createPortal）・後ろを止める窓（aria-modal）・動画の全画面（<video）。
     const uses = (re: RegExp) => Object.entries(files).filter(([, t]) => re.test(t)).map(([f]) => f)

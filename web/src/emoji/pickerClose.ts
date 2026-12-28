@@ -1,5 +1,7 @@
-import { LONG_PRESS_MS } from '../lib/longPress.ts'
 import { isPointerClick } from '../lib/pointerClick.ts'
+
+// これより長く押していたら、長押しと見る（ブラウザーの長押しと同じくらいの長さ）。
+const LONG_PRESS_MS = 500
 
 // 絵文字を選ぶ部品を閉じた理由（画面設計書の「絵文字を選ぶ部品」）。呼ぶ側は、理由でフォーカスの行き先を決める。
 //   esc     … Esc を押した（開いたボタン・入力欄へ戻す）

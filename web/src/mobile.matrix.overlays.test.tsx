@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, pending, returnToTab, taro } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import { installBrowserStubs } from './test/attachWorld.tsx'
 import {
   backToList,
@@ -310,7 +311,7 @@ async function startEditing(s: Scene): Promise<HTMLElement> {
   const row = (text.closest('li') ?? text.parentElement) as HTMLElement
   await s.user.hover(row)
   act(() => row.focus())
-  await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+  await s.user.click(await rowAct(s.user, row, '編集'))
   const box = await screen.findByRole('textbox', { name: EDIT_NAME })
   await s.user.type(box, '直した')
   expect(box).toHaveValue(TYPED)
@@ -493,7 +494,7 @@ async function openDeleteConfirm(s: Scene) {
   const row = (text.closest('li') ?? text.parentElement) as HTMLElement
   await s.user.hover(row)
   act(() => row.focus())
-  await s.user.click(await within(row).findByRole('button', { name: '削除' }))
+  await s.user.click(await rowAct(s.user, row, '削除'))
   return screen.findByRole('heading', { name: DELETE_HEADING })
 }
 
@@ -617,29 +618,30 @@ async function actionRow(s: Scene, text: string): Promise<HTMLElement> {
   const row = (found.closest('li') ?? found.parentElement) as HTMLElement
   await s.user.hover(row)
   act(() => row.focus())
-  // 操作の箱が出た印（会話に入っている人なら、必ず出る「スレッドで返信」）。
-  await within(row).findByRole('button', { name: 'スレッドで返信' })
-  return row
+  // 「…」のメニューを開く（会話に入っている人なら、必ず「スレッドで返信」がある）。メニューの箱を返す。
+  await rowAct(s.user, row, 'スレッドで返信')
+  return document.querySelector('.row-menu') as HTMLElement
 }
 
 describe('4.8 立場 × 会話・設定', () => {
   it('オーナー × 会話の画面：ほかの人のメッセージにも「削除」を出す（チャンネルだけ。DM は出さない）', async () => {
     const s = begin('/w/3/c/8', { world: { owner: true } })
     const other = await actionRow(s, '本文1')
-    expect(within(other).getByRole('button', { name: '削除' })).toBeInTheDocument()
+    expect(within(other).getByRole('menuitem', { name: '削除' })).toBeInTheDocument()
     // DM では、オーナーでも、ほかの人のメッセージの「削除」は出さない。
     await pushTo('/w/3/c/20')
     await waitFor(() => expect(screen.getByRole('heading', { name: /鈴木 次郎/ })).toBeInTheDocument())
     const dmRow = await actionRow(s, '本文1')
-    expect(within(dmRow).queryByRole('button', { name: '削除' })).toBeNull()
+    expect(within(dmRow).queryByRole('menuitem', { name: '削除' })).toBeNull()
   })
 
   it('メンバー × 会話の画面：自分のメッセージにだけ「削除」', async () => {
     const s = begin('/w/3/c/8', { world: { owner: false } })
     const other = await actionRow(s, '本文1')
-    expect(within(other).queryByRole('button', { name: '削除' })).toBeNull()
+    expect(within(other).queryByRole('menuitem', { name: '削除' })).toBeNull()
+    await s.user.keyboard('{Escape}')
     const mine = await actionRow(s, '自分の本文')
-    expect(within(mine).getByRole('button', { name: '削除' })).toBeInTheDocument()
+    expect(within(mine).getByRole('menuitem', { name: '削除' })).toBeInTheDocument()
   })
 
   it('ログインしていない人 × 会話の画面：ログインの画面へ。ログインのあと、その会話へ戻る', async () => {

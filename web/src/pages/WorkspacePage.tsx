@@ -1373,7 +1373,9 @@ function WorkspaceView({
     const button =
       target.messageId === null
         ? null
-        : root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="${target.from}"]`)
+        : // 「スレッドで返信」は、指の画面では「…」のメニューの中にあるので、「…」へ戻す（4.10）。
+          (root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="${target.from}"]`) ??
+          root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="more"]`))
     const region = root?.querySelector<HTMLElement>('.ws-messages[tabindex]')
     const input = root?.querySelector<HTMLElement>('.composer textarea')
     const next = button ?? region ?? input ?? mainHeadingRef.current ?? root

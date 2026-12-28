@@ -241,7 +241,7 @@ describe('F スレッドの返信', () => {
 
   it('J79 狭い画面（スレッドの列が会話の列の代わり）：スレッドの列が出て、R が真ん中あたり', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(max-width: 767px)',
+      matches: query.split(', ').includes('(max-width: 767px)'),
       media: query,
       onchange: null,
       addEventListener: () => {},

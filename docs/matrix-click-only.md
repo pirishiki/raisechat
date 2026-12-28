@@ -1,5 +1,7 @@
 # L-144 長押しのあとに捨てる「押した」を、指・マウスの分だけにする：場面の一覧
 
+> 2026-12-28 に変わったこと：長押しをやめたので、長押しのあとに捨てる click のしくみ（表 1 と B1〜B11）はなくなった（Q-751。[matrix-row-menu.md](matrix-row-menu.md)）。下のその分は、その前の形の記録。外を押すと閉じる部品・絵文字の部品が待つ click（B12〜B17）と、指・ペン・マウスの click の見分け方は、今も同じ。
+
 - 置き場：C:/Users/pirishik/cursor/raisechat
 - 枝：fix/l144-click-only
 

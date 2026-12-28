@@ -20,7 +20,7 @@ import { finishInertWatch, installInertRules, startInertWatch } from './inertWat
 import { forgetCoversForTest } from '../lib/cover.ts'
 import { resetGoneWorkspaces } from '../lib/goneWorkspaces.ts'
 import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
-import { resetLongPressForTest } from '../lib/longPress.ts'
+import { resetTipInputForTest } from '../lib/tipInput.ts'
 import { forgetOpenPartsForTest, openPartCount } from '../lib/outsidePress.ts'
 import { installFrameSize, removeFrameSize } from './frameSize.ts'
 
@@ -37,6 +37,12 @@ configure({ asyncUtilTimeout: 4000 })
 
 // 本物のブラウザーと同じく、マウス・指の click に、押したものの種類（pointerType）を入れる（中身は clickPointerType.ts。L-144）。
 installClickPointerType()
+
+// 描画の合図（requestAnimationFrame）を、setTimeout で動かす。
+// 偽の時計（vi.useFakeTimers）を使ったテストのあと、jsdom の合図は、時計を戻しても二度と来ない（合図を刻む時計が、偽の時計の中で作られるため）。
+// すると、そのファイルの次のテストから、描画の合図を待つ部品（行の「…」のメニューなど）が開かない（2026-12-28 に測った）。
+globalThis.requestAnimationFrame = (callback) => Number(setTimeout(() => callback(performance.now()), 16))
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id)
 
 // タブどうしの連絡の線（BroadcastChannel）の名前を、テストのファイルごとに分ける。
 // Node の本物の線は、同じプロセスの別スレッドにも届く。並べて動かしている別のファイルの「見られている」（notify/tabWatch.ts）が
@@ -98,10 +104,10 @@ afterEach(() => {
   resetGoneWorkspaces()
   // 検索の結果の覚え（S-06「戻ったとき」）も、次のテストは「新しいページ」として、前のテストの覚えを使わない。
   startNewPageForTest()
-  // 長押しの覚え（最後の入力の種類・マウスの場所・捨てる押し・<html> の data-input と data-tip-by）も、持ちこさない（4.10）。
-  resetLongPressForTest()
-  // 画面を片づけたら、「外を押したら閉じる部品」の名簿は空のはず（閉じた・消えた部品が名簿に残ると、そのあと全部の長押しが
-  // 黙って止まる。Q-418）。数えるのはここ（画面を片づけた直後）、落とすのは下（片づけを全部終えたあと）。
+  // 「誰が付けたか」の札の覚え（最後に使ったもの・マウスの場所・捨てる押し・<html> の data-tip-by）も、持ちこさない（4.10）。
+  resetTipInputForTest()
+  // 画面を片づけたら、「外を押したら閉じる部品」の名簿は空のはず（閉じた・消えた部品が名簿に残ると、外を押すたびに
+  // 閉じる処理が動く。Q-418）。数えるのはここ（画面を片づけた直後）、落とすのは下（片づけを全部終えたあと）。
   const partsLeft = openPartCount()
   forgetOpenPartsForTest()
   forgetCoversForTest()

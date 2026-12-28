@@ -14,7 +14,6 @@ export function ReactionBar({
   pickerOpen,
   onToggle,
   onOpenPicker,
-  tipEmoji = null,
 }: {
   reactions: Reaction[]
   // 返事を待っている絵文字（押せない見た目にし、「返事を待っています…」を結び付ける）。
@@ -29,8 +28,6 @@ export function ReactionBar({
   onToggle: (emoji: string, add: boolean, button: HTMLElement) => void
   // 「+」を押した。button は、部品の置き場と、閉じたあとのフォーカスの行き先。
   onOpenPicker: (button: HTMLElement) => void
-  // 指の長押しで「誰が付けたか」の札を出している絵文字（画面設計書「4.10 長押し」。Q-410）。出していなければ null。
-  tipEmoji?: string | null
 }) {
   // 付けた人の名前は名簿から（F-03「反映」）。名簿にまだいない人は、返事の名前で入れる。
   const nameOf = useNameOf()
@@ -62,7 +59,6 @@ export function ReactionBar({
                 key={r.emoji}
                 className="reaction-wrap"
                 data-waiting={waiting ? 'true' : undefined}
-                data-tip-open={tipEmoji === r.emoji ? 'true' : undefined}
               >
                 <button
                   type="button"
@@ -85,7 +81,7 @@ export function ReactionBar({
                     {r.count}
                   </span>
                 </button>
-                <ReactionTip id={tipId} reaction={r} nameOf={nameOf} open={tipEmoji === r.emoji} />
+                <ReactionTip id={tipId} reaction={r} nameOf={nameOf} />
               </span>
             )
           })}

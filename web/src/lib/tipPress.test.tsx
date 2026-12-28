@@ -1,9 +1,8 @@
 import { act, fireEvent, render } from '@testing-library/react'
-import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useLongPress } from './longPress.ts'
+import { useTipInput } from './tipInput.ts'
 
-// 「誰が付けたか」の札（Q-715〜Q-717・L-137）が、画面全体の見張り（lib/longPress.ts）につながっているか。
+// 「誰が付けたか」の札（Q-715〜Q-717・L-137）が、画面全体の見張り（lib/tipInput.ts の useTipInput）につながっているか。
 // tipInput.test.ts は関数を直接呼ぶ。ここは、window に本物と同じ合図を送って、つなぎと、ほかの押しを黙って捨てないことを見る。
 // テストの環境は配置を計算しないので、札の四角と「その点にある物」をここで決める。
 
@@ -11,27 +10,15 @@ const opened = vi.fn()
 const pressed = vi.fn()
 
 function List({ name }: { name: string }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [tip, setTip] = useState<string | null>(null)
-  useLongPress(
-    ref,
-    (t) => {
-      if (t.kind === 'reaction') {
-        setTip(t.emoji)
-      }
-      return t.kind === 'reaction'
-    },
-    () => setTip(null),
-    () => setTip(null),
-  )
+  useTipInput()
   return (
-    <div className="ws-messages" ref={ref} data-testid={name}>
+    <div className="ws-messages" data-testid={name}>
       <div className="msg" data-msg-id="1">
         <a href="#x" data-testid="link" onClick={opened}>
           札の下のリンク
         </a>
         {['👍', '🎉'].map((e) => (
-          <span key={e} className="reaction-wrap" data-tip-open={tip === e ? 'true' : undefined}>
+          <span key={e} className="reaction-wrap">
             <button className="reaction" data-reaction={e} data-testid={e} onClick={pressed}>
               {e}
             </button>
@@ -70,11 +57,6 @@ const hover = (el: Element, who: object = mouse) => {
   fireEvent.pointerMove(document.body, { ...who, clientX: 5, clientY: 5, movementX: 1, buttons: 0 })
   fireEvent.pointerOver(el, { ...who, clientX: 20, clientY: 20, buttons: 0 })
   fireEvent.pointerMove(el, { ...who, clientX: 21, clientY: 20, movementX: 1, buttons: 0 })
-}
-const longPress = (el: Element) => {
-  press(el, finger, { clientX: 20, clientY: 20 })
-  act(() => vi.advanceTimersByTime(500))
-  lift(el, finger, { clientX: 20, clientY: 20 })
 }
 const keyTip = (id = '👍') => {
   fireEvent.keyDown(document.body, { key: 'Tab' })
@@ -148,14 +130,6 @@ describe('札の上の押し（Q-716）', () => {
     expect(fireEvent.mouseDown(get('other'), OUT)).toBe(true)
   })
 
-  it('札の上の長押しは、下の物の長押しにしない', () => {
-    show()
-    hover(get('👍'))
-    press(get('🎉'), finger, IN)
-    act(() => vi.advanceTimersByTime(500))
-    expect(document.querySelector('[data-tip-open]')).toBeNull()
-  })
-
   it.each([
     ['マウス', mouse],
     ['ペン', pen],
@@ -166,7 +140,7 @@ describe('札の上の押し（Q-716）', () => {
     expect(pressed).toHaveBeenCalledTimes(1)
   })
 
-  it('札を長押しで閉じたあとも、0.5 秒以内の同じ所の押しは捨てる', () => {
+  it('札を長く押して閉じたあとも、0.5 秒以内の同じ所の押しは捨てる', () => {
     show()
     hover(get('👍'))
     press(get('link'), finger, IN)
@@ -209,6 +183,15 @@ describe('札の上の押し（Q-716）', () => {
     expect(fireEvent.contextMenu(get('other'), OUT)).toBe(true)
   })
 
+  it('指で札を押した直後に、キーで出したメニューは捨てない', () => {
+    show()
+    keyTip()
+    press(get('link'), finger, IN)
+    lift(get('link'), finger, IN)
+    fireEvent.keyDown(document.body, { key: 'ContextMenu' })
+    expect(fireEvent.contextMenu(get('link'), IN)).toBe(true)
+  })
+
   it('札の下にある「新しいメッセージ ↓」の丸も押さない', () => {
     show()
     hover(get('👍'))
@@ -243,24 +226,24 @@ describe('ほかの押しを、黙って捨てない', () => {
   it.each([
     ['マウス', mouse],
     ['ペン', pen],
-  ])('%s で札を押さえたまま（離した合図が来なくても）、指の長押しで札が出る', (_, who) => {
+  ])('%s で札を押さえたまま（離した合図が来なくても）、指でほかの絵文字を押せる', (_, who) => {
     show()
     keyTip()
     press(get('tip-👍'), who, IN)
-    longPress(get('🎉'))
-    expect(document.querySelector('[data-tip-open]')).toBe(get('🎉').closest('.reaction-wrap'))
+    tap(get('🎉'), finger, { clientX: 20, clientY: 20 })
+    expect(pressed).toHaveBeenCalledTimes(1)
     expect(by()).toBe('touch')
   })
 
-  it('離した合図の来なかった指のあと、次の指の長押しで札が出る', () => {
+  it('離した合図の来なかった指のあと、次の指でほかの絵文字を押せる', () => {
     show()
     keyTip()
     press(get('tip-👍'), { ...finger, pointerId: 77 }, IN)
-    longPress(get('🎉'))
-    expect(document.querySelector('[data-tip-open]')).not.toBeNull()
+    tap(get('🎉'), finger, { clientX: 20, clientY: 20 })
+    expect(pressed).toHaveBeenCalledTimes(1)
   })
 
-  it('離した合図の来なかった指のあと、次の指で同じ場所を長押ししたメニューは止めない', () => {
+  it('離した合図の来なかった指のあと、次の指で同じ場所を長く押して出たブラウザーのメニューは止めない', () => {
     show()
     keyTip()
     press(get('tip-👍'), { ...finger, pointerId: 77 }, IN)

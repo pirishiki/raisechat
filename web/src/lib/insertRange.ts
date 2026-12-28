@@ -10,7 +10,7 @@ const used = new WeakSet<HTMLTextAreaElement>()
 let pressed: HTMLTextAreaElement | null = null
 
 // 欄の onPointerDown と onMouseDown で呼ぶ（指では、離したあとにブラウザがまねの mousedown を出し、そこでフォーカスが入る。
-// 長押しでは、押している間に入る）。離したら捨てる：スクロールバーを触っただけ・なぞっただけで、使ったことにしない。
+// 長く押した時は、押している間に入る）。離したら捨てる：スクロールバーを触っただけ・なぞっただけで、使ったことにしない。
 export function noteFieldPressed(input: HTMLTextAreaElement): void {
   pressed = input
   const release = () => {
