@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -399,6 +400,30 @@ func TestHiddenStorage(t *testing.T) {
 	stream("F5", 1, remote(func(func()) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) }
 	}))
+
+	// P2：前のアバターの置き場が故障 → 次が来て、入れ終わる → 前のものが失敗で返る。次だけが残る。
+	t.Run("P2", func(t *testing.T) {
+		c, rows := hfPlaces()[1].mk(t, e)
+		var once sync.Once
+		var second int64
+		e.store.Change(func(m *storage.Memory) {
+			m.PutHook = func(context.Context, string) (err error) {
+				once.Do(func() { // 次のものは、ここを素通りする
+					err = errHf
+					e.unhook()
+					second = hfUploadID(t, c.serve(e.h, context.Background()))
+				})
+				return err
+			}
+		})
+		t.Cleanup(e.unhook)
+		e.hfCheck(t, e.exec(t, c, false, nil), hfWant{409, 1, 0})
+		if rows() != 1 {
+			t.Errorf("行 = %d、ほしいのは、次のものの 1 つ", rows())
+		}
+		open := cxCase{method: http.MethodGet, path: "/api/me/avatar-uploads/" + itoa(second), who: c.who}
+		e.hfCheck(t, e.exec(t, open, false, nil), hfWant{200, 0, 0})
+	})
 
 	// P1：故障が返って去る → 直ってから、同じ人がもう一度送る。
 	t.Run("P1", func(t *testing.T) {
