@@ -96,7 +96,7 @@ func TestCleanupDeadlineQ288(t *testing.T) {
 		stopPut(t, e, k1)
 		stopPut(t, e, k2)
 		atcQueueFirst(t, e, k1)
-		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, created_at) VALUES ($1, '1970-01-02')`, k2); err != nil {
+		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, created_at, locked_until) VALUES ($1, '1970-01-02', NULL)`, k2); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {

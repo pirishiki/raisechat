@@ -920,6 +920,8 @@ func TestAttachUploadChannelDeletedDuringPut(t *testing.T) {
 
 // 置き場に入れている間に会話が消され、さらに入れ終わる前に片づけが先に動いた（まだないファイルを消して、
 // 待ち行列の名前を外した）。それでも、入れ終わったファイルが置き場に残り続けない（Upload がその場で消す）。
+// ふつうは、名前は 10 分待つので、先に外れない（TestUploadMatrix の E9/S7）。ここでは、10 分たったことにして、
+// Upload の側だけでも守れることを見る。
 func TestAttachUploadCleanupRanBeforePutFinished(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
@@ -931,6 +933,10 @@ func TestAttachUploadCleanupRanBeforePutFinished(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
 		if _, err := chSvc.Delete(ctx, e.w.ownerID, e.w.wsID, e.w.convID); err != nil {
+			stepErr = err
+			return
+		}
+		if _, err := e.pool.Exec(ctx, `UPDATE file_deletions SET locked_until = clock_timestamp() - interval '1 second' WHERE object_key = $1`, key); err != nil {
 			stepErr = err
 			return
 		}
@@ -1388,6 +1394,7 @@ func TestAttachSendAfterCleanup(t *testing.T) {
 	if tMsgCount(t, e.pool, e.w.convID) != 0 {
 		t.Errorf("断られたのにメッセージが入った")
 	}
+	e.waited(t, key)
 	e.mustDrainDeletions(t, context.Background(), key)
 	if _, ok := e.store.Get(key); ok {
 		t.Errorf("片づけのあとも、置き場にファイルが残っている")
@@ -1840,6 +1847,7 @@ func TestAttachEditAddRemove(t *testing.T) {
 		t.Errorf("Changes に直したメッセージが出ない")
 	}
 	// 片づけ：待ち行列の名前が置き場から消える。
+	e.waited(t, k2, k3)
 	e.mustDrainDeletions(t, ctx, k2, k3)
 	for _, k := range []string{k2, k3} {
 		if _, ok := e.store.Get(k); ok {
@@ -2100,6 +2108,7 @@ func TestAttachDeleteMessage(t *testing.T) {
 		t.Errorf("2 回目の削除: %v", err)
 	}
 	// 片づけで、置き場から消える。
+	e.waited(t, k1, k2)
 	e.mustDrainDeletions(t, ctx, k1, k2)
 	for _, k := range []string{k1, k2} {
 		if _, ok := e.store.Get(k); ok {
@@ -2174,6 +2183,7 @@ func TestAttachDeleteChannel(t *testing.T) {
 	for _, k := range keys {
 		mineKeys = append(mineKeys, k)
 	}
+	e.waited(t, mineKeys...)
 	e.mustDrainDeletions(t, ctx, mineKeys...)
 	for _, a := range mine {
 		if _, ok := e.store.Get(keys[a.ID]); ok {
@@ -2208,6 +2218,7 @@ func TestAttachProcessStoreDown(t *testing.T) {
 			tried = append(tried, key)
 		}
 	}
+	e.waited(t, k1, k2)
 	_, _ = e.drainDeletions(ctx, k1, k2)
 	e.store.BeforeRemove = nil
 	if len(tried) != 2 {
@@ -2270,7 +2281,7 @@ func TestAttachProcessConcurrent(t *testing.T) {
 	const mine = 300
 	prefix := "atc-" + tKey() + "-"
 	if _, err := e.pool.Exec(context.Background(),
-		`INSERT INTO file_deletions (object_key) SELECT $1 || g FROM generate_series(1, $2::int) g`, prefix, mine); err != nil {
+		`INSERT INTO file_deletions (object_key, locked_until) SELECT $1 || g, NULL FROM generate_series(1, $2::int) g`, prefix, mine); err != nil {
 		t.Fatal(err)
 	}
 	const workers = 4
@@ -2344,7 +2355,7 @@ func TestAttachProcessSkipsLockedRows(t *testing.T) {
 	e.lockQueue(t)
 	k1, k2 := "atc-lock-"+tKey(), "atc-lock-"+tKey()
 	for _, k := range []string{k1, k2} {
-		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key) VALUES ($1)`, k); err != nil {
+		if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, locked_until) VALUES ($1, NULL)`, k); err != nil {
 			t.Fatal(err)
 		}
 	}

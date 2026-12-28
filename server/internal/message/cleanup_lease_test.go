@@ -24,7 +24,7 @@ import (
 // atcQueueRaw は、待ち行列に名前を 1 つ入れる。
 func atcQueueRaw(t *testing.T, e atcEnv, key string) {
 	t.Helper()
-	if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key) VALUES ($1)`, key); err != nil {
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO file_deletions (object_key, locked_until) VALUES ($1, NULL)`, key); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,7 +35,7 @@ func atcQueueRaw(t *testing.T, e atcEnv, key string) {
 func atcQueueFirst(t *testing.T, e atcEnv, key string) {
 	t.Helper()
 	if _, err := e.pool.Exec(context.Background(),
-		`INSERT INTO file_deletions (object_key, created_at) VALUES ($1, '1970-01-01')`, key); err != nil {
+		`INSERT INTO file_deletions (object_key, created_at, locked_until) VALUES ($1, '1970-01-01', NULL)`, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -43,8 +43,8 @@ func atcQueueFirst(t *testing.T, e atcEnv, key string) {
 	})
 }
 
-// 置き場から消している間、待ち行列の行の鍵を持たない。アップロードの入れ直し（期限を空に戻す）は待たずに入り、
-// その行は片づけに消されずに残って、次の回に消える。
+// 置き場から消している間、待ち行列の行の鍵を持たない。アップロードの入れ直し（db.RequeueFile。期限を新しくする）は待たずに入り、
+// その行は片づけに消されずに残って、10 分たったあとに消える。
 func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 	e := atcNew(t, false)
 	e.lockQueue(t)
@@ -59,9 +59,7 @@ func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 		// 鍵を持っていれば、ここで待たされて期限切れになる。
 		ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 		defer cancel()
-		_, stepErr = e.pool.Exec(ctx,
-			`INSERT INTO file_deletions (object_key) VALUES ($1)
-			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, k)
+		_, stepErr = db.RequeueFile(ctx, e.pool, k)
 	}
 	if _, err := e.svc.ProcessFileDeletions(context.Background()); err != nil {
 		t.Fatal(err)
@@ -73,7 +71,8 @@ func TestFileDeletionNoLockDuringRemove(t *testing.T) {
 	if !e.queued(t, k) {
 		t.Fatal("消している途中に入れ直した名前が、待ち行列から消えた（入れ直しのあとに置かれたファイルが残り続ける）")
 	}
-	// 入れ直した名前は今の時刻なので、ほかの行のうしろに並ぶ。届くまで続ける。
+	// 入れ直した名前は 10 分待つ。たったあとは、今の時刻なので、ほかの行のうしろに並ぶ。届くまで続ける。
+	e.waited(t, k)
 	e.mustDrainDeletions(t, context.Background(), k)
 	if e.queued(t, k) {
 		t.Error("次の回にも、入れ直した名前が消えない")
@@ -140,6 +139,12 @@ func TestCleanupLoopRunsAtStart(t *testing.T) {
 	old := e.png(t, e.w.a)
 	e.age(t, old.ID, 25)
 	ko := e.objKey(t, old.ID)
+	// もう 10 分たった名前（いま片づく行の名前は、10 分たってからなので、この回では消えない）。
+	ripe := "atc-ripe-" + tKey()
+	atcQueueRaw(t, e, ripe)
+	if err := e.store.Put(context.Background(), ripe, strings.NewReader("x"), 1, "image/png"); err != nil {
+		t.Fatal(err)
+	}
 	// 刻みの 1 回では片づかないよう、刻みを見切りよりずっと長くする（起動してすぐの 1 回だけを見る）。
 	e.svc.fileCleanupEvery, e.svc.unsentCleanupEvery = 24*time.Hour, 24*time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
@@ -154,15 +159,18 @@ func TestCleanupLoopRunsAtStart(t *testing.T) {
 	}()
 	deadline := time.Now().Add(testwait.GiveUp)
 	for time.Now().Before(deadline) {
-		if !e.exists(t, old.ID) && !e.queued(t, ko) {
-			if _, ok := e.store.Get(ko); ok {
-				t.Fatal("行と待ち行列は消えたのに、置き場のファイルが残っている")
+		if !e.exists(t, old.ID) && !e.queued(t, ripe) {
+			if _, ok := e.store.Get(ripe); ok {
+				t.Fatal("待ち行列から消えたのに、置き場のファイルが残っている")
+			}
+			if !e.queued(t, ko) {
+				t.Fatal("行が消えたのに、名前が待ち行列にない（10 分待つはず）")
 			}
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Errorf("起動から見切り（合否ではない）まで待っても片づけが動かない（行がある %v・待ち行列にある %v）", e.exists(t, old.ID), e.queued(t, ko))
+	t.Errorf("起動から見切り（合否ではない）まで待っても片づけが動かない（行がある %v・待ち行列にある %v）", e.exists(t, old.ID), e.queued(t, ripe))
 }
 
 // 片づけのループの刻みは、本番では置き場が 1 分、送らなかった添付が 1 時間（F-16「片づけ」）。
@@ -247,8 +255,8 @@ func TestFileDeletionRemovesOldestFirst(t *testing.T) {
 		_, _ = e.pool.Exec(context.Background(), `DELETE FROM file_deletions WHERE starts_with(object_key, $1)`, prefix)
 	})
 	if _, err := e.pool.Exec(context.Background(),
-		`INSERT INTO file_deletions (object_key, created_at)
-		 SELECT k, timestamptz '1970-01-01' + make_interval(days => d)
+		`INSERT INTO file_deletions (object_key, created_at, locked_until)
+		 SELECT k, timestamptz '1970-01-01' + make_interval(days => d), NULL
 		   FROM unnest($1::text[], $2::int[]) WITH ORDINALITY AS x(k, d, o)
 		  ORDER BY o`, keys, days); err != nil {
 		t.Fatal(err)
@@ -329,8 +337,8 @@ func TestFileDeletionFailedDoNotStarve(t *testing.T) {
 	ctx := context.Background()
 	prefix := "atc-bad-" + tKey() + "-"
 	if _, err := e.pool.Exec(ctx,
-		`INSERT INTO file_deletions (object_key, created_at)
-		 SELECT $1 || g, clock_timestamp() - interval '1 day' FROM generate_series(1, $2::int) g`, prefix, fileDeletionBatch+5); err != nil {
+		`INSERT INTO file_deletions (object_key, created_at, locked_until)
+		 SELECT $1 || g, clock_timestamp() - interval '1 day', NULL FROM generate_series(1, $2::int) g`, prefix, fileDeletionBatch+5); err != nil {
 		t.Fatal(err)
 	}
 	good := "atc-good-" + tKey()
@@ -356,8 +364,8 @@ func TestFileDeletionClaimsAtMostBatch(t *testing.T) {
 	ctx := context.Background()
 	prefix := "atc-cap-" + tKey() + "-"
 	if _, err := e.pool.Exec(ctx,
-		`INSERT INTO file_deletions (object_key, created_at)
-		 SELECT $1 || g, clock_timestamp() - interval '1 day' FROM generate_series(1, $2::int) g`, prefix, fileDeletionBatch+50); err != nil {
+		`INSERT INTO file_deletions (object_key, created_at, locked_until)
+		 SELECT $1 || g, clock_timestamp() - interval '1 day', NULL FROM generate_series(1, $2::int) g`, prefix, fileDeletionBatch+50); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -365,7 +373,8 @@ func TestFileDeletionClaimsAtMostBatch(t *testing.T) {
 	})
 	// 期限を付けた行の数は、置き場で最初の 1 つを消す前（行を消す前）に数える。前の回の残りで、もう期限の間の行は
 	// 引いておく（ほかの片づけは鍵（lockQueue）で動かないので、この間に期限を付けるのは、この片づけだけ）。
-	const leasedSQL = `SELECT count(*) FROM file_deletions WHERE locked_until > clock_timestamp()`
+	// 片づけが付ける期限（1 時間）だけを数える。入れたばかりの名前の待ち（10 分）は数えない。
+	const leasedSQL = `SELECT count(*) FROM file_deletions WHERE locked_until > clock_timestamp() + interval '30 minutes'`
 	leasedBefore := tCount(t, e.pool, leasedSQL)
 	leased := -1
 	e.store.BeforeRemove = func(string) {
@@ -378,10 +387,7 @@ func TestFileDeletionClaimsAtMostBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed > fileDeletionBatch || leased > fileDeletionBatch {
-		t.Errorf("取った数 = %d・期限を付けた行 = %d、どちらも %d 以下のはず", claimed, leased, fileDeletionBatch)
-	}
-	if claimed != fileDeletionBatch {
-		t.Errorf("取った数 = %d、%d のはず", claimed, fileDeletionBatch)
+	if claimed != fileDeletionBatch || leased != fileDeletionBatch {
+		t.Errorf("取った数 = %d・期限を付けた行 = %d、どちらも %d のはず", claimed, leased, fileDeletionBatch)
 	}
 }
