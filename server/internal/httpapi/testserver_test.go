@@ -46,6 +46,11 @@ func newTracedTestPool(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 接続の数は、本番（db.Open）と同じにする。決めないと、CPU の数と 4 の大きいほうになり、
+	// CPU が 4 つ以下の機械（CI）では、読み込みを 5 つ同時に止めるテストが、接続を待ったまま進まなくなる。
+	if !db.HasPoolMaxConns(testdb.URL(t)) {
+		cfg.MaxConns = db.DefaultMaxConns
+	}
 	cfg.ConnConfig.Tracer = tracer
 	sqlwatch.Attach(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
