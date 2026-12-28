@@ -5,6 +5,7 @@ import { realArmTime } from './test/armTime.ts'
 import { freezeWhen } from './test/frozenOpen.ts'
 import { ARM_MS } from './lib/useArmed.ts'
 import { currentLocation, inertLeft, json, reachableOutside, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
+import { rowAct, rowOpener } from './test/rowAct.ts'
 import { installBrowserStubs } from './test/attachWorld.tsx'
 import {
   begin,
@@ -272,11 +273,11 @@ const delMsg: Ov = {
   ready: () => screen.findByText('自分の本文'),
   open: async (s) => {
     const row = await myMessageRow(s)
-    await s.user.click(await within(row).findByRole('button', { name: '削除' }))
+    await s.user.click(await rowAct(s.user, row, '削除'))
     await screen.findByRole('heading', { name: DELETE_HEADING })
   },
   isOpen: () => screen.queryByRole('heading', { name: DELETE_HEADING }) !== null,
-  trigger: () => screen.queryAllByRole('button', { name: '削除' })[0] ?? null,
+  trigger: () => rowOpener(screen.getByText('自分の本文').closest('li') as HTMLElement, '削除'),
   cancel: () => screen.getByRole('button', { name: 'やめる' }),
 }
 
@@ -1030,7 +1031,7 @@ describe('4.8 表 2（重なり）：ログアウトの確かめ（一覧の画�
 
 async function startEditing(s: Scene): Promise<HTMLElement> {
   const row = await myMessageRow(s)
-  await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+  await s.user.click(await rowAct(s.user, row, '編集'))
   const box = await screen.findByRole('textbox', { name: 'メッセージを編集' })
   await s.user.type(box, '直した')
   return box
@@ -1063,7 +1064,7 @@ describe('4.8 表 2（重なり）：編集の欄（本流）の新しい列', (
   it('編集の欄 × 2 回押し（「編集」）：開くのは 1 回だけ（Q-316）', async () => {
     const s = begin('/w/3/c/8')
     const row = await myMessageRow(s)
-    const b = await within(row).findByRole('button', { name: '編集' })
+    const b = await rowAct(s.user, row, '編集')
     act(() => {
       fireEvent.click(b)
       fireEvent.click(b)
@@ -1386,28 +1387,6 @@ describe('4.12 窓・部品を開いたまま、開いた列が隠れる（Q-604
     expect(dialog.closest('[hidden]')).toBeNull()
     g.open()
     expect(await within(dialog).findByText(/を招待しました。/)).toBeInTheDocument()
-  })
-
-  it('4.11（Q-606）：マウスで押して出た操作が下に隠れるとき、その列だけが、見える所まで動かす', async () => {
-    begin('/w/3/c/8?thread=2')
-    const text = await screen.findByText('返信2')
-    const row = text.closest('.msg') as HTMLElement
-    const box = row.querySelector('.msg-actions') as HTMLElement
-    // テストの環境は配置を計算しないので、この行の操作が、一覧の下の端（500）をまたいで出る形を置く。
-    Object.defineProperty(box, 'offsetHeight', { configurable: true, get: () => (row.contains(document.activeElement) ? 92 : 0) })
-    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({ top: 450, bottom: 542 } as DOMRect)
-    vi.spyOn(row.closest('.ws-messages') as HTMLElement, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 500 } as DOMRect)
-    const moved: Element[] = []
-    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
-      moved.push(this)
-    })
-    const mouse = { pointerType: 'mouse', pointerId: 1, isPrimary: true, bubbles: true }
-    fireEvent.pointerDown(row, mouse)
-    act(() => row.focus())
-    fireEvent.pointerUp(row, mouse)
-    fireEvent.click(row)
-    expect(moved.filter((el) => el === box)).toHaveLength(0)
-    await waitFor(() => expect(moved.filter((el) => el === box)).toHaveLength(1), { timeout: 3000 })
   })
 
   it('名前の札 × 狭める：列と一緒に隠れ、広げるとまた出る。隠れている間にほかを押したら、閉じる', async () => {

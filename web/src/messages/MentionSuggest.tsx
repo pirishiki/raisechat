@@ -266,7 +266,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
   }
 
   // 候補の一覧と入力欄の外を押したら閉じる（共通の部品。lib/outsidePress.ts）。前は入力欄を離れたとき（blur）だけ閉じていて、
-  // 指の長押し（フォーカスが動かない）では閉じなかった。入力欄を離れたときに閉じるのは、今までどおり（close）。
+  // 指で長く押した時（フォーカスが動かない）は閉じなかった。入力欄を離れたときに閉じるのは、今までどおり（close）。
   // 一覧は流れの中に場所を取るので、押しで閉じるのは押し終わり（閉じて下がずれ、押した物と別の物に当たらないように。Q-419）。
   const listRef = useRef<HTMLUListElement>(null)
   useClosesOnOutside(

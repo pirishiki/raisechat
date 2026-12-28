@@ -5,6 +5,7 @@ import { REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { at, ch, connect, hangUntilAbort, networkDown, push, server500, stubNarrowScreen } from './test/editWorld.tsx'
 import { browserBack, currentLocation, json, pending, renderApp } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import { pressBack } from './test/LocationProbe.tsx'
 import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import {
@@ -1362,9 +1363,7 @@ describe('RE：返信の編集・削除・マークダウン', () => {
 describe('NAR：スマホの幅では、スレッドの列が会話の列の代わりに出る（Q-118）', () => {
   // 狭い画面では、メッセージを押すと操作が出る。
   async function openNarrow(user: User, text = '本文2') {
-    const row = mainRowWith(text)
-    await user.click(row)
-    await user.click(await within(row).findByRole('button', { name: 'スレッドで返信' }))
+    await user.click(await rowAct(user, mainRowWith(text), 'スレッドで返信'))
     await screen.findByRole('heading', { name: 'スレッド' })
   }
 
@@ -1383,7 +1382,7 @@ describe('NAR：スマホの幅では、スレッドの列が会話の列の代�
     expect(screen.getByText('本文3')).not.toBeVisible()
   })
 
-  it('NAR-2 「←」（会話へ戻る）で会話の列に戻る（入力欄・ほかのメッセージが出る）。フォーカスは押した「スレッドで返信」へ戻る（迷子にしない）', async () => {
+  it('NAR-2 「←」（会話へ戻る）で会話の列に戻る（入力欄・ほかのメッセージが出る）。フォーカスは「…」へ戻る（迷子にしない）', async () => {
     stubNarrowScreen()
     const user = userEvent.setup()
     await open()
@@ -1395,7 +1394,7 @@ describe('NAR：スマホの幅では、スレッドの列が会話の列の代�
     expect(screen.getByText('本文1')).toBeVisible()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     // 実物の画面で見つけた（12-11）：閉じたとき会話の列を作り直すと、読み込みの前でボタンがまだなく、入力欄へ落ちていた。
-    await expectFocusOnButtonIn(() => mainRowWith('本文2'), 'スレッドで返信')
+    await expectFocusOnButtonIn(() => mainRowWith('本文2'), /のメッセージの操作$/)
   })
 
   // 実物の画面で見つけた（12-11）：開発中の StrictMode では、開いたときに入れたフォーカスを、見出しへ取り上げていた。

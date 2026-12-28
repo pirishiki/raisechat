@@ -20,7 +20,7 @@ const router = createAppRouter(appRoutes(<App />))
 // 画面の高さを、今見えている高さ（キーボードを除いた高さ）に合わせ続ける（画面設計書 4.7。iPhone の Safari のため）。
 installViewportHeight()
 
-// Safari が引きずりのときに出しそこねる「押した」「やめになった」合図を補う（画面設計書 4.11）。
+// Safari が引きずりのときに出しそこねる「押した」「やめになった」合図を補う（画面設計書 4.10「引きずりのあとの合図」）。
 installDragPointer()
 
 // 押し続けの Enter で、ボタンを何度も押したことにしない。

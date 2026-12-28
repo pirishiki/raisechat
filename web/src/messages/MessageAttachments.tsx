@@ -40,8 +40,7 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
   const src = attachmentUrl(attachment.id) + (retry > 0 ? `&r=${retry}` : '')
   const label = `${attachment.kind === 'image' ? '画像' : '動画'}：${attachment.fileName}`
   // 「もう一度」にフォーカスがあったまま押したか。押すと「もう一度」は消えるので、同じ場所の画像のボタン（動画は再生の部品）へ
-  // フォーカスを移す（F-16「読み込めなかったとき」）。移さないと、押した人のフォーカスが行き場をなくす
-  // （前は、行を押した処理で会話の列が描き直され、列の見張りが拾っていた。長押しにして、その描き直しがなくなった）。
+  // フォーカスを移す（F-16「読み込めなかったとき」）。移さないと、押した人のフォーカスが行き場をなくす。
   // もう一度読んで、また読めなかったとき（画像のボタンが消えて「もう一度」に変わる）も、フォーカスがこの添付の中にあれば、
   // 「もう一度」へ移す（同じ形。F-16）。
   const refocusRef = useRef(false)

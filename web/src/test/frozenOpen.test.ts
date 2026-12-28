@@ -65,7 +65,7 @@ describe('見張り中（まだ印がない）', () => {
     clock.resume()
   })
 
-  it('M2b 同じ長さでも、決めたファイル（site）の外で置かれた待ちには印をつけない（長押しの 0.5 秒などと見分ける）', async () => {
+  it('M2b 同じ長さでも、決めたファイル（site）の外で置かれた待ちには印をつけない（押し離しの 0.5 秒などと見分ける）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const pending = freezeWhen(async () => {
       // このファイルで置いた 500ms。site は別のファイルなので、印をつけない。

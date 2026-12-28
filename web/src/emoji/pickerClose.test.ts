@@ -3,7 +3,7 @@ import { refocusAfterOutsidePress } from './pickerClose.ts'
 
 // refocusAfterOutsidePress の単体テスト（画面設計書「絵文字を選ぶ部品」・機能定義書 F-17「押したものが消えるとき」）。
 // 部品の外を押して閉じたあと、押す操作が終わってから、フォーカスがどこにもないときだけ refocus を呼ぶ。
-// refocus には、指のスクロール・なぞり・長押しだったかを渡す（Q-608）。
+// refocus には、指のスクロール・なぞり・長く押したかを渡す（Q-608）。
 // マウスは pointerup のあと、指（touch）は click のあとに見る。pointercancel（スクロールになった）ときは、指を離したあとに見る（Q-542）。
 
 // jsdom に PointerEvent がないことがあるので、ふつうの Event に pointerType を足して作る。
@@ -134,12 +134,12 @@ describe('refocusAfterOutsidePress', () => {
     ['マウスで引きずる', false, () => (pointer('pointercancel', 'mouse'), document.body.dispatchEvent(new Event('dragend', { bubbles: true })))],
     ['指で軽く押す', false, () => (vi.advanceTimersByTime(499), pointer('pointerup', 'touch'), click())],
     ['指で 0.5 秒押して、click も来る', true, () => (vi.advanceTimersByTime(500), pointer('pointerup', 'touch'), click())],
-    ['指で長押しして、click が来ない', true, () => (vi.advanceTimersByTime(800), pointer('pointerup', 'touch'))],
+    ['指で長く押して、click が来ない', true, () => (vi.advanceTimersByTime(800), pointer('pointerup', 'touch'))],
     ['指でなぞって離す（click が来ない）', true, () => pointer('pointerup', 'touch')],
     ['指でスクロールする', true, () => (pointer('pointercancel', 'touch'), document.body.dispatchEvent(new Event('touchend', { bubbles: true })))],
     ['ペンでスクロールする', true, () => (pointer('pointercancel', 'pen'), document.body.dispatchEvent(new Event('touchend', { bubbles: true })))],
   ]
-  it.each(GESTURES)('%s：スクロール・なぞり・長押しかを %s と渡す（Q-608）', (_name, gesture, act) => {
+  it.each(GESTURES)('%s：スクロール・なぞり・長く押したかを %s と渡す（Q-608）', (_name, gesture, act) => {
     const refocus = vi.fn()
     refocusAfterOutsidePress(refocus)
     act()

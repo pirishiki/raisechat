@@ -37,6 +37,9 @@ import {
 import { allowFocusLoss } from './test/focusWatch.ts'
 import { json, renderApp, returnToTab } from './test/helpers.tsx'
 
+// 100 行を超える会話を描いて読み足すので、1 本に 2〜3 秒かかる。PC が混むと、ふつうの上限（5 秒）を超える。
+vi.setConfig({ testTimeout: 20000 })
+
 // 「かたまり 7：メッセージの編集・削除」の画面のテスト（その 2：ほかの画面との行き違い・編集中の文の覚え・ログアウト）。
 // 根拠：features.md の 2.1 の `message_changed`（Q-93）、F-13 の「編集を始めたあとに、ほかで直されていた（Q-94）」
 // 「編集中の文（Q-95）」「編集中のメッセージが、ほかで消された」、F-02 の「ログアウトで、…消す（Q-67）」、

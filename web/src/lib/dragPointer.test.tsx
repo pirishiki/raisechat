@@ -4,7 +4,7 @@ import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { installDragPointer, removeDragPointerForTest } from './dragPointer.ts'
 
-// Safari が引きずりのときに出しそこねる合図を補う（画面設計書 4.11「引きずりのあとの合図」）。
+// Safari が引きずりのときに出しそこねる合図を補う（画面設計書 4.10「引きずりのあとの合図」）。
 // ブラウザごとの合図の順番は、2026-12-23 に Chromium・Firefox・WebKit の実物で測ったもの。
 
 let seen: string[] = []
@@ -36,7 +36,7 @@ function dragInSafari() {
   fireEvent.dragEnd(el('link'))
 }
 
-describe('4.11 引きずりのあとの合図', () => {
+describe('4.10 引きずりのあとの合図', () => {
   it('Safari：引きずりが終わったら pointercancel を補う。次の押しは、mousedown の前に pointerdown を補う。その次からは補わない', () => {
     dragInSafari()
     expect(seen).toEqual(['pointerdown:mouse:1:link', 'mousedown', 'pointercancel:mouse:1:link'])

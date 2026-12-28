@@ -235,6 +235,10 @@ describe('押せない間のボタンは、disabled ではなく aria-disabled �
   //
   // disabled を使ってよい所は、理由と一緒に、ここに書く。数も決める（増えたら、このテストが落ちる）。
   const allowed: Record<string, { count: number; why: string }> = {
+    '../messages/RowMenu.tsx': {
+      count: 1,
+      why: '部品（Base UI）の項目の印。本物の disabled 属性ではなく aria-disabled が付くので、フォーカスは消えない（画面設計書 4.10）',
+    },
     '../messages/MessagePane.tsx': {
       count: 1,
       why: '「送信」は、文が空の間も押せない。送ったあとのフォーカスは、入力欄へ移している（機能定義書 F-11）',
@@ -2035,11 +2039,9 @@ describe('枠へ失敗を出す操作は、成功したら同じ鍵の古い知�
   })
 })
 
-describe('外を押したら閉じる部品は、共通の部品 useClosesOnOutside（lib/outsidePress.ts）で閉じる（画面設計書「4.10 長押し」の状態 5・Q-418）', () => {
-  // なぜ：部品ごとに閉じる合図（mousedown・blur など）がばらばらだと、指の長押し（mousedown も click も来ない）で閉じない部品ができ、
-  // 長押しも効かず、押しても何も起きない形になった（PR 前の再レビュー）。部品の名前・DOM の印を並べる形では、新しい部品で漏れ、
-  // いつも出ている要素に印を付け間違えると、全部の長押しが黙って止まる。共通の部品は、開いている間だけ名簿に載り、
-  // 押した瞬間に開いていたかを長押しへ渡す。ここで、ほかの所に「外の押しを聞く処理」を新しく書いていないかを機械で見る。
+describe('外を押したら閉じる部品は、共通の部品 useClosesOnOutside（lib/outsidePress.ts）で閉じる（画面設計書 4.10「外を押したら閉じる部品」・Q-418）', () => {
+  // なぜ：部品ごとに閉じる合図（mousedown・blur など）がばらばらだと、指で長く押した時（mousedown も click も来ない）に閉じない部品ができた
+  // （PR 前の再レビュー）。共通の部品は、開いている間だけ名簿に載る。ここで、ほかの所に「外の押しを聞く処理」を新しく書いていないかを機械で見る。
   const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
     query: '?raw',
     import: 'default',
@@ -2099,9 +2101,9 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
     return found
   }
 
-  it('押し・フォーカスの出入りを聞く所を拾えている（検査の検査：長押し・画面の先頭・ファイルを選ぶ窓・メッセージの欄）', () => {
+  it('押し・フォーカスの出入りを聞く所を拾えている（検査の検査：画面の先頭・ファイルを選ぶ窓・メッセージの欄）', () => {
     const where = listeners().map((l) => l.where.replace(/:\d+$/, ''))
-    for (const p of ['../lib/longPress.ts', '../lib/screenTop.ts', '../lib/useFilePicker.ts', '../messages/MessagePane.tsx', '../pages/WorkspacePage.tsx', '../emoji/pickerClose.ts']) {
+    for (const p of ['../lib/screenTop.ts', '../lib/useFilePicker.ts', '../messages/MessagePane.tsx', '../pages/WorkspacePage.tsx', '../emoji/pickerClose.ts']) {
       expect(where).toContain(p)
     }
   })
@@ -2166,7 +2168,8 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
   const closerCount = (code: string) => [...code.matchAll(/\b(?:useClosesOnOutside|useInertOutside)\(/g)].length
   // 浮かぶ部品だが、外を押して閉じる部品ではないもの（理由つき）。
   const NOT_PARTS: Record<string, string> = {
-    '../messages/ReactionTip.tsx': 'リアクションの説明（role="tooltip"）は、長押し・マウスで出す。閉じるのは長押しの見張り（lib/longPress.ts の「ほかを押した」）',
+    '../messages/ReactionTip.tsx': 'リアクションの説明（role="tooltip"）は、マウスかキーで出す。閉じるのは札の見張り（lib/tipInput.ts）',
+    '../messages/RowMenu.tsx': '行の「…」のメニュー。画面全体をおおう幕（.row-menu-back）が外の押しを受けて閉じるので、下の物には届かない（画面設計書 4.10）',
   }
 
   it('浮かぶ部品は、共通の部品で閉じる。1 つのファイルに 2 つあれば 2 回呼ぶ（窓の形・理由を書いたものを除く）', () => {
@@ -2189,7 +2192,7 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
   })
 
   it('いつも開いている（true）と渡すときは、すぐ上の行に「開いている間だけ描かれる：」と描く条件の場所を書く', () => {
-    // いつも描かれる部品が true を渡すと、名簿に残り続け、外を押すたびに閉じる処理が動き、全部の長押しが黙って止まる。
+    // いつも描かれる部品が true を渡すと、名簿に残り続け、外を押すたびに閉じる処理が動く。
     const missing: string[] = []
     for (const [path, text] of Object.entries(all)) {
       const code = codeOnly(text)

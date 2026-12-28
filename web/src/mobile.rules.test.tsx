@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, pending } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import { jumpTo } from './test/LocationProbe.tsx'
 import { lastSocket } from './test/fakeWebSocket.ts'
 import {
@@ -705,7 +706,7 @@ describe('4.5 画面を行き来しても消えないもの', () => {
     const row = (text.closest('li') ?? text.parentElement) as HTMLElement
     await s.user.hover(row)
     act(() => row.focus())
-    await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+    await s.user.click(await rowAct(s.user, row, '編集'))
     const box = await screen.findByRole('textbox', { name: 'メッセージを編集' })
     await s.user.type(box, '直した')
     await leaveToList(s)

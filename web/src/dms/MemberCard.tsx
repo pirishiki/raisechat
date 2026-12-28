@@ -72,7 +72,7 @@ export function MemberCard({
   useCloseOnMove(onMoved)
 
   // 札の外を押したら閉じる（共通の部品。lib/outsidePress.ts。指・ペン・マウスのどれでも閉じる。前は mousedown で閉じていて、
-  // 指の長押し（mousedown が来ない）では閉じなかった）。開いた名前のボタンは「中」に入れる。
+  // 指で長く押した時（mousedown が来ない）は閉じなかった）。開いた名前のボタンは「中」に入れる。
   // 札は流れの中に場所を取るので、閉じるのは押し終わり（押した物が動いてから。閉じて下の行がずれ、別の物に当たらないように。Q-419）。
   // 開いている間だけ描かれる：MessagePane は札を開いた行（cardFor）にだけ描く。
   useClosesOnOutside(true, () => [cardRef.current, anchorRef.current], () => onClose('outside'), 'release')

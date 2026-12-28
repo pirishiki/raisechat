@@ -2,13 +2,12 @@ import { fireEvent, render } from '@testing-library/react'
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RELEASE_WAIT_MS, afterCurrentPress, openPartCount, partWasOpenAt, useClosesOnOutside, type CloseAt } from './outsidePress.ts'
+import { RELEASE_WAIT_MS, afterCurrentPress, openPartCount, useClosesOnOutside, type CloseAt } from './outsidePress.ts'
 
-// 共通の部品「外を押したら閉じる」（lib/outsidePress.ts・画面設計書「4.10 長押し」の状態 5・Q-418）の決まり。
+// 共通の部品「外を押したら閉じる」（lib/outsidePress.ts・画面設計書 4.10「外を押したら閉じる部品」・Q-418）の決まり。
 // 1. 指・ペン・マウスのどれでも、置いた瞬間（pointerdown）に閉じる（mousedown・click・blur を待たない）。
 // 2. 「中」（部品の箱・開いたボタンなど）を押しても閉じない。
 // 3. 開いている間だけ名簿に載る（閉じた・消えた部品は残らない）。
-// 4. その押しの瞬間に開いていたかは、閉じたあとに聞いても「開いていた」と答える。
 
 function Part({ open = true, onClose, withAnchor = false, at = 'press' }: { open?: boolean; onClose: () => void; withAnchor?: boolean; at?: CloseAt }) {
   const box = useRef<HTMLDivElement>(null)
@@ -73,7 +72,7 @@ describe('押し終わりに閉じる部品（at: release。流れの中に場�
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it(`離してから click が来ない（長押し・動かして離した）ときは、${RELEASE_WAIT_MS} ミリ秒で閉じる`, () => {
+  it(`離してから click が来ない（長く押した・動かして離した）ときは、${RELEASE_WAIT_MS} ミリ秒で閉じる`, () => {
     vi.useFakeTimers()
     const onClose = vi.fn()
     const view = render(<Part onClose={onClose} at="release" />)
@@ -115,14 +114,6 @@ describe('押し終わりに閉じる部品（at: release。流れの中に場�
     fireEvent.click(view.getByText('部品の中'), { detail: 1 })
     vi.advanceTimersByTime(RELEASE_WAIT_MS)
     expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('置いた瞬間の記録は「開いていた」（長押しにしない。閉じるのは押し終わりでも同じ）', () => {
-    const view = render(<Part onClose={() => {}} at="release" />)
-    let seen: boolean | null = null
-    document.addEventListener('pointerdown', (e) => (seen = partWasOpenAt(e)), { once: true })
-    press(view.getByText('外'), 'touch')
-    expect(seen).toBe(true)
   })
 })
 
@@ -251,36 +242,5 @@ describe('外を押したら閉じる（lib/outsidePress.ts）', () => {
     press(view.getAllByText('外')[1] as HTMLElement, 'touch')
     expect(a).toHaveBeenCalledTimes(1)
     expect(view.queryByText('すぐ消える部品')).toBeNull()
-  })
-
-  it('その押しの瞬間に開いていたかは、部品がすぐ消えたあと（あとの見張り）に聞いても「開いていた」', () => {
-    const view = render(<ClosesAtOnce />)
-    let seenAfter: boolean | null = null
-    let countAfter = -1
-    const later = (e: Event) => {
-      seenAfter = partWasOpenAt(e)
-      countAfter = openPartCount()
-    }
-    document.addEventListener('pointerdown', later, { once: true })
-    press(view.getByText('外'), 'touch')
-    // 名簿はもう空（部品は消えた）が、この押しの瞬間は開いていた。
-    expect(countAfter).toBe(0)
-    expect(seenAfter).toBe(true)
-  })
-
-  it('何も開いていない押しでは「開いていなかった」', () => {
-    const view = render(<Part open={false} onClose={() => {}} />)
-    let seen: boolean | null = null
-    const later = (e: Event) => {
-      seen = partWasOpenAt(e)
-    }
-    document.addEventListener('pointerdown', later, { once: true })
-    press(view.getByText('外'), 'touch')
-    expect(seen).toBe(false)
-  })
-
-  it('まだここで扱っていない押し（先に聞いた見張り）には、今の名簿で答える', () => {
-    render(<Part onClose={() => {}} />)
-    expect(partWasOpenAt(new Event('pointerdown'))).toBe(true)
   })
 })

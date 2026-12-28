@@ -38,6 +38,7 @@ import {
   type User,
 } from './test/editWorld.tsx'
 import { browserBack, browserPush, currentLocation, inertLeft, json, pending, reachableOutside, renderApp, taro } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 
 // 「かたまり 7：メッセージの編集・削除」の画面のテスト（その 1：編集・削除そのもの）。
 // 設計書（features.md の F-13・F-11、screen-design.md の S-05）と、サーバーの返事の形だけを根拠に書いている。
@@ -77,14 +78,6 @@ function editedReply(base: ReturnType<typeof mk>, body: string, changeSeq = 1) {
 }
 
 // 「削除」を押して、確かめの窓が出るのを待つ。
-// 指でメッセージを長押しする（画面設計書「4.10 長押し」。0.5 秒より少し長く置いて離す。離したあとの click もブラウザと同じく送る）。
-async function longPress(el: HTMLElement) {
-  fireEvent.pointerDown(el, { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 10, clientY: 10 })
-  await act(() => new Promise((resolve) => setTimeout(resolve, 550)))
-  fireEvent.pointerUp(el, { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 10, clientY: 10 })
-  fireEvent.click(el, { detail: 1 })
-}
-
 async function openConfirm(user: User, row: HTMLElement) {
   await user.click(await actionButton(user, row, '削除'))
   return screen.findByRole('alertdialog')
@@ -156,15 +149,14 @@ describe('操作が出る人（F-13・S-05）', () => {
     await waitFor(() => expect(screen.queryByRole('listitem', { name: '送信中のメッセージ' })).not.toBeInTheDocument())
   })
 
-  it('狭い画面（768px より小さい）では、メッセージを長押しすると操作が出て、編集できる（Q-292・Q-407）', async () => {
+  it('狭い画面（768px より小さい）では、「…」のメニューから編集できる（4.10）', async () => {
     stubNarrowScreen()
     const user = userEvent.setup()
     const w = await open({ n: 2 })
 
     const row = rowWith('本文1')
-    await longPress(within(row).getByText('本文1'))
-    expect(row).toHaveClass('msg-active')
-    await user.click(await within(row).findByRole('button', { name: '編集' }))
+    expect(within(row).queryByRole('group', { name: 'メッセージの操作' })).not.toBeInTheDocument()
+    await user.click(await actionButton(user, row, '編集'))
     const box = await within(row).findByRole('textbox')
     await replaceText(user, box, '狭い画面で直した')
     await user.click(saveButton(row))
@@ -363,8 +355,7 @@ describe('編集の欄（F-13「編集のあと」「編集をやめたとき」
     const w = await open()
 
     const row = rowWith('本文2')
-    await user.click(row)
-    await user.click(await within(row).findByRole('button', { name: '編集' }))
+    await user.click(await rowAct(user, row, '編集'))
     const box = (await within(row).findByRole('textbox')) as HTMLTextAreaElement
     await replaceText(user, box, 'あ')
     await user.keyboard('{Enter}い')
@@ -1167,67 +1158,6 @@ describe('確かめの窓を開いている間に、そのメッセージが消�
     // 「メッセージの枠」は、スクロールする枠（読み上げの名前は「会話のメッセージ」）。
     await waitFor(() => expect(screen.getByRole('region', { name: '会話のメッセージ' })).toHaveFocus())
     expect(screen.getByRole('textbox', { name: 'メッセージ' })).not.toHaveFocus()
-  })
-})
-
-// 狭い画面で、長押しで出した操作のボタンを押したら、操作を閉じ、あとから出し直さない（4.10「閉じるとき」）。
-describe('狭い画面：操作のボタンを押したあと、行に msg-active が付いたまま残らない（4.10）', () => {
-  it('マウスで押すだけでは msg-active は付かない（Q-292。指の短い押しは longPress.matrix.test.tsx の表のテスト）', async () => {
-    stubNarrowScreen()
-    const user = userEvent.setup()
-    await open({ n: 2 })
-
-    const row = rowWith('本文1')
-    await user.click(row)
-    expect(row).not.toHaveClass('msg-active')
-  })
-
-  it('長押しすると msg-active が付き、「編集」を押すと外れる。「キャンセル」のあとも付かない', async () => {
-    stubNarrowScreen()
-    const user = userEvent.setup()
-    await open({ n: 2 })
-
-    const row = rowWith('本文1')
-    await longPress(within(row).getByText('本文1'))
-    expect(row).toHaveClass('msg-active')
-    await user.click(within(row).getByRole('button', { name: '編集' }))
-    expect(row).not.toHaveClass('msg-active')
-    await user.click(within(row).getByRole('button', { name: 'キャンセル' }))
-    expect(row).not.toHaveClass('msg-active')
-  })
-
-  it('「削除」を押すと外れる。確かめの窓の「やめる」を押しても、付かない', async () => {
-    stubNarrowScreen()
-    const user = userEvent.setup()
-    const w = await open({ n: 2 })
-
-    const row = rowWith('本文1')
-    await longPress(within(row).getByText('本文1'))
-    expect(row).toHaveClass('msg-active')
-    await user.click(within(row).getByRole('button', { name: '削除' }))
-    await screen.findByRole('alertdialog')
-    expect(row).not.toHaveClass('msg-active')
-    await user.click(screen.getByRole('button', { name: 'やめる' }))
-
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-    expect(row).not.toHaveClass('msg-active')
-    expect(w.count(DELETE)).toBe(0)
-  })
-
-  it('確かめの窓の「削除する」を押したあと、次のメッセージの行にも msg-active は付かない', async () => {
-    stubNarrowScreen()
-    const user = userEvent.setup()
-    await open({ n: 3 })
-
-    await longPress(within(rowWith('本文2')).getByText('本文2'))
-    await user.click(within(rowWith('本文2')).getByRole('button', { name: '削除' }))
-    await screen.findByRole('alertdialog')
-    await user.click(screen.getByRole('button', { name: '削除する' }))
-
-    await expectSeqs([1, 3])
-    for (const li of rows()) {
-      expect(li).not.toHaveClass('msg-active')
-    }
   })
 })
 
