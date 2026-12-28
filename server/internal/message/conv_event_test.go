@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"math"
 	"reflect"
 	"slices"
@@ -2001,6 +2002,7 @@ func convEventT10(t *testing.T) {
 			convEventOK(t, err)
 			cfg.ConnConfig.Tracer = hold
 			sqlwatch.Attach(cfg)
+			db.UseLeaveGrace(cfg)
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			convEventOK(t, err)
 			t.Cleanup(pool.Close)

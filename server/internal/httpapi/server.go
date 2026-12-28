@@ -14,6 +14,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/slots"
 	"github.com/pirishiki/raisechat/server/internal/userlimit"
 	"github.com/pirishiki/raisechat/server/internal/workspace"
 )
@@ -44,10 +45,12 @@ type Options struct {
 	// searchWindowForTest は、テストだけで使う（本番では nil）。検索・読み直しの時間の枠を、SearchTimeout の
 	// context.WithTimeout の代わりに作る（message.SearchWindow。枠を本物の時間を待たずに切るため。要件定義書の Q-550）。
 	searchWindowForTest message.SearchWindow
-	// UserLimitsOff が true なら、人ごとの回数と線の本数の上限を外す（測る道具だけが使う。機能定義書の 2.6）。
+	// UserLimitsOff が true なら、人ごとの上限（操作の回数・線の本数・同時に進める数）を外す（測る道具だけが使う。機能定義書の 2.6）。
 	UserLimitsOff bool
 	// userLimitClockForTest は、テストだけで使う（本番では nil）。回数を数える時計（作った時からたった長さ）を差し替える。
 	userLimitClockForTest func() time.Duration
+	// limitPartsForTest は、テストだけで使う（本番では nil）。枠と順番の数を外から見る・本文の残りの時間を縮める。
+	limitPartsForTest *limitParts
 }
 
 // withDefaults は、書かなかった（0 以下の）長さに、決まりの長さを入れて返す。
@@ -84,6 +87,8 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 			clock = userlimit.Clock()
 		}
 		a.limits = userlimit.New(userLimitRules, clock)
+		a.reads = slots.New(maxReadsPerUser)
+		a.sends = slots.New(maxUploadsPerUser)
 	}
 	ws := &workspaceHandlers{auth: a, service: workspaceService}
 	rt := &realtimeHandlers{
@@ -102,6 +107,14 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	att := &attachmentHandlers{auth: a, service: messageService}
 	prof := newProfileHandlers(a, messageService, rt)
 	srch := &searchHandlers{auth: a, service: messageService, timeout: opts.SearchTimeout, pauseForTest: opts.searchPauseForTest, windowForTest: opts.searchWindowForTest}
+
+	bodyTime := bodyWaitTime
+	if p := opts.limitPartsForTest; p != nil {
+		p.reads, p.sends, p.imageTurn, p.avatarTurn = a.reads, a.sends, messageService.ImageTurn(), prof.uploads.Turn()
+		if p.bodyTime > 0 {
+			bodyTime = p.bodyTime
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(db))
@@ -174,7 +187,9 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 
 	// 見張り（reqctx.Watch）は一番外側に 1 つだけ置く。ルーター自身の 404・405 と、よそのサイトを断る 403 も、
 	// 打ち切りのときは同じ決まり（499）にそろえるため（機能定義書 2.5）。
-	return reqctx.Watch(noStore(protection.Handler(mux)))
+	// 本文を待つ時間の上限（limitBodyWait）は、そのすぐ内側に置く。受け口に着く前の断り（404・405・403）でも、
+	// 本文の途中で黙る相手を待ち続けないため。
+	return reqctx.Watch(limitBodyWait(noStore(protection.Handler(mux)), bodyTime))
 }
 
 // noStore は、返事をブラウザやあいだの仕組みにためさせない。

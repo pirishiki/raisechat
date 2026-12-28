@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"log/slog"
 	"strings"
 	"sync"
@@ -91,6 +92,7 @@ func tracedService(t *testing.T, e atcEnv, tr *cutTracer, st storage.Store) *Ser
 	}
 	cfg.ConnConfig.Tracer = tr
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

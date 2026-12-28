@@ -25,6 +25,7 @@ var testHookNames = map[string]bool{
 	"searchWindowForTest": true, "searchPauseForTest": true,
 	"windowForTest": true, "pauseForTest": true,
 	"userLimitClockForTest": true, // 操作の回数を数える時計
+	"limitPartsForTest":     true, // 枠と順番の数・本文の残りの時間
 	"SearchWindow":          true, "SearchPause": true, "searchWindow": true,
 }
 

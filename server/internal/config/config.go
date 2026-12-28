@@ -17,7 +17,7 @@ type Config struct {
 	ListenAddr string
 	// CookieSecure が true なら、ログインの札（Cookie）を HTTPS のときだけ送らせる。
 	CookieSecure bool
-	// UserLimitsOff が true なら、人ごとの操作の回数と線の本数の上限を外す（測る道具だけが使う。機能定義書の 2.6）。
+	// UserLimitsOff が true なら、人ごとの上限（操作の回数・線の本数・同時に進める数）を外す（測る道具だけが使う。機能定義書の 2.6）。
 	UserLimitsOff bool
 }
 

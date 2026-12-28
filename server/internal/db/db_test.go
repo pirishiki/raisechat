@@ -225,6 +225,7 @@ func TestMigrate00010BackfillAndRollback(t *testing.T) {
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
+	UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

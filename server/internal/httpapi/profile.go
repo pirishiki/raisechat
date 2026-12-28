@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -40,7 +39,7 @@ type profileHandlers struct {
 	messages *message.Service
 	realtime *realtimeHandlers
 	// service は、使うときに作る（置き場は、起動やテストで NewHandler のあとに決まることがあるため）。
-	// uploads は、アバターのアップロードの数を抑える札（Q-211・Q-233）。受け口で 1 つだけ持つ。
+	// uploads は、アバターを作る順番と、前のアップロードの打ち切り（Q-211・Q-230）。受け口で 1 つだけ持つ。
 	uploads *profile.UploadGate
 }
 
@@ -48,7 +47,7 @@ func newProfileHandlers(a *authHandlers, messages *message.Service, rt *realtime
 	return &profileHandlers{auth: a, messages: messages, realtime: rt, uploads: profile.NewUploadGate()}
 }
 
-// service は、message と同じ DB・置き場を使うプロフィールの処理を返す。アップロードの札は、受け口で 1 つだけ持つ（Q-211・Q-233）。
+// service は、message と同じ DB・置き場を使うプロフィールの処理を返す。アップロードの順番は、受け口で 1 つだけ持つ（Q-211）。
 func (h *profileHandlers) service() *profile.Service {
 	return profile.NewServiceWithGate(h.messages.Pool(), h.messages.Store(), h.uploads)
 }
@@ -230,9 +229,6 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	up, err := h.service().Upload(r.Context(), user.ID, r.Body)
 	switch {
 	case errors.Is(err, profile.ErrUploadBusy):
-		// 本文は読んでいないので、読み捨ててから返す（メモリーには持たない）。読まずに返すと、ブラウザが返事を受け取れず
-		// 「通信の失敗」に見えることがあるため。
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, media.MaxAvatarBytes+1))
 		writeError(w, http.StatusServiceUnavailable, errorResponse{Code: codeAvatarUploadBusy, Message: msgAvatarUploadBusy})
 		return
 	case errors.Is(err, profile.ErrAvatarTooLarge):
@@ -252,10 +248,13 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{Code: codeAvatarTooManyPixels, Message: msgAvatarTooManyPixels})
 		return
 	case errors.Is(err, profile.ErrUploadUnavailable):
-		// 入れている間に、ほかのタブの次のアップロードで消えた（Q-207）。
+		// 入れている間に、ほかのタブの次のアップロードで消えた（Q-207）。一時ファイルに書けないのと重なると、本文がまだ残っている。
+		drainBody(r, limitAvatar)
 		writeError(w, http.StatusConflict, errorResponse{Code: codeAvatarUploadUnavailable, Message: msgAvatarUploadUnavailable})
 		return
 	case err != nil:
+		// 一時ファイルに書けないときは、本文がまだ残っている。読み捨ててから返す（Q-195 と同じ）。
+		drainBody(r, limitAvatar)
 		// 画面がやめた・相手がいなくなったときは、記録を書かず、見張りが 499 にする（機能定義書 2.5。Q-283）。
 		writeInternalError(w, r, "画像をアップロードできませんでした", err)
 		return

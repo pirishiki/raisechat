@@ -46,6 +46,42 @@ type state struct {
 	// commitStart は、この呼び出しでいちばん新しく「最後までやる」確定を始めた時刻（DB 設計書 5.1）。
 	// 確定のあとに続く動き（知らせる相手を調べる）は、この時刻から同じ期限の中で動く。
 	commitStart time.Time
+	// onResponse は、返事を書き始めるとき（書かずに終わったら、終わるとき）に 1 回だけ呼ぶもの。
+	onResponse  func()
+	respondOnce sync.Once
+	// beforeWrite は、返事の番号を書く直前に呼ぶもの（BeforeWrite）。
+	beforeWrite func()
+}
+
+// OnResponse は、返事を書き始めるときに 1 回だけ呼ぶものを決める（呼び出し 1 つに 1 つ）。
+// 書かずに終わった・処理の中で panic が起きたときは、終わるときに呼ぶ。人ごとの枠（機能定義書の 2.6）を返すのに使う。
+// 書き終わりまで待たないのは、返事をゆっくり受け取る相手が、同じ人のほかの呼び出しを止めないようにするため。
+func OnResponse(ctx context.Context, f func()) {
+	st := stateOf(ctx)
+	if st == nil || st.onResponse != nil {
+		// 見張りを通っていない・2 回決めたのは、作りの誤り（黙って通すと、f が呼ばれず、枠が返らない）。
+		panic("reqctx: OnResponse は、Watch の中で 1 回だけ呼びます")
+	}
+	st.onResponse = f
+}
+
+// BeforeWrite は、返事の番号を書く直前（OnResponse で決めたもののあと）に呼ぶものを決める。書かずに終わった・乗っ取った・
+// panic のときは呼ばない。本文の読み残しを、Go のサーバーより先に読み捨てるのに使う（httpapi の limitBodyWait）。
+func BeforeWrite(ctx context.Context, f func()) {
+	st := stateOf(ctx)
+	if st == nil || st.beforeWrite != nil {
+		panic("reqctx: BeforeWrite は、Watch の中で 1 回だけ呼びます")
+	}
+	st.beforeWrite = f
+}
+
+// respond は、OnResponse で決めたものを呼ぶ。2 回目からは何もしない。
+func (st *state) respond() {
+	st.respondOnce.Do(func() {
+		if st.onResponse != nil {
+			st.onResponse()
+		}
+	})
 }
 
 func stateOf(ctx context.Context) *state {
@@ -155,7 +191,8 @@ func Watch(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := &state{req: r.Context()}
 		ctx := context.WithValue(r.Context(), stateKey, st)
-		ww := &watchWriter{w: w, req: r.Context(), ctx: ctx}
+		defer st.respond() // 書かずに終わった・panic のとき
+		ww := &watchWriter{w: w, req: r.Context(), ctx: ctx, st: st}
 		// 行き先の表（ServeMux）は、渡された呼び出しに形（Pattern）を書きこむ。記録で合言葉を伏せるのに使うので、
 		// 渡したほうの呼び出しで finish する（元の r には形が入らない）。
 		inner := r.WithContext(ctx)
@@ -172,6 +209,7 @@ type watchWriter struct {
 	req context.Context
 	// ctx は、受け口に渡した札（判定の入れ物つき）。流している途中の故障を LogFailure で書くときに使う。
 	ctx context.Context
+	st  *state
 
 	wroteHeader bool
 	// status は、受け口が書こうとした元の番号（何も書かずに終わったときは 0）。
@@ -196,8 +234,14 @@ func (ww *watchWriter) WriteHeader(code int) {
 	}
 	ww.wroteHeader = true
 	ww.status = code
+	ww.st.respond()
+	// 499 に替えるかは、受け口が書こうとした時の札で決める（下の読み捨てで見切ると、Go が札を打ち切るため）。
+	gone := ww.req.Err() != nil
+	if ww.st.beforeWrite != nil {
+		ww.st.beforeWrite()
+	}
 	// 書く瞬間に札が打ち切られていて、断り・失敗なら 499 に替える（成功は変えない）。
-	if code >= 400 && ww.req.Err() != nil {
+	if code >= 400 && gone {
 		ww.replaced = true
 		h := ww.w.Header()
 		// 本文は書かないので、本文の長さ・種類の見出しを消す（中身なしの返事にそろえる）。
@@ -304,6 +348,9 @@ func (rs *readSide) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// Hijacked は、線（WebSocket）に切り替わったか。切り替わったつなぎの本文は、もう読まない。
+func (ww *watchWriter) Hijacked() bool { return ww.hijacked }
 
 // Unwrap は、包んだ中の ResponseWriter を返す（http.ResponseController が使う）。
 func (ww *watchWriter) Unwrap() http.ResponseWriter { return ww.w }

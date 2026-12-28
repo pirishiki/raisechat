@@ -14,6 +14,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/slots"
 	"github.com/pirishiki/raisechat/server/internal/userlimit"
 )
 
@@ -85,6 +86,8 @@ type authHandlers struct {
 	hub *realtime.Hub
 	// 人ごとの操作の回数。nil なら上限なし（Options.UserLimitsOff）。
 	limits *userlimit.Limiter
+	// reads・sends は、ログインした人ごとの、同時に進める読み込み・アップロードの枠（user_slots.go）。nil なら制限しない。
+	reads, sends *slots.Slots
 }
 
 // closeSessionLines は、その札でつないでいた線を閉じる（機能定義書の 2.1「ログアウトしたとき」）。

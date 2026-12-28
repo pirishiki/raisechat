@@ -526,6 +526,7 @@ func TestCreateConcurrentSameKeyFirstRollsBack(t *testing.T) {
 	app := "ws-lock-" + newID(t)
 	cfg.ConnConfig.RuntimeParams["application_name"] = app
 	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
+	db.UseLeaveGrace(cfg)
 	named, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

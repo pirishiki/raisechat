@@ -3,6 +3,7 @@ package message
 import (
 	"context"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"log/slog"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ func expiredService(t *testing.T, tr *expiredTracer, st storage.Store) *Service 
 	}
 	cfg.ConnConfig.Tracer = tr
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

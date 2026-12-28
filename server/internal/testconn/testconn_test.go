@@ -259,6 +259,36 @@ func TestBreakerLeaveWaitsForHalt(t *testing.T) {
 	}
 }
 
+// 少し先の期限（db.LeaveGrace）は、その時刻になったら打ち切る。先の期限を消したら、打ち切らない。
+func TestBreakerHaltsWhenDeadlineComes(t *testing.T) {
+	f, b := newFake(), New()
+	nc := &conn{Conn: f, b: b}
+	f.data <- "0123456789"
+	var at, halted time.Time
+	b.LeaveAt(0, func() {
+		at = time.Now().Add(20 * time.Millisecond)
+		_ = nc.SetDeadline(at)
+	})
+	s, err := readOnce(nc)
+	halted = time.Now()
+	if s != "" || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("離れたあと = %q, %v、ほしいのは空と時間切れ", s, err)
+	}
+	if halted.Before(at) {
+		t.Error("期限より前に打ち切った")
+	}
+
+	b.LeaveAt(0, func() {})
+	_ = nc.SetDeadline(time.Now().Add(testwait.GiveUp))
+	if b.due == nil {
+		t.Fatal("先の期限を待っていない")
+	}
+	_ = nc.SetDeadline(time.Time{})
+	if b.due != nil {
+		t.Error("期限を消したのに、まだ待っている")
+	}
+}
+
 // 期限の置き方ごとに、離れて待つ読みを進めるか。進めるのは、渡し終えたあとの、過ぎた期限だけ。中の通信に期限を置いてから進める。
 func TestBreakerHaltedBy(t *testing.T) {
 	for _, c := range []struct {

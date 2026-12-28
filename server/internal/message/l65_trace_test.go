@@ -3,6 +3,7 @@ package message
 import (
 	"context"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"strings"
 	"sync"
 	"testing"
@@ -183,6 +184,7 @@ func l65TracedService(t *testing.T) (*Service, *l65Tracer, *pgxpool.Pool) {
 	sqlwatch.Attach(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

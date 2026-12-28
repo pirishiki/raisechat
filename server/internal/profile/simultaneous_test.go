@@ -7,25 +7,22 @@ import (
 )
 
 // アバターを作る順番：空きと取り消しが同時なら、取り消しを返し、順番は持たない（要件定義書の Q-281）。
-// select は、受け取れる枝が 2 つあると気まぐれに選ぶので、空きが選ばれても作り始めないかを、何度もくり返して見る
-// （先に取り消しを済ませ、空きもある形にしてから呼ぶ。時計は使わない）。
+// 順番の部品（internal/slots）の中の「番が来るのと同時」は、そちらの TestReadyAndGoneTogether が見る。
 func TestTakeAvatarTurnCancelledWhenAlsoFree(t *testing.T) {
-	s := &Service{makeAvatar: make(chan struct{}, 1)}
+	turn := NewUploadGate().Turn()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for i := range 200 {
-		if err := s.takeAvatarTurn(ctx); !errors.Is(err, context.Canceled) {
-			t.Fatalf("%d 回目：err = %v、ほしいのは取り消し", i+1, err)
-		}
-		if n := len(s.makeAvatar); n != 0 {
-			t.Fatalf("%d 回目：取り消したのに、順番を %d つ持ったまま（ほかの人のアップロードが止まる）", i+1, n)
-		}
+	if err := turn.Take(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v、ほしいのは取り消し", err)
+	}
+	if used, waiting := turn.Count(); used != 0 || waiting != 0 {
+		t.Fatalf("取り消したのに、順番を持ったまま（使っている %d・待っている %d）", used, waiting)
 	}
 	// 取り消していなければ、順番を取れる。
-	if err := s.takeAvatarTurn(context.Background()); err != nil {
+	if err := turn.Take(context.Background()); err != nil {
 		t.Fatalf("空いているのに取れません: %v", err)
 	}
-	if n := len(s.makeAvatar); n != 1 {
-		t.Fatalf("取れたのに、順番の数が %d", n)
+	if used, _ := turn.Count(); used != 1 {
+		t.Fatalf("取れたのに、順番の数が %d", used)
 	}
 }

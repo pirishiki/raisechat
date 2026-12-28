@@ -25,6 +25,7 @@ type Breaker struct {
 	read   int64         // 読んだバイト数
 	leave  func()        // 離れる（nil なら、離れるのではなく切る）
 	halted chan struct{} // 離れたあと、pgx が通信を打ち切ったら閉じる
+	due    *time.Timer   // 先の期限が来るのを待つ時計（なければ nil）
 }
 
 // New は、まだ壊さない Breaker を返す。
@@ -45,6 +46,15 @@ func (b *Breaker) set(left int64, leave func(), halted chan struct{}) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.left, b.leave, b.halted = left, leave, halted
+	b.stopDue()
+}
+
+// stopDue は、先の期限を待つのをやめる（b.mu を持って呼ぶ）。
+func (b *Breaker) stopDue() {
+	if b.due != nil {
+		b.due.Stop()
+		b.due = nil
+	}
 }
 
 // CutAt は、あと at バイト渡したら通信を切る。
@@ -142,15 +152,34 @@ func (c *conn) stop(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-// SetDeadline は、期限を過ぎた時刻にされたら（pgx は ctx が取り消されると、こうして読みを打ち切る）、離れて待っている読みを進める。
+// SetDeadline は、期限が過ぎたら、離れて待っている読みを進める。pgx は ctx が取り消されると、期限を今か、
+// 少し先（db.LeaveGrace）に置いて、読みを打ち切る。先の期限は、その時刻になるまで待つ（本物の通信と同じ）。
 // 期限を消す・延ばすだけの時は進めない（進めると、離れないまま続きを読んでしまう）。
 func (c *conn) SetDeadline(at time.Time) error {
 	err := c.Conn.SetDeadline(at)
 	c.b.mu.Lock()
 	defer c.b.mu.Unlock()
-	if c.b.left == 0 && c.b.halted != nil && !at.IsZero() && !at.After(time.Now()) {
+	c.b.stopDue()
+	if c.b.left != 0 || c.b.halted == nil || at.IsZero() {
+		return err
+	}
+	wait := time.Until(at)
+	if wait <= 0 {
 		close(c.b.halted)
 		c.b.halted = nil
+		return err
 	}
+	halted := c.b.halted
+	c.b.due = time.AfterFunc(wait, func() {
+		c.b.mu.Lock()
+		defer c.b.mu.Unlock()
+		if c.b.halted != halted {
+			return // もう進めたか、決め直した
+		}
+		// 中の通信の時計が少し遅れても、続きを読ませない。
+		_ = c.Conn.SetDeadline(time.Unix(1, 0))
+		close(halted)
+		c.b.halted = nil
+	})
 	return err
 }

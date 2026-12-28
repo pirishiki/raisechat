@@ -20,6 +20,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
+	"github.com/pirishiki/raisechat/server/internal/slots"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 )
 
@@ -215,6 +216,8 @@ type Service struct {
 	pool *pgxpool.Pool
 	// store は、添付のファイルの置き場（F-16）。SetStore で決める。
 	store storage.Store
+	// imageTurn は、添付の画像をメモリーに載せて確かめる順番（checkImage）。
+	imageTurn *slots.Turn
 	// fileCleanupEvery・unsentCleanupEvery は、片づけのループの刻み（RunCleanupLoop）。
 	// テストだけが変える（要件定義書の Q-277）：刻みがテストの見切り（testwait）と同じくらいだと、
 	// 「起動してすぐに 1 回動く」を消しても、刻みの 1 回で片づいてテストが通ってしまうため。
@@ -224,7 +227,10 @@ type Service struct {
 
 // NewService は Service を作る。
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, fileCleanupEvery: fileCleanupInterval, unsentCleanupEvery: unsentCleanupInterval}
+	return &Service{
+		pool: pool, imageTurn: slots.NewTurn(maxImageChecks, slots.TurnWait),
+		fileCleanupEvery: fileCleanupInterval, unsentCleanupEvery: unsentCleanupInterval,
+	}
 }
 
 // CleanBody は、本文を保存する形に直す（F-11）。

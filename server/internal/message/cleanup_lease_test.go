@@ -3,6 +3,7 @@ package message
 import (
 	"context"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"slices"
 	"strings"
 	"sync"
@@ -263,6 +264,7 @@ func TestFileDeletionRemovesOldestFirst(t *testing.T) {
 	tr := &claimSQLTracer{}
 	cfg.ConnConfig.Tracer = tr
 	sqlwatch.Attach(cfg) // ほかのテストのつなぎと同じく、見張りも付ける（先に付けた tr は残る）
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package message
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -11,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -29,7 +27,9 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/membership"
 	"github.com/pirishiki/raisechat/server/internal/names"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/slots"
 	"github.com/pirishiki/raisechat/server/internal/storage"
+	"github.com/pirishiki/raisechat/server/internal/tmpfile"
 )
 
 // 画像・動画の添付（機能定義書の F-16、DB 設計書の attachments・file_deletions。Q-178〜Q-190）。
@@ -178,7 +178,7 @@ func ValidUploadKey(key string) bool {
 
 // Upload は、ファイルを確かめて置き場に入れ、まだ送っていない添付として持つ（F-16。Q-178・Q-181・Q-182・Q-186）。
 //
-// 確かめる順は、入り口の軽い確かめ（その会話に送信できるか）→ 中身の種類 → 大きさ → 画像の縦横・写真の情報 →
+// 確かめる順は、入り口の軽い確かめ（その会話に送信できるか）→ 中身の種類 → 大きさ → 画像の縦横・写真の情報（順番を待つ）→
 // 鍵を取って正しい確かめと数 → 行を入れて確定 → 置き場に入れる → ready にする。
 func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationID int64, in UploadInput) (Attachment, error) {
 	if s.store == nil {
@@ -220,51 +220,24 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 
 	a := Attachment{Kind: kind, ContentType: contentType, FileName: CleanFileName(in.FileName)}
-	var putBody io.Reader
+	// 受け取りながら一時ファイルに書く（メモリーに載せない。ゆっくり送る人が何人いても、メモリーがふさがらないように）。
 	limit := media.MaxBytes(kind)
+	file, n, err := tmpfile.Receive(br, limit)
+	if err != nil {
+		return Attachment{}, fmt.Errorf("ファイルを受け取れません: %w", err)
+	}
+	defer file.Close()
+	if n > limit {
+		return Attachment{}, &AttachmentTooLargeError{Kind: kind}
+	}
+	a.SizeBytes = n
 	if kind == media.KindImage {
-		// 画像は 10MB までなので、メモリーに読んで、縦横と写真の情報を確かめる。
-		data, err := io.ReadAll(io.LimitReader(br, limit+1))
-		if err != nil {
-			return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
+		// 受け取り終えてから、順番を取って確かめる。
+		if err := s.checkImage(ctx, file, &a); err != nil {
+			return Attachment{}, err
 		}
-		if int64(len(data)) > limit {
-			return Attachment{}, &AttachmentTooLargeError{Kind: kind}
-		}
-		img, err := media.PrepareImage(data, contentType)
-		switch {
-		case errors.Is(err, media.ErrTooManyPixels):
-			return Attachment{}, ErrAttachmentTooManyPixels
-		case err != nil:
-			return Attachment{}, ErrAttachmentUnsupported
-		}
-		w, h := img.Width, img.Height
-		a.Width, a.Height = &w, &h
-		a.SizeBytes = int64(len(img.Data))
-		putBody = bytes.NewReader(img.Data)
 	} else {
-		// 動画は 100MB まであるので、メモリーに持たず、一時ファイルに書いてから置き場へ送る。
-		tmp, err := os.CreateTemp("", "raisechat-upload-*")
-		if err != nil {
-			return Attachment{}, fmt.Errorf("一時ファイルを作れません: %w", err)
-		}
-		defer func() {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}()
-		n, err := io.Copy(tmp, io.LimitReader(br, limit+1))
-		if err != nil {
-			return Attachment{}, fmt.Errorf("ファイルを読めません: %w", err)
-		}
-		if n > limit {
-			return Attachment{}, &AttachmentTooLargeError{Kind: kind}
-		}
-		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-			return Attachment{}, fmt.Errorf("一時ファイルを読めません: %w", err)
-		}
-		a.SizeBytes = n
 		a.Width, a.Height = in.Width, in.Height
-		putBody = tmp
 	}
 	if a.SizeBytes < 1 {
 		return Attachment{}, ErrAttachmentUnsupported
@@ -286,7 +259,7 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 		_, _ = db.ExecToEnd(cleanupCtx, s.pool, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
 		return Attachment{}, cause
 	}
-	if err := s.store.Put(ctx, key, putBody, a.SizeBytes, contentType); err != nil {
+	if err := s.store.Put(ctx, key, file.Body(), a.SizeBytes, contentType); err != nil {
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -324,6 +297,51 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	}
 	return a, nil
 }
+
+// maxImageChecks は、サーバー全体で同時にメモリーに載せて確かめる、添付の画像の数（1 枚 10MB まで）。
+const maxImageChecks = 2
+
+// prepareImageFunc は、画像を確かめる関数（テストで panic をまねるために差しかえられる形にしてある）。
+var prepareImageFunc = media.PrepareImage
+
+// checkImage は、受け取った画像の縦横と写真の情報を確かめ、写真の情報を消したものに file を置きかえる（Q-184・Q-190）。
+// 画像をメモリーに載せるのはここだけ。同時に maxImageChecks 枚までにし、順番が来なければ slots.ErrBusy。
+// 順番を持つ間は、通信・DB・置き場を待たない（だれかの遅さで、全員の列が止まらないように）。
+func (s *Service) checkImage(ctx context.Context, file *tmpfile.File, a *Attachment) (err error) {
+	if err := s.imageTurn.Take(ctx); err != nil {
+		return err
+	}
+	defer s.imageTurn.Give()
+	defer func() {
+		// 読み手の不具合で panic しても、順番を返し、その画像だけを使えないものとして断る。不具合は記録に残す。
+		if r := recover(); r != nil {
+			reqctx.LogFailure(ctx, slog.LevelError, "添付の画像を確かめる途中で panic しました", fmt.Errorf("panic: %v", r))
+			err = ErrAttachmentUnsupported
+		}
+	}()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	img, err := prepareImageFunc(data, a.ContentType)
+	switch {
+	case errors.Is(err, media.ErrTooManyPixels):
+		return ErrAttachmentTooManyPixels
+	case err != nil:
+		return ErrAttachmentUnsupported
+	}
+	if err := file.Replace(img.Data); err != nil {
+		return err
+	}
+	// 数は写してから指す。img の中を指すと、画像の中身（10MB まで）も、置き場へ送り終えるまでメモリーに残る。
+	width, height := img.Width, img.Height
+	a.Width, a.Height = &width, &height
+	a.SizeBytes = int64(len(img.Data))
+	return nil
+}
+
+// ImageTurn は、添付の画像を確かめる順番（受け口のテストが、数を見る・先に使っておくために受け取る）。
+func (s *Service) ImageTurn() *slots.Turn { return s.imageTurn }
 
 // insertUnsent は、鍵を決まった順に取って確かめ、ready が false の行を入れて確定する（DB 設計書「添付のアップロード」）。
 //

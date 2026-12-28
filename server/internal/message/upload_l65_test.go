@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"strings"
 	"testing"
 
@@ -346,6 +347,7 @@ func l65uTracedOne(t *testing.T, e atcEnv) (*Service, *l65Tracer, *pgxpool.Pool)
 	tr := &l65Tracer{}
 	cfg.ConnConfig.Tracer = tr
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(testwait.Context(t), cfg)
 	if err != nil {
 		t.Fatal(err)

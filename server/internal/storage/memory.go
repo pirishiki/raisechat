@@ -36,6 +36,14 @@ func NewMemory() *Memory {
 	return &Memory{files: map[string][]byte{}, types: map[string]string{}}
 }
 
+// Change は、失敗のさせ方や途中で呼ぶものを、使っている最中に変える。f の中で、この Memory の印を書きかえる。
+// じかに書きかえると、終わりかけの呼び出しが読むのとぶつかる（go test -race で落ちる）。
+func (m *Memory) Change(f func(m *Memory)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f(m)
+}
+
 // Put は Store の Put。
 func (m *Memory) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	m.mu.Lock()
