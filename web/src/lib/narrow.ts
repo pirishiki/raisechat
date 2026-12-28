@@ -14,6 +14,14 @@ export function isNarrowNow(): boolean {
 // 1100px なら 437px 残り、操作のボタンもその名前も切れない。列の幅を変えるときは、ここと index.css の .ws-thread の幅の条件も直す。
 export const THREAD_ALONE_QUERY = '(max-width: 1099px)'
 
+// メッセージの操作を、行の「…」のメニューで出す画面（画面設計書 4.10）：スマホの幅・指で押せる画面・マウスを乗せられない画面。
+// 指でもマウスでも使えるパソコンもふくむ。最後に使ったのが指かマウスかは覚えない（押すたびに形が変わると、押しまちがうため）。
+export const DOTS_QUERY = '(max-width: 767px), (any-pointer: coarse), (hover: none)'
+
+export function useDotsScreen(): boolean {
+  return useMediaQuery(DOTS_QUERY)
+}
+
 // 幅が変わったら描き直す（出す画面を幅で変えるところ用）。
 export function useNarrowScreen(): boolean {
   return useMediaQuery(NARROW_QUERY)

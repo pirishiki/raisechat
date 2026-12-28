@@ -127,6 +127,17 @@ export async function browserPush(path: string): Promise<void> {
   })
 }
 
+// アプリが場所を整えた（履歴を足さず、今の場所を置き換える。画面ごと移った、に数えない）。
+export async function browserReplace(path: string): Promise<void> {
+  const router = lastRouter
+  if (router === null) {
+    throw new Error('renderApp で画面を出してから使ってください')
+  }
+  await act(async () => {
+    await router.navigate(path, { replace: true })
+  })
+}
+
 // ルーターが持っている今の場所（画面の描き直しを待たない）。場所が変わってから描き直すまでの間をねらうテストで使う。
 export function routerLocation(): { pathname: string; search: string; state: unknown } {
   if (lastRouter === null) {

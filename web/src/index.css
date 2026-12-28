@@ -601,7 +601,8 @@ button.secondary {
 /* 移った先の行にはフォーカスがあるので、フォーカス中・マウスを乗せたとき・自分宛ての行の色より強く付ける。 */
 .msg.msg-jump,
 .msg.msg-jump:hover,
-.msg.msg-jump:focus-within {
+.msg.msg-jump:focus-within,
+.msg.msg-jump:has(.row-dots[data-popup-open]) {
   background: var(--jump-bg);
   outline: 2px solid var(--link);
   outline-offset: -2px;
@@ -1090,20 +1091,19 @@ button.secondary {
   outline: none;
 }
 
-/* 行の色：長押しで操作を出した行（.msg-active）と、キーボードで入った行（:focus-visible）は、どの画面でも。
-   マウスのある画面では、今までどおり、乗せた・中にフォーカスがある行も。
-   指の画面（hover: none）では、押した指でつく :hover・押して入ったフォーカスでは色を変えない
-   （短く押しただけでは出さない。画面設計書「4.10 長押し」。Q-292・Q-407）。
-   マウスもある画面（タッチの画面のノート PC など）でも、最後に使ったのが指のとき（:root[data-input='touch']。lib/longPress.ts）は同じ（Q-414）。 */
+/* 行の色：キーボードで入った行（:focus-visible）と、「…」のメニューを開いている行は、どの画面でも。
+   マウスのある画面では、乗せた・中にフォーカスがある行も。指だけの画面（hover: none）では、押した指でつく :hover・
+   押して入ったフォーカスでは色を変えない（Q-292）。 */
 .msg:focus-visible,
 .msg:has(:focus-visible),
-.msg-active {
+.msg:has(.row-dots[data-popup-open]),
+.msg-thread-parent:has(.row-dots[data-popup-open]) {
   background: var(--panel);
 }
 
 @media (hover: hover) {
-  :root:not([data-input='touch']) .msg:hover,
-  :root:not([data-input='touch']) .msg:focus-within {
+  .msg:hover,
+  .msg:focus-within {
     background: var(--panel);
   }
 }
@@ -1117,13 +1117,13 @@ button.secondary {
 
 .msg-mention-me:focus-visible,
 .msg-mention-me:has(:focus-visible),
-.msg-mention-me.msg-active {
+.msg-mention-me:has(.row-dots[data-popup-open]) {
   background: rgba(242, 163, 58, 0.2);
 }
 
 @media (hover: hover) {
-  :root:not([data-input='touch']) .msg-mention-me:hover,
-  :root:not([data-input='touch']) .msg-mention-me:focus-within {
+  .msg-mention-me:hover,
+  .msg-mention-me:focus-within {
     background: rgba(242, 163, 58, 0.2);
   }
 }
@@ -1167,12 +1167,11 @@ button.secondary {
 }
 
 /* 背景と枠を付ける（透けると、後ろの本文とボタンの文字が重なって、どちらも読めない）。
-   右の端の 52px は「丸の列」：知らせの丸（.msg-new-notice）の場所なので、操作・編集の欄・リアクションなどの押せる物を置かない。
-   丸が出ていない間も空けておく（出た時によけると、物が動いて押しまちがう。L-109）。 */
+   出るのは、マウスだけの広い画面。ほかの画面は、行の「…」（.row-dots）のメニューで出す（画面設計書 4.10）。 */
 .msg-actions {
   position: absolute;
   top: 0;
-  right: 52px;
+  right: 0;
   display: flex;
   gap: 4px;
   padding: 2px;
@@ -1181,61 +1180,23 @@ button.secondary {
   border-radius: 6px;
   opacity: 0;
   /* 見えていない箱は、押しも乗りも受けない（広い幅のスレッドの列では 1 つ上の行に重なるので、その行の「キャンセル」・リアクション・
-     リンクをふさぐ。指の画面では、見えないボタンを押してしまう。Q-407・Q-414）。出す決まりには、必ず pointer-events: auto も書く。
-     マウスから指へ切りかわった最初の 1 回は、当たり判定が前のままなので、lib/longPress.ts がその click を捨てる。 */
+     リンクをふさぐ）。出す決まりには、必ず pointer-events: auto も書く。 */
   pointer-events: none;
 }
 
-/* 操作を出す：長押しで出した行・キーボードで入った行は、どの画面でも。マウスのある画面では、乗せた・中にフォーカスがある行も。
-   指の画面では、押した指でつく :hover・押して入ったフォーカスでは出さない（画面設計書「4.10 長押し」。Q-292・Q-407）。 */
+/* 操作を出す：キーボードで入った行と、マウスを乗せた・中にフォーカスがある行。 */
 .msg:focus-visible .msg-actions,
-.msg:has(:focus-visible) .msg-actions,
-.msg-active .msg-actions {
+.msg:has(:focus-visible) .msg-actions {
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: hover) {
-  :root:not([data-input='touch']) .msg:hover .msg-actions,
-  :root:not([data-input='touch']) .msg:focus-within .msg-actions {
+  .msg:hover .msg-actions,
+  .msg:focus-within .msg-actions {
     opacity: 1;
     pointer-events: auto;
   }
-}
-
-@media (hover: none) {
-  /* 指の画面では、行の上で文字を選ばせず、長押しのメニュー（iPhone の見本など）も出さない。本文は「本文をコピー」で（Q-408）。
-     リンク・画像・動画・編集の欄はブラウザに任せる（Q-409）。 */
-  .msg,
-  .msg-thread-parent {
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
-  }
-}
-
-/* マウスもある画面（タッチの画面のノート PC など）でも、指で押している間だけは、同じく文字を選ばせない（lib/longPress.ts の data-touching）。 */
-.ws-messages[data-touching] .msg,
-.ws-messages[data-touching] .msg-thread-parent {
-  -webkit-user-select: none;
-  user-select: none;
-  -webkit-touch-callout: none;
-}
-
-.msg a[href],
-.msg img,
-.msg video,
-.msg-thread-parent a[href],
-.msg-thread-parent img,
-.msg-thread-parent video {
-  -webkit-touch-callout: default;
-}
-
-.msg .msg-edit,
-.msg .msg-edit textarea {
-  -webkit-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
 }
 
 /* 「本文をコピー」の知らせ（A-11）。本文の左の端にそろえる（アバターの幅 36px ＋ 間 10px。.ws-messages p の margin: 0 より強くする）。 */
@@ -1246,8 +1207,7 @@ button.secondary {
 }
 
 /* 広い幅のスレッドの列は細く、右上に重ねると短い返信の本文が全部隠れる。箱を行のすぐ上（箱の下の端が行の上の端）に出して、
-   その行の本文を隠さない（続けて送った行は低いので、1 つ上の行の右側に重なる。箱には背景があるので、重なっても読める。Q-244）。
-   スマホの幅は下の決まり（本文の下）。 */
+   その行の本文を隠さない（続けて送った行は低いので、1 つ上の行の右側に重なる。箱には背景があるので、重なっても読める。Q-244）。 */
 .ws-thread .msg-actions {
   top: auto;
   bottom: 100%;
@@ -1264,20 +1224,20 @@ button.secondary {
   white-space: nowrap;
 }
 
-/* 絵と名前（ActionLabel.tsx。Q-618・Q-619）：場所を取って出すとき（スマホの幅・長押し）は、名前だけを見せる。 */
+/* 絵と名前（ActionLabel.tsx。Q-618・Q-619）。広い幅では絵、狭い幅で箱が出る時（画面の形を調べられないブラウザ）は名前を見せる。 */
 .act-icon {
   display: none;
 }
 
-/* 行に重ねて出すとき（広い幅で、長押しでない）は、絵だけを見せる。言葉の幅では、360px のスレッドの列に入らないため（L-110）。
+/* 操作の箱では、絵だけを見せる。言葉の幅では、360px のスレッドの列に入らないため（L-110）。
    名前は、カーソルを合わせるか、キーボードで移ったボタンの分だけ、箱の左の横に出す
    （上だと一番上の行で枠に切られ、下だとスクロールの高さが変わる）。 */
 @media (min-width: 768px) {
-  .msg:not(.msg-active) .msg-actions {
+  .msg .msg-actions {
     gap: 2px;
   }
 
-  .msg:not(.msg-active) .msg-actions button {
+  .msg .msg-actions button {
     width: 30px;
     height: 28px;
     padding: 0;
@@ -1285,11 +1245,11 @@ button.secondary {
     place-items: center;
   }
 
-  .msg:not(.msg-active) .act-icon {
+  .msg .act-icon {
     display: block;
   }
 
-  .msg:not(.msg-active) .act-name {
+  .msg .act-name {
     position: absolute;
     top: 3px;
     right: calc(100% + 4px);
@@ -1309,94 +1269,24 @@ button.secondary {
     pointer-events: none;
   }
 
-  .msg:not(.msg-active) .msg-actions button:focus-visible .act-name {
+  .msg .msg-actions button:focus-visible .act-name {
     opacity: 1;
   }
 
-  /* 指で押したあとに残る :hover では出さない（操作の箱と同じ見張り。Q-414）。 */
   @media (hover: hover) {
-    :root:not([data-input='touch']) .msg:not(.msg-active) .msg-actions button:hover .act-name {
+    .msg .msg-actions button:hover .act-name {
       opacity: 1;
     }
 
     /* 名前は、画面の中で 1 つだけ：カーソルのある名前が先。 */
-    :root:not([data-input='touch']):has(.msg-actions button:hover) .msg:not(.msg-active) .msg-actions button:focus-visible:not(:hover) .act-name {
+    :root:has(.msg-actions button:hover) .msg .msg-actions button:focus-visible:not(:hover) .act-name {
       opacity: 0;
     }
   }
 }
 
-/* 指の長押しで出した操作（.msg-active）は、どの幅・どの列でも、重ねずに本文の下に場所を取って出す（画面設計書「4.10 長押し」。2026-12-18 ユーザーが決めた）。
-   重ねると、箱の後ろで名前・本文の字が半分だけ隠れて、つぶれて見えるため。マウス・キーボードで出すときは、今までどおり重ねる。 */
-.msg-active > .msg-row {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.msg-active .msg-actions {
-  flex-basis: 100%;
-  position: static;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  margin-top: 4px;
-  /* 右は、知らせの丸の場所（丸の列）。 */
-  padding: 0 52px 0 0;
-  border-width: 0;
-  background: transparent;
-}
-
-/* スマホの幅では、会話の列が細いので、右上に重ねると名前・本文を隠す。
-   重ねずに、本文の下に場所を取って出す。見えない間は高さ 0 にして、場所を取らない。
-   （display: none にすると、キーボードの Tab で入れなくなるので、高さと overflow で隠す）。 */
+/* 編集の欄と確かめの窓のボタン。とても細いときも、文字をボタンの枠の外に出さず、折り返す。 */
 @media (max-width: 767px) {
-  /* 箱を本文の下に回す（.msg-row の中の最後に置いてあるので、折り返して横いっぱいの 1 行にする）。 */
-  .msg-row {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .msg-actions {
-    flex-basis: 100%;
-    position: static;
-    justify-content: flex-end;
-    /* ボタンが 3 つ（スレッドで返信・編集・削除）並びきらないときは、ボタンの言葉を折らずに次の行へ送る。 */
-    flex-wrap: wrap;
-    max-height: 0;
-    overflow: hidden;
-    /* 右は、知らせの丸の場所（丸の列）。 */
-    padding: 0 52px 0 0;
-    border-width: 0;
-    background: transparent;
-  }
-
-  /* 出す条件は、上の「操作を出す」と同じ（指の画面では、長押しかキーボードで入ったときだけ。4.10）。
-     ただし、押している間（data-press-hold）は、場所を取る・取らないを変えない：新しく出さず、押した瞬間に出ていた行
-     （data-actions-held）は出したままにする。変えると、押した物が動いて click が届かない（4.11・Q-603。lib/pressHold.ts）。 */
-  :root:not([data-press-hold]) .msg:focus-visible .msg-actions,
-  :root:not([data-press-hold]) .msg:has(:focus-visible) .msg-actions,
-  :root[data-press-hold] .msg[data-actions-held] .msg-actions,
-  .msg-active .msg-actions {
-    max-height: none;
-    overflow: visible;
-    margin-top: 4px;
-  }
-
-  @media (hover: hover) {
-    :root:not([data-input='touch']):not([data-press-hold]) .msg:focus-within .msg-actions {
-      max-height: none;
-      overflow: visible;
-      margin-top: 4px;
-    }
-  }
-
-  /* 出したままにしている行は、フォーカスが移っても、見えて押せるまま。 */
-  :root[data-press-hold] .msg[data-actions-held] .msg-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  /* 編集の欄と確かめの窓のボタン。とても細いときも、文字をボタンの枠の外に出さず、ボタンの中で折り返す。
-     （会話の列が 160px ほどだったときの、字を小さく詰める決まりは、1 画面ずつの形で列が横いっぱいになったので外した。画面設計書 4.1） */
   .msg-edit-buttons button,
   .dialog-buttons button {
     max-width: 100%;
@@ -1418,16 +1308,6 @@ button.secondary {
   flex-direction: column;
   gap: 6px;
   margin-top: 4px;
-}
-
-/* 知らせの丸の場所（丸の列）を空ける。欄が細いとき（スマホの幅と、スレッドだけを出す時の細い窓）は、
-   空ける幅を減らして、欄をつぶさない。 */
-.msg-edit,
-.reactions-box,
-.msg-older,
-.msg-newer,
-.ws-messages .msg-failed {
-  margin-right: clamp(0px, 100% - 190px, 52px);
 }
 
 /* 広い幅では、行の右上に出る操作の箱（.msg-actions）が、欄の横の絵文字のボタンに重なる（押すと「本文をコピー」になる）。
@@ -1664,7 +1544,7 @@ button.secondary {
 .mention-option {
   display: flex;
   align-items: center;
-  /* 候補の長押しは何もしない（文字を選ばせず、iPhone の長押しの見本も出さない）。選ぶのは短く押したときだけ（Q-420） */
+  /* 候補を長く押しても何もしない（文字を選ばせず、iPhone のメニューも出さない）。選ぶのは短く押したときだけ（Q-420） */
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -2536,7 +2416,7 @@ button.danger-text {
   font-size: 16px;
 }
 
-/* 誰が付けたかの札（F-17「誰が付けたか」）。マウスを乗せる・キーボードで止まる・指で長押しすると出す。
+/* 誰が付けたかの札（F-17「誰が付けたか」）。マウスを乗せる・キーボードで止まると出す。指の画面では、「…」の「リアクションした人」で見る。
    並びの上に、並びの左にそろえて出す。新着はいつも下に足されるので、札が上にあれば、読んでいない文を隠さない（Q-708）。
    外の箱（.reaction-tip-box）は、並びとぴったり同じ大きさ。中の箱（.reaction-tip-range）は札が動ける範囲で、下の端は並びの下の端。
    中の箱の下には、並びの高さ＋すき間 4px の余白（.reaction-tip-foot）を置くので、札は並びの 4px 上に来る。
@@ -2590,12 +2470,11 @@ button.danger-text {
   pointer-events: none;
 }
 
-/* 誰が付けたかの札：キーボードで止まった（:focus-visible）・指で長押しした（data-tip-open）ときは、どの画面でも。
+/* 誰が付けたかの札：キーボードで止まった（:focus-visible）ときは、どの画面でも。
    マウスのある画面では、乗せている間も。効くのは、最後に使ったもの（キー・マウス・指）の 1 つだけ（data-tip-by。Q-715）。押して入ったフォーカスでは出さない（マウスが離れたら消える。Q-709）。
    指で短く押したときも出さない（Q-410）。返事を待っている絵文字（data-waiting）の札は、どの出し方でも出さない
    （人数と名前が、返事でこれから変わるため）。消す決まりをあとから重ねると、強さで負けて出たままになるので、出す条件に入れる。 */
-:root[data-tip-by='key'] .reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box,
-:root[data-tip-by='touch'] .reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box {
+:root[data-tip-by='key'] .reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box {
   display: block;
 }
 
@@ -2605,11 +2484,10 @@ button.danger-text {
   }
 }
 
-/* キー・長押しの札は、押しを受ける：下に隠れたリンクや操作のボタンを、見えないまま押さないように（押すと札が閉じるだけ。Q-716。
+/* キーの札は、押しを受ける：下に隠れたリンクや操作のボタンを、見えないまま押さないように（押すと札が閉じるだけ。Q-716。
    lib/tipInput.ts）。マウスで乗せた札は受けない（受けると、札の上へ動かしても消えない）。
-   操作の箱へマウスを動かすと、キー・長押しの札は消えるので、ボタンは押せる（Q-713 の代わり）。 */
-:root[data-tip-by='key'] .reaction-tip,
-:root[data-tip-by='touch'] .reaction-tip {
+   操作の箱へマウスを動かすと、キーの札は消えるので、ボタンは押せる（Q-713 の代わり）。 */
+:root[data-tip-by='key'] .reaction-tip {
   pointer-events: auto;
 }
 
@@ -3404,7 +3282,109 @@ mark.search-hit {
   margin-left: 8px;
 }
 
-/* 「新しいメッセージ ↓」の知らせ（L-69・K10・L-109）。枠のすぐあとの高さ 0 の入れ物から、枠の下の右の端に、丸を重ねて浮かべる
+/* ---- メッセージの操作の「…」とメニュー（指の画面・スマホの幅。画面設計書 4.10） ----
+   「…」は、いつも同じ所に見えている（指で押した時に、物が出たり動いたりしない）。押せる幅は 44px、高さは行の間を広げない 32px。 */
+.row-dots {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-height: 32px;
+  margin: -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-sub);
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* 長く押しても、ボタンの字を選ばせない（選ぶ動きになると、押したことにならない）。 */
+.row-dots,
+.reaction {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.row-dots[data-popup-open] {
+  background: var(--jump-bg);
+  color: var(--text);
+}
+
+.row-menu-back {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+}
+
+.row-menu-place {
+  z-index: 9;
+}
+
+.row-menu {
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  max-height: var(--available-height);
+  overflow-y: auto;
+  padding: 4px 0;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+  outline: none;
+}
+
+.row-menu-item {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 15px;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.row-menu-item[data-highlighted] {
+  background: var(--jump-bg);
+}
+
+.row-menu-item[data-disabled] {
+  color: var(--text-sub);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.row-menu-item[data-menu='delete']:not([data-disabled]) {
+  color: var(--danger);
+}
+
+/* 「リアクションした人」の窓（F-17）。 */
+.reactors ul {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reactors li {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.reactors-emoji {
+  flex: none;
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+/* 「新しいメッセージ ↓」の知らせ（L-69・K10・L-109）。枠のすぐあとの高さ 0 の入れ物から、枠の下の中央に、丸を重ねて浮かべる
    （会話の並びの大きさを変えない）。入力欄・「最新のメッセージへ」の箱とは重ならない（入れ物は枠と入力欄の間にある）。 */
 .msg-new-wrap {
   position: relative;
@@ -3413,7 +3393,7 @@ mark.search-hit {
 
 .msg-new-notice {
   position: absolute;
-  right: 20px;
+  left: calc(50% - 22px);
   bottom: 8px;
   z-index: 2;
   display: grid;

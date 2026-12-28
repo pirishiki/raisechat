@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { currentLocation, json, pending } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import {
   begin,
   browserBack,
@@ -951,7 +952,7 @@ async function openDeleteConfirm(s: Scene) {
   const row = (text.closest('li') ?? text.parentElement) as HTMLElement
   await s.user.hover(row)
   act(() => row.focus())
-  await s.user.click(await within(row).findByRole('button', { name: '削除' }))
+  await s.user.click(await rowAct(s.user, row, '削除'))
   return screen.findByRole('heading', { name: DELETE_HEADING })
 }
 

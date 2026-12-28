@@ -33,11 +33,12 @@ import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
-import { isNarrowNow } from '../lib/narrow.ts'
+import { isNarrowNow, useDotsScreen } from '../lib/narrow.ts'
 import { insertRange, noteFieldPressed, noteFieldUsed } from '../lib/insertRange.ts'
-import { useLongPress } from '../lib/longPress.ts'
-import { watchActionsShown } from '../lib/pressHold.ts'
-import { watchTipClose } from '../lib/tipInput.ts'
+import { useTipInput } from '../lib/tipInput.ts'
+import { ReactorsDialog } from './ReactorsDialog.tsx'
+import { RowDots, RowMenu, type RowAction } from './RowMenu.tsx'
+import { useRowMenuHandle } from './rowMenuHandle.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -1833,21 +1834,18 @@ export function MessagePane({
   const editInputRef = useRef<HTMLTextAreaElement>(null)
   // 画面を書き換えた直後に、フォーカスを移す先。
   const pendingFocusRef = useRef<PendingFocus | null>(null)
-  // 指の長押しで、操作を出しているメッセージ（出せるのは 1 行だけ。画面設計書「4.10 長押し」。Q-407）。
-  const [activeId, setActiveId] = useState<number | null>(null)
-  // 長押しで出した直後に、操作の箱が見えるところまで一覧を動かすための印（Q-411）。
-  const revealActionsRef = useRef(false)
-  // 長押しで出した札が一覧の上の端で切れるとき、札が見えるところまで一覧を動かすための印（4.10「誰が付けたかの札」）。
-  const revealTipRef = useRef(false)
-  // 指の長押しで出している「誰が付けたか」の札（出せるのは 1 つだけ。Q-410）。
-  const [tip, setTip] = useState<{ messageId: number; emoji: string } | null>(null)
+  // 行の操作を「…」のメニューで出す画面か。そうでなければ、マウスを乗せると出る箱（どちらか一方だけを描く。4.10）。
+  const dotsScreen = useDotsScreen()
+  const rowMenu = useRowMenuHandle()
+  // 「リアクションした人」の窓を開いているメッセージと、開いた「…」。
+  const [whoFor, setWhoFor] = useState<{ id: number; dots: HTMLElement } | null>(null)
+  // 出す物がなくなって閉じた窓の、開いた「…」。
+  const [whoLost, setWhoLost] = useState<{ id: number; dots: HTMLElement } | null>(null)
   // 「本文をコピー」の知らせ（出せるのは 1 つだけ。A-11・Q-408）。
   // n は知らせを出した回数。同じ行で 2 回コピーしても、知らせを作り直して、読み上げの道具に読み直させる（key に使う）。
   const [copyNote, setCopyNote] = useState<{ target: CopyTarget; ok: boolean; n: number } | null>(null)
   // コピーの返事を待つ間に、別の押しがあったら、古い返事の知らせを出さないための番号。
   const copyTokenRef = useRef(0)
-  // 長押しが効いた回数。同じ行・同じ絵文字をもう一度長押ししたときも、見えるところまで動かす（Q-411）。
-  const [pressCount, setPressCount] = useState(0)
 
   // 編集中の文を変えて、覚える（null は、編集をやめる）。
   const setEdit = useCallback(
@@ -2162,13 +2160,11 @@ export function MessagePane({
       // 編集の欄がない。理由は会話の上の知らせの枠に出し、フォーカスもそこへ移す（押しても何も起きない、にしない）。
       const shown = messages?.some((m) => m.id === current.messageId) === true
       pendingFocusRef.current = shown ? { kind: 'editInput' } : { kind: 'busyNote' }
-      setActiveId(null)
       return
     }
     setEditUi(EDIT_UI_IDLE)
     // 元の添付は、残すものとして並べる（「×」で外せる。F-13「外した添付」）。
     setEdit({ messageId: message.id, body: message.body, base: message.changeSeq, kept: message.attachments })
-    setActiveId(null)
     pendingFocusRef.current = { kind: 'editInput' }
   }
 
@@ -2518,7 +2514,6 @@ export function MessagePane({
     lastDeleteRef.current = messageId
     setDeleteError(null)
     setDeleteTarget(messageId)
-    setActiveId(null)
   }
 
   function closeDelete(reason: ConfirmCloseReason) {
@@ -2769,8 +2764,44 @@ export function MessagePane({
       setPicker(null)
       return
     }
-    setActiveId(null)
     setPicker({ messageId, anchor, edit })
+  }
+
+  // 「リアクションした人」の窓を閉じる。開いた「…」へ戻す（消えていたら、その行 → メッセージの枠の順）。
+  function closeWho() {
+    if (whoFor !== null) {
+      pendingFocusRef.current = { kind: 'opener', id: whoFor.id, element: whoFor.dots }
+      setWhoFor(null)
+    }
+  }
+  // 画面の形が変わって、「…」とマウスの箱が入れ替わった：開いている絵文字の部品の置き場を、同じ行の新しいボタンへ付け直す（4.6）。
+  useLayoutEffect(() => {
+    if (picker === null || picker.edit || picker.anchor.isConnected) {
+      return
+    }
+    const next = listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${picker.messageId}"] :is([data-action="more"], [data-action="react"])`)
+    if (next !== null && next !== undefined) {
+      setPicker({ ...picker, anchor: next })
+    }
+  }, [dotsScreen, picker])
+  const whoMessage = whoFor === null ? null : threadParent?.id === whoFor.id ? threadParent : (messages?.find((m) => m.id === whoFor.id) ?? null)
+
+  // その行の、今の「…」のボタン（ない画面・行が消えた時は null）。
+  const dotsNow = (id: number) =>
+    (listRef.current?.querySelector(`[data-msg-id="${id}"]`) ?? parentRowOf(id))?.querySelector<HTMLElement>('.row-dots') ?? null
+
+  // 「…」のメニューを開いている間に、「…」が消えた。行が残っていれば行へ、なければ、行が消えたときと同じ順で移す。
+  function focusAfterMenu(id: number) {
+    if (listRef.current?.isConnected !== true) {
+      // 列ごと消えた（別の会話へ移った・スレッドを閉じた）。行き先は、残った画面が決める。
+      return
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`) ?? parentRowOf(id)
+    if (row !== null && row !== undefined) {
+      focusAndReveal(row)
+    } else {
+      focusListOrNext()
+    }
   }
 
   // 幅を狭めて、この列がスレッドの列の後ろに隠れたら、絵文字の部品を閉じる（画面設計書 4.12・Q-605）。
@@ -2896,6 +2927,13 @@ export function MessagePane({
     }
   }
 
+  // 「リアクションした人」の窓が、出す物がなくなって閉じた。下の処理より先に、行き先を入れる。
+  useLayoutEffect(() => {
+    if (whoLost !== null) {
+      pendingFocusRef.current = { kind: 'opener', id: whoLost.id, element: whoLost.dots }
+    }
+  }, [whoLost])
+
   // 編集・削除のあとの、フォーカスの行き先。画面を書き換えた直後に移す。
   useLayoutEffect(() => {
     const target = pendingFocusRef.current
@@ -2945,7 +2983,7 @@ export function MessagePane({
       case 'editButton':
       case 'deleteButton': {
         const li = item(target.id)
-        const button = li?.querySelector<HTMLElement>(`[data-action="${target.kind === 'editButton' ? 'edit' : 'delete'}"]`)
+        const button = li?.querySelector<HTMLElement>(`[data-action="${target.kind === 'editButton' ? 'edit' : 'delete'}"], [data-action="more"]`)
         const found = button ?? li
         if (found !== null && found !== undefined) {
           focusAndReveal(found)
@@ -3008,8 +3046,10 @@ export function MessagePane({
             focusAndReveal(el)
           }
         }
-        if (target.element.isConnected) {
-          back(target.element)
+        // 「…」から開いて、その「…」が作り直されていたら（画面の形が変わって戻った、など）、同じ行の今の「…」へ。
+        const opener = target.element.isConnected ? target.element : target.element.matches('.row-dots') ? dotsNow(target.id) : null
+        if (opener !== null) {
+          back(opener)
         } else {
           // 開いたボタンが消えた（操作の箱が閉じた・メッセージが消えた）。そのメッセージの枠へ、なければ行が消えたときの順。
           const li = item(target.id) ?? parentRowOf(target.id)
@@ -3029,122 +3069,48 @@ export function MessagePane({
   // 自分の操作のあとの行き先（上の pendingFocus）が先に動くので、そちらで移したときは、ここは何もしない。
   const focusedInListRef = useRef<EventTarget | null>(null)
 
-  // ---- 指の長押し（画面設計書「4.10 長押し」） ----
-  // 出したもの（操作・札・コピーの知らせ）を全部閉じる。待っているコピーの返事の知らせも、あとから出さない。
-  const closeShown = () => {
-    copyTokenRef.current += 1
-    setActiveId(null)
-    setTip(null)
-    setCopyNote(null)
-  }
-  useLongPress(
-    listRef,
-    (target) => {
-      // 何も出さない長押しは、本当に何もしない（出しているもの・コピーの知らせも、そのまま。どの列でも同じ。4.10）。
-      // 出る操作が 1 つもない行（色も変えない）と、返事を待っている絵文字（F-17。待つ間は札を出さないため）。
-      if (target.kind === 'row' ? target.element.querySelector('.msg-actions') === null : target.element.getAttribute('aria-disabled') === 'true') {
-        return false
-      }
-      // 長押しで出すのも「ほかの所を押した」ので、コピーの知らせは消す（待っている返事の知らせも出さない）。
+  // 「誰が付けたか」の札を、最後に使ったもの（マウス・キー）の分だけ出す見張り。
+  useTipInput()
+  // どこかを押したら、コピーの知らせを消す。待っているコピーの返事の知らせも、あとから出さない（4.10）。
+  // コピーの押しも除かない：この見張りはボタンの仕事より先に動くので、新しい知らせはそのあとに出る。
+  useEffect(() => {
+    const onClick = () => {
       copyTokenRef.current += 1
       setCopyNote(null)
-      revealActionsRef.current = target.kind === 'row'
-      revealTipRef.current = target.kind === 'reaction'
-      setPressCount((n) => n + 1)
-      if (target.kind === 'row') {
-        setTip(null)
-        setActiveId(target.messageId)
-      } else {
-        setActiveId(null)
-        setTip({ messageId: target.messageId, emoji: target.emoji })
-      }
-      return true
-    },
-    (clicked) => {
-      // ほかの所を短く押した（4.10「閉じるとき」）。出した操作のボタン（とコピー）を押したときは、それぞれのボタンが閉じる。
-      // 「この一覧の中か」まで見る（もう一方の列の同じボタンは、こちらにとっては「ほかの所」）。
-      const inside = (selector: string) =>
-        clicked instanceof Element && listRef.current?.contains(clicked) === true && clicked.closest(selector) !== null
-      setActiveId((id) => (id !== null && inside(`[data-msg-id="${id}"] .msg-actions`) ? id : null))
-      setTip(null)
-      if (!inside('[data-action="copy"]')) {
-        // 返事を待っているコピーの知らせも、あとから出さない。
-        copyTokenRef.current += 1
-        setCopyNote(null)
-      }
-    },
-    // もう一方の一覧で、長押しが効いた（出せるのは全部で 1 つ。4.10）。もう一方の列のボタンの押しは、上の「ほかの所」で閉じる。
-    closeShown,
-  )
-  // キーを押した・マウスを動かした・札を押したら、長押しの札だけを閉じる（出した操作は残す。Q-411・Q-715・Q-716）。
-  useEffect(() => watchTipClose(() => setTip(null)), [])
+    }
+    // 外を押して閉じる処理ではない：コピーの知らせの文を消すだけ（閉じる部品はない）
+    document.addEventListener('click', onClick, true)
+    return () => document.removeEventListener('click', onClick, true)
+  }, [])
   // ブラウザの「戻る」「進む」で場所が変わったら、出したものを閉じる（別の会話・スレッドへ移る。4.10）。
   // 同じ会話のままスレッドを開く・閉じるときは、この列は作り直されないので、待っているコピーの返事も捨てる。
   useEffect(() => {
     const onPopState = () => {
       copyTokenRef.current += 1
-      setActiveId(null)
-      setTip(null)
       setCopyNote(null)
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
-  // 出していた行・絵文字が一覧から消えたら、出したものを捨てる（その行・絵文字が戻っても、ひとりでに出し直さない）。
-  // 描いている間に直す（effect で直すと、消えたものを 1 回描いてから直すことになるため。React の「描く間に state を合わせる」形）。
-  if (messages !== null && (activeId !== null || tip !== null || copyNote !== null)) {
-    const find = (id: number) => (threadParent !== null && threadParent.id === id ? threadParent : messages.find((m) => m.id === id))
-    const alive = (id: number) => {
-      const m = find(id)
-      return m !== undefined && !isTombstone(m)
-    }
-    if (activeId !== null && find(activeId) === undefined) {
-      setActiveId(null)
-    }
-    if (tip !== null && (!alive(tip.messageId) || find(tip.messageId)?.reactions.some((r) => r.emoji === tip.emoji) !== true)) {
-      setTip(null)
-    }
-    if (copyNote !== null && !(copyNote.target === 'outbox' ? outbox?.unreadable === true : alive(copyNote.target))) {
-      setCopyNote(null)
-    }
+  // そのメッセージが、まだ画面にあるか。
+  const alive = (id: number) => {
+    const m = threadParent !== null && threadParent.id === id ? threadParent : messages?.find((one) => one.id === id)
+    // スレッドの親は、返信が 1 つもなくなると、消えたのに一覧の外（threadParent）に残る。返信を断られて分かった時も同じ。
+    return m !== undefined && !m.deleted && !(parentRejected && threadParent?.id === id)
   }
-  // 長押しで出した操作が画面の外になる（画面より長いメッセージ）ときは、見えるところまで一覧を少し動かす（Q-411）。
-  useLayoutEffect(() => {
-    if (!revealActionsRef.current || activeId === null) {
-      return
-    }
-    revealActionsRef.current = false
-    const box = listRef.current?.querySelector(`[data-msg-id="${activeId}"] .msg-actions`)
-    if (box instanceof HTMLElement && typeof box.scrollIntoView === 'function') {
-      // 人が開いた操作の結果なので、動いている最中でも待ちを解いて出す（nearest の 1 つ目。K5 の ownAction）。
-      keepViewRef.current?.reveal(box)
-    }
-  }, [activeId, pressCount])
-  // スマホの幅でマウスで押して出た操作が、見える範囲の下に隠れるときも、同じように動かす（4.11・Q-606）。
-  useEffect(
-    () =>
-      watchActionsShown((box) => {
-        if (listRef.current?.contains(box) === true && typeof box.scrollIntoView === 'function') {
-          keepViewRef.current?.reveal(box)
-        }
-      }),
-    [],
-  )
-  useLayoutEffect(() => {
-    if (!revealTipRef.current || tip === null) {
-      return
-    }
-    revealTipRef.current = false
-    const tipBox = listRef.current?.querySelector('.reaction-wrap[data-tip-open] .reaction-tip')
-    if (tipBox instanceof HTMLElement && typeof tipBox.scrollIntoView === 'function') {
-      // 反応の札（nearest の 2 つ目）。上と同じ。
-      keepViewRef.current?.reveal(tipBox)
-    }
-  }, [tip, pressCount])
-
+  // 知らせを出していた行が一覧から消えたら、知らせを捨てる（戻っても、ひとりでに出し直さない）。
+  // 描いている間に直す（effect で直すと、消えたものを 1 回描いてから直すことになるため。React の「描く間に state を合わせる」形）。
+  if (messages !== null && copyNote !== null && !(copyNote.target === 'outbox' ? outbox?.unreadable === true : alive(copyNote.target))) {
+    setCopyNote(null)
+  }
+  // 「リアクションした人」の窓に出す物がなくなった：行が消えた・リアクションが 0 件になった・一覧ごと読めなくなった（返信先が見つからない、など）。
+  // 窓を閉じ、フォーカスの行き先（whoLost）を、下の pendingFocus の処理に渡す（描いている間は、ref を書きかえられないため）。
+  if (whoFor !== null && (messages === null || !alive(whoFor.id) || whoMessage?.reactions.length === 0)) {
+    setWhoLost(whoFor)
+    setWhoFor(null)
+  }
   // 「本文をコピー」を押した（A-11・Q-408）。コピーするのは、書いたとおりの本文（押した時点の画面の本文）。
   async function copyBody(target: CopyTarget, text: string) {
-    setActiveId(null)
     copyTokenRef.current += 1
     const token = copyTokenRef.current
     // クリップボードの仕組みがないブラウザ（http の画面など）も、断られたときと同じ扱い。
@@ -3692,12 +3658,76 @@ export function MessagePane({
         pickerOpen={picker !== null && picker.messageId === message.id && picker.anchor.dataset.reactionAdd !== undefined}
         onToggle={(emoji, add, button) => void react(message, emoji, add, button, takeEmojiStamp(user.id))}
         onOpenPicker={(button) => openPicker(message.id, button)}
-        tipEmoji={tip !== null && tip.messageId === message.id ? tip.emoji : null}
       />
     )
   }
 
-  // スレッドの列の一番上の、親のメッセージ（F-14「スレッドの列の親」）。操作は出さない（Q-119）。
+  // そのメッセージに、自分ができる操作（S-05「メッセージの操作」）。マウスの箱と「…」のメニューの両方が使う。
+  const allowed = (message: Message) => {
+    const mine = message.userId === user.id
+    const editingThis = edit !== null && edit.messageId === message.id
+    const tombstone = isTombstone(message)
+    return {
+      // リアクションを付けられるのは、会話に入っている人（F-17。消されたメッセージには付けられない）。
+      canReact: joined && !tombstone,
+      // 「スレッドで返信」は、本流のメッセージにだけ、会話に入っている人に出す。
+      canThread: !threadMode && joined && onOpenThread !== undefined,
+      // 本文をコピーは、本文を見られる人全員に出す。本文が空（添付だけ）・消されたメッセージには出さない（A-11・Q-408）。
+      canCopy: !tombstone && message.body !== '',
+      // 編集は書いた本人だけ。削除は本人と、チャンネルのオーナー（A-01）。編集中のメッセージには出さない。
+      canEdit: mine && !editingThis && !tombstone,
+      canDelete: (mine || canDeleteOthers) && !editingThis && !tombstone,
+    }
+  }
+
+  // 「…」のメニューの中身。押した時の一覧ではなく、今の一覧から作る（開いている間に消された・編集されたら、変わる）。
+  const menuActionsOf = (id: number): RowAction[] => {
+    if (!dotsScreen) {
+      return []
+    }
+    // スレッドの列の親は、メッセージの操作を出さない（Q-119）。見るだけの「リアクションした人」だけ。
+    const isParent = threadParent !== null && threadParent.id === id
+    const message = isParent ? threadParent : (messages?.find((m) => m.id === id) ?? null)
+    if (message === null || (isParent && (message.deleted || parentRejected))) {
+      return []
+    }
+    const can = allowed(message)
+    const list: (RowAction | false)[] = [
+      !isParent && can.canReact && { key: 'react', label: 'リアクションを付ける' },
+      !isTombstone(message) && message.reactions.length > 0 && { key: 'who', label: 'リアクションした人' },
+      !isParent && can.canThread && { key: 'thread', label: 'スレッドで返信' },
+      !isParent && can.canCopy && { key: 'copy', label: '本文をコピー' },
+      !isParent && can.canEdit && { key: 'edit', label: '編集' },
+      !isParent && can.canDelete && { key: 'delete', label: '削除' },
+    ]
+    return list.filter((a) => a !== false)
+  }
+  // メニューで選んだ操作を動かす。使うのは、いつも今のメッセージ（開いたあとに編集されていたら、新しい本文）。
+  const chooseAction = (id: number, key: RowAction['key'], dots: HTMLElement) => {
+    const message = messages?.find((m) => m.id === id)
+    if (key === 'who') {
+      // スレッドの列の親でも選べる（親は一覧の外にある）。
+      setWhoFor({ id, dots })
+    } else if (key === 'react') {
+      openPicker(id, dots)
+    } else if (key === 'thread') {
+      onOpenThread?.(id, 'thread')
+    } else if (key === 'delete') {
+      openDelete(id)
+    } else if (message !== undefined) {
+      if (key === 'copy') {
+        void copyBody(id, message.body)
+      } else {
+        startEdit(message)
+      }
+    }
+  }
+  const dotsOf = (message: Message) =>
+    dotsScreen && menuActionsOf(message.id).length > 0 ? (
+      <RowDots handle={rowMenu} messageId={message.id} name={nameOf(message.userId, message.userDisplayName)} />
+    ) : null
+
+  // スレッドの列の一番上の、親のメッセージ（F-14「スレッドの列の親」）。操作は出さない（Q-119）。指の画面の「…」は、見るだけの「リアクションした人」のため。
   // リアクションのボタンは押せるが、「+」は出さない（Q-149）。
   let parentBlock = null
   if (threadMode && state.status === 'ready' && threadParent !== null) {
@@ -3731,6 +3761,7 @@ export function MessagePane({
             <MessageAttachments attachments={threadParent.attachments} />
             {reactionBar(threadParent, false)}
           </div>
+          {dotsOf(threadParent)}
         </div>
       )
     }
@@ -3876,19 +3907,10 @@ export function MessagePane({
 
   // メッセージ 1 つの行（本流のメッセージ・スレッドの列の返信。まとめ方と日付の線は toRows が決める）。
   const renderRow = ({ message, showHeader, dateLine, unreadLine }: (typeof rows)[number]) => {
-    const mine = message.userId === user.id
     const editingThis = edit !== null && edit.messageId === message.id
     // 消されたが、消されていない返信が残っている本流の親（Q-120）。名前・時刻・本文を出さず、操作は「スレッドで返信」だけ。
     const tombstone = isTombstone(message)
-    // 「スレッドで返信」は、本流のメッセージにだけ、会話に入っている人に出す（S-05「メッセージの操作」）。
-    const canThread = !threadMode && joined && onOpenThread !== undefined
-    // 編集は書いた本人だけ。削除は本人と、チャンネルのオーナー（A-01）。編集中のメッセージには出さない。
-    const canEdit = mine && !editingThis && !tombstone
-    const canDelete = (mine || canDeleteOthers) && !editingThis && !tombstone
-    // リアクションを付けられるのは、会話に入っている人（F-17。消されたメッセージには付けられない）。
-    const canReact = joined && !tombstone
-    // 本文をコピーは、本文を見られる人全員に出す。本文が空（添付だけ）・消されたメッセージには出さない（A-11・Q-408）。
-    const canCopy = !tombstone && message.body !== ''
+    const { canReact, canThread, canCopy, canEdit, canDelete } = allowed(message)
     const edited = message.editedAt !== null && (
       <span className="msg-edited">（編集済み）</span>
     )
@@ -3896,7 +3918,6 @@ export function MessagePane({
       'msg',
       showHeader ? 'msg-head' : null,
       tombstone ? 'msg-tombstone' : null,
-      activeId === message.id ? 'msg-active' : null,
       // 自分宛てのメンションを含むメッセージ・返信に自分宛てのメンションがある親は、薄いオレンジ（F-18「見え方」）。
       mentionsMe(message, user.id, joined) ? 'msg-mention-me' : null,
       // 検索の結果から移った先（3 秒。F-19「出し方」）。
@@ -3904,9 +3925,11 @@ export function MessagePane({
     ]
       .filter((c) => c !== null)
       .join(' ')
-    const actions =
+    const actions = dotsScreen ? (
+      dotsOf(message)
+    ) :
       canReact || canThread || canCopy || canEdit || canDelete ? (
-        // マウスを乗せる・キーボードで中に入る・指で長押しすると出る（置き場は画面設計書の S-05「メッセージの操作」。4.10）。
+        // マウスを乗せる・キーボードで中に入ると出る（置き場は画面設計書の S-05「メッセージの操作」。4.10）。
         <div className="msg-actions" role="group" aria-label="メッセージの操作">
           {canReact && (
             <button
@@ -3924,10 +3947,7 @@ export function MessagePane({
               type="button"
               className="secondary"
               data-action="thread"
-              onClick={() => {
-                setActiveId(null)
-                onOpenThread(message.id, 'thread')
-              }}
+              onClick={() => onOpenThread?.(message.id, 'thread')}
             >
               <ActionLabel kind="thread">スレッドで返信</ActionLabel>
             </button>
@@ -3959,7 +3979,8 @@ export function MessagePane({
           data-highlight={highlightId === message.id ? 'true' : undefined}
           tabIndex={-1}
         >
-          <div className="msg-row">
+          {/* key：日付の線・未読の線が付いた行でも、下のふつうの行と同じ物のまま描き直す（中の「…」を作り直さない）。 */}
+          <div className="msg-row" key="row">
             <span className="msg-avatar-space" aria-hidden="true" />
             <div className="msg-content">
               <p className="msg-deleted">このメッセージは削除されました</p>
@@ -3991,7 +4012,7 @@ export function MessagePane({
           ここから未読
         </div>
       )}
-      <div className="msg-row">
+      <div className="msg-row" key="row">
         {showHeader ? (
           <PersonAvatar
             userId={message.userId}
@@ -4403,7 +4424,7 @@ export function MessagePane({
         // 見つからない（操作の箱が閉じている・メッセージが消された）ときは、closeDelete が決めた行き先（pendingFocusRef）が移す。
         returnFocus={() => {
           const id = lastDeleteRef.current
-          return id === null ? null : (listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"] [data-action="delete"]`) ?? null)
+          return id === null ? null : (listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"] :is([data-action="delete"], [data-action="more"])`) ?? null)
         }}
         // 同じ列のまま画面ごと移って閉じ、フォーカスの行き先がなくなったとき（Q-335）。
         onMoveFocusLost={focusListOrNext}
@@ -4454,6 +4475,17 @@ export function MessagePane({
           {content}
         </div>
       </div>
+      <RowMenu handle={rowMenu} concealed={concealed} actionsOf={menuActionsOf} onChoose={chooseAction} onBack={(dots) => (focusedInListRef.current = dots)} onLost={focusAfterMenu} />
+      {whoMessage !== null && (
+        <ReactorsDialog
+          reactions={whoMessage.reactions}
+          onClose={closeWho}
+          onMoved={() => {
+            armMoveRescue()
+            setWhoFor(null)
+          }}
+        />
+      )}
       {/* 「新しいメッセージ ↓」の知らせ（L-69・Q-486）：上を読んでいる間に一番下に足された、ほかの人の行を描かずに知らせる。 */}
       <NewNotice
         shown={showNewNotice}

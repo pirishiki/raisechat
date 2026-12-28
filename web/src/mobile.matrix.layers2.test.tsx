@@ -5,6 +5,7 @@ import { realArmTime } from './test/armTime.ts'
 import { freezeWhen } from './test/frozenOpen.ts'
 import { ARM_MS } from './lib/useArmed.ts'
 import { currentLocation, json, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import { FakeXHR, file, installBrowserStubs, previewNames, selectFiles, fileInput, uploadCount, T } from './test/attachWorld.tsx'
 import {
   begin,
@@ -527,7 +528,7 @@ const chEdit: Lay = {
   ready: () => messageBox(),
   open: async (s) => {
     const row = await myMessageRow(s)
-    await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+    await s.user.click(await rowAct(s.user, row, '編集'))
     const box = await screen.findByRole('textbox', { name: EDIT_NAME })
     setBody(box, '自分の本文 @channel')
     await s.user.click(within(row).getByRole('button', { name: '保存' }))
@@ -1374,7 +1375,7 @@ describe('4.8 重なりの表：メンバーの名前の札（Q-126）', () => {
 describe('4.8 重なりの表：編集の欄（本流）の残りの列', () => {
   async function startEditing(s: Scene) {
     const row = await myMessageRow(s)
-    await s.user.click(await within(row).findByRole('button', { name: '編集' }))
+    await s.user.click(await rowAct(s.user, row, '編集'))
     const box = await screen.findByRole('textbox', { name: EDIT_NAME })
     await s.user.type(box, '直した')
     return box

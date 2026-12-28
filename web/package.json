@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@base-ui/react": "1.10.0",
     "@fontsource-variable/noto-sans-jp": "5.3.2",
     "mdast-util-gfm-strikethrough": "2.0.1",
     "react": "^19.3.1",

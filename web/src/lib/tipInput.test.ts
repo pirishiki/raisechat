@@ -2,14 +2,12 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   dropMenuIfOnTip,
-  forgetTipPress,
   isPressOnTip,
   REPRESS_MS,
   resetTipInputForTest,
   tipOnClick,
   tipOnFocusIn,
   tipOnKeyDown,
-  tipOnLongPressShown,
   tipOnMouseDown,
   tipOnPointerCancel,
   tipOnPointerDown,
@@ -19,7 +17,6 @@ import {
   tipOnPointerUp,
   tipOnWindowBlur,
   tipOnWindowFocus,
-  watchTipClose,
 } from './tipInput.ts'
 
 // 「誰が付けたか」の札を、最後に使ったものの分だけ出す（Q-715〜Q-717・L-137）。
@@ -28,8 +25,6 @@ import {
 let a: HTMLButtonElement
 let b: HTMLButtonElement
 let input: HTMLTextAreaElement
-let closed = 0
-let stopWatch = () => {}
 // jsdom は :focus-visible をまねないことがあるので、ここで決める。
 let keyFocus = true
 const realMatches = Element.prototype.matches
@@ -52,11 +47,8 @@ beforeEach(() => {
   Element.prototype.matches = (function (this: Element, s: string) {
     return s === ':focus-visible' ? keyFocus && this === document.activeElement : realMatches.call(this, s)
   }) as typeof realMatches
-  closed = 0
-  stopWatch = watchTipClose(() => closed++)
 })
 afterEach(() => {
-  stopWatch()
   Element.prototype.matches = realMatches
   resetTipInputForTest()
   document.body.innerHTML = ''
@@ -109,23 +101,13 @@ describe('番の替わり方（Q-715）', () => {
     expect(by()).toBe('key')
   })
 
-  it('キー・マウス・長押しで替わる', () => {
+  it('キー・マウス・指で替わる', () => {
     key('a')
     expect(by()).toBe('key')
     moveMouse()
     expect(by()).toBe('mouse')
-    tipOnLongPressShown()
+    tipOnPointerDown(finger(400, 400))
     expect(by()).toBe('touch')
-  })
-
-  it('長押しの札は、キー・マウスの動き・マウスの押しで捨てる。指の押しでは捨てない', () => {
-    for (const [use, want] of [[() => key('a'), 1], [() => moveMouse(), 1], [() => tipOnPointerDown(pointer(400, 400)), 1], [() => tipOnPointerDown(finger(400, 400)), 0]] as const) {
-      resetTipInputForTest()
-      closed = 0
-      tipOnLongPressShown()
-      use()
-      expect(closed).toBe(want)
-    }
   })
 
   it('場所の変わらないマウスの合図は数えない（Safari は、止まっていても出す）', () => {
@@ -187,16 +169,14 @@ describe('窓を離れている間に、アプリがフォーカスを移した'
 })
 
 describe('Esc（Q-717）', () => {
-  it('キーの札・長押しの札が見えていれば、札だけを閉じて、だれにも渡さない。次の Esc は渡す', () => {
+  it('キーの札が見えていれば、札だけを閉じて、だれにも渡さない。次の Esc と、指の番の Esc は渡す', () => {
     keyTip()
     expect(key('Escape')).toBe(true)
     expect(by()).toBe('none')
     expect(key('Escape')).toBe(false)
-    a.closest('.reaction-wrap')!.setAttribute('data-tip-open', 'true')
-    input.focus()
-    tipOnLongPressShown()
-    expect(key('Escape')).toBe(true)
-    expect(closed).toBe(1)
+    // 指で絵文字を押したあと（札は出ていない）
+    tipOnPointerDown(finger(20, 20, { target: a }))
+    expect(key('Escape')).toBe(false)
   })
 
   it('押し続けは、2 回目から捨てる', () => {
@@ -366,20 +346,13 @@ describe('混ぜた順', () => {
     let x = seed
     const rnd = (n: number) => (x = (x * 48271) % 2147483647) % n
     let mouse: HTMLElement | null = null
-    let open: HTMLElement | null = null
-    const show = (el: HTMLElement | null) => {
-      open?.closest('.reaction-wrap')!.removeAttribute('data-tip-open')
-      open = el
-      el?.closest('.reaction-wrap')!.setAttribute('data-tip-open', '')
-    }
-    const stop = watchTipClose(() => show(null))
     // マウスは、a の上（20,20）・b の上（40,20）・何もない所（400,400）
     document.elementFromPoint = (px) => (px === 20 ? a : px === 40 ? b : document.body)
     const focused = () => (document.activeElement === a || document.activeElement === b ? document.activeElement : null)
     // CSS と同じ決まりで、いま見えている札
     const shown = () => {
       const way = document.documentElement.dataset.tipBy
-      return way === 'mouse' ? mouse : way === 'key' ? focused() : way === 'touch' ? open : null
+      return way === 'mouse' ? mouse : way === 'key' ? focused() : null
     }
     // 札を押して閉じた直後の 0.5 秒は、見えていなくても同じ所を捨てる
     let quietUntil = -1
@@ -399,15 +372,12 @@ describe('混ぜた順', () => {
         key('x')
         quietUntil = -1
       } else if (k === 4) {
+        // 指で絵文字を長く押して離した（click は来ない）：札は出ない
         const el = [a, b][rnd(2)]
         tipOnPointerDown(finger(20, 20, { target: el }))
         vi.advanceTimersByTime(500)
-        show(el)
-        tipOnLongPressShown()
-        expect(shown(), what).toBe(el)
-        tipOnPointerUp(finger(20, 20))
-        // 長押しのあとの click は lib/longPress.ts が捨てて、覚えも消す
-        forgetTipPress()
+        tipOnPointerCancel(finger(20, 20))
+        expect(shown(), what).toBeNull()
         quietUntil = -1
       } else if (k <= 6) {
         const inTip = rnd(2) === 0
@@ -441,7 +411,6 @@ describe('混ぜた順', () => {
         quietUntil = -1
       }
     }
-    stop()
     // どの手も本当に動いたこと（何も確かめずに通らないように）
     expect(Object.values(did).every((n) => n > 0), JSON.stringify(did)).toBe(true)
   })

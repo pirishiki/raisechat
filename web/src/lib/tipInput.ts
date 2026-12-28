@@ -1,15 +1,13 @@
-// 「誰が付けたか」の札を、最後に使ったもの（マウス・キー・指）の分だけ出す（画面設計書「4.10 長押し」・Q-715〜Q-717・L-137）。
+// 「誰が付けたか」の札を、最後に使ったもの（マウス・キー・指）の分だけ出す（画面設計書 4.10「誰が付けたかの札」・Q-715〜Q-717・L-137）。
 //
-// なぜ：札を出す道は 3 つ（マウスを乗せる・キーで止まる・長押し）ある。別々に出すと、2 つ同時に出て重なる。
+// なぜ：札を出す道は 2 つ（マウスを乗せる・キーで止まる）ある。別々に出すと、2 つ同時に出て重なる。
 // 「いま札を出してよい道」を <html> の data-tip-by の 1 つだけに持ち、CSS はその道の札しか出さない。
 // どの道も出せるのは 1 つだけなので、どんな順番で使っても 2 つにならない。
-//   'mouse'＝マウス／'key'＝キー／'touch'＝指・ペン／'none'＝Esc で閉じた（フォーカスかマウスが動くまで、どれも出さない）
+//   'mouse'＝マウス／'key'＝キー／'touch'＝指・ペン（札は出さない。名前は「…」のメニューの「リアクションした人」で見る）／'none'＝Esc で閉じた（フォーカスかマウスが動くまで、どれも出さない）
 //   なし＝開いてから、まだ何も使っていない（どれも出さない）。Firefox は、読み直した直後、マウスの合図を出さないまま :hover だけを効かせることがある。
 //   それで札を出すと、マウスの場所を知らないので、札の上の押しを止められない。合図で場所を聞いてから出す。
-// data-input（指かマウスか。Q-414）に混ぜないのは、指で触ったあとにキーを打っただけで、行の操作が出てしまうため。
-//
-// 合図は lib/longPress.ts の画面全体の見張りからもらう（聞く順番を 1 か所で決めるため）。
 
+import { useEffect } from 'react'
 import { isPointerClick } from './pointerClick.ts'
 
 type By = 'mouse' | 'key' | 'touch' | 'none'
@@ -17,17 +15,8 @@ type Area = { left: number; right: number; top: number; bottom: number }
 
 // 札を押して閉じたあと（指を離してから）、同じ所の 2 回目の押しを捨てる長さ。札の下にあったリンクを、知らないうちに開かないように。
 export const REPRESS_MS = 500
-// 離してから、その押しの click を待つ長さ（lib/longPress.ts の SWALLOW_AFTER_UP_MS と同じ考え）。
+// 離してから、その押しの click を待つ長さ。
 const CLICK_WAIT_MS = 1000
-
-// 長押しの札を閉じるもの（会話の列・スレッドの列）。
-const closers = new Set<() => void>()
-export function watchTipClose(close: () => void): () => void {
-  closers.add(close)
-  return () => {
-    closers.delete(close)
-  }
-}
 
 // マウス（と、浮かせたペン）の最後の場所。どの合図（動いた・上に来た・押した）で知った場所でも入れる。
 let lastMouse: { x: number; y: number } | null = null
@@ -48,20 +37,12 @@ let away: { at: Element | null } | null = { at: null }
 const by = (): By => (document.documentElement.dataset.tipBy as By | undefined) ?? 'mouse'
 
 function setBy(next: By) {
-  const now = by()
-  if (next === document.documentElement.dataset.tipBy) {
-    return
-  }
-  document.documentElement.dataset.tipBy = next
-  // 長押しの札は、指のほかを使ったら捨てる（また指を使っても、ひとりでに出し直さない）。
-  if (now === 'touch') {
-    for (const close of closers) {
-      close()
-    }
+  if (document.documentElement.dataset.tipBy !== next) {
+    document.documentElement.dataset.tipBy = next
   }
 }
 
-// :focus-visible のないブラウザーでは例外になる。ここで止まると、画面全体の見張り（長押しなど）まで止まる。
+// :focus-visible のないブラウザーでは例外になる。ここで止まると、画面全体の見張りまで止まる。
 function isKeyFocused(el: Element | null): el is Element {
   try {
     return el?.matches(':focus-visible') === true
@@ -81,8 +62,6 @@ function seenTip(): { area: Area; list: Element } | null {
   let wrap: Element | null = null
   if (way === 'key') {
     wrap = isKeyFocused(document.activeElement) ? document.activeElement.closest('.reaction-wrap') : null
-  } else if (way === 'touch') {
-    wrap = document.querySelector('.reaction-wrap[data-tip-open]')
   } else if (way === 'mouse' && lastMouse !== null && canHover() && typeof document.elementFromPoint === 'function') {
     // :hover は、指を置いた時にはもう指の場所へ移っていることがあるので、マウスの最後の場所で見る。
     wrap = document.elementFromPoint(lastMouse.x, lastMouse.y)?.closest('.reaction')?.closest('.reaction-wrap') ?? null
@@ -279,19 +258,9 @@ export function tipOnPointerCancel(e: PointerEvent): void {
   }
 }
 
-// 長押しで何かを出した：指の番にする（指を置いている間に、マウスやキーを使っていても）。
-export function tipOnLongPressShown(): void {
-  setBy('touch')
-}
-
-// いちばん新しい押しが、札の上で始まったか（ほかの指やマウスが札を押さえていても、こちらの長押し・右クリックは止めない）。
+// いちばん新しい押しが、札の上で始まったか（ほかの指やマウスが札を押さえていても、こちらの右クリックは止めない）。
 export function isPressOnTip(): boolean {
   return press !== null && press.pointer === lastDown && (press.until === null || Date.now() <= press.until)
-}
-
-// 長押しのあとの離し（lib/longPress.ts が click を捨てた）。続けて押した 2 回目を捨てるため、札の場所は残す。
-export function tipOnClickDropped(): void {
-  press = null
 }
 
 // 札を押しても、フォーカスは動かさない（札の下の行へ移ると、キーで見ていた所を見失う）。
@@ -328,10 +297,38 @@ export function tipOnClick(e: MouseEvent): boolean {
     return false
   }
   drop(e)
-  for (const close of closers) {
-    close()
-  }
   return true
+}
+
+// 画面全体の見張り。最初の一覧が付いたときに 1 度だけ付け、外さない（最後に使ったものを、一覧のない画面へ移っても覚えておくため）。
+let installed = false
+export function useTipInput(): void {
+  useEffect(() => {
+    if (installed) {
+      return
+    }
+    installed = true
+    // 外を押して閉じる処理ではない：札を出してよい道（マウス・キー・指）を決める見張り
+    window.addEventListener('pointerdown', tipOnPointerDown, true)
+    window.addEventListener('pointermove', tipOnPointerMove, true)
+    window.addEventListener('pointerover', tipOnPointerOver, true)
+    window.addEventListener('pointerout', tipOnPointerOut, true)
+    window.addEventListener('pointerup', tipOnPointerUp, true)
+    window.addEventListener('pointercancel', tipOnPointerCancel, true)
+    // 札を押しても、下の行へフォーカスを移さない。外を押して閉じる処理ではない：札の下の行を守るだけ
+    window.addEventListener('mousedown', tipOnMouseDown, true)
+    window.addEventListener('keydown', tipOnKeyDown, true)
+    // 外を押して閉じる処理ではない：キーで札のある絵文字へ入ってきたかを見る
+    window.addEventListener('focusin', tipOnFocusIn, true)
+    window.addEventListener('blur', tipOnWindowBlur)
+    window.addEventListener('focus', tipOnWindowFocus)
+    // 札の上の中クリック・右クリックでも、下に隠れたリンクを開かない・メニューを出さない。
+    window.addEventListener('auxclick', dropMenuIfOnTip, true)
+    window.addEventListener('contextmenu', dropMenuIfOnTip, true)
+    document.addEventListener('click', tipOnClick, true)
+    // 「戻る」「進む」で画面が替わったら、札を押した覚えを持ちこさない。
+    window.addEventListener('popstate', forgetTipPress)
+  }, [])
 }
 
 export function resetTipInputForTest(): void {

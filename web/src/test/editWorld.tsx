@@ -345,6 +345,12 @@ export async function findRowWith(text: string): Promise<HTMLElement> {
 // 行の操作（マウスを乗せると出る）。
 export async function actionButton(user: User, row: HTMLElement, name: string): Promise<HTMLElement> {
   await user.hover(row)
+  const dots = row.querySelector<HTMLElement>('.row-dots')
+  if (dots !== null) {
+    // 指の画面・スマホの幅では、操作は行の「…」のメニューの中にある（画面設計書 4.10）。
+    await user.click(dots)
+    return screen.findByRole('menuitem', { name })
+  }
   return within(row).findByRole('button', { name })
 }
 
@@ -416,7 +422,7 @@ export const DELETE = /^POST \/api\/workspaces\/3\/conversations\/7\/messages\/\
 // 画面の幅が狭い（768px より小さい）ことにする。
 export function stubNarrowScreen() {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query === '(max-width: 767px)',
+    matches: query.split(', ').includes('(max-width: 767px)'),
     media: query,
     onchange: null,
     addEventListener: () => {},

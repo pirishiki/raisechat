@@ -54,7 +54,7 @@ export function installViewport(narrow: boolean): Viewport {
   const view = { narrow }
   const lists: { query: string; listeners: Set<Listener>; mql: { onchange: Listener | null } }[] = []
   const matchesOf = (query: string): boolean => {
-    if (query === '(max-width: 767px)') {
+    if (query.split(', ').includes('(max-width: 767px)')) {
       return view.narrow
     }
     if (query === '(min-width: 768px)') {

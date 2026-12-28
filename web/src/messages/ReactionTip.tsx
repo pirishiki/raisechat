@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import type { Reaction } from '../api/messages.ts'
 import { reactorsText } from '../lib/reactions.ts'
 
-// 「誰が付けたか」の札（機能定義書の F-17、画面設計書の「4.10 長押し」）。並びのすぐ上に出す（置き場は index.css の .reaction-tip-box）。
-// 出す・消すは CSS だけ（乗せた・キーボードで止まった・長押しの印のうち、最後に使ったものの分。<html> の data-tip-by＝lib/tipInput.ts）。
+// 「誰が付けたか」の札（機能定義書の F-17、画面設計書の4.10「誰が付けたかの札」）。並びのすぐ上に出す（置き場は index.css の .reaction-tip-box）。
+// 出す・消すは CSS だけ（乗せた・キーボードで止まったのうち、最後に使ったものの分。<html> の data-tip-by＝lib/tipInput.ts）。
 // ここは、上のすき間に入るだけの名前を書く（Q-710）。
 // 札の中の文は React に書かせず、ここだけが書く（計りながら書きかえるため）。読み上げの説明は、別に全部の文を置く。
 
@@ -23,13 +23,10 @@ export function ReactionTip({
   id,
   reaction,
   nameOf,
-  open,
 }: {
   id: string
   reaction: Reaction
   nameOf: (id: number, fallback: string) => string
-  // 長押しで出しているか。外側が札を見えるところまで動かす前に計るため（見張りの知らせは、そのあとに来る）。
-  open: boolean
 }) {
   const tipRef = useRef<HTMLSpanElement>(null)
   const eyeRef = useRef<HTMLSpanElement>(null)
@@ -85,7 +82,7 @@ export function ReactionTip({
     }
   }, [])
 
-  // 札が見えるようになったことを、大きさで見張る（何で見えたかは数えない。乗せた・止まった・長押しのほか、
+  // 札が見えるようになったことを、大きさで見張る（何で見えたかは数えない。乗せた・止まったのほか、
   // 指からマウスへの持ちかえ・隠れていた列が出た時も同じ）。枠と中身の大きさ（窓の幅・上の行が増えた・消えた）も同じ見張りで受ける。
   // 見張りは最初から付けておく（見えた合図の中で足すと、ブラウザーが「知らせきれなかった」というエラーを出す）。
   useEffect(() => {
@@ -136,7 +133,7 @@ export function ReactionTip({
   // 見えている間は、描き直しのたびに計り直す
   // （上の行が消えたのと同時に新着が足されると、大きさが変わらないまま並びが動くことがあるため）。
   useLayoutEffect(() => {
-    if (shownRef.current || open) {
+    if (shownRef.current) {
       fit()
     }
   })

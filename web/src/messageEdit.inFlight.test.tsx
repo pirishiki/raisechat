@@ -8,6 +8,7 @@ import { beginEditSave, isEditSaving } from './messages/editSaves.ts'
 import { FakeXHR, att, file, isInert, removeButton, selectFiles, waitUploads, makeAttachWorld, amk, previewNames } from './test/attachWorld.tsx'
 import { ch, changedNotice, connect, networkDown, push, server500, startEdit, stubNarrowScreen, type Handler, type User } from './test/editWorld.tsx'
 import { json } from './test/helpers.tsx'
+import { rowAct } from './test/rowAct.ts'
 import { goTo, mainRow, makeJumpWorld, openAt, queryMainRow, rep, replyRow, setupJumpSuite, tmk, trange, waitMainRow, waitReplyRow } from './test/jumpWorld.tsx'
 import { installViewport } from './test/mobileWorld.tsx'
 import { EDIT, gate, queryThreadColumn, readonlyBoxWith, settle, taroUser } from './test/threadWorld.tsx'
@@ -877,7 +878,7 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
       return server500(body, signal)
     })
     await user.hover(mainRow(3))
-    await user.click(within(mainRow(3)).getByRole('button', { name: 'リアクションを付ける' }))
+    await user.click(await rowAct(user, mainRow(3), 'リアクションを付ける'))
     await user.click(await screen.findByRole('button', { name: 'サムズアップ' }))
     await openThread()
     g.open()

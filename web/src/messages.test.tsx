@@ -209,7 +209,7 @@ function hasName(li: HTMLElement, name: string): boolean {
 // 画面の幅が狭い（768px より小さい）ことにする。
 function stubNarrowScreen() {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query === '(max-width: 767px)',
+    matches: query.split(', ').includes('(max-width: 767px)'),
     media: query,
     onchange: null,
     addEventListener: () => {},

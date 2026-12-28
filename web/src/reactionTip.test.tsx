@@ -52,11 +52,11 @@ afterEach(() => {
 const people = (n: number, name = (i: number) => `名前${String(i).padStart(6, '0')}`) => Array.from({ length: n }, (_, i) => ({ id: i + 1, displayName: name(i + 1) }))
 const rx = (users: Reaction['users'], count = users.length): Reaction[] => [{ emoji: '👍', count, mine: false, users }]
 
-function ui(reactions: Reaction[], more: { pending?: string[]; tipEmoji?: string | null } = {}) {
+function ui(reactions: Reaction[], more: { pending?: string[] } = {}) {
   return (
     <div className="frame" style={{ overflowY: 'auto' }}>
       <div>
-        <ReactionBar reactions={reactions} pending={more.pending ?? []} error={null} canAdd={false} pickerOpen={false} onToggle={() => {}} onOpenPicker={() => {}} tipEmoji={more.tipEmoji ?? null} />
+        <ReactionBar reactions={reactions} pending={more.pending ?? []} error={null} canAdd={false} pickerOpen={false} onToggle={() => {}} onOpenPicker={() => {}} />
       </div>
     </div>
   )
@@ -116,15 +116,6 @@ describe('入るだけ名前を出す（Q-710）', () => {
     render(ui(rx(people(1, () => '太郎'))))
     show()
     expect(tip().textContent).toBe('1 人が付けました')
-  })
-
-  it('長押しで出した時は、見張りの知らせを待たずに計る（外側が、見えるところまで動かす前に）', () => {
-    room(46)
-    shown = false
-    const { rerender } = render(ui(rx(people(8))))
-    shown = true
-    rerender(ui(rx(people(8)), { tipEmoji: '👍' }))
-    expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
   })
 
   it('大きさが変わらないまま並びだけが動いても、描き直しの時に計り直す', () => {
@@ -191,24 +182,22 @@ describe('入るだけ名前を出す（Q-710）', () => {
     expect(tip().textContent).toBe('え ほか 1 人が付けました')
   })
 
-  it('隠れている間に幅が変わったあと、長押しで出したら、知らせを待たずに今の幅で決める', () => {
+  it('隠れている間に幅が変わったあと、また出したら、今の幅で決める', () => {
     room(46)
-    const { rerender } = render(ui(rx(people(8))))
+    render(ui(rx(people(8))))
     show()
     show(false)
     perLine = 36
     fireResize()
-    shown = true
-    rerender(ui(rx(people(8)), { tipEmoji: '👍' }))
+    show()
     expect(tip().textContent).toBe(`${names(6)} ほか 2 人が付けました`)
   })
 
   it('隠れている間の高さ（0）は控えない', () => {
     room(46)
     shown = false
-    const { rerender } = render(ui(rx(people(8)), { tipEmoji: '👍' }))
-    shown = true
-    rerender(ui(rx(people(8)), { tipEmoji: '👍' }))
+    render(ui(rx(people(8))))
+    show()
     expect(tip().textContent).toBe(`${names(2)} ほか 6 人が付けました`)
   })
 
@@ -351,19 +340,17 @@ describe('札の CSS（Q-708・Q-709）', () => {
     expect(plain).toMatch(/@media \(hover: hover\) \{\s*:root\[data-tip-by='mouse'\] \.reaction-wrap:not\(\[data-waiting\]\) \.reaction:hover ~ \.reaction-tip-box \{/)
   })
 
-  it('マウスで乗せた札は押しを受けない。キー・長押しの札は受ける（下に隠れたリンクを押さない。Q-716）', () => {
+  it('マウスで乗せた札は押しを受けない。キーの札は受ける（下に隠れたリンクを押さない。Q-716）', () => {
     expect(body('.reaction-tip-box')).toMatch(/pointer-events:\s*none;/)
     expect(body('.reaction-tip')).toMatch(/pointer-events:\s*none;/)
     expect(body(":root[data-tip-by='key'] .reaction-tip")).toMatch(/pointer-events:\s*auto;/)
-    expect(body(":root[data-tip-by='touch'] .reaction-tip")).toMatch(/pointer-events:\s*auto;/)
   })
 
-  it('ふだんは出さない。出すのは、待っていない絵文字の、最後に使ったもの（キー・指・マウス）の札だけ。3 つの道は重ならない（Q-715）', () => {
+  it('ふだんは出さない。出すのは、待っていない絵文字の、最後に使ったもの（キー・マウス）の札だけ。2 つの道は重ならない（Q-715）', () => {
     const box = rules.flatMap((r) => r.selectors.filter((x) => x.endsWith('.reaction-tip-box')).map((x) => [x, r.body.match(/display:\s*([\w-]+)/)?.[1]] as const)).filter(([, d]) => d !== undefined)
     expect(box).toEqual([
       ['.reaction-tip-box', 'none'],
       [":root[data-tip-by='key'] .reaction-wrap:not([data-waiting]):has(:focus-visible) .reaction-tip-box", 'block'],
-      [":root[data-tip-by='touch'] .reaction-wrap:not([data-waiting])[data-tip-open] .reaction-tip-box", 'block'],
       [":root[data-tip-by='mouse'] .reaction-wrap:not([data-waiting]) .reaction:hover ~ .reaction-tip-box", 'block'],
     ])
   })

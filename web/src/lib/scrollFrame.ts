@@ -119,14 +119,14 @@ export function isShown(el: Element): boolean {
 }
 
 // 部品にしないもの（名前で飛ばす）：
-//   .msg-actions：スマホの幅で開く行の操作の箱。開くたびに大きさが変わる。
+//   .row-dots・.msg-actions：行の操作のボタン。いつも行の上の端にあり、読んでいる文の目印にならない。
 //   .msg-older・.msg-newer：古い分・新しい分を読むボタンの行。中身の端にいつもいるので、上（下）に読み足すと、
 //     ボタンの行も中身の新しい端へ動く。これを覚えて戻すと、見ていた行ではなくボタンについていき、
 //     一番上で止まったまま古い分を読み続けてしまう（本物のアプリで見つけた：Chromium で 1 回に 1533px ずつ上へ）。
 //   .msg-date・.msg-unread-line・.msg-meta：行の「頭」（日付の線・「ここから未読」の線・名前の行）。隣の行しだいで
 //     出たり消えたりするので、読んでいる文の目印にならない（L-114）。飛ばすと、その行が部品になる。
 //   .msg-thread-count：スレッドの「返信 N 件」の線。古い返信はこのすぐ下に足されるので、線を保つと返信が押し下げられる。
-const SKIP = '.msg-actions, .msg-older, .msg-newer, .msg-date, .msg-unread-line, .msg-meta, .msg-thread-count'
+const SKIP = '.row-dots, .msg-actions, .msg-older, .msg-newer, .msg-date, .msg-unread-line, .msg-meta, .msg-thread-count'
 function skipByName(el: Element): boolean {
   return el.matches(SKIP)
 }
