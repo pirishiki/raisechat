@@ -114,7 +114,7 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
 		CloseWithin(pool.Close, CloseWait)
-		return nil, fmt.Errorf("DB につながりません: %w", err)
+		return nil, fmt.Errorf("DB につながりません（環境変数 DATABASE_URL と、DB が動いているかを見てください）: %w", connurl.Failure(err))
 	}
 	return pool, nil
 }

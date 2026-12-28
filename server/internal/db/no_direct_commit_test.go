@@ -68,6 +68,7 @@ var (
 	ctxErrAllowed = []exempt{
 		{"cmd/server/main.go", "serve", 1, "起動と止める合図。呼び出しの札ではない"},
 		{"cmd/server/main.go", "stoppedEarly", 1, "起動の途中の失敗が、止める合図のあとかを見る。呼び出しの札ではない（docs/matrix-patrol.md の K8）"},
+		{"internal/connurl/connurl.go", "failure.Error", 2, "外の部品（DB・Redis・置き場）につなげなかった失敗の、種類の文を選ぶだけ。呼び出しの札は見ない（要件定義書の L-175）"},
 		{"internal/patrol/patrol.go", "wait", 2, "見回りの、次の声かけまでの待ち。止まる時に切れる札を見る"},
 		{"internal/patrol/patrol.go", "watch.round", 1, "サーバーが止まり始めたあとに返った声かけの結果は、何も書かない（docs/matrix-patrol.md の K5）。呼び出しの札ではない"},
 		{"internal/auth/failures.go", "FailureStore.Shutdown", 1, "止めるときの待ちの期限。呼び出しではない"},

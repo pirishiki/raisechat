@@ -46,7 +46,7 @@ func CheckName(databaseURL string) error {
 // dbName は、URL の道から DB の名前を取り出す。後ろの部分で名前を変える書き方は断る。
 func dbName(databaseURL string) (string, error) {
 	u, err := url.Parse(databaseURL)
-	if err != nil {
+	if err != nil || connurl.Ambiguous(databaseURL) {
 		return "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	// postgres:// の形でなければ、道の読み方が変わるので断る（キーと値を並べる形などは使わない）。
@@ -91,7 +91,7 @@ func CheckContainers(databaseURL, redisURL string) error {
 		{"DB", databaseURL, BenchDBPort}, {"Redis", redisURL, BenchRedisPort},
 	} {
 		u, err := url.Parse(c.raw)
-		if err != nil {
+		if err != nil || connurl.Ambiguous(c.raw) {
 			return fmt.Errorf("%s のつなぎ先を読めません（秘密をふくむので、値は出しません）", c.what)
 		}
 		host, port, err := net.SplitHostPort(u.Host)

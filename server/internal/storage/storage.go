@@ -98,7 +98,7 @@ func Open(cfg Config) (*S3, error) {
 func (s *S3) CheckBucket(ctx context.Context) error {
 	ok, err := s.client.BucketExists(ctx, s.bucket)
 	if err != nil {
-		return fmt.Errorf("置き場のバケットを確かめられません: %w", err)
+		return fmt.Errorf("置き場のバケットを確かめられません: %w", failure(err))
 	}
 	if !ok {
 		return ErrNoBucket
@@ -126,9 +126,9 @@ func (s *S3) EnsureBucket(ctx context.Context) (created bool, err error) {
 			return true, nil
 		}
 		if !errors.Is(seen, ErrNoBucket) {
-			return false, fmt.Errorf("置き場にバケットがなかったので作りましたが、できたかを確かめられません: %w", err)
+			return false, fmt.Errorf("置き場にバケットがないので作ろうとしましたが失敗し、できたかも確かめられません: %w（見直しの失敗: %v）", failure(err), seen)
 		}
-		return false, fmt.Errorf("置き場のバケットを作れません: %w", err)
+		return false, fmt.Errorf("置き場のバケットを作れません: %w", failure(err))
 	}
 	return true, nil
 }
@@ -137,7 +137,7 @@ func (s *S3) EnsureBucket(ctx context.Context) (created bool, err error) {
 func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	_, err := s.client.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
-		return fmt.Errorf("置き場に入れられません: %w", err)
+		return fmt.Errorf("置き場に入れられません: %w", failure(err))
 	}
 	return nil
 }
@@ -146,7 +146,7 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, conte
 func (s *S3) Open(ctx context.Context, key string) (Object, error) {
 	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("置き場から読めません: %w", err)
+		return nil, fmt.Errorf("置き場から読めません: %w", failure(err))
 	}
 	// GetObject は、読み始めるまで通信しない。ここで一度だけ確かめて、ないものを ErrNotFound にする。
 	if _, err := obj.Stat(); err != nil {
@@ -154,7 +154,7 @@ func (s *S3) Open(ctx context.Context, key string) (Object, error) {
 		if isNotFound(err) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("置き場から読めません: %w", err)
+		return nil, fmt.Errorf("置き場から読めません: %w", failure(err))
 	}
 	return obj, nil
 }
@@ -163,9 +163,27 @@ func (s *S3) Open(ctx context.Context, key string) (Object, error) {
 func (s *S3) Remove(ctx context.Context, key string) error {
 	err := s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 	if err != nil && !isNotFound(err) {
-		return fmt.Errorf("置き場から消せません: %w", err)
+		return fmt.Errorf("置き場から消せません: %w", failure(err))
 	}
 	return nil
+}
+
+// refused は、置き場がはっきり断った失敗。文には、置き場の決めた番号だけを出す。
+type refused struct {
+	code string
+	err  error
+}
+
+func (r refused) Error() string { return "置き場に断られました（番号 " + r.code + "）" }
+func (r refused) Unwrap() error { return r.err }
+
+// failure は、部品の失敗の文を、種類だけに替える（部品の文はつなぎ先の全体をふくみ、書きまちがえるとパスワードが出るため）。
+func failure(err error) error {
+	var resp minio.ErrorResponse
+	if errors.As(err, &resp) && resp.Code != "" {
+		return refused{resp.Code, err}
+	}
+	return connurl.Failure(err)
 }
 
 func isNotFound(err error) bool {

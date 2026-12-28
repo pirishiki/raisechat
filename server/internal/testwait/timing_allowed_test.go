@@ -37,6 +37,7 @@ var timingAllowed = []timingAllow{
 	{"cmd/server/patrol_test.go", "TestPatrolTargets", "afterfunc", 1, "わざと待たせる揺らし：声かけが、使用中の接続を待ち始めてから返す（200 ミリ秒）。先に返っても結果は同じ「成功」で、期限の 5 秒より十分に短い"},
 	{"cmd/server/patrol_test.go", "TestServe", "durpass", 10, reasonSooner + "。見回りの声かけの間（本番は 1 分・5 分）を縮める。B10 の 1 つは、閉じ終わらない DB を待つのをすぐやめさせる長さ"},
 	{"cmd/server/patrol_test.go", "waitPatrolGone", "sleep", 1, reasonPollGap + "（見回りの流れが終わるまで）"},
+	{"internal/connurl/connurl_test.go", "TestKnownSettingsAreNotRefused", "sqlwait", 1, "待たない：つなぎ先に書ける設定の例を、断らないことを見るだけ。相手はすぐ切る"},
 	{"internal/patrol/patrol_test.go", "TestPatrolFirstOnlyOnce", "durpass", 1, reasonBubble + "。声かけの間を渡す"},
 	{"internal/patrol/patrol_test.go", "TestPatrolRandomOrder", "afterfunc", 1, reasonBubble + "。声かけと声かけの間のどこかで合図を出す"},
 	{"internal/patrol/patrol_test.go", "TestPatrolRandomOrder", "durconv", 1, reasonBubble + "。合図を出す時を、種の決まった乱数で選ぶ"},

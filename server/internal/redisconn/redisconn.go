@@ -3,6 +3,8 @@
 package redisconn
 
 import (
+	"context"
+	"net"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -33,5 +35,25 @@ func Open(redisURL string) (*redis.Client, error) {
 	// 古いつなぎに当たって失敗することがあるので、1 回はやり直す。
 	// それより多くすると、止まっているときに「できません」と答えるまでが長くなる。
 	opts.MaxRetries = 1
-	return redis.NewClient(opts), nil
+	rdb := redis.NewClient(opts)
+	rdb.AddHook(dialFailures{})
+	return rdb, nil
+}
+
+// dialFailures は、つなげない時の文を種類だけに替える（部品の文は場所の名前をふくみ、書きまちがえるとパスワードが
+// 場所として読まれるため）。opts.Dialer に入れてはいけない：部品は、自分でつなぐ時だけ「つなぎ直しを使い切ったら
+// 命令をやり直さない」と決めるので、入れると、止まっている時のつなぎ直しが 5 回から 10 回に増える。
+type dialFailures struct{}
+
+func (dialFailures) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := next(ctx, network, addr)
+		return conn, connurl.Failure(err)
+	}
+}
+
+func (dialFailures) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+
+func (dialFailures) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
 }
