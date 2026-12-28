@@ -232,9 +232,10 @@ describe('表 2：重なりの部品と、境目（docs/matrix-cover.md）', () 
     const s = await start(none); await s.user.click(screen.getByRole('button', { name: 'チャンネルから抜ける' })); await screen.findByText(/から抜けますか/)
     arrive(s, 6); await waitFor(() => expect(reads(s)).toEqual([5, 6]))
   })
-  it('@ の候補は場所を取る形で重ならない：開いていても既読になる：/B2', async () => {
+  it('@ の候補は重ねて出す：開いている間は既読にしない。閉じると既読になる：/B2', async () => {
     const s = await start(none); await s.user.type(screen.getByRole('textbox', { name: 'メッセージ' }), '@'); await screen.findByRole('listbox', { name: 'メンションの候補' })
-    arrive(s, 6); await waitFor(() => expect(reads(s)).toEqual([5, 6]))
+    arrive(s, 6); await drawn(6); await settle(80); expect(reads(s)).toEqual([5])
+    await s.user.keyboard('{Escape}'); await waitFor(() => expect(reads(s)).toEqual([5, 6]))
   })
   it('スレッドの列の絵文字の部品でも、横に見えている会話を既読にしない（どこから開いても 1 つの決まり）：/B3', async () => {
     const s = begin('/w/3/c/8?thread=2', { narrow: false }); await screen.findByText('返信2'); await connect()

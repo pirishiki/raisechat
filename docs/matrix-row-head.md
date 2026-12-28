@@ -1,5 +1,7 @@
 # 行の「頭」が出入りしても、読んでいる文を動かさない（L-114）：場面の一覧
 
+> 2026-12-29 に変わったこと：名前の札は、行の中に場所を取らず、重ねて出す形になった（Q-753。[matrix-float-card.md](matrix-float-card.md)）。札が開いても閉じても、文は動かない。下の札の分（R1 の理由・S14・S15・E6・E18 など）は、札が名前と文の間に場所を取っていた時の形の記録。場所を保つしくみ（lib/keepView.ts）とそのテストは、行の中の物が増減した時のために、そのまま残す。
+
 - 置き場：C:/Users/pirishik/cursor/raisechat
 - 枝：fix/keep-place-on-older-insert
 

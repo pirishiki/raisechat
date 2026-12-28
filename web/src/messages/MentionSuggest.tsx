@@ -5,9 +5,12 @@ import { focusNoScroll } from '../lib/focusFrame.ts'
 // 入力欄で「@」に続けて打つと、入力欄のすぐ上に候補の一覧を出す。上下のキーで選び、Enter か Tab で決める。
 // 決めると「@ユーザー ID 」を入れる。Esc で一覧だけ閉じる（文は残す）。押しても決められる（スマホの幅）。
 // フォーカスは入力欄に置いたまま、選んでいる候補を読み上げる（aria-activedescendant）。
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
-import { afterCurrentPress, useClosesOnOutside } from '../lib/outsidePress.ts'
+import { useClosesOnOutside } from '../lib/outsidePress.ts'
+import { revealInBox, useFloatBeside } from '../lib/floatBeside.ts'
+import { useCover } from '../lib/cover.ts'
+import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { channelWord } from '../lib/mentions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 
@@ -97,6 +100,8 @@ type Options = {
   allowChannel: boolean
   // 候補を開き始めたとき（メンバーを読み直す合図。会話のメンバーが変わっていても、新しい顔ぶれで出す）。
   onOpen?: () => void
+  // 入力欄が、会話の一覧の中にあるか（編集の欄）。
+  inList?: boolean
   // 書き換えられない間（送っている途中など）は出さない。
   disabled?: boolean
 }
@@ -120,7 +125,7 @@ export type MentionSuggestControl = {
 }
 
 // @ の候補の動き。入力欄の部品の中で呼ぶ。
-export function useMentionSuggest({ inputRef, body, onInsert, people, allowChannel, onOpen, disabled }: Options): MentionSuggestControl {
+export function useMentionSuggest({ inputRef, body, onInsert, people, allowChannel, onOpen, inList = false, disabled }: Options): MentionSuggestControl {
   const [query, setQuery] = useState<MentionQuery | null>(null)
   const [active, setActive] = useState(0)
   // Esc で閉じた「@」の位置。カーソルがその言葉を出るまで、もう一度は開かない。
@@ -267,7 +272,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
 
   // 候補の一覧と入力欄の外を押したら閉じる（共通の部品。lib/outsidePress.ts）。前は入力欄を離れたとき（blur）だけ閉じていて、
   // 指で長く押した時（フォーカスが動かない）は閉じなかった。入力欄を離れたときに閉じるのは、今までどおり（close）。
-  // 一覧は流れの中に場所を取るので、押しで閉じるのは押し終わり（閉じて下がずれ、押した物と別の物に当たらないように。Q-419）。
+  // 一覧は重ねて出すので、外に置いた瞬間に閉じる（閉じても行も入力欄も動かない。Q-753）。
   const listRef = useRef<HTMLUListElement>(null)
   useClosesOnOutside(
     open,
@@ -276,12 +281,54 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
       openStartRef.current = null
       setQuery(null)
     },
-    'release',
   )
 
+  // 候補の下に隠れた新着を、既読にしない（F-41）。
+  useCover(open)
+  // 幅は、入力欄とボタンの並び全体に合わせる（スマホで名前を折り返さないため）。
+  const { setBox, style } = useFloatBeside(open, () => inputRef.current?.closest<HTMLElement>('.composer-row, .msg-edit-row') ?? inputRef.current, inList, true)
+  const boxRef = useCallback(
+    (node: HTMLUListElement | null) => {
+      listRef.current = node
+      setBox(node)
+    },
+    [setBox],
+  )
+  // 選んでいる候補を、一覧の中の見える所に出す（見えない人を決めないように）。キーで選んだ時のほか、中身・高さが変わった時も。
+  const optionsKey = options.map((o) => (o.kind === 'channel' ? 'channel' : o.person.id)).join()
+  useLayoutEffect(() => {
+    const box = listRef.current
+    if (!open || box === null) {
+      return
+    }
+    const reveal = () => {
+      const row = box.children[activeIndex]
+      if (row instanceof HTMLElement) {
+        // 4px は、一覧の内側のあき（.mention-suggest の padding）。
+        revealInBox(box, row, 4)
+      }
+    }
+    reveal()
+    // テストの環境（jsdom）には ResizeObserver がない。
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const watch = new ResizeObserver(reveal)
+    watch.observe(box)
+    return () => watch.disconnect()
+  }, [open, activeIndex, optionsKey])
   const optionId = (i: number) => `${listId}-opt-${i}`
   const list = open ? (
-    <ul ref={listRef} className="mention-suggest" id={listId} role="listbox" aria-label="メンションの候補">
+    <ul
+      ref={boxRef}
+      className="mention-suggest float-box"
+      style={style}
+      id={listId}
+      role="listbox"
+      aria-label="メンションの候補"
+      // 押してもフォーカスを入力欄から動かさない（押し終わったら、そのまま続きを打てるように。スクロールバーをつかんだ時も）。
+      onMouseDown={(e) => e.preventDefault()}
+    >
       {options.map((option, i) => (
         <li
           key={option.kind === 'channel' ? 'channel' : option.person.id}
@@ -289,9 +336,11 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
           role="option"
           aria-selected={i === activeIndex}
           className={i === activeIndex ? 'mention-option mention-option-active' : 'mention-option'}
-          // 押してもフォーカスを入力欄から動かさない（押し終わったら、そのまま続きを打てるように）。
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => choose(option)}
+          onClick={(e) => {
+            // 一覧が消えたすぐあとの 2 回目の押しが、下にあるメッセージへ届かないように。
+            ignoreRepeatedPressAt(e)
+            choose(option)
+          }}
         >
           {option.kind === 'channel' ? (
             <>
@@ -325,11 +374,10 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
       'aria-activedescendant': open ? optionId(activeIndex) : undefined,
     },
     list,
-    // 入力欄を離れたとき：押したせい（マウスで何もない所を押した）なら押し終わりに、Tab などならすぐ閉じる（Q-419）。
-    close: () =>
-      afterCurrentPress(() => {
-        openStartRef.current = null
-        setQuery(null)
-      }),
+    // 入力欄を離れたとき。
+    close: () => {
+      openStartRef.current = null
+      setQuery(null)
+    },
   }
 }

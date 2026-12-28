@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writeMessageDraft } from './lib/messageDrafts.ts'
@@ -783,20 +783,20 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     fireEvent.mouseDown(within(card).getByText('@jiro'))
     expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
 
-    // 札の外（ページのどこか）を押す。閉じるのは押し終わり（click のあと。札は流れの中に場所を取るので、
-    // 置いた瞬間に閉じると下の行がずれ、押した物と別の物に当たるため。Q-419）。
+    // 札の外（ページのどこか）を押す。置いた瞬間に閉じる（札は重ねて出すので、閉じても行は動かない。Q-753）。
     const nameButton = screen.getByRole('button', { name: '鈴木 次郎さんの札を開く' })
     const focusSpy = vi.spyOn(nameButton, 'focus')
     fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
+    expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument()
     fireEvent.mouseDown(document.body)
-    // 押している間は、まだ閉じない。
-    expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
+    // 本物のブラウザーは、何もない所の押し下げでフォーカスを外す。
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
     fireEvent.pointerUp(document.body, { pointerType: 'mouse' })
     fireEvent.mouseUp(document.body)
     fireEvent.click(document.body, { detail: 1 })
 
-    await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
-    expect(nameButton).toHaveFocus()
+    // 押し終わりに、表示名へ戻す。
+    await waitFor(() => expect(nameButton).toHaveFocus())
     // 外の押しで閉じたときは、戻すフォーカスで一覧を動かさない（指のスクロールの途中で引き戻さない）。
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
   })
@@ -813,7 +813,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     expect(box).toHaveFocus()
   })
 
-  it('C3c 指で札の外に置いてスクロールになったら（pointercancel）、すぐ閉じる。表示名のボタンへ戻すフォーカスで一覧を動かさない', async () => {
+  it('C3c 指で札の外に置いてスクロールになっても（pointercancel）、置いた瞬間に閉じている。表示名のボタンへ戻すフォーカスで一覧を動かさない', async () => {
     const user = userEvent.setup()
     const w = worldWithMessages()
     await open(w)
@@ -822,10 +822,10 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     const focusSpy = vi.spyOn(nameButton, 'focus')
 
     fireEvent.pointerDown(document.body, { pointerType: 'touch', pointerId: 7, isPrimary: true })
-    expect(screen.getByRole('group', { name: '鈴木 次郎さんの札' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument()
     fireEvent.pointerCancel(document.body, { pointerType: 'touch', pointerId: 7, isPrimary: true })
+    fireEvent.touchEnd(document.body)
 
-    await waitFor(() => expect(screen.queryByRole('group', { name: '鈴木 次郎さんの札' })).not.toBeInTheDocument())
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
   })
 

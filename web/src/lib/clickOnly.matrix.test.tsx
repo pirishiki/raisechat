@@ -1,9 +1,9 @@
 import { act, createEvent, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refocusAfterOutsidePress } from '../emoji/pickerClose.ts'
-import { forgetOpenPartsForTest, RELEASE_WAIT_MS, useClosesOnOutside } from './outsidePress.ts'
+import { forgetOpenPartsForTest, useClosesOnOutside } from './outsidePress.ts'
 
-// 外を押すと閉じる部品が待つ click は、指・ペン・マウスの離しの分だけ（L-144・Q-719）。docs/matrix-click-only.md の B12〜B17。
+// 絵文字の部品がフォーカスを戻すのに待つ click は、指・ペン・マウスの離しの分だけ（L-144・Q-719）。閉じるのは置いた瞬間（Q-753）。docs/matrix-click-only.md の B12〜B17。
 // 長押しの分（表 1・B1〜B11）は、長押しをやめたのでなくなった（docs/matrix-row-menu.md の R2）。
 // キーの Enter・click() は、指やマウスの合図なしに click だけを送る（detail が 0。3 つのブラウザーで測った）。
 // Windows の読み上げの道具（UI Automation）は、Chromium ではマウスと同じ合図を全部送り（E8 と同じ）、
@@ -43,12 +43,12 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('押し終わりを待っている間の、道具の押し', () => {
-  // 外を押すと閉じる部品（押し終わりに閉じるもの）を開く
+describe('外を押している途中の、道具の押し', () => {
+  // 外を押すと閉じる部品（置いた瞬間に閉じる。Q-753）を開く
   const openPart = () => {
     const onClose = vi.fn()
     function Part() {
-      useClosesOnOutside(true, () => [], onClose, 'release')
+      useClosesOnOutside(true, () => [], onClose)
       return null
     }
     render(<Part />)
@@ -66,31 +66,28 @@ describe('押し終わりを待っている間の、道具の押し', () => {
     ],
   ]
 
-  it('部品の外に指を置いたまま、道具や Enter で押しても、部品はまだ閉じない（下の行がずれない）。離しの click で閉じる /B12', () => {
+  it('部品の外に指を置く：その瞬間に閉じる。置いたまま道具や Enter で押しても、離しの click が来ても、2 回は閉じない /B12', () => {
     for (const [, tool] of tools) {
       const onClose = openPart()
       down('main-reaction')
+      expect(onClose).toHaveBeenCalledTimes(1)
       tool()
       tool()
-      adv(10)
-      expect(onClose).not.toHaveBeenCalled()
       up('main-reaction')
       pointerClick('main-reaction')
-      adv(0)
+      adv(1100)
       expect(onClose).toHaveBeenCalledTimes(1)
       forgetOpenPartsForTest()
     }
   })
 
-  it('部品の外を押して離し、離しの click の前に道具で押しても、部品はまだ閉じない。click が来なければ 0.5 秒で閉じる /B13', () => {
+  it('部品の外を押して離し、離しの click が来ない：もう閉じている（合図を待たない） /B13', () => {
     const onClose = openPart()
     down('main-reaction')
     adv(50)
     up('main-reaction')
     toolClick()
-    adv(10)
-    expect(onClose).not.toHaveBeenCalled()
-    adv(RELEASE_WAIT_MS)
+    adv(1100)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -130,16 +127,16 @@ describe('押し終わりを待っている間の、道具の押し', () => {
     expect(refocus).toHaveBeenCalledTimes(1)
   })
 
-  it('部品の外をマウスで押したまま、道具や Enter で押しても、部品はまだ閉じない。離しの click で閉じる /B16', () => {
+  it('部品の外をマウスで押す：その瞬間に閉じる。押したまま道具や Enter で押しても、2 回は閉じない /B16', () => {
     for (const [, tool] of tools) {
       const onClose = openPart()
       down('main-reaction', mouse)
+      expect(onClose).toHaveBeenCalledTimes(1)
       tool()
-      adv(10)
-      expect(onClose).not.toHaveBeenCalled()
+      tool()
       up('main-reaction', mouse)
       pointerClick('main-reaction')
-      adv(0)
+      adv(1100)
       expect(onClose).toHaveBeenCalledTimes(1)
       forgetOpenPartsForTest()
     }
