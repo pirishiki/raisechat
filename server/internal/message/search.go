@@ -208,8 +208,9 @@ func (s *Service) Search(ctx context.Context, userID, workspaceID int64, in Sear
 	result, err := s.search(sctx, userID, workspaceID, in)
 	// 時間の枠だけが切れた（呼び出し元はまだ待っている）ときだけ、打ち切りとして返す。
 	// 呼び出し元が先にやめた（画面を閉じた・つながりが切れた）ときは、打ち切りとは見ない（判定は reqctx.ClientGone。機能定義書 2.5）
-	// （「時間がかかりすぎました」を、やめた人に返さない）。「見つかりません」などの断りは、そのまま返す。
-	if err != nil && !errors.Is(err, ErrNotFound) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	// （「時間がかかりすぎました」を、やめた人に返さない）。「見つかりません」などの断りと、枠が切れたのとは別の失敗（DB の故障）は、
+	// 枠が切れていても、そのまま返す（置きかえると、故障が記録に残らない。Q-744）。
+	if endedByWindow(sctx, err) {
 		// 枠が切れたのと呼び出し元がやめたのが重なったら、やめた人には打ち切りとして返す（Q-278）。検索の枠の時間切れは
 		// 故障の印ではない（相手がいても記録しない）ので、時間切れのまま返して Error にせず、打ち切り（Canceled）にそろえる（Q-288）。
 		if reqctx.ClientGone(ctx) {
@@ -218,6 +219,13 @@ func (s *Service) Search(ctx context.Context, userID, workspaceID int64, in Sear
 		return SearchResult{}, ErrSearchTimeout
 	}
 	return result, err
+}
+
+// endedByWindow は、検索が、時間の枠（sctx）が切れたせいで終わったかを返す。枠が切れていても、
+// err が時間切れ・打ち切りを含まなければ、別の失敗（DB の故障）なので false。
+func endedByWindow(sctx context.Context, err error) bool {
+	return errors.Is(sctx.Err(), context.DeadlineExceeded) &&
+		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 }
 
 // search は、Search の中身。ctx は、Search が作った時間の枠。

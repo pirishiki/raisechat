@@ -256,14 +256,14 @@ func (s *Service) Upload(ctx context.Context, userID, workspaceID, conversationI
 	fail := func(cause error) (Attachment, error) {
 		cleanupCtx, cancel := db.KeepGoing(ctx, uploadFailCleanupTimeout)
 		defer cancel()
-		_, _ = db.ExecToEnd(cleanupCtx, s.pool, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID)
+		if _, err := db.ExecToEnd(cleanupCtx, s.pool, `DELETE FROM attachments WHERE id = $1 AND message_id IS NULL`, a.ID); err != nil {
+			reqctx.LogFailure(cleanupCtx, slog.LevelWarn, "アップロードに失敗した添付の行を消せませんでした。定期の片づけが消します", err, "attachment", a.ID)
+		}
 		return Attachment{}, cause
 	}
 	if err := s.store.Put(ctx, key, file.Body(), a.SizeBytes, contentType); err != nil {
-		if ctx.Err() != nil {
-			return fail(ctx.Err())
-		}
-		return fail(fmt.Errorf("%w: %v", ErrStorage, err))
+		// 元の失敗を包んだまま返す。去ったことが原因なら打ち切りを含むので、記録されない（機能定義書 2.5）。
+		return fail(fmt.Errorf("%w: %w", ErrStorage, err))
 	}
 
 	// 入れ終わった。行がまだあれば ready にする。
@@ -559,8 +559,12 @@ func (s *Service) OpenAttachment(ctx context.Context, userID, attachmentID int64
 		return AttachmentFile{}, ErrAttachmentNotFound
 	}
 	// 読めるかは、メッセージを読むときと同じ決まり（キックされた・やめた・入っていないプライベート・消されたチャンネルは見られない）。
-	if err := canRead(ctx, tx, userID, workspaceID, conversationID); err != nil {
+	switch err := canRead(ctx, tx, userID, workspaceID, conversationID); {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrDeleted):
 		return AttachmentFile{}, ErrAttachmentNotFound
+	case err != nil:
+		// 確かめられなかった（DB の故障・去った）。「見つかりません」にすると、故障に気づけない。
+		return AttachmentFile{}, err
 	}
 	// 読むだけのまとまり：やめてよい（確定しても何も変わらない。去った相手のために接続を持たない。DB 設計書 5.1）。
 	if err := db.CommitOrStop(ctx, tx); err != nil {
@@ -568,11 +572,32 @@ func (s *Service) OpenAttachment(ctx context.Context, userID, attachmentID int64
 	}
 
 	obj, err := s.store.Open(ctx, key)
+	if errors.Is(err, storage.ErrNotFound) {
+		// 行を読んだあとで消されたのか、行だけ残る故障なのかを、行を読み直して見分ける。
+		used, qErr := s.attachmentStillUsed(ctx, attachmentID, key)
+		if qErr != nil {
+			return AttachmentFile{}, qErr
+		}
+		if !used {
+			return AttachmentFile{}, ErrAttachmentNotFound
+		}
+	}
 	if err != nil {
-		return AttachmentFile{}, fmt.Errorf("%w: %v", ErrStorage, err)
+		return AttachmentFile{}, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
 	f.Object = obj
 	return f, nil
+}
+
+// attachmentStillUsed は、添付の行が、まだこのファイルを指しているかを返す。
+// 故障を見落とさないよう、相手が去っても最後まで調べる。
+func (s *Service) attachmentStillUsed(ctx context.Context, attachmentID int64, key string) (used bool, err error) {
+	ctx, cancel := db.KeepGoing(ctx, fileRecheckTimeout)
+	defer cancel()
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM attachments WHERE id = $1 AND object_key = $2)`, attachmentID, key).Scan(&used); err != nil {
+		return false, fmt.Errorf("ファイルのない添付の行を確かめられません: %w", err)
+	}
+	return used, nil
 }
 
 // attachmentColumns は、添付を読むときの列。

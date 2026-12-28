@@ -471,11 +471,11 @@ func runLoop(ctx context.Context, work func(context.Context) error, interval, re
 
 		next := interval
 		if err != nil {
+			// 止める合図で打ち切られただけなら書かない。故障は、合図と重なっても書く（機能定義書 2.5）。
+			reqctx.LogFailure(reqctx.WatchStop(ctx), slog.LevelError, "片づけに失敗しました。あとでもう一度試します", err, "retry_after", retry.String())
 			if ctx.Err() != nil {
-				// 止める合図で途中になっただけ。
 				return
 			}
-			reqctx.LogFailure(ctx, slog.LevelError, "片づけに失敗しました。あとでもう一度試します", err, "retry_after", retry.String())
 			next = retry
 		}
 

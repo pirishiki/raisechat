@@ -24,6 +24,10 @@ type Memory struct {
 	BeforeRemove func(key string)
 	// RemoveFails は、true を返した名前だけ、消すのに失敗させる。nil なら何もしない。
 	RemoveFails func(key string) bool
+	// PutHook は、入れる前に呼ばれ、返したエラーで失敗させる（nil なら、ふつうに入れる）。札を見て、途中で去る場面を作れる。
+	PutHook func(ctx context.Context, key string) error
+	// OpenHook は、開く前に呼ばれる。両方 nil を返せば、ふつうに開く。
+	OpenHook func(ctx context.Context, key string) (Object, error)
 	// Removed は、消した名前の記録（同じ名前を 2 回消しても 2 つ並ぶ）。
 	Removed []string
 }
@@ -47,13 +51,18 @@ func (m *Memory) Change(f func(m *Memory)) {
 // Put は Store の Put。
 func (m *Memory) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	m.mu.Lock()
-	fail, before := m.FailPut, m.BeforePut
+	fail, before, hook := m.FailPut, m.BeforePut, m.PutHook
 	m.mu.Unlock()
 	if before != nil {
 		before(key)
 	}
 	if fail {
 		return errMemoryFail
+	}
+	if hook != nil {
+		if err := hook(ctx, key); err != nil {
+			return err
+		}
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
@@ -77,6 +86,14 @@ func (memoryObject) Close() error { return nil }
 
 // Open は Store の Open。
 func (m *Memory) Open(ctx context.Context, key string) (Object, error) {
+	m.mu.Lock()
+	hook := m.OpenHook
+	m.mu.Unlock()
+	if hook != nil {
+		if obj, err := hook(ctx, key); obj != nil || err != nil {
+			return obj, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.FailOpen {
