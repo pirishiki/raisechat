@@ -196,13 +196,19 @@ func TestHiddenSearch(t *testing.T) {
 	t.Run("B1", func(t *testing.T) {
 		pause = func(ctx context.Context, step int) error { return nil }
 		c := places["s1"]
-		commit := cxShapeOf(e.exec(t, c, false, nil).stmts).last
+		first := e.exec(t, c, false, nil)
+		if first.rec.Code != 200 { // 失敗した回の文の数で「最後の文」を決めると、次の回で枠が切れない
+			t.Fatalf("前の回 = %d %s\n%s", first.rec.Code, first.rec.Body.String(), e.log.Dump())
+		}
+		commit := cxShapeOf(first.stmts).last
 		var window context.Context
 		pause = func(ctx context.Context, step int) error { window = ctx; return nil }
 		res := e.exec(t, c, false, func(p *cxProbe) {
 			p.onEnd = func(i int, _ string) {
 				if i == commit {
-					_ = testwait.ExpireWindow(window)
+					if err := testwait.ExpireWindow(window); err != nil {
+						t.Error(err)
+					}
 				}
 			}
 		})
@@ -544,7 +550,11 @@ func TestHiddenCanRead(t *testing.T) {
 	} {
 		en := e.fresh(t)
 		c, _ := hfPlaces()[2].mk(t, en)
-		seq := en.exec(t, c, false, nil).stmts
+		first := en.exec(t, c, false, nil)
+		if first.rec.Code >= 500 { // 失敗した回の文を、手本にしない
+			t.Fatalf("前の回 = %d %s\n%s", first.rec.Code, first.rec.Body.String(), en.log.Dump())
+		}
+		seq := first.stmts
 		at := -1
 		for i, sql := range seq {
 			if strings.Contains(sql, "FROM attachments a") {

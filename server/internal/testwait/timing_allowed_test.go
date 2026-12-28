@@ -362,4 +362,9 @@ var timingAllowed = []timingAllow{
 	{"internal/testwait/testwait.go", "NewWindow", "timeout", 1, "試しの枠の中の本物の枠（製品の context.WithTimeout と同じ長さ・期限を見せる）。長さは呼び出し側が決める（検索のテストは見切りか、テストの間に切れない長さ）。打ち切りの場面は Expire で作る（Q-550）"},
 	{"internal/testwait/window_test.go", "openWindow", "durpass", 1, reasonGiveUpWindow + "（試しの枠の決まりのテスト）"},
 	{"internal/testwait/window_test.go", "TestWindowExpireRaces", "durpass", 1, reasonJitter + "。1 ナノ秒の枠で、本物の時間切れと Expire をわざと競争させる"},
+	// --- L-164・L-165（故障と打ち切りの重なり）のテスト ---
+	{"internal/auth/hidden_failures_test.go", "TestHiddenSessionCleanup", "durpass", 2, "runLoop へ間隔の値を渡す。待ちは差し替えた wait（本物の時間で眠らない）が受け取り、テストは受け取った長さを見る"},
+	{"internal/httpapi/hidden_failures_test.go", "TestHiddenCleanupStatement", "durpass", 1, reasonValueOnly + "。入れ終わらなかった添付の古さの境目（1 時間）"},
+	{"internal/httpapi/hidden_failures_test.go", "TestHiddenSessionCheck", "after", 1, reasonPollGap},
+	{"internal/httpapi/hidden_failures_test.go", "TestHiddenSessionCheck", "durpass", 1, reasonSooner + "。札の確かめの間隔（SessionCheckInterval）"},
 }
