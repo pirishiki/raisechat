@@ -912,7 +912,7 @@ export function MessagePane({
   }, [threadMode, flags])
   // メッセージの枠へ移す決まりのときの行き先。枠が Tab の止まり場所でない（0 件・画面が替わった）なら、
   // 入力欄 → （本流で入力欄がないとき）見つからない・参加する・相手がいないの知らせ → 会話の名前（スレッドなら見出し）の順。
-  // 0 件の枠・読み込み中の枠は Tab の止まり場所でなく（tabindex がないか -1）、移すと行き場のない所に落ちるため（F-19「メッセージの枠へ移す決まりのとき」）。
+  // 読むもののない枠（0 件・読み込み中など）は Tab の止まり場所でない（tabindex が -1）ので、そこへは移さない（F-19「メッセージの枠へ移す決まりのとき」）。
   const focusListOrNext = useCallback(() => {
     const list = listRef.current
     if (list !== null && list.tabIndex >= 0) {
@@ -2944,7 +2944,7 @@ export function MessagePane({
     const list = listRef.current
     const item = (id: number | null) => (id === null ? null : list?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`))
     // 行き先の行もないとき（ほかで消されて 0 件になった、など）。メッセージの枠 → 入力欄 → 会話の名前の順。
-    // 0 件・読み込み中のメッセージの枠は Tab の止まり場所でない（tabindex がないか -1）ので、そこへは移さない。そのときは入力欄へ。
+    // 読むもののない枠（0 件・読み込み中など）は Tab の止まり場所でない（tabindex が -1）ので、そこへは移さない。そのときは入力欄へ。
     const focusFallback = () => {
       if (list !== null && list.tabIndex >= 0) {
         focusNoScroll(list)
@@ -3428,7 +3428,7 @@ export function MessagePane({
   // 見つからないの文を「閉じる」。フォーカスはメッセージの枠へ（F-19・Q-241）。
   function closeMissing() {
     setJumpView((prev) => (prev === null ? prev : { ...prev, missing: false }))
-    // 0 件の会話では、枠が Tab の止まり場所でない。入力欄（なければ会話の名前）へ。
+    // 0 件の会話では、枠が Tab の止まり場所でない。入力欄（なければ会話の名前）へ。返信が 0 件のスレッドは、親の文があるので枠へ。
     focusListOrNext()
   }
 
@@ -4211,7 +4211,9 @@ export function MessagePane({
 
   // 読み進めるもの（メッセージ・薄いメッセージ）が出ているか。
   // 薄いメッセージは、読み込み中も仮の行の下に出すので数える。
-  const hasMessages = (state.status === 'ready' && state.messages.length > 0) || outboxItem !== null
+  // スレッドの列の親も、人の書いたメッセージ。返信が 0 件でも数える（消されて返信もない親は、決まった文だけなので数えない。L-170）。
+  const hasMessages =
+    (state.status === 'ready' && state.messages.length > 0) || outboxItem !== null || (parentBlock !== null && !parentGone)
 
   // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
   const gone = state.status === 'notFound' || state.status === 'deleted'
@@ -4441,7 +4443,7 @@ export function MessagePane({
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
-        付けるのは、メッセージか薄いメッセージが出ているときだけ（読み込み中でも、薄いメッセージがあれば付ける。
+        付けるのは、メッセージ・薄いメッセージ・スレッドの親の文が出ているときだけ（読み込み中でも、薄いメッセージがあれば付ける。
         読めなかったときと同じにする。Q-403）。仮の行だけ・エラー・0 件・見つかりませんのときは、
         読み進めるものがないので、何もできない Tab の止まり場所を作らない。
       */}
@@ -4460,15 +4462,15 @@ export function MessagePane({
             focusedInListRef.current = null
           }
         }}
-        // 読み込み中で読むものがない（仮の行だけ）ときは、tabIndex を -1 にして Tab で止めない。
-        // 何も付けないと、仮の行が枠からあふれたとき（低い画面・キーボードが開いた）に、ブラウザが
-        // 「あふれたスクロールの枠」を名前のない Tab の止まり場所にしてしまうため（Chrome の決まり）。
+        // 読むものがない（仮の行だけ・0 件・読めなかった・見つからない）ときは、tabIndex を -1 にして Tab で止めない。
+        // tabIndex を外さないのは、2 つのため。
+        // ① 枠にフォーカスがあるまま中身がなくなったとき、外すと、フォーカスがどこにもない所へ落ちる（L-170）。
+        // ② 仮の行が枠からあふれたとき（低い画面・キーボードが開いた）に、ブラウザが
+        //   「あふれたスクロールの枠」を名前のない Tab の止まり場所にしてしまう（Chrome の決まり）。
         // 枠が Tab の止まり場所かは、tabindex があるかではなく tabIndex >= 0 で見る（上の focusListOrNext など）。
         {...(hasMessages && !gone
           ? { tabIndex: 0, role: 'region', 'aria-label': threadMode ? 'スレッドのメッセージ' : '会話のメッセージ' }
-          : state.status === 'loading'
-            ? { tabIndex: -1 }
-            : {})}
+          : { tabIndex: -1 })}
       >
         {/* 中身の箱（K0）。枠は column-reverse で、この箱 1 つだけを下に置く（箱の中は、ふつうの上から下の順）。 */}
         <div className="msg-scroll-body" ref={scrollBodyRef}>

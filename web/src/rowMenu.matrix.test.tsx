@@ -284,8 +284,7 @@ describe('表 1', () => {
       await browserBack()
       await settle(200)
       closed()
-      // スレッドの列から何もない会話へ移ると、メニューがなくてもフォーカスが消える（前からの別の不具合。L-170 に記録）。
-      expect(where()).toBe(({'S0':'BODY','S1':'会話の見出し','S2':'BODY','S3':'BODY','S4':'会話の見出し'} as Record<State, string>)[s])
+      expect(where()).toBe(({'S0':'BODY','S1':'会話の見出し','S2':'会話の見出し','S3':'会話の見出し','S4':'会話の見出し'} as Record<State, string>)[s])
     }, 15000)
     it(`閉じた・開いたまま（置き換えは、移っていない） /E11/${s}`, async () => {
       await enter(s)
@@ -440,7 +439,7 @@ describe('表 1', () => {
       await browserPush('/w/3/c/8')
       await settle(200)
       closed()
-      expect(where()).toBe(({'S0':'BODY','S1':'会話の見出し','S2':'BODY','S3':'BODY','S4':'会話の見出し'} as Record<State, string>)[s])
+      expect(where()).toBe(({'S0':'BODY','S1':'会話の見出し','S2':'会話の見出し','S3':'会話の見出し','S4':'会話の見出し'} as Record<State, string>)[s])
     }, 15000)
   }
 })
