@@ -97,6 +97,8 @@ export function EditBox({
     people: mention.people,
     allowChannel: mention.channel !== null,
     onOpen: mention.onOpen,
+    // 編集の欄は会話の一覧の中にあるので、候補も一覧の中身に付けて重ねる（上のホイール・指で、一覧が動く）。
+    inList: true,
     disabled: saving,
   })
 

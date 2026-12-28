@@ -639,7 +639,7 @@ export function MessagePane({
   const { markRead, retryTick } = useUnread()
   // 今この列を「見ている」か（Q-152・K3）：枠が見えている（隠れた列は clientHeight が 0）・タブが見えている・
   // ブラウザの窓にフォーカスがある・本当の位置が一番下から READ_BAND_PX 未満（Q-437）・
-  // 会話の上に重なるもの（窓・絵文字を選ぶ部品・全画面の動画）がない（Q-701〜Q-704）。
+  // 会話の上に重なるもの（窓・絵文字を選ぶ部品・名前の札・メンションの候補・全画面の動画）がない（Q-701〜Q-704・Q-765）。
   // 重なるものが開いてから、閉じて UNCOVER_MS たつまで true（下の CoverWatch が変える）。
   const coveredRef = useRef(false)
   const isWatching = useCallback(() => {
@@ -1471,16 +1471,35 @@ export function MessagePane({
   // 表示名を押して出す札（F-12・Q-126）。開いているメッセージの番号と、閉じたときにフォーカスを戻す表示名のボタン。
   const [cardFor, setCardFor] = useState<number | null>(null)
   const cardReturnRef = useRef<HTMLButtonElement | null>(null)
-  // 外を押して閉じたとき（押し終わりに閉じる。指のスクロールの始まりもふくむ。Q-419）：
+  // 外を押して閉じたとき（置いた瞬間に閉じる。指のスクロールの始まりもふくむ。Q-753）：
   // - フォーカスは、押した所が取らなかった（どこにもない・札の中に残っている）ときだけ、表示名のボタンへ戻す
   //   （押した入力欄・ボタンからフォーカスを取り上げない。絵文字を選ぶ部品の「外を押した」と同じ）。
   // - 戻すときも、一覧を動かさない（スクロールの途中で、表示名のボタンまで引き戻さない）。
   // Esc・ボタンで閉じたときは、今までどおり表示名のボタンへ戻し、見える所まで動かす。
-  const closeCard = useCallback((reason?: 'outside') => {
+  const closeCard = useCallback((reason?: 'outside' | 'blur') => {
+    if (reason === 'blur') {
+      // Tab で外へ出た：移った先を取り上げない。
+      setCardFor(null)
+      return
+    }
     const active = document.activeElement
     const card = listRef.current?.querySelector('.member-card')
     const lost = active === null || active === document.body || card?.contains(active) === true
     setCardFor(null)
+    if (reason === 'outside') {
+      // 押した所がフォーカスを取らなければ、押し終わりに戻す（置いた瞬間に戻した分は、このあとブラウザーが外す）。
+      refocusAfterOutsidePress(() => {
+        // 列ごと消えた（別の会話へ移った、など）。行き先は、残った画面が決める。
+        if (listRef.current?.isConnected !== true) {
+          return
+        }
+        if (cardReturnRef.current?.isConnected === true) {
+          cardReturnRef.current.focus({ preventScroll: true })
+        } else {
+          focusListOrNext()
+        }
+      })
+    }
     if (reason !== 'outside' || lost) {
       if (reason === 'outside') {
         cardReturnRef.current?.focus({ preventScroll: true })
@@ -1488,7 +1507,7 @@ export function MessagePane({
         focusAndReveal(cardReturnRef.current)
       }
     }
-  }, [])
+  }, [focusListOrNext])
   // 札を開いたメッセージが、消された・名前の出ない行に変わった（古い分を読み足して前の行とまとまった）などで、
   // 札が画面から消えたら、「開いている」の覚えも消す。残すと、その行が名前つきに戻ったときに、札がひとりでに開き直り、
   // 札の中へフォーカスを奪ってしまう。札が出ているかは、画面を見て確かめる（名前を出すかの判断は、並びを描く中にあるため）。
@@ -4571,7 +4590,7 @@ export function MessagePane({
 // 重なるものを閉じてから、会話が見え続けて「見ている」とみなすまでの長さ（Q-707）。
 const UNCOVER_MS = 1000
 
-// 会話の上に重なるもの（窓・絵文字を選ぶ部品・全画面の動画）が開いた・閉じたら知らせる（何も描かない）。
+// 会話の上に重なるもの（窓・絵文字を選ぶ部品・名前の札・メンションの候補・全画面の動画）が開いた・閉じたら知らせる（何も描かない）。
 // 会話の列が自分で受けないわけ：重なるものが消えた瞬間に列ごと描き直すと、行き場をなくしたフォーカスを、
 // 消えた部品が決まりの場所へ戻す前に、列が一覧の枠へ移してしまう（U-05 ④・Q-335）。
 // 閉じたことは、UNCOVER_MS 待ってから知らせる：

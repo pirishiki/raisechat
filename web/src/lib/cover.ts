@@ -1,6 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 
-// 会話の上に重なるもの（後ろを暗くした窓・絵文字を選ぶ部品・全画面の動画）が、今開いているか。
+// 会話の上に重なるもの（後ろを暗くした窓・絵文字を選ぶ部品・名前の札・メンションの候補・全画面の動画）が、今開いているか。
 // 開いている間は、会話を「見ていない」とみなす（F-41「既読になるとき」。Q-701〜Q-704）。
 // 数えるのは、開いたものが自分で届けるこの 1 か所だけ。窓は lib/useInertOutside.ts がまとめて届ける。
 //
@@ -42,9 +42,10 @@ export function useCovered(): boolean {
   return useSyncExternalStore(subscribe, isCovered)
 }
 
-// 後ろを止めない部品（絵文字を選ぶ部品）が、描かれている間だけ届ける。
-export function useCover(): void {
-  useLayoutEffect(() => addCover(), [])
+// 後ろを止めない部品（絵文字を選ぶ部品・名前の札・メンションの候補）が、描かれている間だけ届ける。
+// 出たり消えたりする物を中に持つ部品は、出ているか（open）を渡す。
+export function useCover(open = true): void {
+  useLayoutEffect(() => (open ? addCover() : undefined), [open])
 }
 
 // 動画の ref に渡す。その動画が全画面の間だけ届ける（Q-704）。返る関数は、動画が画面から消えた時に React が呼ぶ。

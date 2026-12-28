@@ -245,7 +245,7 @@ function reading(w: World, state: string): Msg {
   return kept !== undefined ? w.msgs[kept] : (w.msgs.find((m) => w.bottom(w.text(m.id)) > 0) as Msg)
 }
 
-// 名前を押して札を開く：札が出て、アプリが札を見える所へ動かす（MemberCard の focusAndReveal）。
+// 名前と文の間に物が増え、アプリがそれを見える所へ動かす（札が行の中に場所を取っていた時の形の記録。今の札は重ねて出す。Q-753）。
 function openCard(w: World, m: Msg) {
   m.card = true
   w.render()

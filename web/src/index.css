@@ -1529,13 +1529,11 @@ button.secondary {
   flex: none;
 }
 
-/* @ の候補（S-05「@ の候補」）。入力欄のすぐ上に、流れの中で出す（重ねないので、狭い幅でも切れない）。 */
+/* @ の候補（S-05「@ の候補」）。入力欄のすぐ上に、重ねて出す（場所と幅は lib/floatBeside.ts。重ねる見た目は .float-box）。 */
 .mention-suggest {
   margin: 0;
   padding: 4px;
   list-style: none;
-  max-height: 280px;
-  overflow-y: auto;
   background: var(--bg);
   border: 1px solid var(--line-strong);
   border-radius: 6px;
@@ -2305,14 +2303,13 @@ button.danger-text {
   text-decoration: underline;
 }
 
-/* 表示名の下に出す小さい札。 */
+/* 表示名のすぐ上（場所がなければ下）に、重ねて出す小さい札（場所は lib/floatBeside.ts）。 */
 .member-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
   max-width: 280px;
-  margin: 4px 0 8px;
   padding: 12px;
   background: var(--panel);
   border: 1px solid var(--line-strong);
@@ -3428,4 +3425,15 @@ mark.search-hit {
 
 .msg-new-pressed {
   cursor: default;
+}
+
+/* 場所を取らずに重ねて出す箱（名前の札・メンションの候補）。場所と --room（使える高さ）は lib/floatBeside.ts が決める。
+   入りきらない時は、中でスクロールする。 */
+.float-box {
+  z-index: 9;
+  box-sizing: border-box;
+  max-height: min(280px, var(--room, 280px));
+  margin: 0;
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
