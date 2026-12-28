@@ -9,6 +9,10 @@ services:
   db:
     # PostgreSQL 18（日本語の検索の拡張 pg_trgm は最初から入っている）。テスト用の DB を作る SQL を足すため、db/Dockerfile で組み立てる
     build: ./db
+    # DB が 1 つの読みを何本かに分けて動かすときに使う、共有メモリの上限。書かないと Docker の決まりで 64MB になり、
+    # 行がたまった DB でテストを並べて流すと足りなくなって落ちる（SQLSTATE 53100。要件定義書の L-166）。
+    # 上限なので、使わない分の PC のメモリは取らない。
+    shm_size: 256mb
     environment:
       POSTGRES_DB: raisechat
       POSTGRES_USER: raisechat
@@ -89,6 +93,8 @@ services:
   db-bench:
     profiles: [bench]
     build: ./db
+    # ふだんの db と同じ値にそろえる（測っている途中で、共有メモリが足りずに落ちないように）
+    shm_size: 256mb
     environment:
       # 測る道具は、名前が _bench で終わる DB にしかつながない（Q-381）
       POSTGRES_DB: raisechat_bench
