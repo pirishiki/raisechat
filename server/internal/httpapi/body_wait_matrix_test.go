@@ -2,18 +2,21 @@ package httpapi
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
 	"github.com/pirishiki/raisechat/server/internal/testlog"
 )
@@ -408,6 +411,9 @@ func TestBodyWaitBigAnswerThenNext(t *testing.T) {
 	big := strings.Repeat("a", 64<<10)
 	h := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			if r.Header.Get("X-Close") != "" {
+				_ = r.Body.Close() // 受け口が自分で閉じても、同じ
+			}
 			_, _ = io.WriteString(w, big)
 			return
 		}
@@ -422,6 +428,9 @@ func TestBodyWaitBigAnswerThenNext(t *testing.T) {
 		at   time.Duration
 	}{
 		{"すぐ届く", func(c *bwConn) { c.drip(bwHead(1000), 1000, 1000, 0) }, 0},
+		{"受け口が先に閉じる", func(c *bwConn) {
+			c.drip(strings.Replace(bwHead(1000), "\r\n", "\r\nX-Close: 1\r\n", 1), 1000, 1000, 0)
+		}, 0},
 		{"分けて送る形", func(c *bwConn) { c.drip(bwChunkedHead+"3\r\nabc\r\n0\r\n\r\n", 1, 0, 0) }, 0},
 		{"1 秒 1.6KB で 200KB", func(c *bwConn) { c.drip(bwHead(200<<10), 1639, 200<<10, time.Second) }, 124 * time.Second},
 	} {
@@ -497,7 +506,12 @@ func TestBodyWaitHijacked(t *testing.T) {
 			return
 		}
 		go func() {
-			defer func() { _ = conn.Close() }()
+			defer func() {
+				if v := recover(); v != nil { // ほかの人も読んでいると、Go が panic する
+					got <- fmt.Sprint(v)
+				}
+				_ = conn.Close()
+			}()
 			b := make([]byte, 5)
 			_, err := io.ReadFull(rw, b)
 			got <- fmt.Sprint(string(b), err)
@@ -585,5 +599,30 @@ func TestSlowHeavyDurations(t *testing.T) {
 	}
 	if maxReadsPerUser != 3 || maxUploadsPerUser != 10 {
 		t.Errorf("枠 = 読み %d・送り %d、決まりは 3・10", maxReadsPerUser, maxUploadsPerUser)
+	}
+}
+
+// wsRefusal は、断る返事の番号を書く時に、線の集まりがもう空かを見る。
+type wsRefusal struct {
+	*httptest.ResponseRecorder
+	hub    *realtime.Hub
+	writes int
+	idle   bool
+}
+
+func (w *wsRefusal) WriteHeader(code int) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.writes, w.idle = w.writes+1, w.hub.Wait(ctx)
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+// 線に切り替えずに断る返事は、書く前に本文の残りを待つことがある。その間、線の集まりには数えない（止める処理が、ない線を待たないように）。
+func TestWSRefusalLeavesHubBeforeAnswer(t *testing.T) {
+	h := &realtimeHandlers{auth: &authHandlers{}, hub: realtime.NewHub()}
+	w := &wsRefusal{ResponseRecorder: httptest.NewRecorder(), hub: h.hub}
+	h.serve(w, httptest.NewRequest(http.MethodGet, "/ws", strings.NewReader("x")))
+	if w.writes != 1 || w.Code != http.StatusUpgradeRequired || !w.idle {
+		t.Fatalf("書いた回数 = %d・番号 = %d・集まりが空 = %v", w.writes, w.Code, w.idle)
 	}
 }

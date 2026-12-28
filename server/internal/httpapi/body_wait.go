@@ -34,13 +34,12 @@ func limitBodyWait(next http.Handler, full time.Duration) http.Handler {
 			return
 		}
 		b := &timedBody{body: r.Body, rc: http.NewResponseController(w), full: full, left: full}
-		b.setDeadline(full)
 		r.Body = b
 		// 読み残しは、返事を書く前に始末する。あとにすると、返事が 2KB をこえたときに Go が先に本文を読み終えて、
 		// 「相手が去ったか」の見張りを始めている。そこで期限を触ると見張りが失敗し、同じつなぎの次の呼び出しまで「去った」ことになる。
 		reqctx.BeforeWrite(r.Context(), func() { b.finish(w, r) })
 		next.ServeHTTP(w, r)
-		b.finish(w, r) // 何も書かずに終わったとき
+		b.finish(w, r) // 何も書かずに終わったとき。2 回目は、待たずに終わる（done が入っている）
 	})
 }
 
@@ -50,8 +49,6 @@ type timedBody struct {
 	rc   *http.ResponseController
 	// full は残りの上限、left は今の残り。
 	full, left time.Duration
-	// finished は、読み残しの始末が済んだか。済んだら、つなぎには触らない。
-	finished bool
 	// read は、読んだ量。
 	read int64
 	// started は、1 度でも読もうとしたか。
@@ -86,9 +83,11 @@ func (b *timedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (b *timedBody) Close() error { return b.body.Close() }
+// Close は、何もしない。本物は、Go のサーバーが呼び出しの終わりに必ず閉じる。
+// 受け口が先に閉じると、Go がそこで残りを読み終えて「相手が去ったか」の見張りを始め、そのあとの始末が見張りを壊す。
+func (b *timedBody) Close() error { return nil }
 
-// finish は、返事を書く前（書かずに終わったら、そのあと）に 1 回だけ、読み残しを始末する。
+// finish は、返事を書く前（書かずに終わったら、そのあと）に、読み残しを始末する。
 //
 // 少しの読み残しは、残りの時間の中で読み捨てる。読まずに返すと、送っている途中のブラウザに、断りの返事が届かない。
 // Go のサーバーも同じことをするが、残りの時間が増えていかないので、ふつうに遅い人まで切ってしまう。
@@ -96,10 +95,6 @@ func (b *timedBody) finish(w http.ResponseWriter, r *http.Request) {
 	if h, ok := w.(interface{ Hijacked() bool }); ok && h.Hijacked() {
 		return // 線（WebSocket）に切り替わった。このあとに届くのは、本文ではない
 	}
-	if b.finished {
-		return
-	}
-	b.finished = true
 	// 「先に聞く」形（Expect: 100-continue）で、受け口が 1 度も読んでいなければ、相手はまだ送っていない。待たない。
 	waitingForContinue := !b.started && r.Header.Get("Expect") != ""
 	// 多く残っていると分かっていれば、読まない。
@@ -108,6 +103,9 @@ func (b *timedBody) finish(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(b, maxLeftover))
 	}
 	if b.done != io.EOF {
+		if b.done == nil {
+			b.done = http.ErrBodyReadAfterClose // 返事のあとや 2 回目の始末で読もうとしても、もう待たない
+		}
 		// 読み終えなかった。期限をすぐにして、Go がこのあと待たずにつなぎを切るようにする。
 		b.setDeadline(0)
 	}

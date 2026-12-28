@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
+	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testlog"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
@@ -818,7 +819,7 @@ func TestSendSlotMatrix(t *testing.T) {
 			release := make(chan struct{})
 			let := sync.OnceFunc(func() { close(release) })
 			defer let()
-			e.store.BeforePut = func(string) { <-release }
+			e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { <-release } })
 			calls := []*shCall{e.send1(t, e.owner, "png", nil), e.send1(t, e.owner, "png", nil)}
 			e.wantSends(t, min(10, s.used+2))
 			for _, c := range calls {
@@ -845,7 +846,7 @@ func TestSendSlotMatrix(t *testing.T) {
 			if got[429] != denied || got[201] != 2-denied {
 				t.Errorf("結果 = %v、ほしいのは断り %d", got, denied)
 			}
-			e.store.BeforePut = nil
+			e.store.Change(func(m *storage.Memory) { m.BeforePut = nil })
 		})
 		each("u7", "", func(t *testing.T, e shEnv, _ *shCall) {
 			p := e.member(t)
@@ -916,17 +917,17 @@ func TestSendSlotMatrix(t *testing.T) {
 				e.relogin(t)
 			})
 			each("u6", kind, func(t *testing.T, e shEnv, last *shCall) {
-				e.store.BeforePut = func(string) { panic(http.ErrAbortHandler) }
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { panic(http.ErrAbortHandler) } })
 				last.free()
 				last.wait(t, "panic", 0)
-				e.store.BeforePut = nil
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = nil })
 				e.wantSends(t, s.used-1)
 			})
 			each("u14", kind, func(t *testing.T, e shEnv, last *shCall) {
-				e.store.FailPut = true
+				e.store.Change(func(m *storage.Memory) { m.FailPut = true })
 				last.free()
 				last.wait(t, "置き場の失敗", 500)
-				e.store.FailPut = false
+				e.store.Change(func(m *storage.Memory) { m.FailPut = false })
 				e.wantSends(t, s.used-1)
 				if n := e.rows(t) + e.count(t, `SELECT count(*) FROM avatar_uploads WHERE user_id = $1`, e.ownerID); n != 0 {
 					t.Errorf("行が %d つ残った", n)
@@ -934,13 +935,13 @@ func TestSendSlotMatrix(t *testing.T) {
 			})
 			each("u15", kind, func(t *testing.T, e shEnv, last *shCall) {
 				at, release := make(chan struct{}), make(chan struct{})
-				e.store.BeforePut = func(string) { close(at); <-release }
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { close(at); <-release } })
 				last.free()
 				<-at
 				last.cancel()
 				<-last.done
 				e.wantSends(t, s.used) // 画面はあきらめたが、サーバーはまだ終えていない
-				e.store.BeforePut = nil
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = nil })
 				close(release)
 				e.wantSends(t, s.used-1)
 			})
@@ -976,13 +977,13 @@ func TestSendSlotMatrix(t *testing.T) {
 					}
 				}
 				if after {
-					e.store.BeforePut = func(string) { cancel() }
+					e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { cancel() } })
 				} else {
 					cancel()
 				}
 				last.free()
 				last.wait(t, "取り消されたアップロード", 404)
-				e.store.BeforePut = nil
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = nil })
 				e.wantSends(t, s.used-1)
 				if !after {
 					last = e.send1(t, e.owner, "png", nil)
@@ -1040,7 +1041,7 @@ func TestSendSlotKickAndDelete(t *testing.T) {
 					}
 				}
 				if c.after {
-					e.store.BeforePut = func(string) { act() }
+					e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { act() } })
 				} else {
 					act()
 				}
@@ -1135,8 +1136,10 @@ func TestUploadLeavesNoTempFiles(t *testing.T) {
 			{"壊れた画像", broken, func(*shCall) {}, unreadable},
 			{"大きすぎる", tooBig, func(*shCall) {}, 413},
 			{"去った", nil, func(c *shCall) { c.cancel() }, 0},
-			{"置き場の失敗", nil, func(*shCall) { e.store.FailPut = true }, 500},
-			{"panic", nil, func(*shCall) { e.store.BeforePut = func(string) { panic(http.ErrAbortHandler) } }, 0},
+			{"置き場の失敗", nil, func(*shCall) { e.store.Change(func(m *storage.Memory) { m.FailPut = true }) }, 500},
+			{"panic", nil, func(*shCall) {
+				e.store.Change(func(m *storage.Memory) { m.BeforePut = func(string) { panic(http.ErrAbortHandler) } })
+			}, 0},
 		} {
 			call1 := e.send1(t, e.owner, kind, c.data)
 			call1.arrived(t, "アップロード")
@@ -1144,7 +1147,7 @@ func TestUploadLeavesNoTempFiles(t *testing.T) {
 			call1.free()
 			<-call1.done
 			e.noIdle(t)
-			e.store.FailPut, e.store.BeforePut = false, nil
+			e.store.Change(func(m *storage.Memory) { m.FailPut, m.BeforePut = false, nil })
 			if call1.code != c.code {
 				t.Errorf("%s・%s = %d（%s）", kind, c.name, call1.code, call1.body)
 			}

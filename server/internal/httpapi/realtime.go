@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -106,6 +107,15 @@ func (c *wsRawConn) Write(p []byte) (int, error) {
 type hijackKeeper struct {
 	http.ResponseWriter
 	raw *wsRawConn
+	// refused は、切り替えずにふつうの返事で断るとき、番号を書く前に呼ぶ。
+	refused func()
+}
+
+func (k *hijackKeeper) WriteHeader(code int) {
+	if code != http.StatusSwitchingProtocols {
+		k.refused()
+	}
+	k.ResponseWriter.WriteHeader(code)
 }
 
 func (k *hijackKeeper) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -138,7 +148,8 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// 「処理中の呼び出しを待つ」対象から外れる。切り替えたあとに数え始めると、その短い間に止める合図が来たとき、
 	// どちらにも待ってもらえず、番号を書く前にプログラムが終わる。
 	h.hub.Enter()
-	defer h.hub.Leave()
+	leave := sync.OnceFunc(h.hub.Leave)
+	defer leave()
 
 	// 先に、ログインしている人を調べる。札の期限をのばしたときは、「つなぎっぱなしに切り替える」返事に、
 	// 新しい期限の Cookie が一緒に付く（切り替えたあとは、もう Cookie を書けない）。
@@ -158,7 +169,9 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 	// ブラウザは、よそのサイトのページからの頼みにも Cookie を付けることがある。確かめないと、
 	// わなのページが、ログイン中の人の線をつないで、知らせをのぞける。
 	// nil は「書かないときの値を使う」。Origin を広げる設定（OriginPatterns）は、足さない。
-	keeper := &hijackKeeper{ResponseWriter: w}
+	// 断る返事は、書く前に本文の残りを待つことがある（body_wait.go）。切り替えていないので、サーバーの「処理中の呼び出し」に
+	// 数えられている。集まりのほうは先に抜ける。抜けないと、止めるときに、ない線を待って「閉じ終わらない線」と記録する。
+	keeper := &hijackKeeper{ResponseWriter: w, refused: leave}
 	conn, err := websocket.Accept(keeper, r, nil)
 	if err != nil {
 		// 断る返事は、Accept がもう書いている。
