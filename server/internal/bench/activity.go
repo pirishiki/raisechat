@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 )
 
 // ToolAppName は、道具の DB のつなぎの application_name（DB の様子・鍵の見張りで、道具自身のつなぎを除く。V12）。
@@ -17,7 +19,7 @@ const ToolAppName = "raisechat-bench-tool"
 func ToolDBURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+		return "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	// 「host=… dbname=…」の形（キーワード形式）は url.Parse が通してしまい、後ろに ?application_name を付けた壊れた文字になる。
 	// 道具は URL の形だけを使うので、それ以外は黙って壊さずにエラーにする（再レビュー 2 回目の指摘 7）。

@@ -578,6 +578,7 @@ describe('本物の本文と本物のコードを突き合わせる（A-20・Q-3
     // 鍵を持たなくてよいファイルは、理由つきでここに書く。
     const noKeyAllowed: Record<string, string> = {
       'redisconn/redisconn.go': 'つなぐだけの部品（鍵を読み書きしない）',
+      'redisconn/liblog.go': 'Redis の部品が自分で書く知らせの、書き先を替えるだけ（鍵を読み書きしない）',
     }
     const goDir = `${root}server/internal/`
     const users = walk(
