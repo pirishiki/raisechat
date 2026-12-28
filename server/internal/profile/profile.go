@@ -461,7 +461,7 @@ func (s *Service) Upload(ctx context.Context, userID int64, body io.Reader) (Ava
 }
 
 // expectedWhenSuperseded は、次のアバターが来た前のアップロードの失敗が、故障ではない（打ち切られただけ・画像の断り）かを返す。
-// 断りを足したら、ここにも足す（足し忘れると、故障でないのに Error が出る。黙って隠れるほうには倒れない）。
+// 断りを足したら、ここと、返事を決める httpapi の upload の両方に足す（片方だけだと TestRefusalListsMatch が落ちる）。
 func expectedWhenSuperseded(err error) bool {
 	for _, expected := range []error{
 		context.Canceled, errSuperseded,
