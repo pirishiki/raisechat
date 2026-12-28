@@ -409,6 +409,20 @@ describe('画像を大きく見る（S-05「画像を大きく見る」）', () 
     expect(document.activeElement).toBe(rows()[0])
   })
 
+  it('[V21d] 開いている間に、会話でただ 1 つのメッセージが消されて 0 件になったら、閉じて、フォーカスは入力欄へ（枠は Tab の止まり場所でないため。F-13・L-170）', async () => {
+    const user = userEvent.setup()
+    const aw = await open([amk(1, [A])])
+    await connect()
+    await openViewer(user, 'a.png')
+
+    aw.w.deleteExt(1)
+    push(changedNotice(aw.w.lastChange))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await settle(100)
+    expect(screen.queryByRole('list', { name: 'メッセージの一覧' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus()
+  })
+
   it('[V21] 開いている間に、そのメッセージが消されたら、閉じる。フォーカスは、次のメッセージ（F-13「押したものが消えるとき」と同じ順）へ', async () => {
     const user = userEvent.setup()
     const aw = await open([amk(1, [A]), amk(2, [], { body: '次のメッセージ' })])

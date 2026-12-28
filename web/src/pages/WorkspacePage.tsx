@@ -781,7 +781,7 @@ function WorkspaceView({
   // 枠と入力欄は会話の列（MessagePane）の中にあるので、会話の列の中から探す。
   function focusConversationInOrder() {
     const main = mainRef.current
-    const frame = main?.querySelector<HTMLElement>('.ws-messages[tabindex]') ?? null
+    const frame = main?.querySelector<HTMLElement>('.ws-messages[tabindex="0"]') ?? null
     const input = main?.querySelector<HTMLElement>('.composer textarea') ?? null
     const target = [frame, input].find((el) => el !== null && el.isConnected && el.closest('[hidden]') === null)
     if (target !== undefined && target !== null) {
@@ -1145,9 +1145,11 @@ function WorkspaceView({
     [navigate, workspaceId, liveSpot, closeOnce, stepBack],
   )
   // 閉じたあとのフォーカス（F-14「押したものが消えるとき」）：押したボタン → 本流のメッセージの枠 → 入力欄 → 会話の名前。
-  // 0 件のメッセージの枠は Tab の止まり場所でない（tabindex がない）ので、次の行き先へ。
+  // 読むもののない枠（0 件・読み込み中など）は Tab の止まり場所でない（tabindex が -1）ので、次の行き先へ。
   // 前の描画で出していたスレッド（「閉じる」を押さずに閉じたことに気づくため）。
   const shownThreadRef = useRef<number | null>(null)
+  // そのスレッドのあった会話（ほかの会話へ移って閉じたのかを見分けるため）。
+  const shownThreadConvRef = useRef<number | null>(null)
   // 最後にフォーカスのあったもの（消えたことに気づくため。下の「場所が替わって…」と、スレッドを閉じたときの処理が読む）。
   const lastFocusRef = useRef<Element | null>(null)
   // 画面を出すのと同じ瞬間に聞き始める（出た直後に入ったフォーカスを聞き逃さない）。
@@ -1337,6 +1339,8 @@ function WorkspaceView({
   useLayoutEffect(() => {
     const wasOpen = shownThreadRef.current
     shownThreadRef.current = threadId
+    const wasConv = shownThreadConvRef.current
+    shownThreadConvRef.current = conversationId
     if (threadId !== null) {
       return
     }
@@ -1349,6 +1353,11 @@ function WorkspaceView({
     }
     if (target === null && wasOpen !== null && refocusMovedNotice()) {
       // 知らせの文にフォーカスがあるまま、スレッドの画面ごと閉じた（上の refocusMovedNotice が、同じ知らせの今見える枠へ移した）。
+      openerRef.current = null
+      return
+    }
+    if (target === null && wasOpen !== null && wasConv !== conversationId) {
+      // ほかの会話へ移った（L-170）。スレッドを閉じたのではないので、行き先は下の「場所が替わって…」（会話の名前）に任せる。
       openerRef.current = null
       return
     }
@@ -1376,7 +1385,7 @@ function WorkspaceView({
         : // 「スレッドで返信」は、指の画面では「…」のメニューの中にあるので、「…」へ戻す（4.10）。
           (root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="${target.from}"]`) ??
           root?.querySelector<HTMLElement>(`[data-msg-id="${target.messageId}"] [data-action="more"]`))
-    const region = root?.querySelector<HTMLElement>('.ws-messages[tabindex]')
+    const region = root?.querySelector<HTMLElement>('.ws-messages[tabindex="0"]')
     const input = root?.querySelector<HTMLElement>('.composer textarea')
     const next = button ?? region ?? input ?? mainHeadingRef.current ?? root
     focusAndReveal(next)

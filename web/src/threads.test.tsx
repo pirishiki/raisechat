@@ -96,7 +96,7 @@ import {
 //                     | 親が「削除されました」（返信あり）| 送れる                                                                | DEL-7
 // 返信を直す・消す     | 自分／他人／オーナー            | 操作の出る人は本流と同じ                                               | RE-1
 //                     | 保存・キャンセル・Esc            | 「（編集済み）」。親の数は変わらない。フォーカスは「編集」               | RE-2, RE-3
-//                     | 削除                            | 確かめ→消える。親の数が減る。フォーカス＝次／入力欄                      | RE-4, RE-5
+//                     | 削除                            | 確かめ→消える。親の数が減る。フォーカス＝次／スレッドの枠                | RE-4, RE-5
 //                     | 本流とスレッドで編集               | それぞれ 1 つずつ                                                   | RE-6
 //                     | 編集中・確かめの窓の中の Esc    | 窓・欄だけが閉じ、列は開いたまま                                        | CLS-7
 //                     | マークダウン                    | 本流と同じに読む                                                        | RE-7
@@ -1306,7 +1306,7 @@ describe('RE：返信の編集・削除・マークダウン', () => {
     await waitFor(() => expect(replyRowWith('返信1002').contains(document.activeElement)).toBe(true))
   })
 
-  it('RE-5 最後の 1 件の返信を消したら、フォーカスは返信の入力欄へ。親の「返信 〇〇 件」は消える', async () => {
+  it('RE-5 最後の 1 件の返信を消したら、フォーカスはスレッドの枠へ（親の文が残るため。Q-756）。親の「返信 〇〇 件」は消える', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: [...trange(1, 3), rep(1001, 2, { user: taroUser })], path: '/w/3/c/7?thread=2' })
     await connect()
@@ -1318,10 +1318,24 @@ describe('RE：返信の編集・削除・マークダウン', () => {
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '削除する' }))
 
     await expectReplies([])
-    await waitFor(() => expect(replyBox()).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('region', { name: 'スレッドのメッセージ' })).toHaveFocus())
     push(noticeOf(w))
     await waitFor(() => expect(within(mainRowWith('本文2')).queryByRole('button', { name: /返信 \d+ 件/ })).not.toBeInTheDocument())
     expect(mainRowWith('本文2')).not.toHaveTextContent('最後の返信')
+  })
+
+  it('RE-5b 返信が 0 件のスレッドで、見つからないの文の「閉じる」を押したら、フォーカスはスレッドの枠へ（親の文が残るため。F-19・Q-756）', async () => {
+    const user = userEvent.setup()
+    await open({ messages: trange(1, 3), path: '/w/3/c/7?thread=2&thread_at=9999' })
+    const col = await findThreadColumn()
+
+    const notice = await waitFor(() => {
+      const el = col.querySelector<HTMLElement>('.jump-missing')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    await user.click(within(notice).getByRole('button', { name: '閉じる' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'スレッドのメッセージ' })).toHaveFocus())
   })
 
   it('RE-6 編集を始められるのは、本流とスレッドの列で 1 つずつ：本流で編集中でも、列の返信は編集できる。列の中で 2 つ目を始めようとすると「編集中の文があります。…」', async () => {
