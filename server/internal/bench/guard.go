@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 )
 
 // benchSuffix は、測る道具がつないでよい DB の名前の終わり（Q-381）。
@@ -45,7 +47,7 @@ func CheckName(databaseURL string) error {
 func dbName(databaseURL string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return "", fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+		return "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	// postgres:// の形でなければ、道の読み方が変わるので断る（キーと値を並べる形などは使わない）。
 	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
@@ -75,7 +77,7 @@ func dbName(databaseURL string) (string, error) {
 	// つなぐときと同じ読み方でも名前を取り、道の名前と同じかを確かめる（読み方のちがいで別の DB へ行かないように）。
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return "", fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+		return "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	if cfg.ConnConfig.Database != name {
 		return "", fmt.Errorf("DB の名前の読み方が合いません（道は %q、つなぐ先は %q）", name, cfg.ConnConfig.Database)
@@ -90,7 +92,7 @@ func CheckContainers(databaseURL, redisURL string) error {
 	} {
 		u, err := url.Parse(c.raw)
 		if err != nil {
-			return fmt.Errorf("%s のつなぎ先を読めません: %w", c.what, err)
+			return fmt.Errorf("%s のつなぎ先を読めません（秘密をふくむので、値は出しません）", c.what)
 		}
 		host, port, err := net.SplitHostPort(u.Host)
 		if err != nil {

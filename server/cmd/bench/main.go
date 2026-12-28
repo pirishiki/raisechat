@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pirishiki/raisechat/server/internal/bench"
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 	"github.com/pirishiki/raisechat/server/internal/db"
 )
 
@@ -296,7 +297,7 @@ func recreate(ctx context.Context, dbURL string) error {
 	}
 	u, err := url.Parse(dbURL)
 	if err != nil {
-		return err
+		return connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	name := strings.TrimPrefix(u.Path, "/")
 	// つなぎは製品と同じ入り口（db.Open）で作る。テストの見張り（sqlwatch・Q-273）を付ける決まりの検査
@@ -516,11 +517,11 @@ const hourlyCleanup = time.Hour
 func hosts(dbURL, redisURL string) (string, string, error) {
 	d, err := url.Parse(dbURL)
 	if err != nil {
-		return "", "", err
+		return "", "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	r, err := url.Parse(redisURL)
 	if err != nil {
-		return "", "", err
+		return "", "", connurl.Unreadable("REDIS_URL", "redis://利用者:パスワード@場所:ポート/番号")
 	}
 	if _, _, err := net.SplitHostPort(d.Host); err != nil {
 		return "", "", errors.New("DB のつなぎ先には、ポートの番号まで書いてください")

@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 )
 
 // ServerOptions は、子のサーバーの起動の設定（DB 設計書の 7.1）。
@@ -208,7 +210,7 @@ func BuildServer(ctx context.Context, serverDir, dir string) (string, string, er
 func withPoolConns(databaseURL string, n int) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return "", err
+		return "", connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前")
 	}
 	q := u.Query()
 	q.Set("pool_max_conns", strconv.Itoa(n))

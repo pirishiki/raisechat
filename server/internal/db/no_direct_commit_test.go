@@ -56,6 +56,7 @@ var (
 		{"internal/auth/service.go", "Service.Cleanup", 1, "期限の切れた札を消す定期的な片づけ。呼び出しではなく、切られても次の回に消す"},
 		{"internal/lockorder/lockorder.go", "Holder.Close", 1, "テストだけが使う、鍵の順を決める道具の部品（L-85）。鍵を持つ tx を戻して、待っている呼び出しを解く。呼び出しではない"},
 		{"internal/lockorder/lockorder.go", "Holder.Commit", 1, "テストだけが使う、鍵の順を決める道具の部品（L-85）。確定の前の確かめ (b) のあとで、鍵を持つ tx を確定する。呼び出しではない"},
+		{"internal/storage/storage.go", "S3.EnsureBucket", 1, "DB の確定ではない。起動の時に置き場の入れ物を作れたかを、もとの期限や止める合図とは別の 2 秒で確かめる（docs/matrix-patrol.md の K7）"},
 		{"internal/message/cleanup.go", "Service.CleanupAvatarUploads", 1, "保存しなかったアバターの定期的な片づけ。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupStuckUploads", 1, "入れ終わらないまま 1 時間たった添付の定期的な片づけ（Q-287）。切られても次の回に消す"},
 		{"internal/message/cleanup.go", "Service.CleanupUnsent", 1, "送らなかった添付の定期的な片づけ。切られても次の回に消す"},
@@ -65,7 +66,10 @@ var (
 	// ② 呼び出しの札を直接見る所のうち、「相手がいなくなったか」の判定ではなく、作業をやめるための流れの判定・
 	// 呼び出しでない処理（起動・止める・片づけ）・サーバーが自分で決めた期限を見る所。
 	ctxErrAllowed = []exempt{
-		{"cmd/server/main.go", "run", 1, "起動と止める合図。呼び出しの札ではない"},
+		{"cmd/server/main.go", "serve", 1, "起動と止める合図。呼び出しの札ではない"},
+		{"cmd/server/main.go", "stoppedEarly", 1, "起動の途中の失敗が、止める合図のあとかを見る。呼び出しの札ではない（docs/matrix-patrol.md の K8）"},
+		{"internal/patrol/patrol.go", "wait", 2, "見回りの、次の声かけまでの待ち。止まる時に切れる札を見る"},
+		{"internal/patrol/patrol.go", "watch.round", 1, "サーバーが止まり始めたあとに返った声かけの結果は、何も書かない（docs/matrix-patrol.md の K5）。呼び出しの札ではない"},
 		{"internal/auth/failures.go", "FailureStore.Shutdown", 1, "止めるときの待ちの期限。呼び出しではない"},
 		{"internal/auth/failures.go", "FailureStore.begin", 1, "札を取る前から終わっていたら頼まずに返す流れの判定（返すエラーで 499 か 503 を決めるのは reqctx）"},
 		{"internal/auth/failures.go", "FailureStore.waitRetry", 4, "札を取り直すまで待つ間に、止める合図・タイマー・札の終わりのどれが来たかで流れを分ける"},

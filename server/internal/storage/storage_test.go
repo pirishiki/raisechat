@@ -40,7 +40,7 @@ func TestS3RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnsureBucket(ctx); err != nil {
+	if _, err := s.EnsureBucket(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var rnd [12]byte

@@ -12,13 +12,19 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 )
 
 // ErrNotFound は、その名前のファイルが置き場にないとき。
 var ErrNotFound = errors.New("置き場にファイルがありません")
+
+// ErrNoBucket は、入れ物（バケット）そのものがないとき。
+var ErrNoBucket = errors.New("置き場に入れ物（バケット）がありません")
 
 // Object は、置き場から読むファイル。途中から読める（動画の Range。Q-179）。
 type Object interface {
@@ -73,8 +79,8 @@ type S3 struct {
 // Open は、置き場へのつなぎを作る（ここでは、まだ通信しない）。
 func Open(cfg Config) (*S3, error) {
 	u, err := url.Parse(cfg.Endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("STORAGE_ENDPOINT %q が読めません（http://〜 か https://〜 にしてください）", cfg.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || connurl.Ambiguous(cfg.Endpoint) {
+		return nil, connurl.Unreadable("STORAGE_ENDPOINT", "http://場所:ポート か https://場所")
 	}
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
@@ -83,24 +89,48 @@ func Open(cfg Config) (*S3, error) {
 		BucketLookup: minio.BucketLookupPath,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("置き場へのつなぎを作れません: %w", err)
+		return nil, connurl.Unreadable("STORAGE_ENDPOINT", "http://場所:ポート か https://場所")
 	}
 	return &S3{client: client, bucket: cfg.Bucket}, nil
 }
 
-// EnsureBucket は、バケット（入れ物）がなければ作る（手元とテスト用。本番は、先に作っておく）。
-func (s *S3) EnsureBucket(ctx context.Context) error {
+// CheckBucket は、置き場が答えて、バケット（入れ物）があるかを確かめる。ないときは ErrNoBucket。
+func (s *S3) CheckBucket(ctx context.Context) error {
 	ok, err := s.client.BucketExists(ctx, s.bucket)
 	if err != nil {
 		return fmt.Errorf("置き場のバケットを確かめられません: %w", err)
 	}
-	if ok {
-		return nil
-	}
-	if err := s.client.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
-		return fmt.Errorf("置き場のバケットを作れません: %w", err)
+	if !ok {
+		return ErrNoBucket
 	}
 	return nil
+}
+
+// recheckWait は、入れ物を作るのに失敗したあと、もう一度あるかを見る時の期限。
+const recheckWait = 2 * time.Second
+
+// EnsureBucket は、バケット（入れ物）がなければ作る（手元とテスト用。本番は、先に作っておく）。
+// なかったので作った時は、created が true。
+func (s *S3) EnsureBucket(ctx context.Context) (created bool, err error) {
+	if err := s.CheckBucket(ctx); !errors.Is(err, ErrNoBucket) {
+		return false, err
+	}
+	if err := s.client.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+		// ほかのサーバーと同時に作った・作った返事だけが失われた時は、「もうある」で失敗する。もう一度見て、あれば成功。
+		// 返事が遅くて期限が切れた時も、止める合図と重なった時も、作れていたかを知るため、もとの札とは別の期限で見る。
+		// ここで見ないと、次からは「ある」としか見えず、作ったこと（前のファイルがなくなったこと）が、どこにも残らない。
+		again, cancel := context.WithTimeout(context.WithoutCancel(ctx), recheckWait)
+		defer cancel()
+		seen := s.CheckBucket(again)
+		if seen == nil {
+			return true, nil
+		}
+		if !errors.Is(seen, ErrNoBucket) {
+			return false, fmt.Errorf("置き場にバケットがなかったので作りましたが、できたかを確かめられません: %w", err)
+		}
+		return false, fmt.Errorf("置き場のバケットを作れません: %w", err)
+	}
+	return true, nil
 }
 
 // Put は Store の Put。

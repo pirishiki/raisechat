@@ -11,6 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/pirishiki/raisechat/server/internal/auth"
 	"github.com/pirishiki/raisechat/server/internal/channel"
 	"github.com/pirishiki/raisechat/server/internal/config"
@@ -18,6 +21,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/httpapi"
 	"github.com/pirishiki/raisechat/server/internal/invite"
 	"github.com/pirishiki/raisechat/server/internal/message"
+	"github.com/pirishiki/raisechat/server/internal/patrol"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/redisconn"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
@@ -39,15 +43,14 @@ const (
 	cleanupWait = 25 * time.Second
 )
 
-// 起動のときに待つ長さ（届かなくても起動は続けるので、長く待たない）。main_test.go が数を確かめる（要件定義書の Q-274）。
-const (
-	// Redis が返事をするかを、起動のときに 1 回確かめる長さ。
-	redisPingWait = 5 * time.Second
-	// 置き場の入れ物（バケット）を確かめる・作る長さ。
-	bucketCheckWait = 10 * time.Second
-	// 呼び出しの頭（ヘッダー）を読み終えるまでの長さ（ゆっくり送り続けて接続をふさぐ相手を切る）。
-	readHeaderWait = 10 * time.Second
-)
+// readHeaderWait は、呼び出しの頭（ヘッダー）を読み終えるまでの長さ（ゆっくり送り続けて接続をふさぐ相手を切る）。
+const readHeaderWait = 10 * time.Second
+
+// patrolEvery は、見回りの声かけの間（docs/matrix-patrol.md の K2）。
+type patrolEvery struct{ db, redis, storage time.Duration }
+
+// 置き場だけ長いのは、公開先の無料の枠（頼みの回数）を使いすぎないため。main_test.go が数を確かめる。
+var defaultPatrolEvery = patrolEvery{db: time.Minute, redis: time.Minute, storage: 5 * time.Minute}
 
 // handlerOptions は、読んだ設定のうち、受け口に渡すもの。
 func handlerOptions(cfg config.Config) httpapi.Options {
@@ -70,17 +73,75 @@ func run() error {
 	// Ctrl+C や、止める合図（SIGTERM）が来たら ctx が終わる。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// 1 回目の合図が来たら、受け取るのをやめる。起動の途中でも、止まるのを待っている間（最大 25 秒ほど）でも、
+	// もう一度 Ctrl+C を押したら、待たずにすぐ止められるようにする（受け取ったままだと、2 回目は何も起きない）。
+	context.AfterFunc(ctx, stop)
+	return serve(ctx, cfg, defaultPatrolEvery)
+}
 
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
+// stoppedEarly は、起動の途中（DB につなぐ・表を直す）の失敗を見る。止める合図が来ていれば、止めたための失敗とみなし、
+// Info を書いて nil を返す（故障として書かない）。失敗の種類では見分けない：表を直す確定の直前で切られると、
+// 「打ち切られた」の印が付かないため。見るのは合図の札だけ。
+func stoppedEarly(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
 		return err
 	}
-	defer pool.Close()
+	slog.Info("起動の途中で、止める合図を受けました", "error", err)
+	return nil
+}
+
+// patrolTargets は、見回りの相手 3 つ。
+func patrolTargets(pool *pgxpool.Pool, rdb *redis.Client, store *storage.S3, every patrolEvery) []patrol.Target {
+	return []patrol.Target{
+		{
+			Down:  "DB から返事がありません。戻るまで、ほとんどの操作ができません",
+			Up:    "DB が戻りました",
+			Every: every.db,
+			Check: pool.Ping,
+			// 接続が全部使用中で答えられないのか、DB が止まったのかを、あとから見分けるため。
+			Detail: func() []any {
+				s := pool.Stat()
+				return []any{"conns_in_use", s.AcquiredConns(), "conns_max", s.MaxConns()}
+			},
+		},
+		{
+			Down:  "Redis に届きません。届くようになるまで、新しいログインはできません",
+			Up:    "Redis が戻りました",
+			Every: every.redis,
+			Check: func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
+		},
+		{
+			Down:  "置き場を使えません。使えるようになるまで、アップロードと添付の表示はできません。置き場が動いているのに続くなら、入れ物（バケット）がありません。サーバーを起動し直すと作ります",
+			Up:    "置き場が戻りました",
+			Every: every.storage,
+			Check: store.CheckBucket,
+			// 入れ物を作るのは、起動の時だけ。動いている間に消えた入れ物を黙って作り直すと、
+			// ファイルが全部なくなったことを隠してしまう。
+			First: func(ctx context.Context) error {
+				created, err := store.EnsureBucket(ctx)
+				if created {
+					// 起きたことなので、止める合図と重なっても書く。
+					reqctx.LogFailure(context.Background(), slog.LevelWarn, "置き場に入れ物（バケット）がなかったので、作りました。はじめての起動でなければ、前のファイルがなくなっています", nil)
+				}
+				return err
+			},
+		},
+	}
+}
+
+// serve は、サーバーを動かし、ctx（止める合図）が切れたら止める。
+func serve(ctx context.Context, cfg config.Config, every patrolEvery) error {
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return stoppedEarly(ctx, err)
+	}
+	// まだ終わらない呼び出しが残っていれば、ここで切れる（途中の書きこみは、DB が取り消す）。
+	defer db.CloseWithin(pool.Close, db.CloseWait)
 
 	// 表を作る・直す作業は、呼び出しを受け始める前に終わらせる。
 	// 失敗したら起動しない（表が古いまま動いて、あとで分かりにくいエラーになるのを防ぐ）。
 	if err := db.Migrate(ctx, pool); err != nil {
-		return err
+		return stoppedEarly(ctx, err)
 	}
 
 	// Redis（ログインを間違えた回数の置き場）。つなぎ先が読めない形なら、起動しない。
@@ -89,21 +150,12 @@ func run() error {
 		return err
 	}
 	defer func() { _ = rdb.Close() }()
-	// 起動のときに 1 回、返事をするかを確かめる。返事がなくても起動は続ける（機能定義書の F-02「Redis に届かなくても変わらないもの」）。
-	// 止めてしまうと、Redis が落ちている間はサーバーも立ち上がらず、ログイン済みの人まで使えなくなる。
-	pingCtx, cancelPing := context.WithTimeout(ctx, redisPingWait)
-	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		reqctx.LogFailure(context.Background(), slog.LevelWarn, "Redis に届きません。届くようになるまで、新しいログインはできません", err)
-	}
-	cancelPing()
 
 	failures := auth.NewFailureStore(rdb, auth.DefaultRedisPrefix)
 	authService, err := auth.NewService(pool, failures, auth.DefaultHashParams, time.Now)
 	if err != nil {
 		return err
 	}
-	// 期限の切れた札の片づけ（DB 設計書の sessions）を、後ろで動かす。ctx が終わると止まる。
-	go authService.RunCleanupLoop(ctx)
 
 	// 画像・動画の置き場（F-16。Q-180）。設定がなければ起動しない（間違った置き場に黙ってつながらない）。
 	storageCfg, err := storage.ConfigFromEnv()
@@ -114,12 +166,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// 入れ物（バケット）がなければ作る。置き場が止まっていても起動は続ける（アップロードと見るだけが失敗する。Redis と同じ考え方）。
-	bucketCtx, cancelBucket := context.WithTimeout(ctx, bucketCheckWait)
-	if err := store.EnsureBucket(bucketCtx); err != nil {
-		reqctx.LogFailure(context.Background(), slog.LevelWarn, "置き場に届きません。届くようになるまで、アップロードと添付の表示はできません", err)
-	}
-	cancelBucket()
+
+	// DB・Redis・置き場の見回り（docs/matrix-patrol.md）。1 回目は、待ち受けを始める前に終わらせる。どれが止まっていても
+	// 起動は続ける（機能定義書の F-02「Redis に届かなくても変わらないもの」）。止めてしまうと、Redis が落ちている間は
+	// サーバーも立ち上がらず、ログイン済みの人まで使えなくなる。
+	// 見回りの札は、上の Redis・DB の接続を閉じる defer よりあとに用意する（defer は逆の順に動くので、どの終わり方でも、
+	// 先に見回りが切れる。先に接続を閉じると、「閉じています」が偽の故障として書かれる）。
+	patrolCtx, cancelPatrol := context.WithCancel(ctx)
+	defer cancelPatrol()
+	watcher := patrol.New(patrolTargets(pool, rdb, store, every)...)
+	watcher.First(patrolCtx)
+	go watcher.Run(patrolCtx)
+
+	// 期限の切れた札の片づけ（DB 設計書の sessions）を、後ろで動かす。ctx が終わると止まる。
+	go authService.RunCleanupLoop(ctx)
 	messageService := message.NewService(pool)
 	messageService.SetStore(store)
 	// 添付の片づけ（置き場から消す 1 分ごと・送らなかった添付 1 時間ごと）を、後ろで動かす。ctx が終わると止まる。
@@ -157,9 +217,6 @@ func run() error {
 		// ポートがもう使われている、など。
 		return err
 	case <-ctx.Done():
-		// 合図の受け取りをやめる。止まるのを待っている間（最大 25 秒ほど）に、もう一度 Ctrl+C を押したら、
-		// 待たずにすぐ止められるようにする（受け取ったままだと、2 回目は何も起きない）。
-		stop()
 		slog.Info("止める合図を受けました。処理中の呼び出しが終わるのを待ちます")
 	}
 

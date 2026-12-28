@@ -3,10 +3,11 @@
 package redisconn
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 )
 
 // 1 つの命令を待つ長さ。これより返事が遅い Redis は、「届かない」として扱う
@@ -20,8 +21,8 @@ const commandTimeout = 2 * time.Second
 // 切れたつなぎは、次に命令を送ったときに、部品が自分でつなぎ直す。Redis が戻れば、サーバーを立ち上げ直さなくてよい。
 func Open(redisURL string) (*redis.Client, error) {
 	opts, err := redis.ParseURL(redisURL)
-	if err != nil {
-		return nil, fmt.Errorf("Redis のつなぎ先を読めません: %w", err)
+	if err != nil || connurl.Ambiguous(redisURL) {
+		return nil, connurl.Unreadable("REDIS_URL", "redis://利用者:パスワード@場所:ポート/番号（暗号つきは rediss://）")
 	}
 	opts.DialTimeout = commandTimeout
 	opts.ReadTimeout = commandTimeout

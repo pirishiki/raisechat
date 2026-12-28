@@ -33,6 +33,21 @@ const (
 // 見直しの間（見切りは testwait）、テストの対象そのものが時間を扱うもの。
 // 「来ない」を時間で決める・Sleep で起きるのを待つ・見切りを testwait 以外で書く、は許さない。
 var timingAllowed = []timingAllow{
+	// --- cmd/server・patrol（見回り） ---
+	{"cmd/server/patrol_test.go", "TestPatrolTargets", "afterfunc", 1, "わざと待たせる揺らし：声かけが、使用中の接続を待ち始めてから返す（200 ミリ秒）。先に返っても結果は同じ「成功」で、期限の 5 秒より十分に短い"},
+	{"cmd/server/patrol_test.go", "TestServe", "durpass", 10, reasonSooner + "。見回りの声かけの間（本番は 1 分・5 分）を縮める。B10 の 1 つは、閉じ終わらない DB を待つのをすぐやめさせる長さ"},
+	{"cmd/server/patrol_test.go", "waitPatrolGone", "sleep", 1, reasonPollGap + "（見回りの流れが終わるまで）"},
+	{"internal/patrol/patrol_test.go", "TestPatrolFirstOnlyOnce", "durpass", 1, reasonBubble + "。声かけの間を渡す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolRandomOrder", "afterfunc", 1, reasonBubble + "。声かけと声かけの間のどこかで合図を出す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolRandomOrder", "durconv", 1, reasonBubble + "。合図を出す時を、種の決まった乱数で選ぶ"},
+	{"internal/patrol/patrol_test.go", "TestPatrolRandomOrder", "durpass", 1, reasonBubble + "。合図を出す時を渡す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolRows", "durpass", 2, reasonBubble + "。声かけの間を渡す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolRows", "sleep", 1, reasonBubble + "。12 回分の間を進めて、声をかけた回数を数える"},
+	{"internal/patrol/patrol_test.go", "TestPatrolStopWhileWaiting", "afterfunc", 1, reasonBubble + "。待っている途中で合図を出す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolStopWhileWaiting", "durpass", 1, reasonBubble + "。声かけの間を渡す"},
+	{"internal/patrol/patrol_test.go", "TestPatrolStopWhileWaiting", "since", 1, reasonBubble + "。合図からすぐ終わったかを見る"},
+	{"internal/patrol/patrol_test.go", "play", "durpass", 1, reasonBubble + "。声かけの間を渡す"},
+	{"internal/patrol/patrol_test.go", "play", "since", 1, reasonBubble + "。声をかけた時を記録する"},
 	// --- auth ---
 	{"internal/auth/failures_scene_test.go", "deadlineHook.ProcessHook", "until", 1,
 		"Redis への頼みに付いた期限の残りを記録する。頼むまでに遅れると短くなるだけで、長くなることはないので、「決めた長さ以下」の確かめは、混んだ PC でも正しい作りで落ちない（Q-686）"},

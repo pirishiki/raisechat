@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pirishiki/raisechat/server/internal/connurl"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -27,6 +28,12 @@ var migrationFiles embed.FS
 // DefaultMaxConns は、つなぎ先に pool_max_conns がないときの、DB の接続の数（DB 設計書の 5.2・Q-389）。
 // pgx の既定（CPU の数か 4 の大きいほう）に任せると、公開先の機械の CPU の数しだいで本数が変わるため、はっきり決める。
 const DefaultMaxConns = 10
+
+// connectTimeout は、つなぎ先に connect_timeout がないときの、接続を 1 本作るのを待つ長さ（DB の住所が複数あれば、1 つごと）。
+// 起動の時は、つないで 1 回答えるまでの全部を、この長さで切る（Open）。
+// 部品の決まりは 2 分で、答えない DB だと、起動の時に 2 分のあいだ何も書かずに待つ。動いている間も、
+// 答えを待つつなぎかけが裏に残り、接続の数の枠をふさぐ（docs/matrix-patrol.md の K10）。
+const connectTimeout = 10 * time.Second
 
 // HasPoolMaxConns は、つなぎ先に pool_max_conns が「名前として」書いてあるかを返す（DB 設計書の 5.2）。
 // 読んだあとの MaxConns では、書いた 4 と CPU から決まった 4 を見分けられないので、つなぎ先そのものを見る。
@@ -60,15 +67,37 @@ func UseLeaveGrace(cfg *pgxpool.Config) {
 	cfg.ConnConfig.BuildContextWatcherHandler = graceHandler(LeaveGrace)
 }
 
+// CloseWait は、DB の接続を閉じるのを待つ長さ。DB が黙っていると、部品は 20 秒ほど待つ（docs/matrix-patrol.md の K6）。
+const CloseWait = 5 * time.Second
+
+// CloseWithin は、DB の接続を閉じるのを、最大 wait だけ待つ。閉じ終わらない接続は、待たずに置いていく。
+// サーバーでは、pool.Close を直接呼ばずにこれを使う（close_within_test.go が確かめる）。
+func CloseWithin(closePool func(), wait time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		closePool()
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // Open は DB につなぎ、本当につながるかを 1 回確かめてから返す。
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("DB のつなぎ先を読めません: %w", err)
+	if err != nil || connurl.Ambiguous(databaseURL) {
+		return nil, connurl.Unreadable("DATABASE_URL", "postgres://利用者:パスワード@場所:ポート/名前（pool_max_conns は 1 以上の数、connect_timeout は秒の数）")
 	}
 	// 書いていなければ、既定の本数にする（書いてあれば、0・負・文字は上の ParseConfig がもう断っている）。
 	if !HasPoolMaxConns(databaseURL) {
 		cfg.MaxConns = DefaultMaxConns
+	}
+	if cfg.ConnConfig.ConnectTimeout <= 0 {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
 	}
 	UseLeaveGrace(cfg)
 	// テストのときだけ、メンバーの行・オーナーを部品の外で読み書きする SQL を見張る（Q-273 の②。本番では何も付けない）。
@@ -79,8 +108,12 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	}
 	// pgxpool.NewWithConfig は、つなぎ先の形を見るだけで、まだつながない。
 	// ここで確かめないと、最初の利用者が来たときに初めて失敗が分かる。
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
+	// 期限は、全部を合わせた長さにする。接続を作る期限だけだと、つながるのに問い合わせに答えない DB で、
+	// 何も書かずに待ち続け、住所が複数ある DB では、住所の数だけ延びる。
+	pingCtx, cancel := context.WithTimeout(ctx, cfg.ConnConfig.ConnectTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		CloseWithin(pool.Close, CloseWait)
 		return nil, fmt.Errorf("DB につながりません: %w", err)
 	}
 	return pool, nil
