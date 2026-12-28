@@ -109,6 +109,24 @@ jobs:
             exit 1
           fi
 
+  docs-check:
+    name: 文書のずれの検査
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      # node に付いている部品だけで動く（npm ci は要らない）。何を見るかは、台本の始めに書いてある（Q-771）
+      - name: 検査が、ずれで止まることを確かめる
+        run: node --test .github/scripts/check-docs.test.mjs
+
+      - name: 検査
+        run: node .github/scripts/check-docs.mjs
+
   web-check:
     name: web の検査と組み立て
     runs-on: ubuntu-latest
@@ -172,18 +190,20 @@ jobs:
   # 続けて push して古い回が取り消された時も、古い回のここは赤になる（新しい回の結果を見ればよい）
   web:
     name: web（React）
-    needs: [web-check, web-tests]
+    # 文書の検査もここでまとめる：必須のチェックを増やす（GitHub の設定を変える）ことなく、赤ければマージを止められる
+    needs: [docs-check, web-check, web-tests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 検査とテストの組が、全部成功したか
         env:
+          DOCS_RESULT: ${{ needs.docs-check.result }}
           CHECK_RESULT: ${{ needs.web-check.result }}
           TESTS_RESULT: ${{ needs.web-tests.result }}
         run: |
-          echo "検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
-          if [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
-            echo "::error::成功していない仕事があります。「web の検査と組み立て」と「web のテスト」のうち、赤いものの記録を見てください"
+          echo "文書：$DOCS_RESULT／検査：$CHECK_RESULT／テスト：$TESTS_RESULT"
+          if [ "$DOCS_RESULT" != "success" ] || [ "$CHECK_RESULT" != "success" ] || [ "$TESTS_RESULT" != "success" ]; then
+            echo "::error::成功していない仕事があります。「文書のずれの検査」「web の検査と組み立て」「web のテスト」のうち、赤いものの記録を見てください"
             exit 1
           fi
