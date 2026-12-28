@@ -65,10 +65,15 @@ export function ReactorsDialog({ reactions, onClose, onMoved }: { reactions: Rea
               )
             })}
           </ul>
-          <button type="button" className="secondary" ref={closeRef} onClick={(e) => {
+          <button
+            type="button"
+            className="secondary"
+            ref={closeRef}
+            onClick={(e) => {
               ignoreRepeatedPressAt(e)
               onClose()
-            }}>
+            }}
+          >
             閉じる
           </button>
         </div>

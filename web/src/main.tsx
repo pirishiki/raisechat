@@ -9,6 +9,7 @@ import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { installDragPointer } from './lib/dragPointer.ts'
 import { installEnterRepeatGuard } from './lib/enterRepeat.ts'
+import { installTabStart } from './lib/tabStart.ts'
 import { createAppRouter } from './lib/moveOrder.ts'
 import { installViewportHeight } from './lib/viewportHeight.ts'
 
@@ -25,6 +26,8 @@ installDragPointer()
 
 // 押し続けの Enter で、ボタンを何度も押したことにしない。
 installEnterRepeatGuard()
+// Firefox で、文を押したあとの Tab がページの先頭へ飛ぶのを防ぐ（L-171）。
+installTabStart()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

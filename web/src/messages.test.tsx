@@ -329,7 +329,8 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
 
     const shown = await screen.findByText(text)
     expect(screen.queryByRole('region', { name: '会話のメッセージ' })).not.toBeInTheDocument()
-    expect(shown.closest('.ws-messages')).not.toHaveAttribute('tabindex')
+    // -1 は、Tab で止まらないが、フォーカスは置ける印（枠にいる間に中身がなくなっても、フォーカスが落ちない。L-170）。
+    expect(shown.closest('.ws-messages')).toHaveAttribute('tabindex', '-1')
   })
 
   it('古いものが上、新しいものが下に並ぶ（場面 4）', async () => {

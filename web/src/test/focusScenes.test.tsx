@@ -122,6 +122,9 @@ export const scenes: Scene[] = [
   { scene: '知らせで、フォーカスのある札が結果から外れた', to: '結果の見出し', rule: '画面設計書 S-06「結果を出したあとの変化」', file: 'search.live.test.tsx', test: 'S06-E6 チャンネルが削除された（channels）' },
   { scene: 'ブラウザの「戻る」で検索の画面へ戻った', to: '押した札のリンク', rule: '画面設計書 S-06「戻ったとき」', file: 'search.back.test.tsx', test: 'S06-D6 読み足した分も戻る' },
 
+  // ---- スレッドの列（F-14。会話を移った・閉じた・中身がなくなった時の全部の組み合わせは docs/matrix-focus-move.md）----
+  { scene: 'スレッドの最後の 1 件の返信を消した（親の文は残る）', to: 'スレッドの枠', rule: 'F-14・Q-756', file: 'threads.test.tsx', test: 'RE-5 最後の 1 件の返信を消したら' },
+
   // ---- ログアウト（F-02・Q-68）----
   { scene: 'ログアウトの確かめを開いた', to: '確かめの文', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：確かめが出て、フォーカスが確かめの文にある' },
   { scene: 'ログアウトの確かめを「キャンセル」で閉じた', to: '「ログアウト」', rule: '画面設計書「ログアウトの確かめ」', file: 'logoutClear.test.tsx', test: '場面 2：「キャンセル」で枠が消え' },
