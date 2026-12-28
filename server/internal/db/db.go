@@ -7,8 +7,10 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pirishiki/raisechat/server/internal/sqlwatch"
@@ -40,6 +42,24 @@ func HasPoolMaxConns(databaseURL string) bool {
 	return ok
 }
 
+// LeaveGrace は、呼び出しの札が終わっても（相手が去った・期限が切れた）、DB に頼んだ 1 文の答えを待つ長さ（機能定義書の 2.6）。
+//
+// pgx は、札が終わるとその場で接続を捨てる。短い文の途中で去る人が続くと、接続の作り直しで全員が待たされる。
+// 短い文はこの間に終わるので、接続を使い続けられる。終わらない重い文は、このあと今までどおり接続ごと切る。
+const LeaveGrace = 100 * time.Millisecond
+
+// graceHandler は、札が終わってから grace だけ待って、接続を切る見張りを作る。
+func graceHandler(grace time.Duration) func(*pgconn.PgConn) ctxwatch.Handler {
+	return func(c *pgconn.PgConn) ctxwatch.Handler {
+		return &pgconn.DeadlineContextWatcherHandler{Conn: c.Conn(), DeadlineDelay: grace}
+	}
+}
+
+// UseLeaveGrace は、接続の設定に LeaveGrace を付ける。自分で接続を作るテストも、本番と同じ動きになるようにこれを呼ぶ。
+func UseLeaveGrace(cfg *pgxpool.Config) {
+	cfg.ConnConfig.BuildContextWatcherHandler = graceHandler(LeaveGrace)
+}
+
 // Open は DB につなぎ、本当につながるかを 1 回確かめてから返す。
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
@@ -50,6 +70,7 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	if !HasPoolMaxConns(databaseURL) {
 		cfg.MaxConns = DefaultMaxConns
 	}
+	UseLeaveGrace(cfg)
 	// テストのときだけ、メンバーの行・オーナーを部品の外で読み書きする SQL を見張る（Q-273 の②。本番では何も付けない）。
 	sqlwatch.Attach(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

@@ -469,7 +469,7 @@ async function start(localId: string): Promise<void> {
     return
   }
   if (err.status === 429) {
-    // 短い時間に選びすぎた（機能定義書の 2.6）。待てば通るので、ファイルは外さず、理由と「もう一度」を出す。
+    // 短い時間に選びすぎた・同時に送りすぎた（機能定義書の 2.6）。待てば通るので、ファイルは外さず、理由と「もう一度」を出す。
     updateItem(slotKey, localId, { status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER })
     return
   }

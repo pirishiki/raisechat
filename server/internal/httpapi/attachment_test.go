@@ -1067,7 +1067,7 @@ func TestAttachHTTPDM(t *testing.T) {
 
 // Q-195：ログインしている人への断りは、送られた残りのファイルを読み捨ててから返す
 // （読み切らずに返すと、サーバーがつなぎを切り、ブラウザが返事を読めず「通信の失敗」になる）。
-// ログインしていない人の分は読み捨てない（誰でもサーバーに 100MB 読ませられるようにしない）。
+// ログインしていない人の分は、長さが書いていなければ 256KB まで（誰でもサーバーに 100MB 読ませられるようにしない。body_wait.go）。
 func TestAttachHTTPUploadRefusalDrainsBody(t *testing.T) {
 	e := newAtxEnv(t)
 	m := e.member(t)
@@ -1096,8 +1096,8 @@ func TestAttachHTTPUploadRefusalDrainsBody(t *testing.T) {
 			if c.drain && z.n != 0 {
 				t.Errorf("残り %d バイトを読まずに返した（読み捨てるはず）", z.n)
 			}
-			if !c.drain && z.n != rest {
-				t.Errorf("ログインしていない人の本文を %d バイト読んだ（読まないはず）", rest-z.n)
+			if !c.drain && rest-z.n > maxLeftover {
+				t.Errorf("ログインしていない人の本文を %d バイト読んだ（256KB までのはず）", rest-z.n)
 			}
 		})
 	}

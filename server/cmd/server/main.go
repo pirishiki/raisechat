@@ -133,7 +133,7 @@ func run() error {
 	// つなぎっぱなしの線（WebSocket）の集まり。知らせは、このサーバー 1 台の中で配る（Q-37）。
 	hub := realtime.NewHub()
 	if cfg.UserLimitsOff {
-		reqctx.LogFailure(context.Background(), slog.LevelWarn, "人ごとの操作の回数と線の本数の上限を外して動かします", errors.New("USER_LIMITS=off"))
+		reqctx.LogFailure(context.Background(), slog.LevelWarn, "人ごとの上限（操作の回数・線の本数・同時に進める数）を外して動かします", errors.New("USER_LIMITS=off"))
 	}
 
 	srv := &http.Server{

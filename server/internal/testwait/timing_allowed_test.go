@@ -20,6 +20,9 @@ const (
 	// reasonGiveUpWindow は、見切りの長さを、製品の時間の枠・待ちの上限として渡すもの。
 	reasonGiveUpWindow = "見切り（testwait.GiveUp）を、製品の時間の枠・待ちの上限として渡す。本物の時間では切れない長さで、合否には使わない。打ち切りの場面は、試しの枠の Expire（Q-550）か出来事で作る"
 
+	// reasonBubble は、synctest の中だけで進む時計を使うもの。
+	reasonBubble = "synctest（中だけで進む時計）の中の時間。中の流れが全部止まったときにだけ、決めた分だけ進むので、PC の速さに関係なく、毎回同じ結果になる（ちょうど 30 秒、のような比べ方もできる）"
+
 	// reasonSooner は、製品の定期の動きの間隔を縮めて、早く起こすだけのもの。
 	reasonSooner = "製品の定期の動きの間隔を縮めて、早く起こすだけ。起きるのは見切り（testwait）まで待つので、遅い PC で遅れても落ちない（短い時間の中で成功しないといけない動きはない。L-72 で読んで確かめた）"
 )
@@ -63,7 +66,33 @@ var timingAllowed = []timingAllow{
 	{"internal/userlimit/userlimit_test.go", "TestRandomMix", "durconv", 2, reasonValueOnly + "。手で進める時計を進める長さを、乱数で作る"},
 	{"internal/userlimit/userlimit_test.go", "TestRandomMix", "durpass", 3, reasonValueOnly + "。手で進める時計を進める長さを、乱数で作る・片づけへ渡す"},
 
+	// --- slots ---
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitBigAnswerThenNext", "sleep", 2, reasonBubble},
+	{"internal/profile/gate_test.go", "TestUploadGateDefaultWait", "since", 2, reasonBubble},
+	{"internal/slots/slots_test.go", "TestTurnBusy", "durpass", 1, reasonBubble + "。順番を待つ長さ（製品の 15 秒）を渡す"},
+	{"internal/slots/slots_test.go", "TestTurnBusy", "since", 1, reasonBubble},
+	{"internal/profile/making_test.go", "makingEnv.waiting", "sleep", 1, reasonPollGap},
+
 	// --- httpapi ---
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitClientLeaves", "since", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitClientLeaves", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitDoesNotCountWork", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitDoesNotCutLongWork", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitHijacked", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitNextRequestOnSameConn", "since", 2, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitNextRequestOnSameConn", "sleep", 2, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitRecovers", "sleep", 3, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitShutdown", "since", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitShutdown", "sleep", 2, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "bwConn.drip", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "bwConn.response", "since", 2, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "bwRead", "since", 2, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "bwRun", "sleep", 1, reasonBubble},
+	{"internal/httpapi/body_wait_matrix_test.go", "bwRun", "durpass", 1, reasonBubble + "。本文の残りの時間（製品の 30 秒）を渡す"},
+	{"internal/httpapi/user_slots_matrix_test.go", "TestReadSlotMatrix", "since", 1, "下限だけ：去った読みの枠を、0.1 秒より早く返したら落とす（Q-268 の下限。計り始めは去る前なので、正しい作りがこれより早く返ることはない）。上限では見ない"},
+	{"internal/httpapi/user_slots_matrix_test.go", "TestReadSlotSearchWindowStartsAfterWait", "durpass", 1, "待ちではない。検索の時間の枠の長さを、試しの枠（testwait.NewWindow）へそのまま渡す。合否は、枠を作った回数で決める"},
+	{"internal/httpapi/user_slots_matrix_test.go", "newShEnv", "durpass", 1, "本文の残りの時間を縮める（300 ミリ秒）か、本番のまま（0）。縮めたものは「黙ると切れる」の確かめにだけ使い、切れるのは見切り（testwait）まで待つので、遅い PC でも落ちない"},
+	{"internal/httpapi/user_slots_matrix_test.go", "shUntil", "sleep", 1, reasonPollGap},
 	{"internal/httpapi/user_limits_matrix_test.go", "TestUserLimitRealClock", "sleep", 1, reasonPollGap},
 	{"internal/httpapi/user_limits_matrix_test.go", "ulClock.add", "durpass", 1, reasonValueOnly + "。操作の回数の、手で進める時計そのもの"},
 	{"internal/httpapi/user_limits_matrix_test.go", "ulClock.now", "durconv", 1, reasonValueOnly + "。操作の回数の、手で進める時計そのもの"},
@@ -138,6 +167,8 @@ var timingAllowed = []timingAllow{
 	{"internal/message/unread_walk_test.go", "TestUnreadRows", "durpass", 1, reasonValueOnly + "。送らなかった添付の古さの境目（8 年。自分の分だけを 9 年前にして、ほかのテストの行は消さない）"},
 
 	// --- db・httpapi・reqctx（L-47：呼び出しが途中で打ち切られたときの確定。Q-282・Q-284） ---
+	{"internal/db/leave_grace_test.go", "newGraceEnv", "durpass", 1, "待ちではない。去ったあと答えを待つ長さを、接続の設定へ渡す。短い文は見切り（鍵を放せば必ず終わる）、終わらない文は 1 ナノ秒（鍵を放さないので必ず切れる）にして、PC の速さで合否が変わらないようにする"},
+	{"internal/testconn/testconn_test.go", "TestBreakerHaltsWhenDeadlineComes", "add", 1, "少し先（20 ミリ秒）の期限を作る。見るのは「期限より前に打ち切らない」だけで、遅くなる分には落ちない"},
 	{"internal/db/commit_entry_test.go", "deadlineIsNowPlus", "add", 2,
 		reasonDateValue + "。AfterCommit・KeepGoing の期限が「作る前の時刻＋長さ」以上・「作ったあとの時刻＋長さ」以下かを見る（値を前後の時刻ではさむので、遅い PC でも正しい作りは外れない。Q-268 の TestRunLoop と同じ形）"},
 	{"internal/db/commit_entry_test.go", "shorten", "durpass", 1,
@@ -321,6 +352,7 @@ var timingAllowed = []timingAllow{
 	{"internal/message/details_scene_test.go", "TestDetailsAspects", "durpass", 3, "待ちではない。C5 は、送る前の添付の片づけに渡す「90 年より古いもの」の境目（自分の 20 件だけを 100 年前にする）。C9 の 2 つは、始まる前に必ず切れている枠（1 ナノ秒）で、時間切れの断りを見る（遅い PC でも結果は同じ）"},
 	{"internal/message/details_scene_test.go", "dsAgain", "durpass", 1, reasonGiveUpWindow},
 	{"internal/message/details_scene_test.go", "dsFind", "durpass", 1, reasonGiveUpWindow},
+	{"internal/message/search_leave_grace_test.go", "TestSearchDeadlineAndLeaveDuringStatement", "durpass", 2, reasonGiveUpWindow},
 	{"internal/message/search_deadline_q288_test.go", "TestSearchWindowExpiredAndCallerGoneQ288", "durpass", 2, reasonGiveUpWindow},
 	{"internal/message/search_window_test.go", "TestSearchWindowMakerOncePerCall", "durpass", 2, "in.Timeout がそのまま枠の作り方の口に渡るかを見る値（30 秒。見切りと違う長さにして見分ける）。試しの枠の中の本物の枠で、テストの間に切れない。合否は渡った長さが同じかで決める"},
 	{"internal/message/search_window_test.go", "TestSearchWindowWithoutMakerIsReal", "durpass", 1, reasonGiveUpWindow + "（口がないときに本物の枠になるかを見る）"},

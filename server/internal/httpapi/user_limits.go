@@ -12,7 +12,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/userlimit"
 )
 
-// ログインした人ごとの、操作の回数の上限（機能定義書の「2.6 操作の回数の上限」。L-06・L-07・L-10・L-12・L-35・L-37）。
+// ログインした人ごとの、操作の回数の上限（機能定義書の「2.6 操作の回数と、同時に進める数の上限」。L-06・L-07・L-10・L-12・L-35・L-37）。
 //
 // 数える所は、人の確かめの出口（requireUser）と、ログインなしでも呼べる招待リンクの確かめ（preview）の 2 つだけ。
 // 受け口ごとには書かない：書くと、受け口を足したときに書き忘れる道ができる。
@@ -105,20 +105,24 @@ func (a *authHandlers) takeTurn(w http.ResponseWriter, r *http.Request, user aut
 	if ok {
 		return true
 	}
-	// 断る前に、送られてくる残りの本文を読み捨てる（Q-195 と同じ）。読み切らずに返すと、ブラウザが返事を受け取れず
-	// 「通信の失敗」に見えることがある。受け口が付ける上限より前に断るので、ここで上限を付ける（終わりのない本文を読み続けない）。
-	// 上限まで読んでもまだ多く残っていれば、返事のあとで、Go のサーバー（net/http）がつなぎを切る。
-	limit, ok := drainLimits[kind]
-	if !ok {
-		limit = drainDefault
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, limit))
+	drainBody(r, kind)
 	// 秒は切り上げる。切り捨てると、書いたとおりに待った人が、また断られる。
 	seconds := int(math.Ceil(wait.Seconds()))
 	writeError(w, http.StatusTooManyRequests, errorResponse{
 		Code: codeRateLimited, Message: rateLimitedMessage(seconds), RetryAfterSeconds: seconds,
 	})
 	return false
+}
+
+// drainBody は、断る前に、送られてくる残りの本文を読み捨てる（Q-195 と同じ）。読み切らずに返すと、ブラウザが返事を受け取れず
+// 「通信の失敗」に見えることがある。受け口が付ける上限より前に断るので、ここで上限を付ける（終わりのない本文を読み続けない）。
+// 上限まで読んでもまだ多く残っていれば、読み残しの始末（limitBodyWait）が、読まずにつなぎを切る。
+func drainBody(r *http.Request, kind string) {
+	limit, ok := drainLimits[kind]
+	if !ok {
+		limit = drainDefault
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, limit))
 }
 
 // rateLimitedMessage は、画面に出す文（機能定義書の 2.6）。待つ長さが 1 分をこえるときだけ、分で書く。

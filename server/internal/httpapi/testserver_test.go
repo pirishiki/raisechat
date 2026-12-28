@@ -50,6 +50,7 @@ func newTracedTestPool(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
 	sqlwatch.Attach(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

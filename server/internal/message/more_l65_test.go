@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"reflect"
 	"strings"
 	"sync"
@@ -169,6 +170,7 @@ func l65xCutService(t *testing.T, maxConns int32) (*Service, *l65xCut, *pgxpool.
 	// 製品と同じ見張りも付ける（先に付けた道具は残る。l65TracedService と同じ）。
 	sqlwatch.Attach(cfg)
 	ctx := testwait.Context(t)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package invite_test
 import (
 	"context"
 	"errors"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func lockSvc(t *testing.T) (*invite.Service, string) {
 	app := "invite-lock-" + randHex(t, 6)
 	cfg.ConnConfig.RuntimeParams["application_name"] = app
 	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

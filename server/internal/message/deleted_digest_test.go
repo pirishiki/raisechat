@@ -263,6 +263,7 @@ func TestDeletedDigestMigration00018(t *testing.T) {
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

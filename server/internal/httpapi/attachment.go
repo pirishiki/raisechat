@@ -12,6 +12,7 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
 	"github.com/pirishiki/raisechat/server/internal/reqctx"
+	"github.com/pirishiki/raisechat/server/internal/slots"
 )
 
 // 画像・動画の添付の呼び出し（機能定義書の F-16。Q-178〜Q-190）。
@@ -24,6 +25,7 @@ const (
 	codeTooManyUnsentAttachments = "too_many_unsent_attachments"
 	codeTooManyAttachments       = "too_many_attachments"
 	codeAttachmentUnavailable    = "attachment_unavailable"
+	codeAttachmentUploadBusy     = "attachment_upload_busy"
 )
 
 // 画面に出す文（F-16「断りの文」が本体）。ファイル名の入る文は、画面が名前を入れて出す。
@@ -34,6 +36,7 @@ const (
 	msgTooManyUnsent           = "送っていない添付が多すぎます（30 個まで）。送るか外してから、もう一度選んでください。"
 	msgTooManyAttachments      = "添付は 1 つのメッセージに 10 個までです。"
 	msgAttachmentUnavailable   = "送れなかった添付があります。印の付いた添付を外して、もう一度選んでください。"
+	msgAttachmentUploadBusy    = "混み合っています。少し待ってから、もう一度試してください。"
 	msgUploadFailed            = "アップロードできませんでした。少ししてから、もう一度試してください。"
 )
 
@@ -156,6 +159,9 @@ func (h *attachmentHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{Code: codeAttachmentUnsupported, Message: msgAttachmentUnsupported})
 	case errors.Is(err, message.ErrAttachmentTooManyPixels):
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{Code: codeAttachmentTooManyPixels, Message: msgAttachmentTooManyPixels})
+	case errors.Is(err, slots.ErrBusy):
+		// 画像を確かめる順番が、待っても来なかった。
+		writeError(w, http.StatusServiceUnavailable, errorResponse{Code: codeAttachmentUploadBusy, Message: msgAttachmentUploadBusy})
 	case errors.Is(err, message.ErrTooManyUnsent):
 		writeError(w, http.StatusConflict, errorResponse{Code: codeTooManyUnsentAttachments, Message: msgTooManyUnsent})
 	case errors.Is(err, message.ErrBadAttachmentInput):

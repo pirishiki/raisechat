@@ -2,6 +2,7 @@ package sqlwatch_test
 
 import (
 	"context"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ func TestTracerCatchesForReal(t *testing.T) {
 	}
 	cfg.MaxConns = 1
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -24,7 +24,6 @@ import (
 
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
-	"github.com/pirishiki/raisechat/server/internal/profile"
 	"github.com/pirishiki/raisechat/server/internal/realtime"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
@@ -1681,9 +1680,9 @@ func TestProfileRaceUploads(t *testing.T) {
 		}
 		e.wantNoOrphans(t, "負けたアップロード")
 	})
-	t.Run("受け付け中が 4 つのときは、5 つ目を 503 avatar_upload_busy で断り、空いたらまた受け付ける（Q-233）", func(t *testing.T) {
-		const n = profile.MaxAvatarUploadsInFlight
-		people := make([]prfP, n+2)
+	t.Run("置き場に入れている人が何人いても、次の人を断らない（受け付ける数は絞らない。Q-233 の「4 つまで」をやめた）", func(t *testing.T) {
+		const n = 6
+		people := make([]prfP, n)
 		for i := range people {
 			people[i] = e.person(t)
 		}
@@ -1694,13 +1693,13 @@ func TestProfileRaceUploads(t *testing.T) {
 			<-release
 		}
 		t.Cleanup(func() { e.store.BeforePut = nil })
-		// 4 人のアップロードを、置き場に入れる手前で止める（受け付けの札を 4 つとも持ったまま）。
+		// 6 人のアップロードを、置き場に入れる手前で止める。
 		results := make(chan *httptest.ResponseRecorder, n)
 		for i := 0; i < n; i++ {
 			go func(p prfP) { results <- e.upload(t, p, prfPNG(20, 20)) }(people[i])
 		}
-		// 4 つとも置き場の手前で止まるのを待つ。1 つでも手前で返事をしたら（DB につなげないなど）、
-		// 4 つ目の「着いた」は来ないので、待ち続けずに理由を出して落とす（PC が重いときに、何も言わずに 10 分止まっていた）。
+		// 6 つとも置き場の手前で止まるのを待つ。1 つでも手前で返事をしたら（DB につなげないなど）、
+		// 最後の「着いた」は来ないので、待ち続けずに理由を出して落とす（PC が重いときに、何も言わずに 10 分止まっていた）。
 		// 落とす前に、止めている残りを放して返事を待つ（テストが終わったあとに、裏の流れが t を使わないように）。
 		var releaseOnce sync.Once
 		free := func() { releaseOnce.Do(func() { close(release) }) }
@@ -1729,22 +1728,13 @@ func TestProfileRaceUploads(t *testing.T) {
 				fail("見切り（合否ではない）まで待っても、置き場の手前に着いたのが %d 人です（%d 人のはず）", got, n)
 			}
 		}
-		// 5 人目は、待たずに断る。行もファイルも作らない。
-		busy := e.upload(t, people[n], prfPNG(20, 20))
-		prfWantErr(t, "5 つ目", busy, http.StatusServiceUnavailable, "avatar_upload_busy", "混み合っています。少し待ってから、もう一度選んでください。")
-		if row := e.upRow(t, people[n].id); row.Found {
-			t.Errorf("断ったのに行がある: %+v", row)
-		}
 		free()
 		for i := 0; i < n; i++ {
 			if r := <-results; r.Code != http.StatusCreated {
 				t.Errorf("止めていたアップロード = %d（%s）", r.Code, r.Body.String())
 			}
 		}
-		e.store.BeforePut = nil
-		// 空いたら、また受け付ける。
-		e.mustUpload(t, people[n+1], prfPNG(20, 20))
-		e.wantNoOrphans(t, "混み合い")
+		e.wantNoOrphans(t, "同時に 6 人")
 	})
 	t.Run("次のアップロードが置き場で失敗しても、前の保存前のアバターは残り、保存できる", func(t *testing.T) {
 		p := e.person(t)

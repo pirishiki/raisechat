@@ -98,7 +98,7 @@ func serverEnv(base []string, o ServerOptions, dbURL string) []string {
 		"REDIS_URL="+o.RedisURL,
 		"LISTEN_ADDR="+o.Listen,
 		"COOKIE_SECURE=false",
-		// 測るときは、1 人の札でたくさん打ち、たくさんつなぐ。上限に当たると、断る速さを測ってしまう。
+		// 測るときは、1 人の札でたくさん打ち（同時にも）、たくさんつなぐ。上限に当たると、断る速さを測ってしまう。
 		"USER_LIMITS=off",
 		"GOMAXPROCS="+strconv.Itoa(o.Procs),
 		"STORAGE_ENDPOINT="+BenchStorageEndpoint,

@@ -108,6 +108,7 @@ func openPool(t *testing.T) *pgxpool.Pool {
 	cfg.ConnConfig.Tracer = probeTracer{}
 	sqlwatch.Attach(cfg)
 	ctx := testwait.Context(t)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -227,13 +228,16 @@ func (e env) beginInsert(t *testing.T, ctx context.Context, marker, v string) pg
 
 // ---- 表の定数 ----
 
-// TestWindowDurations は、db.CommitWindow（15 秒）・db.RollbackWindow（5 秒）の値（Q-284）。
+// TestWindowDurations は、db.CommitWindow（15 秒）・db.RollbackWindow（5 秒）・db.LeaveGrace（0.1 秒。Q-742）の値（Q-284）。
 func TestWindowDurations(t *testing.T) {
 	if db.CommitWindow != 15*time.Second {
 		t.Errorf("db.CommitWindow = %v、ほしいのは 15 秒", db.CommitWindow)
 	}
 	if db.RollbackWindow != 5*time.Second {
 		t.Errorf("db.RollbackWindow = %v、ほしいのは 5 秒", db.RollbackWindow)
+	}
+	if db.LeaveGrace != 100*time.Millisecond {
+		t.Errorf("db.LeaveGrace = %v、ほしいのは 0.1 秒", db.LeaveGrace)
 	}
 	// 15 秒は、止めるときに呼び出しを待つ 20 秒より短い（DB 設計書 5.1「15 秒は、止めるときに…」）。
 	if db.CommitWindow >= 20*time.Second {

@@ -114,7 +114,14 @@ func CommitToEnd(ctx context.Context, tx pgx.Tx) error {
 }
 
 // CommitOrStop は、やめてよい確定（打ち切られた札のまま）。読むだけのまとまりなど、使う所に理由を書く。
+//
+// もう打ち切られていたら、確定を送らずに、ここで巻き戻す。打ち切られた札で確定を頼むと、pgx は送らずに失敗し、
+// 開いたままのまとまりを持つ接続を捨てる（あとの Rollback では戻せない）。
 func CommitOrStop(ctx context.Context, tx pgx.Tx) error {
+	if err := ctx.Err(); err != nil {
+		_ = Rollback(ctx, tx)
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

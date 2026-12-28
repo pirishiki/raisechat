@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/pirishiki/raisechat/server/internal/db"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -413,6 +414,7 @@ func openPoolWith(t *testing.T, change func(*pgxpool.Config)) *pgxpool.Pool {
 	// （ping には呼び出し元の打ち切りが届かないので、離れるテストでは、接続をつかんだまま待ちつづける）。
 	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	sqlwatch.Attach(cfg)
+	db.UseLeaveGrace(cfg)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
