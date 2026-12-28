@@ -2,7 +2,6 @@ package message
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -40,7 +39,7 @@ func (s *Service) RefreshSearch(ctx context.Context, userID, workspaceID int64, 
 	sctx, cancel := searchWindow(ctx, in.Timeout, in.WindowForTest)
 	defer cancel()
 	hits, err := s.refreshSearch(sctx, userID, workspaceID, in)
-	if err != nil && !errors.Is(err, ErrNotFound) && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if endedByWindow(sctx, err) {
 		// 枠が切れたのと呼び出し元がやめたのが重なったら、やめた人には打ち切りとして返す（Q-278）。検索の枠の時間切れは
 		// 故障の印ではない（相手がいても記録しない）ので、時間切れのまま返して Error にせず、打ち切り（Canceled）にそろえる（Q-288）。
 		if reqctx.ClientGone(ctx) {

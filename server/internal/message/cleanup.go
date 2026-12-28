@@ -42,6 +42,8 @@ const (
 	// uploadDiscardTimeout は、入れ終わる前に行が消えていたときに、待ち行列に入れ直して置き場から消す長さ。
 	// 止めるときの待ち（20 秒）より長いが、待ち行列に先に入れるので、途中で止められても名前は残る（DB 設計書 5.1）。
 	uploadDiscardTimeout = 30 * time.Second
+	// fileRecheckTimeout は、ファイルがなかったときに、行を読み直す長さ（相手が去っても続ける）。
+	fileRecheckTimeout = 5 * time.Second
 )
 
 // fileDeletionClaim は、取った待ち行列の行（名前と、付けた期限）。

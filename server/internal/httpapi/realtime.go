@@ -315,11 +315,13 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// 乗っ取ったあとは、呼び出しの札ではなく、線が閉じると切れる札（ctx）で相手を見る
 			// （機械の検査の、理由つきの除外）。
-			if ctx.Err() != nil {
-				// 相手が先に切れたので、DB の呼び出しがやめられただけ。記録せずに終わる。
+			gone := ctx.Err() != nil
+			if !gone || !errors.Is(err, context.Canceled) { // 相手が先に切れて、やめられただけなら、記録しない。
+				reqctx.LogFailure(ctx, slog.LevelError, "線の札を確かめられませんでした", err)
+			}
+			if gone {
 				return
 			}
-			reqctx.LogFailure(ctx, slog.LevelError, "線の札を確かめられませんでした", err)
 			closeCode, closeReason = websocket.StatusInternalError, "internal"
 			return
 		}
@@ -417,7 +419,7 @@ func (h *realtimeHandlers) serve(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				// 確かめられなかっただけ。閉じずに、次の回でもう一度確かめる。
 				// 乗っ取ったあとは、線が閉じると切れる札（ctx）で相手を見る（機械の検査の、理由つきの除外）。
-				if ctx.Err() == nil {
+				if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
 					reqctx.LogFailure(ctx, slog.LevelWarn, "線の札を確かめ直せませんでした", err)
 				}
 				continue

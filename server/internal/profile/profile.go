@@ -51,6 +51,8 @@ const (
 	// 入れ終わる前に行が消えていたときに、待ち行列に入れ直して置き場から消す長さ。
 	// 止めるときの待ち（20 秒）より長いが、待ち行列に先に入れるので、途中で止められても名前は残る（DB 設計書 5.1）。
 	uploadDiscardTimeout = 30 * time.Second
+	// ファイルがなかったときに、行を読み直す長さ（相手が去っても続ける）。
+	fileRecheckTimeout = 5 * time.Second
 )
 
 // MaxProfileIDs は、名簿の読み直しで 1 回に聞ける人の数。
@@ -449,13 +451,28 @@ func (s *Service) Upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	up, err := s.upload(ctx, userID, body)
 	// 同じ人の次のアップロードで打ち切られた：途中の片づけ（行・ファイル）は upload の中で済んでいる。
 	if err != nil && errors.Is(context.Cause(ctx), errSuperseded) {
-		if errors.Is(err, tmpfile.ErrDisk) {
-			// 断りは「次が来た」に置きかえるが、一時ファイルの失敗はサーバーの故障なので、記録を残す。
-			reqctx.LogFailure(ctx, slog.LevelError, "打ち切ったアバターのアップロードで、一時ファイルを使えませんでした", err)
+		if !expectedWhenSuperseded(err) {
+			// 答えは「次が来た」に置きかえるが、裏で起きていた故障（DB・置き場・一時ファイル）は記録に残す。
+			reqctx.LogFailure(ctx, slog.LevelError, "次のアバターが来て打ち切ったアップロードが、故障していました", err)
 		}
 		return AvatarUpload{}, ErrUploadUnavailable
 	}
 	return up, err
+}
+
+// expectedWhenSuperseded は、次のアバターが来た前のアップロードの失敗が、故障ではない（打ち切られただけ・画像の断り）かを返す。
+// 断りを足したら、ここにも足す（足し忘れると、故障でないのに Error が出る。黙って隠れるほうには倒れない）。
+func expectedWhenSuperseded(err error) bool {
+	for _, expected := range []error{
+		context.Canceled, errSuperseded,
+		ErrAvatarTooLarge, media.ErrUnsupported, media.ErrTooManyPixels, media.ErrAvatarTooManyPixels,
+		ErrUploadBusy, ErrBadBody, ErrUploadUnavailable,
+	} {
+		if errors.Is(err, expected) {
+			return true
+		}
+	}
+	return false
 }
 
 // upload は、受け付けたあとの Upload の中身（①〜③）。
@@ -481,19 +498,22 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		return AvatarUpload{}, fmt.Errorf("保存前のアバターを入れられません: %w", err)
 	}
 
+	deleteRow := func(ctx context.Context) {
+		if _, err := db.ExecToEnd(ctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id); err != nil {
+			reqctx.LogFailure(ctx, slog.LevelWarn, "使わないアバターの行を消せませんでした。定期の片づけが消します", err, "avatar_upload", id)
+		}
+	}
 	// ここから先で失敗したら、行を消す（置き場の名前は、トリガーで消す待ち行列に入る）。
 	fail := func(cause error) (AvatarUpload, error) {
 		cctx, cancel := db.KeepGoing(ctx, uploadFailCleanupTimeout)
 		defer cancel()
-		_, _ = db.ExecToEnd(cctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id)
+		deleteRow(cctx)
 		return AvatarUpload{}, cause
 	}
 	// ②
 	if err := s.store.Put(ctx, key, bytes.NewReader(out), int64(len(out)), contentType); err != nil {
-		if ctx.Err() != nil {
-			return fail(ctx.Err())
-		}
-		return fail(fmt.Errorf("%w: %v", ErrStorage, err))
+		// 元の失敗を包んだまま返す。去ったことが原因なら打ち切りを含むので、記録されない（機能定義書 2.5）。
+		return fail(fmt.Errorf("%w: %w", ErrStorage, err))
 	}
 	// ③ 1 つのトランザクションで「自分を ready にする」と「本人のほかの行を消す」をする。
 	// users の行の鍵で、同じ人の ③ と保存（Save）を 1 つずつにする（ready の行が 2 つにならない。Q-207）。
@@ -548,7 +568,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	discard := func(cause error) (AvatarUpload, error) {
 		cctx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
-		_, _ = db.ExecToEnd(cctx, s.pool, `DELETE FROM avatar_uploads WHERE id = $1`, id)
+		deleteRow(cctx)
 		_, qErr := db.ExecToEnd(cctx, s.pool,
 			`INSERT INTO file_deletions (object_key) VALUES ($1)
 			 ON CONFLICT (object_key) DO UPDATE SET created_at = clock_timestamp(), locked_until = NULL`, key)
@@ -647,7 +667,7 @@ func (s *Service) OpenUpload(ctx context.Context, userID, uploadID int64) (Image
 	if err != nil {
 		return Image{}, err
 	}
-	return s.open(ctx, img)
+	return s.open(ctx, img, `SELECT EXISTS (SELECT 1 FROM avatar_uploads WHERE id = $1 AND object_key = $2)`, uploadID)
 }
 
 // OpenAvatar は、viewer が見られる人（Q-206）のアバターを開く。見られない・アバターがない＝ErrNotFound。
@@ -663,20 +683,31 @@ func (s *Service) OpenAvatar(ctx context.Context, viewerID, targetID int64) (Ima
 	if err != nil {
 		return Image{}, err
 	}
-	return s.open(ctx, img)
+	return s.open(ctx, img, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND avatar_key = $2)`, targetID)
 }
 
-func (s *Service) open(ctx context.Context, img Image) (Image, error) {
+// open は、置き場から画像を開く。stillUsedSQL は、行 id がまだこの名前（img.Key）を指しているかを返す文。
+func (s *Service) open(ctx context.Context, img Image, stillUsedSQL string, id int64) (Image, error) {
 	if s.store == nil {
 		return Image{}, ErrStorage
 	}
 	obj, err := s.store.Open(ctx, img.Key)
 	if errors.Is(err, storage.ErrNotFound) {
-		// 行はあるのにファイルがない（置き場から消えた直後など）。見られないものと同じに扱う。
+		// 見られないものと同じ返事にする。ただし、行がまだこのファイルを指していれば故障なので、記録に残す
+		// （行を読んだあとで本人が画像を変えた・外しただけなら、書かない）。相手が去っても、最後まで調べる。
+		rctx, cancel := db.KeepGoing(ctx, fileRecheckTimeout)
+		defer cancel()
+		var used bool
+		if qErr := s.pool.QueryRow(rctx, stillUsedSQL, id, img.Key).Scan(&used); qErr != nil {
+			return Image{}, fmt.Errorf("ファイルのないアバターの行を確かめられません: %w", qErr)
+		}
+		if used {
+			reqctx.LogFailure(ctx, slog.LevelError, "アバターの画像のファイルが、置き場にありません", err, "key", img.Key)
+		}
 		return Image{}, ErrNotFound
 	}
 	if err != nil {
-		return Image{}, fmt.Errorf("%w: %v", ErrStorage, err)
+		return Image{}, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
 	img.Object = obj
 	return img, nil
