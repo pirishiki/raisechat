@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { noteFieldFocused, noteFieldLeft } from './lib/insertRange.ts'
 import { setArmMsForTest } from './lib/useArmed.ts'
@@ -16,10 +16,10 @@ function Box({ channel }: { channel: boolean }) {
   const [w, setW] = useState<World>({ people: [], loading: true })
   const [body, setBody] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  set = setW
+  useLayoutEffect(() => { set = setW }, [])
   const suggest = useMentionSuggest({ inputRef, body, onInsert: setBody, people: w.people, loading: w.loading, allowChannel: channel, disabled: w.locked })
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (suggest.onKeyDown(e)) return; if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) sent++ } if (e.key === 'Escape') escaped++ }
-  return <div>{suggest.list}<textarea ref={inputRef} aria-label="欄" value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={onKeyDown} onFocus={(e) => noteFieldFocused(e.currentTarget, suggest.onEnter)} onBlur={(e) => { noteFieldLeft(e.currentTarget); suggest.close() }} {...suggest.inputProps} /></div>
+  return <div>{suggest.list}<textarea ref={inputRef} aria-label="欄" value={body} onChange={(e) => { suggest.onType(); setBody(e.target.value) }} onKeyDown={onKeyDown} onFocus={(e) => noteFieldFocused(e.currentTarget, suggest.onEnter)} onBlur={(e) => { noteFieldLeft(e.currentTarget); suggest.close() }} {...suggest.inputProps} /></div>
 }
 function rng(seed: number) { let x = seed * 2654435761 % 4294967296; return (n: number) => { x = (x * 1664525 + 1013904223) % 4294967296; return Math.floor(x / 4294967296 * n) } }
 
@@ -57,8 +57,8 @@ describe('順番を混ぜる', () => {
         else if (ev === '下' || ev === '上') { if (rows().length > 0) justEntered = false; act(() => { fireEvent.keyDown(box, { key: ev === '下' ? 'ArrowDown' : 'ArrowUp' }) }) }
         else if (ev === '待つ') { clock += 600; act(() => { vi.advanceTimersByTime(600) }) }
         else if (ev === '少し待つ') { clock += 200; act(() => { vi.advanceTimersByTime(200) }) }
-        else if (ev === '離れて戻る') { act(() => box.blur()); if (rows().length > 0) bad('離れたのに出ている'); enterField(); if (before.active !== null && names().split(' ').includes(before.active) && active() !== before.active) bad(`離れて戻ったら、選んでいた ${before.active} が ${active()} に替わった`); if (names() === before.names && before.names !== '') { const stay = box.value; if (!fireEvent.keyDown(box, { key: 'Tab' }) || box.value !== stay) bad('戻っただけの Tab で、止まった・書き換わった') } changedAt = rows().length > 0 ? clock : -1e9 }
-        else if (ev === '書き換えられない間に戻る') { const free = now; justEntered = true; act(() => { box.blur(); box.focus(); set({ ...free, locked: true }) }); act(() => { vi.advanceTimersByTime(0) }); if (rows().length > 0) bad('書き換えられないのに、候補が出た'); act(() => set(free)); changedAt = rows().length > 0 ? clock : -1e9 }
+        else if (ev === '離れて戻る') { act(() => box.blur()); if (rows().length > 0) bad('離れたのに出ている'); enterField(); if (before.active !== null && names().split(' ').includes(before.active) && active() !== before.active) bad(`離れて戻ったら、選んでいた ${before.active} が ${active()} に替わった`); if (names() === before.names && before.names !== '') { const stay = box.value; if (!fireEvent.keyDown(box, { key: 'Tab' }) || box.value !== stay) bad('戻っただけの Tab で、止まった・書き換わった') } if (rows().length > 0) changedAt = clock }
+        else if (ev === '書き換えられない間に戻る') { const free = now; justEntered = true; act(() => { box.blur(); box.focus(); set({ ...free, locked: true }) }); act(() => { vi.advanceTimersByTime(0) }); if (rows().length > 0) bad('書き換えられないのに、候補が出た'); act(() => set(free)); if (rows().length > 0) changedAt = clock }
         else if (ev === '押したままの Enter') { act(() => { fireEvent.keyDown(box, { key: 'Enter', repeat: true }) }); if (box.value !== before.value || sent !== before.sent) bad('押したままの Enter で、入った・送った') }
         else if (ev === '読めた') own({ loading: false, people: POOL.slice(0, 3) })
         else if (ev === 'また読む') own({ ...now, loading: true })

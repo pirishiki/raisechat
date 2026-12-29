@@ -94,6 +94,29 @@ export function filterMentionOptions(people: readonly MentionPerson[], query: st
   return options
 }
 
+// 文が before から after に変わったあとも残っている「@」の位置。前と後ろの、変わっていない所にある @ だけを残す
+// （後ろの分は、足した・消した長さだけずれる）。
+function keptStarts(starts: ReadonlySet<number>, before: string, after: string): Set<number> {
+  const short = Math.min(before.length, after.length)
+  let head = 0
+  while (head < short && before[head] === after[head]) {
+    head++
+  }
+  let tail = 0
+  while (tail < short - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) {
+    tail++
+  }
+  const kept = new Set<number>()
+  for (const at of starts) {
+    if (at < head) {
+      kept.add(at)
+    } else if (at >= before.length - tail) {
+      kept.add(at + after.length - before.length)
+    }
+  }
+  return kept
+}
+
 type Options = {
   inputRef: RefObject<HTMLTextAreaElement | null>
   body: string
@@ -114,6 +137,8 @@ type Options = {
 }
 
 export type MentionSuggestControl = {
+  // 人が欄の文を変えたとき（onChange）に、文を書き換える前に呼ぶ。ほかの理由で文が替わった時（送れずに戻った文など）と分けるため。
+  onType: () => void
   // 入力欄のキーを先に受ける。候補の操作に使ったら true（入力欄の Enter で送らない）。
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
   // カーソルが動いたとき（押す・矢印キー・打つ）に呼ぶ。
@@ -142,8 +167,11 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
   const [chosen, setChosen] = useState<OptionKey | null>(null)
   // Esc で閉じた「@」の位置。カーソルがその言葉を出るまで、もう一度は開かない。
   const dismissedRef = useRef<number | null>(null)
-  // 今開いている「@」の位置（新しく開いたかを見分ける）。
-  const openStartRef = useRef<number | null>(null)
+  // もう開いた「@」の位置（新しい @ かを見分ける）。文が変わったら、消されずに残っている @ の分だけ残す。
+  const openedRef = useRef(new Set<number>())
+  // 人が打った（onType）。文を読み直すまで覚える。
+  const typedRef = useRef(false)
+  const bodyRef = useRef(body)
   // 欄に戻っただけで、まだ候補を使っていない（続きを打っていない・上下キーで選んでいない）。
   const justEnteredRef = useRef(false)
   // 決めたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
@@ -157,7 +185,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
   // 付け直し（開発中の自動差しかえなど）で読みがやめられたら、同じ @ でも読み直すように。
   useEffect(
     () => () => {
-      openStartRef.current = null
+      openedRef.current.clear()
     },
     [],
   )
@@ -169,7 +197,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
   }
 
   // カーソルの前の「@言葉」を読み直す。appeared は、打つ・カーソルを動かすのでなく、候補がひとりでに出るとき
-  // （入力欄に戻った・書き換えられるようになった）。
+  // （入力欄に戻った・書き換えられるようになった・送れなかった文が欄に戻った）。
   function readQuery(appeared = false) {
     const input = inputRef.current
     // ひとりでに出すのは、入力欄にいる時だけ（ほかの所を操作している間に、保存が失敗しても出さない）。
@@ -183,7 +211,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
     if (found === null) {
       // 言葉の外へ出た。Esc で閉じた印も外す（次の @ では、また開く）。
       dismissedRef.current = null
-      openStartRef.current = null
+      stopWait()
       setChosen(null)
       setQuery(null)
       return
@@ -194,16 +222,13 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
       return
     }
     dismissedRef.current = null
-    if (openStartRef.current !== found.start) {
-      // 新しく開いた（別の @ に移った）。メンバーを読み直す。
-      openStartRef.current = found.start
+    if (!openedRef.current.has(found.start)) {
+      // 新しい @。メンバーを読み直す。カーソルだけで出て戻った @ では読まない（読めなかった後に、「読んでいます…」をまた出さないため）。
+      openedRef.current.add(found.start)
       onOpenRef.current?.()
     }
-    // 同じ言葉のままなら、「ひとりでに出た」の印を外さない（戻ったすぐあとの 0.5 秒を、カーソルの合図で短くしない）。
-    setQuery((q) => {
-      const same = q?.start === found.start && q.query === found.query
-      return same && (q.appeared || !appeared) ? q : { ...found, appeared }
-    })
+    // 何も変わらない時は、描き直さない（キーを離すたびに呼ばれるため）。
+    setQuery((q) => (q?.start === found.start && q.query === found.query && q.appeared === appeared ? q : { ...found, appeared }))
   }
 
   // 欄に戻った合図は、フォーカスの処理が終わってから届く。その間に書き換えられなくなる・なれることがあるので、いつも今の様子で読む。
@@ -215,22 +240,21 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
     }
   })
 
+  // 文が変わった・書き換えられなくなった・書き換えられるようになったら、読み直す。
   useEffect(() => {
-    justEnteredRef.current = false
-  }, [body])
-
-  // 文が変わったら（打つ・貼る・消す）、読み直す。
-  useEffect(() => {
-    readQuery()
+    const typed = typedRef.current && bodyRef.current !== body
+    typedRef.current = false
+    if (typed) {
+      justEnteredRef.current = false
+    }
+    if (bodyRef.current !== body) {
+      openedRef.current = keptStarts(openedRef.current, bodyRef.current, body)
+      bodyRef.current = body
+    }
+    readQuery(!typed)
     // readQuery は毎回作り直すが、中で読むのは ref と disabled だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [body])
-
-  // 書き換えられなくなったら閉じ、書き換えられるようになったら、また出す。
-  useEffect(() => {
-    readQuery(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disabled])
+  }, [body, disabled])
 
   useLayoutEffect(() => {
     const caret = caretRef.current
@@ -275,29 +299,45 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
   }
 
   // 打っていないのに候補が替わった・消えた（読めた・読めなかった・人が替わった）、打っていないのに候補が出た（欄に戻った・書き換えられるようになった）。そのあと 0.5 秒は、決める・閉じる操作を受けない（Q-774・Q-786）。
-  // 見ていた候補とちがうものを、決めない・送らないように。続きを打つと、すぐ受ける。
+  // 見ていた候補とちがうものを、決めない・送らないように。続きを打つ・言葉の外へ動かすと、すぐ受ける。
+  // 欄を離れて閉じても、待ちは続ける（消えたすぐあとに離れて戻り、Enter で送らないように）。
   const optionsKey = options.map(keyOf).join()
-  const drawnRef = useRef({ word: wordKey, options: optionsKey, appeared: false })
   const appeared = query?.appeared === true
+  const drawnRef = useRef({ word: wordKey, options: optionsKey, appeared: false, open: false })
   const waitingRef = useRef(false)
+  const waitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [waiting, setWaiting] = useState(false)
-  useLayoutEffect(() => {
-    const drawn = drawnRef.current
-    drawnRef.current = { word: wordKey, options: optionsKey, appeared }
-    const ms = armWaitMs()
-    const changed = drawn.word === wordKey && drawn.options !== optionsKey
-    const came = appeared && !drawn.appeared && optionsKey !== ''
-    const wait = wordKey !== null && ms > 0 && (changed || came)
-    waitingRef.current = wait
-    setWaiting(wait)
-    if (!wait) {
-      return
-    }
-    const timer = setTimeout(() => {
+  function stopWait() {
+    clearTimeout(waitTimerRef.current)
+    waitingRef.current = false
+    setWaiting(false)
+  }
+  useEffect(
+    () => () => {
+      clearTimeout(waitTimerRef.current)
       waitingRef.current = false
       setWaiting(false)
-    }, ms)
-    return () => clearTimeout(timer)
+    },
+    [],
+  )
+  useLayoutEffect(() => {
+    const drawn = drawnRef.current
+    if (wordKey === null) {
+      drawnRef.current = { ...drawn, appeared: false, open: false }
+      return
+    }
+    drawnRef.current = { word: wordKey, options: optionsKey, appeared, open: true }
+    const changed = drawn.open && drawn.word === wordKey && drawn.options !== optionsKey
+    const came = appeared && !drawn.appeared && optionsKey !== ''
+    const ms = armWaitMs()
+    if (ms > 0 && (changed || came)) {
+      clearTimeout(waitTimerRef.current)
+      waitingRef.current = true
+      setWaiting(true)
+      waitTimerRef.current = setTimeout(stopWait, ms)
+    } else if (drawn.word !== wordKey) {
+      stopWait()
+    }
   }, [wordKey, optionsKey, appeared])
 
   function choose(option: MentionOption) {
@@ -315,7 +355,6 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
     const word = option.kind === 'channel' ? channelWord : option.person.loginId
     const inserted = `@${word} `
     caretRef.current = query.start + inserted.length
-    openStartRef.current = null
     setQuery(null)
     onInsert(body.slice(0, query.start) + inserted + body.slice(caret))
     focusNoScroll(input)
@@ -471,6 +510,9 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
 
   return {
     onKeyDown,
+    onType: () => {
+      typedRef.current = true
+    },
     onCaretMove: () => readQuery(),
     onEnter: () => enterRef.current(),
     inputProps: {

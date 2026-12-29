@@ -63,7 +63,7 @@ let entering: { input: HTMLTextAreaElement; back: Caret | null; cancel: () => vo
 // 欄の onFocus で呼ぶ。カーソルの場所が決まってから、then を呼ぶ（then の中では、カーソルの場所が信用できる）。
 // WebKit（Safari の中身）は、フォーカスの合図の時にはいつもカーソルを先頭と答え、Tab で入った時は、合図のあとで本当に先頭へ置く
 // （ほかの 2 つは、離れた時の場所のまま。2026-12-29 に実物で測った）。合図の中で動かしても上書きされるので、
-// 合図の処理が全部終わったあと（遅くとも、次のキーを受ける前）に、離れた時の場所へ戻す。
+// 合図の処理が全部終わったあと（遅くとも、次にキーを押す・離す合図を受ける前）に、離れた時の場所へ戻す。
 export function noteFieldFocused(input: HTMLTextAreaElement, then: () => void): void {
   entering?.cancel()
   const byPress = pressed === input
@@ -77,6 +77,7 @@ export function noteFieldFocused(input: HTMLTextAreaElement, then: () => void): 
   const cancel = () => {
     clearTimeout(timer)
     window.removeEventListener('keydown', settle, true)
+    window.removeEventListener('keyup', settle, true)
     entering = null
   }
   const settle = () => {
@@ -92,6 +93,7 @@ export function noteFieldFocused(input: HTMLTextAreaElement, then: () => void): 
   }
   const timer = setTimeout(settle, 0)
   window.addEventListener('keydown', settle, true)
+  window.addEventListener('keyup', settle, true)
   entering = place
 }
 

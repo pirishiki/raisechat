@@ -5093,7 +5093,10 @@ function Composer({
           {...suggest.inputProps}
           rows={1}
           value={body}
-          onChange={onChange}
+          onChange={(e) => {
+            suggest.onType()
+            onChange(e)
+          }}
           onPointerDown={(e) => noteFieldPressed(e.currentTarget)}
           onMouseDown={(e) => noteFieldPressed(e.currentTarget)}
           onFocus={(e) => {

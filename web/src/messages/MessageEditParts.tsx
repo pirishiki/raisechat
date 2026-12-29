@@ -247,7 +247,10 @@ export function EditBox({
           rows={1}
           value={body}
           readOnly={saving}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            suggest.onType()
+            onChange(e.target.value)
+          }}
           onPointerDown={(e) => noteFieldPressed(e.currentTarget)}
           onMouseDown={(e) => noteFieldPressed(e.currentTarget)}
           onFocus={(e) => {
