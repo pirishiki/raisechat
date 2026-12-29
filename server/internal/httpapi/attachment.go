@@ -7,7 +7,6 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
@@ -269,6 +268,5 @@ func (h *attachmentHandlers) file(w http.ResponseWriter, r *http.Request) {
 	}
 	// 名前の最後（拡張子）は、中身の種類に合わせる（Q-194。中身が PNG なのに「a.jpg」で保存させない）。
 	hd.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": media.DownloadName(f.FileName, f.ContentType)}))
-	// ServeContent は、Range（途中から読む）と If-None-Match（変わっていなければ 304）に応える。
-	http.ServeContent(w, r, "", time.Time{}, f.Object)
+	serveObject(w, r, f.Object)
 }

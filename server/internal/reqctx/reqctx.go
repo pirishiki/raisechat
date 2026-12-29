@@ -301,7 +301,8 @@ func (ww *watchWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // ReadFrom は、io.Copy などの流しこみを、元の返事の ReadFrom へそのまま通す（元が持っていなければ Write で写す）。
-// 失敗は、書けなかった印にする（読む側の失敗と書く側の失敗は、元の ReadFrom の中で分けられないため）。
+// 失敗は、読む側（置き場など）なら Error を書き、書く側（相手がいなくなった）なら書けなかった印にする。元の ReadFrom の返す失敗だけでは
+// 分けられないので、読む側の失敗を自分で覚えておく（readSide）。
 func (ww *watchWriter) ReadFrom(src io.Reader) (int64, error) {
 	if ww.hijacked {
 		return 0, http.ErrHijacked
@@ -323,9 +324,10 @@ func (ww *watchWriter) ReadFrom(src io.Reader) (int64, error) {
 		n, err = io.Copy(writerOnly{ww}, rs)
 	}
 	if err != nil {
-		if rs.err != nil && errors.Is(err, rs.err) && !causedByCancel(ww.ctx, err) {
+		if rs.err != nil && !causedByCancel(ww.ctx, rs.err) {
 			// 流している途中で、読む側が失敗した（置き場の故障など）。本当の故障なので Error を書く。
-			LogFailure(ww.ctx, slog.LevelError, "返事を流している途中で、元を読めなくなりました", err)
+			// 最後に読めた分を相手に書けなかった時は、err は書く側の失敗になる。それでも、読む側の失敗を見る（L-176）。
+			LogFailure(ww.ctx, slog.LevelError, "返事を流している途中で、元を読めなくなりました", rs.err)
 		} else {
 			// 書く側の失敗、または相手がいなくなって読みが打ち切られた。どちらも返事を書き終える前に相手が去ったので、
 			// 見張りの Info を 1 つ残す（Error は書かない。機能定義書 2.5）。
