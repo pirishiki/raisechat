@@ -5,6 +5,7 @@ import { isCovered } from './lib/cover.ts'
 import { installEnterRepeatGuard, removeEnterRepeatGuardForTest } from './lib/enterRepeat.ts'
 import { ch, connect, push, settle, type Ch } from './test/editWorld.tsx'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
+import { passTime, pressOn, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { browserBack, browserPush, browserReplace, json, renderApp, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { closeButton, jiroUser, mainItems, mainRowWith, makeThreadWorld, noticeOf, rep, replyRowWith, taroUser, threadColumn, tmk, type ThreadWorld, type TMsg } from './test/threadWorld.tsx'
 
@@ -79,6 +80,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
 })
 afterEach(() => {
+  unwatchPresses()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(navigator, 'clipboard')
@@ -536,20 +538,24 @@ describe('境目', () => {
     expect(menu()).not.toBeNull()
   })
   it('項目を続けて 2 回押した 2 回目は、下のリアクションに当たっても動かない /B2', async () => {
+    watchPresses()
     await enter('S1')
-    pressAt(item('本文をコピー'))
-    pressAt(reaction(mainRowWith('本文2')))
+    await pressOn(item('本文をコピー'), at, 'touch')
+    await pressOn(reaction(mainRowWith('本文2')), at, 'touch')
     await settle()
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(reactCalls).toEqual([])
-    pressAt(reaction(mainRowWith('本文2')))
+    // 0.5 秒を過ぎたら受ける。
+    passTime(501)
+    await pressOn(reaction(mainRowWith('本文2')), at, 'touch')
     await settle()
     expect(reactCalls).toHaveLength(1)
   })
   it('「リアクションした人」を続けて 2 回押しても、窓は開いたまま /B3', async () => {
+    watchPresses()
     await enter('S1')
-    pressAt(item('リアクションした人'))
-    pressAt(document.querySelector('.dialog-backdrop') as Element)
+    await pressOn(item('リアクションした人'), at, 'touch')
+    await pressOn(document.querySelector('.dialog-backdrop') as Element, at, 'touch')
     await settle()
     expect(who()).not.toBeNull()
   })
@@ -997,15 +1003,17 @@ describe('一覧の見直しで足した分', () => {
     expect(writeText).toHaveBeenCalledTimes(1)
   })
   it('「リアクションを付ける」を続けて 2 回押しても、絵文字の部品は開いたまま。そのあとの外の押しでは閉じる /B50', async () => {
+    watchPresses()
     await enter('S1')
-    pressAt(item('リアクションを付ける'))
+    await pressOn(item('リアクションを付ける'), at, 'touch')
     await settle()
     expect(picker()).not.toBeNull()
-    pressAt(document.body)
+    await pressOn(document.body, at, 'touch')
     await settle()
     expect(picker()).not.toBeNull()
     await settle(550)
-    pressAt(document.body)
+    passTime(501)
+    await pressOn(document.body, at, 'touch')
     await settle()
     expect(picker()).toBeNull()
   })
@@ -1042,9 +1050,10 @@ describe('一覧の見直しで足した分', () => {
     expect(menu()?.contains(document.activeElement)).toBe(true)
   })
   it.each([['外', '.row-menu-back'], ['窓の「閉じる」', '.reactors button']])('%s を続けて 2 回押した 2 回目は、下のリアクションに当たっても動かない /B53', async (_, press) => {
+    watchPresses()
     await enter(press === '.row-menu-back' ? 'S1' : 'S4')
-    pressAt(document.querySelector(press) as Element)
-    pressAt(reaction(mainRowWith('本文2')))
+    await pressOn(document.querySelector(press) as Element, at, 'touch')
+    await pressOn(reaction(mainRowWith('本文2')), at, 'touch')
     await settle()
     closed()
     expect(reactCalls).toEqual([])

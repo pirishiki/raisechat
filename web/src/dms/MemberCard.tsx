@@ -3,7 +3,7 @@ import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { useFloatBeside } from '../lib/floatBeside.ts'
 import { useCover } from '../lib/cover.ts'
-import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
+import { recountFrom } from '../lib/repeatPress.ts'
 import { startDm } from '../api/dms.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { Avatar } from '../components/Avatar.tsx'
@@ -54,8 +54,8 @@ export function MemberCard({
   const self = person.id === selfId
   const [starting, setStarting] = useState(false)
   const startingRef = useRef(false)
-  // 「メッセージを送る」を押した場所。札が消えたあとの、同じ場所の 2 回目を捨てるため。
-  const pressRef = useRef({ clientX: 0, clientY: 0, detail: 0 })
+  // 「メッセージを送る」を押したか。押したあとに札が（人が閉じたのでなく）消える時、続けて押した 2 回目の 0.5 秒を、消えた時から数え直す（L-189 の K9）。
+  const sentRef = useRef(false)
   const [error, setError] = useState<Failure | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
@@ -72,6 +72,22 @@ export function MemberCard({
     ;(sendRef.current ?? cardRef.current)?.focus({ preventScroll: true })
   }, [])
 
+  // 札が画面から消える時（消え方が何通りあっても、ここ 1 か所）。返事は 0.5 秒より遅いことがあるので、押した時からでは足りない。
+  // 描いたのと同じ瞬間（useLayoutEffect）に呼ぶ：useEffect の片づけは、消えたのが見えたあとになることがある。
+  useLayoutEffect(() => {
+    const button = sendRef.current
+    return () => {
+      if (sentRef.current) {
+        recountFrom(button)
+      }
+    }
+  }, [])
+  // 人が自分で閉じる（外を押した・Esc・Tab）。その操作が新しい 1 回目なので、前の「メッセージを送る」からは数え直さない。
+  const closeByHand = (reason?: 'outside' | 'blur') => {
+    sentRef.current = false
+    onClose(reason)
+  }
+
   // 画面ごと移ったら閉じる（U-05 ④）。残すと、札の「メッセージを送る」が前の画面の操作になる。
   useCloseOnMove(onMoved)
 
@@ -79,10 +95,10 @@ export function MemberCard({
   // 指で長く押した時（mousedown が来ない）は閉じなかった）。開いた名前のボタンは「中」に入れる。
   // 札は重ねて出すので、外に置いた瞬間に閉じる（閉じても行は動かない。Q-753）。
   // 開いている間だけ描かれる：MessagePane は札を開いた行（cardFor）にだけ描く。
-  useClosesOnOutside(true, () => [cardRef.current, anchorRef.current], () => onClose('outside'))
-  const onCloseRef = useRef(onClose)
+  useClosesOnOutside(true, () => [cardRef.current, anchorRef.current], () => closeByHand('outside'))
+  const onCloseRef = useRef(closeByHand)
   useLayoutEffect(() => {
-    onCloseRef.current = onClose
+    onCloseRef.current = closeByHand
   })
   // 札か表示名の上のキー：Esc は札だけを閉じる（外側のスレッドを閉じない）。Tab で外へ出たら閉じる（札の下に隠れた物へ行かない）。
   // フォーカスの動きだけでは閉じない：押したボタンにフォーカスを入れないブラウザー（Safari）で、表示名の 2 回目の押しが開き直しになるため。
@@ -138,6 +154,7 @@ export function MemberCard({
       return
     }
     startingRef.current = true
+    sentRef.current = true
     setStarting(true)
     setError(null)
     const stillHere = takeTicket()
@@ -161,8 +178,6 @@ export function MemberCard({
           onMoved()
           return
         }
-        // 札が消えたすぐあとの 2 回目の押しが、下にある物へ届かないように。
-        ignoreRepeatedPressAt(pressRef.current)
         onStarted(result.data, person)
         return
       }
@@ -226,10 +241,7 @@ export function MemberCard({
           className="primary"
           ref={sendRef}
           aria-disabled={starting}
-          onClick={(e) => {
-            pressRef.current = { clientX: e.clientX, clientY: e.clientY, detail: e.detail }
-            void handleSend()
-          }}
+          onClick={() => void handleSend()}
         >
           {starting ? '開いています…' : 'メッセージを送る'}
         </button>

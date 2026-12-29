@@ -63,13 +63,15 @@ import {
   editAwayKey,
   readMessageDraft,
   rebaseKept,
-  sameLost,
+  lostFramesOf,
   threadLostEditsOf,
   threadParentsWithText,
+  withoutLost,
   writeEditDraft,
   writeMessageDraft,
   type DraftPlace,
   type EditDraft,
+  type LostAt,
   type LostEdit,
 } from '../lib/messageDrafts.ts'
 import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
@@ -2435,10 +2437,10 @@ export function MessagePane({
   }
 
   // 行き場のなくなった文の知らせを「閉じる」。
-  function closeLost(target: LostEdit) {
+  function closeLost(target: LostEdit, at: LostAt) {
     // 閉じるのは、押した枠の文だけ（同じメッセージの、ほかの文の枠は残す）。
-    dismissLostEdit(user.id, place, target)
-    setLostEdits((prev) => prev.filter((l) => !sameLost(l, target)))
+    dismissLostEdit(user.id, place, target, at)
+    setLostEdits((prev) => withoutLost(prev, target, at.nth))
     // 押したボタンは消える。会話の名前へ移す。
     onFocusHeading()
   }
@@ -4320,9 +4322,9 @@ export function MessagePane({
             </p>
           </div>
         )}
-        {lostEdits.map((lost, index) => (
-          // 同じメッセージの枠が 2 つあることがあるので、並びの番号も鍵に入れる。
-          <div key={`lost:${lost.messageId}:${index}`} className="info-box channel-notice">
+        {lostFramesOf(user.id, lostEdits.map((lost) => ({ place, lost }))).map(({ key, lost, at }) => (
+          // key は中身から作る。並びの番号だと、閉じた枠の「閉じる」が次の枠のものに使い回され、2 回押しで 2 つとも消える（L-189）。
+          <div key={key} className="info-box channel-notice">
             {/* tabIndex -1：プログラムからフォーカスを移せる（編集中に消されて、欄が閉じたときの行き先）。 */}
             <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
@@ -4338,14 +4340,14 @@ export function MessagePane({
               )}
               <LeftoverFiles names={lost.fileNames ?? []} />
             </div>
-            <button type="button" className="secondary" onClick={() => closeLost(lost)}>
+            <button type="button" className="secondary" onClick={() => closeLost(lost, at)}>
               閉じる
             </button>
           </div>
         ))}
         {/* 閉じたスレッドに残った文（Q-125）。出し方は、上の枠と同じ。「閉じる」で、そのスレッドの覚えから捨てる。 */}
-        {threadLost.map(({ place: threadPlace, lost }, index) => (
-          <div key={`thread-lost:${threadPlace.parentId}:${lost.messageId}:${index}`} className="info-box channel-notice">
+        {lostFramesOf(user.id, threadLost).map(({ key, place: threadPlace, lost, at }) => (
+          <div key={key} className="info-box channel-notice">
             {/* 上の枠の data-lost-id は付けない（本流の編集の、フォーカスの行き先ではない）。 */}
             <p role="status">
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
@@ -4365,7 +4367,7 @@ export function MessagePane({
               type="button"
               className="secondary"
               onClick={() => {
-                dismissLostEdit(user.id, threadPlace, lost)
+                dismissLostEdit(user.id, threadPlace, lost, at)
                 // 押したボタンは消える。会話の名前へ移す。
                 onFocusHeading()
               }}

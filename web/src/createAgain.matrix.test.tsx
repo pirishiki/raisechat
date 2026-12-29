@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSending } from './lib/sending.ts'
 import { resetTabStore } from './lib/tabStore.ts'
 import { discardPending, hasUnsentMessages, writeMessageDraft } from './lib/messageDrafts.ts'
 import { realArmTime } from './test/armTime.ts'
+import { passTime, pressClick, pressDown, pressOn, pressUp, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { ARM_MS, setArmMsForTest } from './lib/useArmed.ts'
 import { WORKSPACES_CHANGED_EVENT } from './workspaces/changedEvent.ts'
 import { browserBack, browserPush as goTo, currentLocation, json, renderApp, returnToTab, simulateLogoutInOtherTab, stubServer, taro, type Handler } from './test/helpers.tsx'
@@ -1143,84 +1144,65 @@ it('I：「無効にする」を開いたら、前の「作る」の結果の文
   await user.click(await screen.findByRole('button', { name: '無効にする' }))
   expect(screen.queryByText('リンクを作りました。')).toBeNull()
 })
-for (const k of ['W', 'I'] as const) {
-  it(`${k}：「やめる」をすばやく 2 回押しても、2 回目は、上がってきた部品に当たらない`, async () => {
-    // jsdom は場所を持たないので、同じ場所の押しを、別のボタンへ送ってまねる。本物の場所は、ブラウザで見た。
-    const user = userEvent.setup()
-    const s = start(k)
-    await reach(user, s, 'Q')
-    const at = { clientX: 50, clientY: 400, detail: 1 }
-    fireEvent.click(button('やめる') as HTMLElement, at)
-    noQuestion(s)
-    // 押し始めも止める（下の部品へフォーカスを移さない）。
-    expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, { ...at, clientX: 74 })).toBe(false)
-    fireEvent.click(mainButton(s) as HTMLElement, { ...at, clientX: 74, detail: 2 })
-    await settle()
-    expect(s.sent()).toHaveLength(1)
-    // 捨てるのは 1 回だけ。
-    fireEvent.click(mainButton(s) as HTMLElement, at)
-    await waitFor(() => expect(s.sent()).toHaveLength(2))
-    await s.answer(1, again(k, 21))
-    await arm()
-    // 離れた場所（25px から）の押し・キーボードの押しは、すぐでも受ける。同じ場所でも、0.5 秒たったら受ける。
-    for (const [next, wait] of [[{ clientX: 75, clientY: 400, detail: 1 }, 0], [{ clientX: 0, clientY: 0, detail: 0 }, 0], [at, 1]] as const) {
-      const sent = s.sent().length
-      fireEvent.click(button('やめる') as HTMLElement, at)
-      if (wait === 1) {
-        await arm()
-      }
-      if (next.detail === 1) {
-        fireEvent.mouseDown(mainButton(s) as HTMLElement, next)
-      }
-      fireEvent.click(mainButton(s) as HTMLElement, next)
-      await waitFor(() => expect(s.sent()).toHaveLength(sent + 1))
-      await s.answer(sent, again(k, 21))
+// 続けて押した 2 回目を捨てる見張り（lib/repeatPress.ts。決まりは docs/matrix-double-press.md）が、この確かめの「やめる」にも効く。
+// jsdom は場所を持たないので、「やめる」が消えて上がってきたボタンを、同じ場所で押してまねる。本物の場所は、ブラウザで見た。
+const SAME_PLACE = { clientX: 50, clientY: 400 }
+describe('「やめる」を続けて押す', () => {
+  beforeEach(() => watchPresses())
+  afterEach(() => unwatchPresses())
+  for (const k of ['W', 'I'] as const) {
+    it(`${k}：「やめる」をすばやく 2 回押しても、2 回目は、上がってきた部品に当たらない`, async () => {
+      const user = userEvent.setup()
+      const s = start(k)
+      await reach(user, s, 'Q')
+      await pressOn(button('やめる') as HTMLElement, SAME_PLACE)
+      noQuestion(s)
+      // 0.5 秒の間は、何回押しても捨てる（24px までずれても、同じ場所の押し）。
+      await pressOn(mainButton(s) as HTMLElement, { clientX: 74, clientY: 400 })
+      await pressOn(mainButton(s) as HTMLElement, SAME_PLACE)
+      await settle()
+      expect(s.sent()).toHaveLength(1)
+      // 0.5 秒を過ぎたら受ける。
       await arm()
-    }
-  })
-}
-// 続けて押した 2 回目を捨てる見張り：2 回目を押し始めてから離すまでの間に、ほかの出来事がはさまっても、2 回目は下の部品に当たらない。
-const SAME_PLACE = { clientX: 50, clientY: 400, detail: 1 }
-for (const [name, between] of [
-  ['キーボード・読み上げる道具の押し（場所のない click）が来る', async (s: ReturnType<typeof start>) => {
-    // はさまった押しそのものは、受ける（別の部品へ。ここでは、送信の数が変わらないように、画面の外の要素に送る）。
-    const other = document.createElement('button')
-    const heard = vi.fn()
-    other.addEventListener('click', heard)
-    document.body.append(other)
-    fireEvent.click(other, { clientX: 0, clientY: 0, detail: 0 })
-    expect(heard).toHaveBeenCalledTimes(1)
-    other.remove()
-    expect(s.sent()).toHaveLength(1)
-  }],
-  ['0.5 秒を過ぎる（押したまま、少しして離す）', async () => arm()],
-] as const) {
-  it(`2 回押しの見張り：2 回目を押している間に、${name}`, async () => {
+      passTime(501)
+      await pressOn(mainButton(s) as HTMLElement, SAME_PLACE)
+      await waitFor(() => expect(s.sent()).toHaveLength(2))
+      await s.answer(1, again(k, 21))
+      await arm()
+      passTime(501)
+      // 離れた場所（25px から）の押しは、続けて押した 2 回目ではないので、すぐでも受ける。
+      await pressOn(button('やめる') as HTMLElement, SAME_PLACE)
+      await pressOn(mainButton(s) as HTMLElement, { clientX: 75, clientY: 400 })
+      await waitFor(() => expect(s.sent()).toHaveLength(3))
+    })
+  }
+  it('2 回目を押している間に、0.5 秒を過ぎる（押したまま、少しして離す）', async () => {
     const user = userEvent.setup()
     const s = start('W')
     await reach(user, s, 'Q')
-    fireEvent.click(button('やめる') as HTMLElement, SAME_PLACE)
-    expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)).toBe(false)
-    await between(s)
-    fireEvent.click(mainButton(s) as HTMLElement, { ...SAME_PLACE, detail: 2 })
+    await pressOn(button('やめる') as HTMLElement, SAME_PLACE)
+    pressDown(mainButton(s) as HTMLElement, SAME_PLACE)
+    await arm()
+    passTime(501)
+    pressUp(mainButton(s) as HTMLElement, SAME_PLACE)
+    pressClick(mainButton(s) as HTMLElement, SAME_PLACE)
     await settle()
     expect(s.sent()).toHaveLength(1)
-    // 捨てるのは 1 回だけ。次に押したものは受ける。
-    fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)
-    fireEvent.click(mainButton(s) as HTMLElement, SAME_PLACE)
+    await pressOn(mainButton(s) as HTMLElement, SAME_PLACE)
     await waitFor(() => expect(s.sent()).toHaveLength(2))
   })
-}
-it('2 回押しの見張り：2 回目を押し始めて、外へずらして離した（click が来ない）あと、0.5 秒を過ぎてから同じ場所を押したら、受ける', async () => {
-  const user = userEvent.setup()
-  const s = start('W')
-  await reach(user, s, 'Q')
-  fireEvent.click(button('やめる') as HTMLElement, SAME_PLACE)
-  fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)
-  await arm()
-  expect(fireEvent.mouseDown(mainButton(s) as HTMLElement, SAME_PLACE)).toBe(true)
-  fireEvent.click(mainButton(s) as HTMLElement, SAME_PLACE)
-  await waitFor(() => expect(s.sent()).toHaveLength(2))
+  it('2 回目を押し始めて、外へずらして離した（click が来ない）あと、0.5 秒を過ぎてから同じ場所を押したら、受ける', async () => {
+    const user = userEvent.setup()
+    const s = start('W')
+    await reach(user, s, 'Q')
+    await pressOn(button('やめる') as HTMLElement, SAME_PLACE)
+    pressDown(mainButton(s) as HTMLElement, SAME_PLACE)
+    pressUp(document.body, { clientX: 50, clientY: 600 })
+    await arm()
+    passTime(501)
+    await pressOn(mainButton(s) as HTMLElement, SAME_PLACE)
+    await waitFor(() => expect(s.sent()).toHaveLength(2))
+  })
 })
 for (const [name, res, text] of [
   ['I-x32', () => again('I', 22), PAGE.I.notice],

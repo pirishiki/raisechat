@@ -18,6 +18,8 @@ export type PickerCloseReason = 'esc' | 'outside' | 'blur' | 'move'
 // マウスは pointerup のあと、指は click のあとに見る（指で pointerup のあとに戻すと、入力欄なら画面のキーボードが一瞬出る）。
 // 指を動かして離した（click が来ない）ときは、離して 1 秒後に見る。画面のスクロール・引きずりになった（pointercancel）ときは、
 // 指を離した（touchend）・引きずり終わった（dragend）あとに見る。見ないと、フォーカスがどこにもないまま残る（Q-542）。
+// マウスで、引きずりでないのに pointercancel が来るのは、入口の見張り（lib/repeatPress.ts）が押しを途中で捨てて、離した時に送ったもの。
+// 押しはもう終わっていて、離した合図も届かないので、そこで見る。
 // 終わりに気づけなかった（ウィンドウの外で離した、など）ときは、次に押したときに見張りをやめる。
 // refocus は、戻す処理（開いたボタンが消えていたときの行き先も、呼ぶ側が決める）。
 // byGesture は、指（ペン）のスクロール・なぞり・長押しだったとき true。文を打つ欄へ戻すと画面のキーボードが出て一覧を隠すので、
@@ -26,6 +28,7 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
   const startedAt = performance.now()
   const pointerType = (window.event as PointerEvent | null | undefined)?.pointerType
   let byGesture = false
+  let dragging = false
   // 押す操作が終わったあとに見る。押した場所がフォーカスを取っていれば（入力欄・ボタン）、何もしない。
   const check = () => {
     const active = document.activeElement
@@ -44,6 +47,7 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
     document.removeEventListener('click', onClick, true)
     document.removeEventListener('pointercancel', onCancel, true)
     document.removeEventListener('pointerdown', onNextPress, true)
+    document.removeEventListener('dragstart', onDragStart, true)
     endings.forEach((type) => {
       document.removeEventListener(type, onEnd, true)
       pressed.forEach((el) => el.removeEventListener(type, onEnd, true))
@@ -70,6 +74,10 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
   }
   // スクロール・引きずりになった。このあと pointerup・click は来ないので、指・マウスを離すのを待つ。
   function onCancel(e: PointerEvent) {
+    if (e.pointerType === 'mouse' && !dragging) {
+      onEnd()
+      return
+    }
     byGesture = e.pointerType !== 'mouse'
     document.removeEventListener('pointerup', onPointerUp, true)
     document.removeEventListener('click', onClick, true)
@@ -82,6 +90,14 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
   function onEnd() {
     stop()
     window.setTimeout(check, 0)
+  }
+  // 引きずり始めた（pointercancel より先に来る）。終わりは、ここから聞く：Safari では、pointercancel（lib/dragPointer.ts が補う）が
+  // dragend を配っている途中に来るので、それから聞き始めると、もう届かない。
+  function onDragStart() {
+    dragging = true
+    // 外を押して閉じる処理ではない：もう閉じたあとで、引きずり終わるのを待つだけ
+    document.addEventListener('dragend', onEnd, true)
+    pressed.forEach((el) => el.addEventListener('dragend', onEnd, true))
   }
   // 次に押した（同じ操作の 2 本目の指は数えない）。前の押しの見張りは終わり。
   // ただし、指を置いたままマウスで押した時（種類がちがう）は、今度の押しもフォーカスを外すことがあるので、見張りを今度の押しへ移す。
@@ -105,6 +121,7 @@ export function refocusAfterOutsidePress(refocus: (byGesture: boolean) => void):
   document.addEventListener('pointerup', onPointerUp, true)
   document.addEventListener('click', onClick, true)
   document.addEventListener('pointercancel', onCancel, true)
+  document.addEventListener('dragstart', onDragStart, true)
   // 今の押し（pointerdown）を配り終えてから足す（今の押しを「次の押し」と数えない）。
   window.setTimeout(() => {
     if (watching) {

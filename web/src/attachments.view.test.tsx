@@ -83,7 +83,9 @@ describe('メッセージの添付の表示（F-16「表示」「読み上げ」
 
     const video = within(row()).getByLabelText('動画：v.mp4') as HTMLVideoElement
     expect(video.tagName).toBe('VIDEO')
-    expect(video.controls).toBe(true)
+    // 再生などの操作は、動画が出てから 0.5 秒あとに出る（続けて押した 2 回目で再生が始まらないように。L-189 の K11）。
+    expect(video.controls).toBe(false)
+    await waitFor(() => expect(video.controls).toBe(true), { timeout: 2000 })
     expect(video.autoplay).toBe(false)
     expect(video.getAttribute('src')).toContain('/api/attachments/12')
     expect(video.getAttribute('src')).toContain('user=1')

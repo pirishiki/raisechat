@@ -6,6 +6,7 @@ import { openPartCount } from './lib/outsidePress.ts'
 import { insertRange, noteFieldPressed, noteFieldUsed } from './lib/insertRange.ts'
 import { ch, connect, push, settle } from './test/editWorld.tsx'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
+import { pressOn, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { browserBack, currentLocation, browserPush, json, renderApp, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { jiroUser, mainItems, mainRowWith, makeThreadWorld, noticeOf, POST_MSGS, queryThreadColumn, rep, replyRowWith, threadColumn, tmk, type ThreadWorld, type TMsg } from './test/threadWorld.tsx'
 
@@ -45,7 +46,7 @@ beforeEach(() => {
   people = PEOPLE; dmPosts = 0; reacts = 0; dmAnswer = wait
   user = userEvent.setup()
 })
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
+afterEach(() => { unwatchPresses(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
 async function open(thread = true, d: Device = {}, messages?: TMsg[]) {
   installDevice(d)
@@ -205,8 +206,9 @@ const T2: [string, string, (m: M) => Promise<void>, Device?][] = [
   ['E9', '指を外に置いたまま、マウスで外を押す：最初の指で閉じ、押した物は動く', async () => { touch(blank(), 'pointerDown'); await act(async () => {}); gone(); await user.click(reaction(mainRowWith('本文1'))); await settle(); expect(reacts).toBe(1) }],
   ['E12', '候補を続けて 2 回押す：2 回目は下の物に届かない', async (m) => {
     const o = options().at(-1) as HTMLElement, id = idIn(o)
-    await user.pointer({ keys: '[MouseLeft]', target: o, coords: { clientX: 50, clientY: 60 } })
-    await user.pointer({ keys: '[MouseLeft]', target: reaction(mainRowWith('本文1')), coords: { clientX: 50, clientY: 60 } })
+    watchPresses()
+    await pressOn(o, { clientX: 50, clientY: 60 })
+    await pressOn(reaction(mainRowWith('本文1')), { clientX: 50, clientY: 60 })
     await settle(); expect(reacts).toBe(0); text(m, id)
   }],
   ['E13', 'Esc：候補だけ閉じる。続けて打っても開かない', async (m) => { await user.keyboard('{Escape}'); await settle(); gone(); text(m); expect(queryThreadColumn()).not.toBeNull(); await user.keyboard('j'); await settle(); expect(list()).toBeNull(); text(m, 'j') }],
@@ -247,7 +249,7 @@ describe('表 3', () => {
   it('返事待ちに外の入力欄へ打つ → 返事が失敗：離れたあとの知らせに理由が出て、打った文は残る /B17', async () => { await enter('C3'); await user.click(composer()); await user.keyboard('abc'); await act(async () => release(json(500, {}))); await settle(200); expect(screen.getByText(/鈴木 次郎さんとの DM を始められませんでした.+/)).toBeTruthy(); expect(composer().value).toBe('abc') })
   it('返事待ちに元のメッセージが消え、次の札でも送る → 1 つ目の返事が届く：2 つ目は返事待ちのまま、頼みは増えない /B18', async () => { await enter('C3'); const first = release; await change(() => w.deleteExt(3)); await user.click(nameIn(mainRowWith('本文4'))); await settle(); await user.click(send()); await settle(); const n = dmPosts; await act(async () => first(json(500, {}))); await settle(); expect(card()?.textContent).toContain('開いています…'); expect(screen.getByText(/鈴木 次郎さんとの DM を始められませんでした/)).toBeTruthy(); await user.click(send()); await settle(); expect(dmPosts).toBe(n) })
   it('すぐ失敗して、0.5 秒以内に同じ場所を押し直す：もう一度頼む /B19', async () => { await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); dmAnswer = () => Promise.resolve(json(500, {})); const co = { clientX: 40, clientY: 40 }; await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await settle(); await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await settle(); expect(dmPosts).toBe(2) })
-  it('成功して札が消えた 0.5 秒以内に、同じ場所をもう一度押す：下の物に届かない /B20', async () => { await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); const co = { clientX: 40, clientY: 40 }; await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await act(async () => release(json(200, { conversation_id: 8 }))); let hit = 0; document.body.addEventListener('click', () => { hit++ }, { once: true }); await user.pointer({ keys: '[MouseLeft]', target: document.querySelector('.ws-main') as Element, coords: co }); expect(hit).toBe(0) })
+  it('成功して札が消えた 0.5 秒以内に、同じ場所をもう一度押す：下の物に届かない /B20', async () => { watchPresses(); await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); const co = { clientX: 40, clientY: 40 }; await pressOn(send(), co); await act(async () => release(json(200, { conversation_id: 8 }))); let hit = 0; document.body.addEventListener('click', () => { hit++ }, { once: true }); await pressOn(document.querySelector('.ws-main') as Element, co); expect(hit).toBe(0) })
   it('返事待ちに削除の確かめを開く → 返事が成功：窓は残り、移らない /B21', async () => { await enter('C3'); const r = mainRowWith('本文2'); await user.hover(r); await user.click(within(r).getByRole('button', { name: '削除' })); await settle(); await act(async () => release(json(200, { conversation_id: 8 }))); await settle(300); expect(document.body.textContent).toMatch(/削除しますか/); expect(currentLocation()).not.toContain('/c/8') })
   it('返事待ちにほかの会話へ移る → 返事が成功：連れ戻さない /B3', async () => { await enter('C3'); await browserPush('/w/3/c/8'); await settle(150); gone(); await act(async () => release(json(200, { conversation_id: 7 }))); await settle(200); expect(document.querySelector('.ws-main')?.textContent).toContain('random') })
   it('返事待ちに元のメッセージが消される → 次の札は開ける /B4', async () => { await enter('C3'); await change(() => w.deleteExt(3)); gone(); await user.click(nameIn(mainRowWith('本文4'))); await settle(); expect(cards()).toBe(1) })

@@ -3,7 +3,6 @@ import { Menu } from '@base-ui/react/menu'
 import { useCover } from '../lib/cover.ts'
 import { RELEASE_WAIT_MS } from '../lib/outsidePress.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
-import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { useOpenerHiddenRescue } from '../lib/useOpenerHiddenRescue.ts'
 import type { RowMenuHandle } from './rowMenuHandle.ts'
 
@@ -152,7 +151,6 @@ export function RowMenu({
     if (!early) {
       setOpen(false)
     }
-    return !early
   }
   return (
     <Menu.Root
@@ -206,11 +204,7 @@ export function RowMenu({
           // フォーカスを、どこにもない所へ落とさない。
           onMouseDown={(e) => e.preventDefault()}
           // 離し終わってから閉じる。下の物には何も届かない。
-          onClick={(e) => {
-            if (endPress()) {
-              ignoreRepeatedPressAt(e)
-            }
-          }}
+          onClick={endPress}
         />
         <Menu.Positioner className="row-menu-place" anchor={opened?.place} align="end" sideOffset={2} collisionPadding={8}>
           <Menu.Popup
@@ -252,8 +246,6 @@ export function RowMenu({
                   if (event.detail !== 0 && Date.now() - movedAtRef.current < ARM_MS) {
                     return
                   }
-                  // 続けて押した 2 回目が、メニューの下にある物に当たらないように。
-                  ignoreRepeatedPressAt(event)
                   doneRef.current = item.key === 'copy' ? 'copied' : 'chosen'
                   setOpen(false)
                   // 押したその場で動かす（あとで動かすと、ブラウザーが「人が押した」と認めず、コピーを断る・スマホのキーボードを出さないことがある）。

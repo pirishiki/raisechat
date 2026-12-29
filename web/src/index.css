@@ -3442,3 +3442,35 @@ mark.search-hit {
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
+
+/* 入口の見張りが押しを止めた時の知らせ（L-189・Q-806・Q-818。場所は lib/pressNotice.ts）。
+   どの重なり（いちばん手前は、画像を大きく見る幕の 100）よりも手前。押しは下へ通し、文字は選べない。
+   場所の計算ができなかった時は、ここに書いた左上に出る。動きは付けない。 */
+.press-note {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 110;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(18em, calc(100vw - 16px));
+  padding: 8px 12px;
+  /* ふだんは見えない枠。Windows のハイコントラスト（地の色と影が消える）では、枠の線になる。 */
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 文が入るまでは見せない（display: none にすると、読み上げの欄として数えられない）。 */
+.press-note:empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}

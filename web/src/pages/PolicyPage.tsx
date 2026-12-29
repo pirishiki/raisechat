@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, type MouseEvent, type Rea
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useResolvedPath } from 'react-router'
 import privacyText from '../../../docs/privacy-policy.md?raw'
 import termsText from '../../../docs/terms.md?raw'
-import { isPlainLeftClick, isRepeatedClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
+import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
 import { pauseTabWatch } from '../notify/tabWatch.ts'
 import { parsePolicyDoc, type PolicyBlock, type PolicyInline, type PolicyPage as PageName } from '../policy/policyDoc.ts'
 import { BASE_TITLE } from '../unread/context.ts'
@@ -177,9 +177,9 @@ function MoveLink({ to, children }: { to: string; children: ReactNode }) {
       return
     }
     event.preventDefault()
-    // 目次は移ったあとも同じ所にあり、もう片方のページへのリンクは、移った先の同じ所に「戻る」向きのリンクがある。
-    // ダブルクリックの 2 回目は、移った先での 1 回目に見えるので、ここで捨てる（claim() は移る前の 2 回目を止める）。
-    if (isRepeatedClick(event) || !once.claim()) {
+    // claim() は、移る前の 2 回目を止める。もう片方のページへ移ったあとの 2 回目は、作り直された別のリンク（App.tsx の key）に
+    // 当たるので、入口の見張り（lib/repeatPress.ts）が捨てる。目次の 2 回目は「今と同じ所」なので、下で置き換えになる。
+    if (!once.claim()) {
       return
     }
     // 今いる場所と同じ所（同じ見出しの目次をもう一度押した、など）は、履歴に積まずに置き換える

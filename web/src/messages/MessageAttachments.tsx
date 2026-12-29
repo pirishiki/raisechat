@@ -11,12 +11,14 @@ import {
   type RefObject,
 } from 'react'
 
+import { flushSync } from 'react-dom'
 import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '../api/attachments.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
 import { WholeImage } from '../components/WholeImage.tsx'
 import { coverWhileFullscreen } from '../lib/cover.ts'
+import { REPEAT_MS, sincePress } from '../lib/repeatPress.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 縦横が分からない動画の形（Q-183）。
@@ -31,6 +33,45 @@ function boxStyle(a: Attachment): CSSProperties {
     aspectRatio: String(ratio),
     ['--ratio' as string]: ratio.toFixed(6),
   } as CSSProperties
+}
+
+// 動画。その場で再生する（自動では再生しない。F-16「表示」）。最初は長さなどだけを読む。
+// 画面に出てから 0.5 秒は、再生の操作を出さない（Q-847）：操作の上の押しは、ページに届かないブラウザー（Firefox）があり、
+// 続けて押した 2 回目を、入口の見張り（lib/repeatPress.ts）が止められない。操作のない動画への押しは、どのブラウザーでも届く。
+function VideoPlayer({ src, label, onReady, onBroken }: { src: string; label: string; onReady: () => void; onBroken: () => void }) {
+  const [controls, setControls] = useState(false)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const show = () => {
+      // 最後に押してから 0.5 秒は、出さずに待つ：指を離した瞬間に操作が出ると、見張りが捨てたはずの押しでも、再生が始まるため（Q-848）。
+      const left = REPEAT_MS - sincePress()
+      if (left > 0) {
+        timer = setTimeout(show, left)
+        return
+      }
+      // その場で描く。あとで描くと、描くまでの間に始まった押しに、操作が割りこむ。
+      flushSync(() => setControls(true))
+    }
+    // 予約をもう 1 つはさむ：見張りが「1 回目の処理が終わった」と数え始めるのも予約なので、それよりあとから数える。
+    timer = setTimeout(() => {
+      timer = setTimeout(show, REPEAT_MS)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <video
+      ref={coverWhileFullscreen}
+      src={src}
+      aria-label={label}
+      controls={controls}
+      // 操作のない間も、フォーカスを受けられるように（「もう一度」のあとの行き先。F-16）。
+      tabIndex={0}
+      preload="metadata"
+      playsInline
+      onLoadedMetadata={onReady}
+      onError={onBroken}
+    />
+  )
 }
 
 // 添付 1 つ。読み込めなかったら「読み込めませんでした」と「もう一度」。
@@ -102,17 +143,12 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
           />
         </button>
       ) : (
-        // 動画はその場で再生する（自動では再生しない。F-16「表示」）。最初は長さなどだけを読む。
-        <video
+        <VideoPlayer
           key={retry}
-          ref={coverWhileFullscreen}
           src={src}
-          aria-label={label}
-          controls
-          preload="metadata"
-          playsInline
-          onLoadedMetadata={() => setState('ready')}
-          onError={() => {
+          label={label}
+          onReady={() => setState('ready')}
+          onBroken={() => {
             failed()
             void probeAttachment(attachment.id)
           }}
