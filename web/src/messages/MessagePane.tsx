@@ -27,6 +27,8 @@ import { noteEmojiUsed, takeEmojiStamp, type EmojiStamp } from '../lib/emojiMemo
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
 import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import { plainFailure, type Failure } from '../awayNotice/context.ts'
 import { tailIfReachable, useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAuth } from '../auth/context.ts'
@@ -260,7 +262,7 @@ type PendingFocus =
 type ReactUi = {
   // 返事を待っている絵文字（そのボタンを押せない見た目にし、「返事を待っています…」を結び付ける）。
   pending: string[]
-  error: string | null
+  error: Failure | null
   // error が、入っていない会話で押したときに画面が出した「このチャンネルに入っていません」か（Q-148）。
   // そのあと会話に入ったら、この文だけを隠す。サーバーが返した同じ文（一覧が古くて「入っている」と見えていた）は、
   // 次に押すまで出し続ける（隠すと、押しても何も起きず理由も出ない、になる）。
@@ -2533,7 +2535,7 @@ export function MessagePane({
   const [deletingIds, setDeletingIds] = useState<number[]>([])
   const deletingIdsRef = useRef(new Set<number>())
   // 窓の中に出す失敗の文（どのメッセージの窓のものか）。
-  const [deleteError, setDeleteError] = useState<{ id: number; text: string } | null>(null)
+  const [deleteError, setDeleteError] = useState<{ id: number; failure: Failure } | null>(null)
   const deleteBusy = deleteTarget !== null && deletingIds.includes(deleteTarget)
 
   // 最後に開いた窓のメッセージ（閉じたあとに「削除」へ戻すため）。
@@ -2583,7 +2585,7 @@ export function MessagePane({
     // 失敗を出す。窓がもう閉じていたら、ワークスペースの画面の知らせの枠に出す（U-02・Q-333。列が作り直されていても出る）。
     const showFailure = (message: string, error: ApiError | null) => {
       if (!gone() && windowOpen()) {
-        setDeleteError({ id, text: message })
+        setDeleteError({ id, failure: awayOp.here(message) })
       } else {
         // 外側が「#〇〇 のメッセージを削除できませんでした。」に続けて、断りから理由の文を決める。
         onDeleteFailedAway(awayOp, error)
@@ -2688,7 +2690,7 @@ export function MessagePane({
   async function react(message: Message, emoji: string, add: boolean, pressed: HTMLElement | null, stamp: EmojiStamp) {
     if (!joined) {
       // 入っていないパブリックチャンネル。見えるが、付けられない（Q-148）。押しても何も起きない、を作らない。
-      updateReactUi(message.id, (ui) => ({ ...ui, error: REACT_NOT_JOINED, notJoinedHere: true }))
+      updateReactUi(message.id, (ui) => ({ ...ui, error: plainFailure(REACT_NOT_JOINED), notJoinedHere: true }))
       return
     }
     const key = `${message.id}\n${emoji}`
@@ -2768,7 +2770,7 @@ export function MessagePane({
       // あとに回したあとで、同じ組をどこかの列で押していたら、あとに回した「付ける」は送らない（最後に押したものに合わせる）。
       const queued = waiting !== undefined && lastReactPress.get(pressKey) === waiting.seq ? waiting : null
       if (!gone()) {
-        updateReactUi(message.id, (ui) => ({ pending: ui.pending.filter((e) => e !== emoji), error, notJoinedHere: false }))
+        updateReactUi(message.id, (ui) => ({ pending: ui.pending.filter((e) => e !== emoji), error: error === null ? null : awayOp.here(error), notJoinedHere: false }))
         if (pressed !== null && index !== -1) {
           pendingFocusRef.current = { kind: 'reaction', id: message.id, emoji, index, pressed }
         }
@@ -3683,7 +3685,7 @@ export function MessagePane({
         reactions={message.reactions}
         pending={ui.pending}
         // 「このチャンネルに入っていません」は、参加して書けるようになったら消す（事実が戻ったら消す）。
-        error={joined && ui.notJoinedHere ? null : ui.error}
+        failure={joined && ui.notJoinedHere ? null : ui.error}
         canAdd={canAdd}
         pickerOpen={picker !== null && picker.messageId === message.id && picker.anchor.dataset.reactionAdd !== undefined}
         onToggle={(emoji, add, button) => void react(message, emoji, add, button, takeEmojiStamp(user.id))}
@@ -4462,11 +4464,7 @@ export function MessagePane({
         // 同じ列のまま画面ごと移って閉じ、フォーカスの行き先がなくなったとき（Q-335）。
         onMoveFocusLost={focusListOrNext}
       >
-        {deleteError !== null && deleteError.id === deleteTarget && (
-          <p role="alert" className="alert-box">
-            {deleteError.text}
-          </p>
-        )}
+        <FailureText failure={deleteError !== null && deleteError.id === deleteTarget ? deleteError.failure : null} className="alert-box" />
       </ConfirmBox>
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
@@ -4715,7 +4713,7 @@ function JoinBox({
   useLayoutEffect(() => {
     behindThreadRef.current = behindThread
   }, [behindThread])
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、同じ id にしない。
   const hintId = useId()
   const aliveRef = useAliveRef()
@@ -4756,14 +4754,14 @@ function JoinBox({
         awayOp.fail(awayLead, err)
       }
       if (!away()) {
-        setError(actionErrorMessage(err, '参加できませんでした。少ししてから、もう一度試してください。'))
+        setError(awayOp.here(actionErrorMessage(err, '参加できませんでした。少ししてから、もう一度試してください。')))
       }
     } catch {
       if (away() || behindThreadRef.current) {
         awayOp.fail(awayLead, null)
       }
       if (!away()) {
-        setError('参加できませんでした。少ししてから、もう一度試してください。')
+        setError(awayOp.here('参加できませんでした。少ししてから、もう一度試してください。'))
       }
     } finally {
       joiningRef.current = false
@@ -4780,11 +4778,7 @@ function JoinBox({
           {notice}
         </p>
       )}
-      {error !== null && (
-        <p className="alert-box" role="alert">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box" />
       <div className="join-row">
         <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。

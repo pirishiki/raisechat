@@ -64,7 +64,7 @@ export const NOT_USER_KEY_KINDS: Record<string, string> = {
   'logged-out': 'この仕組み自身が使う、ログアウトした回数（localStorage）',
   'upload-cancels':
     'localStorage に置く、送れなかったアップロードの取り消しの合言葉（lib/uploadCancels.ts）。書いた中身ではなく、同じ人が入り直したときに送り直すので、ログアウトでは消さない',
-  'invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'invites-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'workspaces-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'edit-gone': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',

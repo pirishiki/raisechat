@@ -21,6 +21,8 @@ import {
 import { loginPathWithNext } from '../lib/next.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { isReconnect } from '../realtime/connection.ts'
@@ -313,7 +315,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       clearAutoJoin(token, user.id)
     }
   }, [settledWithoutJoin, token, user.id])
-  const [joinError, setJoinError] = useState<string | null>(null)
+  const [joinError, setJoinError] = useState<Failure | null>(null)
   const [joining, setJoining] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const joiningRef = useRef(false)
@@ -373,7 +375,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
         setAutoJoin(false)
         const err = result.error
         if (err.kind === 'network') {
-          setJoinError('送れませんでした。通信を確かめて、もう一度「参加する」を押してください。')
+          setJoinError(awayOp.here('送れませんでした。通信を確かめて、もう一度「参加する」を押してください。'))
         } else if (err.code === 'invite_unusable') {
           // 開いている間に、無効・期限切れになった（C-05）。
           setUnusable()
@@ -382,13 +384,13 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
           // ログインしていない人の画面に作り直す。切れていたなら、作り直された画面がログインの画面へ移す（Q-308）。
           // ほかのタブで自分でログアウトしていたなら、登録の画面へ（Q-307。覚えは使わず、AuthProvider が消す）。
           noteInviteExpired(token, 'join')
-          setJoinError(LOGGED_OUT_MESSAGE)
+          setJoinError(awayOp.here(LOGGED_OUT_MESSAGE))
         } else if (err.code === 'user_changed') {
           // ほかのタブで、別の人がログインしていた。サーバーは参加させていない。
           // このあと、外側が確かめ直して、新しい人の名前で画面を作り直す。
-          setJoinError(USER_CHANGED_MESSAGE)
+          setJoinError(awayOp.here(USER_CHANGED_MESSAGE))
         } else {
-          setJoinError(err.message !== '' ? err.message : '参加できませんでした。少ししてから、もう一度試してください。')
+          setJoinError(awayOp.here(err.message !== '' ? err.message : '参加できませんでした。少ししてから、もう一度試してください。'))
         }
       })
       .catch(() => {
@@ -397,7 +399,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
           return
         }
         setAutoJoin(false)
-        setJoinError('参加できませんでした。少ししてから、もう一度試してください。')
+        setJoinError(awayOp.here('参加できませんでした。少ししてから、もう一度試してください。'))
       })
       .finally(() => {
         joiningRef.current = false
@@ -463,11 +465,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       <h1>RaiseChat</h1>
       <h2>『{preview.workspaceName}』に参加しますか？</h2>
 
-      {joinError !== null && (
-        <p role="alert" className="alert-box">
-          {joinError}
-        </p>
-      )}
+      <FailureText failure={joinError} className="alert-box" />
 
       {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
           フォーカス（今どこにいるか）が、ボタンから外れてどこにもなくなる。押されても、handleClick が何もしない。 */}

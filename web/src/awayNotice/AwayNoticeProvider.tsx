@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useAuth } from '../auth/context.ts'
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { focusScreenTop } from '../lib/screenTop.ts'
-import { AwayNoticeContext, type AwayNotice, type AwayNoticeValue, type AwayOp } from './context.ts'
+import { AwayNoticeContext, withEarlierDone, type AwayNotice, type AwayNoticeValue, type AwayOp, type Verdict } from './context.ts'
 
 // op は、その知らせを出した操作。earlierDone は、先に頼んだ同じことができていたか（文を足す）。
 type Notice = AwayNotice & { op: AwayOp; earlierDone: boolean }
@@ -17,9 +17,9 @@ const isNewer = (s: Success, op: AwayOp) => sameKey(s, op) && s.start > op.start
 // 出さずに捨てないのは、間にほかの人・ほかのタブ・自分が元に戻していると、本当の失敗が黙って消えるため（Q-777）。
 // 今どうなっているかは枠からは分からないので、「できています」と言い切らず、確かめてもらう文にする。
 const isEarlierTwin = (s: Success, op: AwayOp) => sameKey(s, op) && s.want === op.want && s.start < op.start && s.at > op.start
-export const AWAY_EARLIER_DONE = '先に押した分はできたので、今の様子を確かめてください。'
-// サーバーの理由には「。」で終わらないものがある（「このチャンネルは削除されました」など）ので、足す前に補う。
-const withEarlierDone = (text: string) => `${text}${/[。！？]$/.test(text) ? '' : '。'}${AWAY_EARLIER_DONE}`
+// 失敗をどう出すか。枠も、画面の中の赤い文（L-184）も、これだけで決める。
+const judge = (successes: Success[], op: AwayOp): Verdict =>
+  successes.some((s) => isNewer(s, op)) ? 'settled' : successes.some((s) => isEarlierTwin(s, op)) ? 'earlierDone' : 'plain'
 
 // 離れたあとの知らせを持つ入れ物。アプリ全体で 1 つ（ログイン前の画面どうしを移っても消えないように、行き先の表の外に置く）。
 // 「誰のための枠か」（owner）が替わったら、中身を捨てて番号を増やす（画面設計書 4.8 の「共通の枠の表」）：
@@ -48,6 +48,13 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   // 始めた順・成功が届いた順を数える番号と、届いた成功。鍵と中身ごとに、いちばん新しい 1 つだけ覚える。
   const clockRef = useRef(0)
   const successesRef = useRef(new Map<string, Success>())
+  // 画面の中に出ている赤い文（L-184）。成功が届くたびに、出し方が変わらないかを見てもらう。
+  const watchersRef = useRef(new Set<() => void>())
+  const verdictOf = useCallback((op: AwayOp) => judge([...successesRef.current.values()], op), [])
+  const watch = useCallback((onChange: () => void) => {
+    watchersRef.current.add(onChange)
+    return () => void watchersRef.current.delete(onChange)
+  }, [])
   // 枠の番号が替わったら（人が替わった・ログアウト）、前の人の成功の覚えも捨てる（鍵に、招待リンクの文字などが入るため）。
   const generationRef = useRef(current.generation)
   useLayoutEffect(() => {
@@ -60,12 +67,13 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   )
   const add = useCallback((op: AwayOp, text: string, info = false) => {
     const { generation, key } = op
-    const successes = [...successesRef.current.values()]
+    // 失敗でない知らせは、成功のあとでも、そのまま出す。
+    const verdict = info ? 'plain' : verdictOf(op)
     // 失敗が届く前に、あとから頼んだほうが成功していた。
-    if (!info && successes.some((s) => isNewer(s, op))) {
+    if (verdict === 'settled') {
       return
     }
-    const notice = { key, text, info, op, earlierDone: !info && successes.some((s) => isEarlierTwin(s, op)) }
+    const notice = { key, text, info, op, earlierDone: verdict === 'earlierDone' }
     setStore((prev) => {
       // 前の人（前の番号）の部品から届いた知らせは捨てる（Q-340）。
       if (prev.generation !== generation) {
@@ -81,7 +89,7 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
         : [...prev.notices, notice]
       return { ...prev, notices }
     })
-  }, [])
+  }, [verdictOf])
   const done = useCallback((op: AwayOp) => {
     const { generation, key, want } = op
     if (generation !== generationRef.current) {
@@ -90,6 +98,7 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
     const id = JSON.stringify([generation, key, want])
     const success = { ...op, start: Math.max(op.start, successesRef.current.get(id)?.start ?? 0), at: ++clockRef.current }
     successesRef.current.set(id, success)
+    watchersRef.current.forEach((onChange) => onChange())
     setStore((prev) => {
       // 前の人（前の番号）の部品からは変えない。変えるものがなければ、描き直さない。
       const settled = (n: Notice) => isNewer(success, n.op)
@@ -127,8 +136,10 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
       add,
       done,
       close,
+      verdictOf,
+      watch,
     }),
-    [current.notices, current.generation, begin, add, done, close],
+    [current.notices, current.generation, begin, add, done, close, verdictOf, watch],
   )
   return <AwayNoticeContext.Provider value={value}>{children}</AwayNoticeContext.Provider>
 }

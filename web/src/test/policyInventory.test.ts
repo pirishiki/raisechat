@@ -29,7 +29,7 @@ const read = (rel: string) => readFileSync(`${root}${rel}`, 'utf8')
 export const NOT_STORAGE_KEYS: Record<string, string> = {
   'raisechat:': '頭の部分だけ（tabMemory.ts が、種類と人の番号を足して、名前を作るための材料。それだけでは置き場の鍵ではない）',
   'raisechat:unauthenticated': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
-  'raisechat:invite-create-settled': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
+  'raisechat:invites-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:drafts-changed': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:local-message-changes': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',
   'raisechat:outbox': 'ページの中の知らせ（イベント）の名前。ブラウザに覚えるものではない',

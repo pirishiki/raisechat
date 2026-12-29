@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
 import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
-import { AWAY_RETRY_LATER, useAwayNotices, type AwayOp } from './context.ts'
+import { AWAY_RETRY_LATER, failureOf, useAwayNotices, type AwayOp, type Failure } from './context.ts'
 
 // ログインが切れたと言われたのに、確かめ直しても状態が変わらなかったとき（確かめ直しが届かない・古い返事だった）の理由（Q-343）。
 export const AWAY_AUTH_UNKNOWN = 'ログインの状態を確かめられませんでした。画面が切り替わらないときは、読み込み直してください。'
@@ -28,6 +28,8 @@ export type AwayOperation = {
   // tail は、理由のさらに後ろに付ける文（「 書きかけは、その会話を開くと残っています。」など。操作の表）。
   // stillTrue は、ログインの確かめ直しを待ったあとで、まだ当てはまるかを見る関数（待つ間に編集をやめた、など。渡さなければ、いつも出す）。
   fail: (lead: string, error: ApiError | null, tail?: string, stillTrue?: () => boolean) => void
+  // 画面にいる間に届いた失敗を、画面の中の赤い文にする（L-184）。返ってきたものを state に入れ、FailureText で描く。
+  here: (text: string) => Failure
   // 失敗ではない知らせ（赤い枠にしない。Q-601）。
   tell: (text: string) => void
 }
@@ -66,6 +68,7 @@ export function useAwayOperation(): (key: string, want?: string) => AwayOperatio
           }
           add?.(op, `${lead}${awayReason(error)}${tail}`)
         },
+        here: (text) => failureOf(op, text),
         tell: (text) => add?.(op, text, true),
       }
     },

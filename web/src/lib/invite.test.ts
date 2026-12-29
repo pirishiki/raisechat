@@ -3,7 +3,7 @@ import {
   AUTO_JOIN_TTL_MS,
   clearAutoJoin,
   hasAutoJoin,
-  inviteCreateSettledOf,
+  invitesChangedOf,
   inviteTokenFromNext,
   markAutoJoin,
   remainingLabel,
@@ -128,19 +128,11 @@ describe('「そのまま参加する」の印', () => {
   })
 })
 
-describe('inviteCreateSettledOf（「作る」の結果の知らせを読む）', () => {
-  it('形が合っていれば、中身を返す', () => {
-    const detail = { workspaceId: 3, created: true }
-
-    expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toEqual(detail)
+describe('invitesChangedOf（リンクが変わった、という知らせを読む）', () => {
+  it('ワークスペースの番号を返す', () => {
+    expect(invitesChangedOf(new CustomEvent('x', { detail: 3 }))).toBe(3)
   })
-
-  it.each([
-    ['中身がない', undefined],
-    ['文字', 'abc'],
-    ['番号が文字', { workspaceId: '3', created: true }],
-    ['結果がない', { workspaceId: 3 }],
-  ])('形が違う（%s）ときは null', (_name, detail) => {
-    expect(inviteCreateSettledOf(new CustomEvent('x', { detail }))).toBeNull()
+  it.each([[null], [undefined], ['3'], [{ workspaceId: 3 }]])('形が違う（%j）ときは null', (detail) => {
+    expect(invitesChangedOf(new CustomEvent('x', { detail }))).toBeNull()
   })
 })

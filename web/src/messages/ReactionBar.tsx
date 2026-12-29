@@ -1,6 +1,8 @@
 import { useId, useMemo, type MouseEvent } from 'react'
 import type { Reaction } from '../api/messages.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
+import type { Failure } from '../awayNotice/context.ts'
+import { useShownFailure } from '../awayNotice/useShownFailure.ts'
 import { ReactionTip } from './ReactionTip.tsx'
 
 // メッセージの下のリアクションの並び（機能定義書の F-17、画面設計書の S-05「メッセージ 1 つの形」）。
@@ -9,7 +11,7 @@ import { ReactionTip } from './ReactionTip.tsx'
 export function ReactionBar({
   reactions,
   pending,
-  error,
+  failure,
   canAdd,
   pickerOpen,
   onToggle,
@@ -19,7 +21,7 @@ export function ReactionBar({
   // 返事を待っている絵文字（押せない見た目にし、「返事を待っています…」を結び付ける）。
   pending: readonly string[]
   // できなかったときの理由（並びの下に赤い文で出す）。
-  error: string | null
+  failure: Failure | null
   // 並びの終わりに「+」を出すか（会話に入っていて、スレッドの列の親でないとき。Q-148・Q-149）。
   canAdd: boolean
   // 「+」から開いた絵文字を選ぶ部品が、開いているか。
@@ -38,6 +40,7 @@ export function ReactionBar({
   useSeedPeople(reactors)
   const idBase = useId()
   const waitingId = `${idBase}-waiting`
+  const error = useShownFailure(failure)
   if (reactions.length === 0 && error === null && !pickerOpen) {
     // リアクションがないときは、並びも「+」も出さない（付けるのはメッセージの操作から。S-05）。
     return null

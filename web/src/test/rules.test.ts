@@ -2127,11 +2127,25 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     return { writes, problems }
   }
 
+  // 送った返事だけでは成功と決められず、あとの読み直しで分かった時に知らせる所。決まった 1 行だけを外して見る。
+  const LATER_DONE: Record<string, { line: string; reason: string }> = {
+    'pages/WorkspaceSettingsPage.tsx': {
+      line: 'goneOpsRef.current.splice(0).forEach((op) => op.done())',
+      reason: '無効にする返事が「見つかりません」：次に一覧を読めたら、もう無効だった（できていた）と分かる（Q-823）',
+    },
+  }
+
   it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
     const results = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
       .filter(([path]) => !path.startsWith('api/'))
-      .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
+      .map(([path, text]) => {
+        const later = LATER_DONE[path]?.line
+        if (later !== undefined) {
+          expect(text.split(later), `${path} の例外の 1 行は、今も 1 か所だけにある`).toHaveLength(2)
+        }
+        return { path, ...awayProblems(later === undefined ? text : text.replace(later, ''), NO_DONE[path] === undefined) }
+      })
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
     expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
     expect(results.flatMap((r) => r.problems.map((p) => `${r.path}：${p}`))).toEqual([])
@@ -2163,6 +2177,86 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     expect(awayProblems(helper, false).problems).toHaveLength(1)
     expect([good, either, good + good].map((text) => awayProblems(text).problems)).toEqual([[], [], []])
     expect(Object.entries(bad).filter(([, text]) => awayProblems(text).problems.length === 0).map(([name]) => name)).toEqual([])
+  })
+})
+
+describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に持つ（画面設計書 4.8・L-184）', () => {
+  // なぜ：赤い文を文字だけで持つと、先に頼んだ同じことがあとで成功しても、「〜できませんでした」が画面の中に残る。
+  // awayOp.here(文) で作り、FailureText（か useShownFailure）で描くと、頼んだ順と届いた成功から、出すかどうかが決まる。
+  const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../awayNotice/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const files = Object.entries(appSources).map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
+  // 赤い文を文字のまま持ってよい操作（ファイル:操作）と、その理由（場面の表は docs/matrix-inline-failure.md の表 1）。
+  const NO_SECOND: Record<string, string> = {
+    'messages/MessagePane.tsx:editMessage': '返事を待つ間は、離れて戻っても 2 回目を頼めない',
+    'channels/ChannelSettings.tsx:createChannel': '同上',
+    'pages/WorkspaceSettingsPage.tsx:createInvite': '同上',
+    'pages/NewWorkspacePage.tsx:createWorkspace': '同上',
+    'pages/ProfileSection.tsx:saveProfile': '同上',
+    'pages/LoginPage.tsx:login': 'できたら画面が替わる',
+    'pages/SignupPage.tsx:signup': '同上',
+    'components/LogoutButton.tsx:logout': '同上',
+  }
+  // here を使うファイルの中で、文字のまま state に入れてよい所の数（「チャンネルを作る」の 2 つ）。
+  const TEXT_STATE: Record<string, number> = { 'channels/ChannelSettings.tsx': 2 }
+  // サーバーに頼んでいない断りだけを、plainFailure で作ってよい（ファイルと個数）。
+  const PLAIN: Record<string, number> = { 'messages/MessagePane.tsx': 1 }
+
+  // beginAway( ごとに、次の beginAway( までを 1 つの操作として見る。here で作っていない操作の名前を返す。
+  const WRITE = new RegExp(String.raw`(?<![\w.])(${WRITE_CALLS.join('|')})\(`)
+  function operations(code: string): { name: string; here: boolean }[] {
+    return code
+      .split(/\bbeginAway\(/)
+      .slice(1)
+      .map((part) => ({ name: WRITE.exec(part)?.[1] ?? '（書く呼び出しがない）', here: /\.here\(/.test(part) }))
+  }
+  const withoutHere = (path: string, code: string) =>
+    operations(code).filter((op) => !op.here && NO_SECOND[`${path}:${op.name}`] === undefined).map((op) => op.name)
+  // 失敗の文を、here を通さずに state に入れている行（操作の中のどの道でも。1 つの道だけ書き忘れた形も拾う）。
+  const textStates = (code: string) =>
+    code.split('\n').filter((line) => /\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)/.test(line) && !/\.here\(/.test(line))
+  // 赤い文の中身を読み書きする道具。awayNotice/ の外で使うと、決め方を通さずに文を作れる・描ける。
+  // （ほかの書き方は、型（INSIDE）が組み立てで止める。）
+  const INSIDE_TOOLS = /\b(?:failureOf|insideOf)\b/g
+
+  it('2 回頼める操作は、どれも here で赤い文を作る', () => {
+    expect(files.flatMap(([, code]) => operations(code)).length).toBeGreaterThanOrEqual(20)
+    expect(files.flatMap(([path, code]) => withoutHere(path, code).map((name) => `${path}：${name}`))).toEqual([])
+  })
+
+  it('文字のまま持ってよい操作の一覧は、今も使われている', () => {
+    const used = new Set(files.flatMap(([path, code]) => operations(code).filter((op) => !op.here).map((op) => `${path}:${op.name}`)))
+    expect(Object.keys(NO_SECOND).filter((name) => !used.has(name))).toEqual([])
+  })
+
+  it('plainFailure は、決まった所だけで使う', () => {
+    const found = Object.fromEntries(files.map(([path, code]) => [path, code.match(/\bplainFailure\(/g)?.length ?? 0] as const).filter(([, n]) => n > 0))
+    expect(found, 'サーバーに頼んだ失敗なら awayOp.here(文) で作る').toEqual(PLAIN)
+  })
+
+  it('here を使うファイルは、どの道でも、失敗の文を文字のまま state に入れない', () => {
+    const found = Object.fromEntries(
+      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, textStates(code).length] as const).filter(([, n]) => n > 0),
+    )
+    expect(found, '失敗の文は awayOp.here(文) で作る').toEqual(TEXT_STATE)
+  })
+
+  it('赤い文の中身を読み書きする道具は、awayNotice/ の外で使わない', () => {
+    expect(files.flatMap(([path, code]) => (code.match(INSIDE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
+  })
+
+  it('検査の検査：here のない操作・1 つの道だけ文字の形を拾い、正しい形は拾わない', () => {
+    const op = (call: string, show: string) => `const awayOp = beginAway('k')\nconst r = await ${call}(1)\nsetError(${show})\n`
+    expect(withoutHere('a.tsx', op('leaveChannel', "'x'") + op('kickMember', "awayOp.here('x')"))).toEqual(['leaveChannel'])
+    // 文字のままでよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
+    const create = op('createChannel', "'x'")
+    expect([withoutHere('channels/ChannelSettings.tsx', create), withoutHere('a.tsx', create)]).toEqual([[], ['createChannel']])
+    const both = "setError(awayOp.here(actionErrorMessage(err, '送れませんでした。')))\n} catch {\n  setPlain('招待できませんでした。')\n  setOther(fallback)\n"
+    expect(textStates(both)).toHaveLength(2)
+    expect(textStates("setDeleteError({ id, failure: awayOp.here(message) })\nsetError(null)\nsetNotice('招待しました。')")).toEqual([])
   })
 })
 

@@ -15,6 +15,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
@@ -61,7 +63,7 @@ export function MemberSection({
   // 確かめ・知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
   const nameOf = useNameOf()
   const [list, setList] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
@@ -205,11 +207,12 @@ export function MemberSection({
   }
 
   // 失敗の返事を、画面に出す。相手がもういない・自分がオーナーでなくなっていたときは、読み直す。
-  // away は、返事を待つ間に画面ごと移ったか。そのときは、後始末（読み直し）だけして、文は共通の枠へ（awayLead の続きに理由）。
+  // away は、返事を待つ間に画面ごと移ったか。そのときは、後始末（読み直し）だけして、文は共通の枠へ（info.lead の続きに理由）。
   function showFailure(
     err: Parameters<typeof actionErrorMessage>[0],
     fallback: string,
-    away?: { op: AwayOperation; lead: string },
+    info: { op: AwayOperation; lead: string },
+    away: boolean,
   ) {
     if (err.kind === 'http' && err.code === 'client_key_mismatch') {
       // 合言葉が取り違えになっていた（ふだんは起きない）。同じ合言葉で押し続けても通らないので、作り直す。
@@ -220,10 +223,10 @@ export function MemberSection({
     } else if (err.kind === 'http' && lostOwnership(err.code)) {
       onLostOwnership()
     }
-    if (away !== undefined) {
-      away.op.fail(away.lead, err)
+    if (away) {
+      info.op.fail(info.lead, err)
     } else if (aliveRef.current) {
-      setError(actionErrorMessage(err, fallback))
+      setError(info.op.here(actionErrorMessage(err, fallback)))
     }
   }
 
@@ -256,7 +259,7 @@ export function MemberSection({
           ? await kickMember(workspaceId, member.id, key)
           : await transferOwner(workspaceId, member.id, key)
       if (!result.ok) {
-        showFailure(result.error, fallback, away() ? awayInfo : undefined)
+        showFailure(result.error, fallback, awayInfo, away())
         return
       }
       awayInfo.op.done()
@@ -290,7 +293,7 @@ export function MemberSection({
       if (away()) {
         awayInfo.op.fail(awayInfo.lead, null)
       } else {
-        setError(fallback)
+        setError(awayInfo.op.here(fallback))
       }
     } finally {
       busyRef.current = null
@@ -319,11 +322,7 @@ export function MemberSection({
         {list.status === 'ready' && <p className="limit-count sub">（{members.length} 人）</p>}
       </div>
 
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box" />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">
         {notice}
