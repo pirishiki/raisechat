@@ -194,26 +194,27 @@ func TestHiddenSearch(t *testing.T) {
 	}
 	// 答えを読み終えたあとで枠が切れても、成功で返す。
 	t.Run("B1", func(t *testing.T) {
-		pause = func(ctx context.Context, step int) error { return nil }
-		c := places["s1"]
-		first := e.exec(t, c, false, nil)
-		if first.rec.Code != 200 { // 失敗した回の文の数で「最後の文」を決めると、次の回で枠が切れない
-			t.Fatalf("前の回 = %d %s\n%s", first.rec.Code, first.rec.Body.String(), e.log.Dump())
-		}
-		commit := cxShapeOf(first.stmts).last
+		// 切る所は、文の番号ではなく「確定」の文そのもので選ぶ。番号は回ごとに変わる：前の回の枠が空くのを待つと、
+		// 待ったあとにログインを確かめ直す文が 1 つ増える（L-187）。
 		var window context.Context
 		pause = func(ctx context.Context, step int) error { window = ctx; return nil }
-		res := e.exec(t, c, false, func(p *cxProbe) {
-			p.onEnd = func(i int, _ string) {
-				if i == commit {
+		commits := 0
+		res := e.exec(t, places["s1"], false, func(p *cxProbe) {
+			p.onEnd = func(_ int, sql string) {
+				if strings.ToLower(sql) == "commit" {
+					commits++
 					if err := testwait.ExpireWindow(window); err != nil {
 						t.Error(err)
 					}
 				}
 			}
 		})
-		if window.Err() == nil {
-			t.Error("枠が切れていません")
+		if window == nil {
+			t.Fatalf("検索が始まる前に終わりました：%d %s", res.rec.Code, res.rec.Body.String())
+		}
+		// 枠は、検索が終わったあとの後始末でも終わる（Canceled）。自分が切った「時間切れ」だと分かる形で見る。
+		if commits != 1 || !errors.Is(window.Err(), context.DeadlineExceeded) {
+			t.Errorf("読み終えたあとに枠が切れていません（確定 %d 回・枠の終わり %v）", commits, window.Err())
 		}
 		e.hfCheck(t, res, hfWant{200, 0, 0})
 	})
