@@ -8,7 +8,7 @@ import { lastSocket } from './fakeWebSocket.ts'
 import { flush, holdClock, pass, until } from './heldClock.ts'
 import { json, renderApp } from './helpers.tsx'
 import { installReactions } from './reactionWorld.tsx'
-import { T, closeButton, mainItems, mainRowWith, makeThreadWorld, threadColumn, trange, type TMsg } from './threadWorld.tsx'
+import { T, closeButton, jiro, mainItems, mainRowWith, makeThreadWorld, threadColumn, trange, type TMsg } from './threadWorld.tsx'
 
 // L-194：抜けただけなのに「削除されました」になる。場面の一覧（表 1〜5・版の入れ替え）を、1 マス 1 本のテストにしたもの。
 // 期待は、一覧（直したあとの姿）から書いてある。名前の終わりの「/A5/T1」などが、表のマス。
@@ -19,16 +19,16 @@ import { T, closeButton, mainItems, mainRowWith, makeThreadWorld, threadColumn, 
 //   T1 閉じたスレッドの確かめ／T2 編集の相手探し／T3 スレッドの列
 //
 // 偽のサーバーは、直したあとの本物の答えにする（下の answer）。根拠（server/internal の中）：
-//   - 会話が読めない：message/convread.go:156・message/edit.go:172（ErrNotFound）→ httpapi/message.go:330・442
-//     → httpapi/workspace.go:274-280 の { code:'not_found', message:'見つかりません' }。送信も同じ（httpapi/message.go:579-582）。
-//   - 会話は読めるが、その番号がない・返信の番号を親に指した：message/convread.go:220-222・message/edit.go:175・524（ErrMessageNotFound）
-//     → 直したあとは { code:'message_not_found', message:'このメッセージは見つかりません。' }（決まり K1）。
+//   - 会話が読めない：message の conversationOf・scanTarget（ErrNotFound）→ httpapi/message.go の writeMessageReadError・writeChangeError
+//     → httpapi/workspace.go の notFoundResponse の { code:'not_found', message:'見つかりません' }。送信（send）も同じ。
+//   - 会話は読めるが、その番号がない・返信の番号を親に指した：message の conversationOf・scanTarget・canRead（ErrMessageNotFound）
+//     → httpapi/message.go の writeMessageNotFound の { code:'message_not_found', message:'このメッセージは見つかりません。' }（決まり K1）。
 //   - 送信の返信先がない：httpapi/message.go の codeParentNotFound（threadWorld の偽物が同じ形で返す）。
-//   - 削除されたチャンネル：httpapi/channel.go:69-72 の 410 channel_deleted。
-//   - 抜けたプライベート：一覧に入らない（workspace/service.go:382-385）。
-//   - 退出・やめた：GET /workspaces/3 は 404 kicked・left（httpapi/members.go:68-72）。会話の呼び出しは not_found
+//   - 削除されたチャンネル：httpapi/channel.go の writeChannelDeleted の 410 channel_deleted。
+//   - 抜けたプライベート：一覧に入らない（workspace/service.go の会話の一覧の問い合わせ）。
+//   - 退出・やめた：GET /workspaces/3 は 404 kicked・left（httpapi/members.go）。会話の呼び出しは not_found
 //     （channel/service.go の AccessSQL が、active でない人の行を返さない）。
-//   - ログインが切れた：httpapi/auth.go:375 の 401。人が替わった：httpapi/workspace.go:127 の 409 user_changed。
+//   - ログインが切れた：httpapi/auth.go の 401。人が替わった：httpapi/workspace.go の 409 user_changed。
 //   - 使えない添付：409 attachment_unavailable。
 
 export const TEXT = '残った返信の書きかけ'
@@ -73,8 +73,16 @@ export const offline: Answer = () => Promise.reject(new TypeError('Failed to fet
 // あいだの仕組みの返事（code がない）。画面は「届かなかった」と読む（api/client.ts の errorFromResponse）。
 export const noCode: Answer = () => new Response('<html>Not Found</html>', { status: 404 })
 
-export function setup(messages: TMsg[] = trange(1, 5)) {
-  const w = makeThreadWorld({ messages, channels: [general, secret] })
+// dm：会話 7 を、一覧にある DM にする（相手は次郎。partnerActive が false なら、もうワークスペースにいない）。
+export function setup(messages: TMsg[] = trange(1, 5), dm?: { partnerActive: boolean }) {
+  const w =
+    dm === undefined
+      ? makeThreadWorld({ messages, channels: [general, secret] })
+      : makeThreadWorld({
+          messages,
+          channels: [general],
+          dms: [{ id: 7, partner: { ...jiro, get active() { return dm.partnerActive } } }],
+        })
   installReactions(w)
   installBrowserStubs()
   const real = globalThis.fetch

@@ -618,10 +618,8 @@ export function MessagePane({
         return false
       }
       flags.replaceList(next)
-      if (next.status === 'messageGone') {
-        // 会話は読めるが、スレッドの親がない。書きかけは、その場で知らせの枠へ移す（Q-832）。一覧に変わりはないので、読み直さない。
-        onParentGoneRef.current()
-      } else {
+      // 「メッセージが見つからない」（messageGone）は、会話は読めるので、一覧は読み直さない。書きかけは、下の効果が枠へ移す（Q-832）。
+      if (next.status !== 'messageGone') {
         // 抜けた・外された・削除された。書きかけは動かさず、外側に一覧を読み直してもらう
         // （一覧から消えていたら外側が知らせを出し、まだあったら listAsk が読み直す）。
         listAsk.refused()
@@ -1627,10 +1625,8 @@ export function MessagePane({
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
   // （返事を待っている間に、会話を移って戻ると、送った画面は消えて、この画面が新しく出ている）。
   useEffect(() => {
-    // スレッドの親がもうない（見つからない・消えて返信も 0 件）か。描くのを待たずに、今の写しで見る。
-    const parentLost = () =>
-      parentId !== null &&
-      (stateRef.current.status === 'messageGone' || (threadParentRef.current !== null && isGoneParent(threadParentRef.current)))
+    // スレッドの親が、消えて返信も 0 件か。描くのを待たずに、今の写しで見る（親が見つからない時は、下の messageGone の効果が移す）。
+    const parentLost = () => parentId !== null && threadParentRef.current !== null && isGoneParent(threadParentRef.current)
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
       // 別の人・別の会話・別の場所（本流とスレッド、別の親のスレッド）の知らせは、使わない
@@ -2072,6 +2068,17 @@ export function MessagePane({
       setLostEdits(readMessageDraft(user.id, place).lostEdits ?? [])
     }
   }, [parentId, user.id, place, setOutbox])
+
+  // 「このメッセージは見つかりません。」の列には入力欄がないので、残っている文を知らせの枠へ移す（Q-832）。
+  // 返事を待っている送信は動かさないので、その送信が終わった時（届かない・断られた）にも、もう一度移す（Q-836）。
+  // 「メッセージがない」の答えと送信の結果は、どちらが先でも、続けて届いても、描いたあとの形だけで決める。
+  const messageGone = state.status === 'messageGone'
+  const outboxSending = outbox?.status === 'sending'
+  useLayoutEffect(() => {
+    if (messageGone) {
+      onParentGoneRef.current()
+    }
+  }, [messageGone, outboxSending])
 
   // ---- 閉じたスレッドに残った文（F-14「親が消えたあとの返信」の「列を閉じているとき」。ユーザーが選んだ＝Q-125） ----
   // 閉じたスレッドの「行き場のなくなった文」を、本流の知らせの枠に出す（書きかけを残したまま閉じたあとで親が消えると、
@@ -4270,7 +4277,7 @@ export function MessagePane({
     content = (
       <>
         {/* tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。 */}
-        <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
+        <p role="alert" className="alert-box gone-note" ref={notFoundRef} tabIndex={-1}>
           {state.status === 'notFound'
             ? 'この会話は見つかりません。'
             : state.status === 'messageGone'

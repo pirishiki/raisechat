@@ -56,6 +56,9 @@ function random(seed: number) {
 
 const TARGETS = [replies(2), WS, MAIN, POST]
 
+// 見方が空回りしていないかの数（60 種の合計）。0 のままなら、その見方は何も確かめていない。
+const looked = { 読めない列の文: 0, 読めない列の編集: 0, 読めない列の添付: 0, 本流の文: 0, 親が消えた: 0 }
+
 async function run(seed: number) {
   const next = random(seed)
   const pick = <V,>(list: readonly V[]): V => list[Math.floor(next() * list.length)] as V
@@ -193,11 +196,17 @@ async function run(seed: number) {
     }
     const seen = readable()
     if (seen !== null) {
+      if (threadColumn().querySelector('.unsent-box') !== null) {
+        looked.読めない列の文 += Number(text !== '')
+        looked.読めない列の編集 += Number(edit !== '')
+        looked.読めない列の添付 += Number(file)
+      }
       for (const want of [text, edit, file ? NAME : '']) {
         expect(want === '' || seen.includes(want), `${where}：「${want}」が画面で読めない`).toBe(true)
       }
     }
     if (mainText !== '' && queryThreadColumn() !== null && document.querySelector('[data-skeleton]') === null) {
+      looked.本流の文 += 1
       expect([...document.querySelectorAll('textarea')].map((t) => t.value), `${where}：本流の文が画面で読めない`).toContain(mainText)
     }
     if (text === '') {
@@ -241,6 +250,7 @@ async function run(seed: number) {
   check()
   expect(screen.queryByText(CONV_GONE), where).toBeNull()
   if (parentGone) {
+    looked.親が消えた += 1
     for (const want of [text, edit].filter((v) => v !== '')) {
       expect(lost().map((l) => l.text), where).toContain(want)
     }
@@ -253,11 +263,14 @@ async function run(seed: number) {
   await later(60_000)
   expect(x.count(replies(2)), where).toBe(0)
   expect(x.count(WS), where).toBe(0)
-  return n
+  expect(x.count(MAIN), where).toBe(0)
 }
 
 describe('段 5 続けて起きる順番', () => {
   it.each(Array.from({ length: 60 }, (_, i) => i + 1))('種 %i', async (seed) => {
     await run(seed)
+  }, 20_000)
+  it('60 種のどこかで、見たい状態に必ず入っている（空回りしていない）', () => {
+    expect(Object.entries(looked).filter(([, count]) => count === 0)).toEqual([])
   })
 })

@@ -58,10 +58,14 @@ describe('表 8 聞き直しの部品', () => {
     x.list(3)
     expect(seen(x)).toEqual({ stales: 1, asks: 2 })
   })
-  it.each(['W2', 'W3'] as const)('同じ一覧で、もう 1 回描き直した：聞かない /%s/F1', (s) => {
+  it.each([
+    ['W1', 1, 0],
+    ['W2', 2, 1],
+    ['W3', 2, 1],
+  ] as const)('同じ一覧で、もう 1 回描き直した：聞かない /%s/F1', (s, stamp, asks) => {
     const x = at[s]()
-    x.list(2)
-    expect(seen(x)).toEqual({ stales: 1, asks: 1 })
+    x.list(stamp)
+    expect(seen(x)).toEqual({ stales: 1, asks })
   })
 
   it('頼んだ一覧が、会話を載せている：1 回聞く /W1/F2', () => {
@@ -161,11 +165,15 @@ describe('表 8 聞き直しの部品', () => {
     expect(seen(x)).toEqual({ stales: 1, asks })
   })
 
-  it.each(['W1', 'W2', 'W3'] as const)('列が別の理由で読み始めた：前の待ちは終わり、次の一覧では聞かない /%s/F9', (s) => {
+  it.each(['W1', 'W2', 'W3'] as const)('列が別の理由で読み始めた：前の待ちは終わり、次の一覧では聞かない。次に断られたら、また一覧を頼む /%s/F9', (s) => {
     const x = at[s]()
     x.settle()
     const asks = x.w.asks
     x.list(9)
     expect(x.w.asks).toBe(asks)
+    x.refused()
+    expect(seen(x)).toEqual({ stales: 2, asks })
+    x.list(10)
+    expect(x.w.asks).toBe(asks + 1)
   })
 })

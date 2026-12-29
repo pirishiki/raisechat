@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
 // 「会話が見つからない」と断られたあとの、聞き直しの決まり（L-194・Q-830・Q-835）。
 //
@@ -38,26 +38,25 @@ export function useAskAfterList(
       askedRef.current = listStamp
     }
   }, [listStamp, again, askRef])
-  return useMemo(
-    () => ({
-      refused: () => {
-        if (waitRef.current !== null) {
-          return
-        }
-        const asked = askedRef.current
-        askedRef.current = null
-        waitRef.current = asked ?? stampRef.current
-        if (asked === null) {
-          staleRef.current()
-        } else if (stampRef.current > asked) {
-          setAgain((n) => n + 1)
-        }
-      },
-      settle: () => {
-        waitRef.current = null
-        askedRef.current = null
-      },
-    }),
-    [staleRef],
-  )
+  // 開いた時の読み込みの効果が頼るので、ずっと同じ物を返す（替わると、一覧を丸ごと読み直してしまう）。1 回だけ作る。
+  const [ask] = useState<AskAfterList>(() => ({
+    refused: () => {
+      if (waitRef.current !== null) {
+        return
+      }
+      const asked = askedRef.current
+      askedRef.current = null
+      waitRef.current = asked ?? stampRef.current
+      if (asked === null) {
+        staleRef.current()
+      } else if (stampRef.current > asked) {
+        setAgain((n) => n + 1)
+      }
+    },
+    settle: () => {
+      waitRef.current = null
+      askedRef.current = null
+    },
+  }))
+  return ask
 }

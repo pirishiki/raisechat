@@ -55,6 +55,7 @@ func TestMessageGoneMatrix(t *testing.T) {
 	a := e.newPerson(t, "active")
 	b := e.newPerson(t, "active")
 	left := e.newPerson(t, "active")
+	kicked := e.newPerson(t, "active")
 	mc, mid := e.addMember(t) // 全員のチャンネルにだけ入っている
 	member := memP{mc, mid}
 	dm := mgnDM(t, e, a, b)
@@ -85,6 +86,7 @@ func TestMessageGoneMatrix(t *testing.T) {
 	add("P3", member, e.priv, a, pubOther.ID)
 	add("P4", e.ownerP(), dm, a, pubOther.ID)
 	add("P6", left, e.priv, a, pubOther.ID)
+	add("P6", kicked, e.pub, a, privOther.ID) // 誰でも読めるパブリックでも、退出させられた人は読めない
 	rows = append(rows, row{"P5", a, 99999999, privOther.ID, pubOther.ID, pubOther.ID})
 	// ほかのワークスペースの、本物の会話と本物の番号。
 	far := e.fresh(t)
@@ -92,6 +94,9 @@ func TestMessageGoneMatrix(t *testing.T) {
 	farReply := thxMustReply(t, far, far.ownerP(), far.pub, edxSend(t, far, far.ownerP(), far.pub, "よその親").ID, "よその返信")
 	rows = append(rows, row{"P5", a, far.pub, farOwn.ID, farReply.ID, pubOther.ID})
 	memWant(t, e.leave(t, left), "やめる", http.StatusOK, "", "")
+	if rec := e.kick(t, e.ownerP(), kicked.id); rec.Code >= 300 {
+		t.Fatalf("退出させる = %d（%s）", rec.Code, rec.Body.String())
+	}
 
 	// ログインしていない人は、番号を見る前に 401。
 	for col, mid := range map[string]int64{"N1": rows[0].own, "N2": ghost, "N3": privOther.ID, "N4": rows[0].reply} {

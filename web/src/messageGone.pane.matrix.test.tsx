@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { push } from './test/editWorld.tsx'
+import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { previewNames } from './test/attachWorld.tsx'
 import { until } from './test/heldClock.ts'
 import { json } from './test/helpers.tsx'
-import { T, noticeOf, queryThreadColumn, rep, taroUser, threadColumn } from './test/threadWorld.tsx'
-import { CHANNEL_DELETED, CONV_GONE, EDIT, MAIN, NAME, POST, attach, TEXT, WS, click, closeThread, comeBack, draft, editBoxes, go, inColumn, installGoneHooks, later, leftNotice, lineBack, lost, lostTexts, mainDraft, many, notFound, one, lineDown, offline, openThread, readonlyTexts, release, replies, replyInput, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
+import { T, noticeOf, queryThreadColumn, rep, taroUser, threadColumn, trange } from './test/threadWorld.tsx'
+import { CHANNEL_DELETED, CONV_GONE, EDIT, MAIN, NAME, POST, attach, TEXT, WS, click, closeThread, comeBack, draft, editBoxes, general, go, inColumn, installGoneHooks, later, leftNotice, lineBack, lost, lostTexts, mainDraft, many, notFound, one, lineDown, offline, openThread, readonlyTexts, release, replies, replyButton, replyInput, secret, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 
 // L-194 の場面の一覧（docs/matrix-message-gone.md）の、表 2 の本流の列（T0）・表 7・境目（S1〜S10）。1 マス 1 本。
 
@@ -212,6 +214,79 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     expect(draft(2).pending).toBeNull()
   })
 
+  const change = async (x: X, g: 'G2' | 'G3') => {
+    if (g === 'G2') {
+      x.vanish(2)
+      lineDown()
+      lineBack()
+    } else {
+      x.w.deleteExt(2)
+      x.w.lastChange += 1
+      push(noticeOf(x.w))
+    }
+    await later(300)
+    expect(inColumn(g === 'G2' ? T.NOT_FOUND : T.PARENT_DELETED_DOT)).not.toBeNull()
+  }
+  it.each(['G2', 'G3'] as const)('先に届かず「もう一度送る」が出ていて、そのあと列が替わった：その時に枠へ移る /R1/%s', async (g) => {
+    const x = setup()
+    await start()
+    await openThread()
+    await type(threadBox(), TEXT)
+    x.failOnce(POST, offline)
+    fireEvent.keyDown(threadBox(), { key: 'Enter' })
+    await until(() => expect(failedItem()).not.toBeNull())
+    await change(x, g)
+    expect(lostTexts()).toEqual([TEXT])
+    expect(failedItem()).toBeNull()
+    expect(draft(2).pending).toBeNull()
+  })
+  it.each(['G2', 'G3'] as const)('「もう一度送る」の返事を待つ間に列が替わり、また届かなかった：枠へ移る /R1/%s', async (g) => {
+    const { post } = await sending(g, true)
+    await release(() => post.go(offline))
+    expect(lostTexts()).toEqual([TEXT])
+    expect(failedItem()).toBeNull()
+    expect(pendingItem()).toBeNull()
+    expect(draft(2).pending).toBeNull()
+  })
+
+  // 「メッセージがない」の答えと送信の結果が、画面を描き直す間もなく、続けて届く。どちらが先でも同じ。
+  it.each([
+    ['届かなかった', 'R1', '読みが先', offline],
+    ['届かなかった', 'R1', '送信が先', offline],
+    ['ほかの断り', 'R4', '読みが先', () => json(422, { code: 'validation', message: '入力を確かめてください', fields: { body: 'ほかの断り' } })],
+    ['ほかの断り', 'R4', '送信が先', () => json(422, { code: 'validation', message: '入力を確かめてください', fields: { body: 'ほかの断り' } })],
+  ] as [string, string, string, Answer][])('%s（%s）：「メッセージがない」と続けて届いた（%s）でも、枠へ移る', async (_name, _r, order, answer) => {
+    const x = setup()
+    await start()
+    await openThread()
+    await type(threadBox(), TEXT)
+    const post = x.hold(POST)
+    fireEvent.keyDown(threadBox(), { key: 'Enter' })
+    await until(() => expect(post.hit).toBe(true))
+    x.vanish(2)
+    const read = x.hold(replies(2))
+    lineDown()
+    lineBack()
+    await later(300)
+    expect(read.hit).toBe(true)
+    const tick = async () => {
+      for (let i = 0; i < 40; i += 1) await Promise.resolve()
+    }
+    const both = [() => read.go(messageGone), () => post.go(answer)]
+    await act(async () => {
+      for (const one of order === '読みが先' ? both : both.reverse()) {
+        one()
+        await tick()
+      }
+    })
+    await later(300)
+    expect(inColumn(T.NOT_FOUND)).not.toBeNull()
+    expect(lostTexts()).toEqual([TEXT])
+    expect(failedItem()).toBeNull()
+    expect(pendingItem()).toBeNull()
+    expect(draft(2).body).toBe('')
+  })
+
   const parentMissing: Answer = () =>
     json(404, { code: 'parent_not_found', message: '返信先のメッセージが見つかりません。送れませんでした。' })
   const parentDeleted: Answer = () =>
@@ -337,8 +412,10 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     await click(within(threadColumn()).getByRole('button', { name: '取り消す' }))
     expect(failedItem()).toBeNull()
     expect(readable()).toEqual([])
-    expect(lost()).toEqual([])
-    expect(draft(2).pending).toBeNull()
+    nothingLeft()
+    if (g === 'G0') {
+      expect(threadBox().value).toBe('')
+    }
   })
 })
 
@@ -396,6 +473,59 @@ describe('表 9 読めない列 × 残っている書きかけ（U1〜U4）', ()
       await later(300)
       expect(editBoxes()).toEqual([EDIT])
     }
+  })
+})
+
+describe('読めない列 × 編集の欄の添付・途中で切れた添付（表 9・10 の U・M と同じ決まり。K9）', () => {
+  const block = async (x: X, g: 'G1' | 'G4') => {
+    if (g === 'G1') {
+      x.leave()
+    } else {
+      x.w.removeChannel(7)
+    }
+    const list = x.slow(WS)
+    // つなぎ直しで読み直す（読み込み直したあとでも、必ず聞く）。
+    lineDown()
+    lineBack()
+    await later(300)
+    expect(screen.queryAllByText(g === 'G1' ? CONV_GONE : CHANNEL_DELETED).length).toBeGreaterThan(0)
+    return list
+  }
+  it.each([
+    ['スレッド', 'G1'], ['スレッド', 'G4'], ['本流', 'G1'], ['本流', 'G4'],
+  ] as const)('編集の欄に足した添付：名前が読め、入り直すと編集の欄に戻る（%s・%s）', async (where, g) => {
+    const x = setup()
+    x.w.msgs.push(rep(2100, 2, { user: taroUser, body: '直す前の返信' }))
+    await start()
+    if (where === 'スレッド') {
+      await openThread()
+    }
+    const column = () => (where === 'スレッド' ? threadColumn() : document.body)
+    const row = within(column()).getByText(where === 'スレッド' ? '直す前の返信' : '本文2').closest('li') as HTMLElement
+    await click(within(row).getByRole('button', { name: '編集' }))
+    await attach(true, row)
+    const list = await block(x, g)
+    expect(column().querySelector('.unsent-box .leftover-files')?.textContent).toBe(`添付していたファイル：${NAME}`)
+    if (g === 'G1') {
+      x.rejoin()
+      await release(list)
+      await later(300)
+      expect(document.querySelector('.unsent-box')).toBeNull()
+      expect(previewNames(column().querySelector('.msg-edit') as HTMLElement)).toEqual([NAME])
+    }
+  })
+  it.each(['G1', 'G4'] as const)('アップロードの途中で読み込み直し、名前だけが残った添付：名前が読める（%s）', async (g) => {
+    const x = setup()
+    await start()
+    await openThread()
+    await attach(false)
+    cleanup()
+    resetAttachmentUploadsForTest()
+    await start()
+    await openThread()
+    expect(threadColumn().textContent).toContain(`アップロードの途中だったファイルがあります：${NAME}`)
+    await block(x, g)
+    expect(threadColumn().querySelector('.unsent-box .leftover-files')?.textContent).toBe(`添付していたファイル：${NAME}`)
   })
 })
 
@@ -463,6 +593,25 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
     expect(screen.queryByRole('button', { name: 'もう一度送る' })).not.toBeNull()
     expect(screen.queryAllByText(MAIN_TEXT)).toHaveLength(1)
   })
+  it.each([
+    ['会話が見つからない・削除された', 'G1', undefined, 'この会話は見つかりません。送れませんでした。'],
+    ['会話が見つからない・削除された', 'G4', undefined, 'このチャンネルは削除されました。送れませんでした。'],
+    ['ほかの断り', 'G1', (() => json(422, { code: 'validation', message: '入力を確かめてください', fields: { body: 'ほかの断り' } })) as Answer, 'ほかの断り'],
+    ['ほかの断り', 'G4', (() => json(422, { code: 'validation', message: '入力を確かめてください', fields: { body: 'ほかの断り' } })) as Answer, 'ほかの断り'],
+  ] as const)('送っている途中に列が替わり、断られた（%s）：文と理由が読める /M4/%s', async (_name, g, answer, reason) => {
+    let post: ReturnType<X['hold']> | null = null
+    await cannotRead(g, async (x) => {
+      await type(mainBox() as HTMLElement, MAIN_TEXT)
+      post = x.hold(POST)
+      fireEvent.keyDown(mainBox() as HTMLElement, { key: 'Enter' })
+      await until(() => expect(post?.hit).toBe(true))
+    })
+    await release(() => post?.go(answer))
+    expect(screen.queryByLabelText('送信中のメッセージ')).toBeNull()
+    expect(box('書いていた文')?.value).toBe(MAIN_TEXT)
+    expect([...document.querySelectorAll('.field-error')].map((e) => e.textContent)).toEqual([reason])
+    expect(mainDraft().body).toBe(MAIN_TEXT)
+  })
 })
 
 describe('境目・量', () => {
@@ -489,6 +638,39 @@ describe('境目・量', () => {
     expect(mainBox()?.value).toBe(MAIN_TEXT)
   })
 
+  it.each(['W1', 'W3'] as const)('一覧を待っている間に、列を開いた時の読みが 500：待ちをやめて「もう一度試す」に任せる /%s/F7', async (s) => {
+    const x = setup()
+    let list = () => {}
+    await mainCheck(x, () => {
+      x.leave()
+      list = x.slow(WS)
+    })
+    if (s === 'W3') {
+      // 一覧は「入っている」のに、聞き直しも断られた。次の一覧は、まだ来ない。
+      x.w.channels = [general, secret]
+      await release(list)
+      await later(300)
+      expect(screen.queryByText(CONV_GONE)).not.toBeNull()
+      list = x.slow(WS)
+    }
+    // ほかの会話へ行って戻る（新しく開いた時の読み）。それが 500。
+    await go(8)
+    x.rejoin()
+    x.failOnce(MAIN)
+    await go(7)
+    await later(300)
+    expect(screen.queryByRole('button', { name: 'もう一度試す' })).not.toBeNull()
+    x.mark()
+    await release(list)
+    push({ type: 'channels', workspace_id: 3 })
+    await later(300)
+    expect(x.count(WS)).toBeGreaterThan(0)
+    expect(x.count(MAIN)).toBe(0) // 新しい一覧が出ても、自分からは聞かない
+    await click(screen.getByRole('button', { name: 'もう一度試す' }))
+    await later(300)
+    expect(mainBox()?.value).toBe(MAIN_TEXT)
+  })
+
   it.each(['本流', 'スレッド'] as const)('読むだけの書きかけの欄にフォーカスがある時に、一覧を見て読み直した：見出しへ移る（%s） /S15', async (where) => {
     const x = setup()
     await start()
@@ -511,6 +693,26 @@ describe('境目・量', () => {
     await later(300)
     expect(field.isConnected).toBe(false)
     expect(document.activeElement?.tagName).toMatch(/^H[1-3]$/)
+    expect((where === 'スレッド' ? threadBox() : mainBox())?.value).toBe(where === 'スレッド' ? TEXT : MAIN_TEXT)
+  })
+  it('読むだけの書きかけの欄にフォーカスがある時に読み直したが、また断られた：見出しへ移り、文は同じ欄に出る /S15', async () => {
+    const x = setup()
+    await start()
+    await type(mainBox() as HTMLTextAreaElement, MAIN_TEXT)
+    x.leave()
+    x.w.channels = [general, secret] // 一覧は「入っている」のまま
+    const list = x.slow(WS)
+    x.w.lastChange += 1
+    push(noticeOf(x.w))
+    await later(300)
+    act(() => screen.getByRole('textbox', { name: '書いていた文' }).focus())
+    x.mark()
+    await release(list)
+    await later(300)
+    expect(x.count(MAIN)).toBe(1)
+    expect(screen.queryByText(CONV_GONE)).not.toBeNull()
+    expect(document.activeElement?.tagName).toMatch(/^H[1-3]$/)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '書いていた文' }).value).toBe(MAIN_TEXT)
   })
 
   it('ない番号のスレッドで、読み込み中に書いた：その場で枠へ移る /S1', async () => {
@@ -558,7 +760,10 @@ describe('境目・量', () => {
     expect(threadBox().value).toBe(TEXT)
   })
 
-  it('編集の相手を聞いている間に、編集をやめた：遅れた答えで、枠も一覧の読み直しも起こさない /S4', async () => {
+  it.each([
+    ['会話が見つからない', notFound],
+    ['メッセージが見つからない', () => messageGone()],
+  ] as [string, Answer][])('編集の相手を聞いている間に、編集をやめた：遅れた答え（%s）で、枠も一覧の読み直しも起こさない /S4', async (_name, late) => {
     const x = setup(many())
     await start()
     await click(screen.getByRole('button', { name: T.OLDER }))
@@ -576,7 +781,7 @@ describe('境目・量', () => {
     await click(screen.getByRole('button', { name: 'キャンセル' }))
     expect(editBoxes()).toEqual([])
     x.mark()
-    await release(() => h.go(notFound))
+    await release(() => h.go(late))
     expect(lost()).toEqual([])
     expect(x.count(WS)).toBe(0)
   })
@@ -594,6 +799,68 @@ describe('境目・量', () => {
     await go(8)
     x.mark()
     await release(() => h.go(messageGone))
+    expect(lost()).toEqual([])
+    expect(draft(2).body).toBe(TEXT)
+    expect(x.count(WS)).toBe(0)
+  })
+
+  it.each([
+    ['本流の列', '会話が見つからない', notFound],
+    ['スレッドの列', '会話が見つからない', notFound],
+    ['スレッドの列', 'メッセージが見つからない', () => messageGone()],
+    ['編集の相手探し', '会話が見つからない', notFound],
+    ['編集の相手探し', 'メッセージが見つからない', () => messageGone()],
+  ] as [string, string, Answer][])('%sを読んでいる間に、別の会話へ移った：遅れた答え（%s）で、何も起こさない /S5', async (where, _name, late) => {
+    const x = setup(where === '編集の相手探し' ? many() : trange(1, 5))
+    await start()
+    let h: ReturnType<X['hold']>
+    if (where === '本流の列') {
+      await type(mainBox() as HTMLTextAreaElement, MAIN_TEXT)
+      await go(8)
+      h = x.hold(MAIN)
+      await go(7)
+    } else if (where === 'スレッドの列') {
+      await openThread()
+      await type(threadBox(), TEXT)
+      await closeThread()
+      h = x.hold(replies(2))
+      await click(replyButton(2))
+    } else {
+      await click(screen.getByRole('button', { name: T.OLDER }))
+      await until(() => expect(screen.queryByText('本文2')).not.toBeNull())
+      const row = screen.getByText('本文2').closest('li') as HTMLElement
+      await click(within(row).getByRole('button', { name: '編集' }))
+      await type(row.querySelector('.msg-edit textarea') as HTMLElement, EDIT)
+      await go(8)
+      h = x.hold(one(2))
+      await go(7)
+    }
+    await until(() => expect(h.hit).toBe(true))
+    await go(8)
+    x.mark()
+    await release(() => h.go(late))
+    await later(300)
+    expect(lost()).toEqual([])
+    expect(x.count(WS)).toBe(0)
+    expect(where === '本流の列' ? mainDraft().body : where === 'スレッドの列' ? draft(2).body : mainDraft().edit?.body).toBe(
+      where === '本流の列' ? MAIN_TEXT : where === 'スレッドの列' ? TEXT : EDIT,
+    )
+  })
+
+  it('DM のスレッドで、相手がワークスペースをやめたあとに確かめた：書きかけは残る /S10', async () => {
+    const dm = { partnerActive: true }
+    const x = setup(trange(1, 5), dm)
+    await start()
+    await openThread()
+    await type(threadBox(), TEXT)
+    dm.partnerActive = false
+    push({ type: 'channels', workspace_id: 3 })
+    await later(300)
+    expect(screen.queryAllByText(/この人はワークスペースにいません/).length).toBeGreaterThan(0)
+    x.mark()
+    await closeThread()
+    await later(300)
+    expect(x.count(replies(2))).toBe(1)
     expect(lost()).toEqual([])
     expect(draft(2).body).toBe(TEXT)
     expect(x.count(WS)).toBe(0)
@@ -706,6 +973,66 @@ describe('境目・量', () => {
     expect(x.count(replies(3))).toBe(1)
     await later(60_000)
     expect(x.count(replies(3))).toBe(1)
+  })
+
+  it('閉じたスレッドで、断られた親が残る間に、ほかの親が読めた：待ちは変わらず、次の一覧で断られた親を 1 回聞く /W3/F5', async () => {
+    const x = setup()
+    await start()
+    for (const n of [2, 3]) {
+      await openThread(n)
+      await type(threadBox(), `${TEXT}${n}`)
+      await closeThread()
+    }
+    await go(8)
+    x.mark()
+    // 親 3 は、最初と、一覧のあとの 2 回とも 500（そのあとは読める）。親 2 は、いつも「会話が見つからない」。
+    for (let i = 0; i < 20; i += 1) {
+      x.s.fails.push({ re: replies(2), answer: notFound })
+    }
+    x.failOnce(replies(3))
+    x.failOnce(replies(3))
+    await go(7)
+    await later(60_000)
+    expect(x.count(replies(3))).toBe(3)
+    expect(x.count(replies(2))).toBe(2)
+    expect(x.count(WS)).toBe(1)
+    // 次の一覧：親 2 を 1 回だけ聞く。また断られても、一覧は頼まない。
+    x.mark()
+    push({ type: 'channels', workspace_id: 3 })
+    await later(60_000)
+    expect(x.count(replies(2))).toBe(1)
+    expect(x.count(replies(3))).toBe(0)
+    expect(x.count(WS)).toBe(1)
+    // 読めるようになって、断られた親がなくなったら、待ちは終わり。
+    x.s.fails.length = 0
+    push({ type: 'channels', workspace_id: 3 })
+    await later(300)
+    x.mark()
+    push({ type: 'channels', workspace_id: 3 })
+    await later(60_000)
+    expect(x.count(replies(2))).toBe(0)
+    expect([draft(2).body, draft(3).body]).toEqual([`${TEXT}2`, `${TEXT}3`])
+  })
+  it('断られた親を次の一覧まで待っている間に、そのスレッドを開いて閉じた：新しい確かめなので、すぐ聞く（段 6）', async () => {
+    const x = setup()
+    await start()
+    await openThread()
+    await type(threadBox(), TEXT)
+    await closeThread()
+    await go(8)
+    x.failOnce(replies(2), notFound)
+    const list = x.slow(WS)
+    await go(7)
+    await later(300)
+    await openThread()
+    x.mark()
+    await closeThread()
+    await later(300)
+    expect(x.count(replies(2))).toBe(1)
+    await release(list)
+    await later(300)
+    expect(lost()).toEqual([])
+    expect(draft(2).body).toBe(TEXT)
   })
 
   it('閉じたスレッドの確かめに、「見つからない」と 500 が交互に返る：一覧を何度も頼まず、次の一覧まで止まる /S14', async () => {

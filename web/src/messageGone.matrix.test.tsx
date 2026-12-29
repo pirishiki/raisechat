@@ -200,7 +200,7 @@ describe('表 1 確かめた答え × 確かめる所', () => {
       })
       expect(lost()).toEqual([])
       expect(notLoaded()).not.toBeNull()
-      expect(readonlyTexts()).toContain(EDIT)
+      expect(readonlyTexts()).toBe(EDIT) // 「読み込めませんでした」の枠の 1 つだけ（読むだけの欄と 2 つ並ばない）
       expect(mainDraft().edit?.body).toBe(EDIT)
       expect(x.count(WS)).toBe(1)
       await release(list)
@@ -215,6 +215,7 @@ describe('表 1 確かめた答え × 確かめる所', () => {
       })
       expect(lost()).toEqual([])
       expect(notLoaded()).not.toBeNull()
+      expect(readonlyTexts()).toBe(EDIT)
       expect(x.count(WS)).toBe(1)
       await release(list)
       await later(300)
@@ -523,8 +524,8 @@ describe('表 2 会話が読めない（A5）のあとの、一覧の答え', ()
     await release(list)
     await later(60_000)
     expect(x.count(replies(2))).toBe(1)
-    // 2 回の確かめ（1 回目と聞き直し）につき、多くて 1 回ずつ。
-    expect(x.count(WS)).toBeLessThanOrEqual(2)
+    // 頼むのは最初に断られた時の 1 回だけ（聞き直しが断られても頼まない。K6）。
+    expect(x.count(WS)).toBe(1)
     expect(lost()).toEqual([])
     x.rejoin()
     x.mark()
@@ -1093,7 +1094,7 @@ describe('版の入れ替え：新しい画面 × 古いサーバー（本当に
     expect(draft(99).body).toBe(TEXT)
     // 閉じた時の確かめと、一覧を読めたあとの聞き直し。
     expect(x.count(replies(99))).toBe(2)
-    expect(x.count(WS)).toBeLessThanOrEqual(2)
+    expect(x.count(WS)).toBe(1)
     x.s.old = false
     lineBack()
     await later(300)
@@ -1106,8 +1107,8 @@ describe('版の入れ替え：新しい画面 × 古いサーバー（本当に
     await later(60_000)
     expect(lost()).toEqual([])
     expect(notLoaded()).not.toBeNull()
-    expect(x.count(one(2))).toBeLessThanOrEqual(1)
-    expect(x.count(WS)).toBeLessThanOrEqual(2)
+    expect(x.count(one(2))).toBe(0) // 数え始めたのは、最初の答えが返る前
+    expect(x.count(WS)).toBe(1)
     x.s.old = false
     await click(screen.getByRole('button', { name: 'もう一度試す' }))
     expect(lostTexts()).toEqual([EDIT])
@@ -1124,8 +1125,8 @@ describe('版の入れ替え：新しい画面 × 古いサーバー（本当に
     expect(inColumn(CONV_GONE)).not.toBeNull()
     expect(lost()).toEqual([])
     expect(draft(99).body).toBe(TEXT)
-    expect(x.count(replies(99))).toBeLessThanOrEqual(1)
-    expect(x.count(WS)).toBeLessThanOrEqual(2)
+    expect(x.count(replies(99))).toBe(1)
+    expect(x.count(WS)).toBe(1)
     x.s.old = false
     lineBack()
     await later(300)

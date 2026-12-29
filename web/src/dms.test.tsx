@@ -1392,6 +1392,26 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     expect(screen.queryByRole('textbox', { name: 'メッセージ' })).not.toBeInTheDocument()
   })
 
+  it('R6b 一覧にない DM で「見つかりません」と断られたあと、一覧が読め、その DM をまた読めるなら、自分で読み直して書きかけが出る（L-194）', async () => {
+    const user = userEvent.setup()
+    const w = makeWorld({ msgs: { 40: [mk(1, jiroP, '相手が始めた DM')] } })
+    w.hiddenDms = [dm(40, jiroP)]
+    renderApp('/w/3/c/40')
+    await screen.findByText('相手が始めた DM')
+    await connect()
+    await user.type(await findBox(), '書いている途中')
+    let gone = true
+    w.on('GET /api/workspaces/3/conversations/40/messages', () => (gone ? json(404, { code: 'not_found', message: '見つかりません' }) : undefined))
+    push({ type: 'channels', workspace_id: 3 })
+    expect(await screen.findByText(/見つかりません/)).toBeInTheDocument()
+
+    gone = false
+    push({ type: 'channels', workspace_id: 3 })
+    await waitFor(() => expect(screen.queryByText(/見つかりません/)).not.toBeInTheDocument())
+    expect(await findBox()).toHaveValue('書いている途中')
+    expect(screen.getByText('相手が始めた DM')).toBeInTheDocument()
+  })
+
   it('R7 札を開いた行が、前の行とまとまって名前が出なくなると、札は閉じる。そのあと名前の出る形に戻っても、札はひとりでに開かない', async () => {
     const user = userEvent.setup()
     // 次郎（1）・太郎（2）・次郎（3）が 1 分おき。3 は、前が太郎なので名前が出る。
