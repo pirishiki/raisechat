@@ -1,10 +1,11 @@
 import { focusNoScroll } from '../lib/focusFrame.ts'
+import { WholeImage } from '../components/WholeImage.tsx'
 // 入力欄の添付（画面設計書の「添付のボタン」「添付の見本」。機能定義書の F-16「付け方」「送る前」「アップロードの失敗」「書きかけの添付」）。
 //
 // 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
 // 会話を移っても店のほうは残るので、戻ったときに同じ見本が出る（F-16「アップロード中にほかの会話へ移る」）。
 
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { attachmentUrl, type Attachment } from '../api/attachments.ts'
 import { expectedUser } from '../api/client.ts'
@@ -164,7 +165,7 @@ function Preview({
     <li className={`attach-preview${item.status === 'unavailable' ? ' attach-preview-unavailable' : ''}`}>
       <div className="attach-thumb">
         {item.kind === 'image' && src !== null ? (
-          <img src={src} alt={`画像：${item.fileName}`} />
+          <ThumbImage src={src} fileName={item.fileName} />
         ) : (
           <span className="attach-thumb-video">
             <span aria-hidden="true">{item.kind === 'video' ? '🎬' : '🖼'}</span>
@@ -242,7 +243,7 @@ function KeptPreview({
     <li className="attach-preview">
       <div className="attach-thumb">
         {attachment.kind === 'image' ? (
-          <img src={attachmentUrl(attachment.id)} alt={`画像：${attachment.fileName}`} />
+          <ThumbImage src={attachmentUrl(attachment.id)} fileName={attachment.fileName} />
         ) : (
           <span className="attach-thumb-video">
             <span aria-hidden="true">🎬</span>
@@ -308,4 +309,20 @@ export function AttachmentPreviews({
       ))}
     </div>
   )
+}
+
+// 見本の絵。読めなかったら「🖼 とファイル名」にする（壊れた絵や、途中で切れた半分の絵を残さない。L-179）。
+// 読めなくても、送る・保存は今までどおりできる。場所が替わったら、もう一度読む。
+function ThumbImage({ src, fileName }: { src: string; fileName: string }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const label = `画像：${fileName}`
+  if (failedSrc === src) {
+    return (
+      <span className="attach-thumb-video" role="img" aria-label={label}>
+        <span aria-hidden="true">🖼</span>
+        <span className="attach-thumb-name">{fileName}</span>
+      </span>
+    )
+  }
+  return <WholeImage src={src} alt={label} onBroken={() => setFailedSrc(src)} />
 }

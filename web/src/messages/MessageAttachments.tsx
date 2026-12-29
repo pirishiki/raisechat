@@ -15,6 +15,7 @@ import { attachmentUrl, downloadName, probeAttachment, type Attachment } from '.
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
+import { WholeImage } from '../components/WholeImage.tsx'
 import { coverWhileFullscreen } from '../lib/cover.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
@@ -87,14 +88,13 @@ function AttachmentItem({ attachment, onOpen }: { attachment: Attachment; onOpen
           onClick={(e) => onOpen(e.currentTarget)}
         >
           {/* 画面に入ってきた画像だけを読む（L-33）。 */}
-          <img
-            key={retry}
+          <WholeImage
             src={src}
             alt={label}
             loading="lazy"
             decoding="async"
-            onLoad={() => setState('ready')}
-            onError={() => {
+            onReady={() => setState('ready')}
+            onBroken={() => {
               failed()
               // 理由を聞き直す（ログインが切れた・人が変わったなら、画面全体が確かめ直す）。
               void probeAttachment(attachment.id)
@@ -364,11 +364,11 @@ function Lightbox({
           {failedId === current.id ? (
             <p className="lightbox-failed">読み込めませんでした</p>
           ) : (
-            <img
+            <WholeImage
               key={current.id}
               src={attachmentUrl(current.id)}
               alt={`画像：${current.fileName}`}
-              onError={() => {
+              onBroken={() => {
                 setFailedId(current.id)
                 void probeAttachment(current.id)
               }}
