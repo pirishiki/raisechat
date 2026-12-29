@@ -34,7 +34,7 @@ import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { FailureText } from '../awayNotice/FailureText.tsx'
 import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
   keepDemotedMark,
@@ -521,9 +521,6 @@ function InviteSection({
   const beginAway = useAwayOperation()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
-  // 無効にしようとして「見つかりません」と返った操作。もう無効だったのか、オーナーでなくなったのかは、この返事だけでは分からない。
-  // 次に一覧を読めたら、まだオーナーで、リンクはもう無効だった（できていた）と分かるので、そこで成功と知らせる（L-184）。
-  const goneOpsRef = useRef<AwayOperation[]>([])
 
   // フォーカスを移すための道具。
   const sectionRef = useRef<HTMLElement | null>(null)
@@ -542,7 +539,6 @@ function InviteSection({
           loadedRef.current = true
           setNow(received)
           setList({ status: 'ready', rows: result.data.map((invite) => ({ invite, received })) })
-          goneOpsRef.current.splice(0).forEach((op) => op.done())
           return 'ok'
         }
         if (result.error.kind === 'http' && result.error.code === 'not_found') {
@@ -867,29 +863,22 @@ function InviteSection({
     const awayLead = `『${workspaceName}』の招待リンクを無効にできませんでした。`
     try {
       const result = await revokeInvite(workspaceId, inviteId)
-      const gone = !result.ok && result.error.kind === 'http' && result.error.code === 'not_found'
       if (result.ok) {
         awayOp.done()
-      }
-      if ((result.ok || gone) && away()) {
-        // 離れたあと（この部品が片づけられた・残ったまま別の履歴へ移った）。今出ている一覧から消してもらう（L-184）。
-        // 「見つかりません」も、その行はもう使えないので同じ。
-        announceInvitesChanged(workspaceId)
+        if (away()) {
+          // 離れたあと（この部品が片づけられた・残ったまま別の履歴へ移った）。今出ている一覧から消してもらう（L-184）。
+          announceInvitesChanged(workspaceId)
+        }
       }
       if (away()) {
         // 離れたあと：無効にできたなら、画面もフォーカスも動かさない。
-        // できなかったときは、共通の枠に出す（U-02・Q-334）。「見つかりません」も出す：もう無効だったのか、
-        // オーナーでなくなって無効にできなかったのかを、離れたあとの画面では見分けられないため（黙らない。Q-345 の 2）。
+        // できなかったときは、共通の枠に出す（U-02・Q-334）。
         if (!result.ok) {
           awayOp.fail(awayLead, result.error)
         }
         return
       }
-      // 無効にできた。「見つかりません」と返ったときも、一覧からは消す
-      // （このワークスペースの使えるリンクではない、ということ。出したままにしない）。
-      // そのあと一覧を読み直す。もうオーナーでなくなっていたのなら、読み直しが「見つかりません」になり、
-      // 設定の画面ごと閉じる。
-      if (result.ok || gone) {
+      if (result.ok) {
         setList((prev) =>
           prev.status === 'ready'
             ? { status: 'ready', rows: prev.rows.filter((r) => r.invite.id !== inviteId) }
@@ -905,13 +894,13 @@ function InviteSection({
         // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
         setConfirmId((prev) => (prev === inviteId ? null : prev))
         setNotice('リンクを無効にしました。')
-        if (gone) {
-          goneOpsRef.current.push(awayOp)
-          load()
-        } else {
-          reloadIfLoading()
-        }
+        reloadIfLoading()
         return
+      }
+      if (result.error.kind === 'http' && result.error.code === 'not_found') {
+        // オーナーでなくなっていた（もう無効・期限切れのリンクなら、サーバーは「できた」と返す）。リンクはまだ使えるので、
+        // 無効にできたとは言わない。読み直して、今の様子に合わせる（「オーナーではなくなった」の画面に替わる。Q-87）。
+        load()
       }
       // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
       setErrorId(inviteId)

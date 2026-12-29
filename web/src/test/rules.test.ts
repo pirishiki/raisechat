@@ -2127,25 +2127,11 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     return { writes, problems }
   }
 
-  // 送った返事だけでは成功と決められず、あとの読み直しで分かった時に知らせる所。決まった 1 行だけを外して見る。
-  const LATER_DONE: Record<string, { line: string; reason: string }> = {
-    'pages/WorkspaceSettingsPage.tsx': {
-      line: 'goneOpsRef.current.splice(0).forEach((op) => op.done())',
-      reason: '無効にする返事が「見つかりません」：次に一覧を読めたら、もう無効だった（できていた）と分かる（Q-823）',
-    },
-  }
-
   it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
     const results = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
       .filter(([path]) => !path.startsWith('api/'))
-      .map(([path, text]) => {
-        const later = LATER_DONE[path]?.line
-        if (later !== undefined) {
-          expect(text.split(later), `${path} の例外の 1 行は、今も 1 か所だけにある`).toHaveLength(2)
-        }
-        return { path, ...awayProblems(later === undefined ? text : text.replace(later, ''), NO_DONE[path] === undefined) }
-      })
+      .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
     expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
     expect(results.flatMap((r) => r.problems.map((p) => `${r.path}：${p}`))).toEqual([])
@@ -2200,10 +2186,24 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
     'pages/SignupPage.tsx:signup': '同上',
     'components/LogoutButton.tsx:logout': '同上',
   }
-  // here を使うファイルの中で、文字のまま state に入れてよい所の数（「チャンネルを作る」の 2 つ）。
-  const TEXT_STATE: Record<string, number> = { 'channels/ChannelSettings.tsx': 2 }
+  // here を使うファイルの中で、FailureText を通さずに直に描いてよい赤い文（role="alert"）の数。
+  // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。
+  // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・2 回頼めない操作）を確かめる。
+  const DIRECT_ALERTS: Record<string, number> = {
+    'channels/ChannelSettings.tsx': 3,
+    'channels/MembersDialog.tsx': 1,
+    'dms/StartDmDialog.tsx': 1,
+    'members/MemberSection.tsx': 1,
+    'messages/MessagePane.tsx': 12,
+    'pages/InvitePage.tsx': 2,
+    'pages/MePage.tsx': 1,
+    'pages/WorkspacePage.tsx': 5,
+    'pages/WorkspaceSettingsPage.tsx': 2,
+  }
+
   // サーバーに頼んでいない断りだけを、plainFailure で作ってよい（ファイルと個数）。
-  const PLAIN: Record<string, number> = { 'messages/MessagePane.tsx': 1 }
+  // 別の名前で読みこむ・値として渡す形も数えるため、名前の出てくる数で見る（読みこむ 1 と、使う 1）。
+  const PLAIN: Record<string, number> = { 'messages/MessagePane.tsx': 2 }
 
   // beginAway( ごとに、次の beginAway( までを 1 つの操作として見る。here で作っていない操作の名前を返す。
   const WRITE = new RegExp(String.raw`(?<![\w.])(${WRITE_CALLS.join('|')})\(`)
@@ -2215,9 +2215,7 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
   }
   const withoutHere = (path: string, code: string) =>
     operations(code).filter((op) => !op.here && NO_SECOND[`${path}:${op.name}`] === undefined).map((op) => op.name)
-  // 失敗の文を、here を通さずに state に入れている行（操作の中のどの道でも。1 つの道だけ書き忘れた形も拾う）。
-  const textStates = (code: string) =>
-    code.split('\n').filter((line) => /\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)/.test(line) && !/\.here\(/.test(line))
+  const directAlerts = (code: string) => code.match(/\brole=(?:\{\s*)?['"`]alert['"`]/g)?.length ?? 0
   // 赤い文の中身を読み書きする道具。awayNotice/ の外で使うと、決め方を通さずに文を作れる・描ける。
   // （ほかの書き方は、型（INSIDE）が組み立てで止める。）
   const INSIDE_TOOLS = /\b(?:failureOf|insideOf)\b/g
@@ -2233,30 +2231,28 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
   })
 
   it('plainFailure は、決まった所だけで使う', () => {
-    const found = Object.fromEntries(files.map(([path, code]) => [path, code.match(/\bplainFailure\(/g)?.length ?? 0] as const).filter(([, n]) => n > 0))
+    const found = Object.fromEntries(files.map(([path, code]) => [path, code.match(/\bplainFailure\b/g)?.length ?? 0] as const).filter(([, n]) => n > 0))
     expect(found, 'サーバーに頼んだ失敗なら awayOp.here(文) で作る').toEqual(PLAIN)
   })
 
-  it('here を使うファイルは、どの道でも、失敗の文を文字のまま state に入れない', () => {
+  it('here を使うファイルで、直に描く赤い文は、決まった数だけ', () => {
     const found = Object.fromEntries(
-      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, textStates(code).length] as const).filter(([, n]) => n > 0),
+      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
     )
-    expect(found, '失敗の文は awayOp.here(文) で作る').toEqual(TEXT_STATE)
+    expect(found, '頼みの失敗なら、awayOp.here(文) で作って FailureText で描く').toEqual(DIRECT_ALERTS)
   })
 
   it('赤い文の中身を読み書きする道具は、awayNotice/ の外で使わない', () => {
     expect(files.flatMap(([path, code]) => (code.match(INSIDE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
   })
 
-  it('検査の検査：here のない操作・1 つの道だけ文字の形を拾い、正しい形は拾わない', () => {
+  it('検査の検査：here のない操作と、直に描いた赤い文を拾い、正しい形は拾わない', () => {
     const op = (call: string, show: string) => `const awayOp = beginAway('k')\nconst r = await ${call}(1)\nsetError(${show})\n`
     expect(withoutHere('a.tsx', op('leaveChannel', "'x'") + op('kickMember', "awayOp.here('x')"))).toEqual(['leaveChannel'])
     // 文字のままでよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
     const create = op('createChannel', "'x'")
     expect([withoutHere('channels/ChannelSettings.tsx', create), withoutHere('a.tsx', create)]).toEqual([[], ['createChannel']])
-    const both = "setError(awayOp.here(actionErrorMessage(err, '送れませんでした。')))\n} catch {\n  setPlain('招待できませんでした。')\n  setOther(fallback)\n"
-    expect(textStates(both)).toHaveLength(2)
-    expect(textStates("setDeleteError({ id, failure: awayOp.here(message) })\nsetError(null)\nsetNotice('招待しました。')")).toEqual([])
+    expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureText failure={c} className="alert-box" />')).toBe(2)
   })
 })
 
