@@ -176,10 +176,12 @@ describe('P1 会話の添付', () => {
     await waitFor(() => expect(aw.gets).toHaveLength(2))
   })
 
-  it('遅れ：onload のあとに計測が届いても（onload より前に始まった読み）、絵から「読み込めませんでした」に替わる', async () => {
+  it('遅れ：onload のあとに「切れた」の計測が届いても、絵のまま（K3）', async () => {
     await open([amk(1, [A])])
     lateCut(thumb())
-    expect(await within(row()).findByText(T.UNREADABLE)).toBeInTheDocument()
+    await settle()
+    expect(within(row()).queryByText(T.UNREADABLE)).not.toBeInTheDocument()
+    expect(thumb()).toBeInTheDocument()
   })
 
   it('ログイン切れ：切れて、聞き直しが 401 なら、ログインの画面へ', async () => {
@@ -231,12 +233,14 @@ describe('P2 大きく見る', () => {
     expect(thumb()).toBeInTheDocument()
   })
 
-  it('遅れ：onload のあとに切れたと分かっても「読み込めませんでした」に替わる', async () => {
+  it('遅れ：onload のあとに「切れた」の計測が届いても、絵のまま（K3）', async () => {
     const user = userEvent.setup()
     await open([amk(1, [A])])
     const dialog = await openViewer(user)
     lateCut(viewerImg(dialog))
-    expect(await within(dialog).findByText(T.UNREADABLE)).toBeInTheDocument()
+    await settle()
+    expect(within(dialog).queryByText(T.UNREADABLE)).not.toBeInTheDocument()
+    expect(viewerImg(dialog)).toBeInTheDocument()
   })
 
   it('途中で状態が変わる：開いたあとにサムネが切れたと分かると、サムネは「もう一度」に替わり、閉じるとフォーカスはメッセージの枠へ', async () => {
@@ -277,7 +281,7 @@ describe('P2 大きく見る', () => {
     await user.keyboard('{ArrowLeft}')
     const back = await screen.findByRole('dialog', { name: 'a.png（1／2）' })
     deliver(entry(src, { got: 500, start: 0, end: oldEnd }))
-    imgLoaded(viewerImg(back))
+    cut(viewerImg(back), { got: SIZE })
     expect(within(back).queryByText(T.UNREADABLE)).not.toBeInTheDocument()
     expect(viewerImg(back)).not.toBeNull()
   })
@@ -341,6 +345,7 @@ describe('P3 アバター', () => {
     const oldEnd = performance.now()
     const second = await listAvatar()
     deliver(entry(src, { got: 500, start: 0, end: oldEnd }))
+    cut(second.img() as HTMLImageElement, { got: SIZE })
     expect(second.img()).not.toBeNull()
   })
 
@@ -483,7 +488,7 @@ describe('P5 編集中の見本', () => {
   it('B8・B23 編集を始める前に終わったサムネの読みの「切れた」が、あとから届いても、見本は絵', async () => {
     const { src, before } = await editing(true)
     deliver(entry(src, { got: 500, start: 0, end: before }))
-    imgLoaded(kept())
+    cut(kept(), { got: SIZE })
     expect(kept().tagName).toBe('IMG')
   })
 

@@ -2367,8 +2367,10 @@ describe('画像は、共通の部品 WholeImage で出す（直の <img> を書
   // なぜ：Firefox は途中で切れた画像を「読めた」と言う。届いた量を見るのは components/WholeImage.tsx だけなので、
   // 直の <img> を足すと、そこだけ半分の絵が残る。コメントに書いただけの <img> は数えない。
   const IMAGE_PART = '../components/WholeImage.tsx'
-  // JSX の <img と、createElement('img')・new Image() の書き方。
-  const DIRECT = /<img(?![\w-])|createElement\(\s*['"`]img['"`]|\bnew\s+Image\s*\(/g
+  // JSX の <img と、createElement('img')・new Image() の書き方。画像を出すほかの書き方（SVG の <image>・画像の押しボタン・
+  // 背景の画像・動画の見本の絵）も、切れたことに気づけないので止める。
+  const DIRECT =
+    /<img(?![\w-])|<image(?![\w-])|type=(?:\{\s*)?['"`]image['"`]|createElement\(\s*['"`]img['"`]|\bnew\s+Image\s*\(|\bbackground(?:Image)?\s*:\s*['"`]?[^,;\n]*url\(|\bposter=/g
   const directImages = (text: string) => (codeOnly(text).match(DIRECT) ?? []).length
 
   it('WholeImage.tsx のほかの画面のコードに、直の <img> がない', () => {
@@ -2386,10 +2388,16 @@ describe('画像は、共通の部品 WholeImage で出す（直の <img> を書
     expect(directImages('<input accept="image/*" />\n<img src="a.png" />')).toBe(1)
     expect(directImages("const el = document.createElement('img')")).toBe(1)
     expect(directImages('const el = new Image()')).toBe(1)
+    expect(directImages('<svg><image href={url} /></svg>')).toBe(1)
+    expect(directImages('<input type="image" src={url} />')).toBe(1)
+    expect(directImages('<div style={{ backgroundImage: `url(${url})` }} />')).toBe(1)
+    expect(directImages("<div style={{ background: 'url(a.png)' }} />")).toBe(1)
+    expect(directImages('<video poster={url} />')).toBe(1)
   })
 
   it('検査の道具：コメントの中の <img> と、ほかの名前の部品は数えない', () => {
     expect(directImages('// <img src="a.png">\n/* <img> */\n{/* <img /> */}')).toBe(0)
     expect(directImages('<WholeImage src={src} alt="" onBroken={f} />\n<img-like />')).toBe(0)
+    expect(directImages('<input type="file" accept="image/png" />\n<div style={{ background: color }} />')).toBe(0)
   })
 })

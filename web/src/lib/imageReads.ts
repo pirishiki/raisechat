@@ -36,8 +36,7 @@ function start(): void {
           continue
         }
         const read = { startTime: entry.startTime, responseEnd: entry.responseEnd, got: gotOf(entry) }
-        // 知らせを受けた画像は、その場で名簿から外れることがあるので、写しを回す。
-        for (const listener of [...(listeners.get(entry.name) ?? [])]) {
+        for (const listener of listeners.get(entry.name) ?? []) {
           listener(read)
         }
       }
@@ -65,8 +64,9 @@ export function watchImageReads(src: string, listener: ReadListener): () => void
 }
 
 // テスト用：見張りを止め、名簿を空にする。残っていた画像の数を返す（片づけもれを見つける）。
+// 画像がなくなったのに消えていない場所も、1 つと数える（増え続けるのを見つける）。
 export function resetImageReadsForTest(): number {
-  const left = [...listeners.values()].reduce((n, set) => n + set.size, 0)
+  const left = [...listeners.values()].reduce((n, set) => n + Math.max(1, set.size), 0)
   observer?.disconnect()
   observer = null
   listeners.clear()

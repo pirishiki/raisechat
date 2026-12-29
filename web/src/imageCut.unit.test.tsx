@@ -104,13 +104,13 @@ describe('状態 × 出来事（matrix の段 3）', () => {
     expect(a.s).toEqual({ broken: 1, ready: 0 })
   })
 
-  it('E2/S3 計測が onload のあとに届いても（onload より前に終わった読み）、失敗にする', () => {
+  it('E2/S3 決めるのは onload の時の 1 回だけ：そのあとに「切れた」が届いても（onload より前に終わった読みでも）、絵のまま', () => {
     const a = show()
     const end = tick()
     load(a.img())
     expect(a.s.ready).toBe(1)
     read(a.src, 500, { start: a.mounted, end })
-    expect(a.s.broken).toBe(1)
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
   it('E3/S1 画面に入ったら頼み、断られる（onerror）→ 失敗', () => {
@@ -169,21 +169,25 @@ describe('状態 × 出来事（matrix の段 3）', () => {
     const a = show()
     width(a.img(), 0)
     read(a.src, 1, { start: a.mounted, type: 'fetch' })
-    expect(a.s.broken).toBe(0)
+    width(a.img(), 100)
+    load(a.img())
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
   it('E5/S2 1 バイトの聞き直し（fetch）が届いても、読んでいる途中の画像はそのまま。全部届いたら絵', () => {
     const a = show()
-    read(a.src, 1, { start: a.mounted, type: 'fetch' })
     read(a.src, SIZE, { start: a.mounted })
+    // 聞き直しは、全部届いた計測のあとに始まって終わる（fetch を数えると、最後の読みが「切れた」になる）。
+    read(a.src, 1, { start: tick(), type: 'fetch' })
     load(a.img())
     expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
   it('E5/S3 読み終えた画像は、fetch の計測でそのまま', () => {
     const a = show()
+    const end = tick()
     load(a.img())
-    read(a.src, 1, { start: a.mounted, type: 'fetch' })
+    read(a.src, 1, { start: a.mounted, end, type: 'fetch' })
     expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
@@ -195,7 +199,7 @@ describe('状態 × 出来事（matrix の段 3）', () => {
   })
 
   for (const state of ['S1', 'S2', 'S3', 'S4'] as const) {
-    it(`E6/${state} 別の画像に替わる → <img> は作り直し、新しい画像は絵。やめた読みの計測は受け取らない`, () => {
+    it(`E6/${state} 別の画像に替わる → 新しい画像は別の <img> で絵。やめた読みの計測は受け取らない${state === 'S3' ? '。新しい絵が読めるまで、前の絵を残す' : ''}`, () => {
       const s1 = seen()
       const s2 = seen()
       const first = '/api/attachments/10?user=1'
@@ -208,15 +212,42 @@ describe('状態 × 出来事（matrix の段 3）', () => {
       if (state === 'S4') fail(old)
       tick()
       view.rerender(<Pic src={second} seen={s2} />)
-      const next = view.container.querySelector('img') as HTMLImageElement
+      const all = [...view.container.querySelectorAll('img')]
+      const next = all.at(-1) as HTMLImageElement
       expect(next).not.toBe(old)
-      // やめた読み（古い場所）の計測が、あとから届く。
+      expect(next.getAttribute('src')).toBe(second)
+      // 読み終えて出ていた絵だけを残す（読んでいる途中・読めなかった画像は残さない）。残す間、新しいほうは隠す。
+      expect(all.slice(0, -1)).toEqual(state === 'S3' ? [old] : [])
+      if (state === 'S3') {
+        expect(old).toBeVisible()
+        expect(next).not.toBeVisible()
+      }
+      // やめた読み（古い場所）の計測が、あとから届く。前の絵の合図も、新しい画像の知らせにしない。
       read(first, 100, { start: mounted })
+      if (state === 'S3') {
+        fail(old)
+        load(old)
+        expect(s2).toEqual({ broken: 0, ready: 0 })
+      }
       load(next)
+      expect([...view.container.querySelectorAll('img')]).toEqual([next])
+      expect(next).toBeVisible()
       expect(s2).toEqual({ broken: 0, ready: 1 })
       expect(s1.broken).toBe(state === 'S4' ? 1 : 0)
     })
   }
+
+  it('E6/S3 画面の外の画像（lazy）を替える時も、隠している新しい画像を読み始める（lazy のままだと、隠れた画像は読まれない）', () => {
+    const pic = (src: string) => <WholeImage src={src} alt="絵" loading="lazy" onBroken={() => {}} />
+    const view = render(pic('/api/attachments/10?user=1'))
+    const images = () => [...view.container.querySelectorAll('img')]
+    load(images()[0])
+    view.rerender(pic('/api/attachments/11?user=1'))
+    expect(images().map((i) => i.getAttribute('loading'))).toEqual(['lazy', 'eager'])
+    load(images()[1])
+    expect(images()).toHaveLength(1)
+    expect(images()[0]).toBeVisible()
+  })
 
   for (const state of ['S1', 'S2', 'S3', 'S4'] as const) {
     it(`E7/${state} 外されたあとは、切れた計測が届いても何も知らせない。名簿に残らない`, () => {
@@ -240,8 +271,11 @@ describe('状態 × 出来事（matrix の段 3）', () => {
     const b = show(a.src)
     read(a.src, SIZE, { start: b.mounted })
     load(b.img())
-    expect(a.s.broken).toBe(0)
     expect(b.s).toEqual({ broken: 0, ready: 1 })
+    // 画面に入ったら、自分も絵。
+    width(a.img(), 100)
+    load(a.img())
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
   for (const state of ['S2', 'S3'] as const) {
@@ -461,8 +495,101 @@ describe('切れ方・届き方（matrix の段 3）', () => {
     a.view.unmount()
     const b = show(a.src)
     read(a.src, 500, { start: a.mounted, end })
+    read(b.src, SIZE, { start: b.mounted })
     load(b.img())
     expect(b.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('B25 読みが切れて終わったあと、その知らせが届く前に同じ画像を出す（同じ読みを分け合っている）→ 両方とも失敗', () => {
+    const a = show()
+    const end = tick()
+    const b = show(a.src)
+    read(a.src, 500, { start: a.mounted, end })
+    load(a.img())
+    load(b.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
+    expect(b.s).toEqual({ broken: 1, ready: 0 })
+  })
+
+  it('K3 読み終えた画像の onload がもう一度来ても、あとから切れた別の読みを自分のものとみなさない', () => {
+    const a = show()
+    load(a.img())
+    const start = tick()
+    const end = tick()
+    load(a.img())
+    read(a.src, 500, { start, end })
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('B32 「切れた」の計測が届いてから合図が来るまでの間に、同じ画像がもう 1 つ出る → 先のほうは失敗、新しいほうは自分の読みで絵', () => {
+    const a = show()
+    read(a.src, 500, { start: a.mounted })
+    const b = show(a.src)
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
+    read(b.src, SIZE, { start: b.mounted })
+    load(b.img())
+    expect(b.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('B33 出ている絵を使い回して計測がない画像に、出す前に終わった別の読みの「切れた」が遅れて届いても、絵のまま', () => {
+    const start = tick()
+    const end = tick()
+    const a = show()
+    load(a.img())
+    read(a.src, 500, { start, end })
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('B34 替えている途中に、残してある前の絵の場所へ「切れた」が遅れて届いても、戻すと前の絵がそのまま出る', () => {
+    const onBroken = vi.fn()
+    const first = '/api/users/2/avatar?v=1'
+    const pic = (src: string) => <WholeImage src={src} alt="" onBroken={onBroken} />
+    const start = tick()
+    const view = render(pic(first))
+    const end = tick()
+    load(view.container.querySelector('img') as HTMLImageElement)
+    view.rerender(pic('/api/users/2/avatar?v=2'))
+    read(first, 500, { start, end })
+    view.rerender(pic(first))
+    expect(onBroken).not.toHaveBeenCalled()
+    expect([...view.container.querySelectorAll('img')].map((i) => i.getAttribute('src'))).toEqual([first])
+  })
+
+  it('B28 自分の読みは全部届き、onload の前に別の読みが切れて終わり、その計測が onload のあとに届いても、絵のまま', () => {
+    const a = show()
+    const end = tick()
+    const start = tick()
+    const cutEnd = tick()
+    read(a.src, SIZE, { start: a.mounted, end })
+    load(a.img())
+    read(a.src, 500, { start, end: cutEnd })
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('K3 計測が 1 件も届かないうちに onload が来たあと、重なって動いていた別の読みが切れて終わっても、絵のまま', () => {
+    const a = show()
+    const start = tick()
+    load(a.img())
+    read(a.src, 500, { start })
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('B20 onerror で失敗を知らせたあとに、幅のある onload が来ても、読めたとは言わない', () => {
+    const a = show()
+    fail(a.img())
+    width(a.img(), 100)
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
+  })
+
+  it('K3 時計が粗くて、onload と、あとから始まって切れた別の読みが同じ時刻になっても、絵のまま', () => {
+    const a = show()
+    act(() => {
+      fireEvent.load(a.img())
+    })
+    deliver(entry(a.src, { got: 500, start: clock, end: clock }))
+    expect(a.s).toEqual({ broken: 0, ready: 1 })
   })
 
   it('B19 読んでいる途中で外し、すぐ同じ場所を出したあと、引きついだ読みが切れる → 新しいほうが失敗', () => {
@@ -481,8 +608,46 @@ describe('切れ方・届き方（matrix の段 3）', () => {
     const end = tick()
     const a = show(src)
     read(src, 500, { start, end })
+    read(src, SIZE, { start: a.mounted })
     load(a.img())
     expect(a.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('K3 届く順と終わった順がちがっても、終わった順で決める', () => {
+    const a = show()
+    const end1 = tick()
+    const start2 = tick()
+    const end2 = tick()
+    read(a.src, 500, { start: start2, end: end2 })
+    read(a.src, SIZE, { start: a.mounted, end: end1 })
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
+    const b = show('/api/attachments/11?user=1')
+    const cutEnd = tick()
+    const start = tick()
+    const wholeEnd = tick()
+    read(b.src, SIZE, { start, end: wholeEnd })
+    read(b.src, 500, { start: b.mounted, end: cutEnd })
+    load(b.img())
+    expect(b.s).toEqual({ broken: 0, ready: 1 })
+  })
+
+  it('K3 全部届いた読みが終わったのと同じ時刻に始まった読みが切れたら、重なりとはみなさず失敗', () => {
+    const a = show()
+    const at = tick()
+    read(a.src, SIZE, { start: a.mounted, end: at })
+    read(a.src, 500, { start: at })
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
+  })
+
+  it('K3 時計が粗くて、全部届いた読みと、そのあとに切れた読みが同じ時刻に終わっても、あとに届いた切れたほうで決めて失敗', () => {
+    const a = show()
+    const at = tick()
+    read(a.src, SIZE, { start: a.mounted, end: at })
+    read(a.src, 500, { start: at, end: at })
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
   })
 
   it('K3 決めるのは、onload の前に最後に終わった読み：切れた読みのあとに全部届けば絵、逆なら失敗', () => {
@@ -574,11 +739,33 @@ describe('切れ方・届き方（matrix の段 3）', () => {
     width(a.img(), 0)
     load(a.img())
     fail(a.img())
-    expect(a.s.broken).toBe(1)
+    width(a.img(), 100)
+    load(a.img())
+    expect(a.s).toEqual({ broken: 1, ready: 0 })
   })
 })
 
 describe('K4 見張りと登録の時機', () => {
+  it('場所（src）を付けた瞬間に切れた計測が届いても、取り逃がさない（登録が先）', () => {
+    const src = '/api/attachments/10?user=1'
+    const s = seen()
+    // 見張りを先に作っておく（1 枚目）。
+    show('/api/attachments/1?user=1')
+    const mounted = tick()
+    const real = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src') as PropertyDescriptor
+    const spy = vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, value: string) {
+      real.set?.call(this, value)
+      tick()
+      for (const o of [...observers]) {
+        o.deliver([entry(src, { got: 500, start: mounted, end: clock })])
+      }
+    })
+    const view = render(<Pic src={src} seen={s} />)
+    spy.mockRestore()
+    load(view.container.querySelector('img') as HTMLImageElement)
+    expect(s).toEqual({ broken: 1, ready: 0 })
+  })
+
   it('画像の登録は layout の段：同じ描き直しの layout の段のうちに届いた計測も取り逃がさない', () => {
     const src = '/api/attachments/10?user=1'
     const s = seen()
