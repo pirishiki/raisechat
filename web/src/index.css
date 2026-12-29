@@ -1569,6 +1569,11 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* ひとりでに替わったすぐあと（0.5 秒）は、押せない見た目にする。 */
+.mention-suggest-wait .mention-option {
+  opacity: 0.6;
+}
+
 /* 地の色が変わる行では、ID の文字も同じ色にする（薄い色のままだと読みにくい）。 */
 .mention-option:not(:hover):not(.mention-option-active) .mention-option-id {
   color: var(--text-sub);

@@ -34,7 +34,7 @@ import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
 import { isNarrowNow, useDotsScreen } from '../lib/narrow.ts'
-import { insertRange, noteFieldPressed, noteFieldUsed } from '../lib/insertRange.ts'
+import { insertRange, noteFieldFocused, noteFieldLeft, noteFieldPressed } from '../lib/insertRange.ts'
 import { useTipInput } from '../lib/tipInput.ts'
 import { ReactorsDialog } from './ReactorsDialog.tsx'
 import { RowDots, RowMenu, type RowAction } from './RowMenu.tsx'
@@ -360,7 +360,7 @@ export function MessagePane({
   // 自分が送る・送り直す・取り消すを押した、または送れた時に呼ぶ。途中を出していれば、外側が履歴のこの 1 件を覚え、
   // ほかの会話へ移って「戻る」・読み込み直した時に、途中でなく最新を開く（送った文が見えるように。Q-661）。
   onOwnSend?: () => void
-  // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補に自分だけを出す。
+  // @ の候補と @channel の確かめ（F-18・A-10）に使う、会話の様子。渡さないときは、候補を出さない。
   mentionScope?: MentionScope
   // この列が隠れているか（1100px より狭い窓で、スレッドの列を代わりに出している）。隠れている間は既読にしない（Q-152）。
   concealed?: boolean
@@ -430,7 +430,9 @@ export function MessagePane({
     const p = mentionScope.partner
     return p.active ? [self, { id: p.id, loginId: p.loginId, displayName: p.displayName }] : [self]
   }, [mentionScope, self])
-  const [channelPeople, setChannelPeople] = useState<MentionPerson[]>([])
+  // reading は、まだ 1 回も読めていない。failed は、そのまま読めなかった（候補の「読んでいます…」を消し、Enter で送れるようにする）。
+  const [channelPeople, setChannelPeople] = useState<MentionPerson[] | 'reading' | 'failed'>('reading')
+  const notePeopleFailed = () => setChannelPeople((prev) => (prev === 'reading' ? 'failed' : prev))
   // この列で、候補を 1 回でも開いたか（開いていない列では、つなぎ直しても読まない）。
   const peopleWantedRef = useRef(false)
   const peopleReader = useSpreadReader({
@@ -442,11 +444,18 @@ export function MessagePane({
           return 'stop'
         }
         if (!result.ok) {
+          notePeopleFailed()
           // 出すボタンがないので、まだ読めていなくても聞き直す（検索の人の箱と同じ）。
           return rereadOutcome(true, result.error)
         }
         setChannelPeople(result.data.members)
         return 'ok'
+      }).catch((e: unknown) => {
+        // 思わぬ失敗でも、「読んでいます…」を残さない。
+        if (!signal.aborted) {
+          notePeopleFailed()
+        }
+        throw e
       }),
   })
   const loadMentionPeople = useCallback(() => {
@@ -454,6 +463,7 @@ export function MessagePane({
       return
     }
     peopleWantedRef.current = true
+    setChannelPeople((prev) => (prev === 'failed' ? 'reading' : prev))
     void peopleReader.now()
   }, [mentionScope?.kind, peopleReader])
   const { subscribe: subscribePeople } = useRealtime()
@@ -470,7 +480,8 @@ export function MessagePane({
   )
   const composerMention = useMemo<ComposerMention>(
     () => ({
-      people: dmPeople ?? (channelPeople.length > 0 ? channelPeople : [self]),
+      people: dmPeople ?? (Array.isArray(channelPeople) ? channelPeople : NO_PEOPLE),
+      loading: mentionScope?.kind === 'channel' && channelPeople === 'reading',
       // @channel は、チャンネルの本流の入力欄だけ（Q-170）。
       channel:
         !threadMode && mentionScope?.kind === 'channel'
@@ -478,7 +489,7 @@ export function MessagePane({
           : null,
       onOpen: loadMentionPeople,
     }),
-    [dmPeople, channelPeople, self, threadMode, mentionScope, loadMentionPeople],
+    [dmPeople, channelPeople, threadMode, mentionScope, loadMentionPeople],
   )
 
   // 一覧の状態と、途中を出す印（検索の結果から移った。F-19「途中を出している会話の列」・Q-235）。
@@ -4114,6 +4125,7 @@ export function MessagePane({
               }}
               mention={{
                 people: composerMention.people,
+                loading: composerMention.loading,
                 // @channel を使えるのは、チャンネルの本流のメッセージだけ（返信の中ではただの文字＝カ）。
                 channel:
                   message.parentId === null && mentionScope?.kind === 'channel'
@@ -4803,6 +4815,9 @@ const isNarrowScreen = isNarrowNow
 // @channel の確かめを出す、チャンネルの人数の下限（A-10・Q-171）。
 const channelConfirmMin = 6
 
+// まだ読めていない間の、@ の候補の人（毎回同じ物を渡す）。
+const NO_PEOPLE: readonly MentionPerson[] = []
+
 // 会話の様子（@ の候補と @channel の確かめに使う）。
 export type MentionScope =
   | { kind: 'channel'; name: string; memberCount: number }
@@ -4811,6 +4826,8 @@ export type MentionScope =
 // 入力欄に渡す、@ の候補と @channel の確かめの中身。channel は、@channel を使える入力欄（チャンネルの本流）のときだけ。
 type ComposerMention = {
   people: readonly MentionPerson[]
+  // 人を、まだ 1 回も読めていないか。
+  loading: boolean
   channel: { name: string; memberCount: number } | null
   onOpen: () => void
 }
@@ -4941,20 +4958,23 @@ function Composer({
   // 送れないとき：送っている・ログアウトの途中・アップロードが終わっていない・本文も添付も空（F-11・F-16「送る前」）。
   const cannotSend = locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)
 
+  // @channel の確かめ（すぐ下）を開いているか。
+  const [confirmChannel, setConfirmChannel] = useState(false)
   // @ の候補（F-18）。
   const suggest = useMentionSuggest({
     inputRef,
     body,
     onInsert,
     people: mention.people,
+    loading: mention.loading,
     allowChannel: mention.channel !== null,
     onOpen: mention.onOpen,
-    disabled: locked,
+    // 確かめを出している間は、候補を重ねない。
+    disabled: locked || (confirmChannel && mention.channel !== null),
   })
 
   // @channel の確かめ（A-10・Q-171）を出しているか。
   // 開いたときに「やめる」へフォーカスを置くのは、ConfirmBox（initialFocus="cancel"。Enter のうっかりで全員を呼ばない）。
-  const [confirmChannel, setConfirmChannel] = useState(false)
   // 文が変わって @channel がなくなったら、確かめは閉じる（確かめた中身と送る中身を食いちがわせない）。
   // 書き直しの途中で閉じる（効果の中で閉じると、1 回だけ古い確かめを描いてしまう）。
   if (confirmChannel && !findMentions(body).channel) {
@@ -4966,6 +4986,7 @@ function Composer({
     const channel = mention.channel
     // 送れないとき（アップロードの途中・本文も添付も空など）は、確かめを開かない（送らないので。理由は欄の下に出ている）。
     if (!cannotSend && channel !== null && channel.memberCount >= channelConfirmMin && findMentions(body).channel) {
+      suggest.dismiss()
       setConfirmChannel(true)
       return
     }
@@ -5072,23 +5093,31 @@ function Composer({
           {...suggest.inputProps}
           rows={1}
           value={body}
-          onChange={onChange}
+          onChange={(e) => {
+            suggest.onType()
+            onChange(e)
+          }}
           onPointerDown={(e) => noteFieldPressed(e.currentTarget)}
           onMouseDown={(e) => noteFieldPressed(e.currentTarget)}
-          onFocus={(e) => noteFieldUsed(e.currentTarget)}
+          onFocus={(e) => {
+            // 打ちかけの @ に戻ったら、候補をまた出す（Q-776）。カーソルの場所が決まってから読む。
+            noteFieldFocused(e.currentTarget, suggest.onEnter)
+          }}
           onKeyDown={handleKeyDown}
           onPaste={drop.onPaste}
           onKeyUp={(e) => {
-            // 左右のキー・Home・End でカーソルが動いたら、候補を読み直す。
-            if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
-              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
-                suggest.onCaretMove()
-              }
+            // キーでカーソルが動いたら（左右・上下・Home・PageUp など）、候補を読み直す。動かないキーなら、何も変わらない。
+            // Tab だけは、欄に入った合図のほうで読む。
+            if (e.key !== 'Tab') {
+              suggest.onCaretMove()
             }
           }}
           onClick={suggest.onCaretMove}
           // 入力欄を離れたら、候補は閉じる（候補を押して決めるときは、押してもフォーカスが動かない作り）。
-          onBlur={suggest.close}
+          onBlur={(e) => {
+            noteFieldLeft(e.currentTarget)
+            suggest.close()
+          }}
           // 薄いメッセージがある間は、書き換えられないようにする。
           // disabled にしないのは、入力欄からカーソルが外れないようにするため。
           readOnly={locked}
