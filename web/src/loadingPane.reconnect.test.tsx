@@ -314,8 +314,6 @@ describe('会話の列の、開いたときの読み込み（道のりが要る�
     ['M6/E8', (g: G) => g.lists.at(-1)?.fail(), false],
     ['M6/E9', (g: G) => g.lists.at(-1)?.answer(json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })), true],
     ['M6/E10', (g: G) => g.lists.at(-1)?.answer(changed()), false],
-    // 会話のほうが見つからない（その間に抜けた）：その文に替わる。書いていた文は、もう枠にある。
-    ['M6/E9', (g: G) => g.lists.at(-1)?.answer(json(404, { code: 'not_found', message: '見つかりません' })), false],
   ] as const)('断られたあとに、前の読み込みの返事が来た/%s', async (_cell, answer, gone) => {
     const g = await ENTER.M1(true)
     await refuse(g)

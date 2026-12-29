@@ -89,6 +89,10 @@ describe('表 2 本流の列（T0）', () => {
 })
 
 describe('表 7 送っている途中に列が替わった × 送信の結果', () => {
+  const parentMissing: Answer = () =>
+    json(404, { code: 'parent_not_found', message: '返信先のメッセージが見つかりません。送れませんでした。' })
+  const parentDeleted: Answer = () =>
+    json(409, { code: 'parent_deleted', message: '返信先のメッセージは削除されました。送れませんでした。' })
   const pendingItem = () => within(threadColumn()).queryByLabelText('送信中のメッセージ')
   const failedItem = () => within(threadColumn()).queryByRole('button', { name: 'もう一度送る' })
   // 入力欄のない列で、読める形で出ている文。
@@ -249,6 +253,61 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     expect(draft(2).pending).toBeNull()
   })
 
+  // 読みの答えと送信の断りが、画面を描き直す間もなく、続けて届く。一覧の答えは、まだ来ない。
+  const together = async (read: Answer, sent: Answer, order: '読みが先' | '送信が先', change: (x: X) => void) => {
+    const x = setup()
+    await start()
+    await openThread()
+    await type(threadBox(), TEXT)
+    const post = x.hold(POST)
+    fireEvent.keyDown(threadBox(), { key: 'Enter' })
+    await until(() => expect(post.hit).toBe(true))
+    const h = x.hold(replies(2))
+    x.slow(WS)
+    lineDown()
+    lineBack()
+    await later(300)
+    expect(h.hit).toBe(true)
+    change(x)
+    const both = [() => h.go(read), () => post.go(sent)]
+    await act(async () => {
+      for (const go_ of order === '読みが先' ? both : both.reverse()) {
+        go_()
+        for (let i = 0; i < 40; i += 1) await Promise.resolve()
+      }
+    })
+    await later(300)
+    expect(lostTexts()).toEqual([TEXT])
+    expect(pendingItem()).toBeNull()
+    return x
+  }
+  it.each(['読みが先', '送信が先'] as const)('「会話が見つからない」と「返信先は消えた」が続けて届いた（%s）：一覧を待たずに読み直して「削除されました」 /R2/G1', async (order) => {
+    await together(notFound, parentDeleted, order, (x) => x.w.deleteExt(2))
+    expect(inColumn(T.PARENT_DELETED_DOT)).not.toBeNull()
+    expect(inColumn(CONV_GONE)).toBeNull()
+  })
+  it.each(['読みが先', '送信が先'] as const)('「チャンネルが削除された」と「返信先がない」が続けて届いた（%s）：「削除されました」のまま /R2/G4', async (order) => {
+    const deleted: Answer = () => json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
+    await together(deleted, parentMissing, order, () => {})
+    expect(inColumn(CHANNEL_DELETED)).not.toBeNull()
+    expect(inColumn(T.NOT_FOUND)).toBeNull()
+  })
+  it('「返信先がない」と断られたあとに、前の読みの「会話が見つからない」が届いた：その文に替わり、一覧を頼む。文は枠に 1 つのまま', async () => {
+    const x = setup()
+    const h = x.hold(replies(99))
+    await start('/w/3/c/7?thread=99')
+    await type(threadBox(), TEXT)
+    x.failOnce(POST, parentMissing)
+    fireEvent.keyDown(threadBox(), { key: 'Enter' })
+    await until(() => expect(inColumn(T.NOT_FOUND)).not.toBeNull())
+    x.slow(WS)
+    x.mark()
+    await release(() => h.go(notFound))
+    expect(inColumn(CONV_GONE)).not.toBeNull()
+    expect(x.count(WS)).toBe(1)
+    expect(lostTexts()).toEqual([TEXT])
+  })
+
   // 「メッセージがない」の答えと送信の結果が、画面を描き直す間もなく、続けて届く。どちらが先でも同じ。
   it.each([
     ['届かなかった', 'R1', '読みが先', offline],
@@ -287,10 +346,6 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     expect(draft(2).body).toBe('')
   })
 
-  const parentMissing: Answer = () =>
-    json(404, { code: 'parent_not_found', message: '返信先のメッセージが見つかりません。送れませんでした。' })
-  const parentDeleted: Answer = () =>
-    json(409, { code: 'parent_deleted', message: '返信先のメッセージは削除されました。送れませんでした。' })
   it.each([
     ['ない', 'G0'], ['消えた', 'G0'],
     ['ない', 'G1'], ['消えた', 'G1'],
@@ -562,6 +617,10 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
   it.each(['G1', 'G4'] as const)('書いていた文：読むだけの形で読め、入り直すと入力欄に戻る /M1/%s', async (g) => {
     const { x, list } = await cannotRead(g, () => type(mainBox() as HTMLElement, MAIN_TEXT))
     expect([box('書いていた文')?.value, box('書いていた文')?.readOnly]).toEqual([MAIN_TEXT, true])
+    // 理由の文は、スクロールする枠の外（低い画面で書きかけが長くても、隠れない・ボタンに重ならない）。
+    const note = screen.getByText(g === 'G1' ? CONV_GONE : CHANNEL_DELETED)
+    expect(note.closest('.ws-messages')).toBeNull()
+    expect(note.nextElementSibling?.className).toBe('ws-messages')
     if (await back(g, x, list)) {
       expect(mainBox()?.value).toBe(MAIN_TEXT)
     }

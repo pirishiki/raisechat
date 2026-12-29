@@ -630,6 +630,8 @@ export function MessagePane({
   )
   // 送ったときに「返信先のメッセージは削除されました」と断られた（親の形が届く前でも、入力欄を消す）。
   const [parentRejected, setParentRejected] = useState(false)
+  // そう断られた回数（描いたあとに、列を読み直すかを 1 回だけ見るため）。
+  const [parentDeletedAnswers, setParentDeletedAnswers] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   // 会話の枠の中の、中身の箱（K0。column-reverse の枠の中に 1 つだけ置き、行はこの中に今の順で並ぶ）。
   const scrollBodyRef = useRef<HTMLDivElement>(null)
@@ -1652,14 +1654,12 @@ export function MessagePane({
           // 親の今の形（消された）を読み直す。本流の列も、親を一覧から外す。
           void refreshNew()
           tellOtherPane([])
-          if (stateRef.current.status === 'notFound') {
-            // 「返信先は消えた」と答えたのは、会話を読めたから。一覧を待たずに読み直して、「削除されました」を出す（L-194）。
-            retry('auto')
-          }
-        } else if (stateRef.current.status !== 'deleted') {
+          // 列が「会話が見つかりません」なら読み直す。読みの答えと続けて届くことがあるので、描いたあとに見る（下の効果）。
+          setParentDeletedAnswers((n) => n + 1)
+        } else {
           // 会話は読めるが、親がない（チャンネルごと削除されたと分かっている時は、その文のまま）。
           listAsk.settle()
-          flags.replaceList({ status: 'messageGone' })
+          flags.setMessageGone()
         }
         return
       }
@@ -2068,6 +2068,15 @@ export function MessagePane({
       setLostEdits(readMessageDraft(user.id, place).lostEdits ?? [])
     }
   }, [parentId, user.id, place, setOutbox])
+
+  // 送信が「返信先は消えた」と断られた時に、列が「この会話は見つかりません。」だった。そう答えたのは会話を読めたからなので、
+  // 一覧を待たずに読み直して、「削除されました」を出す（L-194）。stateRef は、この効果より先に、描いた形へ替わっている。
+  useLayoutEffect(() => {
+    if (parentDeletedAnswers > 0 && stateRef.current.status === 'notFound') {
+      retry('auto')
+    }
+    // 断られた時に 1 回だけ見る（読み直してまた「見つかりません」でも、ここからはくり返さない）。
+  }, [parentDeletedAnswers, stateRef, retry])
 
   // 「このメッセージは見つかりません。」の列には入力欄がないので、残っている文を知らせの枠へ移す（Q-832）。
   // 返事を待っている送信は動かさないので、その送信が終わった時（届かない・断られた）にも、もう一度移す（Q-836）。
@@ -4026,6 +4035,18 @@ export function MessagePane({
 
   // 移った先が返事に入っていなかった（消された・番号を書き換えた）ときの文と「閉じる」（F-19・Q-241）。
   // 読み上げは、フォーカスを移して 1 回だけ読ませる（role="alert" にすると、フォーカスと合わせて 2 回読む）。
+  // 読めない列の理由の文。スクロールする枠の外（すぐ上）に置く（枠は下の端から見せるので、中だと、低い画面で書きかけが長い時に上へ隠れる。L-194）。
+  // tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。
+  const goneNotice =
+    state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted' ? (
+      <p role="alert" className="alert-box gone-note" ref={notFoundRef} tabIndex={-1}>
+        {state.status === 'notFound'
+          ? 'この会話は見つかりません。'
+          : state.status === 'messageGone'
+            ? 'このメッセージは見つかりません。'
+            : 'このチャンネルは削除されました。'}
+      </p>
+    ) : null
   const missingNotice =
     state.status === 'ready' && jumpView?.missing === true ? (
       <div className="msg-notice jump-missing">
@@ -4276,14 +4297,7 @@ export function MessagePane({
   } else if (state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted') {
     content = (
       <>
-        {/* tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。 */}
-        <p role="alert" className="alert-box gone-note" ref={notFoundRef} tabIndex={-1}>
-          {state.status === 'notFound'
-            ? 'この会話は見つかりません。'
-            : state.status === 'messageGone'
-              ? 'このメッセージは見つかりません。'
-              : 'このチャンネルは削除されました。'}
-        </p>
+        {/* 理由の文（goneNotice）は、スクロールする枠の外（すぐ上）に出す。 */}
         {/* 送っている・送れなかったメッセージは、ここでも隠さない（Q-836）。 */}
         {outboxItem !== null && (
           <ol key="msg-list" aria-label={listLabel} className="msg-list">
@@ -4597,6 +4611,7 @@ export function MessagePane({
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
       {missingNotice}
+      {goneNotice}
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。

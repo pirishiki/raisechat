@@ -170,6 +170,13 @@ function createMiddleFlags(
       listGen += 1
       setList(next)
     },
+    // スレッドの親が見つからないと、送信の答えで分かった。チャンネルごと削除されたと分かっていれば、その文のままにする
+    // （描く前に続けて届くことがあるので、前の状態は、描いた形でなく、書き換える時に見る。L-194）。
+    setMessageGone() {
+      middle = false
+      listGen += 1
+      setList((prev) => (prev.status === 'deleted' ? prev : { status: 'messageGone' }))
+    },
     // 一覧の一部を書き換える（メッセージを足す・直す）。途中かどうかは変えない。
     // 変えるのは、読み足しが最新まで届いたとき（endPage）と、丸ごと置き換えるとき（replaceList）だけ。
     // 開発中・テストでは、途中かどうかを変える書き換えを見つけたら止める（印と食いちがうため）。
