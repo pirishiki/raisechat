@@ -15,8 +15,7 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-07 ワークスペースの設定の「メンバー」のまとまり（機能定義書の F-32 キック・A-02 オーナーを譲る、画面設計書の S-07）。
@@ -75,9 +74,7 @@ export function MemberSection({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   // 離れたあとに譲れたとき、ワークスペースの一覧の「オーナー」の印を直すため。
   const { refresh: refreshWorkspaces } = useWorkspaces()
 
@@ -212,7 +209,7 @@ export function MemberSection({
   function showFailure(
     err: Parameters<typeof actionErrorMessage>[0],
     fallback: string,
-    away?: { key: string; lead: string },
+    away?: { op: AwayOperation; lead: string },
   ) {
     if (err.kind === 'http' && err.code === 'client_key_mismatch') {
       // 合言葉が取り違えになっていた（ふだんは起きない）。同じ合言葉で押し続けても通らないので、作り直す。
@@ -224,7 +221,7 @@ export function MemberSection({
       onLostOwnership()
     }
     if (away !== undefined) {
-      failAway(away.key, away.lead, err)
+      away.op.fail(away.lead, err)
     } else if (aliveRef.current) {
       setError(actionErrorMessage(err, fallback))
     }
@@ -247,7 +244,7 @@ export function MemberSection({
     // 文の名前は、押したときの名簿の名前。
     const who = nameOf(member.id, member.displayName)
     const awayInfo = {
-      key: `${kind}:${workspaceId}:${member.id}`,
+      op: beginAway(`${kind}:${workspaceId}:${member.id}`),
       lead:
         kind === 'kick'
           ? `『${workspaceName}』から ${who}さん を退出させられませんでした。`
@@ -262,7 +259,7 @@ export function MemberSection({
         showFailure(result.error, fallback, away() ? awayInfo : undefined)
         return
       }
-      doneAway(awayInfo.key)
+      awayInfo.op.done()
       if (kind === 'transfer') {
         // 一覧の「オーナー」の印を直す（設定の画面がもうなくても。4.8 操作の表）。
         refreshWorkspaces()
@@ -291,7 +288,7 @@ export function MemberSection({
       load()
     } catch {
       if (away()) {
-        failAway(awayInfo.key, awayInfo.lead, null)
+        awayInfo.op.fail(awayInfo.lead, null)
       } else {
         setError(fallback)
       }

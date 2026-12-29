@@ -2,9 +2,24 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useAuth } from '../auth/context.ts'
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { focusScreenTop } from '../lib/screenTop.ts'
-import { AwayNoticeContext, type AwayNotice, type AwayNoticeValue } from './context.ts'
+import { AwayNoticeContext, type AwayNotice, type AwayNoticeValue, type AwayOp } from './context.ts'
 
-type Store = { owner: string; generation: number; notices: AwayNotice[] }
+// op は、その知らせを出した操作。earlierDone は、先に頼んだ同じことができていたか（文を足す）。
+type Notice = AwayNotice & { op: AwayOp; earlierDone: boolean }
+type Store = { owner: string; generation: number; notices: Notice[] }
+// at は、成功が届いた時の番号（始めた順の番号と、同じ数え方）。
+type Success = AwayOp & { at: number }
+
+const sameKey = (s: Success, op: AwayOp) => s.generation === op.generation && s.key === op.key
+// 成功 s は、op よりあとに頼んだものか。そうなら、op の失敗はもう当てはまらない（今の様子は、あとのほうで決まっている。L-181）。
+const isNewer = (s: Success, op: AwayOp) => sameKey(s, op) && s.start > op.start
+// 成功 s は、op より先に頼んだ同じことで、op を始めたあとに届いたか。そうなら、失敗の文に AWAY_EARLIER_DONE を足す。
+// 出さずに捨てないのは、間にほかの人・ほかのタブ・自分が元に戻していると、本当の失敗が黙って消えるため（Q-777）。
+// 今どうなっているかは枠からは分からないので、「できています」と言い切らず、確かめてもらう文にする。
+const isEarlierTwin = (s: Success, op: AwayOp) => sameKey(s, op) && s.want === op.want && s.start < op.start && s.at > op.start
+export const AWAY_EARLIER_DONE = '先に押した分はできたので、今の様子を確かめてください。'
+// サーバーの理由には「。」で終わらないものがある（「このチャンネルは削除されました」など）ので、足す前に補う。
+const withEarlierDone = (text: string) => `${text}${/[。！？]$/.test(text) ? '' : '。'}${AWAY_EARLIER_DONE}`
 
 // 離れたあとの知らせを持つ入れ物。アプリ全体で 1 つ（ログイン前の画面どうしを移っても消えないように、行き先の表の外に置く）。
 // 「誰のための枠か」（owner）が替わったら、中身を捨てて番号を増やす（画面設計書 4.8 の「共通の枠の表」）：
@@ -30,26 +45,60 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
     setStore(current)
   }
 
-  const add = useCallback((generation: number, key: string, text: string, info = false) => {
+  // 始めた順・成功が届いた順を数える番号と、届いた成功。鍵と中身ごとに、いちばん新しい 1 つだけ覚える。
+  const clockRef = useRef(0)
+  const successesRef = useRef(new Map<string, Success>())
+  // 枠の番号が替わったら（人が替わった・ログアウト）、前の人の成功の覚えも捨てる（鍵に、招待リンクの文字などが入るため）。
+  const generationRef = useRef(current.generation)
+  useLayoutEffect(() => {
+    generationRef.current = current.generation
+    successesRef.current.clear()
+  }, [current.generation])
+  const begin = useCallback(
+    (generation: number, key: string, want: string): AwayOp => ({ generation, key, want, start: ++clockRef.current }),
+    [],
+  )
+  const add = useCallback((op: AwayOp, text: string, info = false) => {
+    const { generation, key } = op
+    const successes = [...successesRef.current.values()]
+    // 失敗が届く前に、あとから頼んだほうが成功していた。
+    if (!info && successes.some((s) => isNewer(s, op))) {
+      return
+    }
+    const notice = { key, text, info, op, earlierDone: !info && successes.some((s) => isEarlierTwin(s, op)) }
     setStore((prev) => {
       // 前の人（前の番号）の部品から届いた知らせは捨てる（Q-340）。
       if (prev.generation !== generation) {
         return prev
       }
+      // あとから頼んだものの失敗がもう出ていたら、古いほうの文に戻さない。
+      if (prev.notices.some((n) => n.key === key && n.op.start > op.start)) {
+        return prev
+      }
       // 同じものがもう出ていたら、並びを変えずに文だけ差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。
       const notices = prev.notices.some((n) => n.key === key)
-        ? prev.notices.map((n) => (n.key === key ? { key, text, info } : n))
-        : [...prev.notices, { key, text, info }]
+        ? prev.notices.map((n) => (n.key === key ? notice : n))
+        : [...prev.notices, notice]
       return { ...prev, notices }
     })
   }, [])
-  const remove = useCallback((generation: number, key: string) => {
+  const done = useCallback((op: AwayOp) => {
+    const { generation, key, want } = op
+    if (generation !== generationRef.current) {
+      return
+    }
+    const id = JSON.stringify([generation, key, want])
+    const success = { ...op, start: Math.max(op.start, successesRef.current.get(id)?.start ?? 0), at: ++clockRef.current }
+    successesRef.current.set(id, success)
     setStore((prev) => {
-      // 前の人（前の番号）の部品からは消さない。消すものがなければ、描き直さない。
-      if (prev.generation !== generation || !prev.notices.some((n) => n.key === key)) {
+      // 前の人（前の番号）の部品からは変えない。変えるものがなければ、描き直さない。
+      const settled = (n: Notice) => isNewer(success, n.op)
+      const addsDone = (n: Notice) => n.info !== true && !n.earlierDone && isEarlierTwin(success, n.op)
+      if (prev.generation !== generation || !prev.notices.some((n) => settled(n) || addsDone(n))) {
         return prev
       }
-      return { ...prev, notices: prev.notices.filter((n) => n.key !== key) }
+      const notices = prev.notices.filter((n) => !settled(n)).map((n) => (addsDone(n) ? { ...n, earlierDone: true } : n))
+      return { ...prev, notices }
     })
   }, [])
   const close = useCallback((key: string) => {
@@ -71,8 +120,15 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AwayNoticeValue>(
-    () => ({ notices: current.notices, generation: current.generation, add, remove, close }),
-    [current.notices, current.generation, add, remove, close],
+    () => ({
+      notices: current.notices.map((n) => (n.earlierDone ? { ...n, text: withEarlierDone(n.text) } : n)),
+      generation: current.generation,
+      begin,
+      add,
+      done,
+      close,
+    }),
+    [current.notices, current.generation, begin, add, done, close],
   )
   return <AwayNoticeContext.Provider value={value}>{children}</AwayNoticeContext.Provider>
 }
@@ -83,7 +139,7 @@ export function AwayNoticeFrame() {
   const notices = value?.notices ?? []
   const frameRef = useRef<HTMLElement>(null)
   const countRef = useRef(notices.length)
-  // フォーカスが枠の中（「閉じる」）にあるか。成功で知らせが消える（remove）と、押していないのにボタンが消えるので、
+  // フォーカスが枠の中（「閉じる」）にあるか。成功で知らせが消える（done）と、押していないのにボタンが消えるので、
   // 行き場をなくしたフォーカスを、今出ている画面の見出しへ移す（「閉じる」を押したときと同じ行き先。画面設計書 4.8）。
   const focusInsideRef = useRef(false)
   useLayoutEffect(() => {

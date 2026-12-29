@@ -10,7 +10,7 @@ import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
@@ -54,7 +54,7 @@ export function LoginPage() {
   // （ログイン前の画面の共通の枠。画面設計書 4.8「離れたあとの知らせの枠」・Q-341）。
   const aliveRef = useAliveRef()
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
+  const beginAway = useAwayOperation()
 
   // 登録の画面へのリンクにも、戻り先を持ちこす。
   const next = searchParams.get('next')
@@ -83,7 +83,8 @@ export function LoginPage() {
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 枠の文にパスワードは入れない（サーバーの理由だけ）。
-    const failedAway = (error: Parameters<typeof failAway>[2]) => failAway('login', 'ログインできませんでした。', error)
+    const awayOp = beginAway('login')
+    const failedAway = (error: Parameters<typeof awayOp.fail>[1]) => awayOp.fail('ログインできませんでした。', error)
     try {
       const result = await login(loginId, password)
       if (result.ok) {
