@@ -1886,3 +1886,21 @@ func TestProfileRaceSaveAndCleanup(t *testing.T) {
 		}
 	}
 }
+
+// アバターの画像も、範囲が 2 つ以上なら、全部を返す（L-176・Q-782）。
+func TestProfileAvatarRanges(t *testing.T) {
+	e := newPrfEnv(t)
+	p := e.person(t)
+	up := e.mustUpload(t, p, prfPNG(40, 40))
+	path := "/api/me/avatar-uploads/" + itoa(up.ID) + "?user=" + itoa(p.id)
+	whole := e.rawReq(t, http.MethodGet, path, nil, p.c, nil)
+	if whole.Code != http.StatusOK || whole.Body.Len() < 20 {
+		t.Fatalf("全部：%d・%d バイト", whole.Code, whole.Body.Len())
+	}
+	if rec := e.rawReq(t, http.MethodGet, path, nil, p.c, map[string]string{"Range": "bytes=2-4"}); rec.Code != http.StatusPartialContent || rec.Body.Len() != 3 {
+		t.Errorf("範囲 1 つ：%d・%d バイト", rec.Code, rec.Body.Len())
+	}
+	if rec := e.rawReq(t, http.MethodGet, path, nil, p.c, map[string]string{"Range": "bytes=0-1,5-9"}); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), whole.Body.Bytes()) {
+		t.Errorf("範囲 2 つ：%d・%d バイト", rec.Code, rec.Body.Len())
+	}
+}

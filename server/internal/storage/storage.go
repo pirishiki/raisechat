@@ -77,6 +77,8 @@ type S3 struct {
 	bucket string
 	// putLimit は、1 つのファイルを送る時間の上限（putLimit の値。テストだけが短くする）。
 	putLimit time.Duration
+	// readWait は、置き場から読む時に待つ 1 回の上限（readWait の値。テストだけが変える）。
+	readWait time.Duration
 }
 
 // Open は、置き場へのつなぎを作る（ここでは、まだ通信しない）。
@@ -94,7 +96,7 @@ func Open(cfg Config) (*S3, error) {
 	if err != nil {
 		return nil, connurl.Unreadable("STORAGE_ENDPOINT", "http://場所:ポート か https://場所")
 	}
-	return &S3{client: client, bucket: cfg.Bucket, putLimit: putLimit}, nil
+	return &S3{client: client, bucket: cfg.Bucket, putLimit: putLimit, readWait: readWait}, nil
 }
 
 // CheckBucket は、置き場が答えて、バケット（入れ物）があるかを確かめる。ないときは ErrNoBucket。
@@ -209,21 +211,11 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, conte
 	}
 }
 
-// Open は Store の Open。
+// Open は Store の Open。置き場を待つ 1 回ごとに、readWait の上限が付く（read.go）。
 func (s *S3) Open(ctx context.Context, key string) (Object, error) {
-	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("置き場から読めません: %w", failure(err))
-	}
-	// GetObject は、読み始めるまで通信しない。ここで一度だけ確かめて、ないものを ErrNotFound にする。
-	if _, err := obj.Stat(); err != nil {
-		_ = obj.Close()
-		if isNotFound(err) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("置き場から読めません: %w", failure(err))
-	}
-	return obj, nil
+	return openWaited(ctx, s.readWait, func(ctx context.Context) (rawObject, error) {
+		return s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	})
 }
 
 // Remove は Store の Remove。

@@ -613,6 +613,11 @@ func TestAttachHTTPViewRange(t *testing.T) {
 	if rec.Code != http.StatusPartialContent || !bytes.Equal(rec.Body.Bytes(), data[total-5:]) {
 		t.Errorf("途中から最後まで：%d・%d バイト", rec.Code, rec.Body.Len())
 	}
+	// 範囲が 2 つ以上なら、全部を返す（L-176・Q-782）。
+	rec = e.get(t, e.owner, a.ID, "", map[string]string{"Range": "bytes=0-1,5-9"})
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
+		t.Errorf("範囲 2 つ：%d・%d バイト", rec.Code, rec.Body.Len())
+	}
 	// Range なしは全部。
 	rec = e.get(t, e.owner, a.ID, "", nil)
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
