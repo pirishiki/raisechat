@@ -32,8 +32,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
   keepDemotedMark,
@@ -517,10 +516,7 @@ function InviteSection({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
-  const reportAway = useAwayReporter()
+  const beginAway = useAwayOperation()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
@@ -735,20 +731,22 @@ function InviteSection({
 
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
-    const awayKey = `invite-create:${workspaceId}`
+    const awayOp = beginAway(`invite-create:${workspaceId}`)
     const awayLead = `『${workspaceName}』の招待リンクを作れませんでした。`
     try {
       const result = await createInvite(workspaceId, clientKey, afterId)
       if (result.ok) {
         settle(true)
-        doneAway(awayKey)
         const { invite, replayed } = result.data
-        if (away()) {
+        const left = away()
+        // 離れたあとに、前に作ったリンクが返っただけのときは、一覧が増えないので、共通の枠で知らせる（Q-601）。
+        if (left && replayed) {
+          awayOp.tell(`『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`)
+        }
+        // 知らせ（上）のあとで呼ぶ：先に呼ぶと、残っていた失敗が消えてから足すので、知らせの並びが変わる（画面設計書 4.8）。
+        awayOp.done()
+        if (left) {
           // 離れたあと：画面もフォーカスも動かさない（作れたリンクは、次に開いたときの一覧に出る。U-02）。
-          // 前に作ったリンクが返っただけのときは、一覧が増えないので、共通の枠で知らせる（Q-601）。
-          if (replayed) {
-            reportAway(awayKey, `『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`, true)
-          }
           if (aliveRef.current) {
             // 同じ画面が残ったまま、場所だけが変わった。一覧は、自分で読み直す。
             load()
@@ -786,10 +784,8 @@ function InviteSection({
         }
         if (away()) {
           // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
-          reportAway(
-            awayKey,
+          awayOp.tell(
             `『${workspaceName}』の招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。`,
-            true,
           )
         } else {
           ask.refused(
@@ -814,7 +810,7 @@ function InviteSection({
       }
       if (away()) {
         // 合言葉の後始末（settle）は上で済んでいる。失敗は共通の枠へ（黙って捨てない）。
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
         return
       }
       if (err.kind === 'http' && err.code === 'not_found') {
@@ -830,7 +826,7 @@ function InviteSection({
       )
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         ask.close(true)
         ask.fail(CREATE_FAILED)
@@ -865,19 +861,19 @@ function InviteSection({
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
-    const awayKey = `invite-revoke:${workspaceId}:${inviteId}`
+    const awayOp = beginAway(`invite-revoke:${workspaceId}:${inviteId}`)
     const awayLead = `『${workspaceName}』の招待リンクを無効にできませんでした。`
     try {
       const result = await revokeInvite(workspaceId, inviteId)
       if (result.ok) {
-        doneAway(awayKey)
+        awayOp.done()
       }
       if (away()) {
         // 離れたあと：無効にできたなら、画面もフォーカスも動かさない（次に開いたときの一覧に出ない）。
         // できなかったときは、共通の枠に出す（U-02・Q-334）。「見つかりません」も出す：もう無効だったのか、
         // オーナーでなくなって無効にできなかったのかを、離れたあとの画面では見分けられないため（黙らない。Q-345 の 2）。
         if (!result.ok) {
-          failAway(awayKey, awayLead, result.error)
+          awayOp.fail(awayLead, result.error)
         }
         return
       }
@@ -914,7 +910,7 @@ function InviteSection({
       setError(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。'))
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setErrorId(inviteId)
         setError('無効にできませんでした。少ししてから、もう一度試してください。')

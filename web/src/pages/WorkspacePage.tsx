@@ -4,8 +4,7 @@ import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { focusDefaultScreenTop, useScreenTopFocus } from '../lib/screenTop.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
@@ -623,15 +622,12 @@ function WorkspaceView({
   // 出す先は、どの画面にも 1 つある共通の枠（画面設計書 4.8「離れたあとの知らせの枠」。Q-338）。
   // 別のワークスペース・設定・自分の画面へ移っても、枠は付いてくる。
   // 削除の失敗を、どの会話のものか分かる文にして出す。place は「#〇〇」か「〇〇さんとの DM」（F-12）。
-  // reason は、サーバーの理由か「少ししてから、もう一度試してください。」（MessagePane が決める）。
-  const failAway = useAwayFailure()
+  // 鍵（メッセージごと）は、頼む前に MessagePane が決めている（op）。理由の文は、error から枠の側が決める。
   const deleteFailedAway = useCallback(
-    (conversationId: number, place: string) => (messageId: number, error: ApiError | null) => {
-      // 見分けはメッセージごと（同じ会話で 2 つ失敗しても、先の理由を差しかえて消さない）。
-      // 同じメッセージの失敗がもう出ていたら、その知らせの文だけを差しかえる。
-      failAway(`delete:${conversationId}:${messageId}`, `${place} のメッセージを削除できませんでした。`, error)
+    (place: string) => (op: AwayOperation, error: ApiError | null) => {
+      op.fail(`${place} のメッセージを削除できませんでした。`, error)
     },
-    [failAway],
+    [],
   )
   // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
   const noticesRef = useRef(notices)
@@ -2083,7 +2079,7 @@ function WorkspaceView({
         <ThreadPane
           // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
           key={`thread-${conversation.id}-${threadId}-${threadJumpToken}`}
-          onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
+          onDeleteFailedAway={deleteFailedAway(`#${conversation.name}`)}
           awayPlace={`#${conversation.name}`}
           jumpTo={opensMiddle(nextThreadJump) ? threadJumpAt : null}
           onJumpSettled={settleThreadJump}
@@ -2104,7 +2100,7 @@ function WorkspaceView({
       thread = (
         <ThreadPane
           key={`thread-${dm.id}-${threadId}-${threadJumpToken}`}
-          onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
+          onDeleteFailedAway={deleteFailedAway(`${dm.partner.displayName}さんとの DM`)}
           awayPlace={`${dm.partner.displayName}さんとの DM`}
           jumpTo={opensMiddle(nextThreadJump) ? threadJumpAt : null}
           onJumpSettled={settleThreadJump}
@@ -2176,14 +2172,14 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
-            onLeaveFailedAway={(c, error) => failAway(`leave:${c.id}`, `#${c.name} から抜けられませんでした。`, error)}
+            onLeaveFailedAway={(op, c, error) => op.fail(`#${c.name} から抜けられませんでした。`, error)}
             onMoveFocusLost={focusConversationInOrder}
             back={backButton}
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${conversation.id}-${mainJumpToken}`}
-            onDeleteFailedAway={deleteFailedAway(conversation.id, `#${conversation.name}`)}
+            onDeleteFailedAway={deleteFailedAway(`#${conversation.name}`)}
             awayPlace={`#${conversation.name}`}
             jumpTo={opensMiddle(nextMainJump) ? jumpAt : null}
             onJumpSettled={settleMainJump}
@@ -2216,7 +2212,7 @@ function WorkspaceView({
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${dm.id}-${mainJumpToken}`}
-            onDeleteFailedAway={deleteFailedAway(dm.id, `${dm.partner.displayName}さんとの DM`)}
+            onDeleteFailedAway={deleteFailedAway(`${dm.partner.displayName}さんとの DM`)}
             awayPlace={`${dm.partner.displayName}さんとの DM`}
             jumpTo={opensMiddle(nextMainJump) ? jumpAt : null}
             onJumpSettled={settleMainJump}
@@ -2590,7 +2586,7 @@ function ConversationHeader({
   onLeftPrivate: (left: Conversation) => void
   // 返事を待つ間に別の会話へ移ったあとに、抜けられなかったと分かったときに呼ぶ（外側が、移った先の画面に知らせを出す）。
   // 返事を待つ間に画面ごと移ったあとの失敗。error はサーバーの断り（なければ null）。文と理由は外側が決める（4.8）。
-  onLeaveFailedAway: (conversation: Conversation, error: ApiError | null) => void
+  onLeaveFailedAway: (op: AwayOperation, conversation: Conversation, error: ApiError | null) => void
   // 同じ会話のまま画面ごと移って確かめ・メンバーの窓が閉じ、行き場がなくなったときに、会話の画面の順に移す（外側が持つ。Q-335）。
   onMoveFocusLost: () => void
   // スマホの幅の「←」（PC の幅では null）。
@@ -2608,8 +2604,7 @@ function ConversationHeader({
   const aliveRef = useAliveRef()
   // 「押した時と同じ場所に、まだいるか」の札（U-02。返事を待つ間に通知などで移ったら、返事で画面を動かさない）。
   const takeTicket = usePlaceTicket()
-  // 抜けられたら、枠の古い「抜けられませんでした」を消す（鍵は外側の onLeaveFailedAway と同じ形。Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
 
   const leaveButtonRef = useRef<HTMLButtonElement>(null)
   const membersButtonRef = useRef<HTMLButtonElement>(null)
@@ -2660,18 +2655,19 @@ function ConversationHeader({
     setNotice('')
     // 押した時の場所の札。返事を待つ間に、人が自分でほかへ移ったかを、返事のあとに見る。
     const stillHere = takeTicket()
+    const awayOp = beginAway(`leave:${conversation.id}`)
     // 失敗を出す。もう移っていたら、見出しの下ではなく、移った先の画面に、どのチャンネルかを添えて出す（U-02。黙って捨てない）。
     const showLeaveFailure = (message: string, error: ApiError | null) => {
       if (stillHere()) {
         setError(message)
         return
       }
-      onLeaveFailedAway(conversation, error)
+      onLeaveFailedAway(awayOp, conversation, error)
     }
     try {
       const result = await leaveChannel(workspaceId, conversation.id)
       if (result.ok) {
-        doneAway(`leave:${conversation.id}`)
+        awayOp.done()
         if (!stillHere()) {
           // 返事を待つ間に、ほかの画面へ移っていた。移った先は動かさない（U-02）。
           // 抜けたことは、外側が一覧を読み直して、一覧の表示にだけ出す。

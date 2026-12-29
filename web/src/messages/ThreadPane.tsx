@@ -1,3 +1,4 @@
+import type { AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useId, useRef } from 'react'
@@ -30,7 +31,7 @@ export function ThreadPane({
   awayPlace,
 }: {
   // 返信の削除の返事を待つ間に移り、あとから消せなかったと分かったとき（MessagePane と同じ。U-02・Q-333）。
-  onDeleteFailedAway: (messageId: number, error: ApiError | null) => void
+  onDeleteFailedAway: (op: AwayOperation, error: ApiError | null) => void
   // 離れたあとの知らせの文に使う、この会話の呼び名（MessagePane に渡す）。
   awayPlace: string
   // 会話の列の代わりに、この列だけを出しているか（1100px より狭い窓）。上の行の「閉じる」の代わりに「←」（読み上げは「会話へ戻る」）を出す（画面設計書 4.1・4.13）。

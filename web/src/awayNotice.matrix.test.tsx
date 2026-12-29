@@ -2666,20 +2666,20 @@ describe('共通の枠の表：「閉じる」を押す（見出しのない状�
   })
 })
 
-describe('共通の枠の表：同じ鍵の操作が、あとで成功した', () => {
+describe('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した', () => {
   // 会話 8 の「抜ける」を、もう一度押して成功させる（鍵は leave:8）。
   async function leave8Again(s: S): Promise<void> {
     const p = await startLeave(s, 8)
     await reply(p, json(200, {}))
   }
 
-  it('共通の枠の表：同じ鍵の操作が、あとで成功した × 空：何もしない', async () => {
+  it('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した × 空：何もしない', async () => {
     const s = open(E0)
     await leave8Again(s)
     await expectNoFrame()
   })
 
-  it('共通の枠の表：同じ鍵の操作が、あとで成功した × 1 件：その知らせを消す。フォーカスがその知らせの「閉じる」にあったら、見出しへ', async () => {
+  it('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した × 1 件：その知らせを消す。フォーカスがその知らせの「閉じる」にあったら、見出しへ', async () => {
     const s = open(E0)
     await makeNotices(s, 1)
     const p = await startLeave(s, 8)
@@ -2692,7 +2692,7 @@ describe('共通の枠の表：同じ鍵の操作が、あとで成功した', (
     expect(document.activeElement).not.toBe(document.body)
   })
 
-  it('共通の枠の表：同じ鍵の操作が、あとで成功した × 2 件以上：その 1 件だけ消す。ほかは残す', async () => {
+  it('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した × 2 件以上：その 1 件だけ消す。ほかは残す', async () => {
     const s = open(E0)
     const texts = await makeNotices(s, 2)
     await leave8Again(s)
