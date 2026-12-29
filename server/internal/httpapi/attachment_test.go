@@ -559,8 +559,8 @@ func TestAttachHTTPViewHeaders(t *testing.T) {
 			if h.Get("X-Content-Type-Options") != "nosniff" {
 				t.Errorf("X-Content-Type-Options = %q", h.Get("X-Content-Type-Options"))
 			}
-			if h.Get("Cache-Control") != "private, no-cache" {
-				t.Errorf("Cache-Control = %q、ほしいのは private, no-cache", h.Get("Cache-Control"))
+			if h.Get("Cache-Control") != "private, no-cache, no-transform" {
+				t.Errorf("Cache-Control = %q、ほしいのは private, no-cache, no-transform", h.Get("Cache-Control"))
 			}
 			if h.Get("ETag") == "" {
 				t.Errorf("ETag がない")
@@ -580,7 +580,7 @@ func TestAttachHTTPViewHeaders(t *testing.T) {
 			if err != nil || cd2 != "attachment" || params2["filename"] != c.want {
 				t.Errorf("download=1 の Content-Disposition = %q（%v）", dl.Header().Get("Content-Disposition"), err)
 			}
-			if dl.Header().Get("X-Content-Type-Options") != "nosniff" || dl.Header().Get("Cache-Control") != "private, no-cache" {
+			if dl.Header().Get("X-Content-Type-Options") != "nosniff" || dl.Header().Get("Cache-Control") != "private, no-cache, no-transform" {
 				t.Errorf("download=1 でもヘッダーは同じはず")
 			}
 		})

@@ -23,6 +23,8 @@ import { cancelScreenTopRescueForTest } from '../lib/screenTop.ts'
 import { resetTipInputForTest } from '../lib/tipInput.ts'
 import { forgetOpenPartsForTest, openPartCount } from '../lib/outsidePress.ts'
 import { installFrameSize, removeFrameSize } from './frameSize.ts'
+import { installImageWidth, removeImageWidth } from './imageWidth.ts'
+import { resetImageReadsForTest } from '../lib/imageReads.ts'
 
 // 本物のブラウザーと同じく、inert の中の要素は focus() しても何も起きず、押しても届かない（U-05 ⑥・Q-336）。
 // テストの環境（jsdom）は inert を扱わないので、置き換えないと、窓がまだ画面にある間に後ろのボタンへ focus() する誤り
@@ -73,6 +75,8 @@ beforeEach(() => {
   setSpreadForTest(() => 0)
   // 会話の枠の高さ（jsdom は 0 と答える＝隠れていると読まれる）を、見えている枠だけ 500 にする（frameSize.ts）。
   installFrameSize()
+  // 画像の幅（jsdom はいつも 0 と答える）を、絵が出ている形にする（imageWidth.ts）。
+  installImageWidth()
 })
 
 // テストが終わるたびに、出した画面を片づける（次のテストに前の画面が残らないように）。
@@ -84,6 +88,9 @@ afterEach(() => {
   // ずらす長さを決める関数を、本物に戻す（次のテストに、テストが決めた長さを持ちこさない。Q-422）。
   setSpreadForTest(null)
   removeFrameSize()
+  removeImageWidth()
+  // 画面を片づけたら、切れた画像の知らせを待つ名簿も空のはず（L-179）。落とすのは下。
+  const imagesLeft = resetImageReadsForTest()
   // 片づけで付いた、フォーカスを見出しへ移す見張り（App.tsx の BeforeRebuild）を、次のテストに持ちこさない。
   cancelScreenTopRescueForTest()
   // sessionStorage に書けなかったときにページの中に覚えた書きかけを、次のテストに持ちこさない。
@@ -123,6 +130,9 @@ afterEach(() => {
     throw new Error(`フォーカスの迷子（画面設計書「フォーカスの迷子を、機械で見張る」）：
 ${focusLost}
 行き先を決めて移すか、わざとなら allowFocusLoss(理由) を呼び、focusScenes.test.tsx の表に書く`)
+  }
+  if (imagesLeft !== 0) {
+    throw new Error(`画面を片づけたのに、切れた画像の知らせを待つ名簿に ${imagesLeft} 個残っている（lib/imageReads.ts）`)
   }
   if (partsLeft !== 0) {
     throw new Error(`画面を片づけたのに、外を押したら閉じる部品が名簿に ${partsLeft} 個残っている（lib/outsidePress.ts）`)

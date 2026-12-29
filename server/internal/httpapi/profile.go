@@ -348,7 +348,8 @@ func (h *profileHandlers) serveImage(w http.ResponseWriter, r *http.Request, img
 	hd.Set("X-Content-Type-Options", "nosniff")
 	hd.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
 	// 覚えてよいのはこの人のブラウザだけ。使う前に毎回確かめさせる（見られなくなった人が、覚えた分で見続けないため）。
-	hd.Set("Cache-Control", "private, no-cache")
+	// no-transform は、途中の中継に画像を作り直させないため（大きさが変わると、切れたと見まちがえる。L-179）。
+	hd.Set("Cache-Control", "private, no-cache, no-transform")
 	// 置き場の名前が同じなら中身も同じ（替えたら別の名前になる）ので、名前を印にする。
 	hd.Set("ETag", `"`+strings.ReplaceAll(img.Key, "/", "-")+`"`)
 	serveObject(w, r, img.Object)

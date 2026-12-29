@@ -2235,3 +2235,34 @@ describe('機械の検査：ルーターのつなぎ方（Q-668）', () => {
     expect(sources['../AppRouter.tsx']).toContain('<RouterProvider router={router} useTransitions={false} />')
   })
 })
+
+describe('画像は、共通の部品 WholeImage で出す（直の <img> を書かない。L-179 の K4）', () => {
+  // なぜ：Firefox は途中で切れた画像を「読めた」と言う。届いた量を見るのは components/WholeImage.tsx だけなので、
+  // 直の <img> を足すと、そこだけ半分の絵が残る。コメントに書いただけの <img> は数えない。
+  const IMAGE_PART = '../components/WholeImage.tsx'
+  // JSX の <img と、createElement('img')・new Image() の書き方。
+  const DIRECT = /<img(?![\w-])|createElement\(\s*['"`]img['"`]|\bnew\s+Image\s*\(/g
+  const directImages = (text: string) => (codeOnly(text).match(DIRECT) ?? []).length
+
+  it('WholeImage.tsx のほかの画面のコードに、直の <img> がない', () => {
+    expect(sources[IMAGE_PART], `${IMAGE_PART} がない（名前を変えたら、この検査も直す）`).toBeDefined()
+    expect(directImages(sources[IMAGE_PART] ?? ''), '検査の手がかりが、部品の中の <img> を見つけられない').toBeGreaterThan(0)
+    const found = Object.entries(sources)
+      .filter(([path, text]) => path !== IMAGE_PART && directImages(text) > 0)
+      .map(([path]) => path)
+    expect(found).toEqual([])
+  })
+
+  it('検査の道具：直の <img> を 1 つ書くと見つける（書き方を変えても）', () => {
+    expect(directImages('return <img src={url} alt="" />')).toBe(1)
+    expect(directImages('return (\n  <img\n    src={url}\n  />\n)')).toBe(1)
+    expect(directImages('<input accept="image/*" />\n<img src="a.png" />')).toBe(1)
+    expect(directImages("const el = document.createElement('img')")).toBe(1)
+    expect(directImages('const el = new Image()')).toBe(1)
+  })
+
+  it('検査の道具：コメントの中の <img> と、ほかの名前の部品は数えない', () => {
+    expect(directImages('// <img src="a.png">\n/* <img> */\n{/* <img /> */}')).toBe(0)
+    expect(directImages('<WholeImage src={src} alt="" onBroken={f} />\n<img-like />')).toBe(0)
+  })
+})

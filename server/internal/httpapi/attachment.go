@@ -219,7 +219,7 @@ func (h *attachmentHandlers) cancelUpload(w http.ResponseWriter, r *http.Request
 
 // file は、添付のファイルを流す（F-16「見られる人」。Q-179）。見るたびに、読めるかを確かめる。
 //   - 途中から読む（Range）に応える（動画を途中へ飛ばす）。
-//   - ブラウザに覚えさせる場合も、毎回サーバーに確かめさせる（Cache-Control: private, no-cache）。
+//   - ブラウザに覚えさせる場合も、毎回サーバーに確かめさせる（Cache-Control: private, no-cache, no-transform）。
 //   - ?download=1 なら、元のファイル名（拡張子は中身に合わせる。Q-194）でダウンロードさせる（大きく見る画面の「保存」）。
 func (h *attachmentHandlers) file(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.auth.requireUser(w, r)
@@ -259,7 +259,8 @@ func (h *attachmentHandlers) file(w http.ResponseWriter, r *http.Request) {
 	// 直接開かれても、ページとして動かさない（画像・動画を出すだけ）。
 	hd.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox")
 	// 覚えてよいのはこの人のブラウザだけ。使う前に毎回確かめさせる（外された人が覚えた分で見続けないため）。
-	hd.Set("Cache-Control", "private, no-cache")
+	// no-transform は、途中の中継に画像を作り直させないため（大きさが変わると、切れたと見まちがえる。L-179）。
+	hd.Set("Cache-Control", "private, no-cache, no-transform")
 	// 同じ番号の添付の中身は変わらない（直すと別の番号になる）ので、番号を印にする。
 	hd.Set("ETag", fmt.Sprintf(`"a%d-%d"`, f.ID, f.SizeBytes))
 	disposition := "inline"

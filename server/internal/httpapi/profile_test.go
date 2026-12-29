@@ -884,7 +884,7 @@ func TestProfileAvatarSave(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != upr.CT {
 				t.Errorf("Content-Type = %q、ほしいのは %q", ct, upr.CT)
 			}
-			if cc := rec.Header().Get("Cache-Control"); cc != "private, no-cache" {
+			if cc := rec.Header().Get("Cache-Control"); cc != "private, no-cache, no-transform" {
 				t.Errorf("Cache-Control = %q", cc)
 			}
 			if img, _ := prfDecodeImage(t, rec.Body.Bytes()); img.Bounds().Dx() != 256 {
