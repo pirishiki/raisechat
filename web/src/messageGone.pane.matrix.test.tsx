@@ -6,7 +6,7 @@ import { previewNames } from './test/attachWorld.tsx'
 import { until } from './test/heldClock.ts'
 import { json } from './test/helpers.tsx'
 import { T, noticeOf, queryThreadColumn, rep, taroUser, threadColumn, trange } from './test/threadWorld.tsx'
-import { CHANNEL_DELETED, CONV_GONE, EDIT, MAIN, NAME, POST, attach, TEXT, WS, click, closeThread, comeBack, draft, editBoxes, general, go, inColumn, installGoneHooks, later, leftNotice, lineBack, lost, lostTexts, mainDraft, many, notFound, one, lineDown, offline, openThread, readonlyTexts, release, replies, replyButton, replyInput, secret, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
+import { CHANNEL_DELETED, CONV_GONE, EDIT, MAIN, NAME, POST, attach, TEXT, WS, click, closeThread, comeBack, down, draft, editBoxes, editCheck, general, go, inColumn, installGoneHooks, later, leftNotice, lineBack, lost, lostTexts, mainDraft, many, notFound, notLoaded, one, lineDown, offline, openThread, readonlyTexts, release, replies, replyButton, replyInput, secret, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 
 // L-194 の場面の一覧（docs/matrix-message-gone.md）の、表 2 の本流の列（T0）・表 7・境目（S1〜S10）。1 マス 1 本。
 
@@ -638,6 +638,25 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
     if (await back(g, x, list)) {
       expect(editBoxes()).toEqual([EDIT])
     }
+  })
+  it.each(['G1', 'G4'] as const)('編集の相手を読み込めず、枠に文が出ている時に列が替わった：文は 2 つ並ばない /M3/%s', async (g) => {
+    const x = setup(many())
+    await editCheck(x, () => {}, down)
+    expect(notLoaded()).not.toBeNull()
+    expect(readonlyTexts()).toBe(EDIT)
+    if (g === 'G1') {
+      x.leave()
+    } else {
+      x.w.removeChannel(7)
+    }
+    x.slow(WS)
+    x.w.lastChange += 1
+    push(noticeOf(x.w))
+    await later(300)
+    expect(screen.queryByText(g === 'G1' ? CONV_GONE : CHANNEL_DELETED)).not.toBeNull()
+    expect(notLoaded()).not.toBeNull()
+    expect(readonlyTexts()).toBe(EDIT)
+    expect(mainDraft().edit?.body).toBe(EDIT)
   })
   it.each(['G1', 'G4'] as const)('送っている途中：薄い文が見え、届かなければ「もう一度送る」が出る /M4/%s', async (g) => {
     let post: ReturnType<X['hold']> | null = null

@@ -1414,6 +1414,38 @@ describe('表 B フォーカス', () => {
     await waitFor(() => expect(row).toHaveFocus())
   })
 
+  // 本流の知らせの文は、スクロールする枠の外（すぐ上）にある。枠の中の行と同じに扱う（F-19・L-194）。
+  it.each([
+    ['探したメッセージは見つかりません', true, '探したメッセージは見つかりません。削除された可能性があります。'],
+    ['この会話は見つかりません', false, 'この会話は見つかりません。'],
+  ])('M-B11b 本流の「%s」の文にフォーカスがあるまま、スレッドの返事が来る：スレッドの移った行へ', async (_name, missing, text) => {
+    const w = makeJumpWorld({ count: 130 })
+    for (let i = 1; i <= 120; i++) {
+      w.base.msgs.push(rep(1000 + i, P))
+    }
+    const h = w.hold(/\/replies\?around=60$/)
+    let refused = 0
+    if (missing) {
+      w.base.deleteExt(90)
+    } else {
+      w.when(/^GET \/api\/workspaces\/3\/conversations\/7\/messages(\?|$)/, (body, signal) => {
+        refused += 1
+        return notFound404(body, signal)
+      })
+    }
+    renderApp('/w/3/c/7?at=90&thread=100&thread_at=60')
+    // 「見つかりません」は、一覧を見て 1 回だけ読み直す（L-194）。それが済んで、文が落ち着いてから置く。
+    await waitFor(() => expect(refused).toBe(missing ? 0 : 2))
+    await tick(30)
+    const note = await screen.findByText(text)
+    act(() => note.focus())
+    expect(note).toHaveFocus()
+    await waitFor(() => expect(h.held.count).toBe(1))
+    h.open()
+    const row = await waitReplyRow(1060)
+    await waitFor(() => expect(row).toHaveFocus())
+  })
+
   it('M-B9 戻る・進むで列が作り直される：フォーカスは会話の名前', async () => {
     makeJumpWorld({ count: 300 })
     await openPushed('/w/3/c/8', '/w/3/c/7?at=150')

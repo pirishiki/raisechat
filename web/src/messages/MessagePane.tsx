@@ -964,7 +964,8 @@ export function MessagePane({
     // スレッドの移った先へ移す）なら移す。一覧の列・見出しなど、ほかの所は動かさない。
     // 見出し（会話の名前・スレッドの見出し）も移す。列が作り直されて行き場をなくしたフォーカスを、画面が先に見出しへ
     // 移していることがあるため（打っている文字はないので、移った先へ移してよい）。
-    return active.closest('.ws-messages') !== null || /^H[1-6]$/.test(active.tagName)
+    // 枠のすぐ上に出す知らせの文（見つかりません・探したメッセージがない）も、枠の中と同じに扱う（スクロールで隠れないように、外に置いてあるだけ）。
+    return active.closest('.ws-messages, .gone-note, .jump-missing') !== null || /^H[1-6]$/.test(active.tagName)
   }, [threadMode, flags])
   // メッセージの枠へ移す決まりのときの行き先。枠が Tab の止まり場所でない（0 件・画面が替わった）なら、
   // 入力欄 → （本流で入力欄がないとき）見つからない・参加する・相手がいないの知らせ → 会話の名前（スレッドなら見出し）の順。
@@ -4033,8 +4034,6 @@ export function MessagePane({
       </div>
     ) : null
 
-  // 移った先が返事に入っていなかった（消された・番号を書き換えた）ときの文と「閉じる」（F-19・Q-241）。
-  // 読み上げは、フォーカスを移して 1 回だけ読ませる（role="alert" にすると、フォーカスと合わせて 2 回読む）。
   // 読めない列の理由の文。スクロールする枠の外（すぐ上）に置く（枠は下の端から見せるので、中だと、低い画面で書きかけが長い時に上へ隠れる。L-194）。
   // tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。
   const goneNotice =
@@ -4047,6 +4046,8 @@ export function MessagePane({
             : 'このチャンネルは削除されました。'}
       </p>
     ) : null
+  // 移った先が返事に入っていなかった（消された・番号を書き換えた）ときの文と「閉じる」（F-19・Q-241）。
+  // 読み上げは、フォーカスを移して 1 回だけ読ませる（role="alert" にすると、フォーカスと合わせて 2 回読む）。
   const missingNotice =
     state.status === 'ready' && jumpView?.missing === true ? (
       <div className="msg-notice jump-missing">
