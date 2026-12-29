@@ -692,6 +692,114 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
   })
 })
 
+describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6。Q-841）', () => {
+  // 編集の欄を開いて書き（添付も足し）、読み直しを失敗させる。失敗は、会話が見つからない → 入り直して聞き直し、の順で起こす。
+  const failed = async (where: '本流' | 'スレッド', write: (row: HTMLElement) => Promise<void>) => {
+    const x = setup()
+    x.w.msgs.push(rep(2100, 2, { user: taroUser, body: '直す前の返信' }))
+    await start()
+    if (where === 'スレッド') {
+      await openThread()
+    }
+    const column = () => (where === 'スレッド' ? threadColumn() : (document.querySelector('.ws-main') as HTMLElement))
+    const row = within(column()).getByText(where === 'スレッド' ? '直す前の返信' : '本文2').closest('li') as HTMLElement
+    await click(within(row).getByRole('button', { name: '編集' }))
+    await write(row)
+    x.leave()
+    const list = x.slow(WS)
+    x.w.lastChange += 1
+    push(noticeOf(x.w))
+    await later(300)
+    x.rejoin()
+    x.failOnce(where === 'スレッド' ? replies(2) : MAIN)
+    await release(list)
+    await later(100)
+    return { x, column, retry: () => within(column()).getByRole('button', { name: 'もう一度試す' }) }
+  }
+  const typeEdit = (row: HTMLElement) => type(row.querySelector('.msg-edit textarea') as HTMLElement, EDIT)
+  const readonly = (column: HTMLElement) => within(column).queryByRole<HTMLTextAreaElement>('textbox', { name: '編集中の文' })
+
+  it.each(['本流', 'スレッド'] as const)('編集中の文：読むだけの形で読め、押して読めたら編集の欄に戻る（%s）', async (where) => {
+    const { column, retry } = await failed(where, typeEdit)
+    expect([readonly(column())?.value, readonly(column())?.readOnly]).toEqual([EDIT, true])
+    // 「もう一度試す」の下に出る。低い画面で理由の文が上に隠れないように、枠は上の端から見せる（見え方は本物のブラウザーで測った）。
+    expect(retry().closest('.ws-messages')?.classList.contains('from-top')).toBe(true)
+    expect(retry().compareDocumentPosition(readonly(column()) as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await click(retry())
+    await later(300)
+    expect(column().querySelector('.unsent-box')).toBeNull()
+    expect(column().querySelector('.ws-messages.from-top')).toBeNull()
+    expect(editBoxes()).toEqual([EDIT])
+  })
+  it.each(['本流', 'スレッド'] as const)('編集の欄に足した添付：名前が読め、押して読めたら編集の欄に戻る（%s）', async (where) => {
+    const { column, retry } = await failed(where, (row) => attach(true, row))
+    expect(column().querySelector('.unsent-box .leftover-files')?.textContent).toBe(`添付していたファイル：${NAME}`)
+    await click(retry())
+    await later(300)
+    expect(column().querySelector('.unsent-box')).toBeNull()
+    expect(previewNames(column().querySelector('.msg-edit') as HTMLElement)).toEqual([NAME])
+  })
+  it('入力欄の文は、入力欄に出たまま。読むだけの欄には重ねない', async () => {
+    const { column } = await failed('スレッド', async (row) => {
+      await type(threadBox(), TEXT)
+      await typeEdit(row)
+    })
+    expect(threadBox().value).toBe(TEXT)
+    expect([...column().querySelectorAll<HTMLTextAreaElement>('.unsent-box textarea')].map((t) => t.value)).toEqual([EDIT])
+  })
+  it('編集していない時は、何も出ない', async () => {
+    const { column } = await failed('本流', async (row) => {
+      await click(within(row).getByRole('button', { name: 'キャンセル' }))
+    })
+    expect(column().querySelector('.unsent-box')).toBeNull()
+  })
+  it.each(['本流', 'スレッド'] as const)('編集の相手を読み込めなかった枠が出ている時：文は 2 つ並ばない（%s）', async (where) => {
+    const x = setup(many())
+    if (where === '本流') {
+      await editCheck(x, () => {}, down)
+    } else {
+      // 古い返信を直しかけて、スレッドを閉じて開き直す（新しい 50 件に入っていないので、サーバーに聞く）。
+      for (let i = 1; i <= 60; i += 1) {
+        x.w.msgs.push(rep(3000 + i, 60, { user: taroUser, body: `返信${i}番` }))
+      }
+      await start()
+      await openThread(60)
+      await click(within(threadColumn()).getByRole('button', { name: T.OLDER }))
+      await later(300)
+      const row = within(threadColumn()).getByText('返信2番').closest('li') as HTMLElement
+      await click(within(row).getByRole('button', { name: '編集' }))
+      await typeEdit(row)
+      await closeThread()
+      x.failOnce(one(3002))
+      await openThread(60)
+      await later(100)
+    }
+    expect(notLoaded()).not.toBeNull()
+    x.leave()
+    const list = x.slow(WS)
+    x.w.lastChange += 1
+    push(noticeOf(x.w))
+    await later(300)
+    x.rejoin()
+    x.failOnce(where === '本流' ? MAIN : replies(60))
+    await release(list)
+    await later(100)
+    expect(screen.queryAllByRole('button', { name: 'もう一度試す' })).toHaveLength(2) // 知らせの枠と、読めなかった列
+    expect(readonlyTexts()).toBe(EDIT)
+  })
+  it.each(['本流', 'スレッド'] as const)('読むだけの欄にフォーカスがある時に、つなぎ直しで読めた：入力欄へ移る（%s）', async (where) => {
+    const { column } = await failed(where, typeEdit)
+    const box = readonly(column()) as HTMLElement
+    act(() => box.focus())
+    expect(document.activeElement).toBe(box)
+    lineDown()
+    lineBack()
+    await later(300)
+    expect(editBoxes()).toEqual([EDIT])
+    expect(document.activeElement).toBe(where === 'スレッド' ? threadBox() : mainBox())
+  })
+})
+
 describe('境目・量', () => {
   it('聞き直しが 500：待ちをやめて「もう一度試す」を出す。次の一覧では聞かず、押すと戻る /W2/F7', async () => {
     const x = setup()

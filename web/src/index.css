@@ -513,6 +513,11 @@ button.secondary {
   overflow-anchor: none;
 }
 
+/* 読めなかった時（理由の文と「もう一度試す」）は、行がないので、上の端から見せる。読めたら元の向きに戻り、一番下から始まる。 */
+.ws-messages.from-top {
+  flex-direction: column;
+}
+
 /* 中身の箱：枠の中にこの 1 つだけ。行は中で、ふつうの上から下の順に並ぶ。
    中身が枠より短いときは、margin-bottom: auto で上に寄せる（column-reverse のままだと下に寄るため）。 */
 .msg-scroll-body {

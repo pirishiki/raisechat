@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
-import type { ChangeEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent, Ref, RefObject } from 'react'
 import type { User } from '../api/auth.ts'
 import { fetchChannelMembers, joinChannel } from '../api/channels.ts'
 import { isAbortError, type ApiResult } from '../api/client.ts'
@@ -910,6 +910,8 @@ export function MessagePane({
   const inputRef = useRef<HTMLTextAreaElement>(null)
   // 「読み込めなかった」の知らせと「もう一度試す」。消えたら、入力欄へ。
   const errorNoticeRef = useVanishWatch(rescueFocusRef, 'input')
+  // その下に出す、読むだけの編集中の文。読み直して消えたら、同じく入力欄へ。
+  const errorUnsentRef = useVanishWatch(rescueFocusRef, 'input')
   // 古い分を読むボタン。全部読み終えて消えたら、メッセージの枠へ。
   const olderBoxRef = useVanishWatch(rescueFocusRef, 'list')
   // 新しい分を読むボタンと「最新のメッセージへ」（途中を出している間）。最新まで届いて消えたら、メッセージの枠へ（F-19）。
@@ -4346,6 +4348,15 @@ export function MessagePane({
             {outboxItem}
           </ol>
         )}
+        {/* 編集の欄は一覧の中にあるので、読めない間は出せない。文と添付の名前を、読むだけの形で出す（Q-841）。
+            入力欄は下に出たままなので、書いていた文と、その添付は、ここには出さない。 */}
+        {edit !== null && (
+          <UnsentBox
+            boxRef={errorUnsentRef}
+            texts={[{ label: '編集中の文', body: lookupFailed ? '' : edit.body }]}
+            files={slotFileNames(user.id, editSlot(conversationId, edit.messageId))}
+          />
+        )}
       </>
     )
   } else if (threadMode) {
@@ -4621,7 +4632,8 @@ export function MessagePane({
         読み進めるものがないので、何もできない Tab の止まり場所を作らない。
       */}
       <div
-        className="ws-messages"
+        // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、理由の文と「もう一度試す」が上に隠れる。Q-841）。
+        className={state.status === 'error' ? 'ws-messages from-top' : 'ws-messages'}
         ref={listRef}
         onScroll={handleScroll}
         // 人の入力（wheel・指・キー・ポインター）は、保つしくみが枠の要素に直接付けた聞き手で受ける（下の「保つしくみを作る」）。
@@ -4776,14 +4788,14 @@ function CoverWatch({ coveredRef, onChange }: { coveredRef: RefObject<boolean>; 
   return null
 }
 
-// 会話が見つからない・削除された列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前。L-194）。
-// 入力欄を出せない間も、選んでコピーできるようにする。戻れたら、入力欄に戻る。
+// 会話が見つからない・削除された・読み込めなかった列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前。L-194）。
+// 書く欄を出せない間も、選んでコピーできるようにする。戻れたら、入力欄に戻る。
 function UnsentBox({
   boxRef,
   texts,
   files,
 }: {
-  boxRef: RefObject<HTMLDivElement | null>
+  boxRef: Ref<HTMLDivElement>
   texts: { label: string; body: string }[]
   files: string[]
 }) {
