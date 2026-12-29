@@ -12,8 +12,7 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -59,9 +58,7 @@ export function MembersDialog({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったか（窓は閉じる）を見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   useCloseOnMove(onMoved)
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
@@ -156,12 +153,12 @@ export function MembersDialog({
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの名簿の名前。鍵はチャンネルと人ごと（4.8 操作の表）。
-    const awayKey = `invite-channel:${conversationId}:${person.id}`
+    const awayOp = beginAway(`invite-channel:${conversationId}:${person.id}`)
     const awayLead = `#${channelName} に ${nameOf(person.id, person.displayName)}さん を招待できませんでした。`
     try {
       const result = await inviteToChannel(workspaceId, conversationId, person.id)
       if (result.ok) {
-        doneAway(awayKey)
+        awayOp.done()
       }
       if (result.ok && away()) {
         // 離れたあとに招待できた：画面もフォーカスも動かさず、一覧だけ直す（U-02）。
@@ -199,7 +196,7 @@ export function MembersDialog({
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
           onChanged()
         }
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
         return
       }
       if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
@@ -215,7 +212,7 @@ export function MembersDialog({
       setError(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。'))
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setError('招待できませんでした。少ししてから、もう一度試してください。')
       }

@@ -17,8 +17,7 @@ import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
 // S-08 自分の設定。場所は /me。かたまり 17 では「そのほか」のまとまりだけ（Q-80）。
@@ -96,9 +95,7 @@ function LeaveList({ userId }: { userId: number }) {
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
 
   const workspaces: WorkspaceListItem[] =
     state.status === 'ready' ? state.workspaces.filter((w) => !leftIds.includes(w.id)) : []
@@ -165,7 +162,7 @@ function LeaveList({ userId }: { userId: number }) {
     const fallback = 'やめられませんでした。少ししてから、もう一度試してください。'
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
-    const awayKey = `leave-workspace:${workspace.id}`
+    const awayOp = beginAway(`leave-workspace:${workspace.id}`)
     const awayLead = `『${workspace.name}』をやめられませんでした。`
     try {
       const result = await leaveWorkspace(workspace.id, leaveKeyRef.current)
@@ -173,7 +170,7 @@ function LeaveList({ userId }: { userId: number }) {
         // 覚えた場所から消す（次にログインしたとき、やめたワークスペースへ送らない）。
         forgetWorkspace(userId, workspace.id)
         clearLeftAfterRef.current = refresh()
-        doneAway(awayKey)
+        awayOp.done()
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（一覧は上で読み直した。U-02）。
           return
@@ -201,13 +198,13 @@ function LeaveList({ userId }: { userId: number }) {
         refresh()
       }
       if (away()) {
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
       } else {
         setError(actionErrorMessage(err, fallback))
       }
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setError(fallback)
       }

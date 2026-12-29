@@ -27,8 +27,7 @@ import { noteEmojiUsed, takeEmojiStamp, type EmojiStamp } from '../lib/emojiMemo
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
 import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { tailIfReachable, useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { tailIfReachable, useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
@@ -347,9 +346,9 @@ export function MessagePane({
   // 離れたあとの知らせの文に使う、この会話の呼び名（「#〇〇」か「〇〇さんとの DM」。画面設計書 4.8 操作の表）。
   awayPlace: string
   // 削除の返事を待つ間に画面ごと移り、窓が閉じた・この列が作り直されたあとに、消せなかったと分かったときに呼ぶ
-  // （外側が、ワークスペースの画面の知らせの枠に出す。U-02・Q-333）。messageId は消せなかったメッセージ、reason は理由の文。
+  // （外側が、ワークスペースの画面の知らせの枠に出す。U-02・Q-333）。op は、頼む前に始めた、この削除（鍵はメッセージごと）。
   // error は、サーバーの断り（なければ null＝届かなかった・思わぬ失敗）。理由の文は外側が決める（画面設計書 4.8「返事の結果ごとの決まり」）。
-  onDeleteFailedAway: (messageId: number, error: ApiError | null) => void
+  onDeleteFailedAway: (op: AwayOperation, error: ApiError | null) => void
   // 検索の結果から移ったときの、そのメッセージの通し番号（本流は場所の at、スレッドの列は thread_at）。
   // 渡すと、新しい 50 件ではなく、そのメッセージのまわりを出す（F-19「途中を出している会話の列」・Q-235）。
   // 呼ぶ側は、移る先が変わったら key を変えて作り直す（前の移る先のための返事を使わないため。Q-242）。
@@ -1922,9 +1921,7 @@ export function MessagePane({
     [],
   )
   // 返事を待つ間に列が作り直された（画面ごと移った）あとの失敗を、共通の枠に出す（画面設計書 4.8「離れたあとの知らせの枠」）。
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   // この列が今、スレッドの列の後ろに隠れているか（concealed の今の値。返事が来たときに読む）。
   // 隠れている間に届いた失敗は、列の中に出しても見えないので、画面ごと移ったときと同じく共通の枠にも出す（Q-543）。
   // 列は残っているので、欄や行の下の理由も今までどおり直す（「←」で戻ったときに見える）。
@@ -2237,10 +2234,10 @@ export function MessagePane({
   // 編集：鍵はメッセージごと。書いた文は、今も下書きに残っている（その会話を開くと出る）。
   // もう消されていた（message_deleted）ときは、書いた文を知らせの枠（F-13）に移して出すので、ここには出さない。
   // 会話が見つからない・外されたときは、その会話をもう開けないので、文の続きを付けない（Q-345 の 1）。
-  // 消すのは、覚えてある編集の文がなくなったとき（保存できた・やめた・移した・捨てた）に、枠の側がする（EDIT_GONE_EVENT）。
-  const editFailedAway = (messageId: number, error: ApiError | null) =>
-    failAway(
-      editAwayKey(place, messageId),
+  // 消すのは 2 つ：保存できたとき（done）と、覚えてある編集の文がなくなったとき（やめた・移した・捨てた）に枠の側がする（EDIT_GONE_EVENT）。
+  // done も要るのは、先の失敗がログインの確かめ直しを待つ間に、もう一度保存できることがあるため（文の有無だけでは止められない。L-181）。
+  const editFailedAway = (op: AwayOperation, messageId: number, error: ApiError | null) =>
+    op.fail(
       `${awayPlace} のメッセージを編集できませんでした。`,
       error,
       tailIfReachable(error, ' 書きかけは、その会話を開くと残っています。'),
@@ -2275,6 +2272,7 @@ export function MessagePane({
       setEditUi((ui) => ({ ...ui, error: 'メッセージに、使えない文字が入っています' }))
       return
     }
+    const awayOp = beginAway(editAwayKey(place, current.messageId))
     const save = beginEditSave({ from: paneId, userId: user.id, conversationId, parentId, messageId: current.messageId })
     setEdit(withoutEditError(current))
     setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
@@ -2300,7 +2298,7 @@ export function MessagePane({
       writeEditDraft(user.id, place, next)
       save.finish()
       if (gone() || behindThreadRef.current) {
-        editFailedAway(current.messageId, error)
+        editFailedAway(awayOp, current.messageId, error)
       }
       if (!gone()) {
         editRef.current = next
@@ -2312,6 +2310,7 @@ export function MessagePane({
       const result = await editMessage(workspaceId, conversationId, current.messageId, current.body, current.base, attachmentIds)
       // どの返事でも、下書きを直す → save.finish（保存中を外して、作り直された列に知らせる）→ この列の画面を直す、の順。
       if (result.ok) {
+        awayOp.done()
         const mine = owns()
         if (mine) {
           // 足した添付は、メッセージに付いた。入れ物を空にする（サーバーからは消さない）。
@@ -2358,7 +2357,7 @@ export function MessagePane({
           tellOtherPane([latest])
           if (next !== null && (gone() || behindThreadRef.current)) {
             // 列が作り直された・隠れている：書いた文は残してある。戻ると、ほかの画面の文と一緒に出る（Q-94）。そのことを枠に出す。
-            editFailedAway(current.messageId, err)
+            editFailedAway(awayOp, current.messageId, err)
           }
           if (!gone()) {
             if (next !== null) {
@@ -2575,6 +2574,7 @@ export function MessagePane({
     deletingIdsRef.current.add(id)
     setDeletingIds((prev) => [...prev, id])
     setDeleteError(null)
+    const awayOp = beginAway(`delete:${conversationId}:${id}`)
     const gone = () => abortRef.current?.signal.aborted === true
     // そのメッセージの窓が、今開いているか（移って閉じた・別のメッセージの窓に替わった、なら false）。
     // 押した時の場所の札では決めない：画面ごと移ると窓は必ず閉じる（U-05 ④）ので、今そのメッセージの窓が開いていれば、
@@ -2586,14 +2586,13 @@ export function MessagePane({
         setDeleteError({ id, text: message })
       } else {
         // 外側が「#〇〇 のメッセージを削除できませんでした。」に続けて、断りから理由の文を決める。
-        onDeleteFailedAway(id, error)
+        onDeleteFailedAway(awayOp, error)
       }
     }
     try {
       const result = await deleteMessage(workspaceId, conversationId, id)
       if (result.ok) {
-        // 鍵は、外側（WorkspacePage の deleteFailedAway）と同じ形。
-        doneAway(`delete:${conversationId}:${id}`)
+        awayOp.done()
       }
       if (result.ok && gone()) {
         // 消せたが、この列はもうない（移って作り直された）。作り直された列は、消える前に読み込んでいることがあるので、
@@ -2706,6 +2705,8 @@ export function MessagePane({
     }
     reactWaitingRef.current.set(key, add)
     markReactPress(pressKey)
+    // 付ける・外すは中身がちがう：前の「付ける」の成功で、あとの「外す」の失敗に「先に押した分はできた」と書かない。
+    const awayOp = beginAway(`react:${conversationId}:${message.id}:${emoji}`, add ? 'add' : 'remove')
     // 押す前の並びでの、その絵文字の場所（自分が取り消して消えたときの、フォーカスの行き先）。
     const index = message.reactions.findIndex((r) => r.emoji === emoji)
     updateReactUi(message.id, (ui) => ({ pending: [...ui.pending, emoji], error: null, notJoinedHere: false }))
@@ -2721,7 +2722,7 @@ export function MessagePane({
           // 付いた。列が作り直されたあとの返事でも数える（付いたのは本当なので）。
           noteEmojiUsed(stamp, emoji)
         }
-        doneAway(`react:${conversationId}:${message.id}:${emoji}`)
+        awayOp.done()
         rememberChanges(knownRef.current, [result.data.message])
         // ほかの列にも伝える（本流とスレッドの列の両方に出ている親・この列が作り直されたあとの列）。
         tellOtherPane([result.data.message])
@@ -2756,8 +2757,7 @@ export function MessagePane({
     } finally {
       if (error !== null && (gone() || behindThreadRef.current)) {
         // 列が作り直された・隠れている間の失敗：共通の枠へ（鍵はメッセージと絵文字ごと。4.8 操作の表）。
-        failAway(
-          `react:${conversationId}:${message.id}:${emoji}`,
+        awayOp.fail(
           add ? `${awayPlace} のリアクションを付けられませんでした。` : `${awayPlace} のリアクションを外せませんでした。`,
           failure,
         )
@@ -4721,9 +4721,7 @@ function JoinBox({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
 
   async function handleJoin() {
     if (joiningRef.current) {
@@ -4734,12 +4732,12 @@ function JoinBox({
     setError(null)
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
-    const awayKey = `join-channel:${conversationId}`
+    const awayOp = beginAway(`join-channel:${conversationId}`)
     const awayLead = `${awayPlace} に入れませんでした。`
     try {
       const result = await joinChannel(workspaceId, conversationId)
       if (result.ok) {
-        doneAway(awayKey)
+        awayOp.done()
         // 入れた。外側が一覧を読み直すと、この枠が消えて、入力欄が出る。
         onChanged()
         return
@@ -4755,14 +4753,14 @@ function JoinBox({
         }
       }
       if (away() || behindThreadRef.current) {
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
       }
       if (!away()) {
         setError(actionErrorMessage(err, '参加できませんでした。少ししてから、もう一度試してください。'))
       }
     } catch {
       if (away() || behindThreadRef.current) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       }
       if (!away()) {
         setError('参加できませんでした。少ししてから、もう一度試してください。')

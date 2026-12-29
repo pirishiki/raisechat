@@ -39,7 +39,7 @@ description: RaiseChat の画面（web/ の React + TypeScript）を作る・直
 | 移るボタン・リンクを 2 回押しても、1 回だけ移る | `lib/useOncePerPlace.ts`（送信・保存には使わない。失敗したあと、押しても黙って動かなくなる） |
 | 部品がまだ画面にあるか | `lib/useAliveRef.ts` |
 | 失敗を画面の文に直す | `lib/actionError.ts` |
-| 画面を離れたあとに届いた失敗 | `awayNotice/useAwayFailure.ts`（成功したら `awayNotice/context.ts` の `useAwayDone` で消す） |
+| 画面を離れたあとに届いた失敗 | `awayNotice/useAwayFailure.ts` の `useAwayOperation`（**サーバーに頼む前に** `beginAway(鍵)` を呼び、返ってきたものの `done`・`fail` で結果を知らせる） |
 
 ## 禁止事項
 

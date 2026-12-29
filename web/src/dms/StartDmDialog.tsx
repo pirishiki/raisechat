@@ -10,8 +10,7 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -59,9 +58,7 @@ export function StartDmDialog({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったか（窓は閉じる）を見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   // 候補を 1 回でも読めたか。
   const loadedRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -147,12 +144,12 @@ export function StartDmDialog({
     const stillHere = takeTicket()
     // 窓が閉じた・画面ごと移ったか（どちらも、窓の中には出せない）。
     const away = () => !aliveRef.current || !stillHere()
-    const awayKey = `start-dm:${workspaceId}:${person.id}`
+    const awayOp = beginAway(`start-dm:${workspaceId}:${person.id}`)
     const awayLead = `${person.displayName}さんとの DM を始められませんでした。`
     try {
       const result = await startDm(workspaceId, person.id)
       if (result.ok) {
-        doneAway(awayKey)
+        awayOp.done()
         if (away()) {
           // 離れたあとに始められた：移さず、一覧に足すだけ（ワークスペースを読み直す。U-02・4.8 操作の表）。
           onWorkspaceStale()
@@ -167,14 +164,14 @@ export function StartDmDialog({
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
         onWorkspaceStale()
         if (away()) {
-          failAway(awayKey, awayLead, err)
+          awayOp.fail(awayLead, err)
           return
         }
         onClose()
         return
       }
       if (away()) {
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
         return
       }
       if (err.kind === 'http' && err.code === 'target_not_member') {
@@ -185,7 +182,7 @@ export function StartDmDialog({
       setError(actionErrorMessage(err, START_FAILED))
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setError(START_FAILED)
       }

@@ -16,8 +16,7 @@ import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 
 // ワークスペースの設定（S-07）の、「チャンネル」と「チャンネルを作る」のまとまり（F-22・F-23・F-33）。
@@ -66,9 +65,7 @@ export function ChannelSection({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
@@ -135,7 +132,7 @@ export function ChannelSection({
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの一覧の名前。
     const channelName = channels.find((c) => c.id === id)?.name ?? ''
-    const awayKey = `delete-channel:${workspaceId}:${id}`
+    const awayOp = beginAway(`delete-channel:${workspaceId}:${id}`)
     const awayLead = `#${channelName} を削除できませんでした。`
     try {
       const result = await deleteChannel(workspaceId, id)
@@ -143,7 +140,7 @@ export function ChannelSection({
         // 削除できた（もう削除されていたときも、同じ成功が返る）。外側が、行を外して読み直す。
         // この部品がもう片づけられていても、外側には伝える（一覧に、消えたチャンネルを残さない）。
         onDeleted(id)
-        doneAway(awayKey)
+        awayOp.done()
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（一覧は上で直した。U-02）。
           return
@@ -166,13 +163,13 @@ export function ChannelSection({
         onReload()
       }
       if (away()) {
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
       } else {
         setError(actionErrorMessage(err, '削除できませんでした。少ししてから、もう一度試してください。'))
       }
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setError('削除できませんでした。少ししてから、もう一度試してください。')
       }
@@ -326,9 +323,7 @@ export function NewChannelSection({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8。Q-343）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
 
   const sectionRef = useRef<HTMLElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -404,14 +399,13 @@ export function NewChannelSection({
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 鍵は名前ごと（別の名前で作るのが失敗しても、前の名前の知らせを差しかえて消さない。Q-345 の 3）。
-    const awayKey = `create-channel:${workspaceId}:${name}`
+    const awayOp = beginAway(`create-channel:${workspaceId}:${name}`)
     const awayLead = `#${name} を作れませんでした。`
     // 枠の文の続き（入力は、作りかけとしてタブに残っている。4.8 操作の表）。
     // ワークスペースが見つからないときは、作る画面をもう開けないので、続きを付けない（Q-345 の 1）。
     // キックされた・やめたときは付ける（設定の画面を開くと退出の画面になり、入力した文はそこに出る。Q-346 の 1）。
-    const awayFail = (err: Parameters<typeof failAway>[2]) =>
-      failAway(
-        awayKey,
+    const awayFail = (err: Parameters<typeof awayOp.fail>[1]) =>
+      awayOp.fail(
         awayLead,
         err,
         err?.kind === 'http' && err.code === 'not_found' ? '' : ' 入力は、作る画面を開くと残っています。',
@@ -420,7 +414,7 @@ export function NewChannelSection({
       const result = await createChannel(workspaceId, { name, description, isPrivate }, clientKey)
       if (result.ok) {
         settle(true)
-        doneAway(awayKey)
+        awayOp.done()
         // 返事を待っている間に、ほかの場所へ移っていたら（この部品が残っていても、札が外れていたら）、
         // 作ったチャンネルへは移さない（一覧には、知らせで出る。U-02・Q-343）。
         if (!away()) {

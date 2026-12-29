@@ -7,7 +7,7 @@ import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { announceLogout, forgetUserInTab } from '../lib/tabMemory.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 
 const FAILED_MESSAGE = 'ログアウトできませんでした。通信を確かめて、もう一度押してください。'
 
@@ -29,7 +29,7 @@ export function LogoutButton() {
   // 移った先の画面の共通の枠に出る。画面設計書 4.8「離れたあとの知らせの枠」）。
   const aliveRef = useAliveRef()
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
+  const beginAway = useAwayOperation()
 
   // 開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
   // ここで見るのは、送れていなかった分がなくなって、こちらから閉じたときの戻し先だけ。
@@ -109,6 +109,7 @@ export function LogoutButton() {
     // 送っている間の印。返事より先に、確かめ直しが「ログインしていない」と気づいたときに使う（AuthProvider）。
     setLoggingOut(userId, true)
     const stillHere = takeTicket()
+    const awayOp = beginAway('logout')
     const away = () => !aliveRef.current || !stillHere()
     try {
       const result = await logout()
@@ -129,7 +130,7 @@ export function LogoutButton() {
         // ほかのタブで、別の人がログインしていた。サーバーは、その人をログアウトさせていない。
         // このあと、外側が確かめ直して、新しい人の画面に作り直す。消さない（ログアウトしていない）。
         if (away()) {
-          failAway('logout', 'ログアウトできませんでした。', result.error)
+          awayOp.fail('ログアウトできませんでした。', result.error)
         } else {
           setError(USER_CHANGED_MESSAGE)
         }
@@ -137,13 +138,13 @@ export function LogoutButton() {
       }
       // 失敗したのに「ログアウトしました」と見せない。サーバーには、まだ使える札が残っている。消さない。
       if (away()) {
-        failAway('logout', 'ログアウトできませんでした。', result.ok ? null : result.error)
+        awayOp.fail('ログアウトできませんでした。', result.ok ? null : result.error)
       } else {
         setError(FAILED_MESSAGE)
       }
     } catch {
       if (away()) {
-        failAway('logout', 'ログアウトできませんでした。', null)
+        awayOp.fail('ログアウトできませんでした。', null)
       } else {
         setError(FAILED_MESSAGE)
       }

@@ -38,8 +38,7 @@ import { useFilePicker } from '../lib/useFilePicker.ts'
 import { useLeaveGuard } from '../lib/useLeaveGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { clearProfileDraft, readProfileDraft, writeProfileDraft, type ProfileDraftFields } from '../lib/profileDraft.ts'
 
 // 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
@@ -177,9 +176,7 @@ export function ProfileSection({
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面が消えたときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   const [base, setBase] = useState<Profile | null>(null)
   const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' } })
@@ -596,6 +593,7 @@ export function ProfileSection({
     setSaving(true)
     setSaveError(null)
     setSaved(false)
+    const awayOp = beginAway('profile-save')
     let res
     try {
       res = await saveProfile(sent)
@@ -604,7 +602,7 @@ export function ProfileSection({
     }
     sendingRef.current = null
     if (res.ok) {
-      doneAway('profile-save')
+      awayOp.done()
     }
     if (!aliveRef.current) {
       // 画面が消えた（ログイン切れ・別の人。アプリの中の移動は、保存が終わるまで待つ）あとに届いた返事（4.8 操作の表）。
@@ -625,7 +623,7 @@ export function ProfileSection({
       } else {
         // 保存できなかった：共通の枠に出す（ログイン切れ・別の人は、確かめ直しのあとで枠が決める）。
         // 入力の断り（validation）の理由も、サーバーの文で出す。
-        failAway('profile-save', 'プロフィールを保存できませんでした。', res.error)
+        awayOp.fail('プロフィールを保存できませんでした。', res.error)
       }
       return
     }
