@@ -2186,6 +2186,9 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
     'pages/SignupPage.tsx:signup': '同上',
     'components/LogoutButton.tsx:logout': '同上',
   }
+  // here を使うファイルの中で、失敗の文を文字のまま state や確かめの枠（ask.fail）に入れてよい所の数（「チャンネルを作る」「招待リンクを作る」の 2 つずつ。どちらも、返事を待つ間は 2 回目を頼めない）。
+  // 下の「直に描く数」だけだと、前からある赤い文の置き場に、頼みの失敗を文字のまま入れた形を拾えない。
+  const TEXT_STATE: Record<string, number> = { 'channels/ChannelSettings.tsx': 2, 'pages/WorkspaceSettingsPage.tsx': 2 }
   // here を使うファイルの中で、FailureText を通さずに直に描いてよい赤い文（role="alert"）の数。
   // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。
   // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・2 回頼めない操作）を確かめる。
@@ -2215,7 +2218,11 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
   }
   const withoutHere = (path: string, code: string) =>
     operations(code).filter((op) => !op.here && NO_SECOND[`${path}:${op.name}`] === undefined).map((op) => op.name)
-  const directAlerts = (code: string) => code.match(/\brole=(?:\{\s*)?['"`]alert['"`]/g)?.length ?? 0
+  // role の値を条件で選ぶ・名前に入れて渡す形も拾うため、'alert' という文字の数で数える。
+  const directAlerts = (code: string) => code.match(/['"`]alert['"`]/g)?.length ?? 0
+  // 失敗の文を、here を通さずに state や確かめの枠に入れている行。
+  const textStates = (code: string) =>
+    code.split('\n').filter((line) => /\bask\.fail\(|\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)/.test(line) && !/\.here\(/.test(line))
   // 赤い文の中身を読み書きする道具。awayNotice/ の外で使うと、決め方を通さずに文を作れる・描ける。
   // （ほかの書き方は、型（INSIDE）が組み立てで止める。）
   const INSIDE_TOOLS = /\b(?:failureOf|insideOf)\b/g
@@ -2242,6 +2249,13 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
     expect(found, '頼みの失敗なら、awayOp.here(文) で作って FailureText で描く').toEqual(DIRECT_ALERTS)
   })
 
+  it('here を使うファイルは、どの道でも、失敗の文を文字のまま state や確かめの枠に入れない', () => {
+    const found = Object.fromEntries(
+      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, textStates(code).length] as const).filter(([, n]) => n > 0),
+    )
+    expect(found, '頼みの失敗の文は awayOp.here(文) で作る').toEqual(TEXT_STATE)
+  })
+
   it('赤い文の中身を読み書きする道具は、awayNotice/ の外で使わない', () => {
     expect(files.flatMap(([path, code]) => (code.match(INSIDE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
   })
@@ -2253,6 +2267,8 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
     const create = op('createChannel', "'x'")
     expect([withoutHere('channels/ChannelSettings.tsx', create), withoutHere('a.tsx', create)]).toEqual([[], ['createChannel']])
     expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureText failure={c} className="alert-box" />')).toBe(2)
+    expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
+    expect(textStates("setError(actionErrorMessage(e, X))\nask.fail('無効にできませんでした。')\nsetError(awayOp.here('できませんでした。'))\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)
   })
 })
 

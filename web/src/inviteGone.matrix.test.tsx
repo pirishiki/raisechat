@@ -12,7 +12,7 @@ setupMobileSuite()
 const op = OPS.find((o) => o.name === '招待リンクを無効にする') as (typeof OPS)[number]
 const LIST = 'GET /api/workspaces/3/invites'
 const rows = () => screen.queryAllByRole('button', { name: '無効にする' }).length
-const notFound = () => failWith('見つかりません。', 404, 'not_found')
+const notFound = () => failWith('見つかりません', 404, 'not_found') // 文は writeNotFound（server/internal/httpapi/workspace.go）と同じ
 const LOST = 'オーナーではなくなったため、この画面は使えません。'
 const DONE = 'リンクを無効にしました。'
 const NG = '『開発チーム』の招待リンクを無効にできませんでした。'
@@ -24,7 +24,7 @@ describe('招待リンクを無効にする：「見つかりません」が返�
     await act(async () => { r.p.resolve(notFound()) }); await settleFor(60)
     // 読み直しの答えを待つ間も、うその「無効にしました」を出さない。
     expect(screen.queryByText(DONE)).toBeNull()
-    expect(screen.getByText('見つかりません。')).toBeInTheDocument()
+    expect(screen.getByText('見つかりません')).toBeInTheDocument()
     await act(async () => { list.resolve(notFound()) }); await settleFor(60)
     expect(screen.getByText(LOST)).toBeInTheDocument()
     expect(screen.queryByText(DONE)).toBeNull()
@@ -52,7 +52,7 @@ describe('招待リンクを無効にする：「見つかりません」が返�
       await act(async () => { r.p.resolve(notFound()) }); await settleFor(100)
       expect(rows()).toBe(1)
       expect(screen.queryByText(DONE)).toBeNull()
-      await expectTexts([`${NG}見つかりません。`])
+      await expectTexts([`${NG}見つかりません`])
     }, 15000)
   it('ちがうワークスペースのリンクが変わった知らせでは、読み直さない /N26', async () => {
     const r = await op.make(); await settleFor(60)

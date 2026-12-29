@@ -637,21 +637,20 @@ describe('タブに戻ったときと、古い一覧（C-05）', () => {
     expect(screen.queryByText('使えるリンクはありません。')).not.toBeInTheDocument()
   })
 
-  it.each([
-    ['204（もう無効）', () => new Response(null, { status: 204 })],
-    ['404（見つからない）', notFound],
-  ] satisfies [string, Handler][])(
-    '古い一覧のリンクを無効にして %s が返っても、エラーの画面にならず、そのリンクは一覧から消える（場面 23）',
-    async (_name, staleReply) => {
+  // もう無効・期限切れのリンクには、サーバーは 204 を返す（server/internal/invite/service.go の Revoke）。
+  // 「見つかりません」はオーナーでなくなった時だけなので、inviteGone.matrix.test.tsx で見る（Q-823）。
+  it(
+    '古い一覧のリンクを無効にして 204（もう無効）が返っても、エラーの画面にならず、そのリンクは一覧から消える（場面 23）',
+    async () => {
       const user = userEvent.setup()
       const { table, handlers } = inviteServer([stored(1, TOKEN_1)])
       stubServer(
         ownerBase({
           ...handlers,
-          [revokeKey(1)]: (body, signal) => {
+          [revokeKey(1)]: () => {
             // ほかのタブで、もう無効にされていた。
             table.invites = []
-            return staleReply(body, signal)
+            return new Response(null, { status: 204 })
           },
         }),
       )
