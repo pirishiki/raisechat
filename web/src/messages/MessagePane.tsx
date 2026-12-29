@@ -967,7 +967,8 @@ export function MessagePane({
     // 見出し（会話の名前・スレッドの見出し）も移す。列が作り直されて行き場をなくしたフォーカスを、画面が先に見出しへ
     // 移していることがあるため（打っている文字はないので、移った先へ移してよい）。
     // 枠のすぐ上に出す知らせの文（見つかりません・探したメッセージがない）も、枠の中と同じに扱う（スクロールで隠れないように、外に置いてあるだけ）。
-    return active.closest('.ws-messages, .gone-note, .jump-missing') !== null || /^H[1-6]$/.test(active.tagName)
+    // 「閉じる」ボタンはふくめない（押そうとしている人から、フォーカスを取り上げない）。
+    return active.closest('.ws-messages, .gone-note, .jump-missing > .alert-box') !== null || /^H[1-6]$/.test(active.tagName)
   }, [threadMode, flags])
   // メッセージの枠へ移す決まりのときの行き先。枠が Tab の止まり場所でない（0 件・画面が替わった）なら、
   // 入力欄 → （本流で入力欄がないとき）見つからない・参加する・相手がいないの知らせ → 会話の名前（スレッドなら見出し）の順。
@@ -2567,6 +2568,8 @@ export function MessagePane({
     edit !== null &&
     !editTargetShown &&
     (myLookup === 'error' || (myLookup === 'found' && state.status === 'ready' && !state.hasOlder))
+  // 編集の欄を出せない間（読めない列）に、読むだけの文と一緒に出す、保存できなかった理由。知らせの枠が出ていれば、そちらに同じ理由がある。
+  const editReason = edit !== null && !lookupFailed ? editError : null
   useEffect(() => {
     if (state.status !== 'ready' || edit === null || (editTargetShown && !editTargetDeleted)) {
       return
@@ -4314,6 +4317,11 @@ export function MessagePane({
             {sendError}
           </p>
         )}
+        {editReason !== null && (
+          <p role="alert" className="field-error">
+            {editReason}
+          </p>
+        )}
         {state.status !== 'messageGone' && (
           <UnsentBox
             boxRef={unsentBoxRef}
@@ -4342,20 +4350,26 @@ export function MessagePane({
             もう一度試す
           </button>
         </div>
-        {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
-        {outboxItem !== null && (
-          <ol key="msg-list" aria-label={listLabel} className="msg-list">
-            {outboxItem}
-          </ol>
-        )}
         {/* 編集の欄は一覧の中にあるので、読めない間は出せない。文と添付の名前を、読むだけの形で出す（Q-841）。
-            入力欄は下に出たままなので、書いていた文と、その添付は、ここには出さない。 */}
+            入力欄は下に出たままなので、書いていた文と、その添付は、ここには出さない。
+            送っている・送れなかったメッセージより上に置く（一番下から見せる時に、送った結果が隠れないように）。 */}
+        {editReason !== null && (
+          <p role="alert" className="field-error">
+            {editReason}
+          </p>
+        )}
         {edit !== null && (
           <UnsentBox
             boxRef={errorUnsentRef}
             texts={[{ label: '編集中の文', body: lookupFailed ? '' : edit.body }]}
             files={slotFileNames(user.id, editSlot(conversationId, edit.messageId))}
           />
+        )}
+        {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
+        {outboxItem !== null && (
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
+            {outboxItem}
+          </ol>
         )}
       </>
     )
@@ -4633,7 +4647,8 @@ export function MessagePane({
       */}
       <div
         // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、理由の文と「もう一度試す」が上に隠れる。Q-841）。
-        className={state.status === 'error' ? 'ws-messages from-top' : 'ws-messages'}
+        // 送っている・送れなかったメッセージがある時は、いつもどおり下の端から（送った結果が見えるように。F-11「送っている間」）。
+        className={state.status === 'error' && outboxItem === null ? 'ws-messages from-top' : 'ws-messages'}
         ref={listRef}
         onScroll={handleScroll}
         // 人の入力（wheel・指・キー・ポインター）は、保つしくみが枠の要素に直接付けた聞き手で受ける（下の「保つしくみを作る」）。
@@ -4657,7 +4672,7 @@ export function MessagePane({
           ? { tabIndex: 0, role: 'region', 'aria-label': threadMode ? 'スレッドのメッセージ' : '会話のメッセージ' }
           : { tabIndex: -1 })}
       >
-        {/* 中身の箱（K0）。枠は column-reverse で、この箱 1 つだけを下に置く（箱の中は、ふつうの上から下の順）。 */}
+        {/* 中身の箱（K0）。枠は column-reverse（読めなかった時だけ column）で、この箱 1 つだけを置く（箱の中は、ふつうの上から下の順）。 */}
         <div className="msg-scroll-body" ref={scrollBodyRef}>
           {content}
         </div>

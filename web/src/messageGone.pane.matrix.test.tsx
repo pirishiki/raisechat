@@ -694,7 +694,7 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
 
 describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6。Q-841）', () => {
   // 編集の欄を開いて書き（添付も足し）、読み直しを失敗させる。失敗は、会話が見つからない → 入り直して聞き直し、の順で起こす。
-  const failed = async (where: '本流' | 'スレッド', write: (row: HTMLElement) => Promise<void>) => {
+  const failed = async (where: '本流' | 'スレッド', write: (row: HTMLElement, x: X) => Promise<void>) => {
     const x = setup()
     x.w.msgs.push(rep(2100, 2, { user: taroUser, body: '直す前の返信' }))
     await start()
@@ -704,7 +704,7 @@ describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6�
     const column = () => (where === 'スレッド' ? threadColumn() : (document.querySelector('.ws-main') as HTMLElement))
     const row = within(column()).getByText(where === 'スレッド' ? '直す前の返信' : '本文2').closest('li') as HTMLElement
     await click(within(row).getByRole('button', { name: '編集' }))
-    await write(row)
+    await write(row, x)
     x.leave()
     const list = x.slow(WS)
     x.w.lastChange += 1
@@ -717,6 +717,7 @@ describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6�
     return { x, column, retry: () => within(column()).getByRole('button', { name: 'もう一度試す' }) }
   }
   const typeEdit = (row: HTMLElement) => type(row.querySelector('.msg-edit textarea') as HTMLElement, EDIT)
+  const mainOrThreadError = (where: '本流' | 'スレッド') => (where === 'スレッド' ? draft(2) : mainDraft()).edit?.error
   const readonly = (column: HTMLElement) => within(column).queryByRole<HTMLTextAreaElement>('textbox', { name: '編集中の文' })
 
   it.each(['本流', 'スレッド'] as const)('編集中の文：読むだけの形で読め、押して読めたら編集の欄に戻る（%s）', async (where) => {
@@ -797,6 +798,74 @@ describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6�
     await later(300)
     expect(editBoxes()).toEqual([EDIT])
     expect(document.activeElement).toBe(where === 'スレッド' ? threadBox() : mainBox())
+  })
+  it.each(['本流', 'スレッド'] as const)('送れなかった文も出ている時に、読むだけの欄にフォーカスがあるまま読めた：「もう一度試す」と同じく入力欄へ移る（%s）', async (where) => {
+    const { x, column } = await failed(where, async (row, w) => {
+      await typeEdit(row)
+      const input = where === 'スレッド' ? threadBox() : (mainBox() as HTMLElement)
+      await type(input, TEXT)
+      w.failOnce(POST, offline)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await later(100)
+    })
+    expect(within(column()).queryByRole('button', { name: 'もう一度送る' })).not.toBeNull()
+    act(() => (readonly(column()) as HTMLElement).focus())
+    const read = x.hold(where === 'スレッド' ? replies(2) : MAIN)
+    lineDown()
+    lineBack()
+    await later(300)
+    expect(read.hit).toBe(true)
+    expect(document.activeElement).toBe(where === 'スレッド' ? threadBox() : mainBox())
+    await release(() => read.go())
+    await later(300)
+    expect(editBoxes()).toEqual([EDIT])
+    expect(document.activeElement).toBe(where === 'スレッド' ? threadBox() : mainBox())
+  })
+  it.each(['本流', 'スレッド'] as const)('この画面で送って、届かなかった：送った文は書きかけの下に出て、枠は下の端から見せる（%s）', async (where) => {
+    const { x, column } = await failed(where, typeEdit)
+    const input = where === 'スレッド' ? threadBox() : (mainBox() as HTMLElement)
+    await type(input, TEXT)
+    const post = x.hold(POST)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await until(() => expect(post.hit).toBe(true))
+    // 押した時に、一番下（送っている文）が見える向きへ戻る（F-11「送っている間」）。
+    expect(column().querySelector('.ws-messages.from-top')).toBeNull()
+    await release(() => post.go(offline))
+    expect(column().querySelector('.ws-messages.from-top')).toBeNull()
+    const again = within(column()).getByRole('button', { name: 'もう一度送る' })
+    expect((readonly(column()) as HTMLElement).compareDocumentPosition(again) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+  it.each([
+    ['本流', '500'], ['スレッド', '500'], ['本流', '会話が見つからない'], ['スレッド', '会話が見つからない'],
+  ] as const)('編集の保存を送っている途中に読めなくなり、保存が断られた：文と理由が読める（%s・%s）', async (where, how) => {
+    const x = setup()
+    x.w.msgs.push(rep(2100, 2, { user: taroUser, body: '直す前の返信' }))
+    await start()
+    if (where === 'スレッド') {
+      await openThread()
+    }
+    const column = () => (where === 'スレッド' ? threadColumn() : (document.querySelector('.ws-main') as HTMLElement))
+    const row = within(column()).getByText(where === 'スレッド' ? '直す前の返信' : '本文2').closest('li') as HTMLElement
+    await click(within(row).getByRole('button', { name: '編集' }))
+    await typeEdit(row)
+    const save = x.hold(/^(?!GET ).*\/messages\/(2|2100)(\/|$)/)
+    await click(within(row).getByRole('button', { name: '保存' }))
+    await until(() => expect(save.hit).toBe(true))
+    x.leave()
+    const list = x.slow(WS)
+    x.w.lastChange += 1
+    push(noticeOf(x.w))
+    await later(300)
+    if (how === '500') {
+      x.rejoin()
+      x.failOnce(where === 'スレッド' ? replies(2) : MAIN)
+      await release(list)
+      await later(100)
+    }
+    expect(column().querySelector('.field-error')).toBeNull()
+    await release(() => save.go(down))
+    expect(readonly(column())?.value).toBe(EDIT)
+    expect([...column().querySelectorAll('.field-error')].map((e) => e.textContent)).toEqual([mainOrThreadError(where)])
   })
 })
 

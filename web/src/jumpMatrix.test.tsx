@@ -1446,6 +1446,25 @@ describe('表 B フォーカス', () => {
     await waitFor(() => expect(row).toHaveFocus())
   })
 
+  it('M-B11c 「探したメッセージは見つかりません」の「閉じる」にフォーカスがある間に、スレッドの返事が来る：動かさない', async () => {
+    const w = makeJumpWorld({ count: 130 })
+    for (let i = 1; i <= 120; i++) {
+      w.base.msgs.push(rep(1000 + i, P))
+    }
+    const h = w.hold(/\/replies\?around=60$/)
+    w.base.deleteExt(90)
+    renderApp('/w/3/c/7?at=90&thread=100&thread_at=60')
+    const note = await screen.findByText('探したメッセージは見つかりません。削除された可能性があります。')
+    await tick(30)
+    const close = note.parentElement?.querySelector('button') as HTMLElement
+    act(() => close.focus())
+    await waitFor(() => expect(h.held.count).toBe(1))
+    h.open()
+    await waitReplyRow(1060)
+    await tick(60)
+    expect(close).toHaveFocus()
+  })
+
   it('M-B9 戻る・進むで列が作り直される：フォーカスは会話の名前', async () => {
     makeJumpWorld({ count: 300 })
     await openPushed('/w/3/c/8', '/w/3/c/7?at=150')
