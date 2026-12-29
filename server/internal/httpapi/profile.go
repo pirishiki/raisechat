@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/message"
@@ -352,5 +351,5 @@ func (h *profileHandlers) serveImage(w http.ResponseWriter, r *http.Request, img
 	hd.Set("Cache-Control", "private, no-cache")
 	// 置き場の名前が同じなら中身も同じ（替えたら別の名前になる）ので、名前を印にする。
 	hd.Set("ETag", `"`+strings.ReplaceAll(img.Key, "/", "-")+`"`)
-	http.ServeContent(w, r, "", time.Time{}, img.Object)
+	serveObject(w, r, img.Object)
 }
