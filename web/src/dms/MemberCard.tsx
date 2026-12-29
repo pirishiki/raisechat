@@ -10,8 +10,7 @@ import { Avatar } from '../components/Avatar.tsx'
 import { usePerson } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
 // アバター・表示名・「@〇〇」と、自分でなければ「メッセージを送る」。ステータスは、かたまり 15 で足す。
@@ -61,9 +60,7 @@ export function MemberCard({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったか（札は閉じる）を見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   // 名前・アバター・ステータスは名簿から（札を開いている間に変わっても、新しいものになる。F-03「反映」）。
   const shown = usePerson(person.id, { displayName: person.displayName, loginId: person.loginId })
 
@@ -144,12 +141,12 @@ export function MemberCard({
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの名簿の名前（F-12）。
-    const awayKey = `start-dm:${workspaceId}:${person.id}`
+    const awayOp = beginAway(`start-dm:${workspaceId}:${person.id}`)
     const awayLead = `${shown.displayName}さんとの DM を始められませんでした。`
     try {
       const result = await startDm(workspaceId, person.id)
       if (result.ok) {
-        doneAway(awayKey)
+        awayOp.done()
         if (away()) {
           // 離れたあとに始められた：移さず、一覧に足すだけ（ワークスペースを読み直す。U-02・4.8 操作の表）。
           onWorkspaceStale()
@@ -173,18 +170,18 @@ export function MemberCard({
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
         onWorkspaceStale()
         if (away()) {
-          failAway(awayKey, awayLead, err)
+          awayOp.fail(awayLead, err)
         }
         return
       }
       if (away()) {
-        failAway(awayKey, awayLead, err)
+        awayOp.fail(awayLead, err)
         return
       }
       setError(actionErrorMessage(err, START_FAILED))
     } catch {
       if (away()) {
-        failAway(awayKey, awayLead, null)
+        awayOp.fail(awayLead, null)
       } else {
         setError(START_FAILED)
       }

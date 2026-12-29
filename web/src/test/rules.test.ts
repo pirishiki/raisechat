@@ -1712,26 +1712,27 @@ describe('テストを飛ばさない（L-50 の 2 つ目の PR で、飛ばし�
   })
 })
 
+// サーバーに書く呼び出し（api/ の関数）。下の 2 つの検査が同じ一覧を使う。
+const WRITE_CALLS = [
+  'signup', 'login', 'logout', 'createChannel', 'deleteChannel', 'joinChannel', 'leaveChannel', 'inviteToChannel',
+  'startDm', 'createInvite', 'revokeInvite', 'joinInvite', 'kickMember', 'leaveWorkspace', 'transferOwner',
+  'editMessage', 'reactToMessage', 'deleteMessage', 'saveProfile', 'createWorkspace',
+]
+
 describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8「離れたあとの知らせの枠」の機械の検査。Q-339）', () => {
   // なぜ：返事を待つ間に画面ごと移ったあとに届いた失敗を、「部品がもうない」「打ち切った」「札が外れた」を理由に
-  // 何もせず捨てると、押した操作が黙って使われない（U-02・Q-333）。共通の枠（useAwayFailure）に出す。
-  // 見るのは、サーバーに書く操作（下の WRITE_CALLS）を待つ関数の中だけ。読む処理（打ち切って捨ててよい）は見ない。
+  // 何もせず捨てると、押した操作が黙って使われない（U-02・Q-333）。共通の枠（useAwayOperation の fail）に出す。
+  // 見るのは、サーバーに書く操作（上の WRITE_CALLS）を待つ関数の中だけ。読む処理（打ち切って捨ててよい）は見ない。
   const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**'], {
     query: '?raw',
     import: 'default',
     eager: true,
   })
-  // サーバーに書く呼び出し（api/ の関数）。
-  const WRITE_CALLS = [
-    'signup', 'login', 'logout', 'createChannel', 'deleteChannel', 'joinChannel', 'leaveChannel', 'inviteToChannel',
-    'startDm', 'createInvite', 'revokeInvite', 'joinInvite', 'kickMember', 'leaveWorkspace', 'transferOwner',
-    'editMessage', 'reactToMessage', 'deleteMessage', 'saveProfile', 'createWorkspace',
-  ]
   // わざと捨てるもの（画面設計書 4.8「わざと捨てるもの」の一覧と同じ。ここに足すときは、設計書にも理由を書く）。
   // 送信（sendMessage）・添付・アバター・既読は、上の WRITE_CALLS に入れていない（結果を下書きに書いて戻す・人の操作ではない）。
   const ALLOWED: Record<string, string> = {}
   // 成功の分岐（と、枠に出さないと決めた断り）でだけ、離れたあとに何もせず戻る関数。
-  // 成功なら、画面もフォーカスも動かさないのが決まり（U-02）なので、戻ってよい。失敗は、同じ関数の中で useAwayFailure に出す。
+  // 成功なら、画面もフォーカスも動かさないのが決まり（U-02）なので、戻ってよい。失敗は、同じ関数の中で useAwayOperation の fail に出す。
   // 免除するのは、戻る形が「成功の分岐の中」にあるときだけ（下の inSuccessBranch）。同じ関数の失敗の分岐に戻る形を足したら拾う。
   // 「ファイル:関数」→ 理由と、成功のほかに抜けてよい分岐の条件（設計書 4.8 の操作の表に書いた例外だけ）。
   const SUCCESS_ONLY: Record<string, { reason: string; also?: RegExp }> = {
@@ -1841,7 +1842,7 @@ describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8
     }
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように（書く操作を待つ関数は 15 より多い）。
     expect(scanned).toBeGreaterThan(15)
-    expect(found.join('\n'), '離れたあとは useAwayFailure で共通の枠に出す。わざと捨てるなら、設計書 4.8 と ALLOWED に理由を書く').toBe('')
+    expect(found.join('\n'), '離れたあとは useAwayOperation の fail で共通の枠に出す。わざと捨てるなら、設計書 4.8 と ALLOWED に理由を書く').toBe('')
   })
 
   it('成功の分岐だけの一覧（SUCCESS_ONLY）の関数は、今もある（消した・名前を変えた関数の免除が残らない）', () => {
@@ -1853,8 +1854,8 @@ describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8
 
   it('検査の検査：成功の分岐だけの免除は、同じ関数の失敗の分岐の「捨てる」を見逃さない', () => {
     const exempt = () => ({ reason: 'ためし' })
-    const success = 'async function f() {\n  const result = await deleteChannel(1, 2)\n  if (result.ok) {\n    if (away()) {\n      return\n    }\n  }\n  failAway(k, l, result.error)\n}'
-    const afterFailReturn = 'async function f() {\n  const result = await kickMember(1, 2)\n  if (!result.ok) {\n    failAway(k, l, result.error)\n    return\n  }\n  if (away()) {\n    return\n  }\n}'
+    const success = 'async function f() {\n  const result = await deleteChannel(1, 2)\n  if (result.ok) {\n    if (away()) {\n      return\n    }\n  }\n  awayOp.fail(l, result.error)\n}'
+    const afterFailReturn = 'async function f() {\n  const result = await kickMember(1, 2)\n  if (!result.ok) {\n    awayOp.fail(l, result.error)\n    return\n  }\n  if (away()) {\n    return\n  }\n}'
     const failure = 'async function f() {\n  const result = await deleteChannel(1, 2)\n  if (!result.ok) {\n    if (away()) {\n      return\n    }\n  }\n}'
     const caughtFail = 'async function f() {\n  try {\n    const result = await deleteChannel(1, 2)\n  } catch {\n    if (away()) return\n  }\n}'
     expect(findDrops(success, exempt)).toEqual([])
@@ -1880,8 +1881,8 @@ describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8
       'function j() {\n  joinInvite(t)\n    .then((r) => {\n      if (!stillHere()) return\n    })\n    .catch(() => {})\n}',
     ]
     const passed = [
-      wrap('  if (away()) {\n    failAway(key, lead, err)\n    return\n  }'),
-      wrap("  try {\n  } catch {\n    if (away()) {\n      failAway(key, lead, null)\n    } else {\n      setError('x')\n    }\n  }"),
+      wrap('  if (away()) {\n    awayOp.fail(lead, err)\n    return\n  }'),
+      wrap("  try {\n  } catch {\n    if (away()) {\n      awayOp.fail(lead, null)\n    } else {\n      setError('x')\n    }\n  }"),
       wrap('  if (!away()) {\n    navigate(`/w/1`)\n  }'),
       // 読むだけの関数は見ない。
       'async function g() {\n  const r = await fetchMessages(1)\n  if (!aliveRef.current) {\n    return\n  }\n}',
@@ -2006,9 +2007,10 @@ describe('離れたあとの知らせの枠の表（画面設計書 4.8）のマ
   })
 })
 
-describe('枠へ失敗を出す操作は、成功したら同じ鍵の古い知らせを消す（画面設計書 4.8 共通の枠の表。Q-345 の 4）', () => {
+describe('枠へ失敗を出す操作は、頼む前に始め、成功も知らせる（画面設計書 4.8 共通の枠の表。Q-345 の 4・L-181）', () => {
   // なぜ：同じ操作をやり直して成功したのに、枠に「〜できませんでした。」が残ると、まちがった知らせになる。
-  // 枠へ出す関数（useAwayFailure）を使うファイルは、成功を知らせる関数（useAwayDone）も使う。
+  // 枠へ出す関数（useAwayOperation）を使うファイルは、成功も知らせる（done）。
+  // また、返事が前後しても頼んだ順で決められるように、サーバーに頼む前に始める（beginAway）。
   const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../awayNotice/**'], {
     query: '?raw',
     import: 'default',
@@ -2021,21 +2023,146 @@ describe('枠へ失敗を出す操作は、成功したら同じ鍵の古い知�
     'components/LogoutButton.tsx': 'ログアウトできた：枠は消える（共通の枠の表「自分でログアウト」）',
   }
 
-  it('useAwayFailure を使うファイルは、useAwayDone も使う（一覧の外で）', () => {
+  it('useAwayOperation を使うファイルは、成功を知らせる done も使う（一覧の外で）', () => {
     const users = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
-      .filter(([, code]) => /\buseAwayFailure\(\)/.test(code))
+      .filter(([, code]) => /\buseAwayOperation\(\)/.test(code))
     expect(users.length).toBeGreaterThan(10)
-    const missing = users.filter(([path, code]) => NO_DONE[path] === undefined && !/\bdoneAway\(/.test(code)).map(([path]) => path)
-    expect(missing, '成功の分岐で doneAway(鍵) を呼ぶ（鍵は failAway と同じ形）').toEqual([])
+    const missing = users.filter(([path, code]) => NO_DONE[path] === undefined && !/\b(?:awayOp|op)\.done\(\)/.test(code)).map(([path]) => path)
+    expect(missing, '成功の分岐で awayOp.done() を呼ぶ').toEqual([])
   })
 
-  it('成功で消さなくてよいものの一覧は、今も useAwayFailure を使っている', () => {
+  it('成功で消さなくてよいものの一覧は、今も useAwayOperation を使っている', () => {
     const stale = Object.keys(NO_DONE).filter((path) => {
       const entry = Object.entries(appSources).find(([p]) => p.endsWith(path))
-      return entry === undefined || !/\buseAwayFailure\(\)/.test(codeOnly(entry[1]))
+      return entry === undefined || !/\buseAwayOperation\(\)/.test(codeOnly(entry[1]))
     })
     expect(stale).toEqual([])
+  })
+
+  // 書く呼び出し（上の WRITE_CALLS）1 つごとに、「始める → 送る → 成功を知らせる」がそろっているかを、書いてある順に見る：
+  //   - beginAway( の次に来るのは、書く呼び出し（間に、ほかの await・.then・catch・finally・関数の終わりをはさまない）
+  //   - 書く呼び出しの前に、まだ使っていない beginAway( がある
+  //   - 次の beginAway( までに、.done() がある（成功すると枠の持ち主が替わるものを除く）
+  //   - その .done() は、成功した時にいつも通る所にある（if (x.ok) { … } の中、または if (!x.ok) { … return } のあとの、同じ段）
+  //   - beginAway( と書く呼び出しは、同じ関数の中にある（手伝いの関数の中で始めない）
+  //   - 始めたものは、名前を付けて持つ（beginAway(…).fail(…) と続けて書くと、失敗してから番号をもらうことになる）
+  function awayProblems(text: string, needsDone = true): { writes: number; problems: string[] } {
+    const code = codeOnly(text)
+    const token = new RegExp(
+      String.raw`(?<begin>(?:= |op: )?\bbeginAway\()|(?<write>(?<![\w.])(?:${WRITE_CALLS.join('|')})\()|(?<done>\.done\(\))|(?<wait>\bawait\b(?!\s+(?:${WRITE_CALLS.join('|')})\()|\.then\(|\bcatch\b|\bfinally\b|\n {0,2}\}\n)`,
+      'g',
+    )
+    const problems: string[] = []
+    // その場所を囲む { の位置（いちばん内側）。
+    const openerOf = (at: number): number => {
+      let depth = 0
+      for (let i = at - 1; i >= 0; i--) {
+        if (code[i] === '}') depth++
+        else if (code[i] === '{' && depth-- === 0) return i
+      }
+      return -1
+    }
+    // done が、成功した時にいつも通る所にあるか。
+    const alwaysOnSuccess = (at: number): boolean => {
+      const line = code.slice(code.lastIndexOf('\n', at) + 1, at)
+      // 「if (x) awayOp.done()」のように、同じ行に条件がある形も通さない。
+      if (!/^\s*[\w.]+$/.test(line)) return false
+      const opener = openerOf(at)
+      const before = code.slice(opener + 1, at)
+      if (/\bif \(\w+\.ok\) $/.test(code.slice(0, opener))) return !/\breturn\b/.test(before)
+      const guard = /\n( *)if \(!\w+\.ok\) \{\n(?:\1 +.*\n|\s*\n)*?\1 +return\n\1\}/.exec(before)
+      return guard !== null && !/\breturn\b/.test(before.slice(guard.index + guard[0].length))
+    }
+    // 始めてから送るまでに、始めた関数の外へ出ていないか（{ op: beginAway(…) } は、その { } の分だけ出てよい）。
+    const leavesBlock = (from: number, to: number, allowed: number): boolean => {
+      let depth = allowed
+      for (const c of code.slice(from, to)) {
+        if (c === '{') depth++
+        else if (c === '}' && --depth < 0) return true
+      }
+      return false
+    }
+    let begun = { at: 0, allowed: 0 }
+    let writes = 0
+    // 始めたが、まだ送っていない。
+    let open = false
+    // 送ったが、まだ成功を知らせる所が出てきていない呼び出し。
+    let sent: string | null = null
+    const finish = () => {
+      if (sent !== null && needsDone) problems.push(`${sent}：成功を知らせない（done がない）`)
+      sent = null
+    }
+    let last = ''
+    for (const m of code.matchAll(token)) {
+      const g = m.groups as Record<string, string | undefined>
+      if (g.begin !== undefined) {
+        if (g.begin === 'beginAway(') problems.push('beginAway：名前を付けずに続けて書いている')
+        if (open) problems.push('beginAway：送る前に、もう一度始めている')
+        finish()
+        open = true
+        begun = { at: m.index, allowed: g.begin.startsWith('op:') ? 1 : 0 }
+      } else if (g.write !== undefined) {
+        // 関数を作っている所（function login( など）は、呼び出しではない。
+        if (/function $/.test(code.slice(Math.max(0, m.index - 9), m.index))) continue
+        const name = g.write.slice(0, -1)
+        // 条件で 2 つのどちらかを呼ぶ形（a ? await kick(…) : await transfer(…)）は、1 回の操作。
+        const either = last === 'write' && /[?:]\s*(?:await )?$/.test(code.slice(Math.max(0, m.index - 12), m.index))
+        writes++
+        if (!open && !either) problems.push(`${name}：送る前に beginAway を呼んでいない`)
+        if (open && leavesBlock(begun.at, m.index, begun.allowed)) problems.push(`${name}：beginAway が、送る関数の外（手伝いの関数の中など）にある`)
+        open = false
+        sent = name
+      } else if (g.done !== undefined) {
+        if (!alwaysOnSuccess(m.index)) problems.push(`${sent ?? ''}：done が、成功した時にいつも通る所にない`)
+        sent = null
+      } else if (open) {
+        problems.push('beginAway：送る前に、待つ・受け取る・関数が終わる')
+        open = false
+      }
+      if (g.wait === undefined) last = g.write !== undefined ? 'write' : ''
+    }
+    if (open) problems.push('beginAway：送る呼び出しがない')
+    finish()
+    return { writes, problems }
+  }
+
+  it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
+    const results = Object.entries(appSources)
+      .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
+      .filter(([path]) => !path.startsWith('api/'))
+      .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
+    // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
+    expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
+    expect(results.flatMap((r) => r.problems.map((p) => `${r.path}：${p}`))).toEqual([])
+  })
+
+  it('検査の検査：返事のあとで始める形・成功を知らせない形を拾い、正しい形は拾わない', () => {
+    const good = "async function f() {\n  const awayOp = beginAway('k')\n  const gone = () => true\n  try {\n    const r = await leaveChannel(1, 2)\n    if (r.ok) {\n      awayOp.done()\n      return\n    }\n    awayOp.fail('x', r.error)\n  } catch {\n    awayOp.fail('x', null)\n  }\n}\n"
+    const either = "async function f() {\n  const info = { op: beginAway('k') }\n  const r = a\n    ? await kickMember(1, 2)\n    : await transferOwner(1, 2)\n  if (!r.ok) {\n    show(r.error)\n    return\n  }\n  info.op.done()\n}\n"
+    const send = '  const r = await leaveChannel(1, 2)\n'
+    const bad = {
+      返事のあと: `async function f() {\n${send}  const awayOp = beginAway('k')\n  awayOp.done()\n}\n`,
+      続けて書く: `async function f() {\n${send}  beginAway('k').fail('x', r.error)\n}\n`,
+      矢印の手伝い: `async function f() {\n  const show = (e) => beginAway('k').fail('x', e)\n${send}  show(r.error)\n}\n`,
+      手伝いの関数: `function show(e) {\n  const awayOp = beginAway('k')\n  awayOp.fail('x', e)\n}\nasync function f() {\n${send}  show(r.error)\n}\n`,
+      間に矢印: `async function f() {\n${send}  const away = () => true\n  const awayOp = beginAway('k')\n  awayOp.fail('x', null)\n}\n`,
+      catchの中: `async function f() {\n  try {\n  ${send}  } catch {\n    const x = (1)\n    const awayOp = beginAway('k')\n    awayOp.fail('x', null)\n  }\n}\n`,
+      finallyの中: "function f() {\n  leaveChannel(1, 2).finally(() => {\n    const awayOp = beginAway('k')\n    awayOp.fail('x', null)\n  })\n}\n",
+      先に送る: "async function f() {\n  const p = leaveChannel(1, 2)\n  const awayOp = beginAway('k')\n  await p\n  awayOp.done()\n}\n",
+      doneがない: good.replace('awayOp.done()', 'void 0'),
+      片方だけdone: good + good.replace('awayOp.done()', 'void 0'),
+      成功の一部だけ: good.replace('      awayOp.done()\n', "      if (r.data.replayed) {\n        awayOp.tell('x')\n      } else {\n        awayOp.done()\n      }\n"),
+      同じ行に条件: good.replace('awayOp.done()', 'if (!r.data.replayed) awayOp.done()'),
+      先に戻る: good.replace('awayOp.done()', 'if (away()) return\n      awayOp.done()'),
+      失敗の側だけ: good.replace('if (r.ok)', 'if (!r.ok)'),
+      戻らずにdone: either.replace('    return\n', ''),
+    }
+    // 成功すると枠の持ち主が替わるもの（ログインなど）は、done を見ない。始める所が手伝いの関数の中でも拾う。
+    const helper = "async function f() {\n  if (a) {\n    const start = () => {\n      const awayOp = beginAway('login')\n      return awayOp\n    }\n    const r = await login(1)\n    start().fail('x', r.error)\n  }\n}\n"
+    expect(awayProblems(helper, false).problems).toHaveLength(1)
+    expect([good, either, good + good].map((text) => awayProblems(text).problems)).toEqual([[], [], []])
+    expect(Object.entries(bad).filter(([, text]) => awayProblems(text).problems.length === 0).map(([name]) => name)).toEqual([])
   })
 })
 

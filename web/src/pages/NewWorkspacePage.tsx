@@ -2,8 +2,7 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayDone, useAwayReporter } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace, recentWorkspaceOf, type RecentWorkspace } from '../api/workspaces.ts'
 import { AskAgainBox } from '../components/AskAgainBox.tsx'
@@ -41,10 +40,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   const [confirmGroup] = useState(() => new ConfirmGroup())
   const ask = useAskAgain<RecentWorkspace>(confirmGroup, mainRef, inputRef)
   const takeTicket = usePlaceTicket()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
-  const reportAway = useAwayReporter()
+  const beginAway = useAwayOperation()
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     if (isSending(user.id, SENDING)) {
@@ -93,6 +89,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     const stillHere = takeTicket()
     // 枠に出す文の頭（押した時の名前。操作の表）。
     const lead = `『${name}』を作れませんでした。`
+    const awayOp = beginAway(`create-workspace:${keyName}`)
     try {
       const result = await createWorkspace(name, clientKey, afterId)
       if (result.ok) {
@@ -100,14 +97,12 @@ export function NewWorkspacePage({ user }: { user: User }) {
         if (result.data.replayed) {
           // 新しく作られず、前に作ったものが返った（前に押したとき、作れていたのに応答が届かなかった）。黙って開くと、
           // もう 1 つ作ったつもりの人に、増えない理由が分からない。このあと画面が移っても残る、共通の枠に出す（Q-601）。
-          reportAway(
-            `create-workspace:${keyName}`,
+          awayOp.tell(
             `『${result.data.workspace.name}』は、前に作ったものです。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。`,
-            true,
           )
-        } else {
-          doneAway(`create-workspace:${keyName}`)
         }
+        // 知らせ（上）のあとで呼ぶ：先に呼ぶと、残っていた失敗が消えてから足すので、知らせの並びが変わる（画面設計書 4.8）。
+        awayOp.done()
         // 左の印に、読み込み直しを待たずに出す（離れていても出す。サーバーでは済んでいる。U-02）。
         // 返事を待っている間に、別の人の画面に切り替わっていたら（足せない）、ここでやめる。
         // 作ったのは前の人のワークスペースなので、新しい人の画面を、そこへ移さない。
@@ -140,10 +135,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
           )
         } else {
           // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
-          reportAway(
-            `create-workspace:${keyName}`,
+          awayOp.tell(
             `『${existing.name}』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。`,
-            true,
           )
         }
         return
@@ -156,7 +149,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
       if (!stillHere()) {
         // 離れたあとに届いた失敗は、共通の枠へ（Q-338）。名前の決まりの理由は、入力ごとの理由の文を使う。
         const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
-        failAway(`create-workspace:${keyName}`, lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
+        awayOp.fail(lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
         return
       }
       // 名前の決まりで断られたときだけ、フォーカスは名前の欄へ（下）。ほかは、閉じた確かめの中にあったら「作る」へ。
@@ -188,7 +181,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
       ask.fail(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
     } catch {
       if (!stillHere()) {
-        failAway(`create-workspace:${keyName}`, lead, null)
+        awayOp.fail(lead, null)
         return
       }
       ask.close(true)

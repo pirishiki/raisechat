@@ -21,8 +21,7 @@ import {
 import { loginPathWithNext } from '../lib/next.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
-import { useAwayDone } from '../awayNotice/context.ts'
-import { useAwayFailure } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -323,9 +322,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
   // 押した時と同じ場所に、まだいるか（U-02。部品が残ったまま移ることもあるので、札で見る。Q-343）。
   const takeTicket = usePlaceTicket()
   const { add } = useWorkspaces()
-  const failAway = useAwayFailure()
-  // 同じ鍵の操作が成功したら、枠の古い失敗の知らせを消す（Q-345 の 4）。
-  const doneAway = useAwayDone()
+  const beginAway = useAwayOperation()
   // 「サーバーに届きません」「操作が多すぎます」のまま止まっているときは、線（/ws）がつながり直したときにも、押さなくても確かめ直す（Q-309）。
   // ほかの答え（参加しますか？・使えない・見つからない）は、つながり直しで聞き直さない（Q-313）。
   const { subscribe } = useRealtime()
@@ -349,11 +346,12 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
     joiningRef.current = true
     const stillHere = takeTicket()
     const name = workspaceName
+    const awayOp = beginAway(`join:${token}`)
     // 状態の書き換えは、どれも返事が来たあと（then・catch・finally の中）で行う。
     joinInvite(token)
       .then((result) => {
         if (result.ok) {
-          doneAway(`join:${token}`)
+          awayOp.done()
           // 外側のワークスペースの一覧に足す（外側は作り直されないので、足さないと列・4.3 の一覧に出ない。Q-343）。
           // 離れていても足す（サーバーでは済んでいる。U-02）。別の人の画面に切り替わっていたら、足せない（false）。
           const added = add({ ...result.data.workspace, isOwner: false })
@@ -368,7 +366,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
         }
         if (!stillHere()) {
           // 離れたあとに届いた失敗は、共通の枠へ（Q-338。別の人に替わっていたら、枠の側が捨てる）。
-          failAway(`join:${token}`, `${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, result.error)
+          awayOp.fail(`${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, result.error)
           return
         }
         // 失敗した。「そのまま参加する」はやめて、確かめの画面に理由を出す。
@@ -395,7 +393,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       })
       .catch(() => {
         if (!stillHere()) {
-          failAway(`join:${token}`, `${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, null)
+          awayOp.fail(`${name !== null ? `『${name}』` : '招待されたワークスペース'}に参加できませんでした。`, null)
           return
         }
         setAutoJoin(false)
@@ -409,7 +407,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
           setJoining(false)
         }
       })
-  }, [token, user.id, navigate, setUnusable, aliveRef, takeTicket, add, failAway, doneAway, workspaceName])
+  }, [token, user.id, navigate, setUnusable, aliveRef, takeTicket, add, beginAway, workspaceName])
 
   function handleClick() {
     if (joiningRef.current) {
