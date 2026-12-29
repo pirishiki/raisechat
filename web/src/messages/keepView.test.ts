@@ -46,6 +46,8 @@ type Env = {
   part: HTMLElement | null
   part0: number
   cleanup: () => void
+  // 時計を 1 回見た直後に呼ぶ（整えている途中で、時刻が進む形を作る）。
+  afterNow?: () => void
 }
 
 const toDispose: (() => void)[] = []
@@ -71,7 +73,11 @@ function makeEnv(opts: { rows?: { id: number; spec: RowSpec }[]; clientHeight?: 
   const kv = createKeepView({
     frame: fake.frame,
     body: fake.body,
-    now: clock.now,
+    now: () => {
+      const v = clock.now()
+      env.afterNow?.()
+      return v
+    },
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     isMiddle: () => env.middle,
@@ -2277,4 +2283,166 @@ describe('枠より高い編集の行（Q-613）：編集の欄を見せる', ()
       })
     }
   }
+})
+
+// 偽の時計は、1 回の整えの間に進まない。本物の時計は進むので、待ちの期限（400ms・250ms）を、整えている途中でまたぐことがある（L-131）。
+// 守る決まり：書いた時は、待ちが必ず終わっている（待ちが残ったまま書くと、自分の書き込みを人の動きと読み、待ちを延ばしてしまう）。
+describe('整えている途中で、待ちの期限をまたぐ（L-131）', () => {
+  const wrote = (e: Env) => e.fake.writes.length + e.fake.intoView.length
+  // 1 つ起こして、書いたなら待ちが残っていないことを見る（待ちが残っていれば、タイマーがある）。
+  function step(e: Env, act: () => void): void {
+    const before = wrote(e)
+    act()
+    if (wrote(e) > before) {
+      expect(e.clock.count(), '待ちが残ったまま書いた').toBe(0)
+      expect(e.kv.inHold(), '待ちが残ったまま書いた').toBe(false)
+    }
+  }
+  const seen = (e: Env) => e.fake.rowEl(8) as HTMLElement
+  const lower = (e: Env) => e.fake.rowEl(20) as HTMLElement
+
+  // from 番から下の行を 1px に縮める。位置が範囲の外に出るので、ブラウザーが端へ寄せる。
+  function shrink(e: Env, from: number): void {
+    for (let id = from; id <= 20; id++) {
+      e.fake.setHeight(e.fake.rowEl(id) as HTMLElement, 1)
+    }
+    e.fake.clamp()
+    e.kv.settle()
+  }
+
+  const EVENTS: [string, (e: Env) => void][] = [
+    ['下の行が伸びた', (e) => { e.fake.setHeight(lower(e), 200); e.kv.settle() }],
+    ['下の行が縮んだ', (e) => { e.fake.setHeight(lower(e), 60); e.kv.settle() }],
+    ['下に行が足された', (e) => { e.fake.addRow(21, 100); e.kv.settle() }],
+    ['中身は変わらず、整えるだけ', (e) => e.kv.settle()],
+    ['下が縮んで、上の端へ寄せられた', (e) => shrink(e, 11)],
+    ['中身が枠より低くなって、一番下へ寄せられた', (e) => shrink(e, 4)],
+    ['一番下への頼みが待っている間に、整えた', (e) => { e.kv.followBottom('auto'); e.kv.settle() }],
+    ['ホイールを回した', (e) => wheel(e)],
+    ['自動で一番下へ', (e) => e.kv.followBottom('auto')],
+    ['自動で行へ', (e) => e.kv.keepRow(3, 'nearest', 'auto')],
+    ['押して一番下へ', (e) => e.kv.followBottom('press')],
+    ['新しい分を入れる前', (e) => { e.kv.beforeNewerInsert(); e.kv.settle() }],
+  ]
+  // 時計を見る回数は、出来事と作りでちがう（今の作りでは、整えるのは 1 回、押すのは 0 回）。回数が足りない組み合わせでは、呼んだあとに期限が来る。
+  // 今の作りに要らない回数まで試すのは、時計を見る所がまた増えた時に、その間でまたぐ形を捕まえるため。
+  for (const [name, act] of EVENTS) {
+    for (const nth of [0, 1, 2, 3]) {
+      for (const first of ['タイマー', 'scroll の出来事'] as const) {
+        it(`${name}：${nth === 0 ? '呼ぶ前に期限が過ぎた（タイマーはまだ）' : `時計を ${nth} 回見たら期限が過ぎる`}。次に来るのは${first}`, () => {
+          const e = makeEnv()
+          human(e, 850)
+          const top0 = e.fake.topOf(seen(e))
+          // 期限の 0.05ms 前（タイマーはまだ鳴らない）。
+          e.clock.tick(MOTION_IDLE_MS - 0.05)
+          if (nth === 0) {
+            e.clock.tick(0.1)
+          }
+          let looked = 0
+          e.afterNow = () => {
+            looked += 1
+            if (looked === nth) {
+              e.clock.tick(0.1)
+            }
+          }
+          step(e, () => act(e))
+          e.afterNow = undefined
+          if (first === 'タイマー') {
+            step(e, () => run(e, 5))
+            step(e, () => e.fake.flushScroll())
+          } else {
+            step(e, () => e.fake.flushScroll())
+            step(e, () => run(e, 5))
+          }
+          if (name.includes('寄せられた')) {
+            // 寄せられた所が、新しい「見ている所」になる（Q-525）。縮んだ分が戻っても、寄せられる前の所へは戻さない。
+            if (name.includes('一番下')) {
+              expect(e.fake.fromBottom()).toBe(0)
+            } else {
+              expect(e.fake.fromTop()).toBe(0)
+            }
+            expect(e.kv.following()).toBe(false)
+            const at = [...e.fake.rows.values()].find((el) => e.fake.topOf(el) + el.getBoundingClientRect().height > 1) as HTMLElement
+            const atTop = e.fake.topOf(at)
+            for (let id = 11; id <= 20; id++) {
+              e.fake.setHeight(e.fake.rowEl(id) as HTMLElement, 100)
+            }
+            step(e, () => e.kv.settle())
+            run(e, MOTION_IDLE_MS + 5)
+            expect(e.fake.topOf(at) - atTop).toBe(0)
+            return
+          }
+          if (name.includes('一番下へ')) {
+            expect(e.fake.fromBottom()).toBe(0)
+            expect(e.kv.following()).toBe(true)
+            return
+          }
+          if (name === '自動で行へ') {
+            expect(e.fake.topOf(e.fake.rowEl(3) as HTMLElement)).toBeGreaterThanOrEqual(0)
+            return
+          }
+          // ホイールは、新しい待ち（人が動かしている最中）を始める。それが終わってから見る。
+          if (name === 'ホイールを回した') {
+            run(e, INPUT_HOLD_MS + 5)
+          }
+          // すぐあと（50ms）に下の行が縮んでも、見ている物は動かない。
+          expect(e.fake.topOf(seen(e)) - top0).toBe(0)
+          step(e, () => run(e, 45))
+          e.fake.setHeight(lower(e), 50)
+          step(e, () => e.kv.settle())
+          expect(e.fake.topOf(seen(e)) - top0).toBe(0)
+        })
+      }
+    }
+  }
+
+  it('順番を混ぜる：時計がどこで進んでも、待ちが残ったまま書かず、止まったあとは、下の行が伸びても見ている物が動かない（400 通り）', () => {
+    for (let seed = 1; seed <= 400; seed++) {
+      let x = seed * 2654435761
+      const rnd = () => { x = (x ^ (x << 13)) >>> 0; x = (x ^ (x >>> 17)) >>> 0; x = (x ^ (x << 5)) >>> 0; return x / 4294967296 }
+      const e = makeEnv()
+      human(e, 850)
+      e.afterNow = () => { if (rnd() < 0.3) e.clock.tick(rnd() < 0.5 ? 0.1 : 30) }
+      const log: string[] = []
+      const acts: [string, () => void][] = [
+        ['人が動かす', () => human(e, 300 + Math.floor(rnd() * 900))],
+        ['ホイール', () => wheel(e, rnd() < 0.5 ? 100 : -100)],
+        ['下の行の高さ', () => { e.fake.setHeight(lower(e), 40 + Math.floor(rnd() * 300)); e.kv.settle() }],
+        ['整える', () => e.kv.settle()],
+        ['scroll の出来事', () => e.fake.flushScroll()],
+        ['待つ', () => run(e, Math.floor(rnd() * 500))],
+        ['期限の手前まで', () => { const due = e.clock.pending()[0]?.due; if (due !== undefined && due > e.clock.now()) e.clock.tick(due - e.clock.now() - 0.05) }],
+        ['自動で一番下へ', () => e.kv.followBottom('auto')],
+        ['押して一番下へ', () => e.kv.followBottom('press')],
+        ['自動で行へ', () => e.kv.keepRow(3 + Math.floor(rnd() * 15), 'nearest', 'auto')],
+        ['隠れて出る', () => { e.fake.hide(); e.kv.settle(); e.fake.show(); e.kv.settle() }],
+      ]
+      try {
+        for (let i = 0; i < 14; i++) {
+          const [name, act] = acts[Math.floor(rnd() * acts.length)]
+          log.push(name)
+          step(e, act)
+        }
+        // 止まる：出来事を届け、待ちを終わらせる。
+        e.afterNow = undefined
+        for (let i = 0; i < 4; i++) { e.fake.flushScroll(); run(e, MOTION_IDLE_MS + 5) }
+        expect(e.kv.inHold()).toBe(false)
+        expect(e.clock.count()).toBe(0)
+        if (e.kv.following()) {
+          expect(e.fake.fromBottom()).toBe(0)
+        } else {
+          // 枠の上の端にかかっている行は、下の行が伸びても動かない。
+          const at = [...e.fake.rows.values()].find((el) => e.fake.topOf(el) + el.getBoundingClientRect().height > 1) as HTMLElement
+          const top0 = e.fake.topOf(at)
+          e.fake.setHeight(lower(e), 400)
+          e.kv.settle()
+          expect(Math.abs(e.fake.topOf(at) - top0)).toBeLessThanOrEqual(MIN_FIX_PX)
+        }
+      } catch (err) {
+        throw new Error(`種 ${seed}：${log.join(' → ')}`, { cause: err })
+      }
+      e.cleanup()
+      toDispose.pop()
+    }
+  }, 20000)
 })

@@ -127,7 +127,9 @@ export function createKeepView(deps: KeepViewDeps) {
   let lowFlag = false
 
   const bump = () => deps.onVersion()
-  const canWrite = () => holdUntil === 0 || now() >= holdUntil
+  // 待ちが終わっているか。ここでは時計を見ない：期限が来たかを決めて待ちを終えるのは、settle の手順 0 と onTimer だけ（L-131）。
+  // ここでも時計を見ると、整えている途中で期限をまたいだ時に、待ちが残ったまま書く。すると、自分の書き込みを人の動きと読んで待ちを延ばす。
+  const canWrite = () => holdUntil === 0
   const inHold = () => !canWrite()
 
   function readMark(st: number) {
