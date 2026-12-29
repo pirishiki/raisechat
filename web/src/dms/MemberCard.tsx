@@ -10,6 +10,8 @@ import { Avatar } from '../components/Avatar.tsx'
 import { usePerson } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
@@ -54,7 +56,7 @@ export function MemberCard({
   const startingRef = useRef(false)
   // 「メッセージを送る」を押した場所。札が消えたあとの、同じ場所の 2 回目を捨てるため。
   const pressRef = useRef({ clientX: 0, clientY: 0, detail: 0 })
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
   const aliveRef = useAliveRef()
@@ -178,12 +180,12 @@ export function MemberCard({
         awayOp.fail(awayLead, err)
         return
       }
-      setError(actionErrorMessage(err, START_FAILED))
+      setError(awayOp.here(actionErrorMessage(err, START_FAILED)))
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
-        setError(START_FAILED)
+        setError(awayOp.here(START_FAILED))
       }
     } finally {
       startingRef.current = false
@@ -216,11 +218,7 @@ export function MemberCard({
           {shown.statusText !== '' && <span>{shown.statusText}</span>}
         </p>
       )}
-      {error !== null && (
-        <p role="alert" className="field-error">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="field-error" />
       {!self && (
         // 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
         <button

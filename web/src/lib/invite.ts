@@ -213,33 +213,21 @@ export function clearAutoJoin(token: string, userId: number): void {
   }
 }
 
-// ---- 「作る」の結果が出た、という知らせ ----
+// ---- リンクが変わった（作られた・無効になった）、という知らせ ----
 //
-// 「新しいリンクを作る」の返事を待っている間に、設定の画面を離れて、また開くことがある。
-// 返事は、片づけられた前の画面に届く。今出ている画面はそれを知らず、作られたリンクが一覧に出ない。
-// なので前の画面は、結果が出たことを、ページ全体の知らせ（window のイベント）で伝える。
+// 「新しいリンクを作る」「無効にする」の返事を待っている間に、設定の画面を離れて、また開くことがある。
+// 返事は、片づけられた前の画面に届く。今出ている画面はそれを知らず、一覧が古いまま残る。
+// なので前の画面は、リンクが変わったことを、ページ全体の知らせ（window のイベント）で伝える。
+// 中身は、ワークスペースの番号だけ。
 
-export const INVITE_CREATE_SETTLED_EVENT = 'raisechat:invite-create-settled'
+export const INVITES_CHANGED_EVENT = 'raisechat:invites-changed'
 
-export type InviteCreateSettled = {
-  workspaceId: number
-  // 一覧を読み直すべきか：リンクが作られた・少し前に作ったリンクがあると分かった（L-105）ときに true。はっきり断られたときは false。
-  created: boolean
+export function announceInvitesChanged(workspaceId: number): void {
+  window.dispatchEvent(new CustomEvent<number>(INVITES_CHANGED_EVENT, { detail: workspaceId }))
 }
 
-export function announceInviteCreateSettled(detail: InviteCreateSettled): void {
-  window.dispatchEvent(new CustomEvent<InviteCreateSettled>(INVITE_CREATE_SETTLED_EVENT, { detail }))
-}
-
-// 知らせの中身を取り出す。形が違うときは null。
-export function inviteCreateSettledOf(event: Event): InviteCreateSettled | null {
+// 知らせから、ワークスペースの番号を取り出す。形が違うときは null。
+export function invitesChangedOf(event: Event): number | null {
   const detail: unknown = (event as CustomEvent<unknown>).detail
-  if (typeof detail !== 'object' || detail === null) {
-    return null
-  }
-  const record = detail as Record<string, unknown>
-  if (typeof record.workspaceId !== 'number' || typeof record.created !== 'boolean') {
-    return null
-  }
-  return { workspaceId: record.workspaceId, created: record.created }
+  return typeof detail === 'number' ? detail : null
 }

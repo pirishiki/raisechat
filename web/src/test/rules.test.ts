@@ -2166,6 +2166,112 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
   })
 })
 
+describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に持つ（画面設計書 4.8・L-184）', () => {
+  // なぜ：赤い文を文字だけで持つと、先に頼んだ同じことがあとで成功しても、「〜できませんでした」が画面の中に残る。
+  // awayOp.here(文) で作り、FailureText（か useShownFailure）で描くと、頼んだ順と届いた成功から、出すかどうかが決まる。
+  const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../awayNotice/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const files = Object.entries(appSources).map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
+  // 赤い文を文字のまま持ってよい操作（ファイル:操作）と、その理由（場面の表は docs/matrix-inline-failure.md の表 1）。
+  const NO_SECOND: Record<string, string> = {
+    'messages/MessagePane.tsx:editMessage': '返事を待つ間は、離れて戻っても 2 回目を頼めない',
+    'channels/ChannelSettings.tsx:createChannel': '同上',
+    'pages/WorkspaceSettingsPage.tsx:createInvite': '同上',
+    'pages/NewWorkspacePage.tsx:createWorkspace': '同上',
+    'pages/ProfileSection.tsx:saveProfile': '同上',
+    'pages/LoginPage.tsx:login': 'できたら画面が替わる',
+    'pages/SignupPage.tsx:signup': '同上',
+    'components/LogoutButton.tsx:logout': '同上',
+  }
+  // here を使うファイルの中で、失敗の文を文字のまま state や確かめの枠（ask.fail）に入れてよい所の数（「チャンネルを作る」「招待リンクを作る」の 2 つずつ。どちらも、返事を待つ間は 2 回目を頼めない）。
+  // 下の「直に描く数」だけだと、前からある赤い文の置き場に、頼みの失敗を文字のまま入れた形を拾えない。
+  const TEXT_STATE: Record<string, number> = { 'channels/ChannelSettings.tsx': 2, 'pages/WorkspaceSettingsPage.tsx': 2 }
+  // here を使うファイルの中で、FailureText を通さずに直に描いてよい赤い文（role="alert"）の数。
+  // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。
+  // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・2 回頼めない操作）を確かめる。
+  const DIRECT_ALERTS: Record<string, number> = {
+    'channels/ChannelSettings.tsx': 3,
+    'channels/MembersDialog.tsx': 1,
+    'dms/StartDmDialog.tsx': 1,
+    'members/MemberSection.tsx': 1,
+    'messages/MessagePane.tsx': 12,
+    'pages/InvitePage.tsx': 2,
+    'pages/MePage.tsx': 1,
+    'pages/WorkspacePage.tsx': 5,
+    'pages/WorkspaceSettingsPage.tsx': 2,
+  }
+
+  // サーバーに頼んでいない断りだけを、plainFailure で作ってよい（ファイルと個数）。
+  // 別の名前で読みこむ・値として渡す形も数えるため、名前の出てくる数で見る（読みこむ 1 と、使う 1）。
+  const PLAIN: Record<string, number> = { 'messages/MessagePane.tsx': 2 }
+
+  // beginAway( ごとに、次の beginAway( までを 1 つの操作として見る。here で作っていない操作の名前を返す。
+  const WRITE = new RegExp(String.raw`(?<![\w.])(${WRITE_CALLS.join('|')})\(`)
+  function operations(code: string): { name: string; here: boolean }[] {
+    return code
+      .split(/\bbeginAway\(/)
+      .slice(1)
+      .map((part) => ({ name: WRITE.exec(part)?.[1] ?? '（書く呼び出しがない）', here: /\.here\(/.test(part) }))
+  }
+  const withoutHere = (path: string, code: string) =>
+    operations(code).filter((op) => !op.here && NO_SECOND[`${path}:${op.name}`] === undefined).map((op) => op.name)
+  // role の値を条件で選ぶ・名前に入れて渡す形も拾うため、'alert' という文字の数で数える。
+  const directAlerts = (code: string) => code.match(/['"`]alert['"`]/g)?.length ?? 0
+  // 失敗の文を、here を通さずに state や確かめの枠に入れている行。
+  const textStates = (code: string) =>
+    code.split('\n').filter((line) => /\bask\.fail\(|\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)/.test(line) && !/\.here\(/.test(line))
+  // 赤い文の中身を読み書きする道具。awayNotice/ の外で使うと、決め方を通さずに文を作れる・描ける。
+  // （ほかの書き方は、型（INSIDE）が組み立てで止める。）
+  const INSIDE_TOOLS = /\b(?:failureOf|insideOf)\b/g
+
+  it('2 回頼める操作は、どれも here で赤い文を作る', () => {
+    expect(files.flatMap(([, code]) => operations(code)).length).toBeGreaterThanOrEqual(20)
+    expect(files.flatMap(([path, code]) => withoutHere(path, code).map((name) => `${path}：${name}`))).toEqual([])
+  })
+
+  it('文字のまま持ってよい操作の一覧は、今も使われている', () => {
+    const used = new Set(files.flatMap(([path, code]) => operations(code).filter((op) => !op.here).map((op) => `${path}:${op.name}`)))
+    expect(Object.keys(NO_SECOND).filter((name) => !used.has(name))).toEqual([])
+  })
+
+  it('plainFailure は、決まった所だけで使う', () => {
+    const found = Object.fromEntries(files.map(([path, code]) => [path, code.match(/\bplainFailure\b/g)?.length ?? 0] as const).filter(([, n]) => n > 0))
+    expect(found, 'サーバーに頼んだ失敗なら awayOp.here(文) で作る').toEqual(PLAIN)
+  })
+
+  it('here を使うファイルで、直に描く赤い文は、決まった数だけ', () => {
+    const found = Object.fromEntries(
+      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
+    )
+    expect(found, '頼みの失敗なら、awayOp.here(文) で作って FailureText で描く').toEqual(DIRECT_ALERTS)
+  })
+
+  it('here を使うファイルは、どの道でも、失敗の文を文字のまま state や確かめの枠に入れない', () => {
+    const found = Object.fromEntries(
+      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, textStates(code).length] as const).filter(([, n]) => n > 0),
+    )
+    expect(found, '頼みの失敗の文は awayOp.here(文) で作る').toEqual(TEXT_STATE)
+  })
+
+  it('赤い文の中身を読み書きする道具は、awayNotice/ の外で使わない', () => {
+    expect(files.flatMap(([path, code]) => (code.match(INSIDE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
+  })
+
+  it('検査の検査：here のない操作と、直に描いた赤い文を拾い、正しい形は拾わない', () => {
+    const op = (call: string, show: string) => `const awayOp = beginAway('k')\nconst r = await ${call}(1)\nsetError(${show})\n`
+    expect(withoutHere('a.tsx', op('leaveChannel', "'x'") + op('kickMember', "awayOp.here('x')"))).toEqual(['leaveChannel'])
+    // 文字のままでよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
+    const create = op('createChannel', "'x'")
+    expect([withoutHere('channels/ChannelSettings.tsx', create), withoutHere('a.tsx', create)]).toEqual([[], ['createChannel']])
+    expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureText failure={c} className="alert-box" />')).toBe(2)
+    expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
+    expect(textStates("setError(actionErrorMessage(e, X))\nask.fail('無効にできませんでした。')\nsetError(awayOp.here('できませんでした。'))\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)
+  })
+})
+
 describe('外を押したら閉じる部品は、共通の部品 useClosesOnOutside（lib/outsidePress.ts）で閉じる（画面設計書 4.10「外を押したら閉じる部品」・Q-418）', () => {
   // なぜ：部品ごとに閉じる合図（mousedown・blur など）がばらばらだと、指で長く押した時（mousedown も click も来ない）に閉じない部品ができた
   // （PR 前の再レビュー）。共通の部品は、開いている間だけ名簿に載る。ここで、ほかの所に「外の押しを聞く処理」を新しく書いていないかを機械で見る。

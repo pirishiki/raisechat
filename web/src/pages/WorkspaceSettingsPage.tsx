@@ -13,9 +13,9 @@ import { MemberSection } from '../members/MemberSection.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import {
-  announceInviteCreateSettled,
-  INVITE_CREATE_SETTLED_EVENT,
-  inviteCreateSettledOf,
+  announceInvitesChanged,
+  INVITES_CHANGED_EVENT,
+  invitesChangedOf,
   inviteUrl,
   remainingLabel,
 } from '../lib/invite.ts'
@@ -32,6 +32,8 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
@@ -493,7 +495,7 @@ function InviteSection({
   const [list, setList] = useState<ListState>({ status: 'loading' })
   // 今の時計。1 分ごと・一番近い期限のときに進めて、残りの長さを直し、期限が切れたリンクを一覧から消す。
   const [now, setNow] = useState<Clock>(readClock)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
   const [notice, setNotice] = useState('')
   // 「無効にできませんでした」が出ているリンクの番号。
@@ -600,20 +602,16 @@ function InviteSection({
     }
   }, [load])
 
-  // 前に開いていた設定の画面（片づけ済み）が送った「作る」の結果が出た、という知らせを受ける。
-  // リンクが作られていたら、一覧を読み直す（今の一覧には、入っていないかもしれない）。
+  // 前に開いていた設定の画面（片づけ済み）が送った「作る」「無効にする」で、リンクが変わった、という知らせを受けて、
+  // 一覧を読み直す（今の一覧には、作ったリンクが入っていない・無効にしたリンクが残っているかもしれない）。
   useEffect(() => {
-    const onSettled = (event: Event) => {
-      const settled = inviteCreateSettledOf(event)
-      if (settled === null || settled.workspaceId !== workspaceId) {
-        return
-      }
-      if (settled.created) {
+    const onChanged = (event: Event) => {
+      if (invitesChangedOf(event) === workspaceId) {
         load()
       }
     }
-    window.addEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
-    return () => window.removeEventListener(INVITE_CREATE_SETTLED_EVENT, onSettled)
+    window.addEventListener(INVITES_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(INVITES_CHANGED_EVENT, onChanged)
   }, [workspaceId, load])
 
   // 1 分ごとに、今の時計を進める。
@@ -723,9 +721,9 @@ function InviteSection({
     const settle = (created: boolean) => {
       // 捨てるのは、今送った合言葉のときだけ（あとの送信が覚えた別の合言葉を、消さない）。
       settled()
-      if (!aliveRef.current) {
+      if (created && !aliveRef.current) {
         // この部品は、もう片づけられている。今出ている設定の画面に、結果を伝える。
-        announceInviteCreateSettled({ workspaceId, created })
+        announceInvitesChanged(workspaceId)
       }
     }
 
@@ -780,7 +778,7 @@ function InviteSection({
         if (aliveRef.current) {
           load()
         } else {
-          announceInviteCreateSettled({ workspaceId, created: true })
+          announceInvitesChanged(workspaceId)
         }
         if (away()) {
           // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
@@ -867,22 +865,20 @@ function InviteSection({
       const result = await revokeInvite(workspaceId, inviteId)
       if (result.ok) {
         awayOp.done()
+        if (away()) {
+          // 離れたあと（この部品が片づけられた・残ったまま別の履歴へ移った）。今出ている一覧から消してもらう（L-184）。
+          announceInvitesChanged(workspaceId)
+        }
       }
       if (away()) {
-        // 離れたあと：無効にできたなら、画面もフォーカスも動かさない（次に開いたときの一覧に出ない）。
-        // できなかったときは、共通の枠に出す（U-02・Q-334）。「見つかりません」も出す：もう無効だったのか、
-        // オーナーでなくなって無効にできなかったのかを、離れたあとの画面では見分けられないため（黙らない。Q-345 の 2）。
+        // 離れたあと：無効にできたなら、画面もフォーカスも動かさない。
+        // できなかったときは、共通の枠に出す（U-02・Q-334）。
         if (!result.ok) {
           awayOp.fail(awayLead, result.error)
         }
         return
       }
-      // 無効にできた。「見つかりません」と返ったときも、一覧からは消す
-      // （このワークスペースの使えるリンクではない、ということ。出したままにしない）。
-      // そのあと一覧を読み直す。もうオーナーでなくなっていたのなら、読み直しが「見つかりません」になり、
-      // 設定の画面ごと閉じる。
-      const gone = !result.ok && result.error.kind === 'http' && result.error.code === 'not_found'
-      if (result.ok || gone) {
+      if (result.ok) {
         setList((prev) =>
           prev.status === 'ready'
             ? { status: 'ready', rows: prev.rows.filter((r) => r.invite.id !== inviteId) }
@@ -898,22 +894,23 @@ function InviteSection({
         // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
         setConfirmId((prev) => (prev === inviteId ? null : prev))
         setNotice('リンクを無効にしました。')
-        if (gone) {
-          load()
-        } else {
-          reloadIfLoading()
-        }
+        reloadIfLoading()
         return
+      }
+      if (result.error.kind === 'http' && result.error.code === 'not_found') {
+        // オーナーでなくなっていた（もう無効・期限切れのリンクなら、サーバーは「できた」と返す）。リンクはまだ使えるので、
+        // 無効にできたとは言わない。読み直して、今の様子に合わせる（「オーナーではなくなった」の画面に替わる。Q-87）。
+        load()
       }
       // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
       setErrorId(inviteId)
-      setError(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。'))
+      setError(awayOp.here(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。')))
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
         setErrorId(inviteId)
-        setError('無効にできませんでした。少ししてから、もう一度試してください。')
+        setError(awayOp.here('無効にできませんでした。少ししてから、もう一度試してください。'))
       }
     } finally {
       revokingRef.current.delete(inviteId)
@@ -957,11 +954,7 @@ function InviteSection({
         個までです。
       </p>
 
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box" />
       {/* うまくいった操作の知らせ。入れ物は、いつも画面に置いておく
           （知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">

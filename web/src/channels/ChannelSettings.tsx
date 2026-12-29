@@ -16,6 +16,8 @@ import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 
@@ -53,7 +55,7 @@ export function ChannelSection({
   // 一覧が、今の様子と違うと分かったときに呼ぶ（外側が読み直す）。
   onReload: () => void
 }) {
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   // 「削除しますか？」と確かめているチャンネルの番号。
@@ -165,13 +167,13 @@ export function ChannelSection({
       if (away()) {
         awayOp.fail(awayLead, err)
       } else {
-        setError(actionErrorMessage(err, '削除できませんでした。少ししてから、もう一度試してください。'))
+        setError(awayOp.here(actionErrorMessage(err, '削除できませんでした。少ししてから、もう一度試してください。')))
       }
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
-        setError('削除できませんでした。少ししてから、もう一度試してください。')
+        setError(awayOp.here('削除できませんでした。少ししてから、もう一度試してください。'))
       }
     } finally {
       deletingRef.current.delete(id)
@@ -205,11 +207,7 @@ export function ChannelSection({
         </p>
       </div>
 
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box" />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">
         {notice}

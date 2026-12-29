@@ -10,6 +10,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
@@ -50,7 +52,7 @@ export function StartDmDialog({
   opener: () => Element | null
 }) {
   const [state, setState] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // 返事を待っている相手の番号。待っている間は、ほかのボタンも押せない（2 つ開かないように）。
   const [startingId, setStartingId] = useState<number | null>(null)
   const startingRef = useRef(false)
@@ -179,12 +181,12 @@ export function StartDmDialog({
         headingRef.current?.focus()
         load()
       }
-      setError(actionErrorMessage(err, START_FAILED))
+      setError(awayOp.here(actionErrorMessage(err, START_FAILED)))
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
-        setError(START_FAILED)
+        setError(awayOp.here(START_FAILED))
       }
     } finally {
       startingRef.current = false
@@ -247,11 +249,7 @@ export function StartDmDialog({
           <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
             DM を始める
           </h2>
-          {error !== null && (
-            <p role="alert" className="alert-box">
-              {error}
-            </p>
-          )}
+          <FailureText failure={error} className="alert-box" />
           {state.status === 'loading' && (
             <p role="status" className="sub">
               読み込んでいます…

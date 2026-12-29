@@ -12,6 +12,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
@@ -48,7 +50,7 @@ export function MembersDialog({
   // 知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
   const nameOf = useNameOf()
   const [state, setState] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   // 招待の返事を待っている相手の番号（表示用と、2 回押しを止める用）。
@@ -209,12 +211,12 @@ export function MembersDialog({
         // 相手が、もうワークスペースにいない。一覧を読み直して、候補から外す。
         load()
       }
-      setError(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。'))
+      setError(awayOp.here(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。')))
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
-        setError('招待できませんでした。少ししてから、もう一度試してください。')
+        setError(awayOp.here('招待できませんでした。少ししてから、もう一度試してください。'))
       }
     } finally {
       invitingRef.current.delete(person.id)
@@ -275,11 +277,7 @@ export function MembersDialog({
           <h2 id="members-dialog-heading" ref={headingRef} tabIndex={-1}>
             #{channelName} のメンバー
           </h2>
-          {error !== null && (
-            <p role="alert" className="alert-box">
-              {error}
-            </p>
-          )}
+          <FailureText failure={error} className="alert-box" />
           {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
           <p role="status" className="sub status-line">
             {notice}

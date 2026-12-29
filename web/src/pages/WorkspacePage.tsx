@@ -4,6 +4,8 @@ import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { focusDefaultScreenTop, useScreenTopFocus } from '../lib/screenTop.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
@@ -2596,7 +2598,7 @@ function ConversationHeader({
   const [leaving, setLeaving] = useState(false)
   // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
   const leavingRef = useRef(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [membersOpen, setMembersOpen] = useState(false)
@@ -2659,7 +2661,7 @@ function ConversationHeader({
     // 失敗を出す。もう移っていたら、見出しの下ではなく、移った先の画面に、どのチャンネルかを添えて出す（U-02。黙って捨てない）。
     const showLeaveFailure = (message: string, error: ApiError | null) => {
       if (stillHere()) {
-        setError(message)
+        setError(awayOp.here(message))
         return
       }
       onLeaveFailedAway(awayOp, conversation, error)
@@ -2789,11 +2791,7 @@ function ConversationHeader({
           // 同じ会話のまま移って閉じ、行き場がなくなったら、会話の画面の順（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
           onMoveFocusLost={onMoveFocusLost}
         />
-      {error !== null && (
-        <p role="alert" className="alert-box ws-main-alert">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box ws-main-alert" />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。
           role="status" ではなく aria-live にする（読まれ方は同じ）。会話の列の「読み込んでいます…」（role="status"）と、
           空の入れ物を取り違えないようにするため。 */}

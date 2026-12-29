@@ -17,6 +17,8 @@ import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureText } from '../awayNotice/FailureText.tsx'
+import type { Failure } from '../awayNotice/context.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
@@ -67,7 +69,7 @@ type FocusTarget = { kind: 'heading' } | { kind: 'leave'; id: number }
 // 入っているワークスペースごとの「やめる」（A-05）。
 function LeaveList({ userId }: { userId: number }) {
   const { state, reload, refresh } = useWorkspaces()
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
   const [notice, setNotice] = useState('')
   // 「やめますか？」と確かめているワークスペースの番号。
   const [confirmId, setConfirmId] = useState<number | null>(null)
@@ -200,13 +202,13 @@ function LeaveList({ userId }: { userId: number }) {
       if (away()) {
         awayOp.fail(awayLead, err)
       } else {
-        setError(actionErrorMessage(err, fallback))
+        setError(awayOp.here(actionErrorMessage(err, fallback)))
       }
     } catch {
       if (away()) {
         awayOp.fail(awayLead, null)
       } else {
-        setError(fallback)
+        setError(awayOp.here(fallback))
       }
     } finally {
       busyRef.current = null
@@ -228,11 +230,7 @@ function LeaveList({ userId }: { userId: number }) {
       <h3 ref={headingRef} tabIndex={-1}>
         ワークスペースをやめる
       </h3>
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      <FailureText failure={error} className="alert-box" />
       <p role="status" className="sub status-line">
         {notice}
       </p>
