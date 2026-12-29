@@ -7,7 +7,7 @@ import type { UploadTarget } from '../lib/attachmentUploads.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
-import { noteFieldPressed, noteFieldUsed } from '../lib/insertRange.ts'
+import { noteFieldFocused, noteFieldLeft, noteFieldPressed } from '../lib/insertRange.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
 import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
@@ -24,6 +24,8 @@ export type EditAttach = {
 // 編集の欄の、@ の候補と @channel の確かめ（F-18・A-10・Q-171）。
 export type EditMention = {
   people: readonly MentionPerson[]
+  // 人を、まだ 1 回も読めていないか。
+  loading: boolean
   // @channel を使える欄（チャンネルの本流のメッセージ）のときだけ、チャンネルの名前と人数。
   channel: { name: string; memberCount: number } | null
   onOpen: () => void
@@ -89,22 +91,25 @@ export function EditBox({
   // 保存できないとき：返事を待っている・アップロードが終わっていない・本文も添付も空（F-13・F-16「本文」）。
   const cannotSave = saving || summary.unfinished || (cleanBody(body) === '' && summary.done + attach.kept.length === 0)
 
+  // @channel の確かめ（すぐ下）を開いているか。
+  const [confirmChannel, setConfirmChannel] = useState(false)
   // @ の候補（F-18）。
   const suggest = useMentionSuggest({
     inputRef,
     body,
     onInsert: onChange,
     people: mention.people,
+    loading: mention.loading,
     allowChannel: mention.channel !== null,
     onOpen: mention.onOpen,
     // 編集の欄は会話の一覧の中にあるので、候補も一覧の中身に付けて重ねる（上のホイール・指で、一覧が動く）。
     inList: true,
-    disabled: saving,
+    // 確かめを出している間は、候補を重ねない。
+    disabled: saving || (confirmChannel && mention.channel !== null),
   })
 
   // @channel を足して保存するときの確かめ（Q-171）。
   // 開いたときに「やめる」へフォーカスを置くのは、ConfirmBox（initialFocus="cancel"）。
-  const [confirmChannel, setConfirmChannel] = useState(false)
   // 文が変わって @channel がなくなったら、確かめは閉じる（書き直しの途中で閉じる）。
   if (confirmChannel && !findMentions(body).channel) {
     setConfirmChannel(false)
@@ -121,6 +126,7 @@ export function EditBox({
       cleanBody(body) !== '' &&
       findMentions(body).channel
     ) {
+      suggest.dismiss()
       setConfirmChannel(true)
       return
     }
@@ -244,16 +250,23 @@ export function EditBox({
           onChange={(e) => onChange(e.target.value)}
           onPointerDown={(e) => noteFieldPressed(e.currentTarget)}
           onMouseDown={(e) => noteFieldPressed(e.currentTarget)}
-          onFocus={(e) => noteFieldUsed(e.currentTarget)}
+          onFocus={(e) => {
+            // 打ちかけの @ に戻ったら、候補をまた出す（Q-776）。カーソルの場所が決まってから読む。
+            noteFieldFocused(e.currentTarget, suggest.onEnter)
+          }}
           onKeyDown={handleKeyDown}
           onKeyUp={(e) => {
-            // 左右のキー・Home・End でカーソルが動いたら、候補を読み直す。
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+            // キーでカーソルが動いたら（左右・上下・Home・PageUp など）、候補を読み直す。動かないキーなら、何も変わらない。
+            // Tab だけは、欄に入った合図のほうで読む。
+            if (e.key !== 'Tab') {
               suggest.onCaretMove()
             }
           }}
           onClick={suggest.onCaretMove}
-          onBlur={suggest.close}
+          onBlur={(e) => {
+            noteFieldLeft(e.currentTarget)
+            suggest.close()
+          }}
           onPaste={drop.onPaste}
         />
         </div>

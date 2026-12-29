@@ -13,6 +13,7 @@ import { useCover } from '../lib/cover.ts'
 import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { channelWord } from '../lib/mentions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
+import { armWaitMs } from '../lib/useArmed.ts'
 
 // 候補にする人。
 export type MentionPerson = { id: number; loginId: string; displayName: string }
@@ -60,8 +61,12 @@ export function mentionQueryAt(text: string, caret: number): MentionQuery | null
   return { start: i, query }
 }
 
-// 候補の 1 行。channel は @channel（チャンネルの全員）。
-export type MentionOption = { kind: 'channel' } | { kind: 'person'; person: MentionPerson }
+// 候補の 1 行。channel は @channel（チャンネルの全員）。loading は、人を読んでいる間の「メンバーを読んでいます…」（決めても何もしない）。
+export type MentionOption = { kind: 'channel' } | { kind: 'loading' } | { kind: 'person'; person: MentionPerson }
+
+// 候補の行の名前（選んでいる行を、番号でなくこれで追う）。
+type OptionKey = 'channel' | 'loading' | number
+const keyOf = (option: MentionOption): OptionKey => (option.kind === 'person' ? option.person.id : option.kind)
 
 // 候補を絞る：ユーザー ID か表示名に、打った言葉を含む人（大文字と小文字は区別しない）。
 // ID の始まりが合う人を先に、あとは表示名の順。@channel は、使えるときだけ先頭に。
@@ -96,6 +101,8 @@ type Options = {
   onInsert: (next: string) => void
   // 候補にする人（会話に入っている今のメンバー）。
   people: readonly MentionPerson[]
+  // その人たちを、まだ 1 回も読めていないか（読んでいる途中。読めなかった・もう知っているなら false）。
+  loading?: boolean
   // @channel を候補に出すか（チャンネルの本流の入力欄だけ。Q-170）。
   allowChannel: boolean
   // 候補を開き始めたとき（メンバーを読み直す合図。会話のメンバーが変わっていても、新しい顔ぶれで出す）。
@@ -111,6 +118,8 @@ export type MentionSuggestControl = {
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
   // カーソルが動いたとき（押す・矢印キー・打つ）に呼ぶ。
   onCaretMove: () => void
+  // 入力欄に戻ったとき（フォーカス）に呼ぶ。続きを打つか上下キーで選ぶまで、Tab では決めない（Tab で通り過ぎるだけで、文が書き換わらないように）。
+  onEnter: () => void
   // 入力欄に付ける読み上げの印。
   inputProps: {
     'aria-autocomplete': 'list'
@@ -120,18 +129,23 @@ export type MentionSuggestControl = {
   }
   // 候補の一覧（出していなければ null）。入力欄のすぐ上に置く。
   list: ReactNode
-  // 入力欄を離れたときに呼ぶ（一覧を閉じる。戻ってカーソルを動かせば、また開く）。
+  // 入力欄を離れたときに呼ぶ（一覧を閉じる。戻れば、また開く。Esc で閉じた言葉は、閉じたまま）。
   close: () => void
+  // カーソルの前の言葉の候補を、Esc と同じく、その言葉を出るまで出さない（@channel の確かめを開くとき。確かめに重ねない・閉じて戻っても開かない）。
+  dismiss: () => void
 }
 
 // @ の候補の動き。入力欄の部品の中で呼ぶ。
-export function useMentionSuggest({ inputRef, body, onInsert, people, allowChannel, onOpen, inList = false, disabled }: Options): MentionSuggestControl {
-  const [query, setQuery] = useState<MentionQuery | null>(null)
-  const [active, setActive] = useState(0)
+export function useMentionSuggest({ inputRef, body, onInsert, people, loading = false, allowChannel, onOpen, inList = false, disabled }: Options): MentionSuggestControl {
+  const [query, setQuery] = useState<(MentionQuery & { appeared: boolean }) | null>(null)
+  // 選んでいる行。null は、まだ選んでいない（一番上）。
+  const [chosen, setChosen] = useState<OptionKey | null>(null)
   // Esc で閉じた「@」の位置。カーソルがその言葉を出るまで、もう一度は開かない。
   const dismissedRef = useRef<number | null>(null)
   // 今開いている「@」の位置（新しく開いたかを見分ける）。
   const openStartRef = useRef<number | null>(null)
+  // 欄に戻っただけで、まだ候補を使っていない（続きを打っていない・上下キーで選んでいない）。
+  const justEnteredRef = useRef(false)
   // 決めたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
   const caretRef = useRef<number | null>(null)
   const listId = useId()
@@ -140,10 +154,26 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     onOpenRef.current = onOpen
   })
 
-  // カーソルの前の「@言葉」を読み直す。
-  function readQuery() {
+  // 付け直し（開発中の自動差しかえなど）で読みがやめられたら、同じ @ でも読み直すように。
+  useEffect(
+    () => () => {
+      openStartRef.current = null
+    },
+    [],
+  )
+
+  function dismiss() {
     const input = inputRef.current
-    if (input === null || disabled) {
+    dismissedRef.current = input === null ? null : (mentionQueryAt(input.value, input.selectionStart)?.start ?? null)
+    setQuery(null)
+  }
+
+  // カーソルの前の「@言葉」を読み直す。appeared は、打つ・カーソルを動かすのでなく、候補がひとりでに出るとき
+  // （入力欄に戻った・書き換えられるようになった）。
+  function readQuery(appeared = false) {
+    const input = inputRef.current
+    // ひとりでに出すのは、入力欄にいる時だけ（ほかの所を操作している間に、保存が失敗しても出さない）。
+    if (input === null || disabled || (appeared && document.activeElement !== input)) {
       setQuery(null)
       return
     }
@@ -154,6 +184,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
       // 言葉の外へ出た。Esc で閉じた印も外す（次の @ では、また開く）。
       dismissedRef.current = null
       openStartRef.current = null
+      setChosen(null)
       setQuery(null)
       return
     }
@@ -164,20 +195,42 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     }
     dismissedRef.current = null
     if (openStartRef.current !== found.start) {
-      // 新しく開いた（別の @ に移った）。メンバーを読み直し、選んでいる行は一番上に戻す。
+      // 新しく開いた（別の @ に移った）。メンバーを読み直す。
       openStartRef.current = found.start
       onOpenRef.current?.()
-      setActive(0)
     }
-    setQuery(found)
+    // 同じ言葉のままなら、「ひとりでに出た」の印を外さない（戻ったすぐあとの 0.5 秒を、カーソルの合図で短くしない）。
+    setQuery((q) => {
+      const same = q?.start === found.start && q.query === found.query
+      return same && (q.appeared || !appeared) ? q : { ...found, appeared }
+    })
   }
+
+  // 欄に戻った合図は、フォーカスの処理が終わってから届く。その間に書き換えられなくなる・なれることがあるので、いつも今の様子で読む。
+  const enterRef = useRef(() => {})
+  useLayoutEffect(() => {
+    enterRef.current = () => {
+      justEnteredRef.current = true
+      readQuery(true)
+    }
+  })
+
+  useEffect(() => {
+    justEnteredRef.current = false
+  }, [body])
 
   // 文が変わったら（打つ・貼る・消す）、読み直す。
   useEffect(() => {
     readQuery()
-    // readQuery は毎回作り直すが、中で読むのは ref と disabled だけ。文とその 2 つが変わったときだけ読み直す。
+    // readQuery は毎回作り直すが、中で読むのは ref と disabled だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [body, disabled])
+  }, [body])
+
+  // 書き換えられなくなったら閉じ、書き換えられるようになったら、また出す。
+  useEffect(() => {
+    readQuery(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [disabled])
 
   useLayoutEffect(() => {
     const caret = caretRef.current
@@ -200,29 +253,65 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
   const namesKey = named.map((p) => `${p.id}:${p.loginId}:${p.displayName}`).join('\n')
   const wordKey = query === null ? null : `${query.start}:${query.query}`
   const [shown, setShown] = useState({ key: namesKey, people: named, word: wordKey })
+  // 言葉が変わったら（続きを打った・消した）、一番上から選び直す。閉じている間は、選んでいた行を覚えておく（同じ言葉に戻ったら、続きから）。
+  const word = wordKey ?? shown.word
+  const picked = shown.word === word ? chosen : null
+  const has = (list: readonly MentionPerson[]) => optionsOf(list).some((o) => keyOf(o) === picked)
   let candidates = shown.people
-  if (shown.key !== namesKey || shown.word !== wordKey) {
-    const before = shown.word === wordKey ? optionsOf(shown.people) : []
-    const was = before[Math.min(active, before.length - 1)]
-    const at = was?.kind === 'person' ? optionsOf(named).findIndex((o) => o.kind === 'person' && o.person.id === was.person.id) : null
-    if (at !== -1) {
-      candidates = named
-      setShown({ key: namesKey, people: named, word: wordKey })
-      if (at !== null && at !== active) {
-        setActive(at)
-      }
-    }
+  if ((shown.key !== namesKey || shown.word !== word) && !(typeof picked === 'number' && has(shown.people) && !has(named))) {
+    candidates = named
+    setShown({ key: namesKey, people: named, word })
   }
-  const options = optionsOf(candidates)
+  // 人を読んでいる間は、最後に「メンバーを読んでいます…」を出す。その間の Enter で、打ちかけの文が送られないように。
+  const options: MentionOption[] = loading && query !== null ? [...optionsOf(candidates), { kind: 'loading' }] : optionsOf(candidates)
   const open = query !== null && options.length > 0
-  const activeIndex = open ? Math.min(active, options.length - 1) : 0
+  // 選んでいた「読んでいます…」が消えたら、一番上の人（@channel に戻さない）。
+  const at = options.findIndex((o) => keyOf(o) === picked)
+  const activeIndex = at !== -1 ? at : picked === 'loading' ? Math.max(0, options.findIndex((o) => o.kind === 'person')) : 0
+  // 出ている行を覚える（あとから上に人が足されても、選んでいる人のまま）。出す行がない間は、前のまま。
+  const next = open ? keyOf(options[activeIndex]) : picked
+  if (next !== chosen) {
+    setChosen(next)
+  }
 
-  function choose(option: MentionOption) {
-    if (query === null) {
+  // 打っていないのに候補が替わった・消えた（読めた・読めなかった・人が替わった）、打っていないのに候補が出た（欄に戻った・書き換えられるようになった）。そのあと 0.5 秒は、決める・閉じる操作を受けない（Q-774・Q-786）。
+  // 見ていた候補とちがうものを、決めない・送らないように。続きを打つと、すぐ受ける。
+  const optionsKey = options.map(keyOf).join()
+  const drawnRef = useRef({ word: wordKey, options: optionsKey, appeared: false })
+  const appeared = query?.appeared === true
+  const waitingRef = useRef(false)
+  const [waiting, setWaiting] = useState(false)
+  useLayoutEffect(() => {
+    const drawn = drawnRef.current
+    drawnRef.current = { word: wordKey, options: optionsKey, appeared }
+    const ms = armWaitMs()
+    const changed = drawn.word === wordKey && drawn.options !== optionsKey
+    const came = appeared && !drawn.appeared && optionsKey !== ''
+    const wait = wordKey !== null && ms > 0 && (changed || came)
+    waitingRef.current = wait
+    setWaiting(wait)
+    if (!wait) {
       return
     }
+    const timer = setTimeout(() => {
+      waitingRef.current = false
+      setWaiting(false)
+    }, ms)
+    return () => clearTimeout(timer)
+  }, [wordKey, optionsKey, appeared])
+
+  function choose(option: MentionOption) {
     const input = inputRef.current
-    const caret = input?.selectionStart ?? query.start + 1 + query.query.length
+    if (query === null || input === null || option.kind === 'loading') {
+      return
+    }
+    const caret = input.selectionStart
+    // カーソルが動いた合図より先に決めた。出ている候補は、今の言葉のものではないので、入れずに読み直す。
+    const now = mentionQueryAt(input.value, caret)
+    if (now?.start !== query.start || now.query !== query.query) {
+      readQuery()
+      return
+    }
     const word = option.kind === 'channel' ? channelWord : option.person.loginId
     const inserted = `@${word} `
     caretRef.current = query.start + inserted.length
@@ -233,21 +322,33 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!open) {
-      return false
-    }
     // 変換中のキーは、候補の操作に使わない（変換を決める Enter で、候補を決めない）。
     if (isComposingKey(event)) {
+      return false
+    }
+    // 欄に戻っただけの Tab は、ふつうに次へ移る（押したままでも止めない）。
+    if (event.key === 'Tab' && justEnteredRef.current) {
+      return false
+    }
+    // 候補がひとりでに替わった・消えた・ひとりでに出たすぐあと。前の様子を見て押したキーなので、使わない（消えたあとの Enter で送る・Esc で編集をやめる、もしない）。
+    if (waitingRef.current && (event.key === 'Escape' || ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey))) {
+      event.preventDefault()
+      event.stopPropagation()
+      return true
+    }
+    if (!open) {
       return false
     }
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault()
-        setActive((activeIndex + 1) % options.length)
+        justEnteredRef.current = false
+        setChosen(keyOf(options[(activeIndex + 1) % options.length]))
         return true
       case 'ArrowUp':
         event.preventDefault()
-        setActive((activeIndex - 1 + options.length) % options.length)
+        justEnteredRef.current = false
+        setChosen(keyOf(options[(activeIndex - 1 + options.length) % options.length]))
         return true
       case 'Enter':
       case 'Tab':
@@ -255,15 +356,16 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
           return false
         }
         event.preventDefault()
-        choose(options[activeIndex])
+        // 押したままの Enter・Tab では決めない（「読んでいます…」の間に押したままだと、読めた瞬間の、まだ見ていない人が入るため）。
+        if (!event.repeat) {
+          choose(options[activeIndex])
+        }
         return true
       case 'Escape':
         event.preventDefault()
         // 一覧だけ閉じる（文は残す。ほかの Esc の動き＝編集のキャンセルなどにも使わない）。
         event.stopPropagation()
-        dismissedRef.current = query?.start ?? null
-        openStartRef.current = null
-        setQuery(null)
+        dismiss()
         return true
       default:
         return false
@@ -277,10 +379,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
   useClosesOnOutside(
     open,
     () => [listRef.current, inputRef.current],
-    () => {
-      openStartRef.current = null
-      setQuery(null)
-    },
+    () => setQuery(null),
   )
 
   // 候補の下に隠れた新着を、既読にしない（F-41）。
@@ -295,7 +394,6 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     [setBox],
   )
   // 選んでいる候補を、一覧の中の見える所に出す（見えない人を決めないように）。キーで選んだ時のほか、中身・高さが変わった時も。
-  const optionsKey = options.map((o) => (o.kind === 'channel' ? 'channel' : o.person.id)).join()
   useLayoutEffect(() => {
     const box = listRef.current
     if (!open || box === null) {
@@ -317,11 +415,11 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     watch.observe(box)
     return () => watch.disconnect()
   }, [open, activeIndex, optionsKey])
-  const optionId = (i: number) => `${listId}-opt-${i}`
+  const optionId = (option: MentionOption) => `${listId}-opt-${keyOf(option)}`
   const list = open ? (
     <ul
       ref={boxRef}
-      className="mention-suggest float-box"
+      className={waiting ? 'mention-suggest float-box mention-suggest-wait' : 'mention-suggest float-box'}
       style={style}
       id={listId}
       role="listbox"
@@ -331,18 +429,25 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
     >
       {options.map((option, i) => (
         <li
-          key={option.kind === 'channel' ? 'channel' : option.person.id}
-          id={optionId(i)}
+          key={keyOf(option)}
+          id={optionId(option)}
           role="option"
           aria-selected={i === activeIndex}
+          aria-disabled={waiting || option.kind === 'loading' ? true : undefined}
           className={i === activeIndex ? 'mention-option mention-option-active' : 'mention-option'}
           onClick={(e) => {
+            // 「読んでいます…」と、ひとりでに替わった・出たすぐあとの押しは、受けない。
+            if (waitingRef.current || option.kind === 'loading') {
+              return
+            }
             // 一覧が消えたすぐあとの 2 回目の押しが、下にあるメッセージへ届かないように。
             ignoreRepeatedPressAt(e)
             choose(option)
           }}
         >
-          {option.kind === 'channel' ? (
+          {option.kind === 'loading' ? (
+            <span className="mention-option-id">メンバーを読んでいます…</span>
+          ) : option.kind === 'channel' ? (
             <>
               <span className="mention-option-name">@channel</span>
               <span className="mention-option-id">チャンネルの全員</span>
@@ -366,18 +471,18 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, allowChann
 
   return {
     onKeyDown,
-    onCaretMove: readQuery,
+    onCaretMove: () => readQuery(),
+    onEnter: () => enterRef.current(),
     inputProps: {
       'aria-autocomplete': 'list',
       'aria-controls': open ? listId : undefined,
       'aria-expanded': open,
-      'aria-activedescendant': open ? optionId(activeIndex) : undefined,
+      'aria-activedescendant': open ? optionId(options[activeIndex]) : undefined,
     },
     list,
     // 入力欄を離れたとき。
-    close: () => {
-      openStartRef.current = null
-      setQuery(null)
-    },
+    // 今開いている「@」の位置は残す：同じ @ に戻った時は、読み直さず、前の様子（読めなかった、もふくむ）のまま出す。
+    close: () => setQuery(null),
+    dismiss,
   }
 }

@@ -4,7 +4,7 @@ import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { realArmTime } from './test/armTime.ts'
 import { freezeWhen } from './test/frozenOpen.ts'
 import { ARM_MS } from './lib/useArmed.ts'
-import { currentLocation, json, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
+import { currentLocation, json, returnToTab, simulateLogoutInOtherTab, taro } from './test/helpers.tsx'
 import { rowAct } from './test/rowAct.ts'
 import { FakeXHR, file, installBrowserStubs, previewNames, selectFiles, fileInput, uploadCount, T } from './test/attachWorld.tsx'
 import {
@@ -179,6 +179,8 @@ type Lay = {
   // 画面ごと移ったあと、進むで戻った会話（スレッドの行は、スレッドを開いた場所）を待つ印。
   // 進むで戻ったあと、場所を読み終わった印（なければ ready）。
   readyForward?: () => Promise<unknown>
+  // 進んだ先で欄にフォーカスするので、また出るか（打ちかけの @ の候補だけ。Q-776）。
+  againAfterForward?: boolean
 }
 
 async function openLay(l: Lay, o: { narrow?: boolean; from?: string } = {}): Promise<Scene> {
@@ -214,14 +216,14 @@ function sharedColumns(l: Lay, o: { prev: boolean }) {
       await loc(l.backTo)
       await waitFor(() => expect(l.isOpen()).toBe(false))
     })
-    it(`${l.row} × ブラウザの「進む」：画面ごと進み、閉じる`, async () => {
+    it(`${l.row} × ブラウザの「進む」：画面ごと進み、${l.againAfterForward === true ? '進んだ先で欄にフォーカスして、また出る（Q-776）' : '閉じる'}`, async () => {
       await openLay(l, { from: '/w/3/c/7' })
       await browserBack()
       await loc(l.backTo)
       await browserForward()
       await waitFor(() => expect(currentLocation()).toContain(l.path.split('?')[0] as string))
       await (l.readyForward ?? l.ready)()
-      expect(l.isOpen()).toBe(false)
+      await waitFor(() => expect(l.isOpen()).toBe(l.againAfterForward === true))
     })
     it(`${l.row} × 退出になった：閉じて退出の画面`, async () => {
       const s = await openLay(l)
@@ -1154,9 +1156,10 @@ const replyBoxEl = () => screen.findByRole('textbox', { name: '返信' })
 const SUGGEST = 'メンションの候補'
 const suggest = () => screen.queryByRole('listbox', { name: SUGGEST })
 
+// スレッドの @ の候補は、メンバーを読めないと出ない（仮の自分は出さない。Q-772）。
 const stubMembers = (mw: MobileWorld) => {
   recordPosts()
-  void mw
+  mw.w.overrides['GET /api/workspaces/3/conversations/8/members'] = () => json(200, { members: [{ id: taro.id, login_id: taro.login_id, display_name: taro.display_name }], candidates: [] })
 }
 
 const atMain: Lay = {
@@ -1174,6 +1177,7 @@ const atMain: Lay = {
 
 const atThread: Lay = {
   row: '@ の候補（スレッドの返信の入力欄）',
+  againAfterForward: true,
   path: '/w/3/c/8',
   backTo: '/w/3/c/8',
   prepare: stubMembers,

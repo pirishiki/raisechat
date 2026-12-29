@@ -27,6 +27,11 @@ export function setArmMsForTest(ms: number): void {
   armMs = ms
 }
 
+// いまの待つ長さ（部品ごとでなく、出来事ごとに待つ所が使う。@ の候補）。
+export function armWaitMs(): number {
+  return armMs
+}
+
 export function useArmed(): { armed: boolean; isArmed: () => boolean } {
   // 待つ長さが 0 なら、はじめから押せる（タイマーの 1 回り分も待たない）。
   const [startMs] = useState(() => armMs)
