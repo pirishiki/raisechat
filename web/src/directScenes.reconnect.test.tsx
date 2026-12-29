@@ -397,27 +397,34 @@ describe('@ の候補の人', () => {
     await waitFor(() => expect(options()).toHaveLength(3))
   })
 
-  it('人をまだ 1 回も読めていない間は、自分だけを仮に出す。読めて人が増えても、自分を選んだまま/M10', async () => {
+  it('人をまだ 1 回も読めていない間は、仮の人を出さない。読めなければ何も出ず、読めたら一番上の人を選ぶ/M10', async () => {
     const w = await open()
     w.members = [person(8, 'ta', 'あべ'), ...w.members, person(9, 'tabata', 'たばた')]
     w.mode[MEMBERS] = 'down'
     await userEvent.type(await findBox(), '@t')
     await settle()
-    expect(options()).toHaveLength(1)
-    expect(selected()).toContain(taro.display_name)
+    expect(options()).toHaveLength(0)
     w.mode[MEMBERS] = 'ok'
     cut()
     back()
     await waitFor(() => expect(options()).toHaveLength(3))
     expect(options()[0]).not.toContain(taro.display_name)
-    expect(selected()).toContain(taro.display_name)
+    expect(selected()).toBe(options()[0])
   })
 
-  it('人を読めるまでの間に、自分の名前を途中まで打って Enter：自分が入る（打ちかけのまま送らない）/M13', async () => {
+  it('人を読めるまでの間に、名前を途中まで打って Enter：送らず、何も入れない。読めてから Enter で入る/M13', async () => {
     const w = await open()
     w.mode[MEMBERS] = 'hold'
     await userEvent.type(await findBox(), '@ta')
     await settle()
+    expect(options()).toEqual(['メンバーを読んでいます…'])
+    await userEvent.keyboard('{Enter}')
+    expect(await findBox()).toHaveValue('@ta')
+    // 止めた読みを捨てて、つなぎ直しで読み直す。
+    w.mode[MEMBERS] = 'ok'
+    cut()
+    back()
+    await waitFor(() => expect(selected()).toContain(taro.display_name))
     await userEvent.keyboard('{Enter}')
     expect(await findBox()).toHaveValue('@taro ')
   })

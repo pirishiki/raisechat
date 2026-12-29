@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { reopenUser } from './lib/tabGuard.ts'
 import { announceLogout, receiveLogout } from './lib/tabMemory.ts'
@@ -9,6 +9,10 @@ import { ch, connect, push, type Handler } from './test/editWorld.tsx'
 import { browserPush, json, renderApp } from './test/helpers.tsx'
 import { J, down, makeJumpWorld, mainIds, notFound404, queryMainButton, queryThreadButton, replyIds } from './test/jumpWorld.tsx'
 import { THIN_NAME, closeButton, findMainBox, findReplyBox, jiroUser, noticeOf, rep, settle, taroUser, threadColumn, tmk, trange, type TMsg } from './test/threadWorld.tsx'
+
+// 1 本に 2 秒ほどかかる。PC が混むと、ふつうの上限（5 秒）を超える。1 本が打ち切られると、続きが裏で動いて次のテストと重なり、
+// 残り全部（250 本）が落ちた（2026-12-29）。
+vi.setConfig({ testTimeout: 20000 })
 
 // 送信の返事が遅れた時（L-138）・届いていた文の送り直しが断られた時（L-139）・入り直したのに理由が残る時（L-140）。
 // 表は docs/matrix-late-answers.md。テストの名前の終わり（m-D/C3 など）は、その表のマス。

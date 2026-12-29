@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 // React の前提に頼っている。その前提を崩す書き方を、本番のコード（web/src の、テストのファイルを除く全部）に置かない。
 //   react        ：Suspense・Activity・lazy・use・unstable_ で始まる名前
 //   react-router ：Await・defer・ルートの lazy
-//   react-dom    ：flushSync（使ってよいファイルは pages/LoginPage.tsx・pages/SignupPage.tsx だけ。送る前にパスワード欄を伏せ字に戻すため。Q-459）
+//   react-dom    ：flushSync（使ってよいファイルは、下の FLUSH_SYNC_ALLOWED だけ。Q-459）
 // 文字の検索ではなく、import を読み解いて見る（別名 `import { Suspense as S }`・名前空間 `import * as React` のあとの `React.lazy`・
 // default import のあとのプロパティ・取り出し `const { lazy } = React` も止める）。
 // 依存のライブラリ（package.json）を変えたときは、この一覧と前提を見直す。
@@ -24,7 +24,10 @@ const sources = import.meta.glob<string>(['./**/*.ts', './**/*.tsx', '!./**/*.te
 })
 
 // flushSync を使ってよいファイル（Q-459）。
-const FLUSH_SYNC_ALLOWED = ['./pages/LoginPage.tsx', './pages/SignupPage.tsx']
+//   LoginPage・SignupPage：送る前に、パスワード欄を伏せ字に戻すため。
+//   insertRange：入力欄に戻ってすぐのキーより先に、@ の候補を描き終えるため（2026-12-29）。タイマーと、本物のキーの合図からだけ呼ぶので、
+//     知らせの配達に割りこまない。それを守る検査は、下の「キーの合図を作らない」と、unread.alive.test.tsx。
+const FLUSH_SYNC_ALLOWED = ['./pages/LoginPage.tsx', './pages/SignupPage.tsx', './lib/insertRange.ts']
 
 type Node = { type: string; [k: string]: unknown }
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as Node).type === 'string'
@@ -234,9 +237,14 @@ describe('React の前提を崩す書き方を、本番のコードに置かな�
     expect(found.filter((line) => !line.includes('flushSync'))).toEqual([])
   })
 
-  it('flushSync（react-dom）は、使ってよいファイル（pages/LoginPage.tsx・pages/SignupPage.tsx）の外では使わない', () => {
+  it('flushSync（react-dom）は、使ってよいファイル（FLUSH_SYNC_ALLOWED）の外では使わない', () => {
     const found = Object.entries(sources).flatMap(([path, text]) => findAssumptionBreaks(text, path, FLUSH_SYNC_ALLOWED.includes(path)))
     expect(found.filter((line) => line.includes('flushSync'))).toEqual([])
+  })
+
+  it('キーの合図を、本番のコードから作らない（insertRange.ts の flushSync が、知らせの配達の中で呼ばれないように）', () => {
+    const made = Object.entries(sources).filter(([, text]) => /\bKeyboardEvent\(|Event\(\s*['"`]key(down|up)/.test(text)).map(([path]) => path)
+    expect(made).toEqual([])
   })
 
   it('使ってよいファイルの一覧は、本当に flushSync を使っている（使わなくなったら、一覧から外す）', () => {

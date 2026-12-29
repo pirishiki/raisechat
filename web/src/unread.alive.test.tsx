@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { StrictMode, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { noteFieldFocused } from './lib/insertRange.ts'
 import { useAliveRef } from './lib/useAliveRef.ts'
 import { RealtimeContext, type RealtimeContextValue, type RealtimeListener } from './realtime/context.ts'
 import { makeWorld } from './test/unreadWorld.tsx'
@@ -131,6 +132,42 @@ describe('知らせを配っている最中に、「部品がまだあるか」�
     fireEvent.click(screen.getByRole('button', { name: '配る' }))
     expect(seen).toEqual(['A:true', 'B:true'])
     expect(screen.queryByText('B')).toBeNull()
+  })
+
+  // 入力欄に戻った時のしくみ（lib/insertRange.ts）は、flushSync を使ってよいファイルの 1 つ。配達の中でフォーカスが移っても、その場では描き直さない。
+  it('配達の中で入力欄へフォーカスを移しても、同じ。欄に戻った合図は、配達のあとに届く', async () => {
+    const flag = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const bus = makeBus()
+    const seen: string[] = []
+    function FieldRig() {
+      const [showB, setShowB] = useState(true)
+      const [entered, setEntered] = useState(false)
+      const input = useRef<HTMLTextAreaElement>(null)
+      const move = useCallback(() => {
+        setShowB(false)
+        input.current?.focus()
+      }, [])
+      return (
+        <>
+          <textarea ref={input} aria-label="欄" onFocus={(e) => noteFieldFocused(e.currentTarget, () => setEntered(true))} />
+          {entered ? <span>戻った</span> : null}
+          <Listener name="A" bus={bus} seen={seen} onEvent={move} />
+          {showB ? <Listener name="B" bus={bus} seen={seen} /> : null}
+        </>
+      )
+    }
+    render(<FieldRig />)
+    flag.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      bus.deliver()
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '欄' }))
+      expect(seen).toEqual(['A:true', 'B:true'])
+      expect(screen.queryByText('戻った')).toBeNull()
+      await waitFor(() => expect(screen.getByText('戻った')).toBeInTheDocument())
+      expect(screen.queryByText('B')).toBeNull()
+    } finally {
+      flag.IS_REACT_ACT_ENVIRONMENT = true
+    }
   })
 
   it('画面を片づけたあとは、受け付けを全部やめている（片づけのあとの配達は、誰にも届かない）', () => {
