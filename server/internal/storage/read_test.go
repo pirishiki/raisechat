@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -50,10 +51,10 @@ func (f *readSource) act(w http.ResponseWriter, r *http.Request, place string) b
 	if place != f.at {
 		return false
 	}
-	f.once.Do(f.event)
 	f.mu.Lock()
-	f.acted = true
+	f.acted = true // 出来事より先に印を付ける（あとにすると、出来事で全部が終わった時に、まだ付いていないことがある）
 	f.mu.Unlock()
+	f.once.Do(f.event)
 	hijack := func() net.Conn { c, _, _ := w.(http.Hijacker).Hijack(); return c }
 	switch f.mode {
 	case "黙る":
@@ -339,6 +340,12 @@ func (f *readSource) sentNow() int {
 	return f.sent
 }
 
+func (f *readSource) actedNow() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.acted
+}
+
 func (f *readSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("location") {
 		_, _ = io.WriteString(w, `<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>`)
@@ -568,7 +575,13 @@ func runReadCell(t *testing.T, c readCell, unit time.Duration) (bad []string) {
 			}
 		}
 		if c.gone == "読み始めて" {
-			got, _ = io.CopyN(io.Discard, res.Body, 1<<10)
+			// 置き場が黙る前に送った 1MB を、ほとんど受け取ってから去る。少ししか受け取らないと、サーバーは置き場ではなく、
+			// 相手への書き込みを待っていて、確かめたい場面にならない（最後の少しは、サーバーの手元に残ることがある）。
+			got, _ = io.CopyN(io.Discard, res.Body, 1<<20-64<<10)
+			// 置き場が黙ったのを見てから去る（すぐ去ると、黙る前に終わることがある）。
+			for end := time.Now().Add(testwait.GiveUp); !f.actedNow() && time.Now().Before(end); {
+				time.Sleep(time.Millisecond)
+			}
 			cancel()
 		}
 		if c.gone == "止まったまま" {
@@ -597,19 +610,20 @@ func runReadCell(t *testing.T, c readCell, unit time.Duration) (bad []string) {
 	}
 	took := time.Since(start)
 	f.mu.Lock()
-	acted, gets := f.acted, f.n[http.MethodGet]
+	acted, n := f.acted, maps.Clone(f.n) // 遅れて届いた頼みが、数えている間に書きかえないように写す
 	f.mu.Unlock()
+	gets := n[http.MethodGet]
 	if at == "S4" && gets != 1 {
 		miss("途中から、つなぎ直した（中身の頼みが %d 回）", gets)
 	}
 	if c.mode != "" && !acted {
 		miss(notActed)
 	}
-	if again := f.n[http.MethodHead] + f.n[http.MethodGet]; c.mode == "1回切れる" && at != "S4" && c.whole && again != 3 {
-		miss("切れたあとのやり直しが 1 回でない（頼み %v）", f.n)
+	if again := n[http.MethodHead] + n[http.MethodGet]; c.mode == "1回切れる" && at != "S4" && c.whole && again != 3 {
+		miss("切れたあとのやり直しが 1 回でない（頼み %v）", n)
 	}
 	errs, info, l := logCount(log)
-	t.Logf("番号 %d・%d/%d・%v・Error %d・Info %d・頼み %v\n%s", code, got, size, took.Round(time.Millisecond), errs, info, f.n, l)
+	t.Logf("番号 %d・%d/%d・%v・Error %d・Info %d・頼み %v\n%s", code, got, size, took.Round(time.Millisecond), errs, info, n, l)
 	if code != c.code || errs != c.errs || info != c.info || !strings.Contains(l, c.text) {
 		miss("ほしいのは 番号 %d・Error %d・Info %d・文「%s」", c.code, c.errs, c.info, c.text)
 	}

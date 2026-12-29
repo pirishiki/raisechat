@@ -395,7 +395,7 @@ var timingAllowed = []timingAllow{
 	{"internal/storage/read_test.go", "jam", "since", 1, "PC が詰まった長さを測る。詰まったと分かった時だけ、長さをのばしてやり直す（合格にはしない）"},
 	{"internal/storage/read_test.go", "jam", "sleep", 1, "同上（10 ミリ秒の眠りから起きるのが、どれだけ遅れたかを見る）"},
 	{"internal/storage/read_test.go", "readSource.sendStalled", "sleep", 2, "遅い・少しずつの置き場のまね（相手が止まっている間に始まり、受け取りを始めたあとも続く）。長さは、読む上限との割合で決める"},
-	{"internal/storage/read_test.go", "runReadCell", "sleep", 3, "相手が受け取りを止めている間のまね（上限に関わるマスは、上限の 1.5〜2.5 倍で、眠りは短くならないので必ずこえる。関わらないマスは、上限 30 秒のまま 1.5〜2.5 秒）。ほかの 1 つは、止まってから出来事を起こすまでの間、もう 1 つは、サーバーの手元に全部届くまでの見直しの間（見切りは testwait）"},
+	{"internal/storage/read_test.go", "runReadCell", "sleep", 4, "相手が受け取りを止めている間のまね（上限に関わるマスは、上限の 1.5〜2.5 倍で、眠りは短くならないので必ずこえる。関わらないマスは、上限 30 秒のまま 1.5〜2.5 秒）。ほかの 1 つは、止まってから出来事を起こすまでの間、残りの 2 つは、サーバーの手元に全部届くまで・置き場が黙るまでの見直しの間（見切りは testwait）"},
 	{"internal/storage/read_test.go", "runReadCell", "timeout", 1, "サーバーを止める時に待つ長さ（本番と同じ 20 秒）。流している返事が、この中で終わることを見る"},
 	{"internal/storage/put_test.go", "runPutCell", "durpass", 1, "送る上限を短くして、上限が来る場面を早く起こす。出来事の前に上限が来た時（PC が詰まった時）は、長くしてやり直すので、遅い PC でも合否は変わらない"},
 	// testwait
