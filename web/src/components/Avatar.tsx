@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { withUser } from '../api/profiles.ts'
 import { firstChar } from '../lib/firstChar.ts'
+import { WholeImage } from './WholeImage.tsx'
 
 // アバター（機能定義書の F-03「頭文字の丸」、画面設計書「2. 見た目の決まり」の「アバター」）。
 //   - 画像があれば丸く切って出す。読めなかったときは頭文字の丸（壊れた画像の印を出さない）。
@@ -37,7 +38,7 @@ export function Avatar({
   const className = `avatar avatar-${size}`
   if (url !== null && url !== failedUrl) {
     return (
-      <img
+      <WholeImage
         className={className}
         src={withUser(url)}
         alt={label ?? ''}
@@ -45,7 +46,7 @@ export function Avatar({
         role={label === undefined ? undefined : 'img'}
         width={size}
         height={size}
-        onError={() => setFailedUrl(url)}
+        onBroken={() => setFailedUrl(url)}
       />
     )
   }
