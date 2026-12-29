@@ -21,6 +21,7 @@ import {
   mainRow,
   makeJumpWorld,
   notFound404,
+  notFoundForever,
   openAt,
   openPushed,
   pageText,
@@ -47,7 +48,7 @@ const ctx = setupJumpSuite()
 
 // 同じ失敗を「途中の読み足し・最新へ」と「ふつうに開いたときの読み込み」で起こして、画面の文が同じになるかを比べる（J25・J32）。
 const failures: [string, typeof notFound404][] = [
-  ['会話が読めない（404）', notFound404],
+  ['会話が読めない（404）', notFoundForever],
   ['チャンネルの削除（410）', channelDeleted410],
   ['ログイン切れ（401）', unauthenticated401],
 ]

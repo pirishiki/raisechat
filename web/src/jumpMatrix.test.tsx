@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import { currentLocation, renderApp } from './test/helpers.tsx'
+import { currentLocation, json, renderApp } from './test/helpers.tsx'
 import type { Handler } from './test/editWorld.tsx'
 import {
   AFTER,
@@ -20,6 +20,7 @@ import {
   mainRow,
   makeJumpWorld,
   notFound404,
+  notFoundForever,
   openAt,
   openPushed,
   pageText,
@@ -73,7 +74,7 @@ const ERR_TEXTS = [J.NEWER_FAILED, J.LATEST_FAILED, OLDER_FAILED, J.UNREACHABLE,
 const EDITED = '待つ間の直し'
 const SENT_TEXT = '待つ間に送る文'
 
-const failure: Record<'R3' | 'R4' | 'R5', Handler> = { R3: down, R4: userChanged409, R5: notFound404 }
+const failure: Record<'R3' | 'R4' | 'R5', Handler> = { R3: down, R4: userChanged409, R5: notFoundForever }
 
 // ---- 本流とスレッドの違い（番号は通し番号 seq で数える） ----
 
@@ -484,9 +485,15 @@ const R4s: [string, Handler][] = [
   ['409', userChanged409],
 ]
 const R5s: [string, Handler][] = [
-  ['404', notFound404],
+  ['404', notFoundForever],
   ['410', channelDeleted410],
 ]
+
+// スレッドの列だけの断り：会話は読めて、親のメッセージがない（L-194）。読み足し・最新への読み直しでも、開いた時と同じ画面になる。
+const goneOf = (m: Mode): [string, Handler][] =>
+  m.name === 'thread'
+    ? [...R5s, ['404 メッセージがない', () => json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })]]
+    : R5s
 
 function notDisabled(el: HTMLElement): void {
   expect(el.getAttribute('aria-disabled'), '「最新のメッセージへ」が押せない見た目のまま').not.toBe('true')
@@ -554,7 +561,7 @@ for (const m of MODES) {
       expect(s.count.latest()).toBe(0)
     })
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L2E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面（見つからない・削除）`, async () => {
         const s = await makeScene(m, 'L2', 'R5', { fail: h })
         await s.release()
@@ -606,7 +613,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L3E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面`, async () => {
         const s = await makeScene(m, 'L3', 'R5', { fail: h })
         await s.release()
@@ -647,7 +654,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L4E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面`, async () => {
         const s = await makeScene(m, 'L4', 'R5', { fail: h })
         await s.release()
@@ -659,7 +666,8 @@ for (const m of MODES) {
 
     for (const r of ['R4', 'R5'] as RName[]) {
       it(`M-${T}L4E0-${r} 失敗のあと同じ画面で別の場所を開くと、「最新のメッセージへ」は押せる見た目に戻っている（問題 9）`, async () => {
-        const s = await makeScene(m, 'L4', r)
+        // 断りは 1 回だけ（移った先は読める）。
+        const s = await makeScene(m, 'L4', r, r === 'R5' ? { fail: notFound404 } : {})
         await s.release()
         await goTo(s.path(m.second))
         await s.waitRow(m.second)
@@ -693,7 +701,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L5E0-R5 ${name}：R3 と同じ出し方（前からの決まり）`, async () => {
         const s = await makeScene(m, 'L5', 'R5', { fail: h })
         await s.release()

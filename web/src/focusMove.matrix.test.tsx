@@ -34,8 +34,9 @@ function setConv(id: number, kind: Conv, messages: TMsg[]) {
   const wait = kind === 'loading' ? new Promise<void>(() => {}) : late ? new Promise<void>((r) => (release = r)) : null
   let first = true
   w.on(listOf(id), async () => {
+    // 「見つからない」は、一覧を読み直したあとの聞き直し（L-194）も断る。
     // 待たせるのは最初の読み込みだけ。あとの取り直しは、偽物のサーバーの今の中身で答える。
-    if (!first && kind !== 'loading') return end === 'fail' ? json(500, { code: 'internal', message: 'x' }) : undefined
+    if (!first && kind !== 'loading' && end !== 'missing') return end === 'fail' ? json(500, { code: 'internal', message: 'x' }) : undefined
     first = false
     if (wait !== null) await wait
     if (end === 'fail') return json(500, { code: 'internal', message: 'x' })

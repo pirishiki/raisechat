@@ -104,7 +104,9 @@ it('黙った取り直しを残して「見つかりません」になり、送�
   act(() => lastSocket().serverHello())
   await settleFor(50)
   expect(rereads.map((s) => s.aborted)).toEqual([true, false])
+  // 押した読みと、一覧を読み直したあとの聞き直し（L-194。元の場所を読む）の両方を断る。
   w.when(LATEST_URL, notFound404, 1)
+  w.when(AROUND, notFound404, 1)
   await userEvent.click(screen.getByRole('button', { name: /最新のメッセージへ/ }))
   await screen.findByText('この会話は見つかりません。')
   const loads: AbortSignal[] = []

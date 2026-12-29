@@ -327,10 +327,11 @@ describe('メッセージの画面を開く（F-11・S-05）', () => {
     stubServer(base({ [LIST]: list }))
     renderApp('/w/3/c/7')
 
-    const shown = await screen.findByText(text)
+    await screen.findByText(text)
     expect(screen.queryByRole('region', { name: '会話のメッセージ' })).not.toBeInTheDocument()
     // -1 は、Tab で止まらないが、フォーカスは置ける印（枠にいる間に中身がなくなっても、フォーカスが落ちない。L-170）。
-    expect(shown.closest('.ws-messages')).toHaveAttribute('tabindex', '-1')
+    // 「見つかりません」は、一覧を見て 1 回読み直すと文が作り直されるので、今出ているものを探し直す（L-194）。
+    await waitFor(() => expect(screen.getByText(text).closest('.ws-messages')).toHaveAttribute('tabindex', '-1'))
   })
 
   it('古いものが上、新しいものが下に並ぶ（場面 4）', async () => {

@@ -108,6 +108,7 @@ import {
   discardSlot,
   doneAttachments,
   editSlot,
+  slotFileNames,
   hasUnfinished,
   restoreAttachments,
   slotKeyOf,
@@ -122,7 +123,8 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
-import { PANE_SPREAD_MAX_MS, type NewerPress, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { PANE_SPREAD_MAX_MS, type NewerPress, unreadableState, useListState, useMiddleLoads } from './useMiddleView.ts'
+import { useAskAfterList } from './useAskAfterList.ts'
 import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, moveByWheel, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
@@ -332,6 +334,7 @@ export function MessagePane({
   canDeleteOthers,
   onFocusHeading,
   onChannelsStale,
+  listStamp,
   parentId = null,
   onOpenThread,
   openThreadId = null,
@@ -386,6 +389,8 @@ export function MessagePane({
   // チャンネルの今の様子が、画面の思っているものと違うと分かったときに呼ぶ
   // （削除されていた・入っていなかった・見つからなかった・参加できた）。外側が、チャンネルの一覧を読み直す。
   onChannelsStale: () => void
+  // 外側の一覧が読めた回数。「会話が見つからない」と断られたあとに増えて、この列がまだ出ていたら、聞き直す（L-194）。
+  listStamp: number
   // DM の相手が、もうワークスペースにいない（F-12）。入力欄の代わりに「この人はワークスペースにいません」を出す（Q-128）。
   dmPartnerGone?: boolean
   // 表示名を押して出す札の「メッセージを送る」で、DM を開けたときに呼ぶ（外側が、一覧を読み直して移る）。
@@ -416,6 +421,13 @@ export function MessagePane({
   useEffect(() => {
     staleRef.current = onChannelsStale
   }, [onChannelsStale])
+
+  // 列が「この会話は見つかりません。」になったあと、一覧がまだこの会話を載せていたら、読み直す（入り直した。L-194・Q-835）。
+  // 中身は下で入れる（読み直しの部品が、まだないため）。
+  const rereadAfterListRef = useRef<() => void>(() => {})
+  // 会話が見つからない・削除された列に出す、読むだけの書きかけ（UnsentBox）。
+  const unsentBoxRef = useRef<HTMLDivElement>(null)
+  const listAsk = useAskAfterList(listStamp, staleRef, rereadAfterListRef)
 
   // 名前は名簿から出す（プロフィールが変わったら、出ているメッセージの名前も新しくなる。F-03「反映」）。
   const nameOf = useNameOf()
@@ -597,6 +609,27 @@ export function MessagePane({
       onParentGoneRef.current()
     }
   }, [])
+  // もう読めないという断りなら、その画面に替えて true（開いたとき・取り直し・読み足しのどれも、ここを通す。L-194）。
+  // 出ている一覧を「まだ読める」ように見せ続けない。
+  const showUnreadable = useCallback(
+    (err: ApiError): boolean => {
+      const next = unreadableState(err)
+      if (next === null) {
+        return false
+      }
+      flags.replaceList(next)
+      if (next.status === 'messageGone') {
+        // 会話は読めるが、スレッドの親がない。書きかけは、その場で知らせの枠へ移す（Q-832）。一覧に変わりはないので、読み直さない。
+        onParentGoneRef.current()
+      } else {
+        // 抜けた・外された・削除された。書きかけは動かさず、外側に一覧を読み直してもらう
+        // （一覧から消えていたら外側が知らせを出し、まだあったら listAsk が読み直す）。
+        listAsk.refused()
+      }
+      return true
+    },
+    [flags, listAsk],
+  )
   // 送ったときに「返信先のメッセージは削除されました」と断られた（親の形が届く前でも、入力欄を消す）。
   const [parentRejected, setParentRejected] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
@@ -702,8 +735,10 @@ export function MessagePane({
     listLoadRef.current?.controller.abort()
     listLoadRef.current = null
     autoLoadRef.current = by === 'auto'
+    // どの理由で読み始めても、前に断られた時の待ちは終わり（残すと、読めたあとに届いた一覧で、また読み直してしまう。L-194）。
+    listAsk.settle()
     setReloadCount((n) => n + 1)
-  }, [])
+  }, [listAsk])
   // ---- 開いたときの読み込み（新しい 50 件。移る先があれば、そのまわり） ----
   useEffect(() => {
     const controller = new AbortController()
@@ -729,6 +764,10 @@ export function MessagePane({
           return
         }
         noteLoadEnd()
+        if (result.ok || unreadableState(result.error) === null) {
+          // 読めた・ちがう理由で読めなかった。次に「見つからない」と断られたら、また一覧の読み直しから始める。
+          listAsk.settle()
+        }
         if (result.ok) {
           const { messages, hasOlder, hasNewer, lastChange, parent, lastSeq, readSeq } = result.data
           // まわりを読んで、まだ新しい側にある＝途中を出す。新しい側までもう出ていれば、ふつうの動きと同じ。
@@ -796,16 +835,7 @@ export function MessagePane({
             // 読み込みの間に、自分の送信が送れていた。途中のままにせず、最新を読み直して見せる（Q-240）。
             void goLatestRef.current(false)
           }
-        } else if (result.error.kind === 'http' && result.error.code === 'not_found') {
-          flags.replaceList({ status: 'notFound' })
-          // 一覧にはあるのに、開けなかった（ほかのタブで抜けた、など）。一覧を読み直してもらう。
-          // スレッドの「見つかりません」は、ふつうは親の番号が違うだけ（チャンネルは読める）。それでも、
-          // チャンネルから抜けていたのかもしれないので、一覧は読み直してもらう（読み直すだけで、害はない）。
-          staleRef.current()
-        } else if (result.error.kind === 'http' && result.error.code === 'channel_deleted') {
-          flags.replaceList({ status: 'deleted' })
-          staleRef.current()
-        } else {
+        } else if (!showUnreadable(result.error)) {
           const failure = loadFailureOf(result.error.kind === 'http' ? result.error.code : undefined)
           if (flags.takeLatestAfterLoad()) {
             // 読み込みの間に、自分の送信が送れていた。次の読み込みは最新にする（afterOwnSend と同じ）。
@@ -820,13 +850,14 @@ export function MessagePane({
           return
         }
         noteLoadEnd()
+        listAsk.settle()
         if (flags.takeLatestAfterLoad()) {
           settleJump()
         }
         flags.replaceList({ status: 'error', failure: 'network' })
       })
     return () => controller.abort()
-  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef])
+  }, [loadPage, takeParent, reloadCount, parentId, noteSeen, user.id, settleJump, flags, setJumpView, goLatestRef, listAsk, showUnreadable])
 
   // 出す一覧がなくなった（読み込み直し・読めなかった・見つからない）。前に頼んだ取り直しは、待ちも読みもやめる
   // （次に一覧を出す時は、必ず丸ごと読むので要らない。黙ったまま残すと、つなぎ直した時の読み直しが、その終わりを待つ）。
@@ -857,6 +888,19 @@ export function MessagePane({
     flags.replaceList({ status: 'loading' })
     reloadList(by)
   }, [flags, reloadList])
+  useLayoutEffect(() => {
+    rereadAfterListRef.current = () => {
+      if (stateRef.current.status !== 'notFound') {
+        return
+      }
+      const focused = document.activeElement
+      if (focused !== null && (focused === notFoundRef.current || unsentBoxRef.current?.contains(focused) === true)) {
+        // 「見つかりません」の文も、読むだけの書きかけの欄も消える。フォーカスを置いたままにしない（K10）。
+        onFocusHeading()
+      }
+      retry('auto')
+    }
+  }, [retry, stateRef, onFocusHeading])
 
   // ---- 押したものが消えるときの、フォーカスの行き先 ----
   // 押したボタンが画面から消えると、フォーカスは行き場を失い、キーボードや読み上げの人が場所を見失う。
@@ -1081,13 +1125,8 @@ export function MessagePane({
     // 届かない・サーバーの中の失敗は、間を空けてもう一度聞く（知らせを受けたのに出ない、を残さない）。
     // 「見つかりません」「ログインが切れている」などは、聞き直しても変わらないので、繰り返さない。
     const failedWith = (err: ApiError): 'retry' | 'stop' => {
-      if (err.kind === 'http' && (err.code === 'channel_deleted' || err.code === 'not_found')) {
-        // 開いている間に、チャンネルが削除された・読めなくなった（ほかのタブで抜けた）。
-        // 出ている一覧を「まだ読める」ように見せ続けない。外側に、チャンネルの一覧を読み直してもらう
-        // （外側が、全員のチャンネルへ移して、知らせを出す）。
-        flags.replaceList({ status: err.code === 'channel_deleted' ? 'deleted' : 'notFound' })
-        staleRef.current()
-      }
+      // 開いている間に、チャンネルが削除された・読めなくなった（ほかのタブで抜けた）なら、その画面に替える。
+      showUnreadable(err)
       return err.kind === 'network' || err.status >= 500 ? 'retry' : 'stop'
     }
     try {
@@ -1188,7 +1227,7 @@ export function MessagePane({
       newReader.soon()
     }
     return outcome
-  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags, retry, reloadList, newReader])
+  }, [workspaceId, conversationId, parentId, loadPage, takeParent, mergeKnown, applyKnownToList, noteSeen, user.id, stateRef, flags, retry, reloadList, newReader, showUnreadable])
   useLayoutEffect(() => {
     readNewRef.current = readNew
   }, [readNew])
@@ -1368,7 +1407,7 @@ export function MessagePane({
     setUnreadLineAfter,
     followBottomRef,
     newerPressRef,
-    staleRef,
+    showUnreadable,
     refreshNew,
     setJumpView,
     settleJump,
@@ -1588,6 +1627,10 @@ export function MessagePane({
   // 送信の結果の知らせを受ける。送ったのがこの画面でも、消えた前の画面でも、同じように扱う
   // （返事を待っている間に、会話を移って戻ると、送った画面は消えて、この画面が新しく出ている）。
   useEffect(() => {
+    // スレッドの親がもうない（見つからない・消えて返信も 0 件）か。描くのを待たずに、今の写しで見る。
+    const parentLost = () =>
+      parentId !== null &&
+      (stateRef.current.status === 'messageGone' || (threadParentRef.current !== null && isGoneParent(threadParentRef.current)))
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
       // 別の人・別の会話・別の場所（本流とスレッド、別の親のスレッド）の知らせは、使わない
@@ -1613,8 +1656,14 @@ export function MessagePane({
           // 親の今の形（消された）を読み直す。本流の列も、親を一覧から外す。
           void refreshNew()
           tellOtherPane([])
-        } else {
-          flags.replaceList({ status: 'notFound' })
+          if (stateRef.current.status === 'notFound') {
+            // 「返信先は消えた」と答えたのは、会話を読めたから。一覧を待たずに読み直して、「削除されました」を出す（L-194）。
+            retry('auto')
+          }
+        } else if (stateRef.current.status !== 'deleted') {
+          // 会話は読めるが、親がない（チャンネルごと削除されたと分かっている時は、その文のまま）。
+          listAsk.settle()
+          flags.replaceList({ status: 'messageGone' })
         }
         return
       }
@@ -1650,6 +1699,11 @@ export function MessagePane({
         setBody(draftBodyApartFromPending(readMessageDraft(user.id, place)))
         setError(result.error)
       }
+      if ((result.kind === 'failed' || result.kind === 'returned') && parentLost()) {
+        // 待つ間に親が消えて（見つからなくなって）いて、送れなかった。この列にはもう入力欄がないので、
+        // 理由によらず、送った文と戻ってきた文を知らせの枠へ移す（隠れたままにしない。Q-836）。
+        onParentGoneRef.current()
+      }
     }
     window.addEventListener(OUTBOX_EVENT, onOutbox)
 
@@ -1675,7 +1729,7 @@ export function MessagePane({
       }
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags])
+  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags, stateRef, retry, listAsk])
 
   // 送れなかった理由。薄いメッセージの理由（「もう一度送る」が断られた）は、薄いメッセージと一緒に消える。
   // 入力欄・「参加する」・「相手がいない」のどの画面でも、同じものを出す。
@@ -2060,23 +2114,31 @@ export function MessagePane({
   // いつ聞くか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-657）。
   // まだ答えを聞けていない親。答えが分かった親から外す。残っていれば、間を空けて残りだけ聞き直す。
   const askingThreadsRef = useRef(new Set<number>())
+  // 「会話が見つからない」と断られたあと、一覧がまだこの会話を載せていたら、残っている親を 1 回聞き直す（L-194・Q-830）。
+  // 断られた親は、次の一覧が出るまで聞かない（ほかの親の聞き直しに混ぜると、断りが続く間ずっと聞き続ける）。
+  const refusedThreadsRef = useRef(new Set<number>())
+  const askClosedAgainRef = useRef<() => void>(() => {})
+  const closedAsk = useAskAfterList(listStamp, staleRef, askClosedAgainRef)
   const closedReader = useSpreadReader({
     part: 'closed-threads',
     max: PANE_SPREAD_MAX_MS,
     read: async (signal): Promise<ReadOutcome> => {
       const asking = askingThreadsRef.current
+      const refusedParents = refusedThreadsRef.current
       const withText = new Set(threadParentsWithText(user.id, conversationId))
       for (const id of asking) {
         // 文が残っていない・開いている（列が自分で見る。閉じたときに、また頼まれる）親は、聞かない。
         if (!withText.has(id) || id === openThreadIdRef.current) {
           asking.delete(id)
+          refusedParents.delete(id)
         }
       }
       let again = false
+      let refused = false
       await Promise.all(
-        [...asking].map(async (id) => {
+        [...asking].filter((id) => !refusedParents.has(id)).map(async (id) => {
           // スレッドの読み込みで聞く（親の今の形と「返信 〇〇 件」が一緒に返る。消された親も、消された形で返る）。
-          // 404 は、ない番号・返信の番号のときだけ（消されて返信が残る親は 404 にならない）。
+          // 「メッセージが見つからない」（message_not_found）は、ない番号・返信の番号のときだけ（消された親は 200 で返る）。
           const result = await fetchThread(workspaceId, conversationId, id, { kind: 'latest' }, signal).catch(() => null)
           if (signal.aborted) {
             return
@@ -2089,7 +2151,13 @@ export function MessagePane({
           // 聞き直しても変わらない断り（ログインが切れた・会話に入っていない、など）は、自分からは聞き直さない。答えは
           // まだ分かっていないので、親は残し、次につながった・つなぎ直した時に聞く。
           // 会話ごと使えなくなったときは、外側が会話の知らせに切り替え、文はその知らせの枠に出す（F-14「会話が使えなくなったとき」）。
-          const missing = !result.ok && result.error.kind === 'http' && result.error.code === 'not_found'
+          // 会話が見つからない・削除された（抜けた・外されたなど）は、親が消えたのではない。文は動かさず、一覧を読み直してもらう（L-194）。
+          const lost = result.ok ? null : unreadableState(result.error)
+          if (lost !== null && lost.status !== 'messageGone') {
+            refused = true
+            refusedParents.add(id)
+          }
+          const missing = lost?.status === 'messageGone'
           if (result.ok || missing) {
             asking.delete(id)
           }
@@ -2098,9 +2166,27 @@ export function MessagePane({
           }
         }),
       )
+      if (!signal.aborted) {
+        if (refused) {
+          closedAsk.refused()
+        } else if (!again && refusedParents.size === 0) {
+          // どの親も、断られずに答えが出た。聞けなかった親が残る間は、待ちを変えない
+          // （変えると、500 と「見つからない」が交互に来た時に、そのたびに一覧を頼んで回り続ける）。
+          closedAsk.settle()
+        }
+      }
       return again ? 'retry' : 'ok'
     },
   })
+  useLayoutEffect(() => {
+    askClosedAgainRef.current = () => {
+      refusedThreadsRef.current.clear()
+      if (askingThreadsRef.current.size > 0) {
+        closedReader.cancel()
+        void closedReader.now()
+      }
+    }
+  }, [closedReader])
   const checkClosedThreads = useCallback(
     (parentIds: number[]) => {
       if (threadMode) {
@@ -2114,11 +2200,14 @@ export function MessagePane({
       for (const id of wanted) {
         askingThreadsRef.current.add(id)
       }
+      refusedThreadsRef.current.clear()
+      // 新しい確かめなので、「見つからない」と断られたら、また一覧の読み直しから始める。
+      closedAsk.settle()
       // 今の失敗の続きではないので、聞き直しの間は最初（2 秒）から数え直す。
       closedReader.cancel()
       void closedReader.now()
     },
-    [threadMode, user.id, conversationId, closedReader],
+    [threadMode, user.id, conversationId, closedReader, closedAsk],
   )
   const { subscribe: subscribeClosed } = useRealtime()
   useEffect(
@@ -2147,7 +2236,7 @@ export function MessagePane({
       checkClosedThreads([prev])
     }
   }, [openThreadId, stateRef, checkClosedThreads])
-  // 閉じたスレッドへの送信が、届かずに終わった（返事を待っていた送信は、親が消えた知らせのときに残してある）。確かめる。
+  // 閉じたスレッドへの送信が、届かずに・断られて終わった（返事を待っていた送信は、親が消えた知らせのときに残してある）。確かめる。
   useEffect(() => {
     if (threadMode) {
       return
@@ -2158,7 +2247,8 @@ export function MessagePane({
         detail.userId === user.id &&
         detail.conversationId === conversationId &&
         detail.parentId !== null &&
-        detail.result.kind === 'failed'
+        // 断られて書きかけに戻った時も（長すぎる文など、サーバーが親を見る前に断ると、親が消えていても分からない。L-194）。
+        (detail.result.kind === 'failed' || detail.result.kind === 'returned')
       ) {
         checkClosedThreads([detail.parentId])
       }
@@ -2477,7 +2567,7 @@ export function MessagePane({
           }
           if (result.ok && !result.data.deleted) {
             setLookup({ messageId, status: 'found' })
-          } else if (result.ok || (result.error.kind === 'http' && result.error.code === 'not_found')) {
+          } else if (result.ok || unreadableState(result.error)?.status === 'messageGone') {
             // 消されていた・もうない。
             if (result.ok) {
               rememberChanges(knownRef.current, [result.data])
@@ -2485,6 +2575,10 @@ export function MessagePane({
             loseEdit(messageId, false)
           } else {
             setLookup({ messageId, status: 'error' })
+            if (unreadableState(result.error) !== null && editRef.current?.messageId === messageId) {
+              // 会話が見つからない・削除された。文は消えたことにせず、一覧を読み直してもらう（L-194・Q-831）。
+              staleRef.current()
+            }
           }
         })
         .catch((err: unknown) => {
@@ -4172,18 +4266,45 @@ export function MessagePane({
         )}
       </>
     )
-  } else if (state.status === 'notFound') {
+  } else if (state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted') {
     content = (
-      // tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。
-      <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
-        {threadMode ? 'このメッセージは見つかりません。' : 'この会話は見つかりません。'}
-      </p>
-    )
-  } else if (state.status === 'deleted') {
-    content = (
-      <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
-        このチャンネルは削除されました。
-      </p>
+      <>
+        {/* tabIndex -1 は、Tab の順番には入れず、プログラムからだけフォーカスを移せるようにする印。 */}
+        <p role="alert" className="alert-box" ref={notFoundRef} tabIndex={-1}>
+          {state.status === 'notFound'
+            ? 'この会話は見つかりません。'
+            : state.status === 'messageGone'
+              ? 'このメッセージは見つかりません。'
+              : 'このチャンネルは削除されました。'}
+        </p>
+        {/* 送っている・送れなかったメッセージは、ここでも隠さない（Q-836）。 */}
+        {outboxItem !== null && (
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
+            {outboxItem}
+          </ol>
+        )}
+        {/* 入力欄を出さない間も、送れなかった理由と、書いていた文を読めるようにする（一覧の答えが出るまでの間。L-194）。
+            メッセージが見つからない時は、文は上の知らせの枠へ移っている。 */}
+        {sendError !== null && (
+          <p role="alert" className="field-error">
+            {sendError}
+          </p>
+        )}
+        {state.status !== 'messageGone' && (
+          <UnsentBox
+            boxRef={unsentBoxRef}
+            texts={[
+              { label: '書いていた文', body },
+              // 編集の相手が見つからない時の枠（上の editNotices）が出ていれば、そちらに同じ文がある。
+              { label: '編集中の文', body: edit === null || lookupFailed ? '' : edit.body },
+            ]}
+            files={[
+              ...slotFileNames(user.id, attachSlot),
+              ...(edit === null ? [] : slotFileNames(user.id, editSlot(conversationId, edit.messageId))),
+            ]}
+          />
+        )}
+      </>
     )
   } else if (state.status === 'error') {
     content = (
@@ -4249,7 +4370,7 @@ export function MessagePane({
     (state.status === 'ready' && state.messages.length > 0) || outboxItem !== null || (parentBlock !== null && !parentGone)
 
   // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
-  const gone = state.status === 'notFound' || state.status === 'deleted'
+  const gone = state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted'
   // 入力欄（と「参加する」）を出すか。スレッドの親が消えて返信もないときは、もう書けないので出さない（F-14）。
   const canWrite = !gone && !parentGone
 
@@ -4630,6 +4751,40 @@ function CoverWatch({ coveredRef, onChange }: { coveredRef: RefObject<boolean>; 
     return () => clearTimeout(timer)
   }, [covered, coveredRef, onChange])
   return null
+}
+
+// 会話が見つからない・削除された列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前。L-194）。
+// 入力欄を出せない間も、選んでコピーできるようにする。戻れたら、入力欄に戻る。
+function UnsentBox({
+  boxRef,
+  texts,
+  files,
+}: {
+  boxRef: RefObject<HTMLDivElement | null>
+  texts: { label: string; body: string }[]
+  files: string[]
+}) {
+  const shown = texts.filter((t) => t.body.trim() !== '')
+  const hintId = useId()
+  if (shown.length === 0 && files.length === 0) {
+    return null
+  }
+  return (
+    <div className="leftover unsent-box" ref={boxRef}>
+      <p id={hintId}>まだ送っていない書きかけです。要るときは、コピーしてください。</p>
+      {shown.map((t) => (
+        <textarea
+          key={t.label}
+          readOnly
+          aria-label={t.label}
+          aria-describedby={hintId}
+          value={t.body}
+          rows={Math.min(Math.max(t.body.split('\n').length, 2), 6)}
+        />
+      ))}
+      <LeftoverFiles names={files} />
+    </div>
+  )
 }
 
 // DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。

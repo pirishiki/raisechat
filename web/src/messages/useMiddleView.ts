@@ -39,7 +39,10 @@ export type ListState =
   | { status: 'loading' }
   // failure は、読めなかった理由（届かない・人が変わっている・ログインが切れている）。出す文を変える。
   | { status: 'error'; failure: LoadFailure }
+  // 会話が見つからない（抜けた・外された・ない）。一覧の読み直しを待って聞き直す（L-194）。
   | { status: 'notFound' }
+  // スレッドの親が見つからない（会話は読める。ない番号・返信の番号。L-194）。聞き直しても変わらない。
+  | { status: 'messageGone' }
   // チャンネルが削除されていた（F-33）。「見つかりません」とは分けて出す（Q-33）。
   | { status: 'deleted' }
   | {
@@ -56,6 +59,24 @@ export type ListState =
       // 新しい分の読み足し（「さらに新しいメッセージを読み込む」）の状態。
       newer: 'idle' | 'loading' | 'error'
     }
+
+// もう読めないという断りを、画面の状態に直す。ほかの断り（届かない・ログイン切れなど）は null。
+// 「会話が見つからない」と「メッセージが見つからない」を場所ごとにちがって読まないよう、列の読みはどれもここを通す（L-194）。
+export function unreadableState(err: ApiError): { status: 'notFound' | 'messageGone' | 'deleted' } | null {
+  if (err.kind !== 'http') {
+    return null
+  }
+  switch (err.code) {
+    case 'not_found':
+      return { status: 'notFound' }
+    case 'message_not_found':
+      return { status: 'messageGone' }
+    case 'channel_deleted':
+      return { status: 'deleted' }
+    default:
+      return null
+  }
+}
 
 // 移った先：目立たせて見せる行（見つからなければ null）・見つからないの文を出すか。nonce は出し直しの合図。
 export type JumpView = { targetId: number | null; missing: boolean; nonce: number }
@@ -339,7 +360,7 @@ export function useMiddleLoads({
   setUnreadLineAfter,
   followBottomRef,
   newerPressRef,
-  staleRef,
+  showUnreadable,
   refreshNew,
   setJumpView,
   settleJump,
@@ -369,7 +390,8 @@ export function useMiddleLoads({
   followBottomRef: { current: (cause: 'press' | 'auto') => void }
   // 押した新しい分の頼み（Q-485・Q-487）。保つしくみ（keepView）の newerPress を、読み込みの世代ごとに立てて消す。
   newerPressRef: { current: NewerPress }
-  staleRef: RefObject<() => void>
+  // もう読めないという断りなら、その画面に替えて true（MessagePane が持つ）。
+  showUnreadable: (err: ApiError) => boolean
   refreshNew: () => Promise<void>
   setJumpView: Dispatch<SetStateAction<JumpView | null>>
   settleJump: () => void
@@ -433,9 +455,7 @@ export function useMiddleLoads({
   // 戻り値は、その出し方に変えたか（変えなかったら、呼んだ側が「もう一度試す」を出す）。
   const showGoneIfSo = useCallback(
     (err: ApiError): boolean => {
-      if (err.kind === 'http' && (err.code === 'channel_deleted' || err.code === 'not_found')) {
-        flags.replaceList({ status: err.code === 'channel_deleted' ? 'deleted' : 'notFound' })
-        staleRef.current()
+      if (showUnreadable(err)) {
         return true
       }
       // ログインが切れた・人が変わった（C-11）：開いたときの読み込みが同じ理由で失敗したときと同じく、理由の文と「もう一度試す」。
@@ -447,7 +467,7 @@ export function useMiddleLoads({
       }
       return false
     },
-    [flags, staleRef],
+    [flags, showUnreadable],
   )
 
   // ---- 新しい分の読み足し（途中を出している間。F-19「さらに新しいメッセージを読み込む」） ----

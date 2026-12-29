@@ -322,13 +322,23 @@ func (h *messageHandlers) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// writeMessageNotFound は、「会話は読めるが、その番号のメッセージがその会話にない」の返事を書く（L-194）。
+// 「会話が読めない」（not_found）と分ける。画面は、こちらの時だけ、そのメッセージへの書きかけを
+// 「削除されました」の枠へ移す（抜けただけの人の書きかけを移さない）。
+// message.ErrMessageNotFound は、会話を読めると確かめたあとにだけ返るので、読めない会話のことは何も教えない（C-02）。
+func writeMessageNotFound(w http.ResponseWriter) {
+	writeError(w, http.StatusNotFound, errorResponse{Code: codeMessageNotFound, Message: "このメッセージは見つかりません。"})
+}
+
 // writeMessageReadError は、読む呼び出しの失敗を返事に書く。失敗がなければ何も書かずに true を返す。
 func writeMessageReadError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case err == nil:
 		return true
-	case errors.Is(err, message.ErrNotFound), errors.Is(err, message.ErrMessageNotFound):
+	case errors.Is(err, message.ErrNotFound):
 		writeNotFound(w)
+	case errors.Is(err, message.ErrMessageNotFound):
+		writeMessageNotFound(w)
 	case errors.Is(err, message.ErrDeleted):
 		writeChannelDeleted(w)
 	default:
@@ -370,6 +380,8 @@ func (h *messageHandlers) get(w http.ResponseWriter, r *http.Request) {
 
 // 編集・削除で足した、エラーの種類（F-13）。
 const (
+	// 会話は読めるが、その番号のメッセージがその会話にない（スレッドでは、返信を親に指した時も。L-194）。
+	codeMessageNotFound = "message_not_found"
 	// メッセージがもう消されている（編集・2 回目の送信。Q-98）。
 	codeMessageDeleted = "message_deleted"
 	// 編集を始めたあとに、ほかの画面で直されていた（Q-94）。message に今のメッセージを入れる。
@@ -439,8 +451,10 @@ func writeChangeError(w http.ResponseWriter, r *http.Request, err error, viewerI
 		writeError(w, http.StatusConflict, errorResponse{Code: codeMessageDeleted, Message: "このメッセージは削除されました。"})
 	case errors.Is(err, message.ErrNotAllowed):
 		writeError(w, http.StatusForbidden, errorResponse{Code: codeNotAllowed, Message: notAllowed})
-	case errors.Is(err, message.ErrNotFound), errors.Is(err, message.ErrMessageNotFound):
+	case errors.Is(err, message.ErrNotFound):
 		writeNotFound(w)
+	case errors.Is(err, message.ErrMessageNotFound):
+		writeMessageNotFound(w)
 	case errors.Is(err, message.ErrDeleted):
 		writeChannelDeleted(w)
 	default:

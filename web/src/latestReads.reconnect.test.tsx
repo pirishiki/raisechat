@@ -138,8 +138,17 @@ const EVENTS: Record<string, Event> = {
     want: { N2: [1, 1, 'loading'], N3: [0, 0, 'error'], N4: [1, 1, 'loading'], N9: [1, 1, 'loading'], N10: [1, 1, 'loading'], N11: [0, 0, 'error'], N12: [0, 0, 'error'], N13: [0, 0, 'error'], N14: [1, 1, 'loading'], N15: [1, 1, 'loading'], N16: [1, 1, 'loading'], N17: [1, 1, 'loading'], N18: [1, 1, 'loading'] },
   },
   O7: {
-    name: '画面が替わる断り', run: (x) => answer(x, 'gone'), wait: 70_000,
-    want: { N2: [0, 0, 'gone'], N3: [0, 0, 'gone'], N4: [0, 0, 'gone'], N9: [0, 0, 'gone'], N10: [0, 0, 'gone'], N11: [0, 0, 'gone'], N12: [0, 0, 'gone'], N13: [0, 0, 'gone'], N14: [0, 0, 'gone'], N15: [0, 0, 'gone'], N16: [0, 0, 'gone'], N17: [0, 0, 'gone'], N18: [0, 0, 'gone'] },
+    // 会話が見つからない。一覧にはまだあるので、1 回だけ聞き直して戻る（L-194）。送れた分があれば最新を、なければ元の場所を出す。
+    name: '画面が替わる断り', wait: 70_000,
+    run: async (x) => {
+      latestAnswers = true
+      await answer(x, 'gone')
+    },
+    also: (state) => {
+      const own = !['N3', 'N11', 'N12', 'N13'].includes(state)
+      expect([queryMainRow(201) !== null, queryMainRow(150) !== null]).toEqual([own, !own])
+    },
+    want: { N2: [0, 0, 'gone'], N3: [0, 0, 'idle'], N4: [0, 0, 'gone'], N9: [0, 0, 'gone'], N10: [0, 0, 'gone'], N11: [0, 0, 'idle'], N12: [0, 0, 'idle'], N13: [0, 0, 'idle'], N14: [0, 0, 'gone'], N15: [0, 0, 'gone'], N16: [0, 0, 'gone'], N17: [0, 0, 'gone'], N18: [0, 0, 'gone'] },
   },
   O8: {
     name: '聞き直しても変わらない断り', run: (x) => answer(x, 'refused'), wait: 15_000,

@@ -61,7 +61,7 @@ async function world(two: boolean) {
           read.done = true
           if (a === 'down') reject(new TypeError('Failed to fetch'))
           else if (a === 'refused') resolve(json(403, { code: 'forbidden', message: 'この会話には入っていません。' }))
-          else if (a === 'missing') resolve(json(404, { code: 'not_found', message: '見つかりません' }))
+          else if (a === 'missing') resolve(json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' }))
           else {
             if (a === 'gone') w.deleteExt(read.parent)
             void real(input).then(resolve)

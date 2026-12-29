@@ -259,7 +259,8 @@ function WorkspaceView({
   const { state: unreadState } = useUnread()
   const unreadHere = unreadState.status === 'ready' ? unreadState.byWorkspace.get(workspaceId) : undefined
   const [state, setState] = useState<DetailState>({ status: 'loading' })
-  // 読めた回数。読めるたびに 1 増える（一覧にない会話を、読み直しのあとに確かめ直すために使う）。
+  // 読めた回数。読めるたびに 1 増える（一覧にない会話を、読み直しのあとに確かめ直すために使う。
+  // 会話の列も、「見つからない」と断られたあと、新しい一覧が出たかを見るのに使う。L-194）。
   const [stamp, setStamp] = useState(0)
 
   // あとから動く処理（読み直しの失敗）から、今の状態を読むための写し。
@@ -2095,6 +2096,7 @@ function WorkspaceView({
           alone={threadAlone}
           notices={threadAlone ? noticeBoxes : null}
           onChannelsStale={load}
+          listStamp={stamp}
           onStartedDm={openStartedDm}
         />
       )
@@ -2119,6 +2121,7 @@ function WorkspaceView({
           alone={threadAlone}
           notices={threadAlone ? noticeBoxes : null}
           onChannelsStale={load}
+          listStamp={stamp}
           onStartedDm={openStartedDm}
         />
       )
@@ -2196,6 +2199,7 @@ function WorkspaceView({
             canDeleteOthers={current.isOwner}
             onFocusHeading={() => focusNoScroll(mainHeadingRef.current ?? mainRef.current)}
             onChannelsStale={load}
+            listStamp={stamp}
             onOpenThread={(messageId, from) => openThread(conversation.id, messageId, from)}
             // 開いているスレッドの分の「行き場のなくなった文」は、その列が出す（本流には、閉じたスレッドの分を出す。Q-125）。
             openThreadId={threadId}
@@ -2229,6 +2233,7 @@ function WorkspaceView({
             mentionScope={{ kind: 'dm', partner: dm.partner }}
             onFocusHeading={() => focusNoScroll(mainHeadingRef.current ?? mainRef.current)}
             onChannelsStale={load}
+            listStamp={stamp}
             onOpenThread={(messageId, from) => openThread(dm.id, messageId, from)}
             openThreadId={threadId}
             onStartedDm={openStartedDm}
