@@ -77,7 +77,7 @@ describe('返事を待つ間も、入力欄は止まらない（K1）。書い�
     expect(field().value).toBe(NEXT)
   })
 
-  it.each(replies)('添付：%s：見本は残り、送った文の添付にはならない：/E7/O1a', async (_name, answer) => {
+  it.each(replies)('添付：%s：見本は残り、送った文の添付にはならない：/E5/O1a', async (_name, answer) => {
     const x = setup()
     await start()
     const h = await sending(x)
@@ -87,7 +87,7 @@ describe('返事を待つ間も、入力欄は止まらない（K1）。書い�
     expect(previewNames(document.body)).toHaveLength(1)
   })
 
-  it('アップロードの途中で返事が来ても、続きが進む：/E7/O1a', async () => {
+  it('アップロードの途中で返事が来ても、続きが進む：/R1/F6', async () => {
     const x = setup()
     await start()
     const h = await sending(x)
@@ -122,7 +122,7 @@ describe('返事を待つ間も、入力欄は止まらない（K1）。書い�
     expect(field().value).toBe(NEXT)
   })
 
-  it('断られた文を戻すと、待つ間に書いた文の前に付く：/E10/O5', async () => {
+  it('断られた文を戻すと、待つ間に書いた文の前に付く：/E9/O5', async () => {
     const x = setup()
     await start()
     const h = await sending(x)
@@ -178,7 +178,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     expect(notes()).toHaveLength(0)
   })
 
-  it('アップロードの途中でも、先に前のメッセージの理由を出す：/E5/O1a', async () => {
+  it('アップロードの途中でも、先に前のメッセージの理由を出す：/E6/F6', async () => {
     const x = setup()
     await start()
     const h = await sending(x)
@@ -193,7 +193,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     expect(screen.queryByText('アップロードが終わると送信できます。')).not.toBeNull()
   })
 
-  it('続けて押すと作り直し、箱は 1 つのまま：/E5/O1a', async () => {
+  it('続けて押すと作り直し、箱は 1 つのまま：/E6/W5', async () => {
     const x = setup()
     await start()
     await sending(x)
@@ -254,7 +254,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     expect(notes()).toHaveLength(0)
   })
 
-  it('止まった文を片づけると、下の文も知らせも消える：/E11/O2', async () => {
+  it('止まった文を片づけると、下の文も知らせも消える：/E8/O2', async () => {
     const x = setup()
     await start()
     await sent(x, offline)

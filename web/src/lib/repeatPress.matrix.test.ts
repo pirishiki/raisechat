@@ -361,7 +361,7 @@ test('配置を混ぜる（I1・I3）：1 回目に、その点に見えてい�
     if (want === '捨てる') { stopped++; if (res !== '捨てる') bad.push(`${k}: (${x},${y}) ${now!.id} was ${(was as Element).id} first ${first!.id} ` + old.map(([el, b]) => `${el.id}[${el.tagName[0]} ${b.left},${b.top},${b.right},${b.bottom}]`).join(' ')) } else { passed++; if (res !== '通す') extra++ }
   }
   expect(bad.slice(0, 6), `止めもれ ${bad.length}`).toEqual([])
-  expect(stopped).toBeGreaterThan(100); expect(passed).toBeGreaterThan(100); console.log('配置', { stopped, passed, extra })
+  expect(stopped).toBeGreaterThan(100); expect(passed).toBeGreaterThan(100)
   expect(extra / passed, `止めすぎ ${extra}/${passed}`).toBe(0)
 })
 

@@ -279,7 +279,7 @@ describe('入力欄がない画面（K14）', () => {
     expect(thinButtons()).toEqual([RESEND, COPY, CANCEL])
     expect(thinReasons()).toEqual([NOT_JOINED_MESSAGE])
     // 送れなかった文は、参加しても入力欄に戻らないので、「戻ります」とは書かない。
-    expect(box('書きかけの文は、参加すると入力欄に戻ります。')).toBeNull()
+    expect(document.querySelector('.join-box')?.textContent).not.toContain('参加すると入力欄に戻ります。')
     await click(thinButton(COPY))
     expect(copied).toEqual([SENT])
     expect(box('本文をコピーしました。')).not.toBeNull()
@@ -500,7 +500,7 @@ describe('当てはまらなくなった理由は、薄いメッセージの下�
   it.each([
     ['ログイン切れ', answers.expired],
     ['人ちがい', answers.otherUser],
-  ] as const)('%s：もう入り直していた（確かめ直しで分かる）と、理由はその場で消える。文とボタンは残る /E13/O4', async (_name, answer) => {
+  ] as const)('%s：もう入り直していた（確かめ直しで分かる）と、理由はその場で消える。文とボタンは残る /R12/O4', async (_name, answer) => {
     const x = setup()
     await start()
     await sent(x, answer)

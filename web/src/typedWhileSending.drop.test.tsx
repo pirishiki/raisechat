@@ -35,15 +35,15 @@ const q = (sel: string) => {
 }
 
 const states: [string, (x: X) => Promise<unknown>][] = [
-  ['薄いメッセージがない：/O0', async () => {}],
-  ['送っている：/O1a', (x) => sending(x)],
-  ['届かずに止まった：/O2', (x) => sent(x, offline)],
-  ['後で送れる：/O4', (x) => sent(x, answers.notFound)],
-  ['直さないと送れない：/O5', (x) => sent(x, answers.tooLong)],
+  ['薄いメッセージがない：/E5/O0 /E18/O0', async () => {}],
+  ['送っている：/E5/O1a /E18/O1a', (x) => sending(x)],
+  ['届かずに止まった：/E5/O2 /E18/O2', (x) => sent(x, offline)],
+  ['後で送れる：/E5/O4 /E18/O4', (x) => sent(x, answers.notFound)],
+  ['直さないと送れない：/E5/O5 /E18/O5', (x) => sent(x, answers.tooLong)],
 ]
 
 describe.each(states)('%s', (_name, make) => {
-  it('送信の欄に落とすと、見本に足される /E5', async () => {
+  it('送信の欄に落とすと、見本に足される', async () => {
     const x = setup()
     await start()
     await make(x)
@@ -51,7 +51,7 @@ describe.each(states)('%s', (_name, make) => {
     expect(previewNames(q('.composer') as HTMLElement)).toEqual([NAME])
   })
 
-  it('一覧・左の一覧・見出し・何もない所に落としても、離れない。欄の文と薄いメッセージは残る /E18', async () => {
+  it('一覧・左の一覧・見出し・何もない所に落としても、離れない。欄の文と薄いメッセージは残る', async () => {
     const x = setup()
     await start()
     await make(x)
@@ -100,7 +100,7 @@ it('編集の欄は受ける。保存の返事を待つ間は「置けません�
   expect(await drop(box())).toEqual(nowhere)
 })
 
-it('「参加する」の画面：足さない。離れない /E5/P4', async () => {
+it('「参加する」の画面：足さない。離れない /E5/P4 /E18/P4', async () => {
   const x = setup()
   setJoined(x, true)
   await start()
@@ -125,7 +125,7 @@ it('相手がいない画面：読むだけの書きかけの欄でも、離れ�
   expect(await drop(box, ['text/uri-list'])).toEqual(nowhere)
 })
 
-it('ログインの画面でも離れない。入り直すと、送れなかった文は残っている /E18/P10', async () => {
+it('ログインの画面でも離れない。入り直すと、送れなかった文は残っている /E18/P10 /E5/P10', async () => {
   const x = setup()
   await start()
   const h = await sending(x)
