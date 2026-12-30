@@ -8,6 +8,7 @@ import { AppRouter } from './AppRouter.tsx'
 import { appRoutes } from './appRoutes.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { installDragPointer } from './lib/dragPointer.ts'
+import { installDropGuard } from './lib/dropGuard.ts'
 import { installEnterRepeatGuard } from './lib/enterRepeat.ts'
 import { installTabStart } from './lib/tabStart.ts'
 import { createAppRouter } from './lib/moveOrder.ts'
@@ -37,6 +38,10 @@ installRepeatPress(showPressNotice)
 
 // Firefox で、文を押したあとの Tab がページの先頭へ飛ぶのを防ぐ（L-171）。
 installTabStart()
+
+// 入力欄の外にファイル・リンクを落としても、画面から離れないようにする（L-204・Q-864）。
+// 見るのは「運ぶ・落とす」の合図だけなので、上のどれとも順番は関係しない。
+installDropGuard()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
