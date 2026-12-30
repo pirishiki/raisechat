@@ -34,10 +34,10 @@ describe('cleanBody の空白の集まり（サーバーの CleanBody と同じ�
 })
 
 describe('forgetSentMessage：送れた送信の分だけを消す', () => {
-  it('送った文のままなら、文も合言葉も消える', () => {
+  it('送った文と同じ文が入力欄にあっても、合言葉だけ忘れて、文は残す（待つ間に、わざと同じ文を打った。L-204 の K6）', () => {
     writeMessageDraft(1, 7, { body: ' A ', pending: { body: 'A', clientKey: KEY_1 } })
     forgetSentMessage(1, 7, KEY_1)
-    expect(readMessageDraft(1, 7)).toEqual({ body: '', pending: null })
+    expect(readMessageDraft(1, 7)).toEqual({ body: ' A ', pending: null })
   })
 
   it('返事を待つ間に文を書き換えていたら、合言葉だけ忘れて、文は残す', () => {

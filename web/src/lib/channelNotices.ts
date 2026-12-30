@@ -9,7 +9,7 @@
 // 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
 
 import { conversationFileNames } from './attachmentUploads.ts'
-import { draftBodyApartFromPending, readMessageDraft, threadPlacesOf, type DraftPlace } from './messageDrafts.ts'
+import { readMessageDraft, threadPlacesOf, type DraftPlace } from './messageDrafts.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 
 export type ChannelNotice = {
@@ -189,8 +189,7 @@ export function leftoverText(userId: number, conversationId: number): string {
   return places
     .flatMap((place) => {
       const draft = readMessageDraft(userId, place)
-      const rest = draftBodyApartFromPending(draft)
-      return [draft.pending?.body ?? '', rest, draft.edit?.body ?? '', ...(draft.lostEdits ?? []).map((l) => l.body)]
+      return [draft.pending?.body ?? '', draft.body, draft.edit?.body ?? '', ...(draft.lostEdits ?? []).map((l) => l.body)]
     })
     .filter((part) => part !== '')
     .join('\n')

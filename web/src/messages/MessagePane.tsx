@@ -55,7 +55,6 @@ import {
   discardPending,
   dismissLostEdit,
   DRAFTS_CHANGED_EVENT,
-  draftBodyApartFromPending,
   forgetSentMessage,
   moveEditToLost,
   withoutEditError,
@@ -1431,7 +1430,7 @@ export function MessagePane({
   const [initialDraft] = useState(() => readMessageDraft(user.id, place))
   // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
   const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
-  const [body, setBody] = useState(() => draftBodyApartFromPending(initialDraft))
+  const [body, setBody] = useState(() => initialDraft.body)
   // 入力欄の下に出す理由。会話を開いていない間に「直さないと送れない」と断られていたら、
   // 文と一緒に覚えてある理由を、開いたときから出す（文だけが黙って戻っている、にしない）。
   const [error, setError] = useState<string | null>(() => initialDraft.returnedError ?? null)
@@ -1451,7 +1450,7 @@ export function MessagePane({
   // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
   const [canRemember, setCanRemember] = useState(() =>
     // 覚えてある理由（returnedError）は、そのまま残す。
-    writeMessageDraft(user.id, place, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
+    writeMessageDraft(user.id, place, initialDraft),
   )
 
   // 参加し直したら、「このチャンネルに入っていません。送れませんでした。」の理由を消す（もう入っている）。
@@ -1698,7 +1697,7 @@ export function MessagePane({
       } else {
         // 直さないと送れない断り。文は、もう書きかけに戻してある。入力欄に出して、下に理由を出す。
         setOutbox(null)
-        setBody(draftBodyApartFromPending(readMessageDraft(user.id, place)))
+        setBody(readMessageDraft(user.id, place).body)
         setError(result.error)
       }
       if ((result.kind === 'failed' || result.kind === 'returned') && parentLost()) {
@@ -1718,7 +1717,7 @@ export function MessagePane({
         // 送れた・文が書きかけに戻った。戻ったときは、覚えてある理由も出す。
         // スレッドで返信先がもうなかったときは、文は「行き場のなくなった文」に移っている。それも出す。
         setOutbox(null)
-        setBody(draftBodyApartFromPending(draft))
+        setBody(draft.body)
         setError(draft.returnedError ?? null)
         setLostEdits(draft.lostEdits ?? [])
         // 途中を出しているなら（読み込み中なら、読めたあとに）最新を読み直す（Q-240）。

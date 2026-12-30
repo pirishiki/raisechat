@@ -16,10 +16,18 @@
 import { fromStoredAttachments, removeAttachment, type Attachment } from '../api/attachments.ts'
 import { composeSlot, discardConversationSlots, editSlot, takeSlotFiles, threadParentsWithFiles } from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
+import { draftsStorageKey as storageKey } from './pendingFiles.ts'
+import { SENT_THEN_DELETED_MESSAGE } from './sendReasons.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
 
-// 送って、まだ「送れた」と分かっていない送信。
-export type PendingSend = { body: string; clientKey: string; attachments?: Attachment[] }
+// 「断られた」の印（断りの返事が来た時だけ、薄いメッセージに付ける）。
+// canResend：直さなくても、あとで送れるか（入っていない・相手がいない・ログインが切れていた、など）。
+// reason：薄いメッセージのすぐ下に出す理由（当てはまらなくなったら、これだけを消す）。
+// unavailableIds：使えなくなった添付の番号（入力欄に戻す時に、印を付ける）。
+export type Refused = { canResend: boolean; reason?: string; unavailableIds?: number[] }
+
+// 送って、まだ「送れた」と分かっていない送信。refused がなければ、返事を待っているか、届いたか分からない。
+export type PendingSend = { body: string; clientKey: string; attachments?: Attachment[]; refused?: Refused }
 
 // 書きかけを覚える場所。数は会話の本流、{ conversationId, parentId } はスレッド。
 export type DraftPlace = number | { conversationId: number; parentId: number }
@@ -40,11 +48,11 @@ export type MessageDraft = {
   // 入力欄の文（上の body）とは別に持つ。送ったとき、文は入力欄からこちらへ移る。
   // attachments は、一緒に送った添付（F-16。なければ省く）。送り直すときも同じ添付を送る（Q-188）。
   pending: PendingSend | null
-  // 送った文が「直さないと送れない」と断られて、入力欄に戻ってきたときの理由。
-  // 文と一緒に覚える（届いたあとに消されていたときは、文を戻さないので、理由だけを覚える。L-100）。
-  // 返事が届いたときにその会話を開いていなくても、戻ったときに理由を出せるように
-  // （文だけが黙って入力欄に戻ると、送れたのか、なぜ戻ったのかが分からない）。
-  // 入力欄を書き換えたとき・次に送ったときに消える（そのときの書き込みが、これを付けない）。
+  // 次のどちらか 1 つの理由（同時には残らない。どちらも、次に送った時に消える）。
+  //   ① 断られた文を「入力欄に戻す」で戻した時の、断られた理由。入力欄の下に出す。入力欄を書き換えたら消す。
+  //   ② 送った文が届いていて、もう消されていた（SENT_THEN_DELETED_MESSAGE。L-100・Q-687）。薄いメッセージの場所に「閉じる」つきで出す。
+  //      打っても消さない。消すのは「閉じる」・次に送った時・ログアウトだけ（下の keptReason が引きつぐ）。
+  // 会話を移って戻っても・読み込み直しても出せるように覚える。
   returnedError?: string
   // 編集中の文（F-13・Q-95）。会話の中で 1 つだけ。なければ null。
   // 書くときに省く（undefined）と、覚えてある分をそのまま残す（入力欄の書きかけだけを書き直す処理が、
@@ -111,6 +119,11 @@ function makeDraft(
 ): MessageDraft {
   const base: MessageDraft = { body, pending, ...extra }
   return returnedError !== undefined && returnedError !== '' ? { ...base, returnedError } : base
+}
+
+// 入力欄を書き換えても残す理由（送った文が、届いたあとに消されていた）。
+function keptReason(draft: MessageDraft): string | undefined {
+  return draft.returnedError === SENT_THEN_DELETED_MESSAGE ? draft.returnedError : undefined
 }
 
 // 覚えるときの 1 つ分：書きかけと、それを書いたときの「その人がログアウトした回数」（tabGuard.ts の logoutCount）。
@@ -197,10 +210,6 @@ function toLostEdits(v: unknown): LostEdit[] {
   })
 }
 
-function storageKey(userId: number): string {
-  return `raisechat:message-drafts:${userId}`
-}
-
 // 本文を、サーバーが保存するときと同じ形に直す（サーバーの message.CleanBody と同じ決まり）。
 // 改行の書き方を 1 つ（LF）にそろえ、前後の空白（改行も含む）を取る。
 //
@@ -217,6 +226,19 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+// 覚えてある「断られた」の印を、使える形に直す。形が違えば、印はないものとして扱う（文は残る）。
+function toRefused(v: unknown): Refused | undefined {
+  if (!isRecord(v) || typeof v.canResend !== 'boolean') {
+    return undefined
+  }
+  const ids = Array.isArray(v.unavailableIds) ? v.unavailableIds.filter(isPositiveInt) : []
+  return {
+    canResend: v.canResend,
+    ...(typeof v.reason === 'string' && v.reason !== '' ? { reason: v.reason } : {}),
+    ...(ids.length > 0 ? { unavailableIds: ids } : {}),
+  }
+}
+
 // 覚えてある 1 つ分を、使える形に直す。形の違うところは、ないものとして扱う。
 function toDraft(v: unknown): MessageDraft {
   if (!isRecord(v)) {
@@ -231,10 +253,12 @@ function toDraft(v: unknown): MessageDraft {
     CLIENT_KEY_PATTERN.test(v.pending.clientKey)
   ) {
     const attachments = fromStoredAttachments(v.pending.attachments)
+    const refused = toRefused(v.pending.refused)
     pending = {
       body: v.pending.body,
       clientKey: v.pending.clientKey,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(refused !== undefined ? { refused } : {}),
     }
   }
   // 編集の分は、あるときだけ付ける（読む側は、ないときを null・空として扱う）。
@@ -388,27 +412,86 @@ function notifyChanged(userId: number): void {
   window.dispatchEvent(new CustomEvent<number>(DRAFTS_CHANGED_EVENT, { detail: userId }))
 }
 
-// 入力欄の文のうち、「送った文」とは別の書きかけ。
-// かたまり 3 までは、送った文を入力欄に残したまま覚えていた（body と pending.body が同じ文）。
-// その形で覚えてあるときは、入力欄の文は「送った文そのもの」なので、別の書きかけはないものとして扱う。
-export function draftBodyApartFromPending(draft: MessageDraft): string {
-  if (draft.pending !== null && cleanBody(draft.body) === draft.pending.body) {
-    return ''
-  }
-  return draft.body
+// 入力欄の文だけを書く（打った・絵文字を入れた）。覚えられたら true。
+// 薄いメッセージは、覚えてあるものをそのまま残す。画面の写しから書かないのは、待つ間に片づいた送信を、打っただけで生き返らせないため。
+export function writeDraftBody(userId: number, place: DraftPlace, body: string): boolean {
+  const draft = readMessageDraft(userId, place)
+  return writeMessageDraft(userId, place, makeDraft(body, draft.pending, keptReason(draft)))
 }
 
-// 送った文（薄いメッセージ）を、書きかけに戻す（直さないと送れない、とサーバーに断られたとき）。
+// 断られた印を、薄いメッセージに付ける。覚えてある合言葉が違うときは、何もしない（もう別の送信になっている）。
+// newKey は、合言葉を新しくする時だけ渡す（同じ合言葉の別の行がある、と断られた。そのままだと、その行が一覧に届いた時に、
+// 届いたものとして片づけられ、文が消える）。
+export function markRefused(userId: number, place: DraftPlace, clientKey: string, refused: Refused, newKey = clientKey): void {
+  const draft = readMessageDraft(userId, place)
+  if (draft.pending === null || draft.pending.clientKey !== clientKey) {
+    return
+  }
+  writeMessageDraft(userId, place, { ...draft, pending: { ...draft.pending, clientKey: newKey, refused } })
+}
+
+// 断られた印を外す（「もう一度送る」を押した時）。外さずに送ると、返事が届かないまま読み込み直した時に「入力欄に戻す」が出て、
+// 届いていた文を 2 つ目として送れてしまう。覚えられたら true。
+export function unmarkRefused(userId: number, place: DraftPlace, clientKey: string): boolean {
+  const draft = readMessageDraft(userId, place)
+  if (draft.pending === null || draft.pending.clientKey !== clientKey) {
+    return true
+  }
+  const { refused: _refused, ...pending } = draft.pending
+  return writeMessageDraft(userId, place, { ...draft, pending })
+}
+
+// reasons のどれかの理由を覚えているか（薄いメッセージの印・入力欄の理由の、どちらでも）。
+export function hasReason(userId: number, place: DraftPlace, reasons: readonly string[]): boolean {
+  const draft = readMessageDraft(userId, place)
+  return reasons.includes(draft.returnedError ?? '') || reasons.includes(draft.pending?.refused?.reason ?? '')
+}
+
+// 当てはまらなくなった理由を、両方から消す（入り直した・相手が戻った・ログインし直した）。
+// 消すのは理由の文だけ。薄いメッセージの印（ボタンの種類）と、書いた文は残す。画面には、覚えが変わった知らせで伝わる。
+export function forgetReasons(userId: number, place: DraftPlace, reasons: readonly string[]): void {
+  if (!hasReason(userId, place, reasons)) {
+    return
+  }
+  const draft = readMessageDraft(userId, place)
+  const { pending } = draft
+  let next = pending
+  if (pending?.refused !== undefined && reasons.includes(pending.refused.reason ?? '')) {
+    const { reason: _reason, ...refused } = pending.refused
+    next = { ...pending, refused }
+  }
+  writeMessageDraft(userId, place, {
+    ...draft,
+    pending: next,
+    returnedError: reasons.includes(draft.returnedError ?? '') ? undefined : draft.returnedError,
+  })
+}
+
+// その人の、全部の場所から消す。
+export function forgetReasonsEverywhere(userId: number, reasons: readonly string[]): void {
+  for (const key of readAll(userId).keys()) {
+    const [conversationId, parentId] = key.split('/').map(Number)
+    forgetReasons(userId, parentId === undefined ? (conversationId as number) : { conversationId: conversationId as number, parentId }, reasons)
+  }
+}
+
+// 断られた文（薄いメッセージ）を、書きかけに戻す（「入力欄に戻す」を押したとき）。
 // 覚えてある合言葉が違うときは、何もしない（もう別の送信になっている）。戻したあとの書きかけを返す。
-// 入力欄に別の文が残っていたら、戻す文のあとに改行を入れて続ける（どちらの文も捨てない）。
-// error は、断られた理由。文と一緒に覚えて、その会話を次に開いたときにも出せるようにする。
-export function returnPendingToDraft(userId: number, place: DraftPlace, clientKey: string, error?: string): MessageDraft {
+// 入力欄に別の文が残っていたら、戻す文のあとに改行を入れて続ける（どちらの文も捨てない）。どちらかが空なら、改行は入れない。
+// 断られた理由は、入力欄の理由になる。文と一緒に覚えて、その会話を次に開いたときにも出せるようにする。
+export function returnPendingToDraft(
+  userId: number,
+  place: DraftPlace,
+  clientKey: string,
+  error = readMessageDraft(userId, place).pending?.refused?.reason,
+): MessageDraft {
   const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return draft
   }
-  const rest = draftBodyApartFromPending(draft)
-  const next = makeDraft(rest === '' ? draft.pending.body : `${draft.pending.body}\n${rest}`, null, error)
+  // 入力欄が空白だけの時は、断られた文だけにする（断られた文が空＝添付だけの時は、入力欄の文のまま）。
+  const parts = [draft.pending.body, cleanBody(draft.body) === '' ? '' : draft.body].filter((part) => part !== '')
+  const next = makeDraft(parts.join('\n'), null, error)
   writeMessageDraft(userId, place, next)
   return next
 }
@@ -420,20 +503,19 @@ export function discardPending(userId: number, place: DraftPlace, clientKey: str
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return
   }
-  writeMessageDraft(userId, place, { body: draftBodyApartFromPending(draft), pending: null })
+  writeMessageDraft(userId, place, makeDraft(draft.body, null, keptReason(draft)))
 }
 
 // 送れた送信の分だけを、覚えてある書きかけから消す。
 // 覚えてある合言葉が、送れた合言葉と違うときは、何もしない（返事を待っている間に書いた、別の書きかけ。消さない）。
-// 同じときは、合言葉を忘れる。文は、送った文のままなら消し、書き換えてあれば残す。
+// 同じときは、合言葉を忘れる。入力欄の文は、送った文と同じでも残す（待つ間に、わざと同じ文を打った人の文）。
 // error は、届いたあとに消されていたと分かったときの理由（文は戻さず、理由だけを覚える。L-100）。
 export function forgetSentMessage(userId: number, place: DraftPlace, clientKey: string, error?: string): void {
   const draft = readMessageDraft(userId, place)
   if (draft.pending === null || draft.pending.clientKey !== clientKey) {
     return
   }
-  const body = cleanBody(draft.body) === draft.pending.body ? '' : draft.body
-  writeMessageDraft(userId, place, makeDraft(body, null, error))
+  writeMessageDraft(userId, place, makeDraft(draft.body, null, error))
 }
 
 // その会話の書きかけを、全部消す（その会話のスレッドの分も。F-14「会話が使えなくなったとき」）。
@@ -488,8 +570,9 @@ export function moveThreadDraftToLost(
   const draft = readMessageDraft(userId, place)
   const lost = [...(draft.lostEdits ?? [])]
   const keep = draft.pending !== null && draft.pending.clientKey === keepPendingKey ? draft.pending : null
-  // 送った文・入力欄の文・編集中の文の順に、空でないものを移す（同じ文が 2 度来たら、1 つにまとめる）。
-  const texts = [keep === null ? (draft.pending?.body ?? '') : '', draftBodyApartFromPending(draft), draft.edit?.body ?? '']
+  // 送った文・入力欄の文・編集中の文の順に、空でないものを移す。前からある枠と同じ文でも、まとめずに足す
+  // （移した文は覚えから消すので、同じ文が 2 度移ることはない。同じなのは、わざと 2 回書いた文）。
+  const texts = [keep === null ? (draft.pending?.body ?? '') : '', draft.body, draft.edit?.body ?? '']
   // 添付も一緒に移す：送っていた添付（残す送信のものは除く）・入力欄の見本・編集の欄の見本（F-16「もう送れない書きかけの添付」）。
   const fromPending = keep === null ? (draft.pending?.attachments ?? []) : []
   // 送っていた添付が、断られて入力欄にも戻っていることがある（同じ添付）。入力欄からは除いて、名前を 2 度出さない。
@@ -508,19 +591,17 @@ export function moveThreadDraftToLost(
       continue
     }
     const item = { messageId, body }
-    if (!lost.some((l) => sameLost(l, item))) {
-      // 添付は、最初に移した文に付ける。
-      lost.push(filesPlaced ? item : withFiles(item, files))
-      filesPlaced = true
-      moved = true
-    }
+    // 添付は、最初に移した文に付ける。
+    lost.push(filesPlaced ? item : withFiles(item, files))
+    filesPlaced = true
+    moved = true
   }
   if (!filesPlaced && files.names.length > 0) {
-    // 文がない（添付だけの書きかけ）・文はもう知らせにある：添付だけの知らせにする（黙って消さない）。
+    // 文がない（添付だけの書きかけ）：添付だけの知らせにする（黙って消さない）。
     lost.push(withFiles({ messageId, body: '' }, files))
     moved = true
   }
-  writeMessageDraft(userId, place, { body: '', pending: keep, edit: null, lostEdits: lost })
+  writeMessageDraft(userId, place, makeDraft('', keep, keptReason(draft), { edit: null, lostEdits: lost }))
   return moved
 }
 
@@ -675,7 +756,7 @@ export function hasUnsentMessages(userId: number): boolean {
 // olderThan を渡したとき（ほかのタブでログアウトしたとき。Q-69・Q-73）：
 //   回数 olderThan より前に書いた分だけを消し、それ以降に書いた分（ログアウトのあとに書いたもの）は残す。
 //   消す分のうち、送れていないメッセージ（薄いメッセージ）だけは残す（押したタブの確かめからは、このタブの
-//   中身が見えないため。Q-70）。残すのは送った文と合言葉だけで、入力欄の文と断られた理由は消す。
+//   中身が見えないため。Q-70）。薄いメッセージは、断られた印も丸ごと残す（印の理由は、アプリの決まった文）。入力欄の文と、その理由は消す。
 // 渡さないとき（このタブで自分でログアウトしたとき）：全部消す。
 export function forgetMessageDrafts(userId: number, olderThan?: number): boolean {
   // 閉じた枠の番号の覚えにも、書いていた文が入っている。ページの中にも残さない。

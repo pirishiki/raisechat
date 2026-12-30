@@ -14,6 +14,7 @@
 import { fromStoredAttachments, probeUpload, removeAttachment, uploadAttachment, type Attachment, type UploadHandle } from '../api/attachments.ts'
 import { expectedUser } from '../api/client.ts'
 import type { DraftPlace } from './messageDrafts.ts'
+import { storedPendingFileIds } from './pendingFiles.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
 import { flushUploadCancels, resetUploadCancelsForTest } from './uploadCancels.ts'
 
@@ -247,7 +248,10 @@ function loadUser(userId: number): void {
   loadedUsers.add(userId)
   for (const [slot, stored] of readStored(userId)) {
     const key = slotKeyOf(userId, slot)
-    const items: UploadItem[] = stored.done.map((a) => {
+    // 薄いメッセージが同じ添付を持っていたら、入力欄の見本からは外す。「送信」「入力欄に戻す」の途中（文と添付の片方だけを書いた所）で
+    // ページが閉じた形。両方に残すと、片方の「×」や「取り消す」で、もう片方の添付までサーバーから消える。
+    const sent = new Set(storedPendingFileIds(userId, slot))
+    const items: UploadItem[] = stored.done.filter((a) => !sent.has(a.id)).map((a) => {
       const gone = stored.unavailable.includes(a.id)
       return {
         localId: nextId(),
@@ -562,7 +566,14 @@ export function takeAll(userId: number, slot: string): void {
   setSlot(slotKey, { ...state, items: [], notices: [], interrupted: slot.startsWith('edit:') ? [] : state.interrupted })
 }
 
-// 入れ物に、添付を戻す（送った文が「直さないと送れない」で戻ってきたとき。unavailableIds の添付には印を付ける）。
+// 入れ物に、list の添付を戻せるか（今の見本の全部と合わせて 10 個まで。数え方は addFiles と同じ）。
+export function canRestore(userId: number, slot: string, list: readonly Attachment[]): boolean {
+  const { items } = readSlot(userId, slot)
+  const have = new Set(items.map((i) => i.attachment?.id))
+  return items.length + list.filter((a) => !have.has(a.id)).length <= MAX_ATTACHMENTS
+}
+
+// 入れ物に、添付を戻す（断られた文を「入力欄に戻す」で戻す時。unavailableIds の添付には印を付ける）。
 export function restoreAttachments(userId: number, slot: string, list: Attachment[], unavailableIds: number[] = []): void {
   const slotKey = slotKeyOf(userId, slot)
   const state = getSlot(slotKey)
