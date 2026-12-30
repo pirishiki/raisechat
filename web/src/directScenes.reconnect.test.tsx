@@ -16,7 +16,7 @@ import { saveReturnState } from './lib/returnState.ts'
 import { nextOpenOrder } from './lib/sentJumps.ts'
 import { flush, holdClock, pass } from './test/heldClock.ts'
 import {
-  AFTER, AROUND, CHANGED, J, LATEST_URL, POST_MSG, back as jumpBack, forward as jumpForward, down, frame, goTo, mainButton, hasParam, mainIds, param, replyIds, waitNoParam, makeJumpWorld, notFound404, openAt, openPushed, queryMainRow, rep, setupJumpSuite, threadButton, userChanged409,
+  AFTER, AROUND, CHANGED, J, LATEST_URL, POST_MSG, back as jumpBack, forward as jumpForward, down, frame, goTo, mainButton, hasParam, mainIds, param, replyIds, waitNoParam, makeJumpWorld, notFoundForever, openAt, openPushed, queryMainRow, rep, setupJumpSuite, threadButton, userChanged409,
   waitMainRow, waitReplyRow,
 } from './test/jumpWorld.tsx'
 
@@ -813,7 +813,8 @@ describe('最新のメッセージへ', () => {
     }, 1)
     sent(w)
     await settle()
-    w.when(CHANGED, notFound404, 1)
+    // あとの聞き直し（L-194）も断られる。
+    w.when(CHANGED, notFoundForever, 1)
     say({ type: 'message_changed', workspace_id: 3, conversation_id: 7, change: 9999 })
     expect(await screen.findByText(/この会話は見つかりません/)).toBeInTheDocument()
     expect(aborted).toBe(true)

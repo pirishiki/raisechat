@@ -115,7 +115,7 @@ export function installReactions(w: ThreadWorld): void {
     }
     const m = rmsg(w, mid)
     if (m === undefined) {
-      return json(404, { code: 'not_found', message: '見つかりません' })
+      return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
     }
     if (m.deleted) {
       return json(409, { code: 'message_deleted', message: 'このメッセージは削除されました。' })

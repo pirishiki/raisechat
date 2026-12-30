@@ -621,11 +621,28 @@ export function clearNotices(userId: number, slot: string): void {
 
 // その会話の入れ物（本流・スレッド・編集）にある、添付の名前（もう送れない書きかけの知らせに出す。F-16）。
 export function conversationFileNames(userId: number, conversationId: number): string[] {
-  // アップロードの途中だったファイルの名前も入れる（黙って消さない）。
-  return conversationSlots(userId, conversationId).flatMap((slot) => {
-    const state = readSlot(userId, slot)
-    return [...state.items.map((i) => i.fileName), ...state.interrupted]
-  })
+  return conversationSlots(userId, conversationId).flatMap((slot) => slotFileNames(userId, slot))
+}
+
+// 入れ物 1 つの、添付の名前。アップロードの途中だったファイルの名前も入れる（黙って消さない）。
+export function slotFileNames(userId: number, slot: string): string[] {
+  const state = readSlot(userId, slot)
+  return [...state.items.map((i) => i.fileName), ...state.interrupted]
+}
+
+// その会話のスレッドのうち、入力欄の入れ物に添付が残っている親の番号（見本か、アップロードの途中だったファイル）。
+// 文がなく添付だけの書きかけは、書きかけの覚え（messageDrafts.ts）には何も残らないので、入れ物の側から数える。
+export function threadParentsWithFiles(userId: number, conversationId: number): number[] {
+  const prefix = `${conversationId}/`
+  return conversationSlots(userId, conversationId)
+    .filter((slot) => {
+      if (!slot.startsWith(prefix)) {
+        return false
+      }
+      const state = readSlot(userId, slot)
+      return state.items.length > 0 || state.interrupted.length > 0
+    })
+    .map((slot) => Number(slot.slice(prefix.length)))
 }
 
 // その会話の入れ物を全部捨てる（もう送れない書きかけの知らせの「閉じる」。サーバーの添付も消す。Q-189）。

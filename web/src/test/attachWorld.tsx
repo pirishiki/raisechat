@@ -495,7 +495,7 @@ export function makeAttachWorld(opts: Parameters<typeof makeWorld>[0] = {}) {
       }
       const m = w.find(mid) as AMsg | undefined
       if (m === undefined) {
-        return json(404, { code: 'not_found', message: '見つかりません' })
+        return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
       }
       if (m.deleted) {
         return json(409, { code: 'message_deleted', message: 'このメッセージは削除されました' })

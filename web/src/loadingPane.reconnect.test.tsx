@@ -117,9 +117,13 @@ const ENTER: Record<string, (thread?: boolean) => Promise<G>> = {
     await screen.findByRole('button', { name: 'もう一度試す' })
     return g
   },
+  // 断られて、一覧を読み直したあとの聞き直し（L-194）も断られて、止まっている。
   M6: async () => {
     const g = await m1()
     g.lists[0].answer(missing())
+    await settle()
+    expect(g.lists).toHaveLength(2)
+    g.lists[1].answer(missing())
     await settle()
     return g
   },
@@ -151,15 +155,16 @@ const FIRE: Record<string, (g: G) => Promise<void>> = {
 // lists：一覧ごとの読み込みが始まった数／afters：取り直しをしたか／dropped：前の読み込みをやめたか／shown：文が出ているか
 type Want = { lists: number; afters: number; dropped: boolean; shown: boolean }
 const w = (lists: number, afters: number, dropped: boolean, shown: boolean): Want => ({ lists, afters, dropped, shown })
+// E9・M6：会話が見つからないと断られたら、新しい一覧が出るたびに 1 回だけ聞き直す（L-194）。つなぎ直し・窓に戻った時も、一覧が出るので 1 回。
 const CELLS: Record<string, Want> = {
   'M1/E1': w(1, 0, true, false), 'M1/E3': w(0, 0, false, false), 'M1/E4': w(0, 0, false, false),
-  'M1/E7': w(0, 1, false, true), 'M1/E8': w(1, 0, false, false), 'M1/E9': w(0, 0, false, false),
+  'M1/E7': w(0, 1, false, true), 'M1/E8': w(1, 0, false, false), 'M1/E9': w(1, 0, false, false),
   'M1/W1': w(1, 0, true, false), 'M1/W3': w(0, 0, true, false),
   'M2/E1': w(1, 0, true, false), 'M2/E5': w(1, 0, true, false),
-  'M2/E7': w(0, 1, false, true), 'M2/E8': w(1, 0, false, false), 'M2/E9': w(0, 0, false, false),
+  'M2/E7': w(0, 1, false, true), 'M2/E8': w(1, 0, false, false), 'M2/E9': w(1, 0, false, false),
   'M2/W3': w(0, 0, true, false),
   'M3/E1': w(0, 0, false, false), 'M3/E3': w(0, 0, false, false), 'M3/E4': w(0, 0, false, false),
-  'M3/E7': w(0, 1, false, true), 'M3/E8': w(0, 0, false, false), 'M3/E9': w(0, 0, false, false),
+  'M3/E7': w(0, 1, false, true), 'M3/E8': w(0, 0, false, false), 'M3/E9': w(1, 0, false, false),
   'M3/W1': w(1, 0, true, false), 'M3/W3': w(0, 0, true, false),
   'M4/E1': w(0, 1, false, true), 'M4/E3': w(0, 1, false, true), 'M4/E4': w(0, 1, false, true),
   'M4/W1': w(0, 1, false, true), 'M4/W3': w(0, 0, false, false),
@@ -167,7 +172,7 @@ const CELLS: Record<string, Want> = {
   'M5/W1': w(1, 0, false, false), 'M5/W3': w(0, 0, false, false),
   'M1/E10': w(0, 0, false, false), 'M2/E10': w(0, 0, false, false), 'M3/E10': w(0, 0, false, false),
   'M7/E1': w(1, 0, false, false), 'M7/E3': w(0, 0, false, false), 'M7/E4': w(0, 0, false, false), 'M7/W1': w(1, 0, false, false), 'M7/W3': w(0, 0, false, false),
-  'M6/E1': w(0, 0, false, false), 'M6/E3': w(0, 0, false, false), 'M6/E4': w(0, 0, false, false), 'M6/W3': w(0, 0, false, false),
+  'M6/E1': w(1, 0, false, false), 'M6/E3': w(0, 0, false, false), 'M6/E4': w(1, 0, false, false), 'M6/W3': w(0, 0, false, false),
 }
 
 beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
@@ -254,12 +259,12 @@ describe('会話の列の、開いたときの読み込み（道のりが要る�
     expect({ lists: look(g, from), dropped: g.lists[from - 1].signal?.aborted }).toEqual({ lists: 0, dropped: false })
   })
 
-  it('「見つかりません」になったあとに待ちが切れても、読まない/M6/E5', async () => {
+  it('「見つかりません」になったあとに待ちが切れても、その分は読まない（読むのは、一覧を見た聞き直しの 1 回だけ。L-194）/M6/E5', async () => {
     const g = await ENTER.M2()
     g.lists[0].answer(missing())
     const from = g.lists.length
     await settle(200)
-    expect(look(g, from)).toBe(0)
+    expect(look(g, from)).toBe(1)
   })
 
   it('「見つかりません」の画面で、前に押した送信が送れたら、読み込み直す/M6/W1', async () => {
@@ -268,6 +273,8 @@ describe('会話の列の、開いたときの読み込み（道のりが要る�
     await typeAndSend()
     await settle()
     g.lists[0].answer(missing())
+    await settle()
+    g.lists[1].answer(missing())
     await settle()
     await screen.findByText('この会話は見つかりません。')
     const from = g.lists.length
@@ -305,7 +312,7 @@ describe('会話の列の、開いたときの読み込み（道のりが要る�
   it.each([
     ['M6/E7', (g: G) => g.lists.at(-1)?.answer(json(200, { messages: [], has_older: false, has_newer: false, parent: null })), false],
     ['M6/E8', (g: G) => g.lists.at(-1)?.fail(), false],
-    ['M6/E9', (g: G) => g.lists.at(-1)?.answer(missing()), true],
+    ['M6/E9', (g: G) => g.lists.at(-1)?.answer(json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })), true],
     ['M6/E10', (g: G) => g.lists.at(-1)?.answer(changed()), false],
   ] as const)('断られたあとに、前の読み込みの返事が来た/%s', async (_cell, answer, gone) => {
     const g = await ENTER.M1(true)

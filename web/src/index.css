@@ -513,6 +513,11 @@ button.secondary {
   overflow-anchor: none;
 }
 
+/* 読めなかった時（理由の文と「もう一度試す」だけで、行も、送っているメッセージもない）は、上の端から見せる。読めたら元の向きに戻り、一番下から始まる。 */
+.ws-messages.from-top {
+  flex-direction: column;
+}
+
 /* 中身の箱：枠の中にこの 1 つだけ。行は中で、ふつうの上から下の順に並ぶ。
    中身が枠より短いときは、margin-bottom: auto で上に寄せる（column-reverse のままだと下に寄るため）。 */
 .msg-scroll-body {
@@ -1930,6 +1935,17 @@ button.danger {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* 送れなかった文や理由の下に続く時は、間を空ける。 */
+.unsent-box:not(:first-child) {
+  margin-top: 12px;
+}
+
+/* 読めない列の理由の文（「この会話は見つかりません。」など）。スクロールする枠のすぐ上に置く。 */
+.gone-note {
+  flex: none;
+  margin: 16px 16px 0;
 }
 
 /* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、

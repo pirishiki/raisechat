@@ -236,7 +236,13 @@ describe('読み直したら会話が見つからず、入力欄ごと消えた'
       n += 1
       return n === 1 ? networkDown(body, signal) : json(404, { code: 'not_found', message: '見つかりません' })
     }
-    stubServer(base({ [LIST]: list }))
+    // 断られたあとの一覧の読み直しは、返さない（返すと、聞き直しが始まって文が一度消える。L-194）。
+    let reads = 0
+    const workspace: Handler = () => {
+      reads += 1
+      return reads === 1 ? json(200, { workspace: team, conversations }) : new Promise<Response>(() => {})
+    }
+    stubServer(base({ [LIST]: list, 'GET /api/workspaces/3': workspace }))
     renderApp('/w/3/c/7')
 
     await screen.findByText(LOAD_FAILED)

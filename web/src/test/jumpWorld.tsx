@@ -30,6 +30,9 @@ export type JumpCall = { method: string; url: string; path: string; body: unknow
 
 export type JumpWorld = ReturnType<typeof makeJumpWorld>
 
+// いちばん新しく作った世界（notFoundForever が使う）。
+let world: { when(pattern: RegExp, handler: Handler): void } | null = null
+
 type Rule = { pattern: RegExp; handler: Handler; times: number }
 
 export const MAIN_URL = '/api/workspaces/3/conversations/7/messages'
@@ -248,7 +251,7 @@ export function makeJumpWorld(opts: JumpOptions = {}) {
       if (m[3] === 'replies') {
         const parent = base.find(Number(m[2]))
         if (parent === undefined || parent.parent_id !== null) {
-          return json(404, { code: 'not_found', message: '見つかりません' })
+          return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
         }
         const live = base.liveReplies(parent.id)
         const page = pageOf(live, q, false, isJoined())
@@ -299,6 +302,7 @@ export function makeJumpWorld(opts: JumpOptions = {}) {
     return inner(input, init)
   })
   vi.stubGlobal('fetch', fetchMock)
+  world = w
   return w
 }
 
@@ -306,6 +310,11 @@ export function makeJumpWorld(opts: JumpOptions = {}) {
 
 export const down: Handler = () => Promise.reject(new TypeError('Failed to fetch'))
 export const notFound404: Handler = () => json(404, { code: 'not_found', message: '見つかりません' })
+// これから先の、この会話の読みを全部断る（一覧に載っていても読めない）。1 回だけの断りだと、一覧を読み直したあとの聞き直しで戻る（L-194）。
+export const notFoundForever: Handler = (_body, signal) => {
+  world?.when(/^GET \/api\/workspaces\/3\/conversations\/7\/messages/, notFound404)
+  return notFound404(undefined, signal)
+}
 export const channelDeleted410: Handler = () => json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
 export const unauthenticated401: Handler = () => json(401, { code: 'unauthenticated', message: 'ログインしてください' })
 export const userChanged409: Handler = () => json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。' })

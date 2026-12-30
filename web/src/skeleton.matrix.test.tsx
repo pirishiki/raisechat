@@ -147,7 +147,7 @@ function fetchCalls(re: RegExp): number {
   return vi.mocked(globalThis.fetch).mock.calls.filter(([input]) => re.test(String(input))).length
 }
 
-function answer(out: Out, ok: () => Response): Response | Promise<Response> {
+function answer(out: Out, ok: () => Response, thread: boolean): Response | Promise<Response> {
   switch (out) {
     case 'ok':
       return ok()
@@ -164,7 +164,8 @@ function answer(out: Out, ok: () => Response): Response | Promise<Response> {
     case '500':
       return json(500, { code: 'internal', message: 'x' })
     case '404':
-      return json(404, { code: 'not_found', message: '見つかりません' })
+      // スレッドの列は、会話は読めて、親のメッセージがない（L-194）。
+      return thread ? json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' }) : json(404, { code: 'not_found', message: '見つかりません' })
     case '410':
       return json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
     case 'kicked':
@@ -187,7 +188,7 @@ function script(mw: MobileWorld, key: string, ok: () => Response, steps: { gate?
     if (step.gate !== undefined) {
       await step.gate.promise
     }
-    return answer(step.out, ok)
+    return answer(step.out, ok, key.endsWith('/replies'))
   }
   return { calls: () => n }
 }
@@ -1173,12 +1174,13 @@ function jumpDefs(d: Driver, defs: Defs): void {
     expect(document.activeElement).toBe(highlightedRow())
     expect(document.activeElement).not.toBe(document.body)
   })
-  def(RH, C3, '仮の行と薄いメッセージを消して「見つかりません」などの文', async () => {
+  def(RH, C3, '仮の行を消して「見つかりません」などの文。送れなかった文は隠さない（Q-836。会話の列は薄いメッセージのまま、スレッドの列は知らせの枠へ）', async () => {
     const c = await openC(jd, 'failed', '404')
     c.gates[1].open()
     await screen.findByText(d.notFoundText)
     await expectNoSkeleton()
-    expect(thinItems()).toHaveLength(0)
+    expect(document.body.textContent).toContain('送る文です')
+    expect(thinItems()).toHaveLength(d.kind === 'thread' ? 0 : 1)
   })
   // Q-240：途中へ移る読み込みの間に、自分の送信が送れた。
   def(RH, C8, '薄いメッセージを消し、移る先のまわりを出さず、仮の行のまま最新 50 件を読み直す（Q-240。間に文をはさまない）', async () => {
