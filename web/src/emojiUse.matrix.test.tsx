@@ -166,7 +166,7 @@ describe('2.4 「—」のマス', () => {
     expect(DASH.every((d) => d.reason !== '')).toBe(true)
   })
 
-  it('2.4 断られた・書き換えられない × P2 入力欄（—）：窓を開いたまま「送信」を押すと窓が閉じ、送っている間はボタンが押せない', async () => {
+  it('2.4 断られた・書き換えられない × P2 入力欄（—）：窓を開いたまま「送信」を押すと窓が閉じる。送っている間も、開き直して次の文に入れられる（L-204）', async () => {
     const user = userEvent.setup()
     const w = await open()
     const g = gate()
@@ -176,12 +176,14 @@ describe('2.4 「—」のマス', () => {
     await findPicker()
     await user.click(screen.getByRole('button', { name: '送信' }))
     await waitFor(() => expect(queryPicker()).toBeNull())
-    await user.click(composerEmoji())
-    await settle()
-    expect(queryPicker()).toBeNull()
     expect(recent()).toEqual([])
+    await user.click(composerEmoji())
+    await pick(user, '😀')
+    expect(composer()).toHaveValue('😀')
     g.open()
     await settle()
+    // 前の文が届いても、入れた絵文字は残る。
+    expect(composer()).toHaveValue('😀')
   })
 })
 

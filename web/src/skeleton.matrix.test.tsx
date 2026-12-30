@@ -1846,7 +1846,7 @@ describe('4.8 仮の行の表：足した出来事：DM の相手がいなくな
     await expectSkeleton('conversation')
   })
 
-  it('読み込み中で、薄いメッセージがある：仮の行のまま。薄いメッセージの文は、書いていた文として出る（F-12）', async () => {
+  it('読み込み中で、薄いメッセージがある：仮の行のまま。送れなかったメッセージがあると知らせる（F-12・L-204）', async () => {
     const c = await openF(convDriver, [N('network'), H('ok')], { ...dmPath, send: 'network' })
     await typeAndSend(c, '送る文です')
     await screen.findByRole('listitem', { name: '送れなかったメッセージ' })
@@ -1856,7 +1856,8 @@ describe('4.8 仮の行の表：足した出来事：DM の相手がいなくな
     await screen.findByText('この人はワークスペースにいません')
     expect(screen.queryByRole('textbox', { name: convDriver.boxName })).toBeNull()
     await expectSkeleton('conversation')
-    expect(await screen.findByRole('textbox', { name: '書きかけの文' })).toHaveValue('送る文です')
+    // 文は薄いメッセージにある（読めると、一覧に出る）。
+    expect(await screen.findByText('送れなかったメッセージがあります。')).toBeInTheDocument()
   })
 })
 

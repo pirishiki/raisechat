@@ -2197,7 +2197,7 @@ describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に�
     'channels/MembersDialog.tsx': 1,
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
-    'messages/MessagePane.tsx': 14, // 編集の保存の理由は、下書きに覚える文字のまま（上の NO_SECOND）。編集の欄・知らせの枠・読めない列の 2 か所に出す
+    'messages/MessagePane.tsx': 17, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の NO_SECOND）。編集の欄・知らせの枠・読めない列の 2 か所に出す
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
     'pages/WorkspacePage.tsx': 5,

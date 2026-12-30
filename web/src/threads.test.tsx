@@ -124,6 +124,10 @@ const REPLIES_2 = 'GET /api/workspaces/3/conversations/7/messages/2/replies'
 const KEY_FORMAT = /^[A-Za-z0-9_-]{16,64}$/
 const BUSY_EDIT = '編集中の文があります。保存するかキャンセルしてから、ほかのメッセージを直してください。'
 
+// 断られた返信を、「入力欄に戻す」で戻す（L-204）。
+const putBack = async (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(await within(threadColumn()).findByRole('button', { name: '入力欄に戻す' }))
+
 let scrollIntoView = vi.fn()
 
 beforeEach(() => {
@@ -611,7 +615,7 @@ describe('SND：返信を送る', () => {
     expect(first?.parent_id).toBe(2)
   })
 
-  it('SND-2 返事を待つ間：スレッドの列の中に薄い「送信中のメッセージ」と「送っています…」。入力欄は空で書き換えられず、「送信」は押せない。本流には薄いメッセージは出ない', async () => {
+  it('SND-2 返事を待つ間：スレッドの列の中に薄い「送信中のメッセージ」と「送っています…」。入力欄は空になり、続きを書ける（空の間は「送信」を押せない）。本流には薄いメッセージは出ない', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     const g = gate()
@@ -623,7 +627,7 @@ describe('SND：返信を送る', () => {
     expect(within(thin).getByText('ゆっくり')).toBeInTheDocument()
     expect(within(thin).getByRole('status')).toHaveTextContent(T.SENDING)
     expect(box).toHaveValue('')
-    expect(box).toHaveAttribute('readonly')
+    expect(box).not.toHaveAttribute('readonly')
     expect(replySendButton()).toBeDisabled()
     expect(screen.getAllByRole('listitem', { name: THIN_NAME })).toHaveLength(1)
     g.open()
@@ -710,7 +714,7 @@ describe('SND：返信を送る', () => {
     expect(w.posts()[0]?.body).toBe('1 行目\n2 行目')
   })
 
-  it('SND-7 4,001 文字：入力欄の下に「メッセージは 4,000 文字までにしてください」。文は入力欄に戻り、薄いメッセージは残らない', async () => {
+  it('SND-7 4,001 文字：薄いメッセージの下に「メッセージは 4,000 文字までにしてください」。「入力欄に戻す」で戻せる', async () => {
     const user = userEvent.setup()
     await open({ messages: trange(1, 3) })
     await openOf(user)
@@ -720,7 +724,9 @@ describe('SND：返信を送る', () => {
     await user.click(replySendButton())
 
     expect(await within(threadColumn()).findByText('メッセージは 4,000 文字までにしてください')).toBeInTheDocument()
-    await waitFor(() => expect(box).toHaveValue(long))
+    expect(box).toHaveValue('')
+    await putBack(user)
+    expect(box).toHaveValue(long)
     expect(queryThinInThread()).toBeNull()
     expect(box).not.toHaveAttribute('readonly')
   })
@@ -743,7 +749,7 @@ describe('SND：返信を送る', () => {
   it.each<[string, ReturnType<typeof makeThreadWorld>['overrides'][string]]>([
     ['届かない（fetch が失敗）', networkDown],
     ['サーバーの中の失敗（500）', server500],
-  ])('SND-9 %s → 薄いメッセージが残り、「送れませんでした」「もう一度送る」「取り消す」と、入力欄の下の知らせ。入力欄は書き換えられない', async (_name, failure) => {
+  ])('SND-9 %s → 薄いメッセージが残り、「送れませんでした」「もう一度送る」「取り消す」と、入力欄の下の知らせ。入力欄には次の文を書ける', async (_name, failure) => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     w.on(POST_KEY, failure)
@@ -757,7 +763,7 @@ describe('SND：返信を送る', () => {
     expect(within(thin).getByRole('alert')).toHaveTextContent(T.FAILED)
     expect(within(thin).getByRole('button', { name: 'もう一度送る' })).toBeInTheDocument()
     expect(within(thin).getByRole('button', { name: '取り消す' })).toBeInTheDocument()
-    expect(box).toHaveAttribute('readonly')
+    expect(box).not.toHaveAttribute('readonly')
     expect(box).toHaveValue('')
     expect(within(col).getByText(T.FAILED_NOTICE).closest('[role="status"]')).not.toBeNull()
   })
@@ -844,7 +850,7 @@ describe('SND：返信を送る', () => {
       'メッセージは 4,000 文字までにしてください',
     ],
     ['409 client_key_mismatch（合言葉が合わない）', () => json(409, { code: 'client_key_mismatch', message: '合言葉が合いません' }), T.MISMATCH],
-  ])('SND-13 直さないと送れない断り：%s → 薄いメッセージが消え、文が入力欄に戻って理由が出る。別の合言葉で送り直せる', async (_name, rejection, reason) => {
+  ])('SND-13 直さないと送れない断り：%s → 薄いメッセージに残る。「入力欄に戻す」で戻すと理由も出る。別の合言葉で送れる', async (_name, rejection, reason) => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     let n = 0
@@ -852,8 +858,9 @@ describe('SND：返信を送る', () => {
     await openOf(user)
     const box = await sendReply(user, 'なおす前の文')
 
+    await putBack(user)
     expect(await within(threadColumn()).findByText(reason)).toBeInTheDocument()
-    await waitFor(() => expect(box).toHaveValue('なおす前の文'))
+    expect(box).toHaveValue('なおす前の文')
     expect(queryThinInThread()).toBeNull()
     expect(within(threadColumn()).queryByRole('button', { name: 'もう一度送る' })).not.toBeInTheDocument()
     expect(box).not.toHaveAttribute('readonly')
@@ -920,7 +927,7 @@ describe('REJ：親が見つからない・消えた・返信だった（F-14「
     expect(screen.getByRole('button', { name: '閉じる' })).toBeInTheDocument()
   })
 
-  it('REJ-4 送ったとき parent_is_reply で断られる（画面を通さない返信）：薄いメッセージは残らず、文は入力欄に戻る。列は壊れない', async () => {
+  it('REJ-4 送ったとき parent_is_reply で断られる（画面を通さない返信）：薄いメッセージに残り、入力欄に戻せる。列は壊れない', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     let n = 0
@@ -928,7 +935,8 @@ describe('REJ：親が見つからない・消えた・返信だった（F-14「
     await openOf(user)
     const box = await sendReply(user, '返信への返信')
 
-    await waitFor(() => expect(box).toHaveValue('返信への返信'))
+    await putBack(user)
+    expect(box).toHaveValue('返信への返信')
     expect(queryThinInThread()).toBeNull()
     expect(queryThreadColumn()).not.toBeNull()
   })

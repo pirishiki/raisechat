@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { reopenUser } from './lib/tabGuard.ts'
 import { announceLogout, receiveLogout } from './lib/tabMemory.ts'
-import { NOT_JOINED_MESSAGE, SENT_THEN_DELETED_MESSAGE, resetOutboxInFlight } from './messages/outbox.ts'
+import { resetOutboxInFlight } from './messages/outbox.ts'
+import { NOT_JOINED_MESSAGE, SENT_THEN_DELETED_MESSAGE } from './lib/sendReasons.ts'
 import { ch, connect, push, type Handler } from './test/editWorld.tsx'
 import { browserPush, json, renderApp } from './test/helpers.tsx'
 import { J, down, makeJumpWorld, mainIds, notFound404, queryMainButton, queryThreadButton, replyIds } from './test/jumpWorld.tsx'
@@ -281,8 +282,8 @@ async function runA(place: Place, change: Change, when: When) {
 
 type Refusal = 'B1' | 'B2' | 'B3' | 'B4' | 'B5'
 type Try = 'P1' | 'P2' | 'P3' | 'P4' | 'P5'
-// 結果：片づく（文も理由も残らない）・理由（文は戻らず、「届いたあとに削除されました」を覚える）・戻る（文が入力欄に戻り、理由を覚える）・残す（薄い文と合言葉が残る）。
-type Left = '片づく' | '理由' | '戻る' | '残す'
+// 結果：片づく（文も理由も残らない）・理由（文は戻らず、「届いたあとに削除されました」を覚える）・印（断られた印と理由が付いて、薄い文が残る。「入力欄に戻す」で戻せる。L-204）・残す（印なしで、薄い文と合言葉が残る）。
+type Left = '片づく' | '理由' | '印' | '残す'
 const REFUSALS: Record<Refusal, { status: number; code: string }> = {
   B1: { status: 403, code: 'not_joined' },
   B2: { status: 404, code: 'not_found' },
@@ -291,17 +292,23 @@ const REFUSALS: Record<Refusal, { status: number; code: string }> = {
   B5: { status: 409, code: 'user_changed' },
 }
 const TABLE_B: Record<Refusal, Record<Try, Left>> = {
-  B1: { P1: '片づく', P2: '戻る', P3: '理由', P4: '戻る', P5: '片づく' },
-  B2: { P1: '片づく', P2: '戻る', P3: '理由', P4: '戻る', P5: '片づく' },
-  B3: { P1: '戻る', P2: '戻る', P3: '戻る', P4: '戻る', P5: '戻る' },
+  B1: { P1: '片づく', P2: '印', P3: '理由', P4: '印', P5: '片づく' },
+  B2: { P1: '片づく', P2: '印', P3: '理由', P4: '印', P5: '片づく' },
+  B3: { P1: '印', P2: '印', P3: '印', P4: '印', P5: '印' },
   // P5：戻って開いた一覧に、届いた文が出るので、薄い文と入れかわる。
-  B4: { P1: '残す', P2: '残す', P3: '残す', P4: '戻る', P5: '片づく' },
+  B4: { P1: '残す', P2: '残す', P3: '残す', P4: '印', P5: '片づく' },
   // P5：戻って開いた一覧に、届いた文が出るので、薄い文と入れかわる。
-  B5: { P1: '残す', P2: '残す', P3: '残す', P4: '戻る', P5: '片づく' },
+  B5: { P1: '残す', P2: '残す', P3: '残す', P4: '印', P5: '片づく' },
 }
 
 const NOT_FOUND = 'この会話は見つかりません。送れませんでした。'
 const resendButton = (place: Place) => scope(place).findByRole('button', { name: 'もう一度送る' })
+// 断られた文を、「入力欄に戻す」で戻す（L-204）。
+async function putBack(place: Place, user: World['user']) {
+  await user.click(await scope(place).findByRole('button', { name: '入力欄に戻す' }))
+  await settle(50)
+  expect(await box(place)).toHaveValue(TEXT)
+}
 
 // サーバーの断り。届いた送信なら、入っていない・見つからないの断りに「届いている」「消されている」の印が付く（K2）。
 // out：本当に出て行ったあとの一覧にする（決めないときは、断りのあとすぐ入り直していて、一覧では入っている）。
@@ -368,7 +375,7 @@ async function runB(place: Place, kind: Refusal, tryKind: Try) {
   await settle(400)
   const draft = readMessageDraft(1, draftPlace(place))
   const got: Left =
-    draft.pending !== null ? '残す' : draft.body === TEXT ? '戻る' : draft.returnedError === SENT_THEN_DELETED_MESSAGE ? '理由' : '片づく'
+    draft.pending !== null ? (draft.pending.refused === undefined ? '残す' : '印') : draft.returnedError === SENT_THEN_DELETED_MESSAGE ? '理由' : '片づく'
   expect(got).toBe(TABLE_B[kind][tryKind])
   // 覚えだけでなく、画面もそうなっているか。
   const thin = within(document.body).queryByRole('listitem', { name: THIN_NAME })
@@ -379,11 +386,11 @@ async function runB(place: Place, kind: Refusal, tryKind: Try) {
     expect(await box(place)).toHaveValue('')
     return
   }
-  expect(thin).toBeNull()
-  if (got === '戻る') {
-    expect(draft.returnedError ?? '').not.toBe('')
+  if (got === '印') {
+    expect(draft.body).toBe('')
     if (kind === 'B1') {
-      // 入っていない間は入力欄がない。入り直すと、文が入力欄に戻っている。
+      // 入っていない間は入力欄がない。入り直すと、「入力欄に戻す」が押せる。
+      expect(draft.pending?.refused?.reason).toBe(NOT_JOINED_MESSAGE)
       expect(screen.getAllByRole('button', { name: J.JOIN }).length).toBeGreaterThan(0)
       Object.assign(s.w.base.channels.find((c) => c.id === 7) as object, { joined: true })
       push({ type: 'channels', workspace_id: 3 })
@@ -393,13 +400,15 @@ async function runB(place: Place, kind: Refusal, tryKind: Try) {
       // 会話ごと見えなくなった。文は知らせの枠に出る。
       expect(shownAnywhere()).toBe(1)
     } else {
-      expect(await box(place)).toHaveValue(TEXT)
-    }
-    if (kind === 'B4' || kind === 'B5') {
-      expect(scope(place).getByText(draft.returnedError as string)).toBeInTheDocument()
+      // ログイン切れ・人ちがいも、同じ人がログインしていると確かめ直した時に、理由は消えている（Q-884）。
+      expect(thin).not.toBeNull()
+      expect(scope(place).queryAllByText(/送れませんでした./)).toHaveLength(0)
+      expect(await resendButton(place)).toBeInTheDocument()
+      await putBack(place, s.user)
     }
     return
   }
+  expect(thin).toBeNull()
   if (got === '理由') {
     expect(shownAnywhere()).toBe(0)
     if (kind === 'B2') {
@@ -674,7 +683,7 @@ describe('行ごとの場面', () => {
     await expectSameAsServer(s, place)
   })
 
-  it('断りに「届いている」の印がない（前の版のサーバー）：今までどおり、文を戻して理由を出す：/O1', async () => {
+  it('断りに「届いている」の印がない（前の版のサーバー）：断られた文として残し、理由を出す：/O1', async () => {
     const s = world('m')
     s.w.base.on(POST, (body) => {
       s.store(body)
@@ -685,7 +694,7 @@ describe('行ごとの場面', () => {
     s.w.base.on(POST, () => refuse(s, 'B1', { mark: false, out: true }))
     await s.user.click(await resendButton('m'))
     await settle(300)
-    expect(readMessageDraft(1, 7)).toMatchObject({ body: TEXT, pending: null, returnedError: NOT_JOINED_MESSAGE })
+    expect(readMessageDraft(1, 7)).toMatchObject({ body: '', pending: { body: TEXT, refused: { canResend: true, reason: NOT_JOINED_MESSAGE } } })
   })
 
   it.each([
@@ -712,7 +721,11 @@ describe('行ごとの場面', () => {
     return s
   }
   const channel = (s: World) => s.w.base.channels.find((c) => c.id === 7) as { joined: boolean }
-  const reasonOf = (place: Place) => readMessageDraft(1, draftPlace(place)).returnedError
+  // 覚えてある理由（入力欄のものか、薄い文の印のもの）。
+  const reasonOf = (place: Place) => {
+    const draft = readMessageDraft(1, draftPlace(place))
+    return draft.returnedError ?? draft.pending?.refused?.reason
+  }
 
   it.each([
     ['m', 'J1'],
@@ -722,9 +735,9 @@ describe('行ごとの場面', () => {
     await open(place)
     await send(place, s.user)
     await settle(400)
-    expect(await box(place)).toHaveValue(TEXT)
     expect(scope(place).queryByText(NOT_JOINED_MESSAGE)).toBeNull()
     expect(reasonOf(place)).toBeUndefined()
+    await putBack(place, s.user)
   })
 
   it('断られたあと、読み直した一覧でも入っていない：理由は残る：/J3', async () => {
@@ -739,9 +752,9 @@ describe('行ごとの場面', () => {
     channel(s).joined = true
     push({ type: 'channels', workspace_id: 3 })
     await settle(400)
-    expect(await findMainBox()).toHaveValue(TEXT)
     expect(screen.queryByText(NOT_JOINED_MESSAGE)).toBeNull()
     expect(reasonOf('m')).toBeUndefined()
+    await putBack('m', s.user)
   })
 
   it.each([
@@ -780,8 +793,8 @@ describe('行ごとの場面', () => {
     s.w.base.msgs.pop()
     await s.release(() => refuse(s, 'B1'))
     await back('m')
-    expect(await findMainBox()).toHaveValue(TEXT)
     expect(screen.queryByText(NOT_JOINED_MESSAGE)).toBeNull()
+    await putBack('m', s.user)
   })
 
   it('一覧の読み直しが 1 回失敗し、次に読めた：読めた時に理由を消す：/J6', async () => {
@@ -795,8 +808,8 @@ describe('行ごとの場面', () => {
     cut = false
     push({ type: 'channels', workspace_id: 3 })
     await settle(400)
-    expect(await findMainBox()).toHaveValue(TEXT)
     expect(screen.queryByText(NOT_JOINED_MESSAGE)).toBeNull()
+    await putBack('m', s.user)
   })
 
   it('入っていないチャンネルの理由・ほかの理由は、一覧を読めても消さない：/J7', async () => {
@@ -825,9 +838,9 @@ describe('行ごとの場面', () => {
     await settle(400)
     await s.user.click(await screen.findByRole('button', { name: J.JOIN }))
     await settle(400)
-    expect(await findMainBox()).toHaveValue(TEXT)
     expect(screen.queryByText(NOT_JOINED_MESSAGE)).toBeNull()
     expect(reasonOf('m')).toBeUndefined()
+    await putBack('m', s.user)
   })
 
   // 非公開チャンネルを外された・ワークスペースをやめたときの理由も、同じ形で残る。
@@ -840,9 +853,9 @@ describe('行ごとの場面', () => {
     await open(place)
     await send(place, s.user)
     await settle(400)
-    expect(await box(place)).toHaveValue(TEXT)
-    expect(scope(place).queryByText(/送れませんでした/)).toBeNull()
+    expect(scope(place).queryByText(NOT_FOUND)).toBeNull()
     expect(reasonOf(place)).toBeUndefined()
+    await putBack(place, s.user)
   })
 
   // 届いたが返事がなく、「送れませんでした」が出ている。
@@ -1028,8 +1041,8 @@ describe('行ごとの場面', () => {
     expect(readMessageDraft(1, draftPlace('t'))).toMatchObject({ body: '', pending: null })
     expect(shownAnywhere()).toBe(0)
     expect(screen.queryByText(/送れませんでした/)).toBeNull()
-    // 書く場所がもうないので、「届いたあとに削除されました」も出さない。
-    expect(screen.queryByText(SENT_THEN_DELETED_MESSAGE)).toBeNull()
+    // 書く場所がもうなくても、文がどうなったかは「閉じる」つきで出す（L-204 の K16）。
+    expect(screen.queryAllByText(SENT_THEN_DELETED_MESSAGE)).toHaveLength(what === '「送れた」の返事' ? 0 : 1)
   })
 
   it.each([
@@ -1116,7 +1129,7 @@ describe('行ごとの場面', () => {
   it.each([
     ['m', 'O39'],
     ['t', 'O40'],
-  ] as const)('%s：届いていない文の送り直しが「データが大きすぎる」（413）と断られる：直せるように入力欄へ戻す：/%s', async (place, _row) => {
+  ] as const)('%s：届いていない文の送り直しが「データが大きすぎる」（413）と断られる：直せるように、入力欄へ戻せる：/%s', async (place, _row) => {
     const s = world(place)
     s.w.base.on(POST, () => Promise.reject(new TypeError('Failed to fetch')))
     await open(place)
@@ -1125,7 +1138,8 @@ describe('行ごとの場面', () => {
     s.w.base.on(POST, () => json(413, { code: 'bad_request', message: '入力が長すぎます' }))
     await s.user.click(await resendButton(place))
     await settle(300)
-    expect(await box(place)).toHaveValue(TEXT)
+    expect(scope(place).queryByRole('button', { name: 'もう一度送る' })).toBeNull()
+    await putBack(place, s.user)
     expect(scope(place).getByText(/メッセージのデータが大きすぎます/)).toBeInTheDocument()
     expect(scope(place).queryByRole('listitem', { name: THIN_NAME })).toBeNull()
     expect(readMessageDraft(1, draftPlace(place)).pending).toBeNull()

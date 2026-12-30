@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, loggedIn, renderApp, stubServer, type Handlers } from './test/helpers.tsx'
@@ -59,9 +59,9 @@ describe('送られた内容を、サーバーが読めなかったとき', () =
     await user.type(box, 'こんにちは')
     await user.click(screen.getByRole('button', { name: '送信' }))
 
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした。送られた内容に、読めない文字が入っています')
-    // 直さないと送れない断りなので、文は入力欄に戻る。
-    await waitFor(() => expect(box).toHaveValue('こんにちは'))
+    expect(box).toHaveValue('こんにちは')
   })
 
   it('413 のときは、データが大きすぎることを出す。文は残る', async () => {
@@ -73,8 +73,8 @@ describe('送られた内容を、サーバーが読めなかったとき', () =
     await user.type(box, 'こんにちは')
     await user.click(screen.getByRole('button', { name: '送信' }))
 
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('メッセージのデータが大きすぎます。絵文字や記号を減らしてください')
-    // 直さないと送れない断りなので、文は入力欄に戻る。
-    await waitFor(() => expect(box).toHaveValue('こんにちは'))
+    expect(box).toHaveValue('こんにちは')
   })
 })

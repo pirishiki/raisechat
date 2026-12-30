@@ -99,9 +99,16 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
   const failedItem = () => within(threadColumn()).queryByRole('button', { name: 'もう一度送る' })
   // 入力欄のない列で、読める形で出ている文。
   const readable = () => within(threadColumn()).queryAllByRole<HTMLTextAreaElement>('textbox', { name: '書いていた文' }).map((t) => t.value)
+  // 断られた・届かなかった、薄いメッセージの本文とボタン（L-204）。
+  const thin = () => within(threadColumn()).queryByRole('listitem', { name: '送れなかったメッセージ' })
+  const thinButtons = () => [...(thin()?.querySelectorAll('.msg-failed button') ?? [])].map((b) => b.textContent)
+  const expectThin = (...buttons: string[]) => {
+    expect(within(thin() as HTMLElement).queryAllByText(TEXT)).toHaveLength(1)
+    expect(thinButtons()).toEqual(buttons)
+  }
 
-  // 送れなかった理由（赤い文）。
-  const reasons = () => [...threadColumn().querySelectorAll('.field-error')].map((e) => e.textContent)
+  // 送れなかった理由（赤い文。いつも出る「送れませんでした」は除く）。
+  const reasons = () => [...threadColumn().querySelectorAll('.field-error')].map((e) => e.textContent).filter((t) => t !== '送れませんでした')
 
   type G = 'G0' | 'G1' | 'G2' | 'G3' | 'G4'
   // 返信を送って返事を待っている間に、列が替わる所まで。一覧の返事は待たせておく。
@@ -382,20 +389,22 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     const { post, list } = await sending(g)
     await release(() => post.go())
     expect(lost()).toEqual([])
-    expect(readable()).toEqual([TEXT])
+    expect(readable()).toEqual([])
+    expectThin(...(g === 'G1' ? ['もう一度送る', '本文をコピー', '取り消す'] : ['本文をコピー', '取り消す']))
     expect(reasons()).toEqual([g === 'G1' ? 'この会話は見つかりません。送れませんでした。' : 'このチャンネルは削除されました。送れませんでした。'])
     await release(list)
     await later(300)
     expect(queryThreadColumn()).toBeNull()
     expect(readonlyTexts()).toContain(TEXT)
   })
-  it('会話が見つからない：入力欄に戻り、読み直しが済んでも残る /R3/G0', async () => {
+  it('会話が見つからない：薄いメッセージに残り、読み直しが済んでも残る /R3/G0', async () => {
     const { post, read } = await sending('G0')
     await release(() => post.go(notFound))
-    expect(threadBox().value).toBe(TEXT)
+    expectThin('もう一度送る', '入力欄に戻す', '取り消す')
     await release(() => read())
     await later(300)
-    expect(threadBox().value).toBe(TEXT)
+    expectThin('もう一度送る', '入力欄に戻す', '取り消す')
+    expect(threadBox().value).toBe('')
     expect(lost()).toEqual([])
   })
   it.each(['G2', 'G3'] as const)('会話が見つからない：枠へ移り、一覧を読み直す /R3/%s', async (g) => {
@@ -407,11 +416,11 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
   })
 
   const refused: Answer = () => json(422, { code: 'validation', message: '入力を確かめてください', fields: { body: 'ほかの断り' } })
-  it.each(['G0', 'G1', 'G4'] as const)('ほかの断り：文と理由が読め、読み直せた時は入力欄に出る /R4/%s', async (g) => {
+  it.each(['G0', 'G1', 'G4'] as const)('ほかの断り：文と理由が読め、読み直せた時は入力欄に戻せる /R4/%s', async (g) => {
     const { x, post, list, read } = await sending(g)
     await release(() => post.go(refused))
     expect(lost()).toEqual([])
-    expect(g === 'G0' ? [threadBox().value] : readable()).toEqual([TEXT])
+    expectThin(g === 'G0' ? '入力欄に戻す' : '本文をコピー', '取り消す')
     expect(inColumn('ほかの断り')).not.toBeNull()
     if (g === 'G4') {
       return
@@ -419,6 +428,7 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     x.rejoin()
     await release(list, () => read())
     await later(300)
+    await click(within(threadColumn()).getByRole('button', { name: '入力欄に戻す' }))
     expect(threadBox().value).toBe(TEXT)
     expect(inColumn('ほかの断り')).not.toBeNull()
   })
@@ -439,26 +449,25 @@ describe('表 7 送っている途中に列が替わった × 送信の結果', 
     nothingLeft()
   })
 
-  it.each(['G0', 'G1', 'G3', 'G4'] as const)('「もう一度送る」の答えが「届いていて、もう消されていた」：文は戻さず、理由だけが出る（親が消えた列では、理由も出さない） /R8/%s', async (g) => {
+  it.each(['G0', 'G1', 'G3', 'G4'] as const)('「もう一度送る」の答えが「届いていて、もう消されていた」：文は戻さず、理由だけが出る（親が消えた列でも。L-204 の K16） /R8/%s', async (g) => {
     const { post } = await sending(g, true)
     await release(() => post.go(() => json(409, { code: 'message_deleted', message: 'このメッセージは削除されました。' })))
     expect(pendingItem()).toBeNull()
     expect(failedItem()).toBeNull()
-    // 親が消えた列には、書く場所がもうないので出さない（docs/matrix-late-answers.md の O29）。
-    expect(reasons()).toHaveLength(g === 'G3' ? 0 : 1)
+    expect(reasons()).toHaveLength(1)
     nothingLeft()
   })
 
   // ---- 送れなかったあとに、押す ----
-  it.each(['G0', 'G1', 'G4'] as const)('「もう一度送る」を押して、会話が見つからない・削除された：文が読める。理由は、読めない列の間だけ出る /R6/%s', async (g) => {
+  it.each(['G0', 'G1', 'G4'] as const)('「もう一度送る」を押して、会話が見つからない・削除された：断られた文として残る。理由は、読めない列の間だけ出る /R6/%s', async (g) => {
     const { x, post } = await sending(g)
     await release(() => post.go(offline))
     if (g === 'G0') {
       x.s.access = 'left'
     }
     await click(failedItem() as HTMLElement)
-    expect(failedItem()).toBeNull()
-    expect(g === 'G0' ? [threadBox().value] : readable()).toEqual([TEXT])
+    expectThin(...(g === 'G4' ? [] : ['もう一度送る']), g === 'G0' ? '入力欄に戻す' : '本文をコピー', '取り消す')
+    expect(readable()).toEqual([])
     expect(lost()).toEqual([])
     // G0 では、一覧が「まだ入っている」と答えたので、「見つかりません」の理由は消える（L-140）。
     expect(reasons()).toHaveLength(g === 'G0' ? 0 : 1)
@@ -688,9 +697,12 @@ describe('表 10 本流の列 × 残っている書きかけ', () => {
     })
     await release(() => post?.go(answer))
     expect(screen.queryByLabelText('送信中のメッセージ')).toBeNull()
-    expect(box('書いていた文')?.value).toBe(MAIN_TEXT)
-    expect([...document.querySelectorAll('.field-error')].map((e) => e.textContent)).toEqual([reason])
-    expect(mainDraft().body).toBe(MAIN_TEXT)
+    const thin = screen.getByRole('listitem', { name: '送れなかったメッセージ' })
+    expect(within(thin).getByText(MAIN_TEXT)).toBeInTheDocument()
+    expect(within(thin).getByRole('button', { name: '本文をコピー' })).toBeInTheDocument()
+    expect([...document.querySelectorAll('.field-error')].map((e) => e.textContent)).toEqual(['送れませんでした', reason])
+    expect(mainDraft().body).toBe('')
+    expect(mainDraft().pending?.body).toBe(MAIN_TEXT)
   })
 })
 

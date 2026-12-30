@@ -5,6 +5,8 @@ import { setMovePerson } from '../lib/moveOrder.ts'
 import { setEmojiUser } from '../lib/emojiMemory.ts'
 import { clearInviteExpired } from '../lib/invite.ts'
 import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
+import { forgetReasonsEverywhere } from '../lib/messageDrafts.ts'
+import { LOGIN_REASONS } from '../lib/sendReasons.ts'
 import { markLoggingOut, reopenUser } from '../lib/tabGuard.ts'
 import { consumeLogoutMark, receiveLogout, sweepLogoutMarks, userIdFromLogoutMark } from '../lib/tabMemory.ts'
 import { AuthContext, type AuthContextValue, type AuthState, type RecheckResult } from './context.ts'
@@ -18,10 +20,13 @@ function sameUser(a: User, b: User): boolean {
 //      このタブで、そのログアウトより前に書いた分を消す（あとに書いた分は残す。Q-73）。
 //   ② このページで、この人の分を書かせない印（ログアウトで付けた）を外す。画面の最初の計算で書けるように、
 //      画面を出す前（setState の前）に外す。
+//   ③ 「ログインが切れていたため…」「別の人がログインしていたため…」の、送れなかった理由を消す（もう当てはまらない。文とボタンは残す。
+//      Q-884）。書かせない印を外したあとでないと、書けない。
 // ① で消したら true（出ている画面は、消す前の中身を手元に持っているので、作り直しが要る）。
 function acceptUser(userId: number): boolean {
   const wiped = consumeLogoutMark(userId)
   reopenUser(userId)
+  forgetReasonsEverywhere(userId, LOGIN_REASONS)
   return wiped
 }
 

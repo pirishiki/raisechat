@@ -833,7 +833,7 @@ describe('送っている間・送れなかったとき（F-16「送っている
     expect(await findBox()).toHaveValue('')
   })
 
-  it('[G4] 使えなくなった添付で断られたとき：文と添付が入力欄に戻り、使えなかった見本に「使えなくなりました」、入力欄の下に「送れなかった添付があります。…」が出る。薄いメッセージは消える', async () => {
+  it('[G4] 使えなくなった添付で断られたとき：薄いメッセージに残る。「入力欄に戻す」で文と添付が入力欄に戻り、使えなかった見本に「使えなくなりました」、入力欄の下に「送れなかった添付があります。…」が出る。薄いメッセージは消える', async () => {
     const user = userEvent.setup()
     const aw = await open()
     await user.type(await findBox(), '断られる文')
@@ -842,6 +842,7 @@ describe('送っている間・送れなかったとき（F-16「送っている
     aw.expire(bad.id)
     await user.click(sendButton())
 
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByText(T.GONE_NOTICE)).toBeInTheDocument()
     expect(screen.queryByRole('listitem', { name: /送信中のメッセージ|送れなかったメッセージ/ })).not.toBeInTheDocument()
     expect(await findBox()).toHaveValue('断られる文')

@@ -49,10 +49,11 @@ import {
   rememberWorkspaceName,
   workspacesWithKnownChannels,
 } from '../lib/leftDrafts.ts'
-import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft, type DraftPlace } from '../lib/messageDrafts.ts'
+import { clearMessageDraft, forgetReasons, hasReason, threadPlacesOf, type DraftPlace } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
+import { DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE } from '../lib/sendReasons.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
-import { channelReasonOf, DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { channelReasonOf, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -1674,7 +1675,7 @@ function WorkspaceView({
           // 届いた相手で、その場で開く（「見つかりません」にしない）。一覧が古いだけのときのために、1 回だけ読み直す。
           // 一覧に出ないので、「見つかりません」の理由は、一覧ではなくここで消す（L-140）。会話の列が出る前に消す。
           for (const place of reasonsBefore) {
-            forgetReturnReason(user.id, place)
+            forgetReasons(user.id, place, [NOT_FOUND_MESSAGE])
           }
           setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
           if (staleReloadedRef.current !== missingId) {
@@ -2456,19 +2457,12 @@ function WorkspaceView({
 
 // その会話（本流と、そのスレッドの全部）のうち、断られた理由として reasons のどれかを覚えている場所。
 function placesWithReason(userId: number, conversationId: number, reasons: readonly string[]): DraftPlace[] {
-  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) =>
-    reasons.includes(readMessageDraft(userId, place).returnedError ?? ''),
-  )
-}
-
-// 覚えてある、断られた理由を消す。戻ってきた文は残す。出している画面には、覚えが変わった知らせで伝わる。
-function forgetReturnReason(userId: number, place: DraftPlace): void {
-  writeMessageDraft(userId, place, { ...readMessageDraft(userId, place), returnedError: undefined })
+  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) => hasReason(userId, place, reasons))
 }
 
 function clearReturnReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
   for (const place of placesWithReason(userId, conversationId, reasons)) {
-    forgetReturnReason(userId, place)
+    forgetReasons(userId, place, reasons)
   }
 }
 

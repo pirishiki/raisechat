@@ -715,6 +715,15 @@ describe('表 3 閉じたスレッドの確かめの入口', () => {
       expect(within(threadColumn()).queryByText(TEXT)).not.toBeNull()
       return
     }
+    if (id === 'E8') {
+      // 断られた文は、薄いメッセージのまま戻る（L-204）。入力欄に戻せる。
+      await comeBack(x)
+      expect(lost()).toEqual([])
+      await openThread()
+      await click(button(threadColumn(), '入力欄に戻す'))
+      expect(threadBox().value).toBe(TEXT)
+      return
+    }
     await backInThread(x)
   })
 
@@ -828,12 +837,13 @@ describe('表 4 残っている物（線が切れている間に起きて、ス�
     expect(lost()).toEqual([{ text: '', files: [NAME] }])
   })
 
-  // 使えない添付で断られて、入力欄に戻った（添付だけ）。
+  // 使えない添付で断られて、「入力欄に戻す」で戻した（添付だけ）。
   const refused = (x: X) => async () => {
     await attach()
     x.s.refuseAttachments = true
     await click(button(threadColumn(), '送信'))
     x.s.refuseAttachments = false
+    await click(button(threadColumn(), '入力欄に戻す'))
     expect(previewNames(threadColumn())).toEqual([NAME])
   }
   it('断られて戻った添付だけ：残る /D3b/A5', async () => {
@@ -874,7 +884,7 @@ describe('表 4 残っている物（線が切れている間に起きて、ス�
   })
 
   it.each([
-    ['送信の答え（会話が読めない）で書きかけに戻り、入り直すと入力欄にある', 'A5'],
+    ['送信の答え（会話が読めない）で断られた文として残り、入り直すと入力欄に戻せる', 'A5'],
     ['送信の答え（parent_not_found）で枠へ移る', 'A4'],
   ])('送っている途中：%s /D5/%s', async (_name, a) => {
     const x = setup()
@@ -894,6 +904,7 @@ describe('表 4 残っている物（線が切れている間に起きて、ス�
       return
     }
     await reopen(x)
+    await click(button(threadColumn(), '入力欄に戻す'))
     expect(threadBox().value).toBe(TEXT)
   })
 
@@ -933,7 +944,7 @@ describe('表 4 残っている物（線が切れている間に起きて、ス�
     await comeBack(x)
     expect(lostTexts()).toEqual([EDIT])
   })
-  it('もう枠にある文：枠に足す。同じ文は 1 つ /D7/A4', async () => {
+  it('もう枠にある文：枠に足す。同じ文でも、書いた回数だけ足す（L-204 の K6） /D7/A4', async () => {
     const x = setup()
     // 手で打った、ない番号のスレッドは、読み込み中だけ文を書ける（J6）。書いて閉じる → 枠。これを 3 回。
     const writeAndClose = async (text: string) => {
@@ -946,8 +957,8 @@ describe('表 4 残っている物（線が切れている間に起きて、ス�
     await writeAndClose(TEXT)
     expect(lostTexts()).toEqual([TEXT])
     for (const [text, expected] of [
-      [TEXT, [TEXT]],
-      ['別の文', [TEXT, '別の文']],
+      [TEXT, [TEXT, TEXT]],
+      ['別の文', [TEXT, TEXT, '別の文']],
     ] as [string, string[]][]) {
       x.hold(replies(99))
       await browserPush('/w/3/c/7?thread=99')
