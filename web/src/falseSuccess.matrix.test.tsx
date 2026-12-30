@@ -67,6 +67,11 @@ const NOT_SERVER: [string, () => Response][] = [
   ['ただの文', () => reply(200, 'ok', 'text/plain')],
   ['Content-Type のない空', () => reply(200, null, null)],
   ['201 の HTML', () => reply(201, '<p>', 'text/html')],
+  // サーバーが使わない番号の成功。203 は「途中の仕組みが書きかえた」の意味。
+  ['202 の HTML', () => reply(202, '<p>', 'text/html')],
+  ['203 の HTML', () => reply(203, '<p>', 'text/html')],
+  ['205 の空', () => reply(205, null, null)],
+  ['206 の HTML', () => reply(206, '<p>', 'text/html')],
   ['途中で切れた HTML', () => cut('text/html')],
 ]
 
@@ -501,7 +506,7 @@ describe('境目：200 の Content-Type', () => {
   })
 
   it('似た名前は「届かない」 /T6', async () => {
-    for (const type of ['application/jsonp', 'application/json-seq', 'application/problem+json', 'text/html; x=application/json', 'imagex/png']) {
+    for (const type of ['application/jsonp', 'application/json-seq', 'application/problem+json', 'text/html; x=application/json', 'text/html; x=image/png', 'imagex/png']) {
       await expectBoth(type, 'network')
     }
   })

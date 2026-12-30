@@ -602,6 +602,26 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     expect(await screen.findByRole('button', { name: memberText(3) })).toBeInTheDocument()
   })
 
+  // 場面の一覧（docs/matrix-false-success.md）の V3 × N2。間の仕組みが、サーバーの代わりに HTML の 200 を返した。
+  it('「招待する」に HTML の 200 が返った → 「送れませんでした。…」。招待したとは出さず、「招待できる人」に残る /V3/N2', async () => {
+    const user = userEvent.setup()
+    const server = open('/w/3/c/9', privateWorld(), {
+      [INVITE(9)]: () => new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+    })
+
+    await user.click(await screen.findByRole('button', { name: memberText(2) }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/佐藤 三郎/)
+    await user.click(within(dialog).getByRole('button', { name: '招待する' }))
+
+    expect(await within(dialog).findByText('送れませんでした。通信を確かめて、もう一度押してください。')).toBeInTheDocument()
+    await settle()
+    expect(server.count(INVITE(9))).toBe(1)
+    expect(screen.queryByText(/を招待しました/)).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '招待する' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: memberText(2), hidden: true })).toBeInTheDocument()
+  })
+
   it('窓を開いている間に members の知らせ（ワークスペースからキックされた人がいる。Q-84）が届いたら、一覧を読み直す', async () => {
     const user = userEvent.setup()
     const world = privateWorld()

@@ -440,6 +440,7 @@ describe('確かめの呼び出しの形（Q-286）', () => {
 describe('失敗の文を替えたとき、「もう一度」のボタンが残る（Q-286）', () => {
   it.each([
     ['通信の失敗', (_s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => x.networkError(), T.UP_NETWORK],
+    ['サーバーのものでない 200（C-14）', (_s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => x.respond(200, 'HTML のつもり'), T.UP_NETWORK],
     ['サーバーの中の失敗（500）', (s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => s.failUpload(x, 500, 'internal', 'サーバーでエラーが起きました。'), T.UP_SERVER],
   ])('%s のあと not_found の 404 → 文は「使えなくなりました」に替わり、「もう一度」は残る。見本は保存済みの画像', async (_name, fail, failText) => {
     const { s, saved } = await withPickedA()
