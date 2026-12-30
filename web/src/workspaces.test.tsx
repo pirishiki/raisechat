@@ -24,7 +24,7 @@ import {
 const jiro = { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }
 const NEW_WORKSPACE = 'POST /api/workspaces'
 const KEY_FORMAT = /^[A-Za-z0-9_-]{16,64}$/
-const NETWORK_ALERT = '送れませんでした。通信を確かめて、もう一度「作る」を押してください。'
+const NETWORK_ALERT = '『開発チーム』を作れませんでした。通信を確かめて、もう一度試してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const NEED_LOGIN = 'ログインが必要です。ログインすると、元の画面に戻ります。'
 
@@ -597,7 +597,7 @@ describe('2 回押しと、やり直し（C-04）', () => {
     renderApp('/workspaces/new')
 
     const input = await createWorkspace(user, '開発チーム')
-    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)
     await user.clear(input)
     await user.type(input, ' 開発チーム ')
     await user.click(screen.getByRole('button', { name: '作る' }))
@@ -860,12 +860,13 @@ describe('送れなかったとき（C-07）', () => {
     [
       'サーバーの中の失敗（500）',
       () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。' }),
-      'サーバーでエラーが起きました。',
+      // 中の失敗は、サーバーの文ではなく、決まった文（L-191 の T6）。
+      '『開発チーム』を作れませんでした。少ししてから、もう一度試してください。',
     ],
     [
       'サーバーの中の失敗（500・message が空）',
       () => json(500, { code: 'internal', message: '' }),
-      '作れませんでした。少ししてから、もう一度試してください。',
+      '『開発チーム』を作れませんでした。少ししてから、もう一度試してください。',
     ],
   ] satisfies [string, Handler, string][])('%s ときは、知らせを出し、名前を残し、もう一度押せる。同じ合言葉で送る（場面 ⑯）', async (_name, failing, text) => {
     const user = userEvent.setup()
@@ -1133,7 +1134,7 @@ describe('レビューで見つかった形', () => {
     })
     renderApp('/workspaces/new')
     await createWorkspace(user, 'constructor')
-    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(await screen.findByRole('alert')).toHaveTextContent('『constructor』を作れませんでした。通信を確かめて、もう一度試してください。')
     cleanup()
 
     renderApp('/workspaces/new')
@@ -1581,7 +1582,7 @@ describe('作りかけを覚えられないとき（F-21）', () => {
       renderApp('/workspaces/new')
 
       await createWorkspace(user, '開発チーム')
-      expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+      expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_ALERT)
       await user.click(screen.getByRole('button', { name: '作る' }))
 
       await screen.findByRole('heading', { name: '# general' })

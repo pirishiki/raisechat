@@ -755,9 +755,9 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
   })
 
   it.each([
-    ['サーバーの中の失敗（500）', server500],
-    ['届かない（fetch が投げる）', networkDown],
-  ])('%s：窓の中に「削除できませんでした。…」を出し、窓は開いたまま。メッセージは残り、もう一度押せる', async (_name, failing) => {
+    ['サーバーの中の失敗（500）', server500, T.DELETE_FAILED],
+    ['届かない（fetch が投げる）', networkDown, T.DELETE_NETWORK],
+  ])('%s：窓の中に「メッセージを削除できませんでした。…」を出し、窓は開いたまま。メッセージは残り、もう一度押せる', async (_name, failing, text) => {
     const user = userEvent.setup()
     const w = await open()
     let attempt = 0
@@ -766,7 +766,7 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
     const dialog = await openConfirm(user, rowWith('本文2'))
     await user.click(within(dialog).getByRole('button', { name: '削除する' }))
 
-    expect(await within(dialog).findByText(T.DELETE_FAILED)).toBeInTheDocument()
+    expect(await within(dialog).findByText(text)).toBeInTheDocument()
     expect(screen.getByRole('alertdialog')).toBeInTheDocument()
     await expectSeqs([1, 2, 3])
     const again = within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' })
@@ -793,12 +793,12 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
       await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
     })
     // 20 秒の 1ms 前は、まだ失敗を出さない。
-    expect(within(dialog).queryByText(T.DELETE_FAILED)).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(T.DELETE_NETWORK)).not.toBeInTheDocument()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     // 20 秒ちょうどで失敗を出す（時計を戻す前に見る）。
-    expect(within(dialog).getByText(T.DELETE_FAILED)).toBeInTheDocument()
+    expect(within(dialog).getByText(T.DELETE_NETWORK)).toBeInTheDocument()
     clock.resume()
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }))
     await expectSeqs([1, 3])
@@ -843,7 +843,9 @@ describe('削除（F-13「削除の前」「削除のあと」・S-05「削除�
     w.removeChannel(8)
     await user.click(within(dialog).getByRole('button', { name: '削除する' }))
 
-    expect(await screen.findByText(/このチャンネルは削除されました|#random は削除されました/)).toBeInTheDocument()
+    expect(await screen.findByText('#random のメッセージを削除できませんでした。このチャンネルは削除されました')).toBeInTheDocument()
+    // 失敗の文（枠。L-191 の T1）のほかに、画面そのものも、削除された形に移っている。
+    expect(screen.getAllByText(/このチャンネルは削除されました|#random は削除されました/).filter((el) => el.closest('.away-notices') === null)).toHaveLength(1)
   })
 
   it('消えた行の次も前もないとき（1 件だけ）：0 件になるので、フォーカスは入力欄へ移る（ページの頭へ落とさない）', async () => {
@@ -969,7 +971,7 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     const dialog = await openConfirm(user, rowWith('本文2'))
 
     waiting.resolve(json(500, { code: 'internal', message: '' }))
-    expect(await within(dialog).findByText('削除できませんでした。少ししてから、もう一度試してください。')).toBeInTheDocument()
+    expect(await within(dialog).findByText(T.DELETE_FAILED)).toBeInTheDocument()
     expect(screen.queryByText(FAILED_AWAY)).not.toBeInTheDocument()
     const again = within(dialog).getByRole('button', { name: '削除する' })
     await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled', 'true'))
@@ -1015,7 +1017,7 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
     )
   })
 
-  it('同じメッセージがもう一度失敗したら、その知らせの文だけを差しかえる（並びは変えない。2 つに増やさない）', async () => {
+  it('同じメッセージがもう一度失敗したら、前の文を消し、新しい文を終わりに足す（2 つに増やさない。L-191 の T3。前は、その場で差しかえた）', async () => {
     const user = userEvent.setup()
     const { w, waiting } = await deleteThenGoBack(user)
     const second = pending()
@@ -1037,8 +1039,8 @@ describe('削除の返事を待つ間に、同じ会話のまま画面ごと移�
 
     await waitFor(() =>
       expect(awayNotices()).toEqual([
-        '#general のメッセージを削除できませんでした。新しい理由。',
         '#general のメッセージを削除できませんでした。2 つ目の理由。',
+        '#general のメッセージを削除できませんでした。新しい理由。',
       ]),
     )
   })

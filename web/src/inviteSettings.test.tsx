@@ -33,9 +33,9 @@ const TOKEN_2 = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210-_ZyXwV'
 const TOKEN_3 = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V'
 
 const CONFIRM_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
-const SEND_FAILED = '送れませんでした。通信を確かめて、もう一度押してください。'
+const SEND_FAILED = '招待リンク（…bCdE）を無効にできませんでした。通信を確かめて、もう一度試してください。'
 // 「新しいリンクを作る」だけは、近くの「無効にする」と取りちがえないように、押すボタンの名前を入れる（L-105）。
-const CREATE_SEND_FAILED = '送れませんでした。通信を確かめて、もう一度「新しいリンクを作る」を押してください。'
+const CREATE_SEND_FAILED = '招待リンクを作れませんでした。通信を確かめて、もう一度試してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const LIMIT_MESSAGE = '使えるリンクは 10 個までです。古いものを無効にしてください'
@@ -708,9 +708,9 @@ describe('ほかのタブで別の人がログインしていたとき（C-11）
   })
 
   it.each([
-    ['作る', async (user: User) => user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))],
-    ['無効にする', async (user: User) => pressRevoke(user, 0)],
-  ])('「%s」が断られたあと、誰がログインしているかを確かめられなかったときは、設計書の文を出す（場面 24）', async (_name, press) => {
+    ['作る', async (user: User) => user.click(screen.getByRole('button', { name: '新しいリンクを作る' })), '招待リンクを作れませんでした。'],
+    ['無効にする', async (user: User) => pressRevoke(user, 0), '招待リンク（…bCdE）を無効にできませんでした。'],
+  ])('「%s」が断られたあと、誰がログインしているかを確かめられなかったときは、設計書の文を出す（場面 24）', async (_name, press, head) => {
     const user = userEvent.setup()
     let meCalls = 0
     const { handlers } = inviteServer([stored(1, TOKEN_1)])
@@ -727,7 +727,7 @@ describe('ほかのタブで別の人がログインしていたとき（C-11）
 
     await press(user)
 
-    expect(await screen.findByText(USER_CHANGED_ALERT)).toBeInTheDocument()
+    expect(await screen.findByText(`${head}${USER_CHANGED_ALERT}`)).toBeInTheDocument()
     expect(linkValues()).toEqual([urlOf(TOKEN_1)])
   })
 })

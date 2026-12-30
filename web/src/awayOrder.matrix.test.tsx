@@ -57,7 +57,11 @@ describe('同じことを 2 回頼んだ', () => {
           await settleFor(40)
         }
         if (reason === null || (OUT.includes(op.name) && reason.endsWith(DONE))) await expectNoFrame()
-        else await expectTexts([r.text(reason)])
+        else if (op.name === 'ログアウト') {
+          // 移った先（会話の画面）にも「ログアウト」があるので、枠ではなく、そのボタンのそばに出る（L-191 の T9）。
+          await waitFor(() => expect([...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent)).toEqual([r.text(reason)]))
+          await expectNoFrame()
+        } else await expectTexts([r.text(reason)])
       }, 15000)
     }
   })
@@ -106,8 +110,9 @@ describe('そのほかの場面', () => {
       await act(async () => { me.resolve(json(500, { code: 'internal', message: '' })) })
       await expectNoFrame()
     }, 15000)
-  // 同じ鍵の失敗と、ほかの知らせが並んでいる時に「前に作ったものです」が返った：その場で差しかわる（いちばん下に足し直さない）。
-  it('ワークスペースを作る：失敗の下にほかの知らせがある時、「前に作ったもの」は同じ場所で差しかわる /K10a', async () => {
+  // 同じ鍵の失敗と、ほかの知らせが並んでいる時に「前に作ったものです」が返った：失敗は頼み直した時に消え、知らせは終わりに足す
+  // （L-191 の T3。前は、失敗の場所で差しかわった）。
+  it('ワークスペースを作る：失敗の下にほかの知らせがある時、「前に作ったもの」は終わりに足す /K10a', async () => {
     const r = await opOf('ワークスペースを作る').make()
     const home = currentLocation()
     await startAndLeave(r)
@@ -133,8 +138,8 @@ describe('そのほかの場面', () => {
     r.s.on(r.key, again.handler)
     await send('テスト工房')
     await act(async () => { again.resolve(json(200, { workspace: { id: 5, name: 'テスト工房' }, general_conversation_id: 50, replayed: true })) })
-    await waitFor(() => expect(noticeTexts()[0]).toContain('『テスト工房』は、前に作ったものです。'))
-    expect(noticeTexts().slice(1)).toEqual([below])
+    await waitFor(() => expect(noticeTexts()[1]).toContain('『テスト工房』は、前に作ったものです。'))
+    expect(noticeTexts()).toEqual([below, noticeTexts()[1]])
   }, 20000)
   it('招待リンクを作る：同じ形 /K10b', async () => {
     const r = await opOf('招待リンクを作る').make()
@@ -157,7 +162,7 @@ describe('そのほかの場面', () => {
     await waitFor(() => expect(r.s.count(r.key)).toBe(2))
     await r.leave()
     await act(async () => { again.resolve(json(200, { invite: inviteRow, replayed: true })) })
-    await expectTexts(['『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。', leaveText(8, REASON_B)])
+    await expectTexts([leaveText(8, REASON_B), '『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。'])
   }, 20000)
   it('抜けられたあと、もう一度頼んだ本当の失敗は、出る /B1', async () => {
     const r = await opOf('チャンネルから抜ける').make()
@@ -221,13 +226,13 @@ describe('そのほかの場面', () => {
     const { remove, p2 } = await removeThenAdd()
     await settle(remove.p, remove, 'ok', '')
     await settle(p2, remove, 'ng', REASON_B)
-    await expectTexts([`#random のリアクションを付けられませんでした。${REASON_B}`])
+    await expectTexts([`#random の 👍 を付けられませんでした。${REASON_B}`])
   }, 15000)
   it('外す → 付ける：「付ける」の失敗が出ているところへ「外す」の成功が届いても、消さない /B5', async () => {
     const { remove, p2 } = await removeThenAdd()
     await settle(p2, remove, 'ng', REASON_B)
     await settle(remove.p, remove, 'ok', '')
-    await expectTexts([`#random のリアクションを付けられませんでした。${REASON_B}`])
+    await expectTexts([`#random の 👍 を付けられませんでした。${REASON_B}`])
   }, 15000)
   it('外す → 付ける：「付ける」が成功したら、「外す」の失敗は出ない /B6', async () => {
     const { remove, p2, addOk } = await removeThenAdd()

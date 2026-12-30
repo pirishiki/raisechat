@@ -11,7 +11,6 @@ import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.t
 import { useChannelDraft } from '../lib/newChannelDraft.ts'
 import { MemberSection } from '../members/MemberSection.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   announceInvitesChanged,
   INVITES_CHANGED_EVENT,
@@ -32,8 +31,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import {
   clearSettingsDemoted,
@@ -476,8 +474,8 @@ const TICK_MS = 60_000
 //   - heading：見出し「招待リンク」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
 type FocusTarget = { kind: 'revoke'; id: number } | { kind: 'heading' }
 
-// 招待リンクを作れず、サーバーが理由の文を返さなかったときの文。
-const CREATE_FAILED = 'リンクを作れませんでした。少ししてから、もう一度試してください。'
+// リンクの終わりの 4 文字。どのリンクを無効にできなかったかを、文と行で見分けるため（問 1 のイ）。
+const tokenTail = (invite: Invite) => `…${invite.token.slice(-4)}`
 
 // 「招待リンク」のまとまり（F-24・F-31）。
 function InviteSection({
@@ -495,16 +493,13 @@ function InviteSection({
   const [list, setList] = useState<ListState>({ status: 'loading' })
   // 今の時計。1 分ごと・一番近い期限のときに進めて、残りの長さを直し、期限が切れたリンクを一覧から消す。
   const [now, setNow] = useState<Clock>(readClock)
-  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
   const [notice, setNotice] = useState('')
-  // 「無効にできませんでした」が出ているリンクの番号。
-  const [errorId, setErrorId] = useState<number | null>(null)
   // 「新しいリンクを作る」のサーバーの応答を待っているか。離れて戻った画面でも押せないように、ページの中に 1 つだけ覚える（Q-548）。
   const sendingName = `invite-create:${workspaceId}`
   const creating = useSending(userId, sendingName)
-  // 少し前に作っていたときの「もう 1 つ作りますか？」と、「作る」の結果の文（L-105）。
-  // 上の error・notice とは別に持つ（「無効にする」の結果で、作れなかった理由が消えないように）。
+  // 少し前に作っていたときの「もう 1 つ作りますか？」と、「作る」の知らせ（L-105）。
+  // 上の notice とは別に持つ（「無効にする」の結果で、消えないように）。
   const mainRef = useRef<HTMLButtonElement>(null)
   const ask = useAskAgain<{ id: number }>(useConfirmGroup(), mainRef)
   // 「無効にしますか？」と確かめているリンクの番号。
@@ -652,11 +647,6 @@ function InviteSection({
   if (confirmId !== null && !confirmVisible && list.status === 'ready') {
     setConfirmId(null)
   }
-  // 無効にできなかったと出したリンクが、一覧から消えた（返事だけが届かず、無効にはなっていた・期限が切れた）。もう当てはまらない文を消す。
-  if (errorId !== null && list.status === 'ready' && !rows.some((row) => row.invite.id === errorId)) {
-    setErrorId(null)
-    setError(null)
-  }
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
 
@@ -708,7 +698,6 @@ function InviteSection({
       return
     }
     const more = afterId !== undefined
-    // ほかの操作（「無効にする」）の結果の文は消さない（無効にできていないことに、気づけなくなる）。
     ask.begin(more)
 
     // 合言葉。前の送信の返事がまだ分かっていなければ、同じものを使う。なければ作って、送る前に覚える。
@@ -730,7 +719,7 @@ function InviteSection({
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     const awayOp = beginAway(`invite-create:${workspaceId}`)
-    const awayLead = `『${workspaceName}』の招待リンクを作れませんでした。`
+    const lead = { place: `『${workspaceName}』の`, head: '招待リンクを作れませんでした。' }
     try {
       const result = await createInvite(workspaceId, clientKey, afterId)
       if (result.ok) {
@@ -806,28 +795,19 @@ function InviteSection({
       if (refused) {
         settle(false)
       }
-      if (away()) {
-        // 合言葉の後始末（settle）は上で済んでいる。失敗は共通の枠へ（黙って捨てない）。
-        awayOp.fail(awayLead, err)
-        return
+      awayOp.fail(lead, err)
+      // 離れたあとは、画面もフォーカスも動かさない。
+      if (!away()) {
+        if (err.kind === 'http' && err.code === 'not_found') {
+          onNotFound()
+        } else {
+          ask.close(true)
+        }
       }
-      if (err.kind === 'http' && err.code === 'not_found') {
-        onNotFound()
-        return
-      }
-      ask.close(true)
-      // 近くに「無効にする」のボタンもあるので、どのボタンを押すかを文に入れる。
-      ask.fail(
-        err.kind === 'network'
-          ? '送れませんでした。通信を確かめて、もう一度「新しいリンクを作る」を押してください。'
-          : actionErrorMessage(err, CREATE_FAILED),
-      )
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
+      awayOp.fail(lead, null)
+      if (!away()) {
         ask.close(true)
-        ask.fail(CREATE_FAILED)
       }
     } finally {
       finishSending()
@@ -836,9 +816,8 @@ function InviteSection({
 
   // 確かめを開く。
   function openConfirm(inviteId: number) {
-    setError(null)
     setNotice('')
-    // 前の「作る」の結果も消す（作ったリンクを無効にしたあとに「作りました。」、上限が空いたあとに「10 個までです」を残さない）。
+    // 前の「作る」の知らせも消す（作ったリンクを無効にしたあとに「作りました。」を残さない）。作れなかった理由は残す（決 5③）。
     ask.clearResult()
     setConfirmId(inviteId)
   }
@@ -849,18 +828,18 @@ function InviteSection({
     setConfirmId(null)
   }
 
-  async function handleRevoke(inviteId: number) {
+  async function handleRevoke(invite: Invite) {
+    const inviteId = invite.id
     if (revokingRef.current.has(inviteId)) {
       return
     }
     revokingRef.current.add(inviteId)
     setRevokingIds((prev) => [...prev, inviteId])
-    setError(null)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     const awayOp = beginAway(`invite-revoke:${workspaceId}:${inviteId}`)
-    const awayLead = `『${workspaceName}』の招待リンクを無効にできませんでした。`
+    const lead = { place: `『${workspaceName}』の`, head: `招待リンク（${tokenTail(invite)}）を無効にできませんでした。` }
     try {
       const result = await revokeInvite(workspaceId, inviteId)
       if (result.ok) {
@@ -868,17 +847,9 @@ function InviteSection({
         if (away()) {
           // 離れたあと（この部品が片づけられた・残ったまま別の履歴へ移った）。今出ている一覧から消してもらう（L-184）。
           announceInvitesChanged(workspaceId)
+          // 離れたあと：画面もフォーカスも動かさない。
+          return
         }
-      }
-      if (away()) {
-        // 離れたあと：無効にできたなら、画面もフォーカスも動かさない。
-        // できなかったときは、共通の枠に出す（U-02・Q-334）。
-        if (!result.ok) {
-          awayOp.fail(awayLead, result.error)
-        }
-        return
-      }
-      if (result.ok) {
         setList((prev) =>
           prev.status === 'ready'
             ? { status: 'ready', rows: prev.rows.filter((r) => r.invite.id !== inviteId) }
@@ -897,21 +868,15 @@ function InviteSection({
         reloadIfLoading()
         return
       }
-      if (result.error.kind === 'http' && result.error.code === 'not_found') {
+      // 確かめの行は開いたままにして、もう一度押せるようにする。
+      awayOp.fail(lead, result.error)
+      if (!away() && result.error.kind === 'http' && result.error.code === 'not_found') {
         // オーナーでなくなっていた（もう無効・期限切れのリンクなら、サーバーは「できた」と返す）。リンクはまだ使えるので、
         // 無効にできたとは言わない。読み直して、今の様子に合わせる（「オーナーではなくなった」の画面に替わる。Q-87）。
         load()
       }
-      // 無効にできなかった。確かめの行は開いたままにして、もう一度押せるようにする。
-      setErrorId(inviteId)
-      setError(awayOp.here(actionErrorMessage(result.error, '無効にできませんでした。少ししてから、もう一度試してください。')))
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setErrorId(inviteId)
-        setError(awayOp.here('無効にできませんでした。少ししてから、もう一度試してください。'))
-      }
+      awayOp.fail(lead, null)
     } finally {
       revokingRef.current.delete(inviteId)
       if (aliveRef.current) {
@@ -954,7 +919,7 @@ function InviteSection({
         個までです。
       </p>
 
-      <FailureText failure={error} className="alert-box" />
+      <FailureList match={`invite-revoke:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
       {/* うまくいった操作の知らせ。入れ物は、いつも画面に置いておく
           （知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">
@@ -962,11 +927,7 @@ function InviteSection({
       </p>
 
       {/* 「作る」の結果（作れなかった理由と、確かめを出せないときの断りの文）。上の、ほかの操作の知らせとは分ける。 */}
-      {ask.error !== null && (
-        <p role="alert" className="alert-box">
-          {ask.error}
-        </p>
-      )}
+      <FailureList match={`invite-create:${workspaceId}`} focusAfter={() => headingRef.current?.focus()} />
       <p role="status" className="sub status-line">
         {ask.notice}
       </p>
@@ -1031,6 +992,7 @@ function InviteSection({
                     value={inviteUrl(invite.token)}
                     onFocus={(e) => e.currentTarget.select()}
                   />
+                  <span className="invite-tail">{tokenTail(invite)}</span>
                   <span id={remainingId} className="invite-remaining">
                     {drifted(row, now) ? REMAINING_UNKNOWN : remainingLabel(Math.floor(remainingMs(row, now) / 1000))}
                   </span>
@@ -1042,7 +1004,7 @@ function InviteSection({
                     actLabel="無効にする"
                     busyLabel="無効にしています…"
                     busy={revoking}
-                    onAct={() => void handleRevoke(invite.id)}
+                    onAct={() => void handleRevoke(invite)}
                     onClose={closeConfirm}
                     returnFocus={() =>
                       sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-revoke-id="${invite.id}"]`) ??

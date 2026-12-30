@@ -3,19 +3,15 @@ import { logout } from '../api/auth.ts'
 import { ConfirmBox } from './ConfirmBox.tsx'
 import { useAuth } from '../auth/context.ts'
 import { DRAFTS_CHANGED_EVENT, hasUnsentMessages } from '../lib/messageDrafts.ts'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { announceLogout, forgetUserInTab } from '../lib/tabMemory.ts'
-import { useAliveRef } from '../lib/useAliveRef.ts'
-import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
-
-const FAILED_MESSAGE = 'ログアウトできませんでした。通信を確かめて、もう一度押してください。'
 
 // 「ログアウト」のボタン（F-02）。失敗したときの文も、このボタンのそばに出す。
 // 送れていないメッセージがあるときは、送る前に確かめる（Q-68。見た目は画面設計書「ログアウトの確かめ」）。
-export function LogoutButton() {
+// visible は、このボタンのある列が見えているか（隠れている間の失敗は、枠に出す）。
+export function LogoutButton({ visible = true }: { visible?: boolean }) {
   const { state, setLoggedOut, setLoggingOut } = useAuth()
-  const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // 確かめの枠を出しているか。
   const [confirming, setConfirming] = useState(false)
@@ -25,10 +21,7 @@ export function LogoutButton() {
   const logoutButtonRef = useRef<HTMLButtonElement>(null)
   // 確かめを閉じたあと、フォーカスを「ログアウト」へ戻すかどうか（閉じた結果が画面に出てから移す）。
   const returnFocusRef = useRef(false)
-  // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（失敗ならログインしたままなので、
-  // 移った先の画面の共通の枠に出る。画面設計書 4.8「離れたあとの知らせの枠」）。
-  const aliveRef = useAliveRef()
-  const takeTicket = usePlaceTicket()
+  // 失敗の出し先（失敗ならログインしたままなので、離れていたら、移った先の画面の共通の枠に出る。画面設計書 4.8）。
   const beginAway = useAwayOperation()
 
   // 開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
@@ -90,7 +83,6 @@ export function LogoutButton() {
     }
     // 送れていないメッセージ（送っている最中・送れなかった）があれば、消える前に確かめる。
     if (hasUnsentMessages(state.user.id)) {
-      setError(null)
       setConfirming(true)
       return
     }
@@ -105,12 +97,10 @@ export function LogoutButton() {
     const userId = state.user.id
     submittingRef.current = true
     setSubmitting(true)
-    setError(null)
     // 送っている間の印。返事より先に、確かめ直しが「ログインしていない」と気づいたときに使う（AuthProvider）。
     setLoggingOut(userId, true)
-    const stillHere = takeTicket()
     const awayOp = beginAway('logout')
-    const away = () => !aliveRef.current || !stillHere()
+    const lead = 'ログアウトできませんでした。'
     try {
       const result = await logout()
       // 「ログインしていない」と返ってきたときも、ログアウトできたのと同じ（ほかのタブで先にログアウトしていた）。
@@ -126,28 +116,11 @@ export function LogoutButton() {
         setLoggedOut(userId)
         return
       }
-      if (!result.ok && result.error.kind === 'http' && result.error.code === 'user_changed') {
-        // ほかのタブで、別の人がログインしていた。サーバーは、その人をログアウトさせていない。
-        // このあと、外側が確かめ直して、新しい人の画面に作り直す。消さない（ログアウトしていない）。
-        if (away()) {
-          awayOp.fail('ログアウトできませんでした。', result.error)
-        } else {
-          setError(USER_CHANGED_MESSAGE)
-        }
-        return
-      }
       // 失敗したのに「ログアウトしました」と見せない。サーバーには、まだ使える札が残っている。消さない。
-      if (away()) {
-        awayOp.fail('ログアウトできませんでした。', result.ok ? null : result.error)
-      } else {
-        setError(FAILED_MESSAGE)
-      }
+      // 別の人がログインしていた（user_changed）ときも同じ：サーバーは、その人をログアウトさせていない。
+      awayOp.fail(lead, result.error)
     } catch {
-      if (away()) {
-        awayOp.fail('ログアウトできませんでした。', null)
-      } else {
-        setError(FAILED_MESSAGE)
-      }
+      awayOp.fail(lead, null)
     } finally {
       setLoggingOut(userId, false)
       submittingRef.current = false
@@ -155,13 +128,12 @@ export function LogoutButton() {
     }
   }
 
+  // 確かめを出している間は、確かめの中に出す（押したボタンのそば）。
+  const failures = <FailureList match="logout" visible={visible} focusAfter={() => logoutButtonRef.current?.focus()} />
+
   return (
     <>
-      {error !== null && !confirming && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      {!confirming && failures}
       {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
           フォーカスが、ボタンから外れてどこにもなくなる）。押されても、handlePress の入り口で止める。 */}
       <button
@@ -189,11 +161,7 @@ export function LogoutButton() {
           // 同じ画面のまま移って閉じ、行き場がなくなったら「ログアウト」へ（開いたボタン。Q-335）。
           onMoveFocusLost={() => logoutButtonRef.current?.focus()}
         >
-          {error !== null && (
-            <p role="alert" className="alert-box">
-              {error}
-            </p>
-          )}
+          {failures}
         </ConfirmBox>
     </>
   )

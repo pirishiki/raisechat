@@ -4,7 +4,6 @@ import { PersonName } from '../components/PersonName.tsx'
 import { useNameOf } from '../lib/roster.tsx'
 import { fetchChannelMembers, inviteToChannel, type ChannelMembers, type Person } from '../api/channels.ts'
 import { isAbortError } from '../api/client.ts'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -12,9 +11,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -50,7 +48,6 @@ export function MembersDialog({
   // 知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
   const nameOf = useNameOf()
   const [state, setState] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   // 招待の返事を待っている相手の番号（表示用と、2 回押しを止める用）。
@@ -150,13 +147,15 @@ export function MembersDialog({
     }
     invitingRef.current.add(person.id)
     setInvitingIds((prev) => [...prev, person.id])
-    setError(null)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの名簿の名前。鍵はチャンネルと人ごと（4.8 操作の表）。
     const awayOp = beginAway(`invite-channel:${conversationId}:${person.id}`)
-    const awayLead = `#${channelName} に ${nameOf(person.id, person.displayName)}さん を招待できませんでした。`
+    const lead = {
+      place: `#${channelName} に `,
+      head: `${personLabel(nameOf(person.id, person.displayName), person.loginId)} を招待できませんでした。`,
+    }
     try {
       const result = await inviteToChannel(workspaceId, conversationId, person.id)
       if (result.ok) {
@@ -193,31 +192,21 @@ export function MembersDialog({
         return
       }
       const err = result.error
-      if (away()) {
-        // 後始末（一覧の読み直し）は、離れたあとでも動かす。
-        if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
-          onChanged()
-        }
-        awayOp.fail(awayLead, err)
-        return
-      }
+      awayOp.fail(lead, err)
       if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
-        // 自分が、もう招待できない（抜けた・削除された）。窓を閉じる。
+        // 自分が、もう招待できない（抜けた・削除された）。一覧の読み直し（後始末）は、離れたあとでも動かす。
         onChanged()
-        onClose()
+        if (!away()) {
+          onClose()
+        }
         return
       }
-      if (err.kind === 'http' && err.code === 'target_not_member') {
+      if (!away() && err.kind === 'http' && err.code === 'target_not_member') {
         // 相手が、もうワークスペースにいない。一覧を読み直して、候補から外す。
         load()
       }
-      setError(awayOp.here(actionErrorMessage(err, '招待できませんでした。少ししてから、もう一度試してください。')))
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setError(awayOp.here('招待できませんでした。少ししてから、もう一度試してください。'))
-      }
+      awayOp.fail(lead, null)
     } finally {
       invitingRef.current.delete(person.id)
       if (aliveRef.current) {
@@ -277,7 +266,7 @@ export function MembersDialog({
           <h2 id="members-dialog-heading" ref={headingRef} tabIndex={-1}>
             #{channelName} のメンバー
           </h2>
-          <FailureText failure={error} className="alert-box" />
+          <FailureList match={`invite-channel:${conversationId}:`} focusAfter={() => headingRef.current?.focus()} />
           {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
           <p role="status" className="sub status-line">
             {notice}

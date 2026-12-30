@@ -1,17 +1,19 @@
 import { useId, useMemo, type MouseEvent } from 'react'
 import type { Reaction } from '../api/messages.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useShownFailure } from '../awayNotice/useShownFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { ReactionTip } from './ReactionTip.tsx'
 
 // メッセージの下のリアクションの並び（機能定義書の F-17、画面設計書の S-05「メッセージ 1 つの形」）。
-// 送る処理と、返事を待つ間・できなかったときの状態は、外側（MessagePane）が持つ。ここは、出すだけ。
+// 送る処理と、返事を待つ間の状態は、外側（MessagePane）が持つ。できなかった時の文は、失敗の置き場にある。ここは、出すだけ。
 
 export function ReactionBar({
   reactions,
   pending,
-  failure,
+  notJoinedText,
+  failureMatch,
+  failuresVisible,
+  onFailureGone,
   canAdd,
   pickerOpen,
   onToggle,
@@ -20,8 +22,14 @@ export function ReactionBar({
   reactions: Reaction[]
   // 返事を待っている絵文字（押せない見た目にし、「返事を待っています…」を結び付ける）。
   pending: readonly string[]
-  // できなかったときの理由（並びの下に赤い文で出す）。
-  failure: Failure | null
+  // 入っていない会話で押した時の文（出さない時は null）。頼んでいないので「閉じる」はなく、下の失敗とは別に出す（決 13 の④）。
+  notJoinedText: string | null
+  // できなかった時の文（並びの下に出す）の、失敗の鍵の頭（react:会話:メッセージ:。後ろは絵文字）。
+  failureMatch: string
+  // この並びのある列が、見えているか。
+  failuresVisible: boolean
+  // 失敗の文が消えて、フォーカスの行き場がなくなった。emoji は、その失敗の絵文字。
+  onFailureGone: (emoji: string) => void
   // 並びの終わりに「+」を出すか（会話に入っていて、スレッドの列の親でないとき。Q-148・Q-149）。
   canAdd: boolean
   // 「+」から開いた絵文字を選ぶ部品が、開いているか。
@@ -40,17 +48,16 @@ export function ReactionBar({
   useSeedPeople(reactors)
   const idBase = useId()
   const waitingId = `${idBase}-waiting`
-  const error = useShownFailure(failure)
-  if (reactions.length === 0 && error === null && !pickerOpen) {
-    // リアクションがないときは、並びも「+」も出さない（付けるのはメッセージの操作から。S-05）。
-    return null
-  }
   const anyWaiting = reactions.some((r) => pending.includes(r.emoji))
+  // リアクションがないときは、並びも「+」も出さない（付けるのはメッセージの操作から。S-05）。
+  // 「+」から部品を開いている間に、ほかの人の取り消しで並びが空になっても、「+」は部品を閉じるまで残す
+  // （置き場・閉じたあとのフォーカスの行き先・「開いている」の印が、消えないように）。
+  const showBar = reactions.length > 0 || pickerOpen
   return (
+    // リアクションが 0 件でも、失敗の並び（FailureList）は置いたままにする：0 件の間も、失敗を引き受けるため。
+    // 出す物が 1 つもなければ、箱は場所を取らない（index.css）。
     <div className="reactions-box">
-      {/* 「+」から部品を開いている間に、ほかの人の取り消しで並びが空になっても、「+」は部品を閉じるまで残す
-          （置き場・閉じたあとのフォーカスの行き先・「開いている」の印が、消えないように）。 */}
-      {(reactions.length > 0 || pickerOpen) && (
+      {showBar && (
         <div className="reactions" role="group" aria-label="リアクション">
           {reactions.map((r, i) => {
             const tipId = `${idBase}-tip-${i}`
@@ -107,14 +114,21 @@ export function ReactionBar({
       )}
       {/* 知らせの場所（role="status"）は、いつも置いておき、中の文だけを変える
           （場所ごと後から出すと、読み上げる道具によっては読まれないため）。 */}
-      <p id={waitingId} role="status" className="reactions-note">
-        {anyWaiting ? '返事を待っています…' : ''}
-      </p>
-      {error !== null && (
-        <p role="alert" className="field-error">
-          {error}
+      {showBar && (
+        <p id={waitingId} role="status" className="reactions-note">
+          {anyWaiting ? '返事を待っています…' : ''}
         </p>
       )}
+      {notJoinedText !== null && (
+        <p role="alert" className="field-error">
+          {notJoinedText}
+        </p>
+      )}
+      <FailureList
+        match={failureMatch}
+        visible={failuresVisible}
+        focusAfter={(key) => onFailureGone(key.slice(failureMatch.length))}
+      />
     </div>
   )
 }

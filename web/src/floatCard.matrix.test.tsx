@@ -107,7 +107,8 @@ const ALL: C[] = ['C1', 'C2', 'C3', 'C4', 'C5']
 const row = (c: C) => (c === 'C2' ? mainRowWith('本文2') : c === 'C5' ? replyRowWith('返信1101') : mainRowWith('本文3'))
 const idOf = (c: C) => (c === 'C2' ? 2 : c === 'C5' ? 1101 : 3)
 const other = (c: C) => (c === 'C5' ? replyRowWith('返信1102') : mainRowWith('本文4'))
-const send = () => (card() as HTMLElement).querySelector('button') as HTMLElement
+// 失敗の文の「閉じる」も札の中のボタンなので、「メッセージを送る」を見た目の種類で選ぶ（L-191 の T8）。
+const send = () => (card() as HTMLElement).querySelector('button.primary') as HTMLElement
 async function enter(c: C, d: Device = {}) {
   await open(true, d)
   await user.click(nameIn(row(c)))

@@ -2,12 +2,12 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace, recentWorkspaceOf, type RecentWorkspace } from '../api/workspaces.ts'
 import { AskAgainBox } from '../components/AskAgainBox.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
-import { USER_CHANGED_MESSAGE } from '../lib/messages.ts'
 import { ConfirmGroup, ConfirmGroupContext } from '../lib/confirmGroup.ts'
 import { takeCreateKey } from '../lib/createKeys.ts'
 import { clearDraft, draftKeyName, useDraft, writeDraft } from '../lib/newWorkspaceDraft.ts'
@@ -35,7 +35,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   const submitting = useSending(user.id, SENDING)
   const inputRef = useRef<HTMLInputElement>(null)
   const mainRef = useRef<HTMLButtonElement>(null)
-  // 少し前に同じ名前で作っていたときの「もう 1 つ作りますか？」と、「作る」の結果の文（L-105）。
+  // 少し前に同じ名前で作っていたときの「もう 1 つ作りますか？」と、「作る」の知らせ（L-105）。
   // ログアウトの確かめとは、同時に出さない（confirmGroup）。
   const [confirmGroup] = useState(() => new ConfirmGroup())
   const ask = useAskAgain<RecentWorkspace>(confirmGroup, mainRef, inputRef)
@@ -46,7 +46,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
     if (isSending(user.id, SENDING)) {
       return
     }
-    // 前の名前についての確かめ・結果の文は、もう当てはまらない。空白を足しただけでも閉じる（押せば、また聞く）。
+    // 前の名前についての確かめ・知らせは、もう当てはまらない。空白を足しただけでも閉じる（押せば、また聞く）。
+    // 作れなかった文は、どの名前かを言っているので残す（消えるのは「閉じる」など。T2）。
     ask.close(false)
     ask.clearResult()
     setFieldError(null)
@@ -87,7 +88,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
 
     // 押した時と同じ場所に、まだいるか（U-02・Q-306。離れたあとに届いた返事で、画面を動かさない）。
     const stillHere = takeTicket()
-    // 枠に出す文の頭（押した時の名前。操作の表）。
+    // 失敗の文の頭（押した時の名前。操作の表）。
     const lead = `『${name}』を作れませんでした。`
     const awayOp = beginAway(`create-workspace:${keyName}`)
     try {
@@ -146,46 +147,24 @@ export function NewWorkspacePage({ user }: { user: User }) {
       if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request' || err.code === 'validation')) {
         settle(false)
       }
-      if (!stillHere()) {
-        // 離れたあとに届いた失敗は、共通の枠へ（Q-338）。名前の決まりの理由は、入力ごとの理由の文を使う。
-        const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
-        awayOp.fail(lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
-        return
+      // 名前の決まりで断られた理由。画面にいれば、名前の欄の下に出して、フォーカスも欄へ。
+      const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
+      if (stillHere()) {
+        // ほかは、閉じた確かめの中にフォーカスがあったら「作る」へ。
+        ask.close(fieldReason === undefined)
+        if (fieldReason !== undefined) {
+          setFieldError(fieldReason)
+          inputRef.current?.focus()
+          return
+        }
       }
-      // 名前の決まりで断られたときだけ、フォーカスは名前の欄へ（下）。ほかは、閉じた確かめの中にあったら「作る」へ。
-      const nameRefused = err.kind === 'http' && err.code === 'validation' && err.fields?.name !== undefined
-      ask.close(!nameRefused)
-      if (err.kind === 'network') {
-        // 送れなかっただけなので、名前は残す。合言葉も残すので、もう一度押しても 2 つできない。
-        ask.fail('送れませんでした。通信を確かめて、もう一度「作る」を押してください。')
-        return
-      }
-      if (err.code === 'unauthenticated') {
-        // ほかのタブでログアウトしていた。このあと、外側（RequireAuth）がログインの画面に移す。
-        // 名前は上で覚えてあるので、同じ人がログインし直して戻ると、入力に残っている。
-        // 移るまでの間・ログインの状態を確かめられなかったときのために、ここにも理由を出しておく。
-        ask.fail('ログインが切れています。ログインし直してください。')
-        return
-      }
-      if (err.code === 'user_changed') {
-        // ほかのタブで、別の人がログインしていた。サーバーは作っていない（前の人の入力で、新しい人のものを作らない）。
-        // このあと、外側が確かめ直して、新しい人の画面に作り直す。入れた名前は、前の人の作りかけとして残る。
-        ask.fail(USER_CHANGED_MESSAGE)
-        return
-      }
-      if (err.code === 'validation' && err.fields?.name !== undefined) {
-        setFieldError(err.fields.name)
-        inputRef.current?.focus()
-        return
-      }
-      ask.fail(err.message !== '' ? err.message : '作れませんでした。少ししてから、もう一度試してください。')
+      // 届かなかった・ログインが切れていた時も、名前と合言葉は残っている（もう一度押しても 2 つできない）。
+      awayOp.fail(lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
     } catch {
-      if (!stillHere()) {
-        awayOp.fail(lead, null)
-        return
+      if (stillHere()) {
+        ask.close(true)
       }
-      ask.close(true)
-      ask.fail('作れませんでした。少ししてから、もう一度試してください。')
+      awayOp.fail(lead, null)
     } finally {
       finishSending()
     }
@@ -197,11 +176,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
       <h1>RaiseChat</h1>
       <h2>ワークスペースを作る</h2>
 
-      {ask.error !== null && (
-        <p role="alert" className="alert-box">
-          {ask.error}
-        </p>
-      )}
+      {/* 「もう 1 つ作りますか？」の間は「作る」がないので、名前の欄へ。 */}
+      <FailureList match="create-workspace:" focusAfter={() => (mainRef.current ?? inputRef.current)?.focus()} />
       {/* 確かめを出せないときの、断りの文。入れ物は、いつも画面に置いておく（読み上げる道具が、入れた文を読むように）。 */}
       <p role="status" className="sub status-line">
         {ask.notice}

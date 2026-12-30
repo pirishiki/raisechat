@@ -38,7 +38,7 @@ const PAGE = {
     notice: '『a』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「作る」を押してください。',
     replay: '『a』は、前に作ったものです。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。',
     replayAway: '『a』は、前に作ったものです。新しくは作っていません。もう 1 つ作るときは、もう一度、ワークスペースを作る画面で作ってください。',
-    failed: '送れませんでした。通信を確かめて、もう一度「作る」を押してください。',
+    failed: '『a』を作れませんでした。通信を確かめて、もう一度試してください。',
   },
   I: {
     path: '/w/3/settings',
@@ -51,9 +51,12 @@ const PAGE = {
     notice: '招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。',
     replay: '前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。',
     replayAway: '『開発チーム』の招待リンクは、前に作ったものです。新しくは作っていません。',
-    failed: '送れませんでした。通信を確かめて、もう一度「新しいリンクを作る」を押してください。',
+    failed: '招待リンクを作れませんでした。通信を確かめて、もう一度試してください。',
   },
 } as const
+
+// 離れたあとの失敗の頭。戻っていれば（col が 3）、画面の中に出るので、前の「どこの」（『開発チーム』の）は付かない（L-191 の T9・Z8）。
+const leadAt = (s: S, col: string) => (col.endsWith('3') ? s.page.lead.replace(/^『[^』]+』の/, '') : s.page.lead)
 
 const MORE = 'もう 1 つ作る'
 const OPEN = '作ったほうを開く'
@@ -332,8 +335,8 @@ const ROWS: Row[] = [
       keepsName(s)
       await nextKey(user, s, '同じ')
     },
-    away: async (user, s) => {
-      expect(screen.getByText((t) => t.startsWith(s.page.lead))).toBeInTheDocument()
+    away: async (user, s, col) => {
+      expect(screen.getByText((t) => t.startsWith(leadAt(s, col)))).toBeInTheDocument()
       await comeBack(s)
       noQuestion(s)
       keepsName(s)
@@ -399,8 +402,8 @@ const ROWS: Row[] = [
       keepsName(s)
       await nextKey(user, s, '新しい')
     },
-    away: async (user, s) => {
-      expect(screen.getByText(`${s.page.lead}だめです`)).toBeInTheDocument()
+    away: async (user, s, col) => {
+      expect(screen.getByText(`${leadAt(s, col)}だめです`)).toBeInTheDocument()
       await comeBack(s)
       keepsName(s)
       await nextKey(user, s, '新しい')
@@ -417,8 +420,8 @@ const ROWS: Row[] = [
       keepsName(s)
       await nextKey(user, s, '新しい')
     },
-    away: async (user, s) => {
-      expect(screen.getByText(`${s.page.lead}名前がだめです`)).toBeInTheDocument()
+    away: async (user, s, col) => {
+      expect(screen.getByText(`${leadAt(s, col)}名前がだめです`)).toBeInTheDocument()
       await comeBack(s)
       keepsName(s)
       await nextKey(user, s, '新しい')
@@ -438,7 +441,7 @@ const ROWS: Row[] = [
     },
     away: async (_u, s, col) => {
       await waitFor(() => expect(currentLocation()).toBe(placeOf(s, col)))
-      expect(screen.getByText(`${s.page.lead}見つかりません`)).toBeInTheDocument()
+      expect(screen.getByText(`${leadAt(s, col)}見つかりません`)).toBeInTheDocument()
     },
   },
 ]
@@ -1125,14 +1128,15 @@ it('I：「作る」を押しても、「無効にできませんでした」の
   await arm()
   const acts = screen.getAllByRole('button', { name: '無効にする' })
   await user.click(acts[acts.length - 1])
-  await screen.findByText(/^無効にできませんでした。/)
+  await screen.findByText(/を無効にできませんでした。少ししてから/)
   await pressMain(user, s)
   await s.answer(0, made('I'))
-  expect(screen.getByText(/^無効にできませんでした。/)).toBeInTheDocument()
-  // 読み直したら、その行がなかった（返事だけが届かず、無効にはなっていた）→ 文も消える。
+  expect(screen.getByText(/を無効にできませんでした。少ししてから/)).toBeInTheDocument()
+  // 読み直したら、その行がなかった（返事だけが届かず、無効にはなっていた）→ 文は残る（L-191 の問 3・T2。前は、行と一緒に消していた）。
   s.now.links = []
   await returnToTab()
-  await waitFor(() => expect(screen.queryByText(/^無効にできませんでした。/)).toBeNull())
+  await waitFor(() => expect(document.querySelector('li[data-invite-id]')).toBeNull())
+  expect(screen.getByText(/を無効にできませんでした。少ししてから/)).toBeInTheDocument()
 })
 it('I：「無効にする」を開いたら、前の「作る」の結果の文は消える（無効にしたあとに、古い文を残さない）', async () => {
   const user = userEvent.setup()

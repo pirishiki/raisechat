@@ -24,7 +24,7 @@ import {
 
 // ---- 文（設計書の文のまま） ----
 
-const SEND_FAILED = '送れませんでした。通信を確かめて、もう一度押してください。'
+const SEND_FAILED = '通信を確かめて、もう一度試してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const NOT_MEMBER = 'この人は、もうワークスペースにいません。'
 const NO_ONE_TO_GIVE = '譲れる人はいません。'
@@ -401,7 +401,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(NOT_MEMBER)).toBeInTheDocument()
+    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${NOT_MEMBER}`)).toBeInTheDocument()
     await waitFor(() => expect(server.count(MEMBERS)).toBe(before + 1))
     await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
     expect(screen.getByText(/（\s*2 人\s*）/)).toBeInTheDocument()
@@ -419,7 +419,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(queryMemberRow(jiro.display_name)).not.toBeNull()
     expect(server.count(KICK_2)).toBe(1)
 
@@ -449,7 +449,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
 
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').cancel)
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
@@ -581,7 +581,7 @@ describe('S-07 メンバー：オーナーを譲る（A-02・場面 9・10）', 
     await openGiveConfirm(user, jiro.display_name)
     await user.click(confirmOf(giveConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`オーナーを 鈴木 次郎（@jiro）さん に譲れませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     await settle()
     expect(server.count(OWNER)).toBe(1)
     expect(screen.queryByText(/さんに譲りました。/)).not.toBeInTheDocument()
@@ -1060,7 +1060,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     await openLeaveConfirm(user, 'デザイン')
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
 
-    expect(await screen.findByText(OWNER_CANNOT_LEAVE_API)).toBeInTheDocument()
+    expect(await screen.findByText(`『デザイン』をやめられませんでした。${OWNER_CANNOT_LEAVE_API}`)).toBeInTheDocument()
     await waitFor(() => expect(server.count(WORKSPACES)).toBeGreaterThan(before))
     await waitFor(() => expect(within(workspaceRow('デザイン')).getByText(OWNER_CANNOT_LEAVE_ROW)).toBeInTheDocument())
   })
@@ -1078,7 +1078,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     await openLeaveConfirm(user, 'デザイン')
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
 
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`『デザイン』をやめられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(queryWorkspaceRow('デザイン')).not.toBeNull()
 
     if (screen.queryByText(leaveConfirm('デザイン')) === null) {
@@ -1349,7 +1349,7 @@ describe('レビューの直し：設定の画面（Q-87）', () => {
 
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
-    expect(await screen.findByText(ACTION_KEY_MISMATCH)).toBeInTheDocument()
+    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${ACTION_KEY_MISMATCH}`)).toBeInTheDocument()
     if (screen.queryByText(kickConfirm(jiro.display_name)) === null) {
       await openKickConfirm(user, jiro.display_name)
     }
@@ -1472,7 +1472,7 @@ describe('レビューの直し：自分の設定（S-08）', () => {
 
     await user.click(within(rowOf('デザイン') as HTMLElement).getByRole('button', { name: 'やめる' }))
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
-    expect(await screen.findByText(ACTION_KEY_MISMATCH)).toBeInTheDocument()
+    expect(await screen.findByText(`『デザイン』をやめられませんでした。${ACTION_KEY_MISMATCH}`)).toBeInTheDocument()
     if (screen.queryByText(leaveConfirm('デザイン')) === null) {
       await user.click(within(rowOf('デザイン') as HTMLElement).getByRole('button', { name: 'やめる' }))
     }

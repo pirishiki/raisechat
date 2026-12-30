@@ -86,6 +86,8 @@ const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE'
 const REASON_A = 'いまは操作できません。'
 const REASON_B = 'もう少し待ってください。'
 const GENERIC = '少ししてから、もう一度試してください。'
+// 届かない・20 秒返事がないときの理由（L-191 の T6。前は GENERIC と同じ文だった）。
+const NETWORK = '通信を確かめて、もう一度試してください。'
 const LOGIN_LOST = 'ログインの状態を確かめられませんでした。画面が切り替わらないときは、読み込み直してください。'
 const USER_CHANGED = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const FRAME_NAME = '離れたあとの知らせ'
@@ -214,6 +216,13 @@ async function expectTexts(expected: string[]): Promise<void> {
   // 失敗したとき、出ている文が読めるように、改行でつないだ文字で比べる。
   await waitFor(() => expect(noticeTexts().join('\n')).toBe(expected.join('\n')))
   expect(closeButtons()).toHaveLength(expected.length)
+}
+
+// 枠ではなく、画面の中の、頼んだ場所の近くに出る（見えている場所があるとき。L-191 の T9）。
+async function expectInPlace(text: string): Promise<void> {
+  const inPlace = () => screen.queryAllByRole('alert').filter((a) => a.closest('.away-notices') === null).map((a) => a.textContent)
+  await waitFor(() => expect(inPlace()).toEqual([text]))
+  await expectNoFrame()
 }
 
 async function expectNoFrame(): Promise<void> {
@@ -402,31 +411,30 @@ describe('枠の決まり（箇条書き）', () => {
 })
 
 describe('共通の枠の表：失敗が届く（同じ鍵）', () => {
-  it('共通の枠の表：失敗が届く（同じ鍵） × 1 件：文だけ差しかえる。並びとフォーカスは変えない', async () => {
+  it('共通の枠の表：失敗が届く（同じ鍵） × 1 件：頼み直した時に前の文を消し、新しい文を出す（L-191 の T3。前は、文だけ差しかえていた）', async () => {
     const s = open(E0)
     await makeNotices(s, 1)
     const p = await startLeave(s, 8)
     await pushTo(E0)
+    await expectNoFrame()
+    const focused = document.activeElement
+    await resolveFail(p, REASON_B)
+    await expectTexts([leaveText(8, REASON_B)])
+    expect(document.activeElement).toBe(focused)
+  })
+
+  it('共通の枠の表：失敗が届く（同じ鍵） × 2 件以上：前の文を消し、新しい文を終わりに足す。ほかの文とフォーカスは変えない（L-191 の T3）', async () => {
+    const s = open(E0)
+    const two = await makeNotices(s, 2)
+    const p = await startLeave(s, 8)
+    await pushTo(E0)
+    await expectTexts([two[1] as string])
     const button = closeButtons()[0] as HTMLElement
     act(() => {
       button.focus()
     })
     await resolveFail(p, REASON_B)
-    await expectTexts([leaveText(8, REASON_B)])
-    expect(document.activeElement).toBe(button)
-  })
-
-  it('共通の枠の表：失敗が届く（同じ鍵） × 2 件以上：文だけ差しかえる。並びとフォーカスは変えない', async () => {
-    const s = open(E0)
-    const two = await makeNotices(s, 2)
-    const p = await startLeave(s, 8)
-    await pushTo(E0)
-    const button = closeButtons()[1] as HTMLElement
-    act(() => {
-      button.focus()
-    })
-    await resolveFail(p, REASON_B)
-    await expectTexts([leaveText(8, REASON_B), two[1] as string])
+    await expectTexts([two[1] as string, leaveText(8, REASON_B)])
     expect(document.activeElement).toBe(button)
   })
 })
@@ -474,7 +482,8 @@ describe('共通の枠の表：「閉じる」をすばやく 2 回押す', () =
 // 移った先の画面が本当に出たか（目印）も見る。目印がないと、移れずに元の画面のまま「残った」と見まちがえる。
 type Move = { path: string; landmark: () => Promise<unknown>; prepare?: (s: S) => void }
 const MOVE_TO: Record<string, Move> = {
-  sameWorkspace: { path: '/w/3/c/8', landmark: () => screen.findByRole('heading', { name: '# random' }) },
+  // 失敗した相手（会話 8・9・11・12）でない会話へ移る。相手の会話へ戻ると、そのボタンのそばに出る（L-191 の T9。failureList.matrix の表 2・3）。
+  sameWorkspace: { path: '/w/3/c/10', landmark: () => screen.findByRole('heading', { name: '# lounge' }) },
   otherWorkspace: { path: '/w/4/c/30', landmark: () => waitFor(() => expect(currentLocation()).toBe('/w/4/c/30')) },
   newWorkspace: { path: '/workspaces/new', landmark: () => screen.findByRole('button', { name: '作る' }) },
   settings: { path: '/w/3/settings', landmark: () => screen.findByRole('heading', { name: '開発チーム の設定' }) },
@@ -884,9 +893,10 @@ describe('共通の枠の表：ログイン前の画面の枠に知らせがあ�
 })
 
 describe('共通の枠の表：窓の形の確かめを開いている', () => {
-  // 会話 8 の自分のメッセージの「削除」の確かめ（alertdialog）を開く。
+  // 会話 20（DM）の自分のメッセージの「削除」の確かめ（alertdialog）を開く。
+  // 失敗した相手の会話（8・9）では、文が枠ではなくボタンのそばに出るので（L-191 の T9）、ほかの会話で開く。
   async function openConfirm(s: S): Promise<HTMLElement> {
-    await pushTo('/w/3/c/8')
+    await pushTo('/w/3/c/20')
     const row = (await screen.findAllByRole('listitem')).find((li) => (li.textContent ?? '').includes('自分の本文')) as HTMLElement
     await s.user.hover(row)
     await s.user.click(await within(row).findByRole('button', { name: '削除' }))
@@ -991,9 +1001,9 @@ describe('返事の結果ごとの決まり：失敗（サーバーの理由あ�
 })
 
 describe('返事の結果ごとの決まり：届かない・20 秒返事がない・サーバーの中の失敗', () => {
-  const cases: [string, Handler][] = [
-    ['届かない', networkDown],
-    ['サーバーの中の失敗', () => server500()],
+  const cases: [string, Handler, string][] = [
+    ['届かない', networkDown, NETWORK],
+    ['サーバーの中の失敗', () => server500(), GENERIC],
   ]
 
   it.each(cases)('返事の結果ごとの決まり：%s × 画面がまだその場所にある：今までどおり（枠には出さない）', async (_name, handler) => {
@@ -1008,7 +1018,7 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
   })
 
-  it.each(cases)('返事の結果ごとの決まり：%s × 画面ごと移ったあと：共通の枠に出す。後ろは「少ししてから、もう一度試してください。」（自動では送り直さない）', async (_name, handler) => {
+  it.each(cases)('返事の結果ごとの決まり：%s × 画面ごと移ったあと：共通の枠に出す。後ろは理由ごとの文（L-191 の T6。自動では送り直さない）', async (_name, handler, reason) => {
     const s = open('/w/3/c/8')
     // 離れたあとで失敗が届く形にするため、合図があるまで待ってから、決めた失敗で答える。
     let fire: () => void = () => {}
@@ -1025,7 +1035,7 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     await act(async () => {
       fire()
     })
-    await expectTexts([leaveText(8, GENERIC)])
+    await expectTexts([leaveText(8, reason)])
     await settleFor(40)
     expect(s.count(LEAVE_8)).toBe(1)
   })
@@ -1059,7 +1069,7 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
   })
 
-  it('返事の結果ごとの決まり：20 秒返事がない × 画面ごと移ったあと：共通の枠に出す。後ろは「少ししてから、もう一度試してください。」', async () => {
+  it('返事の結果ごとの決まり：20 秒返事がない × 画面ごと移ったあと：共通の枠に出す。後ろは「通信を確かめて、もう一度試してください。」（L-191 の T6）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = open('/w/3/c/8')
     // 上と同じ形で、頼みを受けた瞬間に印をつける。
@@ -1079,9 +1089,9 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
       await vi.advanceTimersByTimeAsync(1)
     })
     // 20 秒ちょうどで、共通の枠に出る（時計を戻す前に見る）。
-    expect(noticeTexts()).toEqual([leaveText(8, GENERIC)])
+    expect(noticeTexts()).toEqual([leaveText(8, NETWORK)])
     clock.resume()
-    await expectTexts([leaveText(8, GENERIC)])
+    await expectTexts([leaveText(8, NETWORK)])
   })
 })
 
@@ -1337,7 +1347,7 @@ const OPS: Op[] = [
           await s.user.click(group.querySelector('button') as HTMLElement)
         },
         () => json(200, { message: fullMsg({ reactions: [{ emoji: '😀', count: 1, mine: true, users: [{ id: 1, display_name: '山田 太郎' }] }] }), changed: true }),
-        (r) => `${name} のリアクションを付けられませんでした。${r}`,
+        (r) => `${name} の 😀 を付けられませんでした。${r}`,
       )
     },
   },
@@ -1354,7 +1364,7 @@ const OPS: Op[] = [
           await s.user.click(within(within(row).getByLabelText('リアクション')).getByRole('button', { name: '👍 1 人' }))
         },
         () => json(200, { message: fullMsg({ id: 5, seq: 5, body: 'リアクション付き', reactions: [] }), changed: true }),
-        (r) => `#random のリアクションを外せませんでした。${r}`,
+        (r) => `#random の 👍 を外せませんでした。${r}`,
       )
     },
   },
@@ -1393,11 +1403,12 @@ const OPS: Op[] = [
         async () => {
           await s.user.click(await screen.findByRole('button', { name: /^メンバー\s*\d+\s*人/ }))
           const dialog = await screen.findByRole('dialog')
-          await within(dialog).findByText(/佐藤 三郎/)
+          // やり直す時は、前の失敗の文にも名前が入っている（L-191 の T5）ので、行のほうを待つ。
+          await within(dialog).findByText('佐藤 三郎')
           await s.user.click(within(dialog).getByRole('button', { name: '招待する' }))
         },
         noContent,
-        (r) => `#secret に 佐藤 三郎さん を招待できませんでした。${r}`,
+        (r) => `#secret に 佐藤 三郎（@saburo）さん を招待できませんでした。${r}`,
       )
     },
   },
@@ -1414,7 +1425,7 @@ const OPS: Op[] = [
           await s.user.click(await within(dialog).findByRole('button', { name: /佐藤 三郎/ }))
         },
         () => json(200, { conversation_id: 21 }),
-        (r) => `佐藤 三郎さんとの DM を始められませんでした。${r}`,
+        (r) => `佐藤 三郎（@saburo）さんとの DM を始められませんでした。${r}`,
       )
     },
   },
@@ -1487,7 +1498,7 @@ const OPS: Op[] = [
           await pressConfirmOk(s, 'このリンクを無効にしますか？ 渡した相手は入れなくなります。')
         },
         noContent,
-        (r) => `『開発チーム』の招待リンクを無効にできませんでした。${r}`,
+        (r) => `『開発チーム』の招待リンク（…bCdE）を無効にできませんでした。${r}`,
       )
     },
   },
@@ -1505,7 +1516,7 @@ const OPS: Op[] = [
           await pressConfirmOk(s, '鈴木 次郎さんを退出させますか？')
         },
         () => json(200, {}),
-        (r) => `『開発チーム』から 鈴木 次郎さん を退出させられませんでした。${r}`,
+        (r) => `『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${r}`,
       )
     },
   },
@@ -1523,7 +1534,7 @@ const OPS: Op[] = [
           await pressConfirmOk(s, '鈴木 次郎さんにオーナーを譲りますか？ あなたはオーナーではなくなります')
         },
         () => json(200, {}),
-        (r) => `『開発チーム』のオーナーを 鈴木 次郎さん に譲れませんでした。${r}`,
+        (r) => `『開発チーム』のオーナーを 鈴木 次郎（@jiro）さん に譲れませんでした。${r}`,
       )
     },
   },
@@ -1697,7 +1708,8 @@ describe('操作の表：離れたあとに失敗が届いたとき、枠に出�
       const r = await op.make(false)
       await startAndLeave(r)
       await reply(r.p, failWith(REASON_A))
-      await expectTexts([r.text(REASON_A)])
+      // 「ログアウト」だけは、移った先の画面にもボタンがあるので、枠ではなくそのそばに出る（L-191 の T9）。
+      await (op.name === 'ログアウト' ? expectInPlace(r.text(REASON_A)) : expectTexts([r.text(REASON_A)]))
     })
 
     if (op.hasDm === true) {
@@ -1733,20 +1745,18 @@ describe('操作の表：離れたあとに成功が届いたとき、画面を�
 })
 
 describe('操作の表：共通とちがうこと（行ごとの決まり）', () => {
-  it('操作の表：チャンネルに入る：「見つかりません」「削除されました」は、今どおり一覧を直すだけ（枠には出さない）', async () => {
+  it('操作の表：チャンネルに入る：「削除されました」（410）も、枠に理由を出す（L-191 の問 8。前は、一覧を直すだけだった）', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに入る') as Op).make(false)
     await startAndLeave(r)
     await reply(r.p, json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' }))
-    await settleFor(60)
-    expect(frameOf()).toBeNull()
+    await expectTexts([r.text('このチャンネルは削除されました')])
   })
 
-  it('操作の表：チャンネルに入る：「見つかりません」（404）も、枠には出さない', async () => {
+  it('操作の表：チャンネルに入る：「見つかりません」（404）も、枠に理由を出す（L-191 の問 8）', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに入る') as Op).make(false)
     await startAndLeave(r)
     await reply(r.p, json(404, { code: 'not_found', message: '見つかりません' }))
-    await settleFor(60)
-    expect(frameOf()).toBeNull()
+    await expectTexts([r.text('見つかりません')])
   })
 
   it('操作の表：DM を始める：成功なら一覧に足すだけで、DM へは移さない', async () => {
@@ -1786,11 +1796,11 @@ describe('操作の表：共通とちがうこと（行ごとの決まり）', (
     expect(frameOf()).toBeNull()
   })
 
-  it('操作の表：ログアウト：失敗ならログインしたままなので、移った先の画面の枠に出る', async () => {
+  it('操作の表：ログアウト：失敗ならログインしたままなので、移った先の画面の「ログアウト」のそばに出る（L-191 の T9。前は枠）', async () => {
     const r = await (OPS.find((o) => o.name === 'ログアウト') as Op).make(false)
     await startAndLeave(r)
     await reply(r.p, failWith(REASON_A))
-    await expectTexts([r.text(REASON_A)])
+    await expectInPlace(r.text(REASON_A))
     await waitFor(() => expect(currentLocation()).toBe(E0))
   })
 
@@ -2321,7 +2331,7 @@ async function startReact(s: S, row: HTMLElement): Promise<void> {
 
 const EDIT_TEXT = (r: string) => `#random のメッセージを編集できませんでした。${r} 書きかけは、その会話を開くと残っています。`
 const DELETE_TEXT = (r: string) => `#random のメッセージを削除できませんでした。${r}`
-const REACT_TEXT = (r: string) => `#random のリアクションを付けられませんでした。${r}`
+const REACT_TEXT = (r: string, emoji = '😀') => `#random の ${emoji} を付けられませんでした。${r}`
 
 const THREAD_OPS: { name: string; make: () => Promise<Run> }[] = [
   {
@@ -2450,10 +2460,11 @@ async function rebuiltUnreact(how: 'thread' | 'search', queued: boolean): Promis
     await reply(removing, json(200, { message: fullMsg({ id, seq: id === 5 ? 5 : 3, body: 'x', reactions: [] }), changed: true }))
     await waitFor(() => expect(s.count(ADD)).toBe(1))
     await reply(adding, failWith(REASON_A))
-    await expectTexts([REACT_TEXT(REASON_A)])
+    // 途中へ移っただけなら、その行がまた見えているので、行の下に出る（L-191 の T9。前は枠）。
+    await (how === 'thread' ? expectTexts([REACT_TEXT(REASON_A, '👍')]) : expectInPlace(`👍 を付けられませんでした。${REASON_A}`))
   } else {
     await reply(removing, failWith(REASON_A))
-    await expectTexts([`#random のリアクションを外せませんでした。${REASON_A}`])
+    await (how === 'thread' ? expectTexts([`#random の 👍 を外せませんでした。${REASON_A}`]) : expectInPlace(`👍 を外せませんでした。${REASON_A}`))
   }
   expect(document.activeElement).toBe(focused)
 }
@@ -2479,7 +2490,8 @@ async function rebuilt(kind: 'edit' | 'delete' | 'react', how: 'thread' | 'searc
   const focused = document.activeElement
   await reply(p, failWith(REASON_A))
   const text = kind === 'edit' ? EDIT_TEXT(REASON_A) : kind === 'delete' ? DELETE_TEXT(REASON_A) : REACT_TEXT(REASON_A)
-  await expectTexts([text])
+  // リアクションは、途中へ移っただけなら、その行がまた見えているので、行の下に出る（L-191 の T9。前は枠）。
+  await (kind === 'react' && how === 'search' ? expectInPlace(`😀 を付けられませんでした。${REASON_A}`) : expectTexts([text]))
   // 移った先から、フォーカスを取り上げない。
   expect(document.activeElement).toBe(focused)
 }
@@ -2495,14 +2507,14 @@ describe('列だけ作り直されたときの表', () => {
   it('列だけ作り直されたときの表：リアクション（外す） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', false))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × スレッドの列を閉じた：「外す」の返事のあとに送り、失敗は共通の枠に出す', () => rebuiltUnreact('thread', true))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', true))
-  it('列だけ作り直されたときの表：チャンネルに入る × 検索の結果で同じ会話の途中へ移った：失敗は共通の枠に、操作の表の文で出す', async () => {
+  it('列だけ作り直されたときの表：チャンネルに入る × 検索の結果で同じ会話の途中へ移った：「参加する」がまた見えているので、そのそばに出る（L-191 の T9。前は枠）', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに入る') as Op).make(false)
     await r.start()
     await waitFor(() => expect(r.s.count(r.key)).toBe(1))
     await pushTo('/w/3/c/10?at=1')
     await settleFor(40)
     await reply(r.p, failWith(REASON_A))
-    await expectTexts([r.text(REASON_A)])
+    await expectInPlace(r.text(REASON_A))
   })
 })
 
@@ -2681,8 +2693,13 @@ describe('共通の枠の表：あとに頼んだ同じ鍵の操作が成功し�
 
   it('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した × 1 件：その知らせを消す。フォーカスがその知らせの「閉じる」にあったら、見出しへ', async () => {
     const s = open(E0)
-    await makeNotices(s, 1)
+    // 頼み直すと前の文は消える（L-191 の T3）ので、2 つ頼んでから、先のほうの失敗を届ける。
+    const first = await startLeave(s, 8)
+    await pushTo(E0)
     const p = await startLeave(s, 8)
+    await pushTo(E0)
+    await resolveFail(first, REASON_A)
+    await expectTexts([leaveText(8, REASON_A)])
     // 返事を待つ間に、枠の「閉じる」へフォーカスを移しておく（押してはいない）。
     act(() => {
       ;(closeButtons()[0] as HTMLElement).focus()
@@ -3036,7 +3053,7 @@ describe('あとに回した「付ける」の表', () => {
     await waitFor(() => expect(s.count(ADD5)).toBe(1))
   })
 
-  it('あとに回した「付ける」の表：「付ける」が 1 つ × 列が作り直された（押していない）：送る。失敗は共通の枠へ', () => rebuiltUnreact('search', true))
+  it('あとに回した「付ける」の表：「付ける」が 1 つ × 列が作り直された（押していない）：送る。失敗は、また見えている行の下へ（L-191 の T9。前は枠）', () => rebuiltUnreact('search', true))
 
   it('あとに回した「付ける」の表：「付ける」が 1 つ × 作り直した列で同じ組を押した：送らない（最後に押したものに合わせる）', async () => {
     const s = open('/w/3/c/8')

@@ -9,7 +9,6 @@ import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { PersonName } from '../components/PersonName.tsx'
 import { ProfileSection } from './ProfileSection.tsx'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import { forgetWorkspace } from '../lib/lastPlace.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage } from '../lib/messages.ts'
@@ -17,8 +16,7 @@ import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
@@ -69,7 +67,6 @@ type FocusTarget = { kind: 'heading' } | { kind: 'leave'; id: number }
 // 入っているワークスペースごとの「やめる」（A-05）。
 function LeaveList({ userId }: { userId: number }) {
   const { state, reload, refresh } = useWorkspaces()
-  const [error, setError] = useState<Failure | null>(null)
   const [notice, setNotice] = useState('')
   // 「やめますか？」と確かめているワークスペースの番号。
   const [confirmId, setConfirmId] = useState<number | null>(null)
@@ -141,7 +138,6 @@ function LeaveList({ userId }: { userId: number }) {
     if (busyRef.current !== null) {
       return
     }
-    setError(null)
     setNotice('')
     leaveKeyRef.current = newClientKey()
     setConfirmId(id)
@@ -159,13 +155,11 @@ function LeaveList({ userId }: { userId: number }) {
     }
     busyRef.current = workspace.id
     setBusyId(workspace.id)
-    setError(null)
     setNotice('')
-    const fallback = 'やめられませんでした。少ししてから、もう一度試してください。'
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     const awayOp = beginAway(`leave-workspace:${workspace.id}`)
-    const awayLead = `『${workspace.name}』をやめられませんでした。`
+    const lead = `『${workspace.name}』をやめられませんでした。`
     try {
       const result = await leaveWorkspace(workspace.id, leaveKeyRef.current)
       if (result.ok) {
@@ -199,17 +193,9 @@ function LeaveList({ userId }: { userId: number }) {
         // 古い一覧だった（ほかのタブでオーナーを譲られた・キックされた）。一覧を読み直して、今の様子に合わせる。
         refresh()
       }
-      if (away()) {
-        awayOp.fail(awayLead, err)
-      } else {
-        setError(awayOp.here(actionErrorMessage(err, fallback)))
-      }
+      awayOp.fail(lead, err)
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setError(awayOp.here(fallback))
-      }
+      awayOp.fail(lead, null)
     } finally {
       busyRef.current = null
       if (aliveRef.current) {
@@ -230,7 +216,7 @@ function LeaveList({ userId }: { userId: number }) {
       <h3 ref={headingRef} tabIndex={-1}>
         ワークスペースをやめる
       </h3>
-      <FailureText failure={error} className="alert-box" />
+      <FailureList match="leave-workspace:" focusAfter={() => headingRef.current?.focus()} />
       <p role="status" className="sub status-line">
         {notice}
       </p>

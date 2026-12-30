@@ -479,8 +479,8 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
       text: 'このメッセージには、これ以上の種類の絵文字を付けられません（20 種類まで）。',
     },
     { name: '409 message_deleted', handler: () => json(409, { code: 'message_deleted', message: 'このメッセージは削除されました。' }), text: 'このメッセージは削除されました。' },
-    { name: '通信の失敗', handler: networkDown, text: '送れませんでした。通信を確かめて、もう一度押してください。' },
-    { name: '500', handler: server500, text: 'リアクションを付けられませんでした。少ししてから、もう一度試してください。' },
+    { name: '通信の失敗', handler: networkDown, text: '👍 を付けられませんでした。通信を確かめて、もう一度試してください。' },
+    { name: '500', handler: server500, text: '👍 を付けられませんでした。少ししてから、もう一度試してください。' },
   ]
 
   for (const c of refusals) {
@@ -535,7 +535,7 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
     expect(within(barOf(mainRowWith('本文1'))).getByRole('button', { name: '👍 1 人' })).toBeInTheDocument()
   })
 
-  it('R13 取り消すのが 500：「リアクションを取り消せませんでした。少ししてから、もう一度試してください。」', async () => {
+  it('R13 取り消すのが 500：「👍 を外せませんでした。少ししてから、もう一度試してください。」', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: [withR(tmk(1), R('👍', ME, jiroUser))] })
     w.on(remove(7, 1), server500)
@@ -543,12 +543,12 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
     await user.click(rxButton(row, '👍 2 人'))
 
-    expect(await within(row).findByRole('alert')).toHaveTextContent('リアクションを取り消せませんでした。少ししてから、もう一度試してください。')
+    expect(await within(row).findByRole('alert')).toHaveTextContent('👍 を外せませんでした。少ししてから、もう一度試してください。')
     // 失敗のあとは、また押せる
     await waitFor(() => expect(isInert(rxButton(row, '👍 2 人'))).toBe(false))
   })
 
-  it('R13 取り消すのが通信の失敗：「送れませんでした。通信を確かめて、もう一度押してください。」', async () => {
+  it('R13 取り消すのが通信の失敗：「👍 を外せませんでした。通信を確かめて、もう一度試してください。」', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: [withR(tmk(1), R('👍', ME, jiroUser))] })
     w.on(remove(7, 1), networkDown)
@@ -556,7 +556,7 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
     await user.click(rxButton(row, '👍 2 人'))
 
-    expect(await within(row).findByRole('alert')).toHaveTextContent('送れませんでした。通信を確かめて、もう一度押してください。')
+    expect(await within(row).findByRole('alert')).toHaveTextContent('👍 を外せませんでした。通信を確かめて、もう一度試してください。')
   })
 
   it('R13 部品から付けて断られても、並びの下に赤い文が出る（20 種類を超える場合）', async () => {

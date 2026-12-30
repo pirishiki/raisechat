@@ -562,7 +562,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
 
     await user.click(await within(dialog).findByRole('button', { name: /鈴木 次郎/ }))
 
-    expect(await within(dialog).findByText(TARGET_GONE)).toBeInTheDocument()
+    expect(await within(dialog).findByText(`鈴木 次郎（@jiro）さんとの DM を始められませんでした。${TARGET_GONE}`)).toBeInTheDocument()
     await waitFor(() => expect(within(dialog).queryByRole('button', { name: /鈴木 次郎/ })).not.toBeInTheDocument())
     expect(within(dialog).getByRole('button', { name: /佐藤 三郎/ })).toBeInTheDocument()
     expect(w.count(PEOPLE)).toBe(2)
@@ -865,7 +865,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
 
     await user.click(within(card).getByRole('button', { name: 'メッセージを送る' }))
 
-    expect(await within(card).findByText(TARGET_GONE)).toBeInTheDocument()
+    expect(await within(card).findByText(`鈴木 次郎（@jiro）さんとの DM を始められませんでした。${TARGET_GONE}`)).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'メッセージを送る' })).toBeInTheDocument()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })

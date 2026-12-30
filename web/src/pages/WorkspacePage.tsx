@@ -4,9 +4,8 @@ import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { focusDefaultScreenTop, useScreenTopFocus } from '../lib/screenTop.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
@@ -15,7 +14,7 @@ import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { Link, Navigate, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router'
 import type { User } from '../api/auth.ts'
 import { leaveChannel } from '../api/channels.ts'
-import { isAbortError, type ApiError } from '../api/client.ts'
+import { isAbortError } from '../api/client.ts'
 import type { Person } from '../api/dms.ts'
 import { fetchMessages } from '../api/messages.ts'
 import { fetchWorkspace, type Conversation, type DmItem, type DmPartner, type WorkspaceDetail } from '../api/workspaces.ts'
@@ -28,7 +27,6 @@ import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { PersonName } from '../components/PersonName.tsx'
 import { useNameOf, usePerson, useSeedPeople } from '../lib/roster.tsx'
 import { NotFound } from '../components/StatusPages.tsx'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   hasChannelNotice,
   hasLeftover,
@@ -620,18 +618,6 @@ function WorkspaceView({
   // 「閉じる」を押すまで、出したままにする。読み込み直しても出るように、タブの中にも覚える
   // （もう開けないチャンネルの書きかけの文は、この知らせの中にだけ出る。Q-65）。
   const [notices, setNotices] = useState<ChannelNotice[]>(() => readChannelNotices(user.id, workspaceId))
-  // 返事を待つ間に画面ごと移ったあと（会話の列・見出しが作り直された・もうない）に届いた失敗（U-02・Q-333。黙って捨てない）。
-  // 「チャンネルから抜けられなかった」「メッセージを削除できなかった」。key は「何の・どれの」（同じものの 2 回目は、その場で差しかえる）。
-  // 出す先は、どの画面にも 1 つある共通の枠（画面設計書 4.8「離れたあとの知らせの枠」。Q-338）。
-  // 別のワークスペース・設定・自分の画面へ移っても、枠は付いてくる。
-  // 削除の失敗を、どの会話のものか分かる文にして出す。place は「#〇〇」か「〇〇さんとの DM」（F-12）。
-  // 鍵（メッセージごと）は、頼む前に MessagePane が決めている（op）。理由の文は、error から枠の側が決める。
-  const deleteFailedAway = useCallback(
-    (place: string) => (op: AwayOperation, error: ApiError | null) => {
-      op.fail(`${place} のメッセージを削除できませんでした。`, error)
-    },
-    [],
-  )
   // あとから動く処理（下の「見回り」）から、今出ている知らせを読むための写し。
   const noticesRef = useRef(notices)
   const updateNotices = useCallback(
@@ -2082,7 +2068,6 @@ function WorkspaceView({
         <ThreadPane
           // 会話か親が変わったら、中の状態を作り直す（前のスレッドの返信・書きかけを出さない）。
           key={`thread-${conversation.id}-${threadId}-${threadJumpToken}`}
-          onDeleteFailedAway={deleteFailedAway(`#${conversation.name}`)}
           awayPlace={`#${conversation.name}`}
           jumpTo={opensMiddle(nextThreadJump) ? threadJumpAt : null}
           onJumpSettled={settleThreadJump}
@@ -2104,7 +2089,6 @@ function WorkspaceView({
       thread = (
         <ThreadPane
           key={`thread-${dm.id}-${threadId}-${threadJumpToken}`}
-          onDeleteFailedAway={deleteFailedAway(`${dm.partner.displayName}さんとの DM`)}
           awayPlace={`${dm.partner.displayName}さんとの DM`}
           jumpTo={opensMiddle(nextThreadJump) ? threadJumpAt : null}
           onJumpSettled={settleThreadJump}
@@ -2177,14 +2161,13 @@ function WorkspaceView({
             headingRef={mainHeadingRef}
             onChanged={load}
             onLeftPrivate={handleLeftPrivate}
-            onLeaveFailedAway={(op, c, error) => op.fail(`#${c.name} から抜けられませんでした。`, error)}
+            visible={!hideMain}
             onMoveFocusLost={focusConversationInOrder}
             back={backButton}
           />
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${conversation.id}-${mainJumpToken}`}
-            onDeleteFailedAway={deleteFailedAway(`#${conversation.name}`)}
             awayPlace={`#${conversation.name}`}
             jumpTo={opensMiddle(nextMainJump) ? jumpAt : null}
             onJumpSettled={settleMainJump}
@@ -2218,7 +2201,6 @@ function WorkspaceView({
           {/* key に会話の番号を渡して、会話を切り替えたら、一覧と入力欄を作り直す。 */}
           <MessagePane
             key={`messages-${dm.id}-${mainJumpToken}`}
-            onDeleteFailedAway={deleteFailedAway(`${dm.partner.displayName}さんとの DM`)}
             awayPlace={`${dm.partner.displayName}さんとの DM`}
             jumpTo={opensMiddle(nextMainJump) ? jumpAt : null}
             onJumpSettled={settleMainJump}
@@ -2419,7 +2401,7 @@ function WorkspaceView({
               ログアウトは、ここにも残す（S-08 にもある）。 */}
           <div key="me" className="ws-me">
             <SelfLink user={user} />
-            <LogoutButton />
+            <LogoutButton visible={!(narrow && !listScreen)} />
           </div>
         </aside>
         {/* 「DM を始める」の窓は、一覧の列の外に置く。スマホの幅に狭めて一覧の列が隠れても、窓は見えたまま
@@ -2572,15 +2554,13 @@ function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<
   )
 }
 
-const LEAVE_FAILED = 'チャンネルから抜けられませんでした。少ししてから、もう一度試してください。'
-
 function ConversationHeader({
   workspaceId,
   conversation,
   headingRef,
   onChanged,
   onLeftPrivate,
-  onLeaveFailedAway,
+  visible,
   onMoveFocusLost,
   back,
 }: {
@@ -2591,9 +2571,8 @@ function ConversationHeader({
   onChanged: () => void
   // プライベートチャンネルから抜けたときに呼ぶ（外側が、全員のチャンネルに移して、知らせを出す）。
   onLeftPrivate: (left: Conversation) => void
-  // 返事を待つ間に別の会話へ移ったあとに、抜けられなかったと分かったときに呼ぶ（外側が、移った先の画面に知らせを出す）。
-  // 返事を待つ間に画面ごと移ったあとの失敗。error はサーバーの断り（なければ null）。文と理由は外側が決める（4.8）。
-  onLeaveFailedAway: (op: AwayOperation, conversation: Conversation, error: ApiError | null) => void
+  // 会話の列が見えているか（スレッドの後ろに隠れている間の失敗は、枠に出す）。
+  visible: boolean
   // 同じ会話のまま画面ごと移って確かめ・メンバーの窓が閉じ、行き場がなくなったときに、会話の画面の順に移す（外側が持つ。Q-335）。
   onMoveFocusLost: () => void
   // スマホの幅の「←」（PC の幅では null）。
@@ -2603,7 +2582,6 @@ function ConversationHeader({
   const [leaving, setLeaving] = useState(false)
   // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
   const leavingRef = useRef(false)
-  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [membersOpen, setMembersOpen] = useState(false)
@@ -2658,19 +2636,11 @@ function ConversationHeader({
     }
     leavingRef.current = true
     setLeaving(true)
-    setError(null)
     setNotice('')
     // 押した時の場所の札。返事を待つ間に、人が自分でほかへ移ったかを、返事のあとに見る。
     const stillHere = takeTicket()
     const awayOp = beginAway(`leave:${conversation.id}`)
-    // 失敗を出す。もう移っていたら、見出しの下ではなく、移った先の画面に、どのチャンネルかを添えて出す（U-02。黙って捨てない）。
-    const showLeaveFailure = (message: string, error: ApiError | null) => {
-      if (stillHere()) {
-        setError(awayOp.here(message))
-        return
-      }
-      onLeaveFailedAway(awayOp, conversation, error)
-    }
+    const lead = `#${conversation.name} から抜けられませんでした。`
     try {
       const result = await leaveChannel(workspaceId, conversation.id)
       if (result.ok) {
@@ -2701,9 +2671,9 @@ function ConversationHeader({
         // 削除されていた・ワークスペースから外れていた。外側が読み直して、今の様子に合わせる。
         onChanged()
       }
-      showLeaveFailure(actionErrorMessage(err, LEAVE_FAILED), err)
+      awayOp.fail(lead, err)
     } catch {
-      showLeaveFailure(LEAVE_FAILED, null)
+      awayOp.fail(lead, null)
     } finally {
       leavingRef.current = false
       if (aliveRef.current) {
@@ -2715,7 +2685,6 @@ function ConversationHeader({
   function pressLeave() {
     if (conversation.isPrivate) {
       // プライベートは、また入るのに招待が要る。先に確かめる（Q-58）。
-      setError(null)
       setNotice('')
       setConfirming(true)
       return
@@ -2796,7 +2765,7 @@ function ConversationHeader({
           // 同じ会話のまま移って閉じ、行き場がなくなったら、会話の画面の順（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
           onMoveFocusLost={onMoveFocusLost}
         />
-      <FailureText failure={error} className="alert-box ws-main-alert" />
+      <FailureList match={`leave:${conversation.id}`} visible={visible} focusAfter={() => focusNoScroll(headingRef.current)} className="ws-main-alert" />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。
           role="status" ではなく aria-live にする（読まれ方は同じ）。会話の列の「読み込んでいます…」（role="status"）と、
           空の入れ物を取り違えないようにするため。 */}

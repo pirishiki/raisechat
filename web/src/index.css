@@ -1746,6 +1746,11 @@ button.secondary {
   border-radius: 6px;
 }
 
+/* リンクの終わりの 4 文字（失敗の文の「…AbCd」と見比べる）。 */
+.invite-tail {
+  color: var(--text-sub);
+}
+
 .invite-remaining {
   white-space: nowrap;
   color: var(--text-sub);
@@ -1906,6 +1911,15 @@ button.danger {
 
 .away-notice p {
   margin: 0;
+}
+
+/* 頼んだことの失敗の文の並び（awayNotice/FailureList.tsx）。画面の中の、頼んだ場所の近くに置く。
+   高さの上限と位置は、ここに書かない（使う側の外の箱で決める）。文が 0 なら、箱ごと描かれない。 */
+.failure-list {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* 会話の列の上の知らせ（削除された・抜けた）。 */
@@ -2345,10 +2359,6 @@ button.danger-text {
   overflow-wrap: anywhere;
 }
 
-.member-card .field-error {
-  margin: 0;
-}
-
 /* DM の相手がいないときの、入力欄の場所（Q-128）。 */
 .dm-gone > p {
   margin: 0;
@@ -2359,7 +2369,13 @@ button.danger-text {
   margin-top: 4px;
 }
 
-.reactions-box > .field-error {
+/* リアクションも失敗の文もないとき。箱（失敗の並びの置き場）だけが残るので、場所を取らない。 */
+.reactions-box:empty {
+  display: none;
+}
+
+.reactions-box > .field-error,
+.reactions-box > .failure-list {
   margin: 4px 0 0;
 }
 

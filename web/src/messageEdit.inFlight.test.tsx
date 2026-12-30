@@ -882,7 +882,7 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
     await user.click(await screen.findByRole('button', { name: 'サムズアップ' }))
     await openThread()
     g.open()
-    expect(await screen.findByText(/のリアクションを付けられませんでした。/)).toBeInTheDocument()
+    expect(await screen.findByText(/^#general の 👍 を付けられませんでした。/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '会話へ戻る' }))
     expect(within(mainRow(3)).getByRole('alert')).toBeInTheDocument()
   })
