@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import { currentLocation, renderApp } from './test/helpers.tsx'
+import { currentLocation, json, renderApp } from './test/helpers.tsx'
 import type { Handler } from './test/editWorld.tsx'
 import {
   AFTER,
@@ -20,6 +20,7 @@ import {
   mainRow,
   makeJumpWorld,
   notFound404,
+  notFoundForever,
   openAt,
   openPushed,
   pageText,
@@ -73,7 +74,7 @@ const ERR_TEXTS = [J.NEWER_FAILED, J.LATEST_FAILED, OLDER_FAILED, J.UNREACHABLE,
 const EDITED = '待つ間の直し'
 const SENT_TEXT = '待つ間に送る文'
 
-const failure: Record<'R3' | 'R4' | 'R5', Handler> = { R3: down, R4: userChanged409, R5: notFound404 }
+const failure: Record<'R3' | 'R4' | 'R5', Handler> = { R3: down, R4: userChanged409, R5: notFoundForever }
 
 // ---- 本流とスレッドの違い（番号は通し番号 seq で数える） ----
 
@@ -484,9 +485,15 @@ const R4s: [string, Handler][] = [
   ['409', userChanged409],
 ]
 const R5s: [string, Handler][] = [
-  ['404', notFound404],
+  ['404', notFoundForever],
   ['410', channelDeleted410],
 ]
+
+// スレッドの列だけの断り：会話は読めて、親のメッセージがない（L-194）。読み足し・最新への読み直しでも、開いた時と同じ画面になる。
+const goneOf = (m: Mode): [string, Handler][] =>
+  m.name === 'thread'
+    ? [...R5s, ['404 メッセージがない', () => json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })]]
+    : R5s
 
 function notDisabled(el: HTMLElement): void {
   expect(el.getAttribute('aria-disabled'), '「最新のメッセージへ」が押せない見た目のまま').not.toBe('true')
@@ -554,7 +561,7 @@ for (const m of MODES) {
       expect(s.count.latest()).toBe(0)
     })
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L2E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面（見つからない・削除）`, async () => {
         const s = await makeScene(m, 'L2', 'R5', { fail: h })
         await s.release()
@@ -606,7 +613,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L3E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面`, async () => {
         const s = await makeScene(m, 'L3', 'R5', { fail: h })
         await s.release()
@@ -647,7 +654,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L4E0-R5 ${name}：ふつうに開いたときの失敗と同じ画面`, async () => {
         const s = await makeScene(m, 'L4', 'R5', { fail: h })
         await s.release()
@@ -659,7 +666,8 @@ for (const m of MODES) {
 
     for (const r of ['R4', 'R5'] as RName[]) {
       it(`M-${T}L4E0-${r} 失敗のあと同じ画面で別の場所を開くと、「最新のメッセージへ」は押せる見た目に戻っている（問題 9）`, async () => {
-        const s = await makeScene(m, 'L4', r)
+        // 断りは 1 回だけ（移った先は読める）。
+        const s = await makeScene(m, 'L4', r, r === 'R5' ? { fail: notFound404 } : {})
         await s.release()
         await goTo(s.path(m.second))
         await s.waitRow(m.second)
@@ -693,7 +701,7 @@ for (const m of MODES) {
       })
     }
 
-    for (const [name, h] of R5s) {
+    for (const [name, h] of goneOf(m)) {
       it(`M-${T}L5E0-R5 ${name}：R3 と同じ出し方（前からの決まり）`, async () => {
         const s = await makeScene(m, 'L5', 'R5', { fail: h })
         await s.release()
@@ -1404,6 +1412,57 @@ describe('表 B フォーカス', () => {
     h.open()
     const row = await waitReplyRow(1060)
     await waitFor(() => expect(row).toHaveFocus())
+  })
+
+  // 本流の知らせの文は、スクロールする枠の外（すぐ上）にある。枠の中の行と同じに扱う（F-19・L-194）。
+  it.each([
+    ['探したメッセージは見つかりません', true, '探したメッセージは見つかりません。削除された可能性があります。'],
+    ['この会話は見つかりません', false, 'この会話は見つかりません。'],
+  ])('M-B11b 本流の「%s」の文にフォーカスがあるまま、スレッドの返事が来る：スレッドの移った行へ', async (_name, missing, text) => {
+    const w = makeJumpWorld({ count: 130 })
+    for (let i = 1; i <= 120; i++) {
+      w.base.msgs.push(rep(1000 + i, P))
+    }
+    const h = w.hold(/\/replies\?around=60$/)
+    let refused = 0
+    if (missing) {
+      w.base.deleteExt(90)
+    } else {
+      w.when(/^GET \/api\/workspaces\/3\/conversations\/7\/messages(\?|$)/, (body, signal) => {
+        refused += 1
+        return notFound404(body, signal)
+      })
+    }
+    renderApp('/w/3/c/7?at=90&thread=100&thread_at=60')
+    // 「見つかりません」は、一覧を見て 1 回だけ読み直す（L-194）。それが済んで、文が落ち着いてから置く。
+    await waitFor(() => expect(refused).toBe(missing ? 0 : 2))
+    await tick(30)
+    const note = await screen.findByText(text)
+    act(() => note.focus())
+    expect(note).toHaveFocus()
+    await waitFor(() => expect(h.held.count).toBe(1))
+    h.open()
+    const row = await waitReplyRow(1060)
+    await waitFor(() => expect(row).toHaveFocus())
+  })
+
+  it('M-B11c 「探したメッセージは見つかりません」の「閉じる」にフォーカスがある間に、スレッドの返事が来る：動かさない', async () => {
+    const w = makeJumpWorld({ count: 130 })
+    for (let i = 1; i <= 120; i++) {
+      w.base.msgs.push(rep(1000 + i, P))
+    }
+    const h = w.hold(/\/replies\?around=60$/)
+    w.base.deleteExt(90)
+    renderApp('/w/3/c/7?at=90&thread=100&thread_at=60')
+    const note = await screen.findByText('探したメッセージは見つかりません。削除された可能性があります。')
+    await tick(30)
+    const close = note.parentElement?.querySelector('button') as HTMLElement
+    act(() => close.focus())
+    await waitFor(() => expect(h.held.count).toBe(1))
+    h.open()
+    await waitReplyRow(1060)
+    await tick(60)
+    expect(close).toHaveFocus()
   })
 
   it('M-B9 戻る・進むで列が作り直される：フォーカスは会話の名前', async () => {

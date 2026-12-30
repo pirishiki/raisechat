@@ -590,7 +590,7 @@ func TestHiddenCanRead(t *testing.T) {
 				}
 				res := en.exec(t, c, false, plan)
 				en.hfCheck(t, res, want)
-				if r.code == 404 && !leave && !strings.Contains(res.rec.Body.String(), "not_found") {
+				if r.code == 404 && !leave && !strings.Contains(res.rec.Body.String(), `"code":"not_found"`) {
 					t.Errorf("中身 = %s", res.rec.Body.String())
 				}
 			})

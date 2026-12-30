@@ -21,6 +21,7 @@ export function ThreadPane({
   canDeleteOthers,
   onClose,
   onChannelsStale,
+  listStamp,
   onStartedDm,
   jumpTo = null,
   onJumpSettled,
@@ -56,6 +57,8 @@ export function ThreadPane({
   // 「閉じる」・Esc。外側が、場所（URL）から ?thread を外し、開くときに押したボタンへフォーカスを戻す。
   onClose: () => void
   onChannelsStale: () => void
+  // 一覧が読めた回数（MessagePane の説明を見る）。
+  listStamp: number
   // 返信の表示名を押して出す札の「メッセージを送る」で、DM を開けたとき（F-12・Q-126。会話の列と同じ）。
   onStartedDm?: (conversationId: number, person: { id: number; displayName: string; loginId: string }) => void
 }) {
@@ -128,6 +131,7 @@ export function ThreadPane({
         // スレッドの列の中の「会話の名前」は、この列の見出しに読みかえる（F-14「押したものが消えるとき」）。
         onFocusHeading={focusHeading}
         onChannelsStale={onChannelsStale}
+        listStamp={listStamp}
         onStartedDm={onStartedDm}
         jumpTo={jumpTo}
         onJumpSettled={onJumpSettled}

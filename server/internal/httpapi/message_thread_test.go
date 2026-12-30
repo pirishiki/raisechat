@@ -37,7 +37,7 @@ import (
 // | POST messages                    | 本文が空・返信先もない                             | 422 validation（本文の断りが先）                                                            | TestThreadAPIRefusals |
 // | POST messages                    | 入っていないパブリック／入っていないプライベート   | 403 not_joined／404 not_found                                                               | TestThreadAPIRepliesAccess |
 // | GET .../messages/{id}/replies    | 生きた親・消されて返信あり・消されて返信 0 件      | 200・{parent, messages, has_older, has_newer, last_change}                                  | TestThreadAPIRepliesRead |
-// | GET .../replies                  | 返信・ない番号・ほかの会話                         | 404 not_found                                                                               | TestThreadAPIRepliesRead |
+// | GET .../replies                  | 返信・ない番号・ほかの会話                         | 404 message_not_found                                                                       | TestThreadAPIRepliesRead |
 // | GET .../replies                  | before・after の 2 つ付け・同じ名前 2 つ・文字      | 400 bad_request                                                                             | TestThreadAPIRepliesRead |
 // | GET .../replies                  | 50 件ずつ                                          | 新しい 50 件・before で古い分・after で新しい分                                            | TestThreadAPIRepliesPaging |
 // | GET .../replies                  | 入っていないパブリック／プライベート／外の人／ログインなし／人が変わった | 200／404／404／401／409 user_changed                                  | TestThreadAPIRepliesAccess |
@@ -532,7 +532,7 @@ func TestThreadAPIRepliesRead(t *testing.T) {
 		"ほかの会話":    thxRead(t, e, a, e.pub, other.ID, ""),
 		"ほかの会話（逆）": thxRead(t, e, a, e.priv, live.ID, ""),
 	} {
-		wsWantError(t, rec, http.StatusNotFound, "not_found")
+		wsWantError(t, rec, http.StatusNotFound, "message_not_found")
 		_ = name
 	}
 

@@ -14,7 +14,7 @@
 // その会話のスレッドの分もまとめて扱う（下の threadPlacesOf・clearMessageDraft）。
 
 import { fromStoredAttachments, removeAttachment, type Attachment } from '../api/attachments.ts'
-import { composeSlot, discardConversationSlots, editSlot, takeSlotFiles } from './attachmentUploads.ts'
+import { composeSlot, discardConversationSlots, editSlot, takeSlotFiles, threadParentsWithFiles } from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
 
@@ -547,15 +547,17 @@ export function threadLostEditsOf(
   return out.sort((a, b) => a.place.parentId - b.place.parentId)
 }
 
-// 閉じたスレッドのうち、まだ行き場のある文（入力欄の書きかけ・送った文・編集中の文）が残っている親の番号。
-// 本流の列が、開いたときに、その親がまだあるかを確かめるのに使う（離れている間に消されていたら、文を移す）。
+// 閉じたスレッドのうち、まだ行き場のある文（入力欄の書きかけ・送った文・編集中の文）か添付が残っている親の番号。
+// 本流の列が、開いたときに、その親がまだあるかを確かめるのに使う（離れている間に消されていたら、知らせの枠へ移す）。
 export function threadParentsWithText(userId: number, conversationId: number): number[] {
-  return threadPlacesOf(userId, conversationId)
+  const withText = threadPlacesOf(userId, conversationId)
     .filter((place) => {
       const draft = readMessageDraft(userId, place)
       return draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null
     })
     .map((place) => place.parentId)
+  // 添付だけの書きかけは、上の覚えに出ないので、添付の入れ物の側の親を足す。
+  return [...new Set([...withText, ...threadParentsWithFiles(userId, conversationId)])].sort((a, b) => a - b)
 }
 
 // 編集中の文から、前に保存できなかった理由を外す（書き換えた・もう一度保存する）。

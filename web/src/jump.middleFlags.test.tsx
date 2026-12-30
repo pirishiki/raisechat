@@ -8,7 +8,7 @@ import {
   channelDeleted410,
   down,
   makeJumpWorld,
-  notFound404,
+  notFoundForever,
   openAt,
   rep,
   settleFor,
@@ -71,15 +71,18 @@ describe('途中を出している間に、一覧が読めない画面に変わ�
     await waitFor(() => expect(w.count(REPLIES_LATEST)).toBe(1))
     await screen.findByText(J.LATEST_FAILED)
     // スレッドの列も、変わったものは会話の URL で聞く（本流の列も同じ返事を受ける）。
-    w.when(CHANGED, notFound404)
+    w.when(CHANGED, notFoundForever)
     push({ type: 'message_changed', workspace_id: 3, conversation_id: 7, change: 1 })
-    // スレッドの列が「見つからない」の画面になった（本流の列の文は「この会話は見つかりません。」で別）。
-    await screen.findByText('このメッセージは見つかりません。')
+    // スレッドの列が「この会話は見つかりません。」の画面になった（会話が読めない。メッセージが消えたのではない。L-194）。
+    await screen.findByText('この会話は見つかりません。')
     // 一覧の読み直し（ほかの列のぶんもふくむ）が終わるまで待ってから数える。
     await settleFor(500)
+    // 一覧を読み直したあとの聞き直し（L-194）の 1 回だけ。それも断られて、止まっている。
+    expect(screen.getByText('この会話は見つかりません。')).toBeInTheDocument()
+    expect(w.count(REPLIES_LATEST)).toBe(2)
     const workspaceReads = w.count(WORKSPACE)
     await settleFor(3000)
-    expect(w.count(REPLIES_LATEST), 'もう読めないスレッドを、最新の読み直しでもう一度読みにいった').toBe(1)
+    expect(w.count(REPLIES_LATEST), 'もう読めないスレッドを、最新の読み直しでもう一度読みにいった').toBe(2)
     expect(w.count(WORKSPACE), 'チャンネルの一覧の読み直しが、もう一度動いた').toBe(workspaceReads)
   }, 10000)
 })

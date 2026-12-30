@@ -275,7 +275,7 @@ export function makeThreadWorld(
   function repliesRoute(parentId: number, query: URLSearchParams): Response {
     const parent = w.find(parentId)
     if (parent === undefined || parent.parent_id !== null) {
-      return json(404, { code: 'not_found', message: '見つかりません' })
+      return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
     }
     const live = w.liveReplies(parentId)
     const before = query.get('before')
@@ -328,13 +328,13 @@ export function makeThreadWorld(
     if (action === undefined) {
       // 本物のサーバー（message.Service.Get）と同じく、消されたものも、消された形（本文は空）で返す。404 は、ない番号のときだけ。
       if (m === undefined) {
-        return json(404, { code: 'not_found', message: '見つかりません' })
+        return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
       }
       return json(200, { message: m.deleted ? { ...out(m), body: '' } : out(m) })
     }
     if (action === 'edit') {
       if (m === undefined) {
-        return json(404, { code: 'not_found', message: '見つかりません' })
+        return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
       }
       if (m.deleted) {
         return json(409, { code: 'message_deleted', message: 'このメッセージは削除されました' })
@@ -362,7 +362,7 @@ export function makeThreadWorld(
     }
     // 削除
     if (m === undefined) {
-      return json(404, { code: 'not_found', message: '見つかりません' })
+      return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
     }
     if (m.deleted) {
       return new Response(null, { status: 204 })
@@ -421,7 +421,7 @@ export function makeThreadWorld(
       if (cid !== w.cid) {
         // ほかの会話にあるメッセージのスレッドは、見つからない（親がほかの会話のメッセージ）。
         if (m[3] === 'replies') {
-          return json(404, { code: 'not_found', message: '見つかりません' })
+          return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
         }
         return json(200, { messages: [], has_older: false, has_newer: false, last_change: 0 })
       }

@@ -271,7 +271,7 @@ export function makeWorld(
       if (mid !== null && action === 'replies') {
         const parent = find(mid)
         if (parent === undefined) {
-          return json(404, { code: 'not_found', message: '見つかりません' })
+          return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
         }
         const replies = (w.msgs[conv] ?? []).filter((r) => r.parent_id === mid && !r.deleted)
         return json(200, {
@@ -288,7 +288,7 @@ export function makeWorld(
         }
         const m = find(mid)
         if (m === undefined) {
-          return json(404, { code: 'not_found', message: '見つかりません' })
+          return json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' })
         }
         m.body = (body as { body: string }).body
         m.edited_at = new Date(BASE_TIME + 99_000_000).toISOString()
@@ -297,7 +297,7 @@ export function makeWorld(
       }
       if (mid !== null && action === undefined && method === 'GET') {
         const m = find(mid)
-        return m === undefined ? json(404, { code: 'not_found', message: '見つかりません' }) : json(200, { message: out(conv, m) })
+        return m === undefined ? json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' }) : json(200, { message: out(conv, m) })
       }
     }
     throw new Error(`決めていない呼び出し: ${method} ${url}`)

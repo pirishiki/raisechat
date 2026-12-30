@@ -205,7 +205,8 @@ func edxWantUntouched(t *testing.T, e memEnv, label string, conv, mid int64, wan
 // | edit            | ほかの人・オーナー                | 403 not_allowed                                                   | F-13「編集できる人」 |
 // | edit            | 本文が不正                        | 422 validation（fields.body）                                     | F-13「編集の本文の決まり」 |
 // | edit            | base がない・負・数でない・壊れた JSON | 400                                                          | 依頼書 |
-// | edit・delete・get・changed_after | ない番号・ほかの会話・見えない会話 | 404 not_found                                         | C-02 |
+// | edit・delete・get               | ない番号・ほかの会話               | 404 message_not_found                                 | C-02・L-194 |
+// | edit・delete・get・changed_after | 見えない会話                       | 404 not_found                                         | C-02 |
 // | 同じ 4 つ       | チャンネルが削除された            | 410 channel_deleted                                               | F-11「できないとき（会話）」 |
 // | delete          | 普通・2 回目                      | 204・204                                                          | F-13「2 回届いた削除」 |
 // | delete          | オーナー／ほかの人                | 204／403 not_allowed                                              | A-01・F-13 |
@@ -362,12 +363,12 @@ func TestEditAPIRefusals(t *testing.T) {
 	}
 	edxWantUntouched(t, e, "400", e.pub, m.ID, untouched, 0)
 
-	// 404 not_found：ない番号・ほかの会話の番号・番号でない・入っていないプライベート。
-	wsWantError(t, edxEditBase(t, e, author, e.pub, m.ID+1000000, "直す", 0), http.StatusNotFound, "not_found")
-	wsWantError(t, edxEditBase(t, e, author, e.priv, m.ID, "直す", 0), http.StatusNotFound, "not_found") // priv にも入っている人が、pub のメッセージ番号で
-	wsWantError(t, edxDelete(t, e, author, e.pub, m.ID+1000000), http.StatusNotFound, "not_found")
-	wsWantError(t, edxGet(t, e, author, e.pub, m.ID+1000000), http.StatusNotFound, "not_found")
-	wsWantError(t, edxGet(t, e, author, e.priv, m.ID), http.StatusNotFound, "not_found")
+	// 404 message_not_found：ない番号・ほかの会話の番号（会話は読める。L-194）。404 not_found：番号でない・入っていないプライベート。
+	wsWantError(t, edxEditBase(t, e, author, e.pub, m.ID+1000000, "直す", 0), http.StatusNotFound, "message_not_found")
+	wsWantError(t, edxEditBase(t, e, author, e.priv, m.ID, "直す", 0), http.StatusNotFound, "message_not_found") // priv にも入っている人が、pub のメッセージ番号で
+	wsWantError(t, edxDelete(t, e, author, e.pub, m.ID+1000000), http.StatusNotFound, "message_not_found")
+	wsWantError(t, edxGet(t, e, author, e.pub, m.ID+1000000), http.StatusNotFound, "message_not_found")
+	wsWantError(t, edxGet(t, e, author, e.priv, m.ID), http.StatusNotFound, "message_not_found")
 	rec := call(t, e.h, http.MethodPost, edxPath(e, e.pub, "/abc/edit"), map[string]any{"body": "x", "base": 0}, author.c, nil)
 	if rec.Code < 400 || rec.Code >= 500 {
 		t.Errorf("番号が数でない編集 = %d", rec.Code)
@@ -1106,7 +1107,7 @@ func TestEditAPINotifyNoneWhenNothingChanged(t *testing.T) {
 	if rec := edxEditBase(t, e, c.author, e.pub, m.ID, "", 1); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("空の本文 = %d", rec.Code)
 	}
-	wsWantError(t, edxEditBase(t, e, c.author, e.pub, m.ID+1000000, "x", 0), http.StatusNotFound, "not_found")
+	wsWantError(t, edxEditBase(t, e, c.author, e.pub, m.ID+1000000, "x", 0), http.StatusNotFound, "message_not_found")
 	if rec := edxEdit(t, e, c.author, e.pub, m.ID, map[string]any{"body": "x"}); rec.Code != http.StatusBadRequest {
 		t.Errorf("base なし = %d", rec.Code)
 	}

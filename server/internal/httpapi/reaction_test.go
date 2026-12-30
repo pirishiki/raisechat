@@ -393,15 +393,15 @@ func TestReactionAPIRefusals(t *testing.T) {
 		t.Errorf("入っていないメンバーが見るリアクション = %+v", rs)
 	}
 
-	// 404 not_found：入っていないプライベート・ほかのワークスペースの人・ワークスペース外・ない番号・ほかの会話の番号・番号でない。
+	// 404 not_found：入っていないプライベート・ほかのワークスペースの人・ワークスペース外。404 message_not_found：ない番号・ほかの会話の番号（会話は読める。L-194）。
 	for label, p := range map[string]memP{"入っていないメンバー": c.member, "ワークスペース外": c.outsider, "ほかのワークスペース": c.otherWS, "やめた人": c.left, "キックされた人": c.kicked} {
 		wsWantError(t, rxxAdd(t, e, p, e.priv, pm.ID, rxxThumbs), http.StatusNotFound, "not_found")
 		wsWantError(t, rxxRemove(t, e, p, e.priv, pm.ID, rxxThumbs), http.StatusNotFound, "not_found")
 		_ = label
 	}
-	wsWantError(t, rxxAdd(t, e, a, e.pub, m.ID+1000000, rxxThumbs), http.StatusNotFound, "not_found")
-	wsWantError(t, rxxRemove(t, e, a, e.pub, m.ID+1000000, rxxThumbs), http.StatusNotFound, "not_found")
-	wsWantError(t, rxxAdd(t, e, a, e.priv, m.ID, rxxThumbs), http.StatusNotFound, "not_found") // pub のメッセージ番号を priv で
+	wsWantError(t, rxxAdd(t, e, a, e.pub, m.ID+1000000, rxxThumbs), http.StatusNotFound, "message_not_found")
+	wsWantError(t, rxxRemove(t, e, a, e.pub, m.ID+1000000, rxxThumbs), http.StatusNotFound, "message_not_found")
+	wsWantError(t, rxxAdd(t, e, a, e.priv, m.ID, rxxThumbs), http.StatusNotFound, "message_not_found") // pub のメッセージ番号を priv で
 	if rec := call(t, e.h, http.MethodPost, edxPath(e, e.pub, "/abc/reactions/add"), map[string]string{"emoji": rxxThumbs}, a.c, nil); rec.Code < 400 || rec.Code >= 500 {
 		t.Errorf("番号が数でない = %d", rec.Code)
 	}

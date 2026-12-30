@@ -289,7 +289,7 @@ describe('遅れて届いた「このメッセージはまだあるか」の返�
     const g = gate()
     w.base.on(GET_URL, async (body, signal) => {
       await g.handler(body, signal)
-      return kind === '404' ? json(404, { code: 'not_found', message: '見つかりません' }) : undefined
+      return kind === '404' ? json(404, { code: 'message_not_found', message: 'このメッセージは見つかりません。' }) : undefined
     })
     await user.click(screen.getByRole('button', { name: '最新のメッセージへ' }))
     await waitFor(() => expect(queryMainRow(20)).toBeNull())
