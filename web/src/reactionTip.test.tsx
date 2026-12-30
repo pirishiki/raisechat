@@ -355,3 +355,9 @@ describe('札の CSS（Q-708・Q-709）', () => {
     ])
   })
 })
+
+// 札は「押すと閉じるだけ」のもの。印がないと、札を押すたびに「画面が変わったので、止めました」が出る（lib/repeatPress.ts。L-189 の K6）。
+it('本物の札に、押すと閉じるだけの印がある', () => {
+  render(ui(rx(people(1))))
+  expect(tip().hasAttribute('data-press-closes')).toBe(true)
+})

@@ -10,7 +10,6 @@ import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { revealInBox, useFloatBeside } from '../lib/floatBeside.ts'
 import { useCover } from '../lib/cover.ts'
-import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 import { channelWord } from '../lib/mentions.ts'
 import { useNameOf, useSeedPeople } from '../lib/roster.tsx'
 import { armWaitMs } from '../lib/useArmed.ts'
@@ -474,13 +473,11 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
           aria-selected={i === activeIndex}
           aria-disabled={waiting || option.kind === 'loading' ? true : undefined}
           className={i === activeIndex ? 'mention-option mention-option-active' : 'mention-option'}
-          onClick={(e) => {
+          onClick={() => {
             // 「読んでいます…」と、ひとりでに替わった・出たすぐあとの押しは、受けない。
             if (waitingRef.current || option.kind === 'loading') {
               return
             }
-            // 一覧が消えたすぐあとの 2 回目の押しが、下にあるメッセージへ届かないように。
-            ignoreRepeatedPressAt(e)
             choose(option)
           }}
         >

@@ -30,6 +30,11 @@ function removeInert(el: Element): void {
   inertCount.set(el, n - 1)
 }
 
+// いま開いている、いちばん上の窓（後ろの窓は inert の中にある）。なければ null。
+export function topDialog(): Element | null {
+  return [...document.querySelectorAll('[aria-modal="true"]')].findLast((dialog) => dialog.closest('[inert]') === null) ?? null
+}
+
 // enabled：窓の形のときだけ true（ふだんの確かめの枠は、後ろの画面を止めない）。
 // 画面ごと移ったら、移った先を描くのと同時に外す（移った先の画面が、自分のフォーカスを置けるように）。
 export function useInertOutside(ref: RefObject<HTMLElement | null>, enabled = true): void {

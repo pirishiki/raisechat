@@ -1,10 +1,18 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { sincePress } from './lib/repeatPress.ts'
 import { FakeXHR, T, amk, att, imgFailed, imgLoaded, makeAttachWorld, type AMsg } from './test/attachWorld.tsx'
 import { changedNotice, connect, push, rows, settle } from './test/editWorld.tsx'
 import { browserPush, currentLocation, inertLeft, json, reachableOutside, renderApp } from './test/helpers.tsx'
+import { passTime, pressClick, pressDown, pressUp, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
+
+// 「最後に押してから何ミリ秒か」（sincePress）は、本物のまま、聞かれた回数だけを数える。
+vi.mock('./lib/repeatPress.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./lib/repeatPress.ts')>()
+  return { ...real, sincePress: vi.fn(real.sincePress) }
+})
 
 // 「かたまり 14：添付（画像・動画）」の画面のテスト（その 2：メッセージでの表示・読み込めなかったとき・画像を大きく見る）。
 // 設計書（features.md の F-16「表示」「読み上げ」「読み込めなかったとき」「見られる人」「保存」「押したものが消えるとき」、
@@ -83,7 +91,8 @@ describe('メッセージの添付の表示（F-16「表示」「読み上げ」
 
     const video = within(row()).getByLabelText('動画：v.mp4') as HTMLVideoElement
     expect(video.tagName).toBe('VIDEO')
-    expect(video.controls).toBe(true)
+    // 再生などの操作は、動画が出てから 0.5 秒あとに出る（続けて押した 2 回目で再生が始まらないように。L-189 の K11。出る前は [V13] が見る）。
+    await waitFor(() => expect(video.controls).toBe(true), { timeout: 2000 })
     expect(video.autoplay).toBe(false)
     expect(video.getAttribute('src')).toContain('/api/attachments/12')
     expect(video.getAttribute('src')).toContain('user=1')
@@ -228,6 +237,160 @@ describe('読み込めなかったとき（F-16「読み込めなかったとき
     expect(within(row()).getByRole('button', { name: /もう一度/ })).toBeInTheDocument()
     await waitFor(() => expect(aw.gets.length).toBeGreaterThan(0))
     expect(aw.gets[0]?.range).toBe('bytes=0-0')
+  })
+})
+
+// ======================================================================
+// 動画の操作を、出てから 0.5 秒は出さない（docs/matrix-double-press.md の K11・Q-847・Q-848）
+// ======================================================================
+
+describe('動画の操作は、出てから 0.5 秒・最後に押してから 0.5 秒は出さない（L-189 の K11・Q-848）', () => {
+  const PLACE = { clientX: 60, clientY: 300 }
+  const video = () => within(row()).getByLabelText('動画：v.mp4') as HTMLVideoElement
+  const again = () => within(row()).getByRole('button', { name: /もう一度/ })
+  // 見張りの時計と予約の時計を、一緒に 1 ミリ秒ずつ進める。
+  function tick(ms: number) {
+    for (let i = 0; i < ms; i++) {
+      passTime(1)
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+    }
+  }
+  function tap(el: Element, type: string) {
+    act(() => {
+      pressDown(el, PLACE, type)
+      pressUp(el, PLACE, type)
+      pressClick(el, PLACE, type)
+    })
+  }
+  async function broken() {
+    act(() => {
+      fireEvent.error(video())
+    })
+    await within(row()).findByRole('button', { name: /もう一度/ })
+  }
+  // 動画が出る瞬間をテストが決められるように、「もう一度」で作り直した動画を見る（ここから時計は偽物）。
+  async function shownNow(type = 'touch') {
+    watchPresses()
+    await open([amk(1, [V])])
+    await broken()
+    vi.useFakeTimers()
+    tap(again(), type)
+    expect(video().controls).toBe(false)
+  }
+  afterEach(() => unwatchPresses())
+
+  it('[V13] 出てから 0・499 ミリ秒は操作がなく、500 ミリ秒で出る。自動では再生しない', async () => {
+    await shownNow()
+    tick(499)
+    expect(video().controls).toBe(false)
+    // 予約を 1 つはさむ分（1 ミリ秒まで）だけ、あとになる。
+    tick(2)
+    expect(video().controls).toBe(true)
+    expect(video().autoplay).toBe(false)
+  })
+
+  it('[V13b] 「もう一度」で作り直すたびに、また 0 から数える', async () => {
+    await shownNow()
+    tick(501)
+    expect(video().controls).toBe(true)
+    act(() => {
+      fireEvent.error(video())
+    })
+    // 前の「もう一度」から 0.5 秒を過ぎてから押す（過ぎていなければ、見張りが 2 回目として捨てる）。
+    tick(10)
+    tap(again(), 'touch')
+    expect(video().controls).toBe(false)
+    tick(499)
+    expect(video().controls).toBe(false)
+    tick(2)
+    expect(video().controls).toBe(true)
+  })
+
+  it('[V13c] 操作のない間も、キーボードのフォーカスを受ける（tabIndex 0）。「もう一度」を押したフォーカスは、操作のない動画へ移る', async () => {
+    watchPresses()
+    await open([amk(1, [V])])
+    expect(video().getAttribute('tabindex')).toBe('0')
+    await broken()
+    vi.useFakeTimers()
+    act(() => again().focus())
+    tap(again(), 'mouse')
+    expect(video().controls).toBe(false)
+    expect(video()).toHaveFocus()
+  })
+
+  it.each(['touch', 'mouse'])('[V14a] 0.5 秒たった時に押したまま（%s）なら出さない。離してすぐも出さず、離してから 0.5 秒で出す', async (type) => {
+    await shownNow()
+    tick(450)
+    act(() => pressDown(video(), PLACE, type))
+    tick(800)
+    expect(video().controls).toBe(false)
+    act(() => {
+      pressUp(video(), PLACE, type)
+      pressClick(video(), PLACE, type)
+    })
+    expect(video().controls).toBe(false)
+    tick(499)
+    expect(video().controls).toBe(false)
+    tick(2)
+    expect(video().controls).toBe(true)
+  })
+
+  it('[V14b] 待つ間に別の所を押しても、最後に押してから 0.5 秒は出さない。静かになれば出し、出たあとの押しでは引っこめない', async () => {
+    await shownNow()
+    tick(480)
+    tap(document.body, 'touch')
+    tick(499)
+    expect(video().controls).toBe(false)
+    tick(2)
+    expect(video().controls).toBe(true)
+    tap(document.body, 'touch')
+    tick(1)
+    expect(video().controls).toBe(true)
+  })
+
+  it.each(['touch', 'mouse'])('[V14c] 「もう一度」を続けて押した 2 回目（%s）は捨てる。捨てた押しのあとも、0.5 秒は出さない', async (type) => {
+    await shownNow(type)
+    tick(300)
+    tap(video(), type)
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+    tick(499)
+    expect(video().controls).toBe(false)
+    tick(2)
+    expect(video().controls).toBe(true)
+  })
+
+  it('[V14d] 待つ間に画面を離れたら、予約を残さない', async () => {
+    await shownNow()
+    tick(100)
+    cleanup()
+    vi.mocked(sincePress).mockClear()
+    tick(1000)
+    expect(sincePress).not.toHaveBeenCalled()
+  })
+
+  it('[V14e] 「もう一度」の処理が詰まった時も、処理が終わってから 0.5 秒は出さない（見張りの数え始めと同じか、あとになる）', async () => {
+    await open([amk(1, [V])])
+    await broken()
+    fireEvent.click(again())
+    const player = video()
+    let shownAt = 0
+    const watch = new MutationObserver(() => {
+      shownAt = performance.now()
+    })
+    watch.observe(player, { attributes: true, attributeFilter: ['controls'] })
+    // 0.2 秒、ほかの処理で詰まる。見張りの「1 回目が終わった」の印は、このあとに付く。
+    const from = performance.now()
+    while (performance.now() - from < 200) {
+      // 待つだけ
+    }
+    const ended = performance.now()
+    await waitFor(() => expect(player.controls).toBe(true))
+    await waitFor(() => expect(shownAt).toBeGreaterThan(0))
+    watch.disconnect()
+    // 予約の時計は 1 ミリ秒まで早く来ることがある。
+    expect(shownAt - ended).toBeGreaterThanOrEqual(499)
   })
 })
 

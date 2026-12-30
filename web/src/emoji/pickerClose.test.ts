@@ -148,6 +148,64 @@ describe('refocusAfterOutsidePress', () => {
     expect(refocus).toHaveBeenCalledWith(gesture)
   })
 
+  // 引きずり（L-189）。引きずりでない pointercancel は、入口の見張り（lib/repeatPress.ts）が押しを途中で捨てた時に送るもの。
+  const drag = (type: 'dragstart' | 'dragend') => document.body.dispatchEvent(new Event(type, { bubbles: true }))
+
+  it('マウスで外を押し、引きずりでないのに pointercancel が来た（見張りが押しを捨てた）：離す合図を待たずに 1 回だけ呼ぶ', () => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    pointer('pointercancel', 'mouse')
+    expect(refocus).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+    expect(refocus).toHaveBeenCalledWith(false)
+    vi.advanceTimersByTime(2000)
+    expect(refocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('Safari の引きずり：dragend を配っている途中に pointercancel が来ても、終わったあとに 1 回だけ呼ぶ', () => {
+    const refocus = vi.fn()
+    // lib/dragPointer.ts は、引きずった要素で dragend を聞いて、その場で pointercancel を補う（document の聞き手が呼ばれたあと）。
+    document.body.addEventListener('dragend', () => pointer('pointercancel', 'mouse'), { once: true })
+    refocusAfterOutsidePress(refocus)
+
+    drag('dragstart')
+    vi.advanceTimersByTime(3000)
+    expect(refocus).not.toHaveBeenCalled()
+    drag('dragend')
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+    expect(refocus).toHaveBeenCalledWith(false)
+  })
+
+  it('Chrome・Firefox の引きずり（dragstart → pointercancel → dragend）：引きずっている間は呼ばず、終わったら 1 回だけ呼ぶ', () => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    drag('dragstart')
+    pointer('pointercancel', 'mouse')
+    vi.advanceTimersByTime(3000)
+    expect(refocus).not.toHaveBeenCalled()
+    drag('dragend')
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+    expect(refocus).toHaveBeenCalledWith(false)
+  })
+
+  it.each(['touch', 'pen'])('指・ペン（%s）のスクロール：pointercancel だけでは呼ばず、離してから呼ぶ', (type) => {
+    const refocus = vi.fn()
+    refocusAfterOutsidePress(refocus)
+
+    pointer('pointercancel', type)
+    vi.advanceTimersByTime(3000)
+    expect(refocus).not.toHaveBeenCalled()
+    document.body.dispatchEvent(new Event('touchend', { bubbles: true }))
+    vi.advanceTimersByTime(0)
+    expect(refocus).toHaveBeenCalledTimes(1)
+    expect(refocus).toHaveBeenCalledWith(true)
+  })
+
   it('スクロールの指を離したとき、フォーカスがほかにあれば呼ばない', () => {
     const refocus = vi.fn()
     focusSomewhere()

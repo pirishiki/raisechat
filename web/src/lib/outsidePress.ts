@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef } from 'react'
-import { isPressToIgnore } from './useOncePerPlace.ts'
 
 // 「外を押したら閉じる部品」の共通の部品（画面設計書 4.10「外を押したら閉じる部品」。Q-418・Q-419）。
 // 絵文字を選ぶ部品・名前の札・ワークスペースの一覧・メンションの候補は、どれもこれで閉じる。
@@ -53,11 +52,8 @@ function closeOutsideOf(target: EventTarget | null) {
   }
 }
 
-const onPointerDown = (e: PointerEvent) => {
-  if (!isPressToIgnore(e)) {
-    closeOutsideOf(e.target)
-  }
-}
+// 続けて押した 2 回目は、入口の見張り（lib/repeatPress.ts。ここより先に付く）が捨てるので、ここには届かない。
+const onPointerDown = (e: PointerEvent) => closeOutsideOf(e.target)
 
 function install() {
   if (installed) {
@@ -68,9 +64,12 @@ function install() {
   window.addEventListener('pointerdown', onPointerDown, true)
 }
 
-// テストの間で、名簿を持ちこさない（test/setup.ts の afterEach。数えたあとで呼ぶ）。
+// テストの間で、名簿と聞き手を持ちこさない（test/setup.ts の afterEach。数えたあとで呼ぶ）。
+// 聞き手も外すのは、アプリと同じに、入口の見張り（lib/repeatPress.ts）より後に付け直すため。
 export function forgetOpenPartsForTest(): void {
   parts.clear()
+  window.removeEventListener('pointerdown', onPointerDown, true)
+  installed = false
 }
 
 // 今開いている部品の数（テストで「何も開いていないときは 0」を確かめる）。

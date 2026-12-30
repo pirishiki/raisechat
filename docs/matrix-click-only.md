@@ -48,7 +48,7 @@
 
 ## 段 1：軸
 
-grep した語：click の見張り（`addEventListener('click'|'auxclick'|'contextmenu'`）は 7 か所（main を取りこんで、`lib/useOncePerPlace.ts` の「続けて押した 2 回目を捨てる」見張りが 1 か所増えた。長押しとは別のしくみなので、「当てる所」には入れない。`detail` が 0 の click はもう数えない。Firefox の道具の形は、下の「今回直さないもの」）、`onOtherClick`・`tipOnClick`・`holdOnClick`・`isArmed`・`detail`。click を捨てる・待つ所は、上の「当てる所」の 4 ファイル。`lib/pressHold.ts` の holdOnClick は、待ち時間を数え直すだけで、押しを捨てない・行も動かさないので変えない。`isRepeatedClick`（detail が 2 以上）は、道具の押しを 2 回目と数えないので変えない。アプリが自分で click を送るのは useFilePicker の 1 か所（B7）。
+grep した語：click の見張り（`addEventListener('click'|'auxclick'|'contextmenu'`）は 7 か所（main を取りこんで、`lib/useOncePerPlace.ts` の「続けて押した 2 回目を捨てる」見張りが 1 か所増えた。長押しとは別のしくみなので、「当てる所」には入れない。`detail` が 0 の click はもう数えない。Firefox の道具の形は、下の「今回直さないもの」）、`onOtherClick`・`tipOnClick`・`holdOnClick`・`isArmed`・`detail`。click を捨てる・待つ所は、上の「当てる所」の 4 ファイル。`lib/pressHold.ts` の holdOnClick は、待ち時間を数え直すだけで、押しを捨てない・行も動かさないので変えない。`isRepeatedClick`（detail が 2 以上）は、道具の押しを 2 回目と数えないので変えない。アプリが自分で click を送るのは useFilePicker の 1 か所（B7）。この段落の `lib/useOncePerPlace.ts` の見張りと `isRepeatedClick` は、L-189 で、入口の見張りに替えた（[matrix-double-press.md](matrix-double-press.md) の表 7）。
 
 - 状態：S0〜S10（表 1 の列）と、部品の外を押している途中（B12〜B17）。
 - 出来事：E1〜E11（表 1 の行）。
@@ -75,7 +75,7 @@ grep した語：click の見張り（`addEventListener('click'|'auxclick'|'cont
 | マウスで部品の外を押したまま、画面に置いていた指を離す | 部品が先に閉じて、下の物がずれる（読んだだけ） | 前から |
 | Chromium の道具で、札に隠れた所のボタンを押す | 札が閉じるだけで、ボタンが動かない。もう一度押せば動く（読んだだけ） | 前から |
 | Chromium の道具で、指を置いたまま、部品の外を押す | 部品が先に閉じて下の物がずれる・フォーカスが戻らないことがある（読んだだけ） | 前から |
-| Firefox で、続けて押した 2 回目を押している間に、道具でほかを押す（`lib/useOncePerPlace.ts`） | 見張りが先に終わり、2 回目が下のボタンに当たることがある（読んだだけ） | 前から（L-105） |
+| Firefox で、続けて押した 2 回目を押している間に、道具でほかを押す（`lib/useOncePerPlace.ts`。L-189 で、入口の見張りに替えた。[matrix-double-press.md](matrix-double-press.md) の表 7） | 見張りが先に終わり、2 回目が下のボタンに当たることがある（読んだだけ） | 前から（L-105） |
 
 ## 段 3：全マス
 

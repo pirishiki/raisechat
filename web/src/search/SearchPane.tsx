@@ -885,7 +885,7 @@ export function SearchPane({
       .join(' ')
     return (
       // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events
-      <li key={m.id} className={className} data-msg-id={m.id} tabIndex={-1} onClick={(e) => onCardClick(e, hit)}>
+      <li key={m.id} className={className} data-msg-id={m.id} data-pressable tabIndex={-1} onClick={(e) => onCardClick(e, hit)}>
         <p className="search-card-where">
           <a className="search-card-link" href={pathOf(hit)} onClick={(e) => onLinkClick(e, hit)}>
             {hit.conversation.kind === 'channel' &&

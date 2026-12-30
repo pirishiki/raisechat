@@ -3,13 +3,21 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isCovered } from './lib/cover.ts'
 import { openPartCount } from './lib/outsidePress.ts'
+import { forgetPresses, recountFrom } from './lib/repeatPress.ts'
 import { insertRange, noteFieldPressed, noteFieldUsed } from './lib/insertRange.ts'
 import { ch, connect, push, settle } from './test/editWorld.tsx'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
+import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { browserBack, currentLocation, browserPush, json, renderApp, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { jiroUser, mainItems, mainRowWith, makeThreadWorld, noticeOf, POST_MSGS, queryThreadColumn, rep, replyRowWith, threadColumn, tmk, type ThreadWorld, type TMsg } from './test/threadWorld.tsx'
 
 // 名前の札・メンションの候補を重ねて出す（docs/matrix-float-card.md）。テストの名前の終わりは、一覧の「行/列」か「行」。
+
+// 数え直し（recountFrom）は、本物のまま、呼ばれた回数だけを数える。
+vi.mock('./lib/repeatPress.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./lib/repeatPress.ts')>()
+  return { ...real, recountFrom: vi.fn(real.recountFrom) }
+})
 
 type Device = { alone?: boolean; coarse?: boolean }
 let device: Device = {}
@@ -45,7 +53,7 @@ beforeEach(() => {
   people = PEOPLE; dmPosts = 0; reacts = 0; dmAnswer = wait
   user = userEvent.setup()
 })
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
+afterEach(() => { unwatchPresses(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
 async function open(thread = true, d: Device = {}, messages?: TMsg[]) {
   installDevice(d)
@@ -205,8 +213,9 @@ const T2: [string, string, (m: M) => Promise<void>, Device?][] = [
   ['E9', '指を外に置いたまま、マウスで外を押す：最初の指で閉じ、押した物は動く', async () => { touch(blank(), 'pointerDown'); await act(async () => {}); gone(); await user.click(reaction(mainRowWith('本文1'))); await settle(); expect(reacts).toBe(1) }],
   ['E12', '候補を続けて 2 回押す：2 回目は下の物に届かない', async (m) => {
     const o = options().at(-1) as HTMLElement, id = idIn(o)
-    await user.pointer({ keys: '[MouseLeft]', target: o, coords: { clientX: 50, clientY: 60 } })
-    await user.pointer({ keys: '[MouseLeft]', target: reaction(mainRowWith('本文1')), coords: { clientX: 50, clientY: 60 } })
+    watchPresses()
+    await pressOn(o, { clientX: 50, clientY: 60 })
+    await pressOn(reaction(mainRowWith('本文1')), { clientX: 50, clientY: 60 })
     await settle(); expect(reacts).toBe(0); text(m, id)
   }],
   ['E13', 'Esc：候補だけ閉じる。続けて打っても開かない', async (m) => { await user.keyboard('{Escape}'); await settle(); gone(); text(m); expect(queryThreadColumn()).not.toBeNull(); await user.keyboard('j'); await settle(); expect(list()).toBeNull(); text(m, 'j') }],
@@ -247,7 +256,7 @@ describe('表 3', () => {
   it('返事待ちに外の入力欄へ打つ → 返事が失敗：離れたあとの知らせに理由が出て、打った文は残る /B17', async () => { await enter('C3'); await user.click(composer()); await user.keyboard('abc'); await act(async () => release(json(500, {}))); await settle(200); expect(screen.getByText(/鈴木 次郎さんとの DM を始められませんでした.+/)).toBeTruthy(); expect(composer().value).toBe('abc') })
   it('返事待ちに元のメッセージが消え、次の札でも送る → 1 つ目の返事が届く：2 つ目は返事待ちのまま、頼みは増えない /B18', async () => { await enter('C3'); const first = release; await change(() => w.deleteExt(3)); await user.click(nameIn(mainRowWith('本文4'))); await settle(); await user.click(send()); await settle(); const n = dmPosts; await act(async () => first(json(500, {}))); await settle(); expect(card()?.textContent).toContain('開いています…'); expect(screen.getByText(/鈴木 次郎さんとの DM を始められませんでした/)).toBeTruthy(); await user.click(send()); await settle(); expect(dmPosts).toBe(n) })
   it('すぐ失敗して、0.5 秒以内に同じ場所を押し直す：もう一度頼む /B19', async () => { await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); dmAnswer = () => Promise.resolve(json(500, {})); const co = { clientX: 40, clientY: 40 }; await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await settle(); await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await settle(); expect(dmPosts).toBe(2) })
-  it('成功して札が消えた 0.5 秒以内に、同じ場所をもう一度押す：下の物に届かない /B20', async () => { await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); const co = { clientX: 40, clientY: 40 }; await user.pointer({ keys: '[MouseLeft]', target: send(), coords: co }); await act(async () => release(json(200, { conversation_id: 8 }))); let hit = 0; document.body.addEventListener('click', () => { hit++ }, { once: true }); await user.pointer({ keys: '[MouseLeft]', target: document.querySelector('.ws-main') as Element, coords: co }); expect(hit).toBe(0) })
+  it('成功して札が消えた 0.5 秒以内に、同じ場所をもう一度押す：下の物に届かない /B20', async () => { watchPresses(); await open(); await user.click(nameIn(mainRowWith('本文3'))); await settle(); const co = { clientX: 40, clientY: 40 }; await pressOn(send(), co); await act(async () => release(json(200, { conversation_id: 8 }))); let hit = 0; document.body.addEventListener('click', () => { hit++ }, { once: true }); await pressOn(document.querySelector('.ws-main') as Element, co); expect(hit).toBe(0) })
   it('返事待ちに削除の確かめを開く → 返事が成功：窓は残り、移らない /B21', async () => { await enter('C3'); const r = mainRowWith('本文2'); await user.hover(r); await user.click(within(r).getByRole('button', { name: '削除' })); await settle(); await act(async () => release(json(200, { conversation_id: 8 }))); await settle(300); expect(document.body.textContent).toMatch(/削除しますか/); expect(currentLocation()).not.toContain('/c/8') })
   it('返事待ちにほかの会話へ移る → 返事が成功：連れ戻さない /B3', async () => { await enter('C3'); await browserPush('/w/3/c/8'); await settle(150); gone(); await act(async () => release(json(200, { conversation_id: 7 }))); await settle(200); expect(document.querySelector('.ws-main')?.textContent).toContain('random') })
   it('返事待ちに元のメッセージが消される → 次の札は開ける /B4', async () => { await enter('C3'); await change(() => w.deleteExt(3)); gone(); await user.click(nameIn(mainRowWith('本文4'))); await settle(); expect(cards()).toBe(1) })
@@ -303,4 +312,141 @@ describe('表 3', () => {
   it('日本語の変換中の Enter では決めない：候補は出たまま、文も変わらない /B28', async () => { await enterM('M1'); fireEvent.keyDown(composer(), { key: 'Enter', isComposing: true, keyCode: 229 }); await settle(); expect(list()).not.toBeNull(); text('M1') })
   it('返事待ちにログインが切れる：ログインの画面だけになる /B29', async () => { await enter('C3'); w.me = null; await act(async () => release(json(401, { code: 'unauthenticated', message: 'ログインしてください' }))); await settle(400); gone(); await screen.findByRole('button', { name: 'ログイン' }) })
   it('指で外を押して離した合図が届かず、しばらくして別の所を指で触る：古い表示名へ戻さない /B30', async () => { await enter('C1'); touch(blank(), 'pointerDown'); await settle(5); act(() => at().blur()); await settle(); touch(heading(), 'pointerDown'); touch(heading(), 'pointerUp'); fireEvent.click(heading(), { detail: 1, pointerType: 'touch' }); await settle(1100); expect(at()).not.toBe(nameIn(mainRowWith('本文3'))) }, 15000)
+})
+
+// ---- 数え直し（docs/matrix-double-press.md の K9）：「メッセージを送る」の返事のあとに札が消えたら、消えた時から 0.5 秒を数える ----
+describe('続けて押した 2 回目：名前の札が消えた所（L-189 の K9）', () => {
+  const PLACE = { clientX: 40, clientY: 40 }
+  // 札の下から出てくるもの（入力欄の絵文字のボタン）。2 回目が届けば、部品が開く。
+  const below = () => screen.getAllByRole('button', { name: '絵文字を入れる' })[0] as HTMLElement
+  const pickerOpen = () => screen.queryByRole('dialog', { name: '絵文字を選ぶ' }) !== null
+  const answer = async (r: Response) => { await act(async () => release(r)); await settle(200) }
+  const lateOk = () => json(200, { conversation_id: 8 })
+  const refused = () => json(500, {})
+  async function openCard(text = '本文3') {
+    watchPresses()
+    vi.mocked(recountFrom).mockClear()
+    await open()
+    await user.click(nameIn(mainRowWith(text)))
+    await settle()
+    expect(cards()).toBe(1)
+  }
+  const sendAt = async () => { await pressOn(send(), PLACE); expect(dmPosts).toBeGreaterThan(0) }
+
+  it.each([0, 450, 700])('返事が %i ミリ秒後：札が消えて 0.1 秒後に同じ場所を押しても、下のものに届かない', async (ms) => {
+    await openCard(); await sendAt()
+    passTime(ms)
+    await answer(lateOk()); gone()
+    passTime(100)
+    await pressOn(below(), PLACE); await settle()
+    expect(pickerOpen()).toBe(false)
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+  })
+  it('札が消えて 0.5 秒を過ぎてから押せば、下のものに届く', async () => {
+    await openCard(); await sendAt()
+    passTime(700)
+    await answer(lateOk()); gone()
+    passTime(501)
+    await pressOn(below(), PLACE); await settle()
+    expect(pickerOpen()).toBe(true)
+    expect(stoppedPresses()).toEqual([])
+  })
+
+  // 人が自分で閉じた時は、数え直さない。数え直すと、「送る」から 0.5 秒を過ぎた正しい押しを捨てる（I5）。
+  it('送っている途中に、外を押して閉じる：数え直さない', async () => {
+    await openCard(); await sendAt()
+    passTime(600)
+    await pressOn(heading(), { clientX: 400, clientY: 400 }); await settle(); gone()
+    await answer(lateOk())
+    expect(recountFrom).not.toHaveBeenCalled()
+  })
+  it('送っている途中に、Tab で外へ出て閉じる：数え直さず、同じ場所の次の押しが届く', async () => {
+    await openCard(); await sendAt()
+    passTime(600)
+    act(() => send().focus()); await user.tab(); await settle(); gone()
+    expect(recountFrom).not.toHaveBeenCalled()
+    await pressOn(below(), PLACE); await settle()
+    expect(pickerOpen()).toBe(true)
+  })
+  it('送っている途中の Esc は効かない（U-05 ①）。失敗したあとに Esc で閉じる：数え直さず、同じ場所の次の押しが届く', async () => {
+    await openCard(); await sendAt()
+    act(() => send().focus()); await user.keyboard('{Escape}'); await settle(); stays()
+    passTime(600)
+    await answer(refused()); stays()
+    await user.keyboard('{Escape}'); await settle(); gone()
+    expect(recountFrom).not.toHaveBeenCalled()
+    await pressOn(below(), PLACE); await settle()
+    expect(pickerOpen()).toBe(true)
+  })
+
+  it('失敗して札が残る間は、数え直さない。そのあとログイン切れで札ごと消える時に 1 回数え直し、ログインの画面の同じ場所を止める', async () => {
+    await openCard(); await sendAt()
+    await answer(refused()); stays()
+    expect(recountFrom).not.toHaveBeenCalled()
+    passTime(600)
+    await sendAt()
+    passTime(700)
+    w.me = null
+    await answer(json(401, { code: 'unauthenticated', message: 'ログインしてください' }))
+    const login = await screen.findByRole('button', { name: 'ログイン' })
+    gone()
+    expect(recountFrom).toHaveBeenCalledTimes(1)
+    passTime(100)
+    await pressOn(login, PLACE)
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+  })
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['Esc', async () => { act(() => (card() as HTMLElement).focus()); await user.keyboard('{Escape}') }],
+    ['外を押す', () => pressOn(heading(), { clientX: 400, clientY: 400 })],
+    ['メッセージが消される', () => change(() => w.deleteExt(2))],
+  ])('自分の札（「メッセージを送る」がない）が閉じる（%s）：エラーにならず、数え直さない', async (_, close) => {
+    const failed = vi.spyOn(console, 'error')
+    await openCard('本文2')
+    expect((card() as HTMLElement).querySelector('button')).toBeNull()
+    await close(); await settle(); gone()
+    expect(recountFrom).not.toHaveBeenCalled()
+    expect(failed).not.toHaveBeenCalled()
+  })
+  it('送らずに札が消える（元のメッセージが消される）：数え直さない', async () => {
+    await openCard()
+    await change(() => w.deleteExt(3)); gone()
+    expect(recountFrom).not.toHaveBeenCalled()
+  })
+
+  it('返事を待つ間に Esc を打つ（効かない）→ 返事で札が消える：数え直して、同じ場所の 2 回目は届かない', async () => {
+    await openCard(); await sendAt()
+    passTime(600)
+    act(() => (card() as HTMLElement).focus()); await user.keyboard('{Escape}'); await settle()
+    expect(cards()).toBe(1)
+    await act(async () => release(json(200, { conversation_id: 8 }))); await settle(200)
+    expect(card()).toBeNull()
+    passTime(100)
+    await pressOn(below(), PLACE); await settle()
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+  })
+
+  // 人が閉じた時は、どの閉じ方でも数え直さない。
+  it.each<[string, () => Promise<unknown>]>([
+    ['開いた表示名を Enter で押して閉じる', async () => { act(() => nameIn(mainRowWith('本文3')).focus()); await user.keyboard('{Enter}') }],
+    ['開いた表示名を読み上げの道具で押して閉じる', async () => { fireEvent.click(nameIn(mainRowWith('本文3')), { detail: 0 }) }],
+    ['別の表示名を読み上げの道具で押して、札を替える', async () => { fireEvent.click(nameIn(mainRowWith('本文4')), { detail: 0 }) }],
+    ['スレッドの中の札を、返信の欄からの Esc で、スレッドごと閉じる', async () => { act(() => reply().focus()); await user.keyboard('{Escape}'); await waitFor(() => expect(queryThreadColumn()).toBeNull()) }],
+    // 本物の「戻る」では、画面が変わるより先に popstate が来る（テストの履歴は出さないので、ここで出す）
+    ['ブラウザーの「戻る」で移る', () => { window.dispatchEvent(new PopStateEvent('popstate')); return browserBack() }],
+    ['ブラウザーの「進む」で移る', () => { window.dispatchEvent(new PopStateEvent('popstate')); return browserPush('/w/3/c/8') }],
+    // 通知（OS の知らせ）を押すと、popstate も押しも来ずに移る。押した時に忘れるのは BrowserNotifier（notify.test.tsx が見る）
+    ['ブラウザーの通知を押して移る', () => { forgetPresses(); return browserPush('/w/3/c/8') }],
+  ])('送っている途中に、人が札を閉じる（%s）：数え直さず、同じ場所の次の押しが届く', async (how, close) => {
+    await openCard()
+    if (how.includes('戻る')) { await browserPush('/w/3/c/8'); await settle(150); await browserPush('/w/3/c/7'); await settle(150); await waitFor(() => expect(mainRowWith('本文3')).toBeTruthy()); await user.click(nameIn(mainRowWith('本文3'))); await settle() }
+    if (how.includes('スレッドの中')) { await user.click(nameIn(replyRowWith('返信1101'))); await settle(); expect(threadColumn().contains(card())).toBe(true) }
+    await sendAt()
+    passTime(600)
+    const before = card()
+    await close(); await settle(200)
+    expect(before?.isConnected).toBe(false)
+    await pressOn(below(), PLACE); await settle()
+    expect(stoppedPresses().map((s) => s.why)).toEqual([])
+  })
 })

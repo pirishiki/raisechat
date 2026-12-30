@@ -11,6 +11,8 @@ import { installDragPointer } from './lib/dragPointer.ts'
 import { installEnterRepeatGuard } from './lib/enterRepeat.ts'
 import { installTabStart } from './lib/tabStart.ts'
 import { createAppRouter } from './lib/moveOrder.ts'
+import { installPressNotice, showPressNotice } from './lib/pressNotice.ts'
+import { installRepeatPress } from './lib/repeatPress.ts'
 import { installViewportHeight } from './lib/viewportHeight.ts'
 
 // 行き先の切り替えは、データのルーター（createBrowserRouter）で包む。保存していない変更があるとき、
@@ -26,6 +28,13 @@ installDragPointer()
 
 // 押し続けの Enter で、ボタンを何度も押したことにしない。
 installEnterRepeatGuard()
+
+// 続けて押した 2 回目・押している間に画面が変わった押しを止めて、押した所のすぐ上に知らせる（L-189）。この順番を変えない：
+// - 上の 2 つより後：Safari の補った合図を受け取り、押し続けのキーを数えないため。
+// - 知らせは見張りより前：見張りが捨てる押しでも、前の知らせを消すため（lib/pressNotice.ts）。
+installPressNotice()
+installRepeatPress(showPressNotice)
+
 // Firefox で、文を押したあとの Tab がページの先頭へ飛ぶのを防ぐ（L-171）。
 installTabStart()
 

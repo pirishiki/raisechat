@@ -94,6 +94,8 @@ export function NotifySettings({ userId }: { userId: number }) {
             type="button"
             className="secondary"
             data-notify-button
+            // 同じボタンのまま役が替わる。続けて押した 2 回目が、替わった役を動かさないための印（lib/repeatPress.ts。Q-815）。
+            data-press={state === 'on' ? 'off' : 'on'}
             aria-disabled={state === 'unsupported' ? true : undefined}
             onClick={() => (state === 'on' ? handleOff() : void handleOn())}
           >
