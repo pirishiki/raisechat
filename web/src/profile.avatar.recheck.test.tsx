@@ -65,9 +65,9 @@ afterEach(() => {
 
 const withAvatar = () => profile(1, 'taro', '山田 太郎', { avatar_url: '/api/users/1/avatar?v=1' })
 
-// 確かめの返事の種類。json がなければ中身のない返事、text があれば JSON でない文字（あいだの仕組みのエラーの画面）。
-type Reply = { status: number; json?: unknown; text?: string } | 'network'
-const present: Reply = { status: 200, text: 'image-bytes' }
+// 確かめの返事の種類。json がなければ中身のない返事、text があれば JSON でない文字（画像の中身・あいだの仕組みのエラーの画面）。type は Content-Type。
+type Reply = { status: number; json?: unknown; text?: string; type?: string } | 'network'
+const present: Reply = { status: 200, text: 'image-bytes', type: 'image/png' } // 種類は、本物のサーバー（profile.go）が付けるものと同じ
 const gone: Reply = { status: 404, json: { code: 'not_found', message: '見つかりません' } }
 const unauth: Reply = { status: 401, json: { code: 'unauthenticated', message: 'ログインしてください' } }
 const userChanged: Reply = { status: 409, json: { code: 'user_changed', message: 'ログインしている人が変わっています' } }
@@ -84,7 +84,7 @@ function toResponse(r: Exclude<Reply, 'network'>): Response {
   if (r.json !== undefined) {
     return json(r.status, r.json)
   }
-  return new Response(r.text ?? null, { status: r.status })
+  return new Response(r.text ?? null, { status: r.status, headers: r.type === undefined ? undefined : { 'Content-Type': r.type } })
 }
 
 // 確かめ（GET /api/me/avatar-uploads/{id}）を受ける偽物。mode が 'wait' なら reply を呼ぶまで返さない。
@@ -440,6 +440,7 @@ describe('確かめの呼び出しの形（Q-286）', () => {
 describe('失敗の文を替えたとき、「もう一度」のボタンが残る（Q-286）', () => {
   it.each([
     ['通信の失敗', (_s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => x.networkError(), T.UP_NETWORK],
+    ['サーバーのものでない 200（C-14）', (_s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => x.respond(200, 'HTML のつもり'), T.UP_NETWORK],
     ['サーバーの中の失敗（500）', (s: ReturnType<typeof makeProfileWorld>, x: FakeXHR) => s.failUpload(x, 500, 'internal', 'サーバーでエラーが起きました。'), T.UP_SERVER],
   ])('%s のあと not_found の 404 → 文は「使えなくなりました」に替わり、「もう一度」は残る。見本は保存済みの画像', async (_name, fail, failText) => {
     const { s, saved } = await withPickedA()

@@ -248,7 +248,8 @@ export function uploadAvatar(file: File, onProgress: (ratio: number) => void): A
         return
       }
       if (xhr.status >= 200 && xhr.status < 300) {
-        finish({ ok: false, error: badShape })
+        // サーバーのものでない成功の返事は、届かなかったものとして扱う（C-14）。
+        finish({ ok: false, error: { kind: 'network' } })
         return
       }
       finish({ ok: false, error: errorFromResponse(xhr.status, data, '/api/me/avatar-uploads') })

@@ -571,6 +571,25 @@ describe('S-07 メンバー：オーナーを譲る（A-02・場面 9・10）', 
     await screen.findByText(/のオーナーを.*さんに譲りました。/)
   })
 
+  // 場面の一覧（docs/matrix-false-success.md）の V3 × N2。間の仕組みが、サーバーの代わりに HTML の 200 を返した。
+  it('「譲る」に HTML の 200 が返った → 「送れませんでした。…」。譲ったとは出さず、設定の画面のまま /V3/N2', async () => {
+    const user = userEvent.setup()
+    const server = await openSettings(makeWorld(), {
+      [OWNER]: () => new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+    })
+
+    await openGiveConfirm(user, jiro.display_name)
+    await user.click(confirmOf(giveConfirm(jiro.display_name), 'やめる').ok)
+
+    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    await settle()
+    expect(server.count(OWNER)).toBe(1)
+    expect(screen.queryByText(/さんに譲りました。/)).not.toBeInTheDocument()
+    expect(membersHeading()).toBeInTheDocument()
+    // 確かめは開いたままで、もう一度押せる。
+    expect(confirmOf(giveConfirm(jiro.display_name), 'やめる').ok).toHaveAttribute('aria-disabled', 'false')
+  })
+
   it('場面 10：開いている間に `members` の知らせが届き、読み直したら is_owner が false → 「オーナーではなくなったため、この画面は使えません。」と「ワークスペースへ戻る」', async () => {
     const w = makeWorld()
     await openSettings(w)
