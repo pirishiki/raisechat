@@ -201,6 +201,16 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     expect(pickButton()).toHaveAccessibleName('画像を選ぶ')
   })
 
+  // C-14（L-222）。間の仕組みが、サーバーの代わりに 2xx を返した。
+  it.each([200, 201])('[A06a2] サーバーのものでない %i：届かない時と同じ文と「もう一度」。選んだことにしない', async (status) => {
+    const s = await openMe()
+    const x = await pick(s)
+    x.respond(status, 'HTML のつもり')
+    expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(retryButton()).toBeInTheDocument()
+    expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
+  })
+
   it('[A06b] サーバーの中の失敗（500）：「アップロードできませんでした。少ししてから、もう一度試してください。」と「もう一度」', async () => {
     const s = await openMe()
     const x = await pick(s)
