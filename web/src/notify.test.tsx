@@ -14,6 +14,8 @@ import {
   settle,
   watch,
 } from './test/mentionWorld.tsx'
+import { stateForTest } from './lib/repeatPress.ts'
+import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 
 // 「かたまり 13：メンションと通知」のうち、ブラウザの通知の画面のテスト（F-42「ブラウザの通知」「許可」「オフにする」・
 // S-08「ブラウザの通知」・Q-165・Q-173・Q-174）。メンションの画面は mentions.test.tsx。
@@ -120,6 +122,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  unwatchPresses()
   removeWatch()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -291,6 +294,22 @@ describe('通知を押したとき（F-42「ブラウザの通知」・場面 26
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     expect(focusSpy).toHaveBeenCalled()
     expect((shown()[0] as FakeNotification).closed).toBe(true)
+  })
+
+  it('C1b：押すと、前の画面で押したものの覚えを忘れる（数え直して、移った先の正しい押しを止めないように。L-189 の K9）', async () => {
+    installNotification('granted')
+    turnedOn()
+    watch.focus = false
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
+    watchPresses()
+    await ready('/w/3/c/7')
+    push(notifyEvent({ conversation_id: 8, conversation_name: 'random' }))
+    await waitFor(() => expect(shown()).toHaveLength(1))
+    await pressOn(document.body, { clientX: 5, clientY: 5 })
+    expect(stateForTest().a).not.toBe('なし')
+    ;(shown()[0] as FakeNotification).click()
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
+    expect(stateForTest()).toMatchObject({ a: 'なし', i: 'なし' })
   })
 
   it('C2 場面 26：返信の通知なら、その会話のスレッドも開く', async () => {
@@ -658,6 +677,27 @@ describe('設定の画面「ブラウザの通知」（S-08・F-42「許可」�
     expect(within(section()).getByRole('button', { name: '通知をオンにする' })).toHaveFocus()
     // ブラウザの許可は取り消せないので、許可は granted のまま。次に開いても、オフのまま。
     expect(FakeNotification.permission).toBe('granted')
+  })
+
+  it('P7b ボタンの役の印（data-press）が on と off で入れ替わり、「オンにする」を続けて押した 2 回目は「オフにする」を動かさない（L-189・Q-815）', async () => {
+    const PLACE = { clientX: 30, clientY: 200 }
+    installNotification('default', 'granted')
+    watchPresses()
+    await openSettings()
+    const button = within(section()).getByRole('button', { name: '通知をオンにする' })
+    expect(button).toHaveAttribute('data-press', 'on')
+    await pressOn(button, PLACE)
+    await waitFor(() => expect(button).toHaveAccessibleName('通知をオフにする'))
+    expect(button).toHaveAttribute('data-press', 'off')
+    passTime(100)
+    await pressOn(button, PLACE)
+    expect(within(section()).getByText(T.on)).toBeInTheDocument()
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+    // 0.5 秒を過ぎたら受ける。印も戻る。
+    passTime(501)
+    await pressOn(button, PLACE)
+    expect(within(section()).getByText(T.off)).toBeInTheDocument()
+    expect(button).toHaveAttribute('data-press', 'on')
   })
 
   it('P8 場面 56：ブラウザの設定で許可を変えたあと、タブに戻る（focus）と、今の状態に直る', async () => {

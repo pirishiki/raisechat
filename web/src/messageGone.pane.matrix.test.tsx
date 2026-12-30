@@ -2,9 +2,11 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { push } from './test/editWorld.tsx'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
+import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { previewNames } from './test/attachWorld.tsx'
 import { until } from './test/heldClock.ts'
 import { json } from './test/helpers.tsx'
+import { passTime, pressClick, pressDown, pressUp, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { T, noticeOf, queryThreadColumn, rep, taroUser, threadColumn, trange } from './test/threadWorld.tsx'
 import { CHANNEL_DELETED, CONV_GONE, EDIT, MAIN, NAME, POST, attach, TEXT, WS, click, closeThread, comeBack, down, draft, editBoxes, editCheck, general, go, inColumn, installGoneHooks, later, leftNotice, lineBack, lost, lostTexts, mainDraft, many, notFound, notLoaded, one, lineDown, offline, openThread, readonlyTexts, release, replies, replyButton, replyInput, secret, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 
@@ -1313,5 +1315,43 @@ describe('境目・量', () => {
     lineBack()
     await later(60_000)
     expect(x.count(replies(2))).toBe(1)
+  })
+
+  // 続けて押した 2 回目の見張り（docs/matrix-double-press.md の K10）と、ここの「枠へ移す」道が重なった時。
+  it('閉じたスレッドの親が見つからず、書いていた文と編集中の文が枠 2 つになった：上の「閉じる」を続けて 2 回押しても、消えるのは 1 つだけ', async () => {
+    const x = setup()
+    const place = { conversationId: 7, parentId: 2 }
+    watchPresses()
+    try {
+      await start()
+      await openThread()
+      await type(threadBox(), TEXT)
+      await closeThread()
+      await go(8)
+      const kept = readMessageDraft(1, place)
+      writeMessageDraft(1, place, { ...kept, edit: { messageId: 1001, body: EDIT, base: 1 } })
+      x.s.fails.push({ re: replies(2), answer: messageGone })
+      await go(7)
+      await until(() => expect(lostTexts()).toEqual([TEXT, EDIT]))
+      const closeLost = () => within(screen.getAllByText(T.DELETED_NOTICE)[0]!.closest<HTMLElement>('.channel-notice')!).getByRole('button', { name: '閉じる' })
+      const press = async () => {
+        const at = { clientX: 80, clientY: 120 }, el = closeLost()
+        pressDown(el, at)
+        pressUp(el, at)
+        pressClick(el, at)
+        await later(10) // 時計は止めてあるので、押しの処理の終わりまで手で進める
+      }
+      await press()
+      expect(lostTexts()).toEqual([EDIT])
+      passTime(100)
+      await press()
+      expect(lostTexts()).toEqual([EDIT])
+      expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+      passTime(501)
+      await press()
+      expect(lostTexts()).toEqual([])
+    } finally {
+      unwatchPresses()
+    }
   })
 })

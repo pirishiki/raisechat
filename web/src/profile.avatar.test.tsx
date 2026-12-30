@@ -5,6 +5,7 @@ import { FakeXHR } from './test/attachWorld.tsx'
 import { jiroUser, mk } from './test/editWorld.tsx'
 import { currentLocation, renderApp } from './test/helpers.tsx'
 import { freezeNow, freezeWhen } from './test/frozenOpen.ts'
+import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { AVATAR_RESPONSE_WAIT_MS, AVATAR_UPLOAD_STALL_MS } from './api/profiles.ts'
 import {
   MB5,
@@ -50,6 +51,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  unwatchPresses()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -115,6 +117,27 @@ describe('アバターを選ぶ（F-03「アバターを選ぶ」・S-08）', ()
     expect(sampleImg()?.getAttribute('src')).toBe(before)
     expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
     expect(isInert(saveButton())).toBe(true)
+  })
+
+  it('[A03b] ボタンの役の印（data-press）が pick と stop で入れ替わり、「画像を選ぶ」のすぐあとの 2 回目は「アップロードをやめる」を動かさない（L-189・Q-815）', async () => {
+    const PLACE = { clientX: 30, clientY: 200 }
+    watchPresses()
+    const s = await openMe()
+    expect(pickButton()).toHaveAttribute('data-press', 'pick')
+    await pressOn(pickButton(), PLACE)
+    const x = await pick(s)
+    expect(pickButton()).toHaveAccessibleName(T.UPLOAD_CANCEL)
+    expect(pickButton()).toHaveAttribute('data-press', 'stop')
+    passTime(100)
+    await pressOn(pickButton(), PLACE)
+    expect(x.aborted).toBe(false)
+    expect(pickButton()).toHaveAccessibleName(T.UPLOAD_CANCEL)
+    expect(stoppedPresses().map((p) => p.why)).toEqual(['again'])
+    // 0.5 秒を過ぎたら受ける。印も戻る。
+    passTime(501)
+    await pressOn(pickButton(), PLACE)
+    expect(x.aborted).toBe(true)
+    expect(pickButton()).toHaveAttribute('data-press', 'pick')
   })
 
   it('[A04] 終わると、見本が新しい画像（保存前の見本の場所。&user= でなく ?user=自分の番号）に替わり、「画像を選びました。保存すると使われます。」が出る。「保存する」が押せる', async () => {

@@ -125,6 +125,7 @@ const memory = new Map<number, Map<string, Stored>>()
 // ページの中に覚えた分を、全部忘れる。テストが、前のテストの分を持ちこさないために使う。
 export function resetMessageDraftMemory(): void {
   memory.clear()
+  closedLost.clear()
 }
 
 // 理由だけが残っているときも、覚える（文を戻さない断り・添付だけの送信の断りでも、戻ったときに理由を出す。L-100）。
@@ -600,17 +601,52 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
   return keep
 }
 
-// 行き場のなくなった文の知らせを、メッセージと本文の両方で見分ける（同じメッセージの知らせが 2 つあることがある）。
-export function sameLost(a: LostEdit, b: LostEdit): boolean {
-  return (
-    a.messageId === b.messageId &&
-    a.body === b.body &&
-    (a.fileNames ?? []).join('\n') === (b.fileNames ?? []).join('\n')
-  )
+// 行き場のなくなった文の、中身の印（メッセージの番号・本文・添付の名前・添付の番号）。見分けるのも、画面の枠の key も、これ 1 つから作る（Q-846）。
+// ただつなげると、本文と名前の境目がわからなくなるので、JSON にする。
+function lostContent(l: LostEdit): string {
+  return JSON.stringify([l.messageId, l.body, l.fileNames ?? [], l.attachmentIds ?? []])
 }
 
-// 行き場のなくなった文の知らせを「閉じる」（その文だけを捨てる。同じメッセージのほかの文は残す）。
-export function dismissLostEdit(userId: number, place: DraftPlace, target: LostEdit): void {
+// 同じ中身か（まだ送り終わっていない添付には番号がないので、別のファイルでも、名前が同じなら同じ中身になる）。
+function sameLost(a: LostEdit, b: LostEdit): boolean {
+  return lostContent(a) === lostContent(b)
+}
+
+// 同じ中身の枠が 2 つ以上ある時の、どれか。nth は今の並びでの順番、order は枠の key に使う番号（閉じた枠の番号は使い回さない）。
+export type LostAt = { nth: number; order: number }
+export type LostFrame<P extends DraftPlace = DraftPlace> = { key: string; place: P; lost: LostEdit; at: LostAt }
+
+// 閉じた枠の番号（場所と中身ごと。ページの中だけ）。使い回すと、上の枠を閉じた時に、React が上の枠の「閉じる」をそのまま下の枠のものにする。
+// すると、続けて押した 2 回目が「同じボタン」に見え、入口の見張り（lib/repeatPress.ts）を通って、読んでいない 2 つ目も消える（L-189 の K10）。
+const closedLost = new Map<string, Set<number>>()
+const lostGroup = (userId: number, place: DraftPlace, lost: LostEdit) => `${userId}:${placeKey(place)}:${lostContent(lost)}`
+
+// 画面に出す枠にする（枠ごとに key を付ける）。key は中身から作り、並びの番号は使わない。
+export function lostFramesOf<P extends DraftPlace>(userId: number, list: ReadonlyArray<{ place: P; lost: LostEdit }>): LostFrame<P>[] {
+  const last = new Map<string, LostAt>()
+  return list.map(({ place, lost }) => {
+    const group = lostGroup(userId, place, lost)
+    const before = last.get(group) ?? { nth: -1, order: -1 }
+    const at = { nth: before.nth + 1, order: before.order + 1 }
+    while (closedLost.get(group)?.has(at.order) === true) {
+      at.order += 1
+    }
+    last.set(group, at)
+    return { key: `${group}#${at.order}`, place, lost, at }
+  })
+}
+
+// 並びから、その枠 1 つだけを除く（同じ中身がほかにあっても、残す）。
+export function withoutLost(list: LostEdit[], target: LostEdit, nth: number): LostEdit[] {
+  const same = list.flatMap((l, i) => (sameLost(l, target) ? [i] : []))
+  const gone = same[Math.min(nth, same.length - 1)]
+  return list.filter((_, i) => i !== gone)
+}
+
+// 行き場のなくなった文の知らせを「閉じる」（その枠だけを捨てる。同じメッセージのほかの文・同じ中身の別の枠は残す）。
+export function dismissLostEdit(userId: number, place: DraftPlace, target: LostEdit, at: LostAt = { nth: 0, order: 0 }): void {
+  const group = lostGroup(userId, place, target)
+  closedLost.set(group, new Set(closedLost.get(group)).add(at.order))
   // 一緒に付けていた添付も、待たずにサーバーから消す（Q-189）。
   for (const id of target.attachmentIds ?? []) {
     void removeAttachment(id, userId)
@@ -618,7 +654,7 @@ export function dismissLostEdit(userId: number, place: DraftPlace, target: LostE
   const draft = readMessageDraft(userId, place)
   writeMessageDraft(userId, place, {
     ...draft,
-    lostEdits: (draft.lostEdits ?? []).filter((l) => !sameLost(l, target)),
+    lostEdits: withoutLost(draft.lostEdits ?? [], target, at.nth),
   })
 }
 
@@ -642,6 +678,8 @@ export function hasUnsentMessages(userId: number): boolean {
 //   中身が見えないため。Q-70）。残すのは送った文と合言葉だけで、入力欄の文と断られた理由は消す。
 // 渡さないとき（このタブで自分でログアウトしたとき）：全部消す。
 export function forgetMessageDrafts(userId: number, olderThan?: number): boolean {
+  // 閉じた枠の番号の覚えにも、書いていた文が入っている。ページの中にも残さない。
+  closedLost.clear()
   const before = readEntries(userId)
   const kept = new Map<string, Stored>()
   let removed = false

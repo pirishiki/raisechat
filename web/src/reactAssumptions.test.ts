@@ -27,7 +27,9 @@ const sources = import.meta.glob<string>(['./**/*.ts', './**/*.tsx', '!./**/*.te
 //   LoginPage・SignupPage：送る前に、パスワード欄を伏せ字に戻すため。
 //   insertRange：入力欄に戻ってすぐのキーより先に、@ の候補を描き終えるため（2026-12-29）。タイマーと、本物のキーの合図からだけ呼ぶので、
 //     知らせの配達に割りこまない。それを守る検査は、下の「キーの合図を作らない」と、unread.alive.test.tsx。
-const FLUSH_SYNC_ALLOWED = ['./pages/LoginPage.tsx', './pages/SignupPage.tsx', './lib/insertRange.ts']
+//   MessageAttachments：動画の再生の操作を、押していない時に、その場で出すため（L-189）。あとで描くと、描くまでの間に始まった押しに
+//     操作が割りこむ。タイマーからだけ呼ぶので、知らせの配達に割りこまない。それを守る検査は、下の「動画の操作は、タイマーからだけ」。
+const FLUSH_SYNC_ALLOWED = ['./pages/LoginPage.tsx', './pages/SignupPage.tsx', './lib/insertRange.ts', './messages/MessageAttachments.tsx']
 
 type Node = { type: string; [k: string]: unknown }
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as Node).type === 'string'
@@ -245,6 +247,17 @@ describe('React の前提を崩す書き方を、本番のコードに置かな�
   it('キーの合図を、本番のコードから作らない（insertRange.ts の flushSync が、知らせの配達の中で呼ばれないように）', () => {
     const made = Object.entries(sources).filter(([, text]) => /\bKeyboardEvent\(|Event\(\s*['"`]key(down|up)/.test(text)).map(([path]) => path)
     expect(made).toEqual([])
+  })
+
+  it('動画の操作は、タイマーからだけ、その場で描く（MessageAttachments.tsx の flushSync が、知らせの配達の中で呼ばれないように）', () => {
+    const text = sources['./messages/MessageAttachments.tsx']
+    // flushSync を呼ぶのは show の中の 1 か所だけ。show は、setTimeout に渡すだけで、その場では呼ばない。
+    expect(text.match(/\bflushSync\(/g)).toHaveLength(1)
+    expect(text).toMatch(/const show = \(\) => \{[^}]*\}[^}]*flushSync\(/)
+    const uses = text.match(/\bshow\b/g) ?? []
+    const timers = text.match(/setTimeout\(show, /g) ?? []
+    expect(timers.length).toBeGreaterThan(0)
+    expect(uses).toHaveLength(timers.length + 1)
   })
 
   it('使ってよいファイルの一覧は、本当に flushSync を使っている（使わなくなったら、一覧から外す）', () => {

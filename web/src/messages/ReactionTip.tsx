@@ -146,7 +146,7 @@ export function ReactionTip({
       {/* 外の箱は並びと同じ大きさ、中の箱は札が動ける範囲（index.css）。 */}
       <span className="reaction-tip-box" aria-hidden="true">
         <span className="reaction-tip-range">
-          <span ref={tipRef} className="reaction-tip" />
+          <span ref={tipRef} className="reaction-tip" data-press-closes="" />
           <span className="reaction-tip-foot" />
         </span>
         <span ref={eyeRef} className="reaction-tip-eye" />

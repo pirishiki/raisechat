@@ -4,7 +4,6 @@ import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useNameOf } from '../lib/roster.tsx'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
-import { ignoreRepeatedPressAt } from '../lib/useOncePerPlace.ts'
 
 // 「リアクションした人」の窓（F-17「誰が付けたか」）。指の画面では、絵文字に乗せて名前を見ることができないため。
 export function ReactorsDialog({ reactions, onClose, onMoved }: { reactions: Reaction[]; onClose: () => void; onMoved: () => void }) {
@@ -26,8 +25,6 @@ export function ReactorsDialog({ reactions, onClose, onMoved }: { reactions: Rea
           if (e.target === e.currentTarget) {
             // ブラウザの既定の動き（フォーカスを外して body に落とす）を止める。
             e.preventDefault()
-            // 続けて押した 2 回目が、幕の下にあった物に当たらないように。
-            ignoreRepeatedPressAt(e)
             onClose()
           }
         }}
@@ -69,10 +66,7 @@ export function ReactorsDialog({ reactions, onClose, onMoved }: { reactions: Rea
             type="button"
             className="secondary"
             ref={closeRef}
-            onClick={(e) => {
-              ignoreRepeatedPressAt(e)
-              onClose()
-            }}
+            onClick={onClose}
           >
             閉じる
           </button>
