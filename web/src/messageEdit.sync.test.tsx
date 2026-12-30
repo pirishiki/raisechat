@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dismissLostEdit, moveEditToLost, readMessageDraft, writeEditDraft } from './lib/messageDrafts.ts'
+import { dismissLostEdit, forgetMessageDrafts, lostFramesOf, moveEditToLost, readMessageDraft, writeEditDraft, writeMessageDraft, type DraftPlace, type LostEdit } from './lib/messageDrafts.ts'
 import { REFRESH_RETRY_STEPS_MS } from './messages/useMiddleView.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { resetEditSaves } from './messages/editSaves.ts'
@@ -36,6 +36,7 @@ import {
 } from './test/editWorld.tsx'
 import { allowFocusLoss } from './test/focusWatch.ts'
 import { json, renderApp, returnToTab } from './test/helpers.tsx'
+import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 
 // 100 行を超える会話を描いて読み足すので、1 本に 2〜3 秒かかる。PC が混むと、ふつうの上限（5 秒）を超える。
 vi.setConfig({ testTimeout: 20000 })
@@ -639,6 +640,122 @@ describe('行き場のなくなった文の知らせ（C-05）：同じメッセ
     ])
     // 空の文は、出す文がないので足さない。
     expect(lose(4, '  ')).toBe(false)
+  })
+})
+
+// ---- 3-2. 「書いていた文」の枠の key と「閉じる」（docs/matrix-double-press.md の K10・Q-846） ----
+
+describe('「書いていた文」の枠は、中身で見分け、「閉じる」1 回で 1 つだけ消える（L-189 の K10）', () => {
+  const FILE = { messageId: 2, body: '', fileNames: ['写真.png'] }
+  const seed = (place: DraftPlace, lostEdits: LostEdit[]) => expect(writeMessageDraft(1, place, { body: '', pending: null, lostEdits })).toBe(true)
+  const kept = (place: DraftPlace = 7) => readMessageDraft(1, place).lostEdits ?? []
+  const frames = (lostEdits: LostEdit[]) => lostFramesOf(1, lostEdits.map((lost) => ({ place: 7, lost })))
+  const keysOf = (lostEdits: LostEdit[]) => frames(lostEdits).map((f) => f.key)
+  const closeButtons = () => screen.queryAllByRole('button', { name: '閉じる' })
+  afterEach(() => unwatchPresses())
+
+  it('番号のない添付（送り終わっていない）で、名前も本文も同じ枠が 2 つ：片方を閉じると、1 つ残る', () => {
+    seed(7, [FILE, { ...FILE }])
+    dismissLostEdit(1, 7, FILE)
+    expect(kept()).toEqual([FILE])
+  })
+
+  it('名前は同じで、添付の番号がちがう 2 つ：片方の「閉じる」で、もう片方の枠は残り、その添付は消しに行かない', async () => {
+    const user = userEvent.setup()
+    const one = { ...FILE, attachmentIds: [31] }
+    const two = { ...FILE, attachmentIds: [32] }
+    seed(7, [one, two])
+    const w = await open()
+    await waitFor(() => expect(closeButtons()).toHaveLength(2))
+    await user.click(closeButtons()[0] as HTMLElement)
+    await settle()
+    expect(closeButtons()).toHaveLength(1)
+    expect(kept()).toEqual([two])
+    expect(w.calls.filter((c) => /\/api\/attachments\/\d+\/delete$/.test(c.path)).map((c) => c.path)).toEqual(['/api/attachments/31/delete'])
+  })
+
+  it('改行や記号で、つなげると同じ文字になる 2 つも、添付の番号だけがちがう 2 つも、別の枠と数える', () => {
+    const pairs: [LostEdit, LostEdit][] = [
+      [{ messageId: 2, body: 'あ\nい' }, { messageId: 2, body: 'あ', fileNames: ['い'] }],
+      [{ messageId: 2, body: 'x', fileNames: ['a\nb'] }, { messageId: 2, body: 'x', fileNames: ['a', 'b'] }],
+      [{ messageId: 2, body: 'x', fileNames: ['a,b'] }, { messageId: 2, body: 'x', fileNames: ['a', 'b'] }],
+      [{ messageId: 2, body: '","' }, { messageId: 2, body: '', fileNames: ['', ''] }],
+      [{ messageId: 2, body: '1:x' }, { messageId: 21, body: 'x' }],
+      // 名前は同じで、添付の番号だけがちがう。
+      [{ ...FILE, attachmentIds: [31] }, { ...FILE, attachmentIds: [32] }],
+    ]
+    for (const [a, b] of pairs) {
+      // 同じ中身と数えると、2 つ目が「同じ中身の 2 番目」になる。
+      expect(frames([a, b]).map((f) => f.at.nth)).toEqual([0, 0])
+      expect(new Set(keysOf([a, b])).size).toBe(2)
+      seed(7, [a, b])
+      dismissLostEdit(1, 7, b)
+      expect(kept()).toEqual([a])
+    }
+  })
+
+  it('前の版の保存（添付の名前・番号の項目がない）を読む：枠が出て、閉じられる', async () => {
+    const user = userEvent.setup()
+    seed(7, [{ messageId: 2, body: '前の版の文' }])
+    expect(Object.values(sessionStorage).join()).not.toMatch(/fileNames|attachmentIds/)
+    await open()
+    await waitFor(() => expect(readonlyBoxWith('前の版の文')).toBeDefined())
+    await user.click(closeButtons()[0] as HTMLElement)
+    expect(readonlyBoxWith('前の版の文')).toBeUndefined()
+    expect(kept()).toEqual([])
+  })
+
+  it.each([['上', 0], ['中', 1], ['下', 2]])('同じ中身の枠が 3 つで、%sを閉じる・あとから足す：残った枠の key は変わらず、閉じた枠の key は二度と出ない', (_, i) => {
+    seed(7, [FILE, FILE, FILE])
+    const before = frames(kept())
+    const keys = before.map((f) => f.key)
+    expect(new Set(keys).size).toBe(3)
+    const closed = before[i]
+    dismissLostEdit(1, 7, closed.lost, closed.at)
+    const left = keys.filter((k) => k !== closed.key)
+    expect(keysOf(kept())).toEqual(left)
+    // 同じ中身・ちがう中身を足しても、前からある枠の key は変わらない。
+    seed(7, [{ messageId: 9, body: '別の文' }, ...kept(), FILE])
+    const now = keysOf(kept())
+    expect(now.slice(1, 3)).toEqual(left)
+    expect(now).not.toContain(closed.key)
+    expect(new Set(now).size).toBe(4)
+    // 全部閉じてから同じ中身がまた出ても、前の key には戻らない。
+    for (let f = frames(kept())[1]; f !== undefined; f = frames(kept())[1]) {
+      dismissLostEdit(1, 7, f.lost, f.at)
+    }
+    seed(7, [FILE])
+    expect(now).not.toContain(keysOf(kept())[0])
+    expect(keys).not.toContain(keysOf(kept())[0])
+  })
+
+  it('ログアウトで消す（forgetMessageDrafts）と、閉じた枠の番号の覚えも消える', () => {
+    const first = keysOf([FILE])
+    seed(7, [FILE])
+    dismissLostEdit(1, 7, FILE)
+    expect(keysOf([FILE])).not.toEqual(first)
+    forgetMessageDrafts(1)
+    expect(keysOf([FILE])).toEqual(first)
+  })
+
+  it.each<[string, DraftPlace]>([['本流', 7], ['閉じたスレッド', { conversationId: 7, parentId: 2 }]])('%sの、同じ中身の枠 2 つで、上の「閉じる」を 0.1 秒おきに 2 回押す：1 つだけ消える。0.5 秒を過ぎたら、もう 1 つも閉じられる', async (_, place) => {
+    const PLACE = { clientX: 80, clientY: 120 }
+    seed(place, [FILE, { ...FILE }])
+    watchPresses()
+    await open()
+    await waitFor(() => expect(closeButtons()).toHaveLength(2))
+    await pressOn(closeButtons()[0] as HTMLElement, PLACE)
+    expect(closeButtons()).toHaveLength(1)
+    passTime(100)
+    // 残った枠が上がって来て、同じ場所に「閉じる」がある。
+    await pressOn(closeButtons()[0] as HTMLElement, PLACE)
+    expect(closeButtons()).toHaveLength(1)
+    expect(kept(place)).toHaveLength(1)
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+    passTime(501)
+    await pressOn(closeButtons()[0] as HTMLElement, PLACE)
+    expect(closeButtons()).toHaveLength(0)
+    expect(kept(place)).toEqual([])
   })
 })
 

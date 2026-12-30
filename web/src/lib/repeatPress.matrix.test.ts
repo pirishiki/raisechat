@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 vi.setConfig({ testTimeout: 120000 }) // でたらめな順を何千通りも流す。PC が混んでいる時に、時間切れで落とさない
 
 import { STATES, T1, T2, T3, T4, T5, WAYS } from '../test/repeatPressCells.ts'
-import { isPressing, installRepeatPress, recountFrom, removeRepeatPressForTest, setWorldForTest, sincePress, stateForTest, type Stopped } from './repeatPress.ts'
+import { closedByKey, forgetPresses, isPressing, installRepeatPress, recountFrom, removeRepeatPressForTest, setWorldForTest, sincePress, stateForTest, type Stopped } from './repeatPress.ts'
 
 // 小さな世界：四角を持った要素と、手で進める時計。場所の答えは、後ろに足したものほど手前。
 let clock = 1000, queue: Array<() => void> = [], told: Stopped[] = [], got: string[] = []
@@ -19,16 +19,21 @@ const at = (x: number, y: number): Element | null => (x < 0 || y < 0 ? null : in
 const inside = (x: number, y: number): Element => [...boxes].reverse().find(([el, b]) => el.isConnected && !el.hasAttribute('data-hidden') && !el.hasAttribute('data-none') && y < Number(el.getAttribute('data-clip') ?? 1e9) && x >= b.left && x < b.right && y >= b.top && y < b.bottom && !cutCorner(el, b, x, y))?.[0] ?? document.body
 // 本物と同じに、右と下の端は外。data-r があれば、丸い角の外も外。
 const cutCorner = (el: Element, b: { left: number; top: number; right: number; bottom: number }, x: number, y: number) => { const r = Number(el.getAttribute('data-r') ?? 0), dx = Math.max(b.left + r - x, x - (b.right - r), 0), dy = Math.max(b.top + r - y, y - (b.bottom - r), 0); return r > 0 && Math.hypot(dx, dy) > r }
+// いま置かれている指。2 本目からは、本物と同じに isPrimary が false（離した合図を出さない場面は、primary: true を渡す）。
+const fingers = new Set<number>(); let first = 1
 type O = { x?: number; y?: number; id?: number; type?: string; time?: number; to?: Element; detail?: number; button?: number; buttons?: number; trusted?: boolean; primary?: boolean }
 // 合図を 1 つ出す。届いたか（アプリの側の聞き手まで来たか）を返す。
 const log: string[] = []
 function fire(name: string, o: O = {}): boolean {
   log.push(name + (o.id ?? 1) + (o.button ?? '')); if (log.length > 400) log.splice(0, 300)
   const safari = process.env.SHAPE === 'safari' && name === 'click' // Safari の指の click は、番号も種類も、指とちがう
-  const { x = 100, y = 100 } = o, to = o.to ?? inside(x, y), before = got.length
+  const { x = 100, y = 100 } = o, to = o.to ?? inside(x, y), before = got.length, id = o.id ?? 1
+  if (name === 'pointerdown' && (o.type ?? 'touch') === 'touch') { if (fingers.size === 0 || o.primary === true) { fingers.clear(); first = id } fingers.add(id) }
+  const primary = o.primary ?? ((o.type ?? 'touch') !== 'touch' || id === first)
+  if (name === 'pointerup' || name === 'pointercancel') fingers.delete(id)
   const e = new MouseEvent(name, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: o.button ?? 0, buttons: o.buttons ?? (['pointerup', 'mouseup', 'click'].includes(name) ? 0 : 1), detail: o.detail ?? (name === 'click' ? 1 : 0) })
   Object.defineProperty(e, 'human', { value: o.trusted ?? true }); if (name.startsWith('mouse')) Object.defineProperty(e, 'timeStamp', { value: o.time ?? clock }) // 本物の mousedown・mouseup には、番号も種類もない
-  else Object.defineProperties(e, { timeStamp: { value: o.time ?? clock }, isPrimary: { value: o.primary ?? true }, pointerType: { value: o.type ?? (safari ? 'mouse' : 'touch') }, pointerId: { value: o.id ?? (safari ? 77 : 1) } })
+  else Object.defineProperties(e, { timeStamp: { value: o.time ?? clock }, isPrimary: { value: primary }, pointerType: { value: o.type ?? (safari ? 'mouse' : 'touch') }, pointerId: { value: o.id ?? (safari ? 77 : 1) } })
   to.dispatchEvent(e); return got.slice(before).includes(name)
 }
 function hit(name: 'keydown' | 'keyup', k: string, to: Element, o: { repeat?: boolean; composing?: boolean } = {}): boolean {
@@ -48,14 +53,14 @@ const swap = (a: Element, id = 'B', tag = 'button') => { drop(a); return put(id,
 const listen = (e: Event) => got.push(e.type)
 const NAMES = ['pointerdown', 'mousedown', 'mouseup', 'pointerup', 'pointercancel', 'click', 'keydown', 'keyup']
 beforeEach(() => {
-  document.body.innerHTML = ''; boxes.clear(); queue = []; told = []; got = []; clock = 1000
+  document.body.innerHTML = ''; boxes.clear(); fingers.clear(); queue = []; told = []; got = []; clock = 1000
   installRepeatPress((s) => told.push(s))
   setWorldForTest({ now: () => clock, at, rect: (el) => (boxes.get(el) ?? { left: 0, top: 0, right: 1000, bottom: 1000 }) as DOMRect, later: (f) => void queue.push(f), byHuman: (e) => (e as Event & { human?: boolean }).human !== false, shown: (el) => el.isConnected && !el.hasAttribute('data-hidden') })
   NAMES.forEach((n) => document.addEventListener(n, listen, true))
 })
 afterEach(() => { removeRepeatPressForTest(); NAMES.forEach((n) => document.removeEventListener(n, listen, true)) })
 
-for (const [e, , want] of T1) STATES.forEach(([s], i) => test.skipIf(process.env.SHAPE === 'safari' && e === 'S5' && 'PX'.includes(s))(`${e}/${s}`, () => { // Safari では、離す前に click が来ることはない
+for (const [e, , want] of T1) STATES.forEach(([s], i) => (process.env.SHAPE === 'safari' && e === 'S5' && 'PX'.includes(s) ? undefined : test)?.(`${e}/${s}`, () => { // Safari では、離す前に click が来ることはないので、その 2 マスは作らない（ふつうの形のほうで流す）
   let a = put('A'), b: HTMLElement = a; put('C', 500, 500)
   if (s === 'P') fire('pointerdown')
   if ('DQX'.includes(s)) { press(); b = swap(a); if (s !== 'D') tick(100) }
@@ -256,10 +261,54 @@ run.L140 = () => words(lost('mouse', false), '捨てる→捨てる', '指も 2 
 const pinchKeys = () => { const e = put('E', 500, 500), a = put('A'); press(); act('Enter', e); drop(e); put('F', 500, 500); tick(200); const o = { id: 2, x: 85 }, m = { id: 9, type: 'mouse', x: 115 }; fire('pointerdown', o); fire('pointerup', o); fire('pointerdown', m); fire('mousedown', m); fire('pointerup', m); flush(); swap(a); const r = [fire('click', ck(o)), fire('click', m)]; expect(r).toEqual([false, false]); flush() }
 run.L141 = () => { pinchKeys(); tick(350); return act('Enter', document.getElementById('F')!) }
 run.L142 = () => { pinchKeys(); tick(350); return press() }
+const closedBy = (how: (c: Element) => string) => () => { const a = put('A'), c = put('C', 500, 500); press(); tick(600); expect(how(c)).toBe('通す'); recountFrom(a); swap(a); tick(100); return press() }
+run.L143 = closedBy((c) => act('Enter', c)); run.L144 = closedBy((c) => tool(c))
+run.L145 = () => { const a = put('A'); press(); tick(600); hit('keydown', 'a', a); recountFrom(a); swap(a); tick(100); return press() }
+run.L150 = () => { const a = put('A'), c = put('C', 500, 500); press({ type: 'mouse' }); tick(300); act('Enter', c); tick(300); hit('keydown', 'x', c); recountFrom(a); swap(a); tick(100); return press({ type: 'mouse' }) }
+const stays = (r: boolean[]) => (r.every(Boolean) ? '「押している途中」のまま' : '離したと見た ' + r.join())
+run.L151 = () => { put('A'); const r: boolean[] = [], m = { type: 'mouse', id: 1 }, p = { type: 'pen', id: 8 }; for (const [held, hover] of [[p, m], [m, p]]) { fire('pointerdown', held); fire('pointermove', { ...hover, x: 500, y: 500, buttons: 0 }); r.push(isPressing()); fire('pointerup', held); fire('click', held); expect(isPressing()).toBe(false) } return stays(r) }
+run.L152 = () => { put('A'); put('C', 500, 500); const m = { type: 'mouse', id: 1 }, f = { x: 500, y: 500, id: 5 }; fire('pointerdown', m); fire('mousedown', m); fire('pointerdown', f); fire('pointerup', f); fire('mousedown', f); fire('mouseup', f); fire('click', ck(f)); return stays([isPressing()]) }
+run.L153 = () => { put('A'); put('C', 500, 500); fire('pointerdown', { id: 5 }); press({ x: 500, y: 500, id: 6 }); return stays([isPressing()]) }
+run.L154 = () => { put('A'); const m = { type: 'mouse', id: 1 }, r = { ...m, button: 2 }; fire('pointerdown', m); fire('mousedown', m); fire('mousedown', { ...r, buttons: 3 }); fire('mouseup', { ...r, buttons: 1 }); return stays([isPressing()]) }
+run.L155 = () => { put('A'); put('C', 500, 500); const m = { x: 500, y: 500, type: 'mouse', id: 1 }; fire('pointerdown', { id: 5 }); tick(9900); press(m); const on = isPressing(); tick(200); press(m); return on && !isPressing() ? '10 秒たつまでの押しでは残り、10 秒を過ぎた押しで消える' : `${on} ${isPressing()}` }
+const byEsc = (wait: number) => () => { const a = put('A'); press({ type: 'mouse' }); tick(wait); hit('keydown', 'Escape', document.body); closedByKey(); recountFrom(a); swap(a); tick(100); return press({ type: 'mouse' }) }
+run.L156 = byEsc(600); run.L157 = byEsc(100)
+const M1 = { type: 'mouse', id: 1 }, FAR = { ...M1, x: 500, y: 500 }
+run.L159 = () => { put('C', 500, 500); second(); const r = [fire('pointerdown', M1), fire('mousedown', M1)], c = press(FAR); r.push(fire('pointerup', M1), fire('mouseup', M1), fire('click', M1)); return c === '通す' && !r.some(Boolean) && !isPressing() ? '道具は通す。2 回目は捨てたまま' : c + ' ' + r.join() + isPressing() }
+run.L160 = () => { put('C', 500, 500); const a = put('A'); fire('pointerdown', M1); fire('mousedown', M1); expect(press(FAR)).toBe('通す'); fire('pointerup', M1); expect(fire('click', M1)).toBe(true); swap(a); tick(100); return press(M1) }
+run.L161 = () => { second(); const r = [fire('pointerdown', M1), fire('mousedown', M1)]; press(M1); r.push(fire('pointerup', M1), fire('click', M1)); return r.some(Boolean) ? r.join() : '2 回目は捨てたまま' }
+run.L162 = () => { put('L', 100, 100, 'a').setAttribute('href', '#'); const t = put('T', 100, 100, 'span'); t.setAttribute('data-press-closes', ''); const r = [fire('pointerdown'), fire('pointerup')]; drop(t); r.push(fire('mousedown'), fire('click')); return r[0] && !r[3] && told.length === 0 ? '捨てて、知らせない' : r.join() + told.length }
+run.L163 = () => { put('A'); const p = { type: 'pen', id: 8 }; fire('pointerdown', p); const on = isPressing(); tick(1000); press(p); return on && !isPressing() ? '「押している途中」が残らない' : '残る' }
+run.L164 = () => {
+  const bad: string[] = [], T: Record<string, O> = { m: { type: 'mouse', id: 1 }, p: { type: 'pen', id: 8 }, t: { id: 5 } }
+  for (const [u, o] of ['mm', 'mp', 'mt', 'pm', 'pt', 'tm']) for (const order of ['UuOo', 'UOuo', 'UOou', 'OUuo', 'OUou']) {
+    document.body.innerHTML = ''; boxes.clear(); fingers.clear(); tick(60000); told = []; put('C', 500, 500); second()
+    const got: Record<string, boolean[]> = { u: [], o: [] }
+    for (const s of order) {
+      const who = s.toLowerCase(), kind = (who === 'u' ? u : o)!, at = who === 'u' ? T[kind]! : { ...T[kind]!, x: 500, y: 500 }, r = got[who]!, m = kind === 'm'
+      if (s !== who) { r.push(fire('pointerdown', at)); if (m) r.push(fire('mousedown', at)) } else { r.push(fire('pointerup', at)); if (!m) r.push(fire('mousedown', at)); r.push(fire('mouseup', at), fire('click', kind === 't' ? ck(at) : at)) }
+      tick(20)
+    }
+    // 捨てた押しの mouseup は、ownerAt が見分けられれば止まる。通す側は、全部届く
+    if (got.u!.some(Boolean) || !got.o!.every(Boolean) || told.length !== 1 || isPressing()) bad.push(u! + o! + ' ' + order + ' ' + got.u!.map(Number).join('') + '/' + got.o!.map(Number).join('') + ' 知らせ' + told.length + (isPressing() ? ' 途中' : ''))
+  }
+  return bad.length === 0 ? '2 回目だけを捨て、もう片方は通す。知らせは 1 回' : bad.join('\n')
+}
+run.L165 = () => { put('A'); const m = { type: 'mouse', id: 1 }, r: boolean[] = []; fire('pointerdown', m); fire('mousedown', { ...m, detail: 1 }); r.push(isPressing()); tick(1000); fire('pointerdown', m); fire('mousedown', { ...m, detail: 1 }); fire('pointerup', m); fire('click', m); r.push(!isPressing()); fire('pointerdown', m); fire('mousedown', { ...m, detail: 1 }); tick(10100); press(); r.push(!isPressing()); return r.every(Boolean) ? '「押している途中」が残らない' : r.join() }
+run.L166 = () => { const i = put('i', 300, 300, 'input'), a = put('A'); press(); tick(50); const f = { id: 2 }, g = { id: 3, x: 118 }; fire('pointerdown', f); fire('pointerdown', g); fire('pointerup', f); hit('keydown', 'a', i); fire('pointerup', g); swap(a); for (const q of [f, g]) { fire('mousedown', q); fire('click', ck(q)) } return act('Enter', i) }
+run.L167 = () => { second(); const p = { type: 'pen', id: 8 }; fire('pointerdown', p); tick(600); const m = [fire('pointerdown', M1), fire('mousedown', M1)], r = [fire('pointerup', p)]; fire('mousedown', p); fire('mouseup', p); r.push(fire('click', p)); m.push(fire('pointerup', M1), fire('mouseup', M1), fire('click', M1)); return !r.some(Boolean) && m.every(Boolean) && told.length === 1 && !isPressing() ? 'ペンだけを捨て、マウスは通す' : r.join() + '/' + m.join() + told.length }
+run.L168 = () => { put('C', 500, 500); second(); const r = [fire('pointerdown', M1), fire('mousedown', M1)], c = [press(FAR), press(FAR)]; r.push(fire('pointerup', M1), fire('mouseup', M1), fire('click', M1)); return c.every((s) => s === '通す') && !r.some(Boolean) && told.length === 1 ? '道具は 2 回とも通す。2 回目は捨てたまま' : c.join() + r.join() + told.length }
+run.L169 = () => { second(); expect(fire('pointerdown')).toBe(false); tick(60000); told = []; const o = { x: 102 }, r = [fire('pointerdown', { x: 110 }), fire('pointerup', o), fire('mousedown', o), fire('click', ck(o))]; return r.every(Boolean) && told.length === 0 ? '通す' : r.join() + told.length }
+run.L170 = () => { second(); expect(fire('pointerdown', M1)).toBe(false); fire('mousedown', M1); fire('pointermove', { ...M1, x: 300, buttons: 0 }); tick(60000); told = []; const d = { ...M1, x: 110 }, o = { ...M1, x: 102 }, r = [fire('pointerdown', d), fire('mousedown', d), fire('pointerup', o), fire('mouseup', o), fire('click', o)]; return r.every(Boolean) && told.length === 0 ? '通す' : r.join() + told.length }
+run.L146 = () => { const a = put('A'); press(); tick(600); forgetPresses(); recountFrom(a); swap(a); tick(100); return press() }
+run.L147 = () => { put('A'); fire('pointerdown', { id: 5 }); const on = isPressing(); tick(1000); press({ id: 6, primary: true }); return on && !isPressing() ? '「押している途中」が残らない' : '残る' }
+run.L148 = () => { put('A'); const m = { type: 'mouse' }; fire('pointerdown', m); fire('mousedown', m); tick(1000); fire('pointermove', { ...m, buttons: 1 }); const on = isPressing(); fire('pointermove', { ...m, buttons: 0 }); return on && !isPressing() && sincePress() === 1000 ? '「押している途中」が残らず、最後の合図の時刻は変わらない' : `残る ${isPressing()} ${sincePress()}` }
+run.L149 = () => { put('A'); const m = { type: 'mouse', id: 1 }; fire('mousedown', m); const on = isPressing(); fire('mouseup', m); return on && !isPressing() ? '「押している途中」が残らない' : '残る' }
 run.L138 = () => { const a = put('A', 10, 100, 'button', 40); fire('pointerdown', { x: 6 }); drop(a); const b = put('B', 10, 100, 'button', 40); fire('pointerup', { x: -5 }); const s = { x: -5, to: b }; return res([fire('mousedown', s), fire('click', ck(s))]) }
 run.L137 = () => words(() => { const b = put('B'); b.setAttribute('disabled', ''); fire('pointerdown', { id: 2, y: 112 }); fire('pointerup', { id: 2, y: 112 }); tick(100); b.removeAttribute('disabled'); const a = put('A', 100, 100, 'button', 60, 60); tick(420); expect(press({ id: 3, y: 126 })).toBe('通す'); drop(a); tick(100); const o = { id: 4, y: 126 }; const r = [fire('pointerdown', o), fire('pointerup', o)]; tick(60); const s = { id: 4, y: 112, to: b }; r.push(fire('mousedown', s), fire('click', ck(s))); return res(r) + told.length }, '捨てる1', '捨てて、知らせは 1 回')
 run.L129 = () => { const to = put('A', 12, 100, 'button', 20); press({ x: 6 }); tick(100); const o = { x: -5, to }, s = { x: 6 }, r = [fire('pointerdown', s), fire('pointerup', o), fire('mousedown', s), fire('click', s)]; return r.every(Boolean) && told.length === 0 ? '通す' : '捨てる' }
 run.L128 = () => { const a = put('A', 100, 100, 'button', 20), n = put('N', 122, 100, 'button', 20), i = put('i', 300, 300, 'input'); press(); drop(a); tick(50); const q = { id: 3, x: 118 }; fire('pointerdown', q); hit('keydown', 'a', i); fire('pointerup', q); drop(n); put('Z', 122, 100, 'button', 20); const r = [fire('mousedown', q), fire('click', process.env.SHAPE === 'safari' ? { x: 118 } : q)]; return r.some(Boolean) ? r.join() : act('Enter', i) }
+run.L158 = () => { const a = put('A', 100, 100, 'button', 20), n = put('N', 122, 100, 'button', 20), i = put('i', 300, 300, 'input'); press(); drop(a); tick(50); const q = { id: 3, x: 118 }; fire('pointerdown', q); fire('pointerup', q); hit('keydown', 'a', i); drop(n); put('Z', 122, 100, 'button', 20); const r = [fire('mousedown', q), fire('click', process.env.SHAPE === 'safari' ? { x: 118 } : q)]; return r.some(Boolean) ? r.join() : act('Enter', i) }
 run.L96 = () => { const l = put('L', 100, 100, 'label') as HTMLLabelElement, i = put('i', 300, 300, 'input'); l.htmlFor = 'i'; const p = tool(l); drop(l); return p === '通す' && tool(i) === '通す' && told.length === 0 ? '2 つとも通す' : '捨てる' }
 run.L49 = () => { const a = put('A'); a.setAttribute('data-press', 'on'); hit('keydown', ' ', a); a.setAttribute('data-press', 'off'); hit('keyup', ' ', a); return !fire('click', { x: 0, y: 0, to: a, detail: 0 }) && told[0]?.why === 'moved' ? '捨てて、「画面が変わった」と知らせる' : '通す' }
 run.L50 = () => { const a = put('A'), o = { detail: 1, type: '', id: -1 }; expect(fire('click', o)).toBe(true); swap(a); tick(100); return !fire('click', o) && told.length === 1 ? '2 つ目を捨てる' : '通す' }

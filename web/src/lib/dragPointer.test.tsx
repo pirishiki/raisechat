@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installDragPointer, removeDragPointerForTest } from './dragPointer.ts'
+import { installRepeatPress, isPressing, removeRepeatPressForTest, setWorldForTest, type Stopped } from './repeatPress.ts'
 
 // Safari が引きずりのときに出しそこねる合図を補う（画面設計書 4.10「引きずりのあとの合図」）。
 // ブラウザごとの合図の順番は、2026-12-23 に Chromium・Firefox・WebKit の実物で測ったもの。
@@ -123,5 +124,66 @@ describe('4.10 引きずりのあとの合図', () => {
 
   it('アプリの始まり（main.tsx）で付けている', () => {
     expect(readFileSync(resolve(process.cwd(), 'src/main.tsx'), 'utf8')).toMatch(/^installDragPointer\(\)$/m)
+  })
+})
+
+// 入口では、この部品のあとに、続けて押した 2 回目を捨てる見張り（lib/repeatPress.ts）を付ける（docs/matrix-double-press.md の K1）。
+describe('L-189 補った押し始めも、見張りは人の押しとして数える', () => {
+  let stopped: Stopped[] = []
+  let under: Element | null = null
+  beforeEach(() => {
+    stopped = []
+    installRepeatPress((s) => stopped.push(s))
+    // 時計は止めておく（本物だと、PC が混んでいる時に 0.5 秒を過ぎて揺れる）。補った合図の時刻も、同じ値になる。
+    vi.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(5000)
+    setWorldForTest({ byHuman: () => true, now: () => 5000, at: () => under, rect: () => ({ left: 0, top: 0, right: 500, bottom: 500 }), shown: (e) => e.isConnected })
+  })
+  afterEach(() => {
+    removeRepeatPressForTest()
+    vi.restoreAllMocks()
+  })
+  const at = { ...mouse, clientX: 100, clientY: 100, detail: 1 }
+  // Safari の引きずりのあとの押し：pointerdown が出ず、mousedown から始まる。
+  function pressAfterDrag(target: HTMLElement) {
+    under = target
+    fireEvent.mouseDown(target, at)
+    fireEvent.pointerUp(target, { ...at, buttons: 0 })
+    fireEvent.mouseUp(target, { ...at, buttons: 0 })
+    fireEvent.click(target, { ...at, buttons: 0 })
+  }
+
+  it('続きの click まで 1 つの押し：1 回だけ届き、終わったら「押している途中」ではない。そのあとの 2 回目は止める', async () => {
+    let clicks = 0
+    el('next').addEventListener('click', () => {
+      clicks++
+      el('next').outerHTML = '<button id="other">別</button>'
+    })
+    dragInSafari()
+    pressAfterDrag(el('next'))
+    expect(clicks).toBe(1)
+    expect(stopped).toEqual([])
+    expect(isPressing()).toBe(false)
+    await new Promise((r) => setTimeout(r, 0))
+    let others = 0
+    el('other').addEventListener('click', () => others++)
+    under = el('other')
+    fireEvent.pointerDown(el('other'), at)
+    fireEvent.mouseDown(el('other'), at)
+    fireEvent.pointerUp(el('other'), { ...at, buttons: 0 })
+    fireEvent.mouseUp(el('other'), { ...at, buttons: 0 })
+    fireEvent.click(el('other'), { ...at, buttons: 0 })
+    expect(others).toBe(0)
+    expect(stopped.map((s) => s.why)).toEqual(['again'])
+  })
+
+  it('補った押し始めで役が替わったら、続きの click は、その押し始めとくらべて止める（mousedown を新しい押しと数えない）', () => {
+    let clicks = 0
+    el('next').setAttribute('data-press', 'on')
+    el('next').addEventListener('pointerdown', () => el('next').setAttribute('data-press', 'off'))
+    el('next').addEventListener('click', () => clicks++)
+    dragInSafari()
+    pressAfterDrag(el('next'))
+    expect(clicks).toBe(0)
+    expect(stopped.map((s) => s.why)).toEqual(['moved'])
   })
 })

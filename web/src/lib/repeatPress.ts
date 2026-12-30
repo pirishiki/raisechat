@@ -8,8 +8,12 @@ const REPEAT_PX = 24
 // まわりを覚える広さと、点のあいだ。続けて押す 24px と、指の寄せ（WebKit で 12px まで。測った）で届く隣まで入る広さ。
 const LOOK_PX = 35
 const STEP_PX = 5
+// 押してからこれだけたって、指とマウスのもう片方で押したら、前の押しはもう終わっていると見る（離した合図が届かなかった）。
+const LOST_MS = 10_000
 // 「押せるもの」。ここにだけ書く。
 export const PRESSABLE = 'button, a[href], select, summary, video, input, textarea, label, [role=button], [role=menuitem], [role=option], [role=tab], [data-pressable]'
+// 押すと閉じるだけのもの（「誰が付けたか」の札）。閉じて下の物が見えるのは決まりどおりなので、止めても知らせない。
+const CLOSES_ONLY = '[data-press-closes]'
 
 export type Why = 'again' | 'moved'
 // 止めた押し。指・マウスは押した点（bottom は y と同じ）、キー・道具は、止めた相手の上の端のまん中と、下の端（bottom）。
@@ -30,8 +34,8 @@ type Box = { left: number; top: number; right: number; bottom: number }
 type Mark = { el: Element | null; role: string }
 // points は、それがいちばん手前に見えていた点。
 type Seen = Mark & { box: Box; points: Array<[number, number]> }
-// 覚え。end は 1 回目の処理が終わった時（まだなら null）。
-type Memory = { marks: Mark[]; x: number; y: number; seen: Seen[]; end: number | null }
+// 覚え。end は 1 回目の処理が終わった時（まだなら null）。typed は、このあとに文字などのキーを打った印（キー・道具の 2 回目とは、もうくらべない）。
+type Memory = { marks: Mark[]; x: number; y: number; seen: Seen[]; end: number | null; typed?: boolean }
 // lastX・lastY は、いちばん新しい場所（離した所）。
 type Press = { id: number; touch: boolean; at: number; x: number; y: number; lastX: number; lastY: number; away: boolean; finger: boolean; down: Mark; seen: Seen[]; before: Memory | null; back: Memory | null; beforeAny: Memory | null; memory: Memory | null; drop: Why | null; tell: boolean; told: boolean; heard: boolean; up: boolean; far: boolean; last: Element | null }
 
@@ -112,7 +116,7 @@ function finishLater(m: Memory) {
 // 相手を見て、捨てるかを決める。ended は、離したあとの合図か（この押しの押し始めともくらべる）。
 function judge(p: Press, to: EventTarget | null, x: number, y: number, slack: number, ended: boolean) {
   const el = thing(to)
-  p.tell ||= canPress(el)
+  p.tell ||= canPress(el) && p.down.el?.matches(CLOSES_ONLY) !== true
   p.last = el
   if (el === null) {
     return // 画面の端で、指が外へ出て離れた時など。何に当たるか分からないので、ここでは決めず、あとの click の相手で決める
@@ -152,18 +156,26 @@ function tell(p: Press) {
   }
 }
 
-const mouseOf = () => presses.find((p) => !p.touch) ?? null // マウス・ペン。多くて 1 つ
-const held = (e: PointerEvent) => (e.pointerType === 'touch' ? (presses.find((p) => p.touch && !p.up && p.id === e.pointerId) ?? null) : mouseOf())
 const end = (p: Press | null) => {
   presses = presses.filter((q) => q !== p)
 }
+
+// マウスどうし・ペンどうしか。
+const isHand = (p: Press, e: PointerEvent) => !p.touch && p.finger === (e.pointerType !== 'mouse')
 
 function begin(e: MouseEvent | PointerEvent): Press {
   const type = 'pointerType' in e ? e.pointerType : 'mouse' // 左の mousedown だけが来た時は、マウス
   const touch = type === 'touch', finger = type !== 'mouse', id = 'pointerId' in e ? e.pointerId : 0
   echo = null
+  const alone = touch && 'isPrimary' in e && e.isPrimary
+  for (const q of presses) {
+    // 1 本目の指・ペンが新しく置かれたなら、前の指・ペンはもう画面にない（離した合図が届かなかった）。ちがう道具は、同時のこともあるので、時間で見る。
+    q.away ||= (q.touch && alone) || (type === 'pen' && q.finger && !q.touch) || (q.touch !== touch && world.now() - q.at > LOST_MS)
+  }
   // 同じ種類の、前の押しは終わっている。ただし、離した指の click は、まだこれから来るかもしれないので残す。
-  presses = presses.filter((q) => q.touch !== touch || (touch && (q.up || q.id !== id))).slice(-9)
+  // 押したままのマウス・ペンも残す：マウスとペンは同時に使え、Windows の Chromium の読み上げの道具も「マウス」として押す。
+  const other = (q: Press) => (touch ? q.up || q.id !== id : !q.up && !q.away)
+  presses = presses.filter((q) => q.touch !== touch || other(q)).slice(-9)
   // まわりは、ほかの処理が画面を変えるより先に覚える。
   const p: Press = { id, touch, at: e.timeStamp, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, away: false, finger, down: mark(thing(e.target)), seen: lookAround(e.clientX, e.clientY), before: placed, back: placed, beforeAny: latest, memory: null, drop: null, tell: false, told: false, heard: false, up: false, far: false, last: null }
   presses.push(p)
@@ -182,14 +194,19 @@ function begin(e: MouseEvent | PointerEvent): Press {
 const SNAP_PX = 15
 const off = (e: MouseEvent, x: number, y: number) => Math.max(Math.abs(e.clientX - x), Math.abs(e.clientY - y))
 const gapTo = (e: MouseEvent, p: Press) => Math.min(off(e, p.x, p.y), off(e, p.lastX, p.lastY)) // 押した所と離した所の、近いほうから
+// 合図の場所に、いちばん近い押し（同じ近さなら新しいもの）。
+const nearest = (e: MouseEvent, list: Press[]) => list.reduce<Press | null>((a, p) => (a === null || gapTo(e, p) <= gapTo(e, a) ? p : a), null)
+// 離した・やめになったの持ち主。同じ道具の、まだ離していない押しから選ぶ。マウス・ペンは番号で分けられない
+// （Windows の Chromium の読み上げの道具も、「マウス」として押す）ので、場所で選ぶ。
+const held = (e: PointerEvent) => nearest(e, presses.filter((p) => !p.up && (e.pointerType === 'touch' ? p.touch && p.id === e.pointerId : isHand(p, e))))
 function ownerAt(e: MouseEvent): Press | null {
   if (e.type !== 'mousedown' && e.buttons > 0) {
-    return mouseOf() // 右などを押したまま、左を離した（離した合図は来ない。3 つのブラウザーで測った）
+    return nearest(e, presses.filter((p) => !p.touch)) // 右などを押したまま、左を離した（離した合図は来ない。3 つのブラウザーで測った）
   }
   const near = presses.filter((p) => gapTo(e, p) <= REPEAT_PX)
   const done = near.filter((p) => p.up || (!p.touch && e.type === 'mousedown')) // まだ離していないマウスの続きは、mousedown だけ
   const newest = done.at(-1), best = Math.min(...done.map((p) => gapTo(e, p)))
-  return (newest !== undefined && gapTo(e, newest) - best <= SNAP_PX ? newest : done.findLast((p) => gapTo(e, p) === best)) ?? presses.find((p) => !p.touch && !p.up) ?? near.at(-1) ?? null
+  return (newest !== undefined && gapTo(e, newest) - best <= SNAP_PX ? newest : done.findLast((p) => gapTo(e, p) === best)) ?? presses.findLast((p) => !p.touch && !p.up) ?? near.at(-1) ?? null
 }
 
 function remember(p: Press, e: MouseEvent) {
@@ -223,6 +240,11 @@ const onMouseDown = (e: MouseEvent) => {
   }
   // 右を先に押したまま左を押すと、押し始めは来ず、mousedown だけが来る（buttons は 3）。いつも、ここからが新しい押し。
   const p = (e.buttons > 1 ? null : ownerAt(e)) ?? begin(e)
+  if (e.detail > 0 && !p.finger) {
+    for (const q of presses) {
+      q.away ||= q !== p && !q.finger // 本物のマウスは 1 つなので、前の押しは終わっている。読み上げの道具の mousedown は、押した回数（detail）が 0
+    }
+  }
   judge(p, e.target, e.clientX, e.clientY, 2, p.up)
   if (p.drop !== null) {
     kill(e)
@@ -237,11 +259,12 @@ function cancel(e: PointerEvent) {
 }
 const onPointerUp = (e: PointerEvent) => {
   const p = held(e)
-  if (p === null) {
+  if (e.button !== 0) {
+    // 左と右を一緒に押して、右を最後に離した。左の click はもう来ている。click が来ないまま残っていた前の押しも、もう終わっている
+    presses = presses.filter((q) => q !== p && !(q.up && isHand(q, e)))
     return
   }
-  if (e.button !== 0) {
-    end(p) // 左と右を一緒に押して、右を最後に離した。左の click はもう来ている
+  if (p === null) {
     return
   }
   Object.assign(p, { up: true, lastX: e.clientX, lastY: e.clientY })
@@ -266,8 +289,20 @@ const onPointerUp = (e: PointerEvent) => {
   }
 }
 const onMouseUp = (e: MouseEvent) => {
-  if (e.button === 0 && ownerAt(e)?.drop != null) {
+  const p = e.button === 0 ? ownerAt(e) : null
+  if (p !== null && !p.touch) {
+    p.away = true // mousedown だけで始まった押しには、離した合図（pointerup）も click も来ないことがある。指の mouseup は、マウスの押しを終わらせない
+  }
+  if (p !== null && p.drop !== null) {
     kill(e)
+  }
+}
+// マウスを離した合図が届かないことがある（操作つきの動画の上で離した時など）。ボタンを押さずに動いていれば、もう離している。
+const onPointerMove = (e: PointerEvent) => {
+  const loose = e.pointerType !== 'touch' && e.buttons === 0
+  // ペンを置いたままマウスが動く（その逆も）ことがあるので、押したのと同じ道具の時だけ。
+  for (const p of presses) {
+    p.away ||= loose && isHand(p, e)
   }
 }
 const onPointerCancel = (e: PointerEvent) => {
@@ -303,6 +338,9 @@ const onClick = (e: MouseEvent) => {
     if (p.drop === 'again' && p.memory !== null) {
       // 2 回目として捨てた押しは、覚えを変えない（数え直さない。Q-814）。
       placed = placed === p.memory ? p.back : placed
+      if (p.memory.typed && p.beforeAny !== null) {
+        p.beforeAny.typed = true // 途中で打った文字は、戻した覚えのあとにも打っている
+      }
       latest = latest === p.memory ? p.beforeAny : latest
       for (const q of presses) {
         // 間にはさまった別の押しも、1 回目とくらべる。
@@ -335,7 +373,7 @@ const onClick = (e: MouseEvent) => {
 // キー・道具の 2 回目：1 回目に押したものが消えた・役が替わった時だけ。
 function isKeyRepeat(el: Element | null, at: number): boolean {
   const first = latest?.marks.at(-1)
-  if (latest === null || first === undefined || !isSoon(latest, at)) {
+  if (latest === null || latest.typed || first === undefined || !isSoon(latest, at)) {
     return false
   }
   return first.el !== null && (!world.shown(first.el) || (first.el === el && !isSame(first, el)))
@@ -351,9 +389,15 @@ export const MODIFIER_KEYS: readonly string[] = ['Shift', 'Control', 'Alt', 'Met
 const isAct = (e: KeyboardEvent) => e.key === 'Enter' || e.key === ' '
 // 文の欄の Space と Shift+Enter は、押すキーではなく、空白と改行を打つキー。
 const isTyping = (e: KeyboardEvent) => (e.key === ' ' || e.shiftKey) && e.target instanceof Element && e.target.matches('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=file])')
+// 押すキーでないキーを打ったら、キー・道具の 2 回目とは、もうくらべない。覚えそのものは残す（数え直し recountFrom が、最後の押しを知るため）。
+function forgetForKeys() {
+  if (latest !== null) {
+    latest.typed = true
+  }
+}
 const onKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || e.keyCode === 229) {
-    latest = null // 文を打っているので、前の押しは忘れる。変換を決めるキーは覚えない
+    forgetForKeys() // 文を打っているので、前の押しは忘れる。変換を決めるキーは覚えない
     return
   }
   if (MODIFIER_KEYS.includes(e.key)) {
@@ -366,7 +410,7 @@ const onKeyDown = (e: KeyboardEvent) => {
     return
   }
   if (!isAct(e) || isTyping(e)) {
-    latest = null
+    forgetForKeys()
     key = null
     return
   }
@@ -391,7 +435,7 @@ const onKeyUp = (e: KeyboardEvent) => {
     return
   }
   // Space は、離した時に動く。その処理が終わった時から数える。
-  if (e.key === ' ' && latest !== null) {
+  if (e.key === ' ' && latest !== null && !latest.typed) {
     finishLater(latest)
   }
   world.later(() => {
@@ -409,13 +453,22 @@ const onBlur = (e: Event) => {
   }
 }
 
-// 数え直し：返事のあとに消えるボタンが、消える時に呼ぶ。最後の押しが、このボタン（の中）の時だけ。
+// 数え直し：返事のあとに消えるボタンが、消える時に呼ぶ。種類を問わない最後の押し（イ）が、このボタン（の中）の時だけ。
+// そのあとに、人がほかのものを押していれば、数え直さない（その押しで消えたのかもしれず、続けて押した 2 回目ではもうない）。
+// 押すキーでないキー（文字・Esc など）は、打っても数え直す：打っても消えなかったのなら、消したのは返事。
 export function recountFrom(button: Element | null): void {
-  for (const m of new Set([placed, latest])) {
-    if (m !== null && button !== null && m.marks.some((k) => k.el !== null && (k.el === button || button.contains(k.el)))) {
-      finishLater(m)
-    }
+  const m = latest
+  if (m !== null && button !== null && m.marks.some((k) => k.el !== null && (k.el === button || button.contains(k.el)))) {
+    finishLater(m)
   }
+}
+// 押しの覚えを忘れる：画面の外の操作（OS の通知など）で人が移った時に呼ぶ。その操作が新しい 1 回目なので、前の押しからは数えない。
+export function forgetPresses(): void {
+  placed = latest = null
+}
+// 人がキー（Esc など）で画面の一部を閉じた時に、閉じる所が呼ぶ：そのあとに消えるボタンからは、数え直さない。前の押しの 0.5 秒（ア）は、そのまま。
+export function closedByKey(): void {
+  latest = null
 }
 
 // 見張りの中で失敗しても、人の押しは止めない。覚えを消して、はじめからやり直す。捨てると決めた押しだけは、離すまで捨てる。
@@ -426,7 +479,7 @@ function forget() {
 }
 const safely = (type: string, run: (e: never) => void) => (e: never) => {
   try {
-    if (/^(pointer|mouse|click)/.test(type)) {
+    if (/^(pointer|mouse|click)/.test(type) && type !== 'pointermove') {
       lastSign = world.now()
     }
     run(e)
@@ -436,7 +489,7 @@ const safely = (type: string, run: (e: never) => void) => (e: never) => {
   }
 }
 const LISTENERS: ReadonlyArray<readonly [string, (e: never) => void]> = [
-  ['pointerdown', onPointerDown], ['mousedown', onMouseDown], ['pointerup', onPointerUp], ['pointercancel', onPointerCancel],
+  ['pointerdown', onPointerDown], ['mousedown', onMouseDown], ['pointerup', onPointerUp], ['pointercancel', onPointerCancel], ['pointermove', onPointerMove],
   ['mouseup', onMouseUp], // touchstart・touchend は止めない（アプリは、人がスクロールを始めたことを知るためだけに聞いている）
   ['click', onClick], ['keydown', onKeyDown], ['keyup', onKeyUp], ['blur', onBlur],
 ].map(([type, run]) => [type, safely(type as string, run as (e: never) => void)] as [string, (e: never) => void])
@@ -466,4 +519,4 @@ export function setWorldForTest(w: Partial<typeof real>): void {
   world = { ...real, ...w }
 }
 const nameOf = (m: Memory | null) => (m === null ? 'なし' : ((m.marks.at(-1)?.el?.id ?? '') || '？') + (m.end === null ? '…' : ''))
-export const stateForTest = () => ({ a: nameOf(placed), i: nameOf(latest), drop: presses.some((p) => p.drop !== null), keyDrop: key?.drop === true })
+export const stateForTest = () => ({ a: nameOf(placed), i: latest?.typed ? 'なし' : nameOf(latest), drop: presses.some((p) => p.drop !== null), keyDrop: key?.drop === true })

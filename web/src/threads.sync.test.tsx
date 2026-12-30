@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { connect, networkDown, push, server500 } from './test/editWorld.tsx'
-import { currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
+import { browserBack, currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
+import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import {
   CHANGED,
   REPLIES,
@@ -75,6 +76,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  unwatchPresses()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -381,6 +383,29 @@ describe('SYN-3：2 回押し・同じ合言葉の 2 回目（C-04・F-14「ほ�
 })
 
 // ---- SYN-4：送れなかった返信が残る ----
+
+describe('SYN-3b：続けて押した 2 回目の覚えは、「戻る」では忘れない（docs/matrix-double-press.md の K7）', () => {
+  it('スレッドを開く →「戻る」→ 0.5 秒以内に同じ場所を押す：そこに来た別の行のスレッドは開かない。0.5 秒を過ぎたら開く', async () => {
+    const PLACE = { clientX: 300, clientY: 250 }
+    const replyButton = (text: string) => within(mainRowWith(text)).getByRole('button', { name: 'スレッドで返信' })
+    watchPresses()
+    await open()
+    await pressOn(replyButton('本文2'), PLACE)
+    await findThreadColumn()
+    passTime(100)
+    await browserBack()
+    await waitFor(() => expect(queryThreadColumn()).toBeNull())
+    passTime(100)
+    await pressOn(replyButton('本文3'), PLACE)
+    await settle()
+    expect(queryThreadColumn()).toBeNull()
+    expect(stoppedPresses().map((s) => s.why)).toEqual(['again'])
+    passTime(501)
+    await pressOn(replyButton('本文3'), PLACE)
+    await findThreadColumn()
+    await waitFor(() => expect(currentLocation()).toContain('thread=3'))
+  })
+})
 
 describe('SYN-4：送れなかった返信は、会話を移っても読み込み直しても残る（F-11「薄いメッセージが残っている間に…」・F-14「返信の書きかけ」）', () => {
   it('ほかの会話へ移って戻り、同じスレッドを開くと、「送れなかったメッセージ」が残っている。「もう一度送る」で送れる', async () => {

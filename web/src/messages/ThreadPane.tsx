@@ -1,4 +1,5 @@
 import type { AwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { closedByKey } from '../lib/repeatPress.ts'
 import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useId, useRef } from 'react'
@@ -70,6 +71,8 @@ export function ThreadPane({
       return
     }
     event.preventDefault()
+    // スレッドの中の札（MemberCard）も一緒に消える。人が閉じたので、札の「メッセージを送る」からは数え直さない（L-189 の K9）。
+    closedByKey()
     onClose()
   }
 

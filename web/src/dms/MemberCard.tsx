@@ -82,6 +82,14 @@ export function MemberCard({
       }
     }
   }, [])
+  // 「戻る」「進む」で札が消える時も、人の操作なので数え直さない。画面の外（ブラウザー）の操作で、押し・キーとしては届かないことがあるため、ここで見る。
+  useEffect(() => {
+    const byHand = () => {
+      sentRef.current = false
+    }
+    window.addEventListener('popstate', byHand, true)
+    return () => window.removeEventListener('popstate', byHand, true)
+  }, [])
   // 人が自分で閉じる（外を押した・Esc・Tab）。その操作が新しい 1 回目なので、前の「メッセージを送る」からは数え直さない。
   const closeByHand = (reason?: 'outside' | 'blur') => {
     sentRef.current = false

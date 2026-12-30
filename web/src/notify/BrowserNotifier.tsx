@@ -6,6 +6,7 @@
 // このタブが出した前の人の通知も閉じる。
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router'
+import { forgetPresses } from '../lib/repeatPress.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { readNotifyState, showNotifyOnce } from './browserNotify.ts'
 import { anyTabWatched } from './tabWatch.ts'
@@ -53,6 +54,7 @@ export function BrowserNotifier({ userId }: { userId: number }) {
             return
           }
           window.focus()
+          forgetPresses() // 人が移る操作なので、前の画面で押したものの「続けて押した 2 回目」とは見ない（L-189 の K9）
           const base = `/w/${workspaceId}/c/${conversationId}`
           navigateRef.current(notify.parentId !== null ? `${base}?thread=${notify.parentId}` : base)
         }

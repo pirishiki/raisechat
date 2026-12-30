@@ -191,10 +191,16 @@ describe('入口の見張りとつなぐ（main.tsx と同じ順番）', () => {
     now.replaceWith(next)
     now = next
   }
+  // 時計は手で決める（本物だと、PC が混んでいる時に 0.5 秒を過ぎて揺れる）。
+  function setClock(ms: number): void {
+    vi.spyOn(Date, 'now').mockReturnValue(ms)
+    vi.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(ms)
+  }
   beforeEach(() => {
     now = document.getElementById('a')!
+    setClock(10_000)
     installRepeatPress(showPressNotice)
-    // jsdom の合図の時刻は Date.now()。場所の答えは、いまのボタン 1 つだけ。
+    // 場所の答えは、いまのボタン 1 つだけ。
     setWorldForTest({
       now: () => Date.now(),
       at: () => now,
@@ -204,7 +210,10 @@ describe('入口の見張りとつなぐ（main.tsx と同じ順番）', () => {
       shown: (el) => el.isConnected,
     })
   })
-  afterEach(removeRepeatPressForTest)
+  afterEach(() => {
+    removeRepeatPressForTest()
+    vi.restoreAllMocks()
+  })
 
   it('2 回目を止めたら知らせが出て、続きの合図では消えない。3 回目も止め、知らせは 1 つのまま', async () => {
     expect(tap()).toBe(1)
@@ -224,9 +233,7 @@ describe('入口の見張りとつなぐ（main.tsx と同じ順番）', () => {
     replace()
     tap()
     expect(notes()).toHaveLength(1)
-    const later = Date.now() + 501
-    vi.spyOn(Date, 'now').mockReturnValue(later)
-    vi.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(later)
+    setClock(10_501)
     expect(tap()).toBe(1)
     expect(notes()).toHaveLength(0)
   })
