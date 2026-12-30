@@ -163,9 +163,21 @@ async function send<T>(
   }
 
   if (res.ok) {
+    if (!isServerSuccess(res)) {
+      return { ok: false, error: { kind: 'network' } }
+    }
     return { ok: true, data: data as T, status: res.status }
   }
   return { ok: false, error: errorFromResponse(res.status, data, path) }
+}
+
+// 成功の番号（2xx）の返事が、サーバーのプログラムが書いたものか。
+// あいだの仕組み（本番の入り口など）が、サーバーの代わりに HTML の 200 を返すことがある。これを成功にすると、
+// サーバーは何もしていないのに「ログアウトしました」「削除しました」と出てしまうので、届かなかったものとして扱う。
+// サーバーの成功は、204（中身なし）・JSON・画像の 3 つだけ。ほかの種類で成功を返す受け口を足すときは、ここにも足す（足さないと「届かない」になる）。
+// 中身が読めたかでは決めない：途中で切れた 200 は、サーバーでは済んでいる（保存したあとで見出しを書くため）。
+function isServerSuccess(res: Response): boolean {
+  return res.status === 204 || /^(application\/json\s*(;|$)|image\/)/i.test(res.headers.get('Content-Type') ?? '')
 }
 
 // 失敗の返事（状態の番号と、読んだ中身）を、呼び出しの失敗の形に直す。fetch を使わない呼び出し（XHR）も、これを使う。
