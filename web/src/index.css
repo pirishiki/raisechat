@@ -1929,6 +1929,10 @@ button.danger {
   gap: 8px;
   padding: 12px 16px 0;
 }
+/* 中の知らせが全部閉じられた：余白も残さない。 */
+.channel-notices:empty {
+  display: none;
+}
 
 .channel-notice {
   display: flex;
@@ -2340,6 +2344,8 @@ button.danger-text {
 
 /* 表示名のすぐ上（場所がなければ下）に、重ねて出す小さい札（場所は lib/floatBeside.ts）。 */
 .member-card {
+  /* 失敗の長い文が出ても、「メッセージを送る」と「閉じる」がスクロールせずに見えるように、候補より高くする（L-191 の問 58）。 */
+  --tall: 360px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -2369,13 +2375,8 @@ button.danger-text {
   margin-top: 4px;
 }
 
-/* リアクションも失敗の文もないとき。箱（失敗の並びの置き場）だけが残るので、場所を取らない。 */
-.reactions-box:empty {
-  display: none;
-}
-
 .reactions-box > .field-error,
-.reactions-box > .failure-list {
+.reaction-failures {
   margin: 4px 0 0;
 }
 
@@ -3465,11 +3466,11 @@ mark.search-hit {
 }
 
 /* 場所を取らずに重ねて出す箱（名前の札・メンションの候補）。場所と --room（使える高さ）は lib/floatBeside.ts が決める。
-   入りきらない時は、中でスクロールする。 */
+   高さの上限は 280px。名前の札だけは高い（.member-card の --tall）。入りきらない時は、中でスクロールする。 */
 .float-box {
   z-index: 9;
   box-sizing: border-box;
-  max-height: min(280px, var(--room, 280px));
+  max-height: min(var(--tall, 280px), var(--room, var(--tall, 280px)));
   margin: 0;
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);

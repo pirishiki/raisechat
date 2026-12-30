@@ -8,7 +8,7 @@ import { isAbortError } from '../api/client.ts'
 import { createInvite, fetchInvites, recentInviteOf, revokeInvite, type Invite } from '../api/invites.ts'
 import { fetchWorkspace, type WorkspaceDetail } from '../api/workspaces.ts'
 import { ChannelSection, NewChannelSection } from '../channels/ChannelSettings.tsx'
-import { useChannelDraft } from '../lib/newChannelDraft.ts'
+import { channelDraftText, useChannelDraft } from '../lib/newChannelDraft.ts'
 import { MemberSection } from '../members/MemberSection.tsx'
 import { Loading, NotFound, Unreachable } from '../components/StatusPages.tsx'
 import {
@@ -40,12 +40,9 @@ import {
   scheduleDemotedClear,
   takeRememberedDemoted,
 } from '../lib/settingsDemoted.ts'
-import { knownWorkspaceName } from '../lib/leftDrafts.ts'
-import type { KnownChannel } from '../lib/channelNotices.ts'
+import { knownWorkspaceName, useOpenLeftovers } from '../lib/leftDrafts.ts'
+import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
-
-// 設定の画面は、見たことのあるチャンネルを手元に持たない（書きかけは、タブに覚えた分から拾う）。
-const NO_KNOWN_CHANNELS: ReadonlyMap<number, KnownChannel> = new Map()
 
 // S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
 // 「招待リンク」「メンバー」「チャンネル」「チャンネルを作る」の 4 つのまとまり。
@@ -113,6 +110,16 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   // 招待リンクの「もう 1 つ作りますか？」を、この画面のほかの確かめと同時に出さないための入れ物（L-105）。
   const [confirmGroup] = useState(() => new ConfirmGroup())
   const [state, setState] = useState<WorkspaceState>({ status: 'loading' })
+  // オーナーとして入り直していて、設定の画面が出た：退出の画面・書きかけの知らせで閉じた印を外す（L-192 の T20）。
+  useOpenLeftovers(user.id, workspaceId, state.status === 'ready')
+  // 退出の画面から設定の画面に戻り、「閉じる」やリンクが消えて行き場をなくした時は、見出しへ（T16 の③）。
+  const wasLeftRef = useRef(false)
+  useLayoutEffect(() => {
+    if (wasLeftRef.current && state.status === 'ready' && focusIsNowhere()) {
+      focusScreenTop()
+    }
+    wasLeftRef.current = state.status === 'left'
+  }, [state.status])
   // 読めた回数。読めるたびに 1 増える。
   const [stamp, setStamp] = useState(0)
   // この画面で削除できたチャンネルの番号。読み直しが済むまで、一覧と数から外しておく
@@ -289,7 +296,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
     case 'left':
       return (
         <main className="settings-page">
-          <LeftView userId={user.id} workspaceId={workspaceId} reason={state.reason} name={state.name} onStillMember={retry} />
+          <LeftWorkspaceView userId={user.id} workspaceId={workspaceId} reason={state.reason} name={state.name} />
         </main>
       )
     case 'demoted':
@@ -346,25 +353,6 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
   }
 }
 
-// 「チャンネルを作る」に入れてあった文（コピーできる形で残すもの）。タブの中の覚えを、そのまま映す：
-// 応答を待っていたものがあとから作れたら、もう残さない。
-function useLeftChannelText(userId: number, workspaceId: number): string {
-  const draft = useChannelDraft(userId, workspaceId)
-  return [draft.name, draft.description].filter((s) => s.trim() !== '').join('\n')
-}
-
-// メンバーでなくなった設定の画面（U-09・Q-311）。入力した文も出す。
-function LeftView(props: {
-  userId: number
-  workspaceId: number
-  reason: 'kicked' | 'left'
-  name: string | null
-  onStillMember: () => void
-}) {
-  const text = useLeftChannelText(props.userId, props.workspaceId)
-  return <LeftWorkspaceView {...props} knownChannels={NO_KNOWN_CHANNELS} channelDraftText={text} />
-}
-
 // 開いている間にオーナーでなくなった設定の画面（Q-87。画面設計書の S-07「メンバー」）。
 // 「チャンネルを作る」に入れてあった名前・説明は、消さずに、コピーできる形で残す（書いたものを黙って隠さない）。
 function DemotedView({
@@ -383,7 +371,8 @@ function DemotedView({
   useEffect(() => {
     messageRef.current?.focus()
   }, [])
-  const draftText = useLeftChannelText(userId, workspaceId)
+  // タブの中の覚えを、そのまま映す：応答を待っていたものがあとから作れたら、もう残さない。
+  const draftText = channelDraftText(useChannelDraft(userId, workspaceId))
   // 待っていた「作る」が成功すると、下の欄は消える。欄にフォーカスがあったら、上の文へ移す。
   const leftoverFocus = useFocusWhenGone(messageRef)
   return (

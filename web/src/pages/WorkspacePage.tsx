@@ -6,7 +6,7 @@ import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
-import { focusDefaultScreenTop, useScreenTopFocus } from '../lib/screenTop.ts'
+import { focusDefaultScreenTop, focusIsNowhere, useScreenTopFocus } from '../lib/screenTop.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import { Slots } from '../components/Slots.tsx'
@@ -43,9 +43,11 @@ import { firstChar } from '../lib/firstChar.ts'
 import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.ts'
 import {
   collectLeftovers,
+  hasLeftovers,
   knownWorkspaceName,
   rememberWorkspaceName,
-  workspacesWithKnownChannels,
+  useOpenLeftovers,
+  workspacesInTab,
 } from '../lib/leftDrafts.ts'
 import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft, type DraftPlace } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
@@ -266,6 +268,8 @@ function WorkspaceView({
   useLayoutEffect(() => {
     stateRef.current = state
   }, [state])
+  // 入り直していて、打てる画面が出た：退出の画面・書きかけの知らせで閉じた印を外す（L-192 の T20）。
+  useOpenLeftovers(user.id, workspaceId, state.status === 'ready')
 
   // ---- ワークスペースと、チャンネルの一覧の読み込み ----
   //
@@ -545,16 +549,15 @@ function WorkspaceView({
 
   // ---- もう入っていないワークスペースの書きかけ（Q-88） ----
   // ほかのワークスペースでキックされた・やめたあと、退出の画面を見ないまま、ここに来たとき。
-  // このタブでチャンネルを見たことがあり、書きかけが残っていて、左の一覧にないワークスペースを、サーバーに確かめる。
-  // 「入っていない」と確かめられたものだけを、知らせの枠に出す（一覧が古いだけのときに、書きかけを捨てさせない）。
+  // このタブに書きかけが残っていて（閉じた物は数えない）、左の一覧にないワークスペースを、サーバーに確かめる。
+  // 「入っていない」と確かめられたものだけを、知らせの枠に出す（一覧が古いだけのときに、「もう入っていない」と言わない）。
   const [leftDrafts, setLeftDrafts] = useState<number[]>([])
   const listIds = list.status === 'ready' ? list.workspaces.map((w) => w.id).join(',') : null
   // 一覧を読めるたびに変わる番号。顔ぶれが同じでも見回る（聞けなかった・返事が来なかった分を、次に読めたときに聞き直す。L-93）。
   const listLoadId = list.status === 'ready' ? list.loadId : null
   // 左の一覧にまた出てきた（入り直した）ワークスペースの枠は、出さない。出したままにすると、
-  // 「もう入っていない」と違う文を出し続ける（「閉じる」でも、捨てる前に確かめ直す。LeftDraftsNotice）。
-  const shownLeftDrafts =
-    list.status === 'ready' ? leftDrafts.filter((id) => !list.workspaces.some((w) => w.id === id)) : leftDrafts
+  // 「もう入っていない」と違う文を出し続ける。
+  const isListed = (id: number) => list.status === 'ready' && list.workspaces.some((w) => w.id === id)
   // いつ確かめるか（1 本ずつ・つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93）。
   const leftReader = useSpreadReader({
     part: 'left-drafts',
@@ -563,8 +566,8 @@ function WorkspaceView({
         return 'ok'
       }
       const inList = new Set(listIds.split(',').filter((s) => s !== '').map(Number))
-      const ids = workspacesWithKnownChannels(user.id).filter(
-        (id) => id !== workspaceId && !inList.has(id) && collectLeftovers(user.id, id).length > 0,
+      const ids = workspacesInTab(user.id).filter(
+        (id) => id !== workspaceId && !inList.has(id) && hasLeftovers(collectLeftovers(user.id, id)),
       )
       const outcomes = await Promise.all(
         ids.map(async (id): Promise<ReadOutcome> => {
@@ -725,8 +728,10 @@ function WorkspaceView({
       clearMessageDraft(user.id, notice.conversationId)
     } else {
       // 抜けたプライベートチャンネルの書きかけは、そのチャンネルの書きかけとして残す（また招待されたら、入力欄に戻る。A-06）。
-      // 「見たことのあるチャンネル」から外す（下の見回りが、残した書きかけを見て、同じ知らせをもう一度出さないように）。
-      knownRef.current.delete(notice.conversationId)
+      // 「見たことのあるチャンネル」には残し、「閉じた」の印を付ける（下の見回りが、残した書きかけを見て、同じ知らせを
+      // もう一度出さないように。覚えから消すと、ワークスペースから出された時に、書きかけを見せられない。L-192 の T19）。
+      const known = knownRef.current.get(notice.conversationId) ?? { name: notice.name, isPrivate: true, joined: true }
+      knownRef.current.set(notice.conversationId, { ...known, leftClosed: true })
       writeKnownChannels(user.id, workspaceId, knownRef.current)
     }
     updateNotices((prev) =>
@@ -776,14 +781,23 @@ function WorkspaceView({
     focusScreenTop()
   }
 
+  // 退出の画面から、ふだんの画面に戻った（入り直していた）：「閉じる」やリンクが消えて行き場をなくしていたら、下と同じ決まりで見出しへ
+  // （L-192 の T16 の③。ページごと「見つかりません」に替わる時は、移さない）。
+  const wasGoneRef = useRef(false)
+  useLayoutEffect(() => {
+    if (wasGoneRef.current && state.status === 'ready') {
+      focusAfterSwitchRef.current = true
+    }
+    wasGoneRef.current = state.status === 'gone'
+  }, [state.status, focusAfterSwitchRef])
+
   // ワークスペースが替わって作り直されたとき、フォーカスが行き場をなくしていたら（外側の印）、画面を出したところで見出しへ移す。
   // 読み込み中は、まだ行き先がないので待つ。待つ間に人がどこかへ移ったら、その場所を奪わない（印を外すだけ）。
   useLayoutEffect(() => {
     if (!focusAfterSwitchRef.current) {
       return
     }
-    const active = document.activeElement
-    if (active !== null && active !== document.body) {
+    if (!focusIsNowhere()) {
       focusAfterSwitchRef.current = false
       return
     }
@@ -1549,7 +1563,13 @@ function WorkspaceView({
           }
           if (result.error.code === 'channel_deleted') {
             addNotice({ kind: 'deleted', conversationId: id, name: channel.name })
-          } else if (result.error.code === 'not_found' && channel.isPrivate && channel.joined) {
+          } else if (
+            result.error.code === 'not_found' &&
+            channel.isPrivate &&
+            channel.joined &&
+            // 「抜けました」を本人が閉じた。聞いている間に閉じたこともあるので、今の覚えを見る（T19）。
+            knownRef.current.get(id)?.leftClosed !== true
+          ) {
             addNotice({ kind: 'left', conversationId: id, name: channel.name })
           }
         })
@@ -1696,7 +1716,7 @@ function WorkspaceView({
           const notice: ChannelNotice = { kind: 'deleted', conversationId: missingId, name: known.name }
           addNotice(notice)
           goGeneral(notice)
-        } else if (code === 'not_found' && wasOpen && known.isPrivate && known.joined && known.dm !== true) {
+        } else if (code === 'not_found' && wasOpen && known.isPrivate && known.joined && known.dm !== true && known.leftClosed !== true) {
           // 入っていたプライベートチャンネルが、読めなくなった（ほかのタブで抜けた）。
           const notice: ChannelNotice = { kind: 'left', conversationId: missingId, name: known.name }
           addNotice(notice)
@@ -1781,7 +1801,7 @@ function WorkspaceView({
   }
 
   const noticeBoxes =
-    notices.length === 0 && shownLeftDrafts.length === 0 ? null : (
+    notices.length === 0 && leftDrafts.length === 0 ? null : (
       <div className="channel-notices">
         {notices.map((notice) => (
           <NoticeBox
@@ -1791,17 +1811,14 @@ function WorkspaceView({
             onClose={() => closeNotice(notice)}
           />
         ))}
-        {shownLeftDrafts.map((id) => (
+        {/* 出す物がない間は、中は空になる（index.css が、余白ごと消す）。 */}
+        {leftDrafts.map((id) => (
           <LeftDraftsNotice
             key={`left-ws:${id}`}
             userId={user.id}
             workspaceId={id}
             name={knownWorkspaceName(user.id, id)}
-            onClosed={() => {
-              setLeftDrafts((prev) => prev.filter((x) => x !== id))
-              // 押したボタンは消える。フォーカスを、今出ている画面の見出しへ移す（画面設計書 4.4）。
-              focusScreenTop()
-            }}
+            visible={!isListed(id)}
           />
         ))}
       </div>
@@ -1849,7 +1866,6 @@ function WorkspaceView({
           reason={state.reason}
           name={state.name}
           knownChannels={state.known}
-          onStillMember={load}
         />
       </Slots>
     )

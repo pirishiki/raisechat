@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { writeMessageDraft } from './lib/messageDrafts.ts'
+import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { actionButton, connect, findBox, networkDown, push, rowWith, server500, settle, type Handler, type User } from './test/editWorld.tsx'
 import { changedNotice, jiroUser, makeWorld as makeChannelWorld, mk as mkChannel } from './test/editWorld.tsx'
 import { browserPush, currentLocation, inertLeft, json, pending, reachableOutside, renderApp, taro } from './test/helpers.tsx'
@@ -1185,7 +1185,7 @@ describe('退出の画面と Q-88 の枠の、DM の書きかけ（F-32・Q-81�
     expect(screen.getByDisplayValue('チャンネルの書きかけ')).toHaveAttribute('readonly')
   })
 
-  it('Q1 DM の書きかけだけのときも出る。「閉じる」で DM の書きかけを捨てる', async () => {
+  it('Q1 DM の書きかけだけのときも出る。「閉じる」で隠れる（書きかけは捨てない。L-192 の T11）', async () => {
     const user = userEvent.setup()
     writeMessageDraft(1, 20, { body: DRAFT, pending: null })
     const w = makeWorld({ dms: [dm(20, jiroP)] })
@@ -1201,6 +1201,7 @@ describe('退出の画面と Q-88 の枠の、DM の書きかけ（F-32・Q-81�
 
     await waitFor(() => expect(screen.queryByRole('textbox', { name: '鈴木 次郎さんとの DM の書きかけの文' })).not.toBeInTheDocument())
     expect(screen.queryByText(LEFT_DRAFT_HEADING)).not.toBeInTheDocument()
+    expect(readMessageDraft(1, 20).body).toBe(DRAFT)
   })
 
   it('Q2 退出の画面を開かないまま次に開いたメインの画面（Q-88 の枠）にも、DM の書きかけが「〇〇さんとの DM」と読み上げ「〇〇さんとの DM の書きかけの文」で出る', async () => {

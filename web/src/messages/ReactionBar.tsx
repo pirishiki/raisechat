@@ -54,81 +54,87 @@ export function ReactionBar({
   // （置き場・閉じたあとのフォーカスの行き先・「開いている」の印が、消えないように）。
   const showBar = reactions.length > 0 || pickerOpen
   return (
-    // リアクションが 0 件でも、失敗の並び（FailureList）は置いたままにする：0 件の間も、失敗を引き受けるため。
-    // 出す物が 1 つもなければ、箱は場所を取らない（index.css）。
-    <div className="reactions-box">
-      {showBar && (
-        <div className="reactions" role="group" aria-label="リアクション">
-          {reactions.map((r, i) => {
-            const tipId = `${idBase}-tip-${i}`
-            const waiting = pending.includes(r.emoji)
-            return (
-              // 返事を待っている絵文字は、誰が付けたかの札を出さない（人数と名前が、返事でこれから変わるため。index.css の data-waiting）。
-              // 読み上げには、札の文も「返事を待っています…」も結び付けたまま。
-              <span
-                key={r.emoji}
-                className="reaction-wrap"
-                data-waiting={waiting ? 'true' : undefined}
-              >
+    <>
+      {/* 出す物がない行に、空の箱を残さない：会話の位置のしくみ（keepView）が、行の中の要素を 1 つずつ見るため。 */}
+      {(showBar || notJoinedText !== null) && (
+        <div className="reactions-box">
+          {showBar && (
+            <div className="reactions" role="group" aria-label="リアクション">
+              {reactions.map((r, i) => {
+                const tipId = `${idBase}-tip-${i}`
+                const waiting = pending.includes(r.emoji)
+                return (
+                  // 返事を待っている絵文字は、誰が付けたかの札を出さない（人数と名前が、返事でこれから変わるため。index.css の data-waiting）。
+                  // 読み上げには、札の文も「返事を待っています…」も結び付けたまま。
+                  <span
+                    key={r.emoji}
+                    className="reaction-wrap"
+                    data-waiting={waiting ? 'true' : undefined}
+                  >
+                    <button
+                      type="button"
+                      className={r.mine ? 'reaction reaction-mine' : 'reaction'}
+                      data-reaction={r.emoji}
+                      aria-pressed={r.mine}
+                      aria-label={`${r.emoji} ${r.count} 人`}
+                      // 待つ間は、押せない理由も結び付ける（押しても何も起きない、を理由なしで作らない）。
+                      aria-describedby={waiting ? `${tipId} ${waitingId}` : tipId}
+                      aria-disabled={waiting || undefined}
+                      onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                        e.stopPropagation()
+                        if (!waiting) {
+                          onToggle(r.emoji, !r.mine, e.currentTarget)
+                        }
+                      }}
+                    >
+                      <span aria-hidden="true">{r.emoji}</span>
+                      <span aria-hidden="true" className="reaction-count">
+                        {r.count}
+                      </span>
+                    </button>
+                    <ReactionTip id={tipId} reaction={r} nameOf={nameOf} />
+                  </span>
+                )
+              })}
+              {canAdd && (
                 <button
                   type="button"
-                  className={r.mine ? 'reaction reaction-mine' : 'reaction'}
-                  data-reaction={r.emoji}
-                  aria-pressed={r.mine}
-                  aria-label={`${r.emoji} ${r.count} 人`}
-                  // 待つ間は、押せない理由も結び付ける（押しても何も起きない、を理由なしで作らない）。
-                  aria-describedby={waiting ? `${tipId} ${waitingId}` : tipId}
-                  aria-disabled={waiting || undefined}
+                  className="reaction reaction-add"
+                  data-reaction-add=""
+                  aria-label="リアクションを付ける"
+                  aria-expanded={pickerOpen}
                   onClick={(e: MouseEvent<HTMLButtonElement>) => {
                     e.stopPropagation()
-                    if (!waiting) {
-                      onToggle(r.emoji, !r.mine, e.currentTarget)
-                    }
+                    onOpenPicker(e.currentTarget)
                   }}
                 >
-                  <span aria-hidden="true">{r.emoji}</span>
-                  <span aria-hidden="true" className="reaction-count">
-                    {r.count}
-                  </span>
+                  +
                 </button>
-                <ReactionTip id={tipId} reaction={r} nameOf={nameOf} />
-              </span>
-            )
-          })}
-          {canAdd && (
-            <button
-              type="button"
-              className="reaction reaction-add"
-              data-reaction-add=""
-              aria-label="リアクションを付ける"
-              aria-expanded={pickerOpen}
-              onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                e.stopPropagation()
-                onOpenPicker(e.currentTarget)
-              }}
-            >
-              +
-            </button>
+              )}
+            </div>
+          )}
+          {/* 知らせの場所（role="status"）は、いつも置いておき、中の文だけを変える
+              （場所ごと後から出すと、読み上げる道具によっては読まれないため）。 */}
+          {showBar && (
+            <p id={waitingId} role="status" className="reactions-note">
+              {anyWaiting ? '返事を待っています…' : ''}
+            </p>
+          )}
+          {notJoinedText !== null && (
+            <p role="alert" className="field-error">
+              {notJoinedText}
+            </p>
           )}
         </div>
       )}
-      {/* 知らせの場所（role="status"）は、いつも置いておき、中の文だけを変える
-          （場所ごと後から出すと、読み上げる道具によっては読まれないため）。 */}
-      {showBar && (
-        <p id={waitingId} role="status" className="reactions-note">
-          {anyWaiting ? '返事を待っています…' : ''}
-        </p>
-      )}
-      {notJoinedText !== null && (
-        <p role="alert" className="field-error">
-          {notJoinedText}
-        </p>
-      )}
+      {/* 失敗の並びは、箱の外に、いつも置いておく：リアクションが 0 件の間も失敗を引き受け、箱が出入りしても作り直されない
+          （作り直すと、引き受けとフォーカスの見張りが切れる）。失敗が 0 なら、何も描かない。 */}
       <FailureList
+        className="reaction-failures"
         match={failureMatch}
         visible={failuresVisible}
         focusAfter={(key) => onFailureGone(key.slice(failureMatch.length))}
       />
-    </div>
+    </>
   )
 }

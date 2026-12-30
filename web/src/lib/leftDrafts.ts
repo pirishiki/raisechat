@@ -1,22 +1,24 @@
-// もう入っていないワークスペース（キックされた・やめた）に残っている書きかけを、集める・捨てる
-// （機能定義書の F-32「退出の画面の書きかけ」「ほかの画面で気づいた書きかけ」、Q-81・Q-88）。
+// もう入っていないワークスペース（キックされた・やめた）に残っている書きかけを、集める・隠す
+// （機能定義書の F-32「退出の画面の書きかけ」「ほかの画面で気づいた書きかけ」、Q-81・Q-88、L-192）。
 //
 // 書きかけは会話の番号ごとに覚えてある（messageDrafts）。どのワークスペースのチャンネルかは、
 // 「見たことのあるチャンネル」の覚え書き（channelNotices の known-channels）で分かる。
-// この 2 つを合わせて、ワークスペースごとの残りを出す。
+// この 2 つに「チャンネルを作る」の書きかけ（newChannelDraft）を合わせて、ワークスペースごとの残りを出す。
 //
-// どれも sessionStorage（このタブだけ）。読めない・書けないときは、覚えていないものとして扱う。
+// 「閉じる」は、消さずに「閉じた印」を付けて隠すだけ（L-192 の T11）。消さなければ、入り直し・遅れた返事・別のタブの
+// どれと重なっても、書きかけは消えない。印は、打てる画面がまた出た時に外れ、書きかけは入力欄に戻る。
+//
+// どれも sessionStorage（このタブだけ）。読めない・書けないときは、覚えていないものとして扱う
+// （閉じた印と「作る」の書きかけは、書けなくても、ページの中に控えがある。tabStore.ts）。
 
-import {
-  forgetChannelMemory,
-  KNOWN_CHANNELS_PREFIX,
-  leftoverFileNames,
-  leftoverText,
-  readKnownChannels,
-  type KnownChannel,
-} from './channelNotices.ts'
-import { clearMessageDraft } from './messageDrafts.ts'
+import { useLayoutEffect } from 'react'
+import { subscribeUploads } from './attachmentUploads.ts'
+import { KNOWN_CHANNELS_PREFIX, leftoverFileNames, leftoverText, readKnownChannels, type KnownChannel } from './channelNotices.ts'
+import { clearWorkspaceGone, markWorkspaceGone } from './goneWorkspaces.ts'
+import { DRAFTS_CHANGED_EVENT } from './messageDrafts.ts'
+import { CHANNEL_DRAFT_PREFIX, channelDraftText, readChannelDraft } from './newChannelDraft.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
+import { readTab, removeTab, subscribeTab, tabNames, useTabValue, writeTab } from './tabStore.ts'
 
 export type Leftover = {
   conversationId: number
@@ -28,6 +30,13 @@ export type Leftover = {
   text: string
   // 付けていた添付の名前（F-16「もう送れない書きかけの添付」）。
   fileNames: string[]
+}
+
+// そのワークスペースに残っている物の全部。channelText は「チャンネルを作る」に入れてあった文（なければ空の文字）。
+export type Leftovers = { talks: Leftover[]; channelText: string }
+
+export function hasLeftovers({ talks, channelText }: Leftovers): boolean {
+  return talks.length > 0 || channelText !== ''
 }
 
 // ---- 見たことのあるワークスペースの名前 ----
@@ -84,36 +93,96 @@ export function knownWorkspaceName(userId: number, workspaceId: number): string 
   return readNames(userId)[String(workspaceId)] ?? null
 }
 
-// ---- 残りを集める・捨てる ----
-
-// このタブで、チャンネルを見たことのあるワークスペースの番号（覚え書きの名前から拾う）。
-export function workspacesWithKnownChannels(userId: number): number[] {
-  const prefix = `${KNOWN_CHANNELS_PREFIX}${userId}:`
-  const ids: number[] = []
-  try {
-    for (let i = 0; i < window.sessionStorage.length; i++) {
-      const key = window.sessionStorage.key(i)
-      if (key === null || !key.startsWith(prefix)) {
-        continue
-      }
-      const rest = key.slice(prefix.length)
-      if (/^[1-9]\d{0,14}$/.test(rest)) {
-        ids.push(Number(rest))
-      }
-    }
-  } catch {
-    // 読めないときは、ないものとして扱う。
-  }
-  return ids.sort((a, b) => a - b)
+// 文の中での呼び方。名前を知らない時は「前に入っていたワークスペース」。
+export function workspaceLabel(name: string | null): string {
+  return name === null ? '前に入っていたワークスペース' : `「${name}」`
 }
 
-// そのワークスペースのチャンネルに残っている文を、チャンネルの名前の順で返す。
+// ---- 閉じた印 ----
+
+function closedName(userId: number, workspaceId: number): string {
+  return `raisechat:closed-leftovers:${userId}:${workspaceId}`
+}
+
+// 「閉じる」。退出の画面（会話の画面から・設定の画面から）と書きかけの知らせの、3 つの場所が呼ぶ。
+// 書きかけ・添付・見たことのあるチャンネル・名前は、どれも消さない。
+export function closeLeftovers(userId: number, workspaceId: number): void {
+  writeTab(userId, closedName(userId, workspaceId), '1')
+  // ファイルを選ぶ窓の答えが遅れて届いても、隠した書きかけに入れない（messages/AttachmentTray.tsx。T22）。
+  markWorkspaceGone(userId, workspaceId)
+}
+
+export function useLeftoversClosed(userId: number, workspaceId: number): boolean {
+  return useTabValue(closedName(userId, workspaceId)) !== null
+}
+
+// 閉じた印を外す、ただ 1 つの所（T20）。会話の画面と設定の画面に 1 行ずつ置く。open は「打てる画面が出ているか」。
+//   ① 打てる画面が出た書き直しと同じ瞬間（描く前）。読めた答えが届いた時には外さない：
+//      答えと書き直しの間に「閉じる」が押されると、印が付いたまま打てる画面になる。
+//   ② 打てる画面のまま、ブラウザーの一時保存から戻った時（眠っている間に、同じタブの別のページが付けたことがある）。
+export function useOpenLeftovers(userId: number, workspaceId: number, open: boolean): void {
+  useLayoutEffect(() => {
+    if (!open) {
+      return
+    }
+    const clear = () => {
+      // 「閉じる」が一緒に付けた「外された」の印も外す（残ると、そのあと届いたファイルが入らない）。
+      clearWorkspaceGone(userId, workspaceId)
+      if (readTab(closedName(userId, workspaceId)) !== null) {
+        removeTab(closedName(userId, workspaceId))
+      }
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        clear()
+      }
+    }
+    clear()
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [userId, workspaceId, open])
+}
+
+// ---- 残りを集める ----
+
+// 残りが変わったかもしれない時の知らせ（会話の書きかけ・添付・タブの覚え〔「作る」の書きかけと閉じた印〕）。
+export function subscribeLeftovers(listener: () => void): () => void {
+  window.addEventListener(DRAFTS_CHANGED_EVENT, listener)
+  const offUploads = subscribeUploads(listener)
+  const offTab = subscribeTab(listener)
+  return () => {
+    window.removeEventListener(DRAFTS_CHANGED_EVENT, listener)
+    offUploads()
+    offTab()
+  }
+}
+
+// このタブに、残りがあるかもしれないワークスペースの番号（覚え書きの名前から拾う）。
+// 「見たことのあるチャンネル」がなくても、「チャンネルを作る」の書きかけがあれば拾う（T12）。
+export function workspacesInTab(userId: number): number[] {
+  const ids = new Set<number>()
+  for (const prefix of [`${KNOWN_CHANNELS_PREFIX}${userId}:`, `${CHANNEL_DRAFT_PREFIX}${userId}:`]) {
+    for (const name of tabNames(prefix)) {
+      const rest = name.slice(prefix.length)
+      if (/^[1-9]\d{0,14}$/.test(rest)) {
+        ids.add(Number(rest))
+      }
+    }
+  }
+  return [...ids].sort((a, b) => a - b)
+}
+
+// そのワークスペースに残っている物の全部。会話の分は、チャンネルの名前の順。
+// 閉じた印があれば「なし」と答える：印を見るのはここだけなので、画面も見回りも同じ答えになる（T11）。
 // extra は、画面が手元に持っている「見たことのあるチャンネル」（タブに書けなかったときの分も拾うため）。
 export function collectLeftovers(
   userId: number,
   workspaceId: number,
   extra?: ReadonlyMap<number, KnownChannel>,
-): Leftover[] {
+): Leftovers {
+  if (readTab(closedName(userId, workspaceId)) !== null) {
+    return { talks: [], channelText: '' }
+  }
   const known = new Map(readKnownChannels(userId, workspaceId))
   for (const [id, channel] of extra ?? []) {
     known.set(id, channel)
@@ -128,27 +197,6 @@ export function collectLeftovers(
     }
   }
   // チャンネルを先に、DM をあとに並べる。それぞれの中は、名前の順。
-  return list.sort(
-    (a, b) => Number(a.dm) - Number(b.dm) || a.name.localeCompare(b.name) || a.conversationId - b.conversationId,
-  )
-}
-
-// そのワークスペースの残りを捨てる（「閉じる」を押したとき）。書きかけ・見たことのあるチャンネル・
-// チャンネルの知らせの覚え書き・名前を消し、同じ枠が二度と出ないようにする。
-// extra は、collectLeftovers に渡したものと同じ（画面にだけあった分の書きかけも消すため）。
-export function discardLeftovers(userId: number, workspaceId: number, extra?: ReadonlyMap<number, KnownChannel>): void {
-  const ids = new Set(readKnownChannels(userId, workspaceId).keys())
-  for (const id of extra?.keys() ?? []) {
-    ids.add(id)
-  }
-  for (const id of ids) {
-    clearMessageDraft(userId, id)
-  }
-  forgetChannelMemory(userId, workspaceId)
-  const names = readNames(userId)
-  if (String(workspaceId) in names) {
-    const next = { ...names }
-    delete next[String(workspaceId)]
-    writeNames(userId, next)
-  }
+  list.sort((a, b) => Number(a.dm) - Number(b.dm) || a.name.localeCompare(b.name) || a.conversationId - b.conversationId)
+  return { talks: list, channelText: channelDraftText(readChannelDraft(userId, workspaceId)) }
 }

@@ -32,6 +32,8 @@ export const USER_KEY_KINDS = [
   'known-channels',
   // 見たことのあるワークスペースの名前（かたまり 17 の退出の画面で使う。lib/leftDrafts.ts）。
   'known-workspaces',
+  // もう入っていないワークスペースの書きかけを「閉じる」で隠した印（lib/leftDrafts.ts。L-192）。
+  'closed-leftovers',
   // 検索の結果の覚え（「戻る」で戻すため。プライベートチャンネルや DM の本文が入る。search/searchMemory.ts・S-06）。
   'search-results',
   // ログインが切れたときの、元の場所の印（lib/returnState.ts・Q-299）。

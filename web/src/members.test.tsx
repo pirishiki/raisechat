@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { writeKnownChannels } from './lib/channelNotices.ts'
+import { returnToTab } from './test/helpers.tsx'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import {
   currentLocation,
@@ -759,7 +760,7 @@ describe('S-05 退出の画面の書きかけ（Q-81・場面 15）', () => {
     expect(screen.getByRole('button', { name: '閉じる' })).toBeInTheDocument()
   })
 
-  it('場面 15：「閉じる」で消え、書きかけも捨てる。読み込み直しても出ない', async () => {
+  it('場面 15：「閉じる」で隠れる。書きかけは捨てない（L-192 の T11）。読み込み直しても出ない', async () => {
     const user = userEvent.setup()
     putDraft()
     const w = makeWorld()
@@ -772,7 +773,8 @@ describe('S-05 退出の画面の書きかけ（Q-81・場面 15）', () => {
     expect(screen.queryByDisplayValue(DRAFT)).not.toBeInTheDocument()
     // 「閉じる」を押したら、フォーカスは見出しへ。
     expect(screen.getByRole('heading', { name: /退出になりました/ })).toHaveFocus()
-    expect(readMessageDraft(1, 7).body).toBe('')
+    // 消さずに隠すだけ：入り直したら、入力欄に戻る（leftClosed.matrix.test.tsx の W24）。
+    expect(readMessageDraft(1, 7).body).toBe(DRAFT)
 
     // 読み込み直す（同じタブの sessionStorage は残る）。
     cleanup()
@@ -842,7 +844,8 @@ describe('S-05 もう入っていないワークスペースの書きかけ（Q-
 
     await waitFor(() => expect(screen.queryByText(`「開発チーム」${FRAME_TAIL}`)).not.toBeInTheDocument())
     expect(screen.queryByDisplayValue(DRAFT)).not.toBeInTheDocument()
-    expect(readMessageDraft(1, 7).body).toBe('')
+    // 消さずに隠すだけ：入り直したら、入力欄に戻る（leftClosed.matrix.test.tsx の W24）。
+    expect(readMessageDraft(1, 7).body).toBe(DRAFT)
 
     // 読み込み直しても出ない。
     cleanup()
@@ -1147,7 +1150,6 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
 describe('レビューの直し：書きかけを、入り直したワークスペースで捨てない（Q-88・Q-81）', () => {
   const DRAFT = 'まだ使う書きかけ'
   const FRAME = '「開発チーム」には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。'
-  const CLOSE_FAILED = '確かめられませんでした。通信を確かめて、もう一度押してください。'
 
   // ワークスペース A（開発チーム）の名前を見せてから、A の書きかけを残し、B（デザイン）を開いて Q-88 の枠を出す。
   async function frameShown(w: World, over: Handlers = {}) {
@@ -1163,7 +1165,7 @@ describe('レビューの直し：書きかけを、入り直したワークス�
     return server
   }
 
-  it('枠の「閉じる」：その間に入り直していたら（サーバーに聞くと 200）、捨てずに枠だけ閉じる', async () => {
+  it('枠の「閉じる」：その間に入り直していても、捨てずに枠だけ閉じる', async () => {
     const user = userEvent.setup()
     const w = makeWorld({ workspaces: [wsA, wsDesign] })
     await frameShown(w)
@@ -1176,12 +1178,12 @@ describe('レビューの直し：書きかけを、入り直したワークス�
     expect(readMessageDraft(1, 7).body).toBe(DRAFT)
   })
 
-  it('枠の「閉じる」：確かめられない（届かない）ときは、捨てずに理由を出し、枠も残す', async () => {
+  it('枠の「閉じる」：サーバーに聞かないので、通信が切れていても閉じられる。書きかけは捨てない（L-192 の T11）', async () => {
     const user = userEvent.setup()
     const w = makeWorld({ workspaces: [wsA, wsDesign] })
     let calls = 0
     await frameShown(w, {
-      // 1 回目（枠を出す前の確かめ）は kicked、そのあと（「閉じる」の確かめ）は届かない。
+      // 1 回目（枠を出す前の確かめ）は kicked。そのあとは届かない。
       [DETAIL_3]: (body, signal) => {
         calls += 1
         return calls === 1 ? detailResponse(w) : networkDown(body, signal)
@@ -1190,8 +1192,9 @@ describe('レビューの直し：書きかけを、入り直したワークス�
 
     await user.click(screen.getByRole('button', { name: '閉じる' }))
 
-    expect(await screen.findByText(CLOSE_FAILED)).toBeInTheDocument()
-    expect(screen.getByText(FRAME)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(FRAME)).not.toBeInTheDocument())
+    expect(calls).toBe(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(readMessageDraft(1, 7).body).toBe(DRAFT)
   })
 
@@ -1208,7 +1211,7 @@ describe('レビューの直し：書きかけを、入り直したワークス�
     expect(readMessageDraft(1, 7).body).toBe(DRAFT)
   })
 
-  it('退出の画面の「閉じる」：その間に入り直していたら、捨てずに、ふだんの画面に戻す', async () => {
+  it('退出の画面の「閉じる」：その間に入り直していても捨てない。タブに戻った時の読み直しで、ふだんの画面と入力欄に戻る', async () => {
     const user = userEvent.setup()
     writeMessageDraft(1, 7, { body: DRAFT, pending: null })
     writeKnownChannels(1, 3, new Map([[7, { name: 'general', isPrivate: false, joined: true }]]))
@@ -1225,10 +1228,13 @@ describe('レビューの直し：書きかけを、入り直したワークス�
     w.detail = 'ok'
     w.workspaces = [wsA]
     await user.click(screen.getByRole('button', { name: '閉じる' }))
+    expect(readMessageDraft(1, 7).body).toBe(DRAFT)
 
+    // 「閉じる」はサーバーに聞かないので、入り直したことには、読み直した時に気づく（T17）。
+    await returnToTab()
     expect(await screen.findByRole('link', { name: /general/ })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: /退出になりました/ })).not.toBeInTheDocument()
-    expect(readMessageDraft(1, 7).body).toBe(DRAFT)
+    expect(await screen.findByDisplayValue(DRAFT)).not.toHaveAttribute('readonly')
   })
 })
 

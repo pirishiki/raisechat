@@ -24,6 +24,15 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
+export { subscribe as subscribeTab }
+
+// ブラウザーの一時保存（bfcache）から戻った：眠っている間に、同じタブの別のページが書いた・消したことがある。受けている所の全部に 1 回知らせる。
+// 「覚えてある中身をそのまま映す」のは置き場の約束なので、欄ごとには見張らない（足し忘れた所だけが古いまま残る。L-192 の T21）。
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    notify()
+  }
+})
 
 export function readTab(name: string): string | null {
   const copy = kept.get(name)
@@ -90,6 +99,19 @@ export function removeTab(name: string): void {
     // 消せなくても、動きは変えない。
   }
   notify()
+}
+
+// prefix で始まる名前の全部（ページの中だけの控えもふくむ）。
+export function tabNames(prefix: string): string[] {
+  const names = new Set(kept.keys())
+  try {
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      names.add(window.sessionStorage.key(i) ?? '')
+    }
+  } catch {
+    // 読めないときは、控えの分だけ。
+  }
+  return [...names].filter((name) => name.startsWith(prefix))
 }
 
 // その人の控えを消す（ログアウト。tabMemory.ts が呼ぶ。sessionStorage の分は tabMemory.ts が消す）。

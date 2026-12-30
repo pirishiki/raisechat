@@ -1,11 +1,11 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useAuth } from '../auth/context.ts'
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
-import { focusScreenTop } from '../lib/screenTop.ts'
+import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { AwayNoticeContext } from './context.ts'
 import { FailureText } from './FailureText.tsx'
 import { NoticeStore } from './store.ts'
-import { focusIsNowhere, useNoticeFocus } from './useNoticeFocus.ts'
+import { useNoticeFocus } from './useNoticeFocus.ts'
 
 // 失敗の置き場を持つ入れ物。アプリ全体で 1 つ（ログイン前の画面どうしを移っても消えないように、行き先の表の外に置く）。
 // 「誰のための置き場か」（owner）が替わったら、置き場ごと作り直す（画面設計書 4.8 の「共通の枠の表」）：

@@ -19,7 +19,9 @@ import {
   type UploadTarget,
 } from '../lib/attachmentUploads.ts'
 import { filesOf } from './attachHooks.ts'
+import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { isWorkspaceGone } from '../lib/goneWorkspaces.ts'
+import { knownWorkspaceName, workspaceLabel } from '../lib/leftDrafts.ts'
 import { isClosed } from '../lib/tabGuard.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 
@@ -51,6 +53,8 @@ export function AttachButton({
   // それでも、選ばれたものは捨てずに、窓を開いた会話の書きかけに入れる（U-02・Q-329）。
   // ただし、その人がもうログインしていない・ログアウトした・人が変わった・そのワークスペースから外された
   // （退出の画面）ときは、入れない（送れないものを書きかけに残さない。requirements L-19・Q-69）。
+  // 外されたせいの時だけは、選んだ本人がまだ使っているので、黙って捨てず、共通の枠で知らせる（L-192 の T22）。
+  const beginAway = useAwayOperation()
   // 窓を開いたときの受け取り先（開いている間に、同じ部品のまま別の会話へ替わっても、開いた会話へ入れる）。
   const openedForRef = useRef<{ target: UploadTarget | null; slot: string; reserved: number } | null>(null)
   const attachedRef = useRef(new WeakSet<HTMLInputElement>())
@@ -73,14 +77,21 @@ export function AttachButton({
         }
         if (!input.isConnected) {
           const t = now.target
-          if (expectedUser() !== t.userId || isClosed(t.userId) || isWorkspaceGone(t.userId, t.workspaceId)) {
+          if (expectedUser() !== t.userId || isClosed(t.userId)) {
+            return
+          }
+          if (isWorkspaceGone(t.userId, t.workspaceId)) {
+            const from = workspaceLabel(knownWorkspaceName(t.userId, t.workspaceId))
+            beginAway(`attach-gone:${t.workspaceId}:${now.slot}`).tell(
+              `選んだファイル（${files.map((f) => f.name).join('、')}）は、${from}から退出になったため、添付していません。入り直しているときは、その会話を開いて、もう一度選んでください。`,
+            )
             return
           }
         }
         addFiles(now.target, now.slot, files, now.reserved)
       })
     },
-    [pickerRef],
+    [pickerRef, beginAway],
   )
   if (target === null) {
     return null

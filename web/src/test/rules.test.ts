@@ -2007,6 +2007,12 @@ describe('離れたあとの知らせの枠の表（画面設計書 4.8）のマ
   })
 })
 
+// サーバーに何も頼まず、枠に知らせを出すだけのファイル（頼む順・成功・失敗の道・画面の中の場所の決まりは、頼んだことのための物なので、当たらない）。
+// 本当に頼んでいないことは、下の「知らせを出すだけのファイルは…」が見る。頼む操作を足したら、ここから外すこと。
+const TELL_ONLY: Record<string, string> = {
+  'messages/AttachmentTray.tsx': '外されたので添付しなかった、と知らせるだけ（docs/matrix-failure-list.md の T22・J71）',
+}
+
 describe('枠へ失敗を出す操作は、頼む前に始め、成功も知らせる（画面設計書 4.8 共通の枠の表。Q-345 の 4・L-181）', () => {
   // なぜ：同じ操作をやり直して成功したのに、枠に「〜できませんでした。」が残ると、まちがった知らせになる。
   // 枠へ出す関数（useAwayOperation）を使うファイルは、成功も知らせる（done）。
@@ -2021,6 +2027,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     'pages/LoginPage.tsx': 'ログインできた：ログイン前の枠は捨てる（共通の枠の表「ログイン前の画面の枠に知らせがあるまま、ログインできた」）',
     'pages/SignupPage.tsx': '登録できた：同上',
     'components/LogoutButton.tsx': 'ログアウトできた：枠は消える（共通の枠の表「自分でログアウト」）',
+    ...TELL_ONLY,
   }
 
   it('useAwayOperation を使うファイルは、成功を知らせる done も使う（一覧の外で）', () => {
@@ -2038,6 +2045,15 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
       return entry === undefined || !/\buseAwayOperation\(\)/.test(codeOnly(entry[1]))
     })
     expect(stale).toEqual([])
+  })
+
+  it('知らせを出すだけのファイルは、サーバーに書かず、失敗も入れず、知らせ（tell）だけを出す', () => {
+    const write = new RegExp(String.raw`(?<![\w.])(?:${WRITE_CALLS.join('|')})\(`)
+    for (const path of Object.keys(TELL_ONLY)) {
+      const code = codeOnly(Object.entries(appSources).find(([p]) => p.endsWith(path))?.[1] ?? '')
+      const begins = code.match(/\bbeginAway\(/g)?.length ?? 0
+      expect([path, begins > 0, code.match(/\.tell\(/g)?.length, write.test(code), /\.fail\(/.test(code)]).toEqual([path, true, begins, false, false])
+    }
   })
 
   // 書く呼び出し（上の WRITE_CALLS）1 つごとに、「始める → 送る → 成功を知らせる」がそろっているかを、書いてある順に見る：
@@ -2130,7 +2146,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
   it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
     const results = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
-      .filter(([path]) => !path.startsWith('api/'))
+      .filter(([path]) => !path.startsWith('api/') && TELL_ONLY[path] === undefined)
       .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
     expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
@@ -2241,7 +2257,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
 
   it('頼みの失敗は、どの道でも置き場に入れ、文字のまま state に入れない', () => {
     expect(files.flatMap(([, code]) => operations(code)).length).toBeGreaterThanOrEqual(20)
-    expect(files.flatMap(([path, code]) => wrong(path, code).map((text) => `${path}：${text}`))).toEqual([])
+    expect(files.filter(([path]) => TELL_ONLY[path] === undefined).flatMap(([path, code]) => wrong(path, code).map((text) => `${path}：${text}`))).toEqual([])
   })
 
   it('自分の文で出してよい操作の一覧は、今も使われている', () => {
@@ -2251,7 +2267,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
 
   it('置き場に入れる操作には、画面の中に描く場所（FailureList）がある', () => {
     const drawn = new Set(files.flatMap(([, code]) => drawnKeys(code)))
-    const keys = files.flatMap(([path, code]) => operations(code).filter((op) => OWN_TEXT[`${path}:${op.name}`] === undefined).map((op) => op.key))
+    const keys = files.filter(([path]) => TELL_ONLY[path] === undefined).flatMap(([path, code]) => operations(code).filter((op) => OWN_TEXT[`${path}:${op.name}`] === undefined).map((op) => op.key))
     // メンバーのまとまりだけは、鍵の頭を種類（kick・transfer）から作る。
     expect(keys.filter((key) => key === '')).toHaveLength(1)
     expect([...keys.filter((key) => key !== ''), 'kick', 'transfer'].filter((key) => !drawn.has(key))).toEqual([])

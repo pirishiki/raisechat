@@ -25,6 +25,12 @@ export function useScreenTopFocus(focus: () => void): void {
   }, [])
 }
 
+// フォーカスが「どこにもない」か（body・画面から外れた物・隠れた列の中。docs/matrix-failure-list.md の「言葉」）。
+export function focusIsNowhere(): boolean {
+  const active = document.activeElement
+  return active === null || active === document.body || !active.isConnected || active.closest('[hidden]') !== null
+}
+
 // 見えているか（隠れた列・閉じた部分の中にないか）。jsdom では大きさを測れないので、hidden の祖先で見分ける。
 function shown(el: HTMLElement): boolean {
   return el.isConnected && el.closest('[hidden]') === null

@@ -522,6 +522,34 @@ describe('画面での決めごと', () => {
     await s.user.click(screen.getAllByRole('button', { name: '閉じる' })[1] as HTMLElement)
     await shows([], [])
   }, 20000)
+  // 空の箱が 1 つでも行に残ると、会話の位置のしくみ（keepView）が行の中の要素を数えまちがえ、読んでいた所が動く（hideMatrix の 12 本）。
+  it('リアクション：リアクションも失敗もない行には、並びの箱も失敗の並びも、要素を残さない', async () => {
+    open('/w/3/c/8')
+    const row = await rowWith('リアクション付き')
+    const list = row.closest('.ws-messages') as HTMLElement
+    expect(list.querySelectorAll('[data-msg-id]').length).toBeGreaterThan(1)
+    expect(list.querySelectorAll('.reactions-box')).toHaveLength(1)
+    expect(row.querySelectorAll('.reactions-box')).toHaveLength(1)
+    expect(list.querySelectorAll('.reactions-box:empty, .failure-list')).toHaveLength(0)
+  })
+  it('リアクション：最後の 1 つが消えて並びの箱がなくなっても、失敗の文は作り直されず、「閉じる」のフォーカスも残る（T7・T9）', async () => {
+    const s = open('/w/3/c/8')
+    s.on('POST /api/workspaces/3/conversations/8/messages/5/reactions/remove', () => failWith(REASON_A))
+    await connect()
+    const row = await rowWith('リアクション付き')
+    await s.user.click(within(row).getByRole('button', { name: '👍 1 人' }))
+    await shows([`👍 を外せませんでした。${REASON_A}`], [])
+    const text = row.querySelector('.failure-list [role="alert"]')
+    const close = within(row).getByRole('button', { name: '閉じる' })
+    close.focus()
+    const msg = { ...(s.mw.w.msgs[8] ?? []).find((m) => m.id === 5), reactions: [], change_seq: 1, parent_id: null, reply_count: 0, last_reply_at: null, attachments: [], mentions: [], mentions_channel: false, reply_mentions_me: false }
+    for (const u of [0, 1]) s.on(`GET /api/workspaces/3/conversations/8/messages?changed_after=${u}`, () => json(200, { messages: [msg], has_more: false, last_change: 1, last_seq: 5 }))
+    act(() => push({ type: 'message_changed', workspace_id: 3, conversation_id: 8, change: 1 }))
+    await waitFor(() => expect(row.querySelector('.reactions-box')).toBeNull())
+    expect(row.querySelector('.failure-list [role="alert"]')).toBe(text)
+    expect(close).toHaveFocus()
+    await shows([`👍 を外せませんでした。${REASON_A}`], [])
+  })
   it('リアクション：最後の 1 つが消えて並びが 0 件でも、失敗の文は残る（表 1 の A3・Z1）', async () => {
     const r = await opOf('リアクション（付ける）').make()
     r.s.on(r.key, () => failWith(REASON_A))

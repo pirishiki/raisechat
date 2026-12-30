@@ -4606,7 +4606,7 @@ export function MessagePane({
         onMoveFocusLost={focusListOrNext}
       >
         {/* 「閉じる」のあとは「削除する」へ（窓に見出しがないので、頼んだボタン。決 3）。 */}
-        <FailureList match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => document.querySelector<HTMLElement>('[role="dialog"] button.danger')?.focus()} />
+        <FailureList match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(document.querySelector<HTMLElement>('[role="dialog"] button.danger'))} />
       </ConfirmBox>
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
@@ -4932,7 +4932,7 @@ function JoinBox({
           {notice}
         </p>
       )}
-      <FailureList match={`join-channel:${conversationId}`} visible={!behindThread} focusAfter={() => buttonRef.current?.focus()} />
+      <FailureList match={`join-channel:${conversationId}`} visible={!behindThread} focusAfter={() => focusNoScroll(buttonRef.current)} />
       <div className="join-row">
         <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。
