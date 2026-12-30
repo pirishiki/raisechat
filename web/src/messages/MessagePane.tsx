@@ -209,8 +209,9 @@ function outboxOf(userId: number, draft: MessageDraft): Outbox | null {
 type CopyTarget = number | 'outbox'
 
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
-// notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
-type FocusTarget = 'input' | 'list' | 'notFound'
+// notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）、
+// swapped は、送れなかった薄いメッセージで、消えたボタンの代わりに出たボタン（「入力欄に戻す」⇔「本文をコピー」）。
+type FocusTarget = 'input' | 'list' | 'notFound' | 'swapped'
 
 // 書きかけの覚えが変わったという知らせを受ける（閉じたスレッドに残った文を、本流の知らせの枠に出し直すため）。
 function subscribeDrafts(onChange: () => void): () => void {
@@ -947,6 +948,9 @@ export function MessagePane({
   const newNoticeRef = useVanishWatch(rescueFocusRef, 'list')
   // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
   const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
+  // その中の「入力欄に戻す」と「本文をコピー」。入力欄がなくなる・また出ると入れ替わるので、替わったボタンへ（Q-889）。
+  const returnButtonRef = useVanishWatch(rescueFocusRef, 'swapped')
+  const copyButtonRef = useVanishWatch(rescueFocusRef, 'swapped')
   // 「届いたあとに削除されました」の「閉じる」。次に送って消えたら、同じく入力欄へ。
   const sentDeletedRef = useVanishWatch(rescueFocusRef, 'input')
   // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
@@ -1023,11 +1027,19 @@ export function MessagePane({
   // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったときの行き先（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
   const armMoveRescue = useFocusRescue(focusListOrNext)
   useLayoutEffect(() => {
-    const target = rescueFocusRef.current
+    let target = rescueFocusRef.current
     if (target === null) {
       return
     }
     rescueFocusRef.current = null
+    // 薄いメッセージのボタンが消えた。薄いメッセージごと消えた時は、「送れませんでした」の箱が消えた時と同じ（入力欄へ）。
+    // （箱ごと消える時、React は外の箱 → 中のボタンの順に ref を外すので、印は「swapped」のほうが残る。）
+    let swapped: HTMLElement | null = null
+    if (target === 'swapped') {
+      const box = listRef.current?.querySelector('.msg-pending .msg-failed') ?? null
+      swapped = box?.querySelector<HTMLElement>('[data-press="return"], [data-press="copy"]') ?? null
+      target = box === null ? 'input' : 'swapped'
+    }
     // 本当に消えたなら、フォーカスはページ全体（body）に落ちている。まだどこかにあるなら、移さない。
     // （開発中の StrictMode は、部品をいったん外したことにして ref を null で呼ぶが、画面からは外さない。
     //  そのときに「消えた」と見て移すと、開いたときに入れた返信の入力欄から、見出しへ取り上げてしまう。12-11 に実物の画面で見つけた）
@@ -1037,7 +1049,11 @@ export function MessagePane({
     }
     if (target === 'input' && inputRef.current !== null) {
       focusNoScroll(inputRef.current)
-    } else if (target === 'list') {
+    } else if (swapped !== null) {
+      focusNoScroll(swapped)
+    } else if (target === 'list' || target === 'swapped') {
+      // 替わるボタンがない（本文が空の、添付だけの文）時も、メッセージの枠へ。「取り消す」へは移さない
+      // （続けて Enter を押すと、添付ごと捨ててしまうため）。
       focusListOrNext()
     } else if (threadMode) {
       // スレッドの列で、返信の入力欄がなくなった（親が消えた・見つからない）。スレッドの列の見出しへ（F-14「押したものが消えるとき」）。
@@ -3883,13 +3899,28 @@ export function MessagePane({
                 )}
                 {/* 届いたか分からない文には出さない（届いていた文を戻して送ると、2 つになる）。 */}
                 {shownOutbox.refused !== undefined && hasField && (
-                  <button key="return" data-press="return" type="button" className="secondary" onClick={returnToField} aria-disabled={loggingOut || undefined}>
+                  <button
+                    key="return"
+                    ref={returnButtonRef}
+                    data-press="return"
+                    type="button"
+                    className="secondary"
+                    onClick={returnToField}
+                    aria-disabled={loggingOut || undefined}
+                  >
                     入力欄に戻す
                   </button>
                 )}
                 {/* 「取り消す」の前に、文を写せるようにする（「読めない」は、何度押しても続くことがある。Q-693。断られた文は、入力欄がない間）。 */}
                 {canCopyOutbox && (
-                  <button key="copy" data-press="copy" type="button" className="secondary" onClick={() => void copyBody('outbox', shownOutbox.body)}>
+                  <button
+                    key="copy"
+                    ref={copyButtonRef}
+                    data-press="copy"
+                    type="button"
+                    className="secondary"
+                    onClick={() => void copyBody('outbox', shownOutbox.body)}
+                  >
                     本文をコピー
                   </button>
                 )}
