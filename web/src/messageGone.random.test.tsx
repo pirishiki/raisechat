@@ -57,7 +57,7 @@ function random(seed: number) {
 const TARGETS = [replies(2), WS, MAIN, POST]
 
 // 見方が空回りしていないかの数（60 種の合計）。0 のままなら、その見方は何も確かめていない。
-const looked = { 読めない列の文: 0, 読めない列の編集: 0, 読めない列の添付: 0, 本流の文: 0, 親が消えた: 0 }
+const looked = { 待つ間に書いた文: 0, 読めない列の文: 0, 読めない列の編集: 0, 読めない列の添付: 0, 本流の文: 0, 親が消えた: 0 }
 
 async function run(seed: number) {
   const next = random(seed)
@@ -65,10 +65,12 @@ async function run(seed: number) {
   const x: X = setup()
   const log: string[] = []
   const holds: ReturnType<X['hold']>[] = []
+  // text は入力欄の文、sentText は送った（まだ届いていない）文。送ったあとも入力欄に書けるので、別々に見る（L-204）。
   let text = ''
+  let sentText = ''
+  let delivered = false
   let n = 0
   let parentGone = false
-  let sent = false
   let edit = ''
   let mainText = ''
   let file = false
@@ -106,7 +108,7 @@ async function run(seed: number) {
       if (b !== null) await click(b)
     }],
     ['スレッドを閉じる', () => queryThreadColumn() !== null, () => click(within(threadColumn()).getByRole('button', { name: 'スレッドを閉じる' }))],
-    ['返信を書く', () => !sent && box() !== null && !(box() as HTMLTextAreaElement).readOnly, async () => {
+    ['返信を書く', () => box() !== null, async () => {
       n += 1
       text = `書きかけ${seed}の${n}`
       await type(box() as HTMLTextAreaElement, text)
@@ -115,7 +117,7 @@ async function run(seed: number) {
       mainText = `本流の書きかけ${seed}`
       await type(screen.getByRole('textbox', { name: 'メッセージ' }), mainText)
     }],
-    ['添付を選ぶ', () => !sent && !file && box() !== null && !(box() as HTMLTextAreaElement).readOnly, async () => {
+    ['添付を選ぶ', () => !file && box() !== null, async () => {
       file = true
       await attach()
     }],
@@ -129,21 +131,24 @@ async function run(seed: number) {
     }],
     ['もう一度送る（届く）', () => button('もう一度送る') !== null && x.s.access === 'in' && !parentGone, async () => {
       const key = draft(2).pending?.clientKey
-      x.failOnce(POST, () => json(201, { message: { ...rep(2200, 2, { user: taroUser, body: text }), client_key: key } }))
+      const body = sentText
+      x.failOnce(POST, () => {
+        delivered = true
+        return json(201, { message: { ...rep(2200, 2, { user: taroUser, body }), client_key: key } })
+      })
       await click(button('もう一度送る') as HTMLElement)
       await flush(6)
-      if (draft(2).pending === null) {
-        // 届いた文は、もう書きかけではない。
-        text = ''
-        sent = false
-      }
     }],
     // 添付つきの送信は、添付が文と一緒に動くので、ここでは起こさない（表 6 の 1 マス 1 本で見る）。
-    ['送って、届かない', () => !file && !sent && box() !== null && box()?.value === text && text !== '', async () => {
-      sent = true
+    ['送って、届かない', () => !file && sentText === '' && box() !== null && box()?.value === text && text !== '', async () => {
       x.failOnce(POST, offline)
       fireEvent.keyDown(box() as HTMLTextAreaElement, { key: 'Enter' })
       await flush(6)
+      // 送れない時は、文は入力欄に残る（どちらにもなければ、下の確かめが落ちる）。
+      if (draft(2).pending !== null) {
+        sentText = text
+        text = ''
+      }
     }],
     ['もう一度送る（届かない）', () => button('もう一度送る') !== null, async () => {
       x.failOnce(POST, offline)
@@ -183,6 +188,12 @@ async function run(seed: number) {
   }
   const check = () => {
     const s = stored()
+    if (delivered && draft(2).pending === null) {
+      // 届いた文は、もう書きかけではない。
+      sentText = ''
+      delivered = false
+    }
+    looked.待つ間に書いた文 += Number(sentText !== '' && text !== '')
     const where = `種 ${seed}：${log.join(' → ')}`
     if (mainText !== '') {
       expect(mainDraft().body, where).toBe(mainText)
@@ -197,11 +208,11 @@ async function run(seed: number) {
     const seen = readable()
     if (seen !== null) {
       if (threadColumn().querySelector('.unsent-box') !== null) {
-        looked.読めない列の文 += Number(text !== '')
+        looked.読めない列の文 += Number(text !== '' || sentText !== '')
         looked.読めない列の編集 += Number(edit !== '')
         looked.読めない列の添付 += Number(file)
       }
-      for (const want of [text, edit, file ? NAME : '']) {
+      for (const want of [text, sentText, edit, file ? NAME : '']) {
         expect(want === '' || seen.includes(want), `${where}：「${want}」が画面で読めない`).toBe(true)
       }
     }
@@ -209,15 +220,14 @@ async function run(seed: number) {
       looked.本流の文 += 1
       expect([...document.querySelectorAll('textarea')].map((t) => t.value), `${where}：本流の文が画面で読めない`).toContain(mainText)
     }
-    if (text === '') {
-      return
-    }
-    if (!parentGone) {
-      expect(s.lost, where).toEqual([])
-      expect(s.home, where).toContain(text)
-      expect(lost(), where).toEqual([])
-    } else {
-      expect([...s.home, ...s.lost], where).toContain(text)
+    for (const want of [text, sentText].filter((v) => v !== '')) {
+      if (!parentGone) {
+        expect(s.lost, where).toEqual([])
+        expect(s.home, where).toContain(want)
+        expect(lost(), where).toEqual([])
+      } else {
+        expect([...s.home, ...s.lost], where).toContain(want)
+      }
     }
   }
   // 大事な手順（書く・送る・開け閉め・返事が来る）は、できる時が限られるので、選ばれやすくする。
@@ -251,7 +261,7 @@ async function run(seed: number) {
   expect(screen.queryByText(CONV_GONE), where).toBeNull()
   if (parentGone) {
     looked.親が消えた += 1
-    for (const want of [text, edit].filter((v) => v !== '')) {
+    for (const want of [text, sentText, edit].filter((v) => v !== '')) {
       expect(lost().map((l) => l.text), where).toContain(want)
     }
     if (file) {
