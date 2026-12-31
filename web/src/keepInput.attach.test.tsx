@@ -1,4 +1,4 @@
-import { fireEvent, waitFor } from '@testing-library/react'
+import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { readMessageDraft } from './lib/messageDrafts.ts'
@@ -70,16 +70,15 @@ describe('添付：返事と重なる', () => {
   it('1 つ目の添付を取り消し、2 つ目の進みが変わるのと同時に入れた文は残る /W3/K1', async () => {
     const { box } = await open()
     selectFiles([file('a.png', 'image/png'), file('b.png', 'image/png')])
-    await waitUploads(1)
+    await waitUploads(2)
     const cut = interruptInput(() => {
       const second = FakeXHR.instances[1]
       second?.progress(1, 2)
     })
     fireEvent.click(removeButton('a.png'))
-    await waitFor(() => expect(FakeXHR.instances).toHaveLength(2))
     fireEvent.input(box, { target: { value: '添える文と続き' } })
     await settle()
-    expect(cut.count()).toBeGreaterThanOrEqual(1)
+    expect(cut.count()).toBe(1)
     expect(previewNames()).toEqual(['b.png'])
     expect(box.value).toBe('添える文と続き')
     expect(readMessageDraft(1, 7).body).toBe('添える文と続き')
