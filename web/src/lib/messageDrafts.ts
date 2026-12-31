@@ -14,9 +14,18 @@
 // その会話のスレッドの分もまとめて扱う（下の threadPlacesOf・clearMessageDraft）。
 
 import { fromStoredAttachments, removeAttachment, type Attachment } from '../api/attachments.ts'
-import { composeSlot, discardConversationSlots, editSlot, takeSlotFiles, threadParentsWithFiles } from './attachmentUploads.ts'
+import {
+  composeSlot,
+  discardConversationSlots,
+  editSlot,
+  hasUnsavedAttachments,
+  storeUnsavedAttachments,
+  subscribeUploads,
+  takeSlotFiles,
+  threadParentsWithFiles,
+} from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
-import { draftsStorageKey as storageKey } from './pendingFiles.ts'
+import { draftsStorageKey as storageKey, storeDrafts } from './pendingFiles.ts'
 import { SENT_THEN_DELETED_MESSAGE } from './sendReasons.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
 
@@ -316,13 +325,38 @@ function readAll(userId: number): Map<string, MessageDraft> {
   return new Map([...readEntries(userId)].map(([key, entry]) => [key, entry.draft]))
 }
 
-// 表を sessionStorage に書く。書けなかったら投げる（呼ぶ側が、ページの中に覚える）。
-function storeEntries(userId: number, all: Map<string, Stored>): void {
-  if (all.size === 0) {
-    window.sessionStorage.removeItem(storageKey(userId))
-  } else {
-    const data = Object.fromEntries([...all].map(([key, entry]) => [key, { ...entry.draft, n: entry.n }]))
-    window.sessionStorage.setItem(storageKey(userId), JSON.stringify(data))
+// 表を sessionStorage に書く。書けたら true（書けなければ、呼ぶ側が、ページの中に覚える）。
+function storeEntries(userId: number, all: Map<string, Stored>): boolean {
+  return storeDrafts(storageKey(userId), new Map([...all].map(([key, entry]) => [key, { ...entry.draft, n: entry.n }])))
+}
+
+// 文と添付は、同じ入れ物（sessionStorage）を分け合う。片方が小さくなると、もう片方が書けるようになることがある。
+// だから、どちらかが書けたら、書けていないほうも書き直す（文が書けた → writeMessageDraft、添付が変わった → 下の見張り）。
+// 「送信」「入力欄に戻す」は、文と添付を片方ずつ動かすので、書き直さないと、間の書けなかった分が、知らせなしに消える（Q-988）。
+subscribeUploads(() => {
+  for (const userId of [...memory.keys()]) {
+    if (isClosed(userId) || !storeEntries(userId, readEntries(userId))) {
+      continue
+    }
+    memory.delete(userId)
+    storeUnsavedAttachments(userId)
+    notifyChanged(userId)
+  }
+})
+
+// その人の文と添付を、全部このタブに覚えられているか。覚えられていない分は、ページの中にだけあり、読み込み直すと消える
+// （画面は、false の間「覚えておけません」と知らせる）。
+export function isAllRemembered(userId: number): boolean {
+  return isClosed(userId) || (!memory.has(userId) && !hasUnsavedAttachments(userId))
+}
+
+// isAllRemembered が変わったかもしれない時の知らせ。
+export function subscribeRemembered(listener: () => void): () => void {
+  window.addEventListener(DRAFTS_CHANGED_EVENT, listener)
+  const offUploads = subscribeUploads(listener)
+  return () => {
+    window.removeEventListener(DRAFTS_CHANGED_EVENT, listener)
+    offUploads()
   }
 }
 
@@ -351,8 +385,7 @@ export function editAwayKey(place: DraftPlace, messageId: number): string {
 export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
 export type EditGoneDetail = { userId: number; key: string }
 
-// 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す
-// （呼ぶ側は、false のとき、画面に知らせを出す）。
+// 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す（画面の知らせは、isAllRemembered を見て出る）。
 export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft): boolean {
   const key = placeKey(place)
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
@@ -368,40 +401,39 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
     // 覚えてある編集の文がなくなる（保存できた・やめた・知らせの枠へ移した・捨てた）。どの道でも、必ずここを通る。
     window.dispatchEvent(new CustomEvent<EditGoneDetail>(EDIT_GONE_EVENT, { detail: { userId, key: editAwayKey(place, editBefore) } }))
   }
-  try {
-    // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
-    // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
-    const all = readEntries(userId)
-    if (isEmpty(draft)) {
-      // 何も残っていない会話の分は、持たない。
-      all.delete(key)
-    } else {
-      // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
-      all.set(key, { draft, n: logoutCount(userId) })
-    }
-    storeEntries(userId, all)
+  // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
+  // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
+  const all = readEntries(userId)
+  if (isEmpty(draft)) {
+    // 何も残っていない会話の分は、持たない。
+    all.delete(key)
+  } else {
+    // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
+    all.set(key, { draft, n: logoutCount(userId) })
+  }
+  if (storeEntries(userId, all)) {
     memory.delete(userId)
+    storeUnsavedAttachments(userId)
     notifyChanged(userId)
     return true
-  } catch {
-    // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。ページの中に覚える。
-    // 覚えないと、送っている途中で会話を移ったときに、送った文がどこにも残らない。
-    let mine = memory.get(userId)
-    if (mine === undefined) {
-      mine = new Map()
-      memory.set(userId, mine)
-    }
-    mine.set(key, {
-      // 編集の分は、あるときだけ付ける（sessionStorage から読んだときと同じ形にそろえる）。
-      draft: makeDraft(draft.body, draft.pending, draft.returnedError, {
-        ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
-        ...((draft.lostEdits ?? []).length > 0 ? { lostEdits: draft.lostEdits } : {}),
-      }),
-      n: logoutCount(userId),
-    })
-    notifyChanged(userId)
-    return false
   }
+  // 書けなかった（入れ物がいっぱい・ブラウザの設定で止められている）。ページの中に覚える。
+  // 覚えないと、送っている途中で会話を移ったときに、送った文がどこにも残らない。
+  let mine = memory.get(userId)
+  if (mine === undefined) {
+    mine = new Map()
+    memory.set(userId, mine)
+  }
+  mine.set(key, {
+    // 編集の分は、あるときだけ付ける（sessionStorage から読んだときと同じ形にそろえる）。
+    draft: makeDraft(draft.body, draft.pending, draft.returnedError, {
+      ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
+      ...((draft.lostEdits ?? []).length > 0 ? { lostEdits: draft.lostEdits } : {}),
+    }),
+    n: logoutCount(userId),
+  })
+  notifyChanged(userId)
+  return false
 }
 
 // 書きかけが変わった、というページの中の知らせ。detail は人の番号。
@@ -785,9 +817,7 @@ export function forgetMessageDrafts(userId: number, olderThan?: number): boolean
     return false
   }
   memory.delete(userId)
-  try {
-    storeEntries(userId, kept)
-  } catch {
+  if (!storeEntries(userId, kept)) {
     // sessionStorage に書けない・消せないときは、ページの中に覚える。
     // 消した会話は空の書きかけとして覚え、sessionStorage に残った古い分より、こちらを使わせる。
     const mine = new Map<string, Stored>()

@@ -302,6 +302,11 @@ export async function deliver(
       // 届いていて、もう消されていた：これも消すだけ。理由は決まった文なので、覚えても消した文は生き返らない。
       forgetSentMessage(userId, place, pending.clientKey, result.error ?? undefined)
       late = result
+    } else if (result.kind === 'refused' && result.newKey !== undefined) {
+      // 合言葉が、別の送信でもう使われていた：合言葉を新しくする。古いままだと、その別の送信の行が一覧に届いた時に、
+      // この送信が「届いた」と片づけられて、文が消える（覚えにあるのは、上で確かめた通りこの送信なので、生き返りではない）。
+      markRefused(userId, place, pending.clientKey, result.refused, result.newKey)
+      late = result
     } else {
       // 断られた・届かなかった：印は付けず、「送れなかった」として知らせる（「もう一度送る」「取り消す」が出る）。
       // もう一度送れば、そのときの返事で、直す必要があれば理由が出る。

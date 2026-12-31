@@ -18,6 +18,9 @@ import {
   writeMessageDraft,
   type PendingSend,
 } from './messageDrafts.ts'
+import { deliver } from '../messages/outbox.ts'
+import { json } from '../test/helpers.tsx'
+import { closeUser, reopenUser } from './tabGuard.ts'
 import { LOGIN_EXPIRED_MESSAGE, LOGIN_REASONS, NOT_JOINED_MESSAGE, SENT_THEN_DELETED_MESSAGE, reasonUnderThin } from './sendReasons.ts'
 
 // L-204：断られた文の覚え（docs/matrix-typed-while-sending.md の K4〜K6・K12・K13・K16）。画面は typedWhileSending.matrix.test.tsx。
@@ -41,6 +44,20 @@ afterEach(() => {
 
 describe('断られた印（K5）', () => {
   const refused = { canResend: false, reason: '長すぎます', unavailableIds: [3] }
+
+  it('待つ間にログアウトして入り直していても、「合言葉が別の送信のもの」なら合言葉を新しくする（古い合言葉の行が届いても、文を片づけない）', async () => {
+    writeMessageDraft(USER, 7, { body: '', pending: sent('送った文') })
+    let answer: (res: Response) => void = () => {}
+    vi.stubGlobal('fetch', () => new Promise<Response>((r) => (answer = r)))
+    const done = deliver(USER, 3, 7, sent('送った文'))
+    closeUser(USER)
+    reopenUser(USER)
+    answer(json(409, { code: 'client_key_mismatch', message: '断り' }))
+    await done
+    vi.unstubAllGlobals()
+    const { pending } = readMessageDraft(USER, 7)
+    expect([pending?.body, pending?.refused?.canResend, pending?.clientKey === KEY]).toEqual(['送った文', false, false])
+  })
 
   it('付けると、合言葉・文・添付・入力欄の文は変わらず、読み込み直しても残る', () => {
     writeMessageDraft(USER, 7, { body: '次の文', pending: sent('送った文', { attachments: [att(3)] }) })

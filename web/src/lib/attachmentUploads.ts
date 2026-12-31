@@ -14,7 +14,7 @@
 import { fromStoredAttachments, probeUpload, removeAttachment, uploadAttachment, type Attachment, type UploadHandle } from '../api/attachments.ts'
 import { expectedUser } from '../api/client.ts'
 import type { DraftPlace } from './messageDrafts.ts'
-import { storedPendingFileIds } from './pendingFiles.ts'
+import { storeDrafts, storedPendingFileIds } from './pendingFiles.ts'
 import { isClosed, logoutCount } from './tabGuard.ts'
 import { flushUploadCancels, resetUploadCancelsForTest } from './uploadCancels.ts'
 
@@ -94,6 +94,9 @@ let counter = 0
 const loadedUsers = new Set<number>()
 // 入れ物ごとの、書いたときのログアウトの回数（StoredSlot の n と同じ）。
 const slotN = new Map<string, number>()
+// 今の中身を sessionStorage に書けていない入れ物（いっぱい・止められている）。中身はページの中（slots）にだけある。
+// 文の側の memory（messageDrafts.ts）と同じ役目：これがある間は「覚えておけません」と知らせ、次に書ける時に書き直す。
+const unsaved = new Set<string>()
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -206,37 +209,69 @@ function readStored(userId: number): Map<string, StoredSlot> {
   return out
 }
 
-// 入れ物の今の中身を、覚える形にして書く。書けなくても、ページの中には残る（書きかけと同じ考え方）。
+// 入れ物の中身が変わった。覚える。書けなくても、ページの中には残る（書きかけと同じ考え方）。
 function persist(slotKey: string): void {
+  unsaved.add(slotKey)
+  storeUnsaved(userOf(slotKey))
+}
+
+// その人の、まだ書けていない入れ物を書く。1 つずつ書くので、大きい入れ物が書けなくても、ほかの入れ物は書ける。
+// 1 つ書けたら、小さくなって場所が空いたかもしれないので、残りをもう一度試す。
+function storeUnsaved(userId: number): void {
+  let wrote = true
+  while (wrote) {
+    wrote = false
+    for (const slotKey of unsaved) {
+      if (userOf(slotKey) === userId && storeSlot(slotKey)) {
+        unsaved.delete(slotKey)
+        wrote = true
+      }
+    }
+  }
+}
+
+// 書けていない添付を書き直す。文の側が書けた時に呼ばれる（文が小さくなって、場所が空いたかもしれない。messageDrafts.ts）。
+export function storeUnsavedAttachments(userId: number): void {
+  const before = unsaved.size
+  storeUnsaved(userId)
+  if (unsaved.size !== before) {
+    emit()
+  }
+}
+
+// その人の添付に、覚えられていない分があるか（読み込み直すと、なくなる）。
+export function hasUnsavedAttachments(userId: number): boolean {
+  return [...unsaved].some((slotKey) => userOf(slotKey) === userId)
+}
+
+// 入れ物 1 つの今の中身を、覚える形にして書く。書けたら（書かなくてよい時も）true。
+function storeSlot(slotKey: string): boolean {
   const userId = userOf(slotKey)
   const slot = slotNameOf(slotKey)
   const state = slots.get(slotKey) ?? EMPTY_SLOT
   // ログアウトして消した人の分は、書かない（遅れて終わったアップロードで、消したものを生き返らせない。Q-67）。
   if (isClosed(userId)) {
-    return
+    return true
   }
-  try {
-    const all = readStored(userId)
-    const entry: StoredSlot = {
-      n: slotN.get(slotKey) ?? logoutCount(userId),
-      done: state.items.flatMap((i) => ((i.status === 'done' || i.status === 'unavailable') && i.attachment !== null ? [i.attachment] : [])),
-      unavailable: state.items.flatMap((i) => (i.status === 'unavailable' && i.attachment !== null ? [i.attachment.id] : [])),
-      inflight: state.items.filter((i) => i.status === 'waiting' || i.status === 'uploading' || i.status === 'failed').map((i) => i.fileName),
-      interrupted: state.interrupted,
-    }
-    if (entry.done.length === 0 && entry.inflight.length === 0 && entry.interrupted.length === 0) {
-      all.delete(slot)
-    } else {
-      all.set(slot, entry)
-    }
-    if (all.size === 0) {
-      window.sessionStorage.removeItem(storageKey(userId))
-    } else {
-      window.sessionStorage.setItem(storageKey(userId), JSON.stringify(Object.fromEntries(all)))
-    }
-  } catch {
-    // 書けないときは、ページの中だけに残る。
+  const entry: StoredSlot = {
+    done: state.items.flatMap((i) => ((i.status === 'done' || i.status === 'unavailable') && i.attachment !== null ? [i.attachment] : [])),
+    unavailable: state.items.flatMap((i) => (i.status === 'unavailable' && i.attachment !== null ? [i.attachment.id] : [])),
+    inflight: state.items.filter((i) => i.status === 'waiting' || i.status === 'uploading' || i.status === 'failed').map((i) => i.fileName),
+    interrupted: state.interrupted,
+    n: slotN.get(slotKey) ?? logoutCount(userId),
   }
+  const next = entry.done.length === 0 && entry.inflight.length === 0 && entry.interrupted.length === 0 ? undefined : entry
+  const all = readStored(userId)
+  // 覚えてある物と同じなら、書かない（送った割合が変わっただけの時など。失う物がないのに「覚えておけません」を出さない）。
+  if (JSON.stringify(all.get(slot)) === JSON.stringify(next)) {
+    return true
+  }
+  if (next === undefined) {
+    all.delete(slot)
+  } else {
+    all.set(slot, next)
+  }
+  return storeDrafts(storageKey(userId), all)
 }
 
 // その人の覚えてある分を、ページの中へ読み込む（ページを開いて最初の 1 回だけ）。
@@ -706,24 +741,18 @@ export function forgetAttachmentDrafts(userId: number, olderThan?: number): bool
     }
     slots.delete(key)
     slotN.delete(key)
+    unsaved.delete(key)
     removed = true
   }
-  try {
-    const all = readStored(userId)
-    for (const [slot, entry] of all) {
-      if (old(entry.n)) {
-        all.delete(slot)
-        removed = true
-      }
+  const all = readStored(userId)
+  for (const [slot, entry] of all) {
+    if (old(entry.n)) {
+      all.delete(slot)
+      removed = true
     }
-    if (all.size === 0) {
-      window.sessionStorage.removeItem(storageKey(userId))
-    } else {
-      window.sessionStorage.setItem(storageKey(userId), JSON.stringify(Object.fromEntries(all)))
-    }
-  } catch {
-    // 消せないときは、ページの中の分だけ。
   }
+  // 消せないときは、ページの中の分だけ。
+  storeDrafts(storageKey(userId), all)
   if (removed) {
     emit()
   }
@@ -743,5 +772,6 @@ export function resetAttachmentUploadsForTest(): void {
   active = 0
   loadedUsers.clear()
   slotN.clear()
+  unsaved.clear()
   emit()
 }

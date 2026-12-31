@@ -6,6 +6,7 @@ import { PASSING_REASONS, SENT_THEN_DELETED_MESSAGE } from './lib/sendReasons.ts
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeXHR, att, file, fileInput } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
+import { breakStorage, fillStorage } from './test/fullStorage.ts'
 import { POST, WS, click, general, installGoneHooks, later, lineBack, lineDown, offline, release, setup, start, type as change, type Answer } from './test/goneWorld.ts'
 import { flush, pass, until } from './test/heldClock.ts'
 import { LEFT, SENDING, frames, heldNote, heldShape } from './test/heldNotes.ts'
@@ -56,7 +57,7 @@ const mainItems = () => [...document.querySelectorAll<HTMLElement>('ol[aria-labe
 
 // 空回りの見張り：どれかが 0 なら、その見方は何も確かめていない。
 const looked: Record<string, number> = Object.fromEntries(
-  ['T1', 'T2', 'T3', 'T4', '届いたあとに削除', '枠', '待つ間の知らせ', 'K9 の目立ち', 'K9 の目立ち（続けて押す）', '入力欄のない画面', '添付つきの薄いメッセージ', '入力欄に戻す', '確かめで送る', '途中で落ちた（添付つき）', '同じ添付が欄と薄の両方の覚えにある形で落ちた', '覚えを書けない', '覚えられない知らせ', '入れ替わったボタン', '理由が出たまま列が隠れて戻る', '「届いたあとに削除」が出ている時に打つ'].map((k) => [k, 0]),
+  ['T1', 'T2', 'T3', 'T4', '届いたあとに削除', '枠', '待つ間の知らせ', 'K9 の目立ち', 'K9 の目立ち（続けて押す）', '入力欄のない画面', '添付つきの薄いメッセージ', '入力欄に戻す', '確かめで送る', '途中で落ちた（添付つき）', '同じ添付が欄と薄の両方の覚えにある形で落ちた', '覚えを書けない', 'いっぱいに近い', 'いっぱいに近いまま、全部書けている', '覚えられない知らせ', '添付だけが書けていない', '書けないまま読み込み直す', 'いっぱいに近いまま読み込み直して、全部残る', '入れ替わったボタン', '理由が出たまま列が隠れて戻る', '「届いたあとに削除」が出ている時に打つ'].map((k) => [k, 0]),
 )
 const saw = (k: string) => void ((looked[k] as number) += 1)
 
@@ -249,39 +250,33 @@ async function run(seed: number) {
   const rowTexts = () => (hasList() ? mainItems().map((li) => [...li.querySelectorAll('.msg-copy-note')].reduce((t, el) => t.replace(el.textContent ?? '', ''), li.textContent ?? '')) : [])
 
   // ---- 覚えを書けない・途中で落ちる ----
+  // broken：書けないのをやめる関数。full：いっぱいに近いだけで、小さい書き込みは通る。
   let broken: null | (() => void) = null
-  let wasBroken = false
+  let full = false
   const mend = () => {
     broken?.()
     broken = null
-  }
-  const breakStorage = () => {
-    const real = Storage.prototype.setItem
-    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-      if (this === window.sessionStorage && k.includes('drafts')) {
-        throw new Error('いっぱい')
-      }
-      real.call(this, k, v)
-    })
-    broken = () => spy.mockRestore()
-    wasBroken = true
+    full = false
   }
   const dump = () => Object.fromEntries(Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i) as string).map((k) => [k, sessionStorage.getItem(k) as string]))
-  // 書けるようになっても、次に書くまでは、書けなかった分はページの中にしかない（知らせは出たまま）。その分は、読み込み直すとなくなる。
-  // 添付の書き込みの失敗には、知らせも、書き直しもない（前からある。後回しの記録の L-242）。
-  const stored = (part: string) => {
-    const [k, v] = Object.entries(dump()).find(([name]) => name.includes(part)) ?? ['', '{}']
-    return k === '' ? [] : Object.values(JSON.parse(v) as Record<string, { body?: string; pending?: { clientKey: string; refused?: { canResend: boolean; reason?: string } } | null; done?: { id: number }[] }>)
+  // 今の中身と、タブの覚えの中身を、場所ごとに見くらべる（製品の「書けていない」の印は使わない）。違えば、読み込み直すと変わる。
+  // 書けるようになっても、次に書くまでは、書けなかった分はページの中にしかない（知らせは出たまま）。
+  const storedAt = (part: string, p: Place) => {
+    const raw = Object.entries(dump()).find(([name]) => name.includes(part))?.[1] ?? '{}'
+    return ((JSON.parse(raw) as Record<string, Record<string, unknown> | undefined>)[composeSlot(p as DraftPlace)] ?? {}) as Record<string, unknown>
   }
-  const unsavedText = () => wasBroken && PLACES.some((p) => {
-    const d = draft(p)
-    const all = stored('message-drafts')
-    // 書けない間に欄を全部消した：覚えには前の文が残っていて、読み込み直すと戻る。
-    const old = (JSON.parse(Object.entries(dump()).find(([k]) => k.includes('message-drafts'))?.[1] ?? '{}') as Record<string, { body?: string } | undefined>)[composeSlot(p as DraftPlace)]
-    if (d.body === '' && (old?.body ?? '') !== '') return true
-    return (d.body !== '' && !all.some((s) => s.body === d.body)) || (d.pending !== null && !all.some((s) => s.pending?.clientKey === d.pending?.clientKey && s.pending?.refused?.reason === d.pending?.refused?.reason && s.pending?.refused?.canResend === d.pending?.refused?.canResend))
+  const same = (a: unknown, b: unknown): boolean => {
+    const flat = (v: unknown): unknown => (Array.isArray(v) ? v.map(flat) : typeof v === 'object' && v !== null ? Object.entries(v).filter(([, x]) => x !== undefined && !(Array.isArray(x) && x.length === 0)).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, flat(x)]) : v)
+    return JSON.stringify(flat(a)) === JSON.stringify(flat(b))
+  }
+  const unsavedText = () => PLACES.some((p) => {
+    const [d, s] = [draft(p), storedAt('message-drafts', p)]
+    return !same([d.body, d.pending, d.returnedError ?? '', d.lostEdits ?? []], [s.body ?? '', s.pending ?? null, s.returnedError ?? '', s.lostEdits ?? []])
   })
-  const unsavedFiles = () => (wasBroken ? PLACES.flatMap(slotIds).filter((id) => !stored('attachment-drafts').some((s) => s.done?.some((a) => a.id === id))) : [])
+  const unsavedFiles = () => PLACES.some((p) => {
+    const [d, s] = [slot(p), storedAt('attachment-drafts', p) as { done?: { id: number }[]; inflight?: string[]; interrupted?: string[] }]
+    return !same([slotIds(p), d.items.filter((i) => i.attachment === null).map((i) => i.fileName), d.interrupted], [(s.done ?? []).map((a) => a.id), s.inflight ?? [], s.interrupted ?? []])
+  })
   let slowList: null | (() => void) = null
   // ページを捨てて、開き直す。kept を渡すと、タブの覚えをその時の形にする（途中で落ちた）。
   async function reopen(kept?: Record<string, string>) {
@@ -340,20 +335,23 @@ async function run(seed: number) {
 
   // ---- 手順 ----
   const canWrite = (p: Place) => boxOf(p) !== null
-  // 覚えを書けなかった時は、読み込み直すと 2 つ入りうることを、その場で知らせている（I4 の例外・崩れ 1）。
-  const expectLossy = (p: Place) => {
-    // 覚える物がどこにもなくなった時は、覚えごと消すだけで済み、失う物がない。
-    if (broken !== null && composer(p) !== null && (draft(p).body !== '' || draft(p).pending !== null || unsavedText())) {
-      expect(composer(p)?.textContent, `${where()}：覚えられないのに、知らせがない`).toMatch(LOSSY)
+  // I1・I4：タブの覚えに入っていない物（文・送った文・理由・枠・添付）が 1 つでもある間は、出ている入力欄の全部に、知らせがある。
+  // 知らせがないのに読み込み直して消える・2 つ入る、を作らない（Q-988）。
+  const checkRemembered = () => {
+    const [text, some] = [unsavedText(), unsavedFiles()]
+    if (full && !text && !some) saw('いっぱいに近いまま、全部書けている')
+    if (!text && !some) return
+    for (const p of PLACES) {
+      if (composer(p) === null) continue
+      expect(composer(p)?.textContent, `${where()}：${text ? '文' : '添付'}を覚えられていないのに、知らせがない`).toMatch(LOSSY)
       saw('覚えられない知らせ')
+      if (!text) saw('添付だけが書けていない')
     }
   }
   const put = async (p: Place, value: string) => {
     const box = boxOf(p) as HTMLTextAreaElement
     const before = { reasons: shownReasons(p), deleted: sentDeleted(p) !== null, note: note(p) }
-    const changed = box.value !== value
     await type(box, value)
-    if (changed) expectLossy(p)
     if (before.deleted) saw('「届いたあとに削除」が出ている時に打つ')
     // I11：打っただけでは、薄いメッセージの下の理由・「届いたあとに削除」・待つ間の知らせは消えない。
     expect(shownReasons(p), `${where()}：I11 理由`).toEqual(before.reasons)
@@ -411,7 +409,6 @@ async function run(seed: number) {
     }
     const why = [...(composer(p)?.querySelectorAll('.field-error, .attach-note, .attach-error, .attach-preview-unavailable') ?? [])].map((el) => el.textContent).join('')
     expect(Number(flights.length > count) + Number(confirmBox(p) !== null) + Number(why !== ''), `${where()}：I5 送れず、理由も出ない`).toBeGreaterThan(0)
-    if (flights.length > count) expectLossy(p)
   }
   const forEachPlace = <V,>(make: (p: Place) => V[]): V[] => PLACES.flatMap(make)
 
@@ -459,9 +456,7 @@ async function run(seed: number) {
         { name: `${at}で「送信」`, human: true, weight: 6, can: () => canWrite(p), does: () => trySend(p, 'press') },
         { name: `${at}で Enter`, human: true, weight: 2, can: () => canWrite(p), does: () => trySend(p, 'enter') },
         { name: `${at}の「もう一度送る」`, human: true, weight: 4, can: () => thinButton(p, 'もう一度送る') !== null, does: async () => {
-          const refused = thinNow()?.refused !== undefined
           await click(thinButton(p, 'もう一度送る') as HTMLElement)
-          if (refused) expectLossy(p)
         } },
         { name: `${at}の「取り消す」`, human: true, weight: 1, can: () => thinButton(p, '取り消す') !== null, does: async () => {
           const d = thinNow()
@@ -559,15 +554,17 @@ async function run(seed: number) {
     { name: 'ほかの会話へ', human: true, can: () => here() && link(8) !== undefined, does: () => click(link(8) as HTMLElement) },
     { name: 'この会話へ', human: true, weight: 12, can: () => !here() && loginForm() === null && link(7) !== undefined, does: () => click(link(7) as HTMLElement) },
     { name: '読み込み直す', human: true, weight: 2, can: () => loginForm() === null, does: async () => {
-      dropFiles(unsavedFiles())
-      if (broken !== null || unsavedText()) {
+      if (unsavedText() || unsavedFiles()) {
         // 書けなかった分は、なくなってよい。古い覚えが戻るので、2 つ入ることもある（知らせてある。崩れ 1）。
+        saw('書けないまま読み込み直す')
         doubled = true
         mend()
         await reopen()
         forgetMissing()
         return
       }
+      if (full) saw('いっぱいに近いまま読み込み直して、全部残る')
+      mend()
       const before = PLACES.map((p) => draft(p))
       const shown = here() && !loading() ? { value: boxOf(7)?.value } : null
       await reopen()
@@ -615,9 +612,7 @@ async function run(seed: number) {
         x.w.deleteExt((row(false) as { id: number }).id)
         if (next() < 0.3 && loginForm() === null) await notice()
       } }, { name: `${nameOf(p)}の「もう一度送る」（行はもう消されている）`, human: true, weight: 12, can: () => thinButton(p, 'もう一度送る') !== null && row(true) !== undefined, does: async () => {
-        const refused = draft(p).pending?.refused !== undefined
         await click(thinButton(p, 'もう一度送る') as HTMLElement)
-        if (refused) expectLossy(p)
       } }]
     }),
     { name: '自分の行が消される', weight: 3, can: () => ownRows().length > 0, does: async () => {
@@ -663,8 +658,16 @@ async function run(seed: number) {
     { name: '入り直す（ログイン）', human: true, weight: 12, can: () => loginForm() !== null, does: () => logIn() },
     { name: '時間がたつ', weight: 3, can: () => true, does: () => later(pick([100, 600, 5_000, 21_000])) },
     { name: '覚えを書けなくなる', can: () => broken === null, does: () => {
-      breakStorage()
+      broken = breakStorage()
       saw('覚えを書けない')
+    } },
+    // 全部が書けないのとはちがい、「文は書けたが、添付は書けない」が起きる。
+    { name: '覚えがいっぱいに近い', weight: 3, can: () => broken === null, does: () => {
+      const free = pick([5, 40, 150, 400])
+      log[log.length - 1] += `（残り ${free}）`
+      broken = fillStorage(free)
+      full = true
+      saw('いっぱいに近い')
     } },
     { name: 'また書けるようになる', weight: 2, can: () => broken !== null, does: () => mend() },
   ]
@@ -710,6 +713,7 @@ async function run(seed: number) {
   let seenFlights = 0
   function check() {
     const w = where()
+    checkRemembered()
     const now = everywhere()
     // I1：手放していない文・添付は、欄・薄いメッセージ・枠・サーバーのどれかにある。
     alive.forEach((c, k) => expect(now.marks.get(k) ?? 0, `${w}：I1 ${k} が消えた`).toBeGreaterThanOrEqual(c))

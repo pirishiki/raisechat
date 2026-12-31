@@ -55,6 +55,7 @@ import {
   DRAFTS_CHANGED_EVENT,
   forgetSentMessage,
   forgetReasons,
+  isAllRemembered,
   moveEditToLost,
   withoutEditError,
   moveThreadDraftToLost,
@@ -62,6 +63,7 @@ import {
   readMessageDraft,
   rebaseKept,
   returnPendingToDraft,
+  subscribeRemembered,
   unmarkRefused,
   writeDraftBody,
   lostFramesOf,
@@ -1476,14 +1478,12 @@ export function MessagePane({
     outboxRef.current = next
     setOutboxState(next)
   }, [])
-  // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  const [canRemember, setCanRemember] = useState(() =>
-    // 覚えてある理由（returnedError）は、そのまま残す。
-    writeMessageDraft(user.id, place, initialDraft),
-  )
-  // 送信が片づいた時に、覚えられるかを見直す。入力欄に次の文があることがあるので、いつも「覚えられる」に戻さず、今の覚えを書き直してみる。
-  const recheckRemember = useCallback(() => {
-    setCanRemember(writeMessageDraft(user.id, place, readMessageDraft(user.id, place)))
+  // 書きかけと添付を、タブの中に覚えられているか。書いた所ごとに結果を受け取らず、覚えの側に聞く
+  // （受け取り忘れた所で、知らせずに消えるため。Q-988）。
+  const canRemember = useSyncExternalStore(subscribeRemembered, () => isAllRemembered(user.id))
+  // 開いたときに、今の覚えを 1 回書いてみて確かめる（止められているブラウザなら、打つ前から知らせる）。
+  useLayoutEffect(() => {
+    writeMessageDraft(user.id, place, readMessageDraft(user.id, place))
   }, [user.id, place])
 
   // 参加し直したら、「このチャンネルに入っていません。送れませんでした。」の理由を消す（もう入っている）。
@@ -1709,14 +1709,12 @@ export function MessagePane({
         if (mine) {
           setOutbox(null)
         }
-        recheckRemember()
         handleSent(result.message)
       } else if (result.kind === 'delivered') {
         // 断られたが、文は届いていた（L-139）。送れたときと同じに片づける。入力欄に別の文があれば、それは残る。
         if (mine) {
           setOutbox(null)
         }
-        recheckRemember()
         handleSent(null)
       } else if (!mine) {
         // もう薄いメッセージがない（先に、取り直しで届いていた）。失敗の知らせは、使わない。
@@ -1727,7 +1725,6 @@ export function MessagePane({
         // 届いていて、もう消されていた（L-100）。薄いメッセージを消し、文は残さない。理由があれば、その場所に出す。
         // 「送れた」とは分ける：見せる文がないので、最新を読み直さない（途中を読んでいる人の場所を動かさない）。
         setOutbox(null)
-        recheckRemember()
         if (result.error !== null) {
           setSentDeleted(true)
         }
@@ -1767,7 +1764,7 @@ export function MessagePane({
       }
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags, stateRef, retry, listAsk, recheckRemember])
+  }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags, stateRef, retry, listAsk])
 
   const messages = state.status === 'ready' ? state.messages : null
   // 描く行（K10）：cut があれば seq ≤ cut の行だけ（一覧の先頭からの続き）。画面に関わる値（日付の線・続けての名前・
@@ -1825,7 +1822,7 @@ export function MessagePane({
     // 薄いメッセージがある間も書ける（L-204）。止めると、打った文字が黙って消える。
     setBody(event.target.value)
     setError(null)
-    setCanRemember(writeDraftBody(user.id, place, event.target.value))
+    writeDraftBody(user.id, place, event.target.value)
   }
 
   // 入力欄の絵文字のボタンで選んだ絵文字を入れたあとの文（S-05。Q-147）。打った文と同じく、書きかけとして覚える。
@@ -1833,7 +1830,7 @@ export function MessagePane({
   function insertText(value: string): boolean {
     setBody(value)
     setError(null)
-    setCanRemember(writeDraftBody(user.id, place, value))
+    writeDraftBody(user.id, place, value)
     return true
   }
 
@@ -1870,7 +1867,7 @@ export function MessagePane({
     // 文は、入力欄から「送っているメッセージ」に移す。入力欄は空になる。
     // 添付も、送っているメッセージに移す（入力欄の見本は空になる。送り直しでも同じ添付を送る。Q-188）。
     const pending = { body: cleaned, clientKey: newClientKey(), ...(attachments.length > 0 ? { attachments } : {}) }
-    setCanRemember(writeMessageDraft(user.id, place, { body: '', pending }))
+    writeMessageDraft(user.id, place, { body: '', pending })
     takeAll(user.id, attachSlot)
     setBody('')
     setError(null)
@@ -1896,8 +1893,8 @@ export function MessagePane({
     }
     // 前に断られた印と理由は、もう済んだこと。印は、覚えからも外してから送る（外さないと、返事が届かないまま読み込み直した時に
     // 「入力欄に戻す」が出て、届いていた文を 2 つ目として送れてしまう）。
-    if (current.refused !== undefined && !unmarkRefused(user.id, place, current.clientKey)) {
-      setCanRemember(false)
+    if (current.refused !== undefined) {
+      unmarkRefused(user.id, place, current.clientKey)
     }
     setOutbox({ ...current, status: 'sending', refused: undefined, error: undefined, unreadable: undefined })
     onOwnSend?.()
@@ -1965,7 +1962,6 @@ export function MessagePane({
       restoreAttachments(user.id, attachSlot, files, current.refused.unavailableIds)
     }
     const next = returnPendingToDraft(user.id, place, current.clientKey)
-    recheckRemember()
     setOutbox(outboxOf(user.id, next))
     setBody(next.body)
     setError(next.returnedError ?? null)
@@ -2027,7 +2023,7 @@ export function MessagePane({
     (next: EditDraft | null) => {
       editRef.current = next
       setEditState(next)
-      setCanRemember(writeEditDraft(user.id, place, next))
+      writeEditDraft(user.id, place, next)
     },
     [user.id, place],
   )
