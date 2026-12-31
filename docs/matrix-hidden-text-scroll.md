@@ -99,7 +99,7 @@ K2 で position: relative を足す決まり（11）：`.ws-rail`・`.ws-channel
 
 ### 使う所（grep し直した）
 - `visually-hidden|visuallyHidden|sr-only|srOnly`（web/src・index.html・public）：部品の .tsx の class 10 か所、index.css 1、テスト 9 行（下書きの 8 行は数えまちがい）
-- 使う所：LoadingSkeleton.tsx:55／MessageAttachments.tsx:107／MessageBody.tsx:25／NewNotice.tsx:51・84／ProfileSection.tsx:983／WorkspacePage.tsx:2060・2066・2400／SearchPane.tsx:1041
+- 使う所：LoadingSkeleton.tsx:55／MessageAttachments.tsx:107／MessageBody.tsx:25／NewNotice.tsx:51・84／ProfileSection.tsx（保存の様子の文）／WorkspacePage.tsx:2060・2066・2400／SearchPane.tsx:1041
 - `overflow(-x|-y)?: (auto|scroll)`：14 行（縦 12：244・312・514・1461・1903・2053・2267・2590・3018・3175・3378・3486、横だけ 2：944・3306）
 - `<dialog|popover|showModal`：0。`position: (static|initial|unset|revert)|all:`：index.css:661 の 1 件
 - `position: (sticky|fixed)`：2035・2502・2555・2857・3364・3494（3494 は L-189 の `.press-note`）
@@ -260,7 +260,7 @@ index.css の absolute・fixed・sticky を全部見直した。今と直した�
 | MessageAttachments.tsx:107 | S8 |
 | MessageBody.tsx:25（MessagePane.tsx:3706・3878・4246・SearchPane.tsx:914） | S3・S4・S5・S6・S12 |
 | NewNotice.tsx:51・84 | S1・S2 |
-| ProfileSection.tsx:983 | S10 |
+| ProfileSection.tsx（保存の様子の文） | S10 |
 | WorkspacePage.tsx:2060・2066・2400 | S9 |
 | SearchPane.tsx:1041 | S6 |
 | index.css の縦の枠 11 | S1・S2・S9・S10・S11・G1・G2 |

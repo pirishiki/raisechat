@@ -840,17 +840,13 @@ describe('表ク 保存の返事', () => {
     expect(saveAlert()).toBe(long)
   })
 
-  it('h5/g1 実は保存できていて返事がない（500）：もう一度押せば「保存しました。」', async () => {
+  it('h5/g1 実は保存できていて返事がない（500）：サーバーに聞いて、押し直さなくても「保存しました。」（L-245）', async () => {
     const o = await saving('P', 'なし')
     o.s.savedUploadId = o.pid
     o.s.changeExt(1, { avatar_url: '/api/users/1/avatar?v=2' })
     o.s.expireUpload(o.pid) // 保存で行は消えている
     await o.answer.reply(failed500())
-    expect(has(T.SAVE_SERVER)).toBe(true)
-    delete o.s.w.overrides['POST /api/me/profile']
-    press(saveButton())
-    await tick()
-    expect(o.s.saves).toEqual([{ avatar: { upload_id: o.pid } }])
+    expect(o.s.settles).toEqual([{ base_version: 1, avatar: { upload_id: o.pid } }])
     expect(has(T.SAVED)).toBe(true)
     expect(look(o.s)).toMatchObject({ 画像: '元', 文: [], 消して: [] })
   })

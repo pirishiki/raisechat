@@ -41,7 +41,7 @@ func newAvSave(t *testing.T, e cxEnv, pe prfEnv) avSave {
 	pic := pe.mustUpload(t, p, prfPNG(9, 9)).ID
 	return avSave{p: p, small: small, pic: pic, c: cxCase{
 		method: http.MethodPost, path: "/api/me/profile", ctype: "application/json", who: m, expectUser: true,
-		body: cxJSON(t, map[string]any{"avatar": map[string]any{"upload_id": pic}}), okCode: http.StatusOK,
+		body: cxJSON(t, map[string]any{"base_version": pe.row(t, m.id).Version, "avatar": map[string]any{"upload_id": pic}}), okCode: http.StatusOK,
 	}}
 }
 

@@ -79,6 +79,7 @@ var ulKinds = []struct {
 	{"R11添付", 200, 18, ulSoon, []string{"POST /api/workspaces/{id}/conversations/{conversationID}/attachments"}},
 	{"R12取り消し", 60, 1, ulSoon, []string{"POST /api/attachment-uploads/{uploadKey}/cancel"}},
 	{"R13プロフィール", 60, 60, ulSoon, []string{"POST /api/me/profile"}},
+	{"プロフィールの締め", 30, 2, ulSoon, []string{"POST /api/me/profile/settle"}},
 	{"R14アバター", 30, 120, fmt.Sprintf(ulMinutes, 2), []string{"POST /api/me/avatar-uploads"}},
 	{"R15からR23チャンネルとメンバー", 60, 1, ulSoon, []string{
 		"POST /api/workspaces/{id}/channels",

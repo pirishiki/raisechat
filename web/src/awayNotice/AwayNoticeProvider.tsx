@@ -1,10 +1,11 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useAuth } from '../auth/context.ts'
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
+import { profileSave } from '../lib/profileSave.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { AwayNoticeContext } from './context.ts'
 import { FailureText } from './FailureText.tsx'
-import { NoticeStore } from './store.ts'
+import { NoticeStore, type Notice } from './store.ts'
 import { useNoticeFocus } from './useNoticeFocus.ts'
 
 // 失敗の置き場を持つ入れ物。アプリ全体で 1 つ（ログイン前の画面どうしを移っても消えないように、行き先の表の外に置く）。
@@ -52,7 +53,17 @@ const EMPTY = new NoticeStore()
 // 出すのは、画面の中に見えている場所がない失敗と、失敗でない知らせ。0 件なら何も出さない。
 export function AwayNoticeFrame() {
   const store = useContext(AwayNoticeContext) ?? EMPTY
-  const { notices, stray } = useSyncExternalStore(store.subscribe, store.frame)
+  const { notices: stored, stray } = useSyncExternalStore(store.subscribe, store.frame)
+  // 離れたあとに分かったプロフィールの保存の結果。ここの置き場には移さず、持ち主（lib/profileSave.ts）の物を見て描く：
+  // ここの置き場は、読み込み直しや「誰のためか」が替わると作り直されるので、渡すと結果が消える（L-245 の G8）。
+  const saveNotice = useSyncExternalStore(profileSave.subscribe, profileSave.notice)
+  const notices = useMemo((): readonly Notice[] => {
+    if (saveNotice === null) {
+      return stored
+    }
+    const { id, seq, head, reason, info } = saveNotice
+    return [...stored, { id, op: { key: 'profile-save', want: '', start: seq }, place: '', head, reason, tail: null, info, earlierDone: false }]
+  }, [stored, saveNotice])
   const frameRef = useRef<HTMLElement>(null)
   // 「閉じる」にフォーカスがある間に、文が消えた（閉じた・できた）・場所へ戻った時は、今出ている画面の見出しへ（画面設計書 4.8）。
   const { onInside, onPress, onBlur } = useNoticeFocus(frameRef, () => focusScreenTop())
@@ -89,7 +100,11 @@ export function AwayNoticeFrame() {
           onInside={onInside}
           onClose={() => {
             onPress(notice)
-            store.close(notice.id)
+            if (notice.id === saveNotice?.id) {
+              profileSave.closeNotice()
+            } else {
+              store.close(notice.id)
+            }
           }}
         />
       ))}

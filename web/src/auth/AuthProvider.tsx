@@ -5,6 +5,7 @@ import { setMovePerson } from '../lib/moveOrder.ts'
 import { setEmojiUser } from '../lib/emojiMemory.ts'
 import { clearInviteExpired } from '../lib/invite.ts'
 import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
+import { profileSave } from '../lib/profileSave.ts'
 import { forgetReasonsEverywhere } from '../lib/messageDrafts.ts'
 import { LOGIN_REASONS } from '../lib/sendReasons.ts'
 import { markLoggingOut, reopenUser } from '../lib/tabGuard.ts'
@@ -98,6 +99,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       userIdRef.current = null
     }
   }, [currentUserId])
+
+  // プロフィールの保存の置き場に、今の人を伝える（L-245）。上の番号を入れたあとに行う：伝えると、すぐサーバーに聞くことがある。
+  // 分からない間（読み込み中・届かない・ログインが切れた）は null：同じ人が戻るかもしれないので、捨てずに待つ。
+  const loggedOut = state.status === 'anonymous' && state.loggedOut === true
+  useLayoutEffect(() => {
+    profileSave.setPerson(loggedOut ? 'out' : currentUserId)
+  }, [currentUserId, loggedOut])
 
   // 最初に開いたとき・「もう一度試す」のとき：サーバーに聞いて、状態を決める。
   // 聞いている間は「読み込んでいます」を出す（中の画面は消える）。
@@ -270,6 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (inFlight) {
       loggingOutRef.current = userId
       setLoggingOutUserId(userId)
+      profileSave.logoutStarted(userId)
     } else if (loggingOutRef.current === userId) {
       // 自分が入れた印だけを消す。前の人のログアウトの返事があとから届いても、
       // そのあとに押した新しい人の印を消さない。

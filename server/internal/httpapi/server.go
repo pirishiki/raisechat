@@ -124,6 +124,7 @@ func NewHandler(db Pinger, authService *auth.Service, workspaceService *workspac
 	mux.HandleFunc("GET /api/me", a.me)
 	mux.HandleFunc("GET /api/me/profile", prof.me)
 	mux.HandleFunc("POST /api/me/profile", prof.update)
+	mux.HandleFunc("POST /api/me/profile/settle", prof.settle)
 	mux.HandleFunc("POST /api/me/avatar-uploads", prof.upload)
 	mux.HandleFunc("GET /api/me/avatar-uploads/{uploadID}", prof.uploadImage)
 	mux.HandleFunc("POST /api/me/avatar-uploads/{uploadID}/delete", prof.removeUpload)

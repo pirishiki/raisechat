@@ -279,8 +279,8 @@ func TestAvatarRowsWho(t *testing.T) {
 	id := e.mustUpload(t, owner, prfPNG(10, 10)).ID
 	path := "/api/me/avatar-uploads"
 	one := fmt.Sprintf("%s/%d", path, id)
-	save := fmt.Sprintf(`{"display_name":"だめ","avatar":{"upload_id":%d}}`, id)
 	otherBefore := e.row(t, other.id)
+	save := fmt.Sprintf(`{"base_version":%d,"display_name":"だめ","avatar":{"upload_id":%d}}`, otherBefore.Version, id)
 	for _, r := range []struct {
 		name, method, path, body string
 		c                        *http.Cookie

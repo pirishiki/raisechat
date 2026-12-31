@@ -289,7 +289,7 @@ func TestAvatarMatrix(t *testing.T) {
 				VALUES ($1, 'w4-' || gen_random_uuid(), 'image/jpeg', true) RETURNING id`, e.ownerID).Scan(&later); err != nil {
 				t.Fatal(err)
 			}
-			if rec := call(t, e.h, http.MethodPost, "/api/me/profile", fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, later), e.owner, nil); rec.Code != 200 {
+			if rec := prfSave(t, e.h, e.owner, nil, fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, later)); rec.Code != 200 {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
 			go1()
@@ -314,7 +314,7 @@ func TestAvatarMatrix(t *testing.T) {
 			if rec := call(t, e.h, http.MethodPost, fmt.Sprintf("/api/me/avatar-uploads/%d/delete", old), nil, e.owner, nil); rec.Code != 204 {
 				t.Fatal(rec.Code)
 			}
-			if rec := call(t, e.h, http.MethodPost, "/api/me/profile", `{"avatar":{"remove":true}}`, e.owner, nil); rec.Code != 200 {
+			if rec := prfSave(t, e.h, e.owner, nil, `{"avatar":{"remove":true}}`); rec.Code != 200 {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
 			go1()
@@ -363,7 +363,7 @@ func TestAvatarThreeInARow(t *testing.T) {
 	if got := e.readyIDs(t); !slices.Equal(got, ids) {
 		t.Errorf("使える見本 = %v、受け付けた順なら %v", got, ids)
 	}
-	if rec := call(t, e.h, http.MethodPost, "/api/me/profile", fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, ids[0]), e.owner, nil); rec.Code != 200 {
+	if rec := prfSave(t, e.h, e.owner, nil, fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, ids[0])); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	if got := e.readyIDs(t); !slices.Equal(got, ids[1:]) {
@@ -462,7 +462,7 @@ func TestEverySilentBodyIsCut(t *testing.T) {
 		target{"403", "POST", "/api/login", "Sec-Fetch-Site: cross-site\r\n"},
 		target{"添付（ある会話）", "POST", e.base() + "/conversations/" + itoa(e.cid) + "/attachments?name=a.png", ""},
 		target{"送信（ある会話）", "POST", e.base() + "/conversations/" + itoa(e.cid) + "/messages", ""})
-	if posts != 28 {
+	if posts != 29 {
 		t.Errorf("POST の受け口が %d 個。一覧（docs/matrix-slow-and-heavy.md の H14）の数を直す", posts)
 	}
 	for _, cookie := range []*http.Cookie{nil, e.owner} {

@@ -39,6 +39,7 @@ var routePatterns = map[string]string{
 	"POST /api/me/avatar-uploads":                "POST /api/me/avatar-uploads",
 	"POST /api/me/avatar-uploads/{id}/delete":    "POST /api/me/avatar-uploads/{uploadID}/delete",
 	"POST /api/me/profile":                       "POST /api/me/profile",
+	"POST /api/me/profile/settle":                "POST /api/me/profile/settle",
 	"POST /api/workspaces（作る）":                   "POST /api/workspaces",
 	"POST /api/workspaces/{id}/channels（作る）":     "POST /api/workspaces/{id}/channels",
 	"POST …/conversations/{c}/delete":            "POST /api/workspaces/{id}/conversations/{conversationID}/delete",

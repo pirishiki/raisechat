@@ -24,6 +24,8 @@ const (
 	codeAvatarTooManyPixels     = "avatar_too_many_pixels"
 	codeAvatarUploadUnavailable = "avatar_upload_unavailable"
 	codeAvatarUploadBusy        = "avatar_upload_busy"
+	// codeProfileStale は、画面が見ていた版が古い。返事に今のプロフィールを付け、画面はその版で送り直す（L-245）。
+	codeProfileStale = "profile_stale"
 
 	msgAvatarUnsupported       = "この種類の画像は使えません（JPEG・PNG・WebP）。"
 	msgAvatarTooLarge          = "画像が大きすぎます（5MB まで）。"
@@ -31,6 +33,7 @@ const (
 	msgAvatarTooManyPixels     = "画像が大きすぎます（全体で 5,000 万ピクセルまで）。"
 	msgAvatarUploadUnavailable = "選んだ画像が使えなくなりました。もう一度選んでください。"
 	msgAvatarUploadBusy        = "混み合っています。少し待ってから、もう一度選んでください。"
+	msgProfileStale            = "プロフィールが、ほかの画面で変わっています。"
 )
 
 type profileHandlers struct {
@@ -140,38 +143,86 @@ func (h *profileHandlers) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// update は、変えた欄だけを保存する（F-03「保存」。Q-200）。
-func (h *profileHandlers) update(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.auth.requireUser(w, r)
-	if !ok {
-		return
-	}
+// readProfileInput は、保存と締めの本文を読む（どちらも同じ形）。読めなければ、断りを書いて false を返す。
+func readProfileInput(w http.ResponseWriter, r *http.Request) (profile.UpdateInput, bool) {
 	// 欄が「ない」と「空」を分けるため、まず中身を生のまま受ける。
+	// 版がない（null もふくむ）ときは 0 になり、0 以下として断られる。小数・int64 に入らない数は、ここで読めない。
 	var req struct {
+		BaseVersion int64            `json:"base_version"`
 		DisplayName *string          `json:"display_name"`
 		StatusEmoji *string          `json:"status_emoji"`
 		StatusText  *string          `json:"status_text"`
 		Avatar      *json.RawMessage `json:"avatar"`
 	}
 	if !decodeBodyLimit(w, r, &req, 16*1024) {
-		return
+		return profile.UpdateInput{}, false
 	}
-	in := profile.UpdateInput{DisplayName: req.DisplayName, StatusEmoji: req.StatusEmoji, StatusText: req.StatusText}
+	in := profile.UpdateInput{
+		BaseVersion: req.BaseVersion, DisplayName: req.DisplayName, StatusEmoji: req.StatusEmoji, StatusText: req.StatusText,
+	}
 	if req.Avatar != nil {
 		change, ok := parseAvatarChange(*req.Avatar)
 		if !ok {
 			writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
-			return
+			return profile.UpdateInput{}, false
 		}
 		in.Avatar = &change
 	}
+	return in, true
+}
+
+// isBadProfileInput は、本文の形がおかしい（版がない・変える欄がない）か。
+func isBadProfileInput(err error) bool {
+	return errors.Is(err, profile.ErrNothingToSave) || errors.Is(err, profile.ErrNoVersion)
+}
+
+// settle は、返事の来なかった保存が入ったかを答え、まだなら、もう入らないようにする（F-03「結果が分からない保存」。Q-998）。
+func (h *profileHandlers) settle(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	in, ok := readProfileInput(w, r)
+	if !ok {
+		return
+	}
+	settled, err := h.service().Settle(r.Context(), user.ID, in)
+	switch {
+	case isBadProfileInput(err):
+		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
+		return
+	case err != nil:
+		writeInternalError(w, r, "プロフィールの保存の結果を確かめられませんでした", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Answer  profile.Answer  `json:"answer"`
+		Profile profileResponse `json:"profile"`
+	}{settled.Answer, toProfileResponse(settled.Profile)})
+}
+
+// update は、変えた欄だけを保存する（F-03「保存」。Q-200）。
+func (h *profileHandlers) update(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.auth.requireUser(w, r)
+	if !ok {
+		return
+	}
+	in, ok := readProfileInput(w, r)
+	if !ok {
+		return
+	}
 	updated, err := h.service().Update(r.Context(), user.ID, in)
 	var fields profile.FieldErrors
+	var stale *profile.StaleError
 	switch {
+	case errors.As(err, &stale):
+		now := toProfileResponse(stale.Profile)
+		writeError(w, http.StatusConflict, errorResponse{Code: codeProfileStale, Message: msgProfileStale, Profile: &now})
+		return
 	case errors.As(err, &fields):
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeValidation, Message: "入力を確かめてください", Fields: fields})
 		return
-	case errors.Is(err, profile.ErrNothingToSave):
+	case isBadProfileInput(err):
 		writeError(w, http.StatusBadRequest, errorResponse{Code: codeBadRequest, Message: "送られた内容を読めません"})
 		return
 	case errors.Is(err, profile.ErrUploadUnavailable):

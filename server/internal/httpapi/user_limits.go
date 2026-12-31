@@ -31,6 +31,7 @@ const (
 	limitAttachment   = "attachment"    // 添付のアップロード
 	limitUploadCancel = "upload_cancel" // アップロードの取り消し
 	limitProfile      = "profile"       // プロフィールの保存
+	limitSettle       = "settle"        // 返事の来なかったプロフィールの保存を確かめる
 	limitAvatar       = "avatar"        // アバターのアップロード
 	limitMembership   = "membership"    // チャンネルとメンバーの操作
 )
@@ -45,6 +46,7 @@ var userLimitRules = map[string]userlimit.Rule{
 	limitAttachment:   {Limit: 200, Period: time.Hour},
 	limitUploadCancel: {Limit: 60, Period: time.Minute},
 	limitProfile:      {Limit: 60, Period: time.Hour},
+	limitSettle:       {Limit: 30, Period: time.Minute}, // 保存とは別（保存を使い切った人も、結果を確かめられるように。Q-1002）
 	limitAvatar:       {Limit: 30, Period: time.Hour},
 	limitMembership:   {Limit: 60, Period: time.Minute},
 }
@@ -63,6 +65,7 @@ var countedRoutes = map[string]string{
 	"POST /api/workspaces/{id}/conversations/{conversationID}/attachments": limitAttachment,
 	"POST /api/attachment-uploads/{uploadKey}/cancel":                      limitUploadCancel,
 	"POST /api/me/profile":                                                 limitProfile,
+	"POST /api/me/profile/settle":                                          limitSettle,
 	"POST /api/me/avatar-uploads":                                          limitAvatar,
 	"POST /api/workspaces/{id}/channels":                                   limitMembership,
 	"POST /api/workspaces/{id}/conversations/{conversationID}/delete":      limitMembership,

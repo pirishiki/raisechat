@@ -129,7 +129,7 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     hold.open(json(200, reply))
     await within(section()).findByText(T.SAVED)
     // 送った中身（偽物のサーバーは返事を自分で決めたので s.saves には残らない）は、呼び出しの記録で見る。
-    expect(s.w.calls.filter((c) => c.method === 'POST' && c.path === '/api/me/profile').map((c) => c.body)).toEqual([{ display_name: '新しい名前' }])
+    expect(s.w.calls.filter((c) => c.method === 'POST' && c.path === '/api/me/profile').map((c) => c.body)).toEqual([{ base_version: 1, display_name: '新しい名前' }])
     expect(statusBox()).toHaveValue('ほかのタブの文')
     expect(nameBox()).toHaveValue('新しい名前')
     expect(saveButton()).toHaveAttribute('aria-disabled', 'true')

@@ -1335,7 +1335,7 @@ func TestCancelWhoOutsiders(t *testing.T) {
 			}
 			for _, w := range whos {
 				t.Run(w.name, func(t *testing.T) {
-					if op.name == "プロフィールの保存" && w.name != "ログインしていない人" {
+					if strings.HasPrefix(op.name, "プロフィールの保存") && w.name != "ログインしていない人" {
 						t.Skip("起きない：プロフィールはワークスペースに属さない（ログインしていれば保存できる）")
 					}
 					en := e.fresh(t)

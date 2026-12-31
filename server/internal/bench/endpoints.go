@@ -31,7 +31,7 @@ type route struct {
 	prepare func(ctx context.Context, n int) (call, error)
 }
 
-// S3 は、49 の受け口を 1 つずつ測る（7.4）。最初の 5 秒は温まり（GET /api/me を打つだけで数えない）。
+// S3 は、50 の受け口を 1 つずつ測る（7.4）。最初の 5 秒は温まり（GET /api/me を打つだけで数えない）。
 // only が空でなければ、名前にその文字を含む受け口だけを測る。
 func S3(ctx context.Context, env Env, only string) (Result, error) {
 	r := &s3{env: env, owner: env.Seed.People[0], member: env.Seed.People[1], ws: env.Seed.WorkspaceID, big: env.Seed.Channels[0]}
@@ -40,8 +40,8 @@ func S3(ctx context.Context, env Env, only string) (Result, error) {
 		_, _, _ = env.Client.Do(c, http.MethodGet, "/api/me", r.member.Token, nil, "")
 	})
 	routes := r.routes()
-	if len(routes) != 49 {
-		return Result{}, fmt.Errorf("受け口の表が %d 個です（49 のはず。server.go の受け口を足した・消したなら、表も直す）", len(routes))
+	if len(routes) != 50 {
+		return Result{}, fmt.Errorf("受け口の表が %d 個です（50 のはず。server.go の受け口を足した・消したなら、表も直す）", len(routes))
 	}
 	if err := checkOnly(routes, only); err != nil {
 		return Result{}, err
@@ -229,6 +229,18 @@ func (r *s3) avatarUpload(ctx context.Context, token string, i int) (int, int64,
 	return st, a.ID, nil
 }
 
+// profileVersion は、token の人のプロフィールの、今の版を読む（保存に付ける。用意に使う）。
+func (r *s3) profileVersion(ctx context.Context, token string) (int64, error) {
+	st, b, err := r.env.Client.Do(ctx, http.MethodGet, "/api/me/profile", token, nil, "")
+	if err != nil || st/100 != 2 {
+		return 0, fmt.Errorf("プロフィールの読み込みが %d: %v", st, err)
+	}
+	var p struct {
+		Version int64 `json:"version"`
+	}
+	return p.Version, json.Unmarshal(b, &p)
+}
+
 func ids(ns []int64) string {
 	s := make([]string, len(ns))
 	for i, n := range ns {
@@ -256,7 +268,7 @@ func checkOnly(routes []route, only string) error {
 	return fmt.Errorf("-only %q に当たる受け口がありません（名前の一部を、結果の表の書き方で）", only)
 }
 
-// routes は、49 の受け口の表（server.go の HandleFunc と同じ数）。
+// routes は、50 の受け口の表（server.go の HandleFunc と同じ数）。
 func (r *s3) routes() []route {
 	env := r.env
 	m := r.member
@@ -344,7 +356,11 @@ func (r *s3) routes() []route {
 			if err != nil || st/100 != 2 {
 				return nil, fmt.Errorf("アバターのアップロードが %d: %v", st, err)
 			}
-			st, b, err := r.post(ctx, "/api/me/profile", m.Token, map[string]any{"avatar": map[string]any{"upload_id": id}})
+			v, err := r.profileVersion(ctx, m.Token)
+			if err != nil {
+				return nil, err
+			}
+			st, b, err := r.post(ctx, "/api/me/profile", m.Token, map[string]any{"base_version": v, "avatar": map[string]any{"upload_id": id}})
 			if err != nil || st/100 != 2 {
 				return nil, fmt.Errorf("アバターの保存が %d: %v %s", st, err, b)
 			}
@@ -515,9 +531,24 @@ func (r *s3) routes() []route {
 				return st, err
 			}, nil
 		}},
-		{name: "POST /api/me/profile", prepare: func(context.Context, int) (call, error) {
+		// 版は 1 回しか使えないので、同じ人で続けて打つと断られる。1 回ごとに別の人で打つ（作ったばかりの人の版は 1）。
+		{name: "POST /api/me/profile", prepare: func(ctx context.Context, n int) (call, error) {
+			xs, err := extraPeople(ctx, env.Pool, n, 0, 0)
+			if err != nil {
+				return nil, err
+			}
 			return func(c context.Context, i int) (int, error) {
-				st, _, err := r.post(c, "/api/me/profile", m.Token, map[string]any{"status_text": "測る " + strconv.Itoa(i)})
+				st, _, err := r.post(c, "/api/me/profile", xs[i].Token, map[string]any{"base_version": 1, "status_text": "測る " + strconv.Itoa(i)})
+				return st, err
+			}, nil
+		}},
+		{name: "POST /api/me/profile/settle", prepare: func(ctx context.Context, n int) (call, error) {
+			xs, err := extraPeople(ctx, env.Pool, n, 0, 0)
+			if err != nil {
+				return nil, err
+			}
+			return func(c context.Context, i int) (int, error) {
+				st, _, err := r.post(c, "/api/me/profile/settle", xs[i].Token, map[string]any{"base_version": 1, "status_text": "測る " + strconv.Itoa(i)})
 				return st, err
 			}, nil
 		}},

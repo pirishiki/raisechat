@@ -103,21 +103,16 @@ describe('画面は離れず、部品だけ閉じて開き直し、もう一度�
 
 // 成功の覚えはログインごと（前の人の成功を、次の人に数えないため。枠と同じ）。同じ人でも、入り直したあとは足さない。
 describe('1 の返事を待つ間にログアウトし、同じ人がログインし直して、2 を頼む', () => {
-  for (const [id, name] of [['N19', '退出させる'], ['N20', 'プロフィールの保存']] as const)
-    it(`${name}：2 が失敗 → 1 が成功：2 の理由だけを出す /${id}`, async () => {
+  {
+    const name = '退出させる'
+    it(`${name}：2 が失敗 → 1 が成功：2 の理由だけを出す /N19`, async () => {
       const r = await (OPS.find((o) => o.name === name) as (typeof OPS)[number]).make()
       const home = currentLocation()
       await r.start()
       await waitFor(() => expect(r.s.count(r.key)).toBe(1))
-      if (id === 'N19') {
-        await pushTo('/me')
-        r.s.on('POST /api/logout', () => { r.s.mw.loggedIn = false; return noContent() })
-        await r.s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
-      } else {
-        // 保存の間は、この画面から移れない。ログインが切れた時だけ、ログインの画面へ移る。
-        r.s.mw.expireLogin()
-        await returnToTab()
-      }
+      await pushTo('/me')
+      r.s.on('POST /api/logout', () => { r.s.mw.loggedIn = false; return noContent() })
+      await r.s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
       await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
       await fillLogin(r.s)
       await r.s.user.click(screen.getByRole('button', { name: 'ログイン' }))
@@ -130,11 +125,36 @@ describe('1 の返事を待つ間にログアウトし、同じ人がログイ�
       await r.start()
       await waitFor(() => expect(r.s.count(r.key)).toBe(2))
       await act(async () => { p2.resolve(failWith(REASON_B)) })
-      const text = id === 'N20' ? REASON_B : inPlaceText(r.text(REASON_B))
+      const text = inPlaceText(r.text(REASON_B))
       await waitFor(() => expect(reds()).toEqual([text]))
       await act(async () => { r.p.resolve(r.ok()) })
       await settleFor(100)
       expect(reds()).toEqual([text])
       await expectNoFrame()
     }, 25000)
+  }
+
+  // 1 の結果が出るまでは、2 を頼めない（Q-1003）。だから、2 の失敗と 1 の成功が入れ替わる形は起きない。
+  it('プロフィールの保存：保存の間は移れないので、ログイン切れで起こす。1 の結果が出るまで 2 は押せず、1 の成功は上の枠に出る /N20', async () => {
+    const r = await (OPS.find((o) => o.name === 'プロフィールの保存') as (typeof OPS)[number]).make()
+    const home = currentLocation()
+    await r.start()
+    await waitFor(() => expect(r.s.count(r.key)).toBe(1))
+    r.s.mw.expireLogin()
+    await returnToTab()
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+    await fillLogin(r.s)
+    await r.s.user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await waitFor(() => expect(currentLocation()).not.toMatch(/^\/login/))
+    await pushTo(home)
+    await settleFor(100)
+    const button = await screen.findByRole('button', { name: '保存しています…' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await r.s.user.click(button)
+    await settleFor(60)
+    expect(r.s.count(r.key)).toBe(1)
+    await act(async () => { r.p.resolve(r.ok()) })
+    expect(await screen.findByText('プロフィールは保存されていました。')).toBeInTheDocument()
+    expect(reds()).toEqual([])
+  }, 25000)
 })

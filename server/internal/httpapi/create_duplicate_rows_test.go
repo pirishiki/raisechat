@@ -259,7 +259,7 @@ func TestCreateDuplicateRows(t *testing.T) {
 			res := memRace(t, t.Name(),
 				func() *httptest.ResponseRecorder { return s.post(t, wsKey(t), 0) },
 				func() *httptest.ResponseRecorder {
-					return call(t, s.h, http.MethodPost, "/api/me/profile", map[string]any{"status_text": s.name}, s.c, nil)
+					return prfSave(t, s.h, s.c, nil, map[string]any{"status_text": s.name})
 				})
 			if res[0].Code != 201 || res[1].Code != 200 {
 				t.Fatalf("返事 = %d（%s）・%d（%s）", res[0].Code, res[0].Body.String(), res[1].Code, res[1].Body.String())

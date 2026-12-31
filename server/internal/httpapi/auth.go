@@ -56,6 +56,8 @@ type errorResponse struct {
 	Deleted   bool `json:"deleted,omitempty"`
 	// 少し前に作っていた、同じもの（code が recent_same のとき。L-105）。作った本人にだけ返す。
 	Existing *existingResponse `json:"existing,omitempty"`
+	// 自分の今のプロフィール（code が profile_stale のとき。L-245）。
+	Profile *profileResponse `json:"profile,omitempty"`
 }
 
 // existingResponse は、少し前に作っていた、同じもの。招待リンクでは、番号だけ（リンクの文字は返さない）。

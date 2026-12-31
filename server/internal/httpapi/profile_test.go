@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -171,10 +172,45 @@ func (e prfEnv) getMe(t *testing.T, p prfP) prfProfile {
 	return prfDecode(t, call(t, e.h, http.MethodGet, "/api/me/profile", nil, p.c, expectHeader(p.id)))
 }
 
-// save は、本人の印を付けて保存を送る（body は map か JSON 文字列）。
+// save は、本人の印を付けて保存を送る（body は map か JSON 文字列）。版は、画面と同じに付ける（prfSave）。
 func (e prfEnv) save(t *testing.T, p prfP, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return call(t, e.h, http.MethodPost, "/api/me/profile", body, p.c, expectHeader(p.id))
+	return prfSave(t, e.h, p.c, expectHeader(p.id), body)
+}
+
+// prfSave は、今の版を読んで付けて、保存を送る。版が古いと断られたら、画面と同じに、新しい版で送り直す。
+// 版そのものを確かめるテスト（profile_settle_test.go）は、これを使わない。
+func prfSave(t *testing.T, h http.Handler, c *http.Cookie, headers map[string]string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	for {
+		now := prfDecode(t, call(t, h, http.MethodGet, "/api/me/profile", nil, c, nil))
+		rec := call(t, h, http.MethodPost, "/api/me/profile", prfWithVersion(t, body, now.Version), c, headers)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), codeProfileStale) {
+			return rec
+		}
+	}
+}
+
+// prfWithVersion は、保存の本文の先頭に版を足す（文字列は、壊れた文字も、そのまま残す）。
+func prfWithVersion(t *testing.T, body any, version int64) string {
+	t.Helper()
+	raw, ok := body.(string)
+	if !ok {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = string(b)
+	}
+	rest, isObject := strings.CutPrefix(strings.TrimSpace(raw), "{")
+	if !isObject {
+		return raw
+	}
+	comma := ","
+	if strings.HasPrefix(strings.TrimSpace(rest), "}") {
+		comma = ""
+	}
+	return fmt.Sprintf(`{"base_version":%d%s%s`, version, comma, rest)
 }
 
 func (e prfEnv) mustSave(t *testing.T, p prfP, body any) prfProfile {
@@ -640,19 +676,18 @@ func TestProfileChangedFieldsOnly(t *testing.T) {
 	tests := []struct {
 		name string
 		body any
-		// 保存後の期待（名前・絵文字・文）。version が進むか。
+		// 保存後の期待（名前・絵文字・文）。version は、何も変わらなくても 1 進む（版は 1 回しか使えない。L-245）。
 		wantName, wantEmoji, wantText string
-		bumped                        bool
 	}{
-		{"表示名だけ送る：ほかは変わらない", body{"display_name": "新名"}, "新名", "🍜", "昼ごはん", true},
-		{"文だけ送る：ほかは変わらない", body{"status_text": "会議"}, "太郎", "🍜", "会議", true},
-		{"絵文字だけ送る：ほかは変わらない", body{"status_emoji": "😀"}, "太郎", "😀", "昼ごはん", true},
-		{"絵文字を空にする：文は残る", body{"status_emoji": ""}, "太郎", "", "昼ごはん", true},
-		{"文を空にする：絵文字は残る", body{"status_text": ""}, "太郎", "🍜", "", true},
-		{"今と同じ表示名を送る：何も変わらず version も進まない", body{"display_name": "太郎"}, "太郎", "🍜", "昼ごはん", false},
-		{"前後の空白だけ違う表示名：取ると同じなので変わらない", body{"display_name": " 太郎 "}, "太郎", "🍜", "昼ごはん", false},
-		{"今と同じ全部の欄：変わらない", body{"display_name": "太郎", "status_emoji": "🍜", "status_text": "昼ごはん"}, "太郎", "🍜", "昼ごはん", false},
-		{"アバターを外す（もともとない）：変わらない", body{"avatar": body{"remove": true}}, "太郎", "🍜", "昼ごはん", false},
+		{"表示名だけ送る：ほかは変わらない", body{"display_name": "新名"}, "新名", "🍜", "昼ごはん"},
+		{"文だけ送る：ほかは変わらない", body{"status_text": "会議"}, "太郎", "🍜", "会議"},
+		{"絵文字だけ送る：ほかは変わらない", body{"status_emoji": "😀"}, "太郎", "😀", "昼ごはん"},
+		{"絵文字を空にする：文は残る", body{"status_emoji": ""}, "太郎", "", "昼ごはん"},
+		{"文を空にする：絵文字は残る", body{"status_text": ""}, "太郎", "🍜", ""},
+		{"今と同じ表示名を送る：何も変わらない", body{"display_name": "太郎"}, "太郎", "🍜", "昼ごはん"},
+		{"前後の空白だけ違う表示名：取ると同じなので変わらない", body{"display_name": " 太郎 "}, "太郎", "🍜", "昼ごはん"},
+		{"今と同じ全部の欄：変わらない", body{"display_name": "太郎", "status_emoji": "🍜", "status_text": "昼ごはん"}, "太郎", "🍜", "昼ごはん"},
+		{"アバターを外す（もともとない）：変わらない", body{"avatar": body{"remove": true}}, "太郎", "🍜", "昼ごはん"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -667,10 +702,7 @@ func TestProfileChangedFieldsOnly(t *testing.T) {
 			if got.DisplayName != after.Name || got.StatusEmoji != after.Emoji || got.StatusText != after.Text {
 				t.Errorf("返事 %+v が DB と違う", got)
 			}
-			want := before.Version
-			if tt.bumped {
-				want++
-			}
+			want := before.Version + 1
 			if got.Version != want || after.Version != want {
 				t.Errorf("version = %d・DB %d、ほしいのは %d", got.Version, after.Version, want)
 			}
@@ -950,9 +982,10 @@ func TestProfileAvatarSave(t *testing.T) {
 	t.Run("同じ upload_id で 2 回保存：2 回目も 200 で何も変えない", func(t *testing.T) {
 		p := e.person(t)
 		up := e.mustUpload(t, p, prfPNG(30, 30))
-		first := e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": up.ID}})
+		again := prfWithVersion(t, map[string]any{"avatar": map[string]any{"upload_id": up.ID}}, e.row(t, p.id).Version)
+		first := prfDecode(t, call(t, e.h, http.MethodPost, "/api/me/profile", again, p.c, expectHeader(p.id)))
 		rowAfter1 := e.row(t, p.id)
-		second := e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": up.ID}})
+		second := prfDecode(t, call(t, e.h, http.MethodPost, "/api/me/profile", again, p.c, expectHeader(p.id)))
 		if rowAfter2 := e.row(t, p.id); rowAfter2 != rowAfter1 {
 			t.Errorf("2 回目で DB が変わった: %+v → %+v", rowAfter1, rowAfter2)
 		}
@@ -1254,6 +1287,7 @@ func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {
 		{"GET users/profiles", "GET", "/api/users/profiles?ids=1", nil},
 		{"POST me/profile", "POST", "/api/me/profile", map[string]any{"display_name": "x"}},
 		{"POST me/profile（壊れた本体）", "POST", "/api/me/profile", "これは JSON ではない"},
+		{"POST me/profile/settle", "POST", "/api/me/profile/settle", map[string]any{"base_version": 1, "display_name": "x"}},
 		{"POST avatar-uploads", "POST", "/api/me/avatar-uploads", nil},
 		{"GET avatar-uploads/{id}", "GET", "/api/me/avatar-uploads/" + itoa(up.ID), nil},
 		{"POST avatar-uploads/{id}/delete", "POST", "/api/me/avatar-uploads/" + itoa(up.ID) + "/delete", nil},
@@ -1273,8 +1307,11 @@ func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {
 	wrong := expectHeader(b.id) // 画面は b のつもり。ログインしているのは a。
 	t.Run("409：保存は何も変えない", func(t *testing.T) {
 		before := e.row(t, a.id)
-		rec := call(t, e.h, http.MethodPost, "/api/me/profile", map[string]any{"display_name": "前の人の入れた名前"}, a.c, wrong)
-		prfWantErr(t, "保存", rec, http.StatusConflict, "user_changed", "")
+		// 締めも、人がちがえば、版を進めない（進むと、本人の保存が断られる）。
+		for _, path := range []string{"/api/me/profile", "/api/me/profile/settle"} {
+			rec := call(t, e.h, http.MethodPost, path, map[string]any{"base_version": before.Version, "display_name": "前の人の入れた名前"}, a.c, wrong)
+			prfWantErr(t, path, rec, http.StatusConflict, "user_changed", "")
+		}
 		if after := e.row(t, a.id); after != before {
 			t.Errorf("DB が変わった")
 		}
@@ -1309,7 +1346,7 @@ func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {
 		prfWantErr(t, "アバター", e.avatar(t, a, a.id, "?v=1&user="+itoa(b.id)), http.StatusConflict, "user_changed", "")
 	})
 	t.Run("番号の形が壊れている：400 bad_request", func(t *testing.T) {
-		rec := call(t, e.h, http.MethodPost, "/api/me/profile", map[string]any{"display_name": "x"}, a.c, map[string]string{"X-RaiseChat-User": "abc"})
+		rec := call(t, e.h, http.MethodPost, "/api/me/profile", map[string]any{"base_version": 1, "display_name": "x"}, a.c, map[string]string{"X-RaiseChat-User": "abc"})
 		prfWantErr(t, "壊れた番号", rec, http.StatusBadRequest, "bad_request", "")
 	})
 	t.Run("番号がない呼び出しは比べずに通る", func(t *testing.T) {
@@ -1322,8 +1359,8 @@ func TestProfileUnauthenticatedAndUserChanged(t *testing.T) {
 	})
 	t.Run("よそのサイトからの POST は 403 cross_origin で、何も変えない", func(t *testing.T) {
 		before := e.row(t, a.id)
-		for _, path := range []string{"/api/me/profile", "/api/me/avatar-uploads/" + itoa(up.ID) + "/delete"} {
-			rec := call(t, e.h, http.MethodPost, path, map[string]any{"display_name": "悪い名前"}, a.c, map[string]string{"Sec-Fetch-Site": "cross-site"})
+		for _, path := range []string{"/api/me/profile", "/api/me/profile/settle", "/api/me/avatar-uploads/" + itoa(up.ID) + "/delete"} {
+			rec := call(t, e.h, http.MethodPost, path, map[string]any{"base_version": before.Version, "display_name": "悪い名前"}, a.c, map[string]string{"Sec-Fetch-Site": "cross-site"})
 			prfWantErr(t, path, rec, http.StatusForbidden, "cross_origin", "")
 		}
 		rec := e.rawReq(t, http.MethodPost, "/api/me/avatar-uploads", bytes.NewReader(prfPNG(10, 10)), a.c, map[string]string{"Origin": "https://warui.example"})
@@ -1524,6 +1561,16 @@ func TestProfileNotify(t *testing.T) {
 		{"アバターを保存", func(t *testing.T) { e.mustSave(t, s, map[string]any{"avatar": map[string]any{"upload_id": uploadID}}) }, true},
 		{"同じアップロードの 2 回目の保存（何も変わらない）", func(t *testing.T) { e.mustSave(t, s, map[string]any{"avatar": map[string]any{"upload_id": uploadID}}) }, false},
 		{"アバターを外す", func(t *testing.T) { e.mustSave(t, s, map[string]any{"avatar": map[string]any{"remove": true}}) }, true},
+		{"締めて、版が進んだだけ（値は変わらない）", func(t *testing.T) {
+			if rec := e.settle(t, s, e.row(t, s.id).Version, map[string]any{"display_name": "入らない名前"}); rec.Code != http.StatusOK {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+		}, false},
+		{"版が古くて断られた保存", func(t *testing.T) {
+			if rec := e.saveAt(t, s, 1, map[string]any{"display_name": "入らない名前"}); rec.Code != http.StatusConflict {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+		}, false},
 	}
 	for _, a := range actions {
 		t.Run(a.name, func(t *testing.T) {
