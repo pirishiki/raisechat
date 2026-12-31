@@ -113,6 +113,8 @@ class ProfileSaveStore {
   private latest: Profile | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private asked = 0
+  // 頼みの通し番号。番号のちがう返事は、もう古いので使わない（しまわれている間に、ほかのページが答えを出した時）。
+  private turn = 0
   // 鍵を放す・順番待ちをやめる。
   private unlock: (() => void) | null = null
   // 今出ている S-08 の数（読んでいる途中・読めなかった物もふくむ）。
@@ -286,18 +288,22 @@ class ProfileSaveStore {
     const item = this.item
     if (item === null) {
       if (typeof this.user === 'number') {
-        this.restore(this.user)
+        this.restore(this.user, true)
       }
     } else if (item.written) {
       const kept = readKept(item.userId)
       if (kept === null) {
         this.forget()
       } else if (kept.id !== item.id) {
-        this.restore(item.userId)
+        this.restore(item.userId, true)
       } else {
         item.version = kept.version
         item.told = kept.told
-        if (kept.outcome !== null && item.phase !== 'done') {
+        // ほかのページが欄に当てた。このページに S-08 がなければ、ここから当てる画面もない。
+        item.applied ||= kept.applied && this.screens === 0
+        // この 1 件の答えを、ほかのページが出していた。飛んでいる頼みの返事は、もう使わない。
+        if (kept.outcome !== null && item.phase !== 'done' && item.answer === null) {
+          this.turn += 1
           item.cause = kept.cause
           if (kept.outcome.kind === 'refused') {
             item.phase = 'done'
@@ -351,8 +357,9 @@ class ProfileSaveStore {
   // 保存を送る。版が古いと断られたら、返事の版で送り直す（G5）。
   private async send(item: Item): Promise<void> {
     for (let sends = 1; ; sends++) {
+      const turn = ++this.turn
       const res = await orNetwork(saveProfile(item.sent, item.version))
-      if (this.item !== item) {
+      if (this.item !== item || this.turn !== turn) {
         return
       }
       if (this.person(item) === 'gone') {
@@ -411,8 +418,9 @@ class ProfileSaveStore {
       await this.readThenFinish(item, item.answer)
       return
     }
+    const turn = ++this.turn
     const res = await orNetwork(settleProfile(item.sent, item.version))
-    if (this.item !== item) {
+    if (this.item !== item || this.turn !== turn) {
       return
     }
     if (this.person(item) === 'gone') {
@@ -442,8 +450,9 @@ class ProfileSaveStore {
 
   // 今の値を読み、答えと一緒に結果にする。読めなければ、聞けなかった時と同じに、間を空けてまた読む。
   private async readThenFinish(item: Item, kind: Exclude<SaveOutcome['kind'], 'refused'>): Promise<void> {
+    const turn = ++this.turn
     const res = await orNetwork(getMyProfile())
-    if (this.item !== item) {
+    if (this.item !== item || this.turn !== turn) {
       return
     }
     if (this.person(item) === 'gone') {
@@ -551,17 +560,20 @@ class ProfileSaveStore {
   }
 
   // タブの覚えから戻す（読み込み直した・ログインし直した）。鍵が取れるまで、聞かず・見せない。
-  private restore(userId: number): void {
+  // stale：しまわれていたページに戻す。欄の値が古いので、結果は、今の値を読んでから出す（作りたての画面は、自分で新しい値を読む）。
+  private restore(userId: number, stale = false): void {
     const kept = readKept(userId)
     if (kept === null) {
       return
     }
     this.stopTimer()
     this.hidden()
+    const outcome = outcomeOfKept(kept)
+    const answer = stale && outcome !== null && outcome.kind !== 'refused' ? outcome.kind : null
     const item: Item = {
       id: kept.id, userId, version: kept.version, sent: kept.sent, onSaved: null,
       logouts: logoutCount(userId), generation: generation(userId),
-      phase: kept.outcome === null ? 'waiting' : 'done', cause: kept.cause, outcome: outcomeOfKept(kept), answer: null, reason: kept.outcome?.reason ?? '',
+      phase: outcome === null || answer !== null ? 'waiting' : 'done', cause: kept.cause, outcome: answer === null ? outcome : null, answer, reason: kept.outcome?.reason ?? '',
       away: true, told: kept.told, framed: false, applied: kept.applied, restored: true, held: false, locked: false, written: true,
       startedAt: performance.now(),
     }

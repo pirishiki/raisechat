@@ -211,7 +211,8 @@ function rebaseDraft(d: Draft, cur: Profile, next: Profile, { sent, own, how }: 
         return mine
       }
       if (how === 'saved') {
-        return nextVal
+        // 送った字でも元の値でもなければ、人が打った字（しまわれていた画面が、ほかのページの保存の結果を受け取った時。印は付いていない）。
+        return mine === sentVal || mine === curVal ? nextVal : mine
       }
       if (own) {
         return mine

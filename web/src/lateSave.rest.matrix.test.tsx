@@ -50,15 +50,16 @@ describe('表ア の残り', () => {
   })
   it('E17/P5 版の小さい返事では戻さず、大きい返事は当てる。結果はそのまま', async () => {
     const o = await open()
+    o.s.changeExt(1, { status_text: 'ほか' })
+    await reread()
     await enter('P5', o)
     await goTo('/me')
     const [now, notice] = [o.s.profileOf(1), frame()]
     let answer = json(200, { ...now, display_name: '古い', version: now.version - 1 })
     o.s.w.on('GET /api/me/profile', () => answer)
-    if (now.version > 1) {
-      await reread()
-      expect(look().名前).toBe(now.display_name)
-    }
+    expect(now.version).toBeGreaterThan(1)
+    await reread()
+    expect([look().名前, frame()]).toEqual([now.display_name, notice])
     answer = json(200, { ...now, display_name: '新しい', version: now.version + 1 })
     await reread()
     expect([look().名前, frame()]).toEqual(['新しい', notice])
@@ -121,7 +122,9 @@ describe('表ア の残り', () => {
     const o = await open()
     await enter(p, o)
     await type('さらに変えた')
+    const before = [o.saveCount(), o.settleCount()]
     await pressSave()
+    expect([o.saveCount(), o.settleCount()]).toEqual(before)
     expect(look()).toEqual({ 名前: 'さらに変えた', 文: [], 赤: [], ボタン: X.SAVING, 押せる: false, 理由: '' })
   })
 })
@@ -155,7 +158,7 @@ describe('表ケ・表コ の残り', () => {
     expect(look().赤.join()).toContain(X.UNAVAILABLE)
     expect([picture(), frame(), kept()]).toEqual(['元', [], null])
   })
-  it.each([['500', () => failed500()], ['締めの失敗', () => 'lost' as const]] as [string, () => Reply][])('E8/M4 %s のあと、ログアウトできた：聞かずに捨てる', async (_name, r) => {
+  it.each([['500', () => failed500()], ['届かない', () => 'lost' as const]] as [string, () => Reply][])('E8/M4 %s のあと、ログアウトできた：聞かずに捨てる', async (_name, r) => {
     const o = await open()
     await enter('P1', o)
     const out = await pressLogout(o)
@@ -203,8 +206,9 @@ describe('表ウ の残り', () => {
     let answer: (r: Response | undefined) => void = () => {}
     o.s.w.on('GET /api/me/profile', () => new Promise<Response | undefined>((r) => (answer = r)))
     await goTo('/me')
+    const before = reads(o)
     await goTo('/me')
-    expect([currentLocation(), goButton(), kept() !== null, reads(o)]).toEqual(['/me', null, true, reads(o)])
+    expect([currentLocation(), goButton(), kept() !== null, reads(o)]).toEqual(['/me', null, true, before])
     answer(undefined)
     await flush()
     expect(look().文).toEqual([X.CHECKING])

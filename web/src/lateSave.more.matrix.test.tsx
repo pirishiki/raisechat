@@ -318,6 +318,76 @@ describe('PR 前のレビューで見つけた形', () => {
   })
 })
 
+// しまわれている間に、同じタブのほかのページが書いた覚え。
+const otherPage = (o: World, of: Record<string, unknown>) =>
+  sessionStorage.setItem(KEEP, JSON.stringify({ id: 'other', version: o.s.profileOf(1).version, sent: { statusText: 'ほかのページ' }, cause: 'network', told: false, applied: false, outcome: { kind: 'saved', reason: '' }, ...of }))
+describe('しまわれたページが戻る（E30）：古い値の画面に、値のない結果を当てない', () => {
+  it.each(['P0', 'P3'] as const)('E30/%s ほかのページが別の欄の保存を終わらせていた：書きかけは残り、知らせは出る', async (p) => {
+    const o = await open()
+    await enter(p, o)
+    await typeStatus('書きかけ')
+    await pageHide(true)
+    o.s.changeExt(1, { status_text: 'ほかのページ' })
+    otherPage(o, {})
+    await pageShow()
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="例：会議中"]')?.value).toBe('書きかけ')
+    expect([frame(), look().押せる]).toEqual([[X.F_SAVED], true])
+  })
+  it('E30/P0 変えていない画面なら、新しい値になる', async () => {
+    const o = await open()
+    await pageHide(true)
+    o.s.changeExt(1, { status_text: 'ほかのページ' })
+    otherPage(o, {})
+    await pageShow()
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="例：会議中"]')?.value).toBe('ほかのページ')
+    expect([frame(), look().押せる]).toEqual([[X.F_SAVED], false])
+  })
+  it('E30/P4 答えのあと、今の値を読んでいる間にしまわれて戻る：読みは 1 本のまま。出た結果は戻らない', async () => {
+    const o = await open()
+    await enter('P4', o)
+    await leave()
+    const answers: ((r: Response | undefined) => void)[] = []
+    o.s.w.on('GET /api/me/profile', () => new Promise<Response | undefined>((r) => answers.push(r)))
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    await pageHide(true)
+    await pageShow()
+    expect(answers).toHaveLength(1)
+    answers[0]?.(undefined)
+    await flush()
+    await pass(60_000)
+    expect([frame(), answers.length, kept()?.outcome?.kind]).toEqual([[X.F_UNKNOWN], 1, 'unknown'])
+  })
+  it.each(['real', 'lost'] as const)('E30/P4 ほかのページが結果を出したあとで、切れていなかった締めの返事（%s）が着く：使わない', async (r) => {
+    const o = await open()
+    await enter('P4', o, { applied: true })
+    await leave()
+    const old = o.settles.shift()
+    await pageHide(true)
+    sessionStorage.setItem(KEEP, JSON.stringify({ ...kept(), outcome: { kind: 'saved', reason: '' } }))
+    await pageShow()
+    expect(frame()).toEqual([X.F_SAVED])
+    if (r === 'real') old?.done(json(200, { answer: 'unknown', profile: o.s.profileOf(1) }))
+    else old?.fail()
+    await flush()
+    await pass(60_000)
+    expect([frame(), kept()?.outcome?.kind, o.settles.length]).toEqual([[X.F_SAVED], 'saved', 0])
+  })
+  it('E30 ほかのページが欄に当てた結果は、S-08 のないページに戻ってから開いても、もう当てない', async () => {
+    const o = await open()
+    await enter('P3', o, { applied: true })
+    await leave()
+    await pageHide(true)
+    sessionStorage.setItem(KEEP, JSON.stringify({ ...kept(), applied: true, outcome: { kind: 'saved', reason: '' } }))
+    o.s.changeExt(1, { display_name: 'ほか' })
+    await pageShow()
+    expect(frame()).toEqual([X.F_SAVED])
+    // そのページで打った字の覚えが残っている。
+    sessionStorage.setItem(DRAFT, JSON.stringify({ displayName: N }))
+    await goTo('/me')
+    expect(look()).toMatchObject({ 名前: N, 押せる: true })
+  })
+})
+
 describe('人の残り', () => {
   it('G15 覚えだけが残ったタブで、別の人がログインした：前の人の覚えを消し、聞かない', async () => {
     const o = await open()
