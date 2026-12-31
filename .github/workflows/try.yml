@@ -1,0 +1,138 @@
+# PR を出す前の枝で、頼んだテストだけを GitHub の機械で動かす（手元の PC で、重いテストの順番を待たないため）。
+#
+# 使い方：
+#   1. 名前が try/ で始まる枝を作り、何を動かすかを .github/try.json に書いて push する（形は .github/scripts/try-plan.mjs の始めに書いてある）。
+#   2. 結果は gh run view、写真は gh run download で見る。
+#   3. 終わったら、GitHub の枝を消す。try.json は試し用の枝だけに置き、PR には入れない（main に入ると、「文書のずれの検査」の組が落ちる）。
+# このリポジトリは公開なので、試し用の枝のコードも、記録も、写真も、誰でも見られる。
+#
+# PR の検査（ci.yml）とは別の物。ここが緑でも、マージの条件にはならない。
+name: try
+
+on:
+  push:
+    branches: ['try/**']
+
+# 読むだけ。書き込む権限は渡さない。
+permissions:
+  contents: read
+
+# 同じ枝に続けて push したら、前の回は止める。
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: 頼まれた物を読む
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      items: ${{ steps.read.outputs.items }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: try.json を読み、形を確かめる
+        id: read
+        run: node .github/scripts/try-plan.mjs plan >> "$GITHUB_OUTPUT"
+
+  run:
+    name: ${{ matrix.item.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      # 1 つ落ちても、ほかは最後まで動かす（落ちた物が 1 回で全部分かる）
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # ---- 画面のテストと、ブラウザーの確かめに要る物 ----
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 画面の部品を入れる
+        if: matrix.item.kind != 'server'
+        working-directory: web
+        run: npm ci
+
+      # ---- サーバーのテストと、ブラウザーの確かめに要る物 ----
+      - uses: actions/setup-go@v7
+        if: matrix.item.kind != 'web'
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: DB と Redis と置き場を立ち上げる
+        if: matrix.item.kind != 'web'
+        run: docker compose up -d --build --wait db redis storage
+
+      # ---- ブラウザーの確かめだけに要る物 ----
+      - name: ブラウザーを入れる
+        if: matrix.item.kind == 'browser'
+        env:
+          BROWSER: ${{ matrix.item.browser }}
+        run: |
+          # 手元の確かめと同じ版。アプリの部品ではないので、web/package.json には足さない
+          npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund playwright@1.64.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps "$BROWSER"
+
+      - name: サーバーと画面を立ち上げる
+        if: matrix.item.kind == 'browser'
+        env:
+          # docker-compose.yml の手元用の値と同じ。秘密ではない
+          DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat
+          REDIS_URL: redis://127.0.0.1:6380/0
+          COOKIE_SECURE: 'false'
+          STORAGE_ENDPOINT: http://127.0.0.1:8334
+          STORAGE_ACCESS_KEY: raisechat-local
+          STORAGE_SECRET_KEY: raisechat-local-secret
+          STORAGE_BUCKET: raisechat-files-local
+          RAISECHAT_WEB_HOST: 127.0.0.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          (cd server && go build -o "$RUNNER_TEMP/raisechat" ./cmd/server)
+          nohup "$RUNNER_TEMP/raisechat" > "$RUNNER_TEMP/out/server.log" 2>&1 &
+          (cd web && nohup npm run dev > "$RUNNER_TEMP/out/web.log" 2>&1 &)
+          # ログインしていない時の返事（401）が、画面の側から届くまで待つ（画面とサーバーの両方が動いた印）
+          for _ in $(seq 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5177/api/me || true)"
+            if [ "$code" = 401 ]; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::サーバーか画面が、60 秒たっても動きません（最後の返事：$code）"
+          cat "$RUNNER_TEMP/out/server.log" "$RUNNER_TEMP/out/web.log"
+          exit 1
+
+      - name: 動かす
+        env:
+          # 名前や引数を、シェルの文に直に入れない（記号が命令として動くのを防ぐ）
+          TRY_ITEM: ${{ toJSON(matrix.item) }}
+          TRY_BASE: http://127.0.0.1:5177
+          TRY_PLAYWRIGHT: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+          TRY_OUT: ${{ runner.temp }}/out
+          # サーバーのテストのつなぎ先（ci.yml と同じ値）
+          RAISECHAT_TEST_DATABASE_URL: postgres://raisechat:raisechat-local@127.0.0.1:5434/raisechat_test
+          RAISECHAT_TEST_REDIS_URL: redis://127.0.0.1:6380/1
+          RAISECHAT_TEST_STORAGE_ENDPOINT: http://127.0.0.1:8334
+          RAISECHAT_TEST_STORAGE_ACCESS_KEY: raisechat-local
+          RAISECHAT_TEST_STORAGE_SECRET_KEY: raisechat-local-secret
+          RAISECHAT_TEST_STORAGE_BUCKET: raisechat-files-test
+        run: node .github/scripts/try-plan.mjs run
+
+      - name: 写真と記録を残す
+        if: always() && matrix.item.kind == 'browser'
+        uses: actions/upload-artifact@v7
+        with:
+          name: out-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3

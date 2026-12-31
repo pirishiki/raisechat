@@ -124,6 +124,9 @@ jobs:
       - name: 検査が、ずれで止まることを確かめる
         run: node --test .github/scripts/check-docs.test.mjs
 
+      - name: 試し用の枝の台本を確かめる（試し用の物が、この PR に混ざっていないかも見る）
+        run: node --test .github/scripts/try-plan.test.mjs
+
       - name: 検査
         run: node .github/scripts/check-docs.mjs
 
