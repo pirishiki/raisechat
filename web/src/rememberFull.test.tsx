@@ -1,14 +1,15 @@
 import { act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { composeSlot, forgetAttachmentDrafts, hasUnsavedAttachments, readSlot, resetAttachmentUploadsForTest, restoreAttachments, takeAll } from './lib/attachmentUploads.ts'
-import { readMessageDraft, resetMessageDraftMemory, writeMessageDraft } from './lib/messageDrafts.ts'
+import { forgetMessageDrafts, isAllRemembered, readMessageDraft, resetMessageDraftMemory, subscribeRemembered, writeMessageDraft } from './lib/messageDrafts.ts'
 import { closeUser } from './lib/tabGuard.ts'
 import type { Attachment } from './api/attachments.ts'
 import { push } from './test/editWorld.tsx'
-import { NAME, click, installGoneHooks, later, offline, openThread, setup, start, type } from './test/goneWorld.ts'
+import { NAME, click, go, installGoneHooks, later, offline, openThread, setup, start, type } from './test/goneWorld.ts'
 import { breakStorage, fillStorage } from './test/fullStorage.ts'
+import { until } from './test/heldClock.ts'
 import { BACK, CANCEL, RESEND, attachMain, composer, press, previews } from './test/thinStates.ts'
-import { SENT, answers, field, reload, sent, thinButtons } from './test/thinWorld.ts'
+import { SENT, answers, field, queryField, reload, sent, thinButtons } from './test/thinWorld.ts'
 import { noticeOf, threadColumn } from './test/threadWorld.tsx'
 
 // L-204 の Q-988：タブの覚えに書けない時も、文と添付を、知らせずに消さない。
@@ -118,6 +119,64 @@ describe('書けない：添付だけでも、知らせる（L-242）', () => {
   })
 })
 
+// 場面の一覧の「入力欄の中身 × 覚えられない」のうち、添付が送れる形になっていない時。1 マス 1 本。
+describe('片方だけ書けない：途中・失敗・使えない添付', () => {
+  type Broken = 'message-drafts' | 'attachment-drafts'
+  const marked = () => composer().querySelectorAll('.attach-preview-unavailable').length
+  const interrupted = () => composer().querySelector('.attach-interrupted')?.textContent ?? ''
+  const both = (name: string): [string, Broken][] => [
+    [`文を書けない：${name}`, 'message-drafts'],
+    [`添付を書けない：${name}`, 'attachment-drafts'],
+  ]
+  // 会話を移って戻る。覚えられていない分は、ページの中から戻る。
+  const awayAndBack = async () => {
+    await go(8)
+    await go(7)
+    await until(() => expect(queryField()).not.toBeNull())
+  }
+
+  it.each([
+    ...both('アップロードの途中 /X6/F6').map((r) => [...r, 'running'] as const),
+    ...both('アップロードの失敗 /X6/F6').map((r) => [...r, 'failed'] as const),
+  ])('%s', async (_n, broken, end) => {
+    const x = setup()
+    await start()
+    await sent(x, offline)
+    const mend = breakStorage(broken)
+    await type(field(), '次の文')
+    await attachMain(end)
+    expect(told()).toBe(true)
+    await awayAndBack()
+    expect([field().value, previews(), told()]).toEqual(['次の文', [NAME], true])
+    // 書けるようになって、次に打つと、両方とも覚え直す。
+    mend()
+    await type(field(), '次の文。')
+    expect(told()).toBe(false)
+    await reload()
+    // 送れる形になっていないファイルは戻せないので、名前を知らせる（F-16）。
+    expect([field().value, previews()]).toEqual(['次の文。', []])
+    expect(interrupted()).toContain(NAME)
+    expect(thinButtons()).toEqual([RESEND, CANCEL])
+  })
+
+  it.each(both('使えない印の添付 /X6/F8'))('%s', async (_n, broken) => {
+    const x = setup()
+    await start()
+    await attachMain()
+    await sent(x, answers.unavailable)
+    const mend = breakStorage(broken)
+    await press(BACK)
+    expect(told()).toBe(true)
+    await awayAndBack()
+    expect([field().value, previews(), marked(), told()]).toEqual([SENT, [NAME], 1, true])
+    mend()
+    await type(field(), '直した')
+    expect(told()).toBe(false)
+    await reload()
+    expect([field().value, previews(), marked(), thinButtons()]).toEqual(['直した', [NAME], 1, []])
+  })
+})
+
 describe('覚えの置き場だけで見る', () => {
   const att = (id: number): Attachment => ({ id, kind: 'image', contentType: 'image/png', sizeBytes: 10, fileName: `${id}.png`, width: 1, height: 1 })
   const slot = (place: number) => composeSlot(place)
@@ -162,6 +221,17 @@ describe('覚えの置き場だけで見る', () => {
     expect(hasUnsavedAttachments(1)).toBe(true)
     forgetAttachmentDrafts(1, 1)
     expect([ids(8), hasUnsavedAttachments(1)]).toEqual([[], false])
+  })
+
+  it('ほかのタブでのログアウトで、覚えられていない文を忘れたら、知らせる（「覚えておけません」が残らないように）', () => {
+    const mend = breakStorage()
+    writeMessageDraft(1, 8, { body: '書けない文', pending: null })
+    mend()
+    const heard: boolean[] = []
+    const stop = subscribeRemembered(() => heard.push(isAllRemembered(1)))
+    forgetMessageDrafts(1, 1)
+    stop()
+    expect([readMessageDraft(1, 8).body, isAllRemembered(1), heard]).toEqual(['', true, [true]])
   })
 
   it('書けなかった添付は、ほかの人の書き込みでは書かない・消えない', () => {

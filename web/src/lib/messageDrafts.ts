@@ -826,5 +826,7 @@ export function forgetMessageDrafts(userId: number, olderThan?: number): boolean
     }
     memory.set(userId, mine)
   }
+  // 覚えられていない文を忘れると、「覚えておけません」が要らなくなる。出ている画面に知らせる。
+  notifyChanged(userId)
   return true
 }

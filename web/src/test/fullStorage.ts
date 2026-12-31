@@ -20,11 +20,11 @@ export function fillStorage(free: number): () => void {
   return () => spy.mockRestore()
 }
 
-// 書きかけの覚え（文と添付）が、1 つも書けない。
-export function breakStorage(): () => void {
+// 書きかけの覚え（文と添付）が、1 つも書けない。only を渡すと、その片方だけが書けない。
+export function breakStorage(only: 'drafts' | 'message-drafts' | 'attachment-drafts' = 'drafts'): () => void {
   const real = Storage.prototype.setItem
   const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-    if (this === window.sessionStorage && k.includes('drafts')) {
+    if (this === window.sessionStorage && k.includes(only)) {
       throw new DOMException('いっぱい', 'QuotaExceededError')
     }
     real.call(this, k, v)
