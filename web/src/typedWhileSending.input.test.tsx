@@ -19,6 +19,7 @@ import {
   type X,
 } from './test/goneWorld.ts'
 import { flush, pass, until } from './test/heldClock.ts'
+import { LEFT, SENDING, heldNotes } from './test/heldNotes.ts'
 import { passTime, pressClick, pressDown, pressUp, stoppedPresses, unwatchPresses, watchPresses } from './test/pressWatch.ts'
 import { NEXT, SENT, answers, field, queryField, reload, rereadList, sendBtn, sending, sent, setJoined, stored, thin, thinButton } from './test/thinWorld.ts'
 
@@ -28,12 +29,8 @@ import { NEXT, SENT, answers, field, queryField, reload, rereadList, sendBtn, se
 installGoneHooks()
 afterEach(unwatchPresses)
 
-const SENDING = '前のメッセージを送っています。届いたら送れます。'
-const FAILED = '送れなかったメッセージがあります。片づけると送れます。'
-const LEFT = '送れなかったメッセージがあります。片づけると、次のメッセージを送れます。'
 const LEFT_NO_FIELD = '送れなかったメッセージがあります。'
-const notes = () => [...document.querySelectorAll('.send-held-note')]
-const noteText = () => notes().map((el) => el.textContent)
+const noteText = () => heldNotes().map((el) => el.textContent)
 const shown = async () => {
   await pass(100)
   return noteText()
@@ -49,11 +46,11 @@ const enter = async () => {
 }
 const attachMain = (done = true) => attach(done, document.body)
 
-// 薄いメッセージが「送っている」「止まった」の、それぞれの形にする。
+// 薄いメッセージが「送っている」「止まった」の、それぞれの形にする。理由は、送っている間は浮かべ、止まっている間は欄の下の文を目立たせる。
 const states: [string, (x: X) => Promise<unknown>, string][] = [
   ['送っている：/O1a', (x) => sending(x), SENDING],
-  ['届かずに止まった：/O2', (x) => sent(x, offline), FAILED],
-  ['直さないと送れない：/O5', (x) => sent(x, answers.tooLong), FAILED],
+  ['届かずに止まった：/O2', (x) => sent(x, offline), LEFT],
+  ['直さないと送れない：/O5', (x) => sent(x, answers.tooLong), LEFT],
 ]
 
 describe('返事を待つ間も、入力欄は止まらない（K1）。書いた物は、どの返事でも残る', () => {
@@ -148,8 +145,8 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     expect(describedText(sendBtn())).toEqual([text === SENDING ? SENDING : LEFT])
     await click(sendBtn())
     // 読み上げの箱は、空で先に出る。
-    expect(notes()).toHaveLength(1)
-    expect(notes()[0]).toHaveAttribute('role', 'status')
+    expect(heldNotes()).toHaveLength(1)
+    expect(heldNotes()[0]).toHaveAttribute('role', 'status')
     expect(noteText()).toEqual([''])
     expect(document.activeElement).toBe(field())
     expect(await shown()).toEqual([text])
@@ -175,7 +172,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await type(field(), '  ')
     expect(sendBtn().disabled).toBe(true)
     await enter()
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
   })
 
   it('アップロードの途中でも、先に前のメッセージの理由を出す：/E6/F6', async () => {
@@ -188,7 +185,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     expect(await shown()).toEqual([SENDING])
     // 届いたら、アップロードの理由だけになる。
     await release(() => h.go())
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
     expect(sendBtn().disabled).toBe(true)
     expect(screen.queryByText('アップロードが終わると送信できます。')).not.toBeNull()
   })
@@ -199,11 +196,11 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await sending(x)
     await type(field(), NEXT)
     await click(sendBtn())
-    const first = notes()[0]
+    const first = heldNotes()[0]
     await pass(60)
     await click(sendBtn())
-    expect(notes()).toHaveLength(1)
-    expect(notes()[0]).not.toBe(first)
+    expect(heldNotes()).toHaveLength(1)
+    expect(heldNotes()[0]).not.toBe(first)
     await pass(60)
     expect(noteText()).toEqual([''])
     await pass(40)
@@ -221,11 +218,11 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await click(sendBtn())
     await pass(wait)
     await release(() => h.go(answers.tooLong))
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
     await later(500)
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
     await click(sendBtn())
-    expect(await shown()).toEqual([FAILED])
+    expect(await shown()).toEqual([LEFT])
   })
 
   it('送れたら知らせも説明も消え、次を送れる：/R1/O1a', async () => {
@@ -236,7 +233,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await click(sendBtn())
     expect(await shown()).toEqual([SENDING])
     await release(() => h.go())
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
     expect(sendBtn()).not.toHaveAttribute('aria-describedby')
     expect(sendBtn().className).not.toContain('composer-held')
     await click(sendBtn())
@@ -251,7 +248,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await click(sendBtn())
     expect(await shown()).toEqual([SENDING])
     await type(field(), '')
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
   })
 
   it('止まった文を片づけると、下の文も知らせも消える：/E8/O2', async () => {
@@ -260,9 +257,9 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     await sent(x, offline)
     await type(field(), NEXT)
     await click(sendBtn())
-    expect(await shown()).toEqual([FAILED])
+    expect(await shown()).toEqual([LEFT])
     await click(thinButton('取り消す'))
-    expect(notes()).toHaveLength(0)
+    expect(heldNotes()).toHaveLength(0)
     expect(screen.queryByText(LEFT)).toBeNull()
     expect(field().value).toBe(NEXT)
   })
@@ -295,7 +292,7 @@ describe('前のメッセージが片づくまでは送らず、押した時に�
     passTime(100)
     await press(sendBtn())
     await pass(100)
-    expect(stoppedPresses().length + notes().length).toBeGreaterThan(0)
+    expect(stoppedPresses().length + heldNotes().length).toBeGreaterThan(0)
     // 間を空けて押せば、いつも理由が出る。
     passTime(1000)
     await press(sendBtn())

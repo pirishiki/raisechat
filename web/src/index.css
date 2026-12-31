@@ -1546,6 +1546,29 @@ button.secondary {
   box-shadow: none;
 }
 
+/* 送れなかったメッセージが残っている間に「送信」を押した時（L-204）。浮かぶ知らせは薄いメッセージのボタンを隠すので出さず、
+   入力欄の下の文に枠を重ねて、文字を明るくする。中身が動かないよう、変えるのは色と、重ねる枠だけ（太さ・余白は変えない）。
+   枠は本物の線なので、Windows のハイコントラストでも残る。押し・文を選ぶことは、枠の下へ通す。 */
+.held-left {
+  position: relative;
+}
+
+.held-on {
+  color: var(--text);
+}
+
+.held-frame {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-left-width: 6px;
+  border-radius: 6px;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* 前のメッセージが片づいていない間の「送信」。見た目だけ薄く、押せば理由が出る。 */
 .composer .composer-held {
   opacity: 0.6;

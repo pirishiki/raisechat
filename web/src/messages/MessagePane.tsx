@@ -1,6 +1,6 @@
 import { isComposingKey } from '../lib/composing.ts'
 import { useCovered } from '../lib/cover.ts'
-import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
+import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
@@ -5213,24 +5213,43 @@ type ComposerMention = {
 }
 
 // 前のメッセージが片づいていない間に「送信」・Enter を押した時の理由（L-204 の K8）。
-const HELD_TEXT = {
-  sending: '前のメッセージを送っています。届いたら送れます。',
-  failed: '送れなかったメッセージがあります。片づけると送れます。',
-}
+const SENDING_TEXT = '前のメッセージを送っています。届いたら送れます。'
+const FAILED_TEXT = '送れなかったメッセージがあります。片づけると、次のメッセージを送れます。'
 // 読み上げの欄（role="status"）は、先に空で置き、あとから文を入れないと、読まれないことがある（lib/pressNotice.ts と同じ）。
 const HELD_FILL_MS = 100
 
-// 上の理由を、入力欄のすぐ上に重ねて出す知らせ（K7。見た目は index.css の .send-held-note）。押すたびに、別の key で作り直す（もう一度読み上げる）。
-function SendHeldNote({ why }: { why: keyof typeof HELD_TEXT }) {
+// 出てから HELD_FILL_MS たったか。
+function useHeldFilled(): boolean {
   const [filled, setFilled] = useState(false)
   useEffect(() => {
     const timer = setTimeout(() => setFilled(true), HELD_FILL_MS)
     return () => clearTimeout(timer)
   }, [])
+  return filled
+}
+
+// 送っている間の理由。入力欄のすぐ上に重ねて出す（K7。見た目は index.css の .send-held-note）。押すたびに、別の key で作り直す（もう一度読み上げる）。
+function SendHeldNote() {
+  const filled = useHeldFilled()
   return (
     <div role="status" className="send-held-note">
-      {filled ? HELD_TEXT[why] : ''}
+      {filled ? SENDING_TEXT : ''}
     </div>
+  )
+}
+
+// 止まっている間の理由（Q-956）。浮かべると、片づけるためのボタン（「入力欄に戻す」など）を隠すので、入力欄の下にいつも出ている文を目立たせる。
+// ここは、その文に重ねる枠と、目に見えない読み上げの箱。文は作り直さず、押すたびに、こちらを別の key で作り直す。
+// again：目立っている間に、また押した。枠を 0.1 秒消してから付け直し、押したことが目でも分かるようにする。
+function LeftHeldMark({ again }: { again: boolean }) {
+  const filled = useHeldFilled()
+  return (
+    <>
+      {(filled || !again) && <div aria-hidden="true" className="held-frame" />}
+      <div role="status" className="visually-hidden">
+        {filled ? FAILED_TEXT : ''}
+      </div>
+    </>
   )
 }
 
@@ -5360,10 +5379,13 @@ function Composer({
   // 押しを止めた時にも、何も知らせられない）。理由は 1 つだけで、アップロードの理由より先（K8）。
   const cannotSend = empty || loggingOut || (thin === null && summary.unfinished)
   // 止めた時の知らせ。薄いメッセージの様子が変わった・列が隠れた・入力欄が空になったら消す（ひとりでに次の理由は出さない）。
-  const [held, setHeld] = useState<{ key: number; why: keyof typeof HELD_TEXT } | null>(null)
+  const [held, setHeld] = useState<{ key: number; why: 'sending' | 'failed' } | null>(null)
   if (held !== null && (held.why !== thin || concealed || empty)) {
     setHeld(null)
   }
+
+  // 止まった薄いメッセージがある間の、入力欄の下の文（K9）。
+  const leftRef = useRef<HTMLParagraphElement>(null)
 
   // @channel の確かめ（すぐ下）を開いているか。
   const [confirmChannel, setConfirmChannel] = useState(false)
@@ -5395,6 +5417,8 @@ function Composer({
       suggest.dismiss()
       setHeld((prev) => ({ key: (prev?.key ?? 0) + 1, why: thin }))
       focusNoScroll(inputRef.current)
+      // 低い窓で欄の下の文が切れていると、押しても何も出ないように見える。その時だけ、文が見える所まで動かす（Q-980）。あとからは動かさない（Q-981）。
+      showWhole(leftRef.current)
       return
     }
     const channel = mention.channel
@@ -5497,7 +5521,7 @@ function Composer({
         onMoveFocusLost={() => focusNoScroll(inputRef.current)}
       />
       <div className="composer-row">
-        {held !== null && <SendHeldNote key={held.key} why={held.why} />}
+        {held?.why === 'sending' && <SendHeldNote key={held.key} />}
         {/* 入力欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
             JS で高さを書かないので、打っている間にカーソル・変換中の文字・欄の中の位置が動かない。上限は CSS の max-height。 */}
         <div className="grow-wrap" data-value={body}>
@@ -5593,13 +5617,16 @@ function Composer({
       )}
       {thin === 'sending' && (
         <p id={waitingId} className="visually-hidden">
-          {HELD_TEXT.sending}
+          {SENDING_TEXT}
         </p>
       )}
       {thin === 'failed' && (
-        <p id={failedId} role="status" className="info-box">
-          送れなかったメッセージがあります。片づけると、次のメッセージを送れます。
-        </p>
+        <div className="held-left">
+          <p ref={leftRef} id={failedId} role="status" className={held === null ? 'info-box' : 'info-box held-on'}>
+            {FAILED_TEXT}
+          </p>
+          {held?.why === 'failed' && <LeftHeldMark key={held.key} again={held.key > 1} />}
+        </div>
       )}
       {loggingOut && (
         <p id={loggingOutId} role="status" className="info-box">

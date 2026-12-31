@@ -4,6 +4,7 @@ import { file, fileInput } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
 import { CHANNEL_DELETED, MAIN, POST, WS, button, click, closeThread, general, go, installGoneHooks, later, lineBack, login, lostTexts, offline, openThread, readonlyTexts, release, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 import { flush, pass, until } from './test/heldClock.ts'
+import { LEFT, SENDING, heldNote } from './test/heldNotes.ts'
 import { json } from './test/helpers.tsx'
 import { installViewport } from './test/mobileWorld.tsx'
 import { BACK, CANCEL, COPY, RESEND, attachMain, composer, deletedNote, press, previews, sendMain, stateOf, thinNow, type StateId } from './test/thinStates.ts'
@@ -24,7 +25,7 @@ afterEach(() => void Reflect.deleteProperty(navigator, 'clipboard'))
 
 const STOPPED = '送れなかったメッセージがあります。'
 const LONG = 'メッセージは 4,000 文字までにしてください'
-const note = () => document.querySelector('.send-held-note')
+const note = () => heldNote()
 const mainPane = () => document.querySelector('.ws-main') as HTMLElement
 
 type Room = { x: X; away: () => Promise<void>; back: () => Promise<void>; cls: string }
@@ -237,7 +238,7 @@ describe('スレッドの後ろに隠れている（狭い幅）：共通の知�
     await openThread()
     await sendMain()
     await pass(100)
-    expect(note()?.textContent).toBe('前のメッセージを送っています。届いたら送れます。')
+    expect(note()?.textContent).toBe(SENDING)
     await view.setNarrow(true)
     await flush(6)
     expect(note()).toBeNull()
@@ -471,7 +472,7 @@ describe('一覧を読み込んでいる・読めない間も、入力欄は使�
     await attachMain('done', 'next.png', 501)
     await sendMain()
     await pass(100)
-    expect(note()?.textContent).toBe('送れなかったメッセージがあります。片づけると送れます。')
+    expect(note()?.textContent).toBe(LEFT)
     await press(BACK)
     expect([field().value, previews()]).toEqual([`${SENT}\n${NEXT}`, ['next.png']])
     expect(thin()).toBeNull()
@@ -664,7 +665,7 @@ describe('入力欄のまわりに、何かが開いている', () => {
       await sendMain()
       await pass(100)
       if (thin() !== null && x.count(POST) === 0) {
-        expect(note()?.textContent).toBe('送れなかったメッセージがあります。片づけると送れます。')
+        expect(note()?.textContent).toBe(LEFT)
       } else {
         expect(x.count(POST)).toBe(1)
       }
@@ -795,7 +796,7 @@ describe('入力欄のまわりに、何かが開いている', () => {
       await sendMain()
       await pass(100)
       expect(x.count(POST)).toBe(0)
-      expect(note()?.textContent).toBe('送れなかったメッセージがあります。片づけると送れます。')
+      expect(note()?.textContent).toBe(LEFT)
     })
   })
 
@@ -858,7 +859,7 @@ describe('2 回押し・遅れ・途中で変わる（部品 × 観点）', () =
     await type(field(), NEXT)
     await sendMain()
     await pass(100)
-    expect(note()?.textContent).toBe('前のメッセージを送っています。届いたら送れます。')
+    expect(note()?.textContent).toBe(SENDING)
   })
   it('「入力欄に戻す」を続けて押しても、文も添付も 1 回だけ戻る /C1/B4', async () => {
     const x = setup()
@@ -987,7 +988,7 @@ describe('2 回押し・遅れ・途中で変わる（部品 × 観点）', () =
     expect(note()).toBeNull()
     await sendMain()
     await pass(100)
-    expect(note()?.textContent).toBe('前のメッセージを送っています。届いたら送れます。')
+    expect(note()?.textContent).toBe(SENDING)
     expect(document.activeElement).toBe(field())
     await release(() => h.go())
     expect(document.activeElement).toBe(field())

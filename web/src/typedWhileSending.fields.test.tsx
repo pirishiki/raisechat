@@ -5,6 +5,7 @@ import { FakeXHR, att } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
 import { NAME, POST, WS, attach, button, click, go, installGoneHooks, later, lineBack, login, lost, offline, openThread, readonlyTexts, release, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 import { flush, until } from './test/heldClock.ts'
+import { LEFT, heldNote } from './test/heldNotes.ts'
 import { json, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { installViewport } from './test/mobileWorld.tsx'
 import { BACK, CANCEL, COPY, RESEND, attachMain, composer, fieldNow, press, previews, sendMain, stateOf, thinNow } from './test/thinStates.ts'
@@ -174,11 +175,11 @@ describe('薄いメッセージがあっても、入力欄は使える（K1）',
     expect(x !== null).toBe(f.files.length > 0)
     if (x === null) return
     await sendMain()
-    expect(document.querySelector('.send-held-note')).not.toBeNull()
+    expect(heldNote()).not.toBeNull()
     await click(x)
     expect([field().value, previews()]).toEqual([f.text, []])
     // 文もなくなったら、待つ間の知らせは消える（K7）。
-    expect(document.querySelector('.send-held-note') !== null).toBe(f.text !== '')
+    expect(heldNote() !== null).toBe(f.text !== '')
     expect(thinNow()).toEqual(before.thin)
   })
 
@@ -202,7 +203,7 @@ describe('送る・薄いメッセージのボタン', () => {
     await sendMain()
     await later(100)
     expect(x.count(POST)).toBe(0)
-    expect(document.querySelector('.send-held-note')?.textContent).toBe(has(f) ? '送れなかったメッセージがあります。片づけると送れます。' : undefined)
+    expect(heldNote()?.textContent).toBe(has(f) ? LEFT : undefined)
     same(before)
   })
 

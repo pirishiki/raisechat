@@ -4,6 +4,7 @@ import { NAME, POST, attach, button, click, closeThread, go, installGoneHooks, l
 import { FakeXHR, att, previewNames } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
 import { flush, until } from './test/heldClock.ts'
+import { LEFT, SENDING, heldNote, heldShape } from './test/heldNotes.ts'
 import { json, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { installViewport } from './test/mobileWorld.tsx'
 import { BACK, CANCEL, COPY, RESEND, STATES, attachMain, composer, deletedNote, fieldNow, inBox, isThin, press, previews, sendMain, stateOf, thinNow, type Go, type State, type StateId } from './test/thinStates.ts'
@@ -191,7 +192,8 @@ describe('「送信」・Enter（K2・K8）', () => {
       }
       await later(100)
       expect(x.count(POST)).toBe(0)
-      expect(document.querySelector('.send-held-note')?.textContent).toBe(s.waiting ? '前のメッセージを送っています。届いたら送れます。' : '送れなかったメッセージがあります。片づけると送れます。')
+      expect(heldNote()?.textContent).toBe(s.waiting ? SENDING : LEFT)
+      expect(heldShape()).toBe(s.waiting ? '浮く' : '目立つ')
       expect(document.activeElement).toBe(field())
       expect(thinNow()).toEqual(before.thin)
       expect(field().value).toBe(NEXT)
@@ -590,7 +592,7 @@ describe('入れなくなる・入り直す・相手がいなくなる（K9・K1
     expect(field().value).toBe(NEXT)
     expect(thinButtons()).toEqual(s.buttons)
     expect(deletedNote() !== null).toBe(s.id === 'O7')
-    expect(inBox(composer(), '送れなかったメッセージがあります。片づけると、次のメッセージを送れます。') !== null).toBe(isThin(s) && !s.waiting)
+    expect(inBox(composer(), LEFT) !== null).toBe(isThin(s) && !s.waiting)
     if (s.id === 'O4' || s.id === 'O4b') expect(thinReasons()).toEqual([])
   }
   const publicOne = () => {
