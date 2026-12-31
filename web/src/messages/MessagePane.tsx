@@ -4784,7 +4784,8 @@ export function MessagePane({
       <div
         // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、理由の文と「もう一度試す」が上に隠れる。Q-841）。
         // 送っている・送れなかったメッセージがある時は、いつもどおり下の端から（送った結果が見えるように。F-11「送っている間」）。
-        className={state.status === 'error' && outboxItem === null ? 'ws-messages from-top' : 'ws-messages'}
+        // 「送った文は、届いたあとに削除されました。」だけの時は、上の端から。
+        className={state.status === 'error' && shownOutbox === null ? 'ws-messages from-top' : 'ws-messages'}
         ref={listRef}
         onScroll={handleScroll}
         // 人の入力（wheel・指・キー・ポインター）は、保つしくみが枠の要素に直接付けた聞き手で受ける（下の「保つしくみを作る」）。

@@ -498,6 +498,23 @@ describe('一覧を読み込んでいる・読めない間も、入力欄は使�
     await click(within(deletedNote()?.closest('li') as HTMLElement).getByRole('button', { name: '閉じる' }))
     expect(deletedNote()).toBeNull()
   })
+
+  // 低い画面で、読めない理由と「もう一度試す」が上に隠れないように（Q-841）。見え方は本物のブラウザーで測る。
+  it.each([
+    ['「届いたあとに削除」だけなら、上の端から', answers.deleted, true],
+    ['送れなかった文があれば、下の端から', offline, false],
+  ] as const)('読めない時の一覧の枠：%s /R9/P7', async (_n, answer, top) => {
+    const x = setup()
+    await start()
+    await sent(x, offline)
+    x.failOnce(POST, answer)
+    await press(RESEND)
+    x.failOnce(MAIN)
+    await reload()
+    expect([deletedNote() !== null, thin() !== null]).toEqual([top, !top])
+    const list = screen.getByRole('button', { name: 'もう一度試す' }).closest('.ws-messages') as HTMLElement
+    expect(list.classList.contains('from-top')).toBe(top)
+  })
 })
 
 describe('読み込み直したあとの薄いメッセージ・退出の画面', () => {
