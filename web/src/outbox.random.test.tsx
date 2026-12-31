@@ -24,6 +24,8 @@ import { noticeOf, tmk, trange } from './test/threadWorld.tsx'
 // （出来事を足すと、同じ番号でも順番が変わるため）。
 //
 // 広く探す時：OUTBOX_SEED_FROM=1001 OUTBOX_SEEDS=2000 を付けて流す（順番札を通す）。
+// 1〜600 に広げると、種 116・557 が落ちる：覚えを書けない間に「合言葉が別の送信のもの」と断られ、読み込み直すと文が消える。
+// 前からある形で、L-227 の ① の PR で直す（Q-992）。直したら、この 2 行を消す。
 
 installGoneHooks()
 
