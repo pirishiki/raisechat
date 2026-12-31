@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { composeSlot, readSlot, resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { readMessageDraft, resetMessageDraftMemory, type DraftPlace } from './lib/messageDrafts.ts'
+import { logoutCount } from './lib/tabGuard.ts'
 import { PASSING_REASONS, SENT_THEN_DELETED_MESSAGE } from './lib/sendReasons.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeXHR, att, file, fileInput } from './test/attachWorld.tsx'
@@ -217,12 +218,28 @@ async function run(seed: number) {
     const ids = [...PLACES.flatMap((p) => [...slotIds(p), ...thinIds(p), ...lostOf(p).flatMap((l) => l.attachmentIds ?? [])]), ...[...rows.values()].flatMap((r) => r.ids)]
     return { marks: marksIn(...texts), ids: new Set(ids) }
   }
-  const forgetMissing = () => {
-    const now = everywhere()
-    // 古い覚えから戻った、もう届いている送信の薄いメッセージは、サーバーの行と同じ 1 つの文なので、2 つに数えない。
-    const twice = marksIn(...PLACES.flatMap((p) => (rows.has(draft(p).pending?.clientKey ?? '') ? [draft(p).pending?.body ?? ''] : [])))
-    alive.forEach((c, k) => alive.set(k, Math.min(c, (now.marks.get(k) ?? 0) - (twice.get(k) ?? 0))))
-    files.forEach((id) => now.ids.has(id) || files.delete(id))
+  // タブの覚えに入っている物（とサーバーの行）だけを、台帳に残す。読み込み直す・落ちる前に呼び、返ってきた関数を、開き直したあとに呼ぶ。
+  // 開き直したあとの画面から数え直さない：覚えてあった物まで消えても、見つからなくなるため。
+  const forgetUnsaved = () => {
+    // 書けない間にほかのタブでログアウトすると、消すはずの古い分が覚えに残る。開き直すと、薄いメッセージのほかは消える（Q-69・Q-70）。
+    const old = (entry: object) => ((entry as { n?: number }).n ?? 0) < logoutCount(1)
+    const kept = PLACES.map((p) => [storedAt('message-drafts', p), storedAt('attachment-drafts', p)] as [
+      { body?: string; pending?: { body: string; clientKey: string; attachments?: { id: number }[] } | null; lostEdits?: { body: string; attachmentIds?: number[] }[] },
+      { done?: { id: number }[] },
+    ]).map(([d, a]) => [old(d) ? { pending: d.pending } : d, old(a) ? {} : a] as const)
+    const marks = marksIn(
+      // もう届いている送信の薄いメッセージは、サーバーの行と同じ 1 つの文なので、2 つに数えない。
+      ...kept.flatMap(([d]) => [d.body ?? '', rows.has(d.pending?.clientKey ?? '') ? '' : (d.pending?.body ?? ''), ...(d.lostEdits ?? []).map((l) => l.body)]),
+      ...[...rows.values()].map((row) => row.body),
+    )
+    const ids = new Set([
+      ...kept.flatMap(([d, a]) => [...(a.done ?? []), ...(d.pending?.attachments ?? [])].map((f) => f.id).concat((d.lostEdits ?? []).flatMap((l) => l.attachmentIds ?? []))),
+      ...[...rows.values()].flatMap((row) => row.ids),
+    ])
+    return () => {
+      alive.forEach((c, k) => alive.set(k, Math.min(c, marks.get(k) ?? 0)))
+      files.forEach((id) => ids.has(id) || files.delete(id))
+    }
   }
 
   // ---- 画面 ----
@@ -273,7 +290,7 @@ async function run(seed: number) {
   }
   const unsavedText = () => PLACES.some((p) => {
     const [d, s] = [draft(p), storedAt('message-drafts', p)]
-    return !same([d.body, d.pending, d.returnedError ?? '', d.lostEdits ?? []], [s.body ?? '', s.pending ?? null, s.returnedError ?? '', s.lostEdits ?? []])
+    return !same([d.body, d.pending, d.returnedError ?? '', d.edit ?? null, d.lostEdits ?? []], [s.body ?? '', s.pending ?? null, s.returnedError ?? '', s.edit ?? null, s.lostEdits ?? []])
   })
   const unsavedFiles = () => PLACES.some((p) => {
     const [d, s] = [slot(p), storedAt('attachment-drafts', p) as { done?: { id: number }[]; inflight?: string[]; interrupted?: string[] }]
@@ -323,7 +340,7 @@ async function run(seed: number) {
     })
     const before = flights.length
     // 前に書けなかった分を、まだ書き直していない（知らせは出ている）。書き直す前に落ちたら、なくなってよい。
-    const lossy = unsavedText() || unsavedFiles()
+    const lossy = unsavedText() || unsavedFiles() ? forgetUnsaved() : null
     await does()
     a.mockRestore()
     b.mockRestore()
@@ -335,9 +352,9 @@ async function run(seed: number) {
     const kept = snaps[Math.floor(next() * (snaps.length - 1))] as Record<string, string>
     if (inBoth(kept)) saw('同じ添付が欄と薄の両方の覚えにある形で落ちた')
     await reopen(kept)
-    if (lossy) {
+    if (lossy !== null) {
       doubled = true
-      forgetMissing()
+      lossy()
     }
   }
 
@@ -566,9 +583,10 @@ async function run(seed: number) {
         // 書けなかった分は、なくなってよい。古い覚えが戻るので、2 つ入ることもある（知らせてある。崩れ 1）。
         saw('書けないまま読み込み直す')
         doubled = true
+        const forget = forgetUnsaved()
         mend()
         await reopen()
-        forgetMissing()
+        forget()
         return
       }
       if (full) saw('いっぱいに近いまま読み込み直して、全部残る')
