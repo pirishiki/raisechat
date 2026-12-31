@@ -386,6 +386,34 @@ describe('しまわれたページが戻る（E30）：古い値の画面に、�
     await goTo('/me')
     expect(look()).toMatchObject({ 名前: N, 押せる: true })
   })
+  // ほかのページが欄に当てたあとでも、「まだ確かめられません」を見せたら、答えも必ず見せる（黙って消さない）。
+  it('E30 ほかのページが欄に当てた「入っていない」を、S-08 を開いたままのページに戻って読む：上の枠に出す', async () => {
+    const o = await open()
+    await pageHide(true)
+    otherPage(o, { applied: true, outcome: { kind: 'notSaved', reason: '' } })
+    const answer = holdRead(o)
+    await pageShow()
+    expect(look().文).toEqual([X.CHECKING])
+    await answer()
+    expect([frame(), look().文]).toEqual([[X.F_NETWORK], []])
+    // S-08 を離れても、閉じるまで残る。
+    await goTo(OUT)
+    expect(frame()).toEqual([X.F_NETWORK])
+  })
+  it('E30 同じ「入っていない」を、S-08 のないページに戻って、読みに失敗している間に S-08 を開く：上の枠に出す', async () => {
+    const o = await open()
+    await goTo(OUT)
+    await pageHide(true)
+    otherPage(o, { applied: true, outcome: { kind: 'notSaved', reason: '' } })
+    let down = true
+    o.s.w.on('GET /api/me/profile', () => (down ? Promise.reject(new TypeError('Failed to fetch')) : undefined))
+    await pageShow()
+    down = false
+    await goTo('/me')
+    expect([frame(), look().文]).toEqual([[], [X.CHECKING]])
+    await pass(60_000)
+    expect([frame(), look().文]).toEqual([[X.F_NETWORK], []])
+  })
 })
 
 describe('人の残り', () => {
