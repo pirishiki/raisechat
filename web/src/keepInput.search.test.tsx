@@ -94,6 +94,7 @@ describe('検索の画面：返事と重なる', () => {
     await settle()
     answering()
     fireEvent.input(wordsBox(), { target: { value: '打ちかけ' } })
+    expect(wordsBox().value).toBe('打ちかけ')
     await browserBack()
     await settle()
     expect(wordsBox().value).toBe('会議')

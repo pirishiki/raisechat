@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installKeepInput, removeKeepInputForTest } from './keepInput.ts'
 
 // Safari で起きる順番のまね：input の合図の途中（React の受け手の間）で、サーバーの返事の続きが動き、画面を描き直す（L-128）。
-// ここは React だけの小さい画面で、本当に描き直して（flushSync）確かめる。製品の画面は src/keepInput.screen.test.tsx。
+// ここは React だけの小さい画面で、本当に描き直して（flushSync）確かめる。製品の画面は src/keepInput.*.test.tsx。
 let root: Root
 let box: HTMLElement
 let answer: () => void
@@ -88,7 +88,22 @@ describe('欄に入った文を、返事の描き直しで消さない（L-128�
     expect(changed.mock.calls).toEqual([['か'], ['かん']])
   })
 
-  it('もとの合図は止めない。欄でない所の合図には、写しを足さない /N10', () => {
+  it('写しの処理の中で、別の欄の input が出ても、その分の写しは送らない /N10', () => {
+    const other = field('input')
+    const heard = vi.fn()
+    other.addEventListener('input', heard)
+    // 写し（InputEvent でない合図）を受けた処理が、別の欄の input を出す。
+    const chain = (e: Event) => {
+      if (e.target === field('textarea') && !(e instanceof InputEvent)) other.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    window.addEventListener('input', chain, true)
+    put('textarea', '後')
+    window.removeEventListener('input', chain, true)
+    // 写しが足されると、2 回になる。
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it('もとの合図は止めない。欄でない所の合図には、写しを足さない', () => {
     const seen = vi.fn()
     window.addEventListener('input', seen)
     put('textarea', '後')
@@ -97,6 +112,31 @@ describe('欄に入った文を、返事の描き直しで消さない（L-128�
     box.querySelector('p')!.dispatchEvent(new Event('input', { bubbles: true }))
     expect(seen).toHaveBeenCalledTimes(1)
     window.removeEventListener('input', seen)
+  })
+
+  // 上のテストの形（聞き手の例外）は、dispatchEvent を呼んだ側へ例外が来ないので、finally がなくても通る。
+  // 写しを送る呼び出しそのものが例外を出す形で、finally を確かめる。
+  it('写しを送る呼び出しが例外を出しても、印は戻り、次の入力でも写しを送る /N8', () => {
+    const el = field('textarea')
+    const real = el.dispatchEvent
+    const errors: unknown[] = []
+    const quiet = (e: ErrorEvent) => {
+      errors.push(e.error)
+      e.preventDefault()
+    }
+    // もとの合図（put が出す InputEvent）は通し、写し（InputEvent でない）を送る時だけ失敗させる。
+    el.dispatchEvent = function (this: Element, e: Event) {
+      if (!(e instanceof InputEvent)) throw new Error('わざと')
+      return real.call(this, e)
+    }
+    window.addEventListener('error', quiet)
+    put('textarea', '1')
+    window.removeEventListener('error', quiet)
+    el.dispatchEvent = real
+    expect(errors).toHaveLength(1)
+    put('textarea', '2')
+    expect(el.value).toBe('2')
+    expect(changed).toHaveBeenLastCalledWith('2')
   })
 
   it('欄の処理が例外を出しても、次の入力でも写しを送る /N8', () => {

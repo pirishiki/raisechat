@@ -9,6 +9,7 @@ import { breakStorage, fillStorage } from './test/fullStorage.ts'
 import { browserPush, currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
 import { interruptInput } from './test/interrupt.ts'
 import { composer, makeWorld as makeMentionWorld, openConversation, suggestList, suggestTexts } from './test/mentionWorld.tsx'
+import { ch, push } from './test/editWorld.tsx'
 import { jiro, makeThreadWorld, rep, threadColumn, tmk, type ThreadWorld } from './test/threadWorld.tsx'
 
 // 会話の入力欄・返信の欄に入れた文が、返事と重なっても消えないこと（L-128・L-210）。場面の一覧は docs/matrix-keep-input.md。
@@ -102,7 +103,8 @@ describe('入力欄：返事と重なる', () => {
   it('線の知らせ（ほかの人の発言）を流しながら入れても残る /W4/K1', async () => {
     const w = world()
     const box = await open()
-    act(() => lastSocket().serverOpen())
+    act(() => lastSocket().serverHello())
+    await settle(30)
     let n = 2
     interruptInput(() => {
       w.msgs.push(tmk(++n, { body: `知らせ${n}`, change_seq: ++w.lastChange }))
@@ -113,19 +115,39 @@ describe('入力欄：返事と重なる', () => {
       await settle(40)
       expectAll(box, text)
     }
+    // 知らせが本当に届いて、読み直した（画面に出た）。
+    expect(await screen.findByText('知らせ3')).toBeInTheDocument()
   })
 
-  it('打った文が残ったまま、別の画面へ移って戻ると、書きかけから出る /W8/K1', async () => {
-    world()
-    const box = await open()
-    answering()
+  it('入れた直後の返事で別の画面へ移っても、戻ると書きかけから出る /W8/K1', async () => {
+    const hidden = { ...ch(8, 'himitsu'), is_private: true }
+    const w = makeThreadWorld({ cid: 8, channels: [ch(7, 'general', { general: true }), hidden] })
+    renderApp('/w/3/c/8')
+    const box = await boxOf()
+    await settle(30)
+    act(() => lastSocket().serverHello())
+    await settle(30)
+    // 打つのと同時に、このチャンネルから抜けていたという知らせが届き、読み直しの返事は「見つかりません」になる。
+    const cut = interruptInput(() => {
+      w.channels = w.channels.filter((c) => c.id !== 8)
+      w.on('GET /api/workspaces/3/conversations/8/messages', () => json(404, { code: 'not_found', message: '見つかりません' }))
+      lastSocket().serverSend({ type: 'channels', workspace_id: 3 })
+    })
     put(box, '移る前の文')
-    await browserPush('/w/3/c/8')
+    cut.stop()
+    // テストは行き先を替えていない。返事を受けた画面が、全員のチャンネルへ移す。
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     await settle()
     expect(box.isConnected).toBe(false)
-    await browserPush(PATH)
+    expect(draft(8)).toBe('移る前の文')
+    // また入れてもらって、戻る。
+    delete w.overrides['GET /api/workspaces/3/conversations/8/messages']
+    w.channels = [...w.channels, hidden]
+    push({ type: 'channels', workspace_id: 3 })
     await settle()
-    expectAll(await boxOf(), '移る前の文')
+    await browserPush('/w/3/c/8')
+    await settle()
+    expectAll(await boxOf(), '移る前の文', 8)
   })
 
   it('全部消すのと返事が重なると、空が React と書きかけに届く /L1', async () => {
@@ -239,6 +261,13 @@ describe('入力欄：返事と重なる', () => {
     put(box, '前の文落とした文', { inputType: 'insertFromDrop' })
     await settle()
     expectAll(box, '前の文落とした文')
+    // 同じ欄の中で引いて移す：ブラウザーは、消す input と入れる input の 2 回を出す。
+    const cut = answering()
+    put(box, '前の文', { inputType: 'deleteByDrag' })
+    put(box, '落とした文前の文', { inputType: 'insertFromDrop' })
+    await settle()
+    expect(cut.count()).toBeGreaterThanOrEqual(2)
+    expectAll(box, '落とした文前の文')
   })
 
   it('拡張が、上へ伝わらない input だけを出しても、React と書きかけに届く /M7/K1', async () => {
@@ -347,6 +376,7 @@ describe('入力欄：返事と重なる', () => {
     answering()
     put(box, '太郎の書きかけ')
     await settle()
+    expectAll(box, '太郎の書きかけ')
     w.me = jiro
     await returnToTab()
     await settle(200)
@@ -386,6 +416,7 @@ describe('入力欄：返事と重なる', () => {
     answering()
     put(box, '次の文')
     await settle()
+    expect(screen.getByLabelText('送信中のメッセージ')).toBeInTheDocument()
     // 画面を出し直して、知らせを受け始める直前に「送信はもう片づいている」形にする（覚えと画面を見比べる所を通る）。
     await browserPush('/w/3/c/8')
     await settle()
@@ -401,20 +432,33 @@ describe('入力欄：返事と重なる', () => {
     await browserPush(PATH)
     await settle()
     expect(hit).toBe(1)
+    // 見比べる所を通った印：覚えから消した送信の、薄いメッセージが消えた。
+    expect(screen.queryByLabelText('送信中のメッセージ')).toBeNull()
+    expect(screen.queryByLabelText('送れなかったメッセージ')).toBeNull()
     expectAll(await boxOf(), '次の文')
   })
 
   it('断りの理由が出ている間に入れても、理由の片づけの処理で文は変わらない /G9', async () => {
     const w = world()
-    w.on(POST, () => json(422, { code: 'validation', message: 'x', fields: { body: 'だめな文です' } }))
+    // 送信は「ログインしていない」。そのあとの確かめ直し（/api/me）は、止めておく。
+    w.on(POST, () => json(401, { code: 'unauthenticated', message: 'ログインしてください' }))
     const box = await open()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    w.on('GET /api/me', () => gate.then(() => undefined as unknown as Response))
     const user = userEvent.setup()
     await user.type(box, '送る文')
     await user.click(within(box.closest('form') as HTMLElement).getByRole('button', { name: '送信' }))
-    expect(await screen.findByText(/だめな文です/)).toBeInTheDocument()
+    expect(await screen.findByText(/ログインが切れていた/)).toBeInTheDocument()
     answering()
     put(box, '次の文')
+    // ログインしていると分かる → この理由は当てはまらないので、覚えから消える → 覚えの知らせを受けて、画面の理由も消える。
+    release()
+    await waitFor(() => expect(screen.queryByText(/ログインが切れていた/)).toBeNull())
     await settle()
+    expect(readMessageDraft(1, 7).pending?.refused?.reason).toBeUndefined()
     expectAll(box, '次の文')
   })
 
@@ -433,6 +477,10 @@ describe('入力欄：返事と重なる', () => {
     expect(edit.isConnected).toBe(true)
     expect(edit.value).toBe('直している途中')
     expect(reactValue(edit)).toBe('直している途中')
+    // 読み直しの返事が本当に当たった（直された文が出た）。
+    expect(screen.getByText('親の文を直した')).toBeInTheDocument()
+    // 編集の書きかけ（覚え）も同じ文。
+    expect(readMessageDraft(1, 7).edit?.body).toBe('直している途中')
   })
 
   it('保存を待つ間の直す欄には打てず、写しも動かない /S4', async () => {
@@ -494,6 +542,28 @@ const sentMessage = (w: ThreadWorld, col: Col) => {
 }
 const refused = () => json(422, { code: 'validation', message: 'x', fields: { body: 'だめな文です' } })
 
+// その列（本流・返信）にある物。
+const inColumn = (col: Col) => within(col === 'main' ? (document.querySelector('.composer')!.closest('section') ?? document.body) as HTMLElement : threadColumn())
+
+// 返事が画面に当たったことを見る（当たっていないと、「打った文が残る」は何も確かめていない）。
+function expectApplied(col: Col, row: string) {
+  const column = inColumn(col)
+  expect(column.queryByLabelText('送信中のメッセージ')).toBeNull()
+  if (row === 'O2' || row === 'O3') {
+    // 届いていないか分からない・断られた：薄いメッセージが「送れなかった」になる。
+    expect(column.getByLabelText('送れなかったメッセージ')).toHaveTextContent('送る文')
+  } else {
+    expect(column.queryByLabelText('送れなかったメッセージ')).toBeNull()
+  }
+  if (row === 'O1' || row === 'O5') {
+    // 届いた文が、一覧に出る。
+    expect(column.getByText('送る文', { selector: ':not(textarea)' })).toBeInTheDocument()
+  }
+  if (row === 'O4') {
+    expect(column.getByText(/届いたあとに削除されました/)).toBeInTheDocument()
+  }
+}
+
 // [一覧の行の名前, 返事の説明, 返事を作る]。
 const ANSWERS: [string, string, (w: ThreadWorld, col: Col) => Response | 'fail'][] = [
   ['O1', '成功', (w, col) => json(201, { message: sentMessage(w, col) })],
@@ -519,8 +589,8 @@ describe.each<[Col, string]>([
 ])('表 8（%s）', (col, column) => {
   const place: DraftPlace = col === 'main' ? 7 : THREAD
 
-  it.each(ANSWERS)(`送った直後に打った次の文は残る（%s %s） /%s/${column}`, async (row, name, make) => {
-    void name
+  // 名前の中の行の番号（O1〜O5）は、もう一度渡して入れる。
+  it.each(ANSWERS.map(([row, name, make]) => [row, name, row, make] as const))(`送った直後に打った次の文は残る（%s %s） /%s/${column}`, async (row, name, _mask, make) => {
     const w = world()
     const release = holdPost(w)
     await open(col)
@@ -530,13 +600,22 @@ describe.each<[Col, string]>([
     }
     answering()
     put(box, '次の文です')
+    expect(inColumn(col).getByLabelText('送信中のメッセージ')).toBeInTheDocument()
     release(make(w, col))
     await settle(200)
+    if (row === 'O5') {
+      // 届いていたことは、次の読み直しで分かる（窓に戻る）。
+      await returnToTab()
+      await settle(200)
+    }
     expect(draft(place)).toBe('次の文です')
     if (name !== 'ログイン切れ') {
       expectAll(box, '次の文です', place)
+      expectApplied(col, row)
+    } else {
+      // 返事が当たった：ログインの画面に移った。
+      await waitFor(() => expect(currentLocation()).toContain('/login'))
     }
-    expect(row).toMatch(/^O[1-5]$/)
   })
 
   it(`返事が来ないうちに読み込み直しても、次の文が欄に出る /O6/${column}`, async () => {
@@ -577,9 +656,35 @@ describe('画面のコードが欄を書き換える道と重なる（表 9）',
     put(box, '次の文です')
     release(json(409, { code: 'parent_deleted', message: '返信先のメッセージは削除されました。送れませんでした。' }))
     await settle(200)
-    const texts = [...document.querySelectorAll('textarea')].map((t) => t.value)
-    expect(texts).toContain('次の文です')
-    expect(texts).toContain('送る文')
+    // 返信の欄はなくなる。
+    expect(box.isConnected).toBe(false)
+    expect(screen.queryByRole('textbox', { name: '返信' })).toBeNull()
+    // 2 つの文は、知らせの枠（書いていた文）に出る。
+    const kept = screen.getAllByRole('textbox', { name: '書いていた文' }).map((t) => (t as HTMLTextAreaElement).value)
+    expect(kept.join('\n')).toContain('次の文です')
+    expect(kept.join('\n')).toContain('送る文')
+  })
+
+  it('直している間にメッセージが消されると、直していた文は知らせの枠に入って残る /G14', async () => {
+    const w = world()
+    await open()
+    act(() => lastSocket().serverHello())
+    await settle(30)
+    const user = userEvent.setup()
+    await user.click(within(screen.getByText('一つ目').closest('li') as HTMLElement).getByRole('button', { name: '編集' }))
+    const edit = (await screen.findByDisplayValue('一つ目')) as HTMLTextAreaElement
+    // 打つのと同時に、ほかの人がこのメッセージを消した知らせが届く。
+    const cut = interruptInput(() => {
+      w.deleteExt(1)
+      lastSocket().serverSend({ type: 'message_changed', workspace_id: 3, conversation_id: 7, change: w.lastChange })
+    })
+    put(edit, '直している途中の文')
+    cut.stop()
+    await settle(200)
+    expect(cut.count()).toBe(1)
+    expect(edit.isConnected).toBe(false)
+    expect(screen.getByRole('textbox', { name: '書いていた文' })).toHaveValue('直している途中の文')
+    expect(readMessageDraft(1, 7).lostEdits?.map((l) => l.body)).toEqual(['直している途中の文'])
   })
 
   it('「入力欄に戻す」で、打った次の文の前に断られた文がつながる /G3', async () => {

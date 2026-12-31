@@ -3,9 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installRepeatPress, removeRepeatPressForTest, setWorldForTest } from './lib/repeatPress.ts'
 import { makeWorld, mk } from './test/editWorld.tsx'
-import { currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
+import { browserPush, currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
 import { interruptInput } from './test/interrupt.ts'
-import { makeProfileWorld, nameBox, profile, saveButton, statusBox, waitLoaded } from './test/profileWorld.tsx'
+import { connect, makeProfileWorld, nameBox, profile, push, saveButton, statusBox, T, waitLoaded } from './test/profileWorld.tsx'
 
 // 会話の入力欄のほかの欄（設定・ログイン・プロフィール・絵文字を探す欄）が、返事と重なっても変わらないこと（L-128）。
 // 割りこみは test/interrupt.ts のまね。テストの名前の終わりは、場面の一覧（docs/matrix-keep-input.md）のマスの名前。
@@ -73,7 +73,12 @@ describe('設定の画面', () => {
     expect(channelName().value).toBe('design')
     post.release(json(201, { conversation: { id: 30, kind: 'channel', name: 'design', is_private: false, is_general: false, description: '', joined: true, member_count: 1 } }))
     await settle(200)
-    expect(screen.queryByDisplayValue('design')).toBeNull()
+    // 作れた会話へ移る。設定を開き直すと、名前の欄は空。
+    await waitFor(() => expect(currentLocation()).toBe('/w/3/c/30'))
+    await browserPush('/w/3/settings')
+    await screen.findByRole('heading', { name: '開発チーム の設定' })
+    await settle()
+    expect(channelName().value).toBe('')
   })
 
   it('種類を押してすぐ、同じ場所で出た別の種類を押すと、今と同じに止まる（onClick があっても効かない） /S7', async () => {
@@ -154,10 +159,18 @@ describe('プロフィール（S-08）', () => {
 
   it('表示名を入れている間に読み直しの返事が重なっても、入れた文が残る /G6', async () => {
     const s = await openMe()
-    s.w.on('GET /api/me/profile', () => json(200, profile(1, 'taro', 'ほかの画面で直した名前', { version: 2 })))
-    answering()
+    await connect()
+    await settle(60)
+    const read = vi.fn(() => json(200, profile(1, 'taro', 'ほかの画面で直した名前', { status_text: 'ほかの画面で直したステータス', version: 2 })))
+    s.w.on('GET /api/me/profile', read)
+    // 打つのと同時に、ほかのタブで変えた知らせ（profile）が届いて、読み直す。
+    const cut = interruptInput(() => push({ type: 'profile', user_id: 1 }))
     put(nameBox(), '入れた名前')
+    cut.stop()
     await settle(200)
+    expect(read).toHaveBeenCalledTimes(1)
+    // 変えていない欄は替わり（返事が当たった）、入れた欄は残る。
+    expect((statusBox() as HTMLInputElement).value).toBe('ほかの画面で直したステータス')
     expect((nameBox() as HTMLInputElement).value).toBe('入れた名前')
   })
 
@@ -170,8 +183,12 @@ describe('プロフィール（S-08）', () => {
     await user.click(saveButton())
     answering()
     put(statusBox(), '書き換えた文')
+    expect(saveButton()).toHaveTextContent('保存しています…')
     post.release(json(200, profile(1, 'taro', '山田 太郎', { status_text: '送る文', version: 2 })))
     await settle(200)
+    // 返事が当たった：保存中が終わって、保存できた知らせが出る。
+    expect(saveButton()).toHaveTextContent('保存する')
+    expect(screen.getByText(T.SAVED)).toBeInTheDocument()
     expect((statusBox() as HTMLInputElement).value).toBe('書き換えた文')
   })
 

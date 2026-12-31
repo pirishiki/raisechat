@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseAst } from 'rolldown/parseAst'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installKeepInput, removeKeepInputForTest } from './lib/keepInput.ts'
+import { removeKeepInputForTest } from './lib/keepInput.ts'
 
 // 欄を守るしくみ（lib/keepInput.ts。L-128）が、入口で「いちばん先」に付くことの機械の検査。
 // input を先に聞く物が 1 つでもあると効かなくなり、画面を見ても気づけないため。
@@ -75,6 +75,13 @@ async function listenersWhile(load: () => Promise<unknown>): Promise<Listener[]>
   return log
 }
 
+// テストの準備（test/setup.ts）が先に読みこんだ部品は、読みこみ直されないので、読みこまれた時に付ける聞き手が控えに入らない。
+// 本物の画面と同じく、全部の部品をはじめから読みこむ形にしてから控える。
+async function listenersWhileFresh(load: () => Promise<unknown>): Promise<Listener[]> {
+  vi.resetModules()
+  return listenersWhile(load)
+}
+
 // window の最初の input の聞き手が keepInput の物で、window・document にほかの input の聞き手がないこと。だめな所を並べて返す。
 function problemsOf(log: Listener[], keep: unknown): string[] {
   const inputs = log.filter((l) => l.type === 'input' && (l.who === 'window' || l.who === 'document'))
@@ -83,12 +90,15 @@ function problemsOf(log: Listener[], keep: unknown): string[] {
   return [...(first?.fn === keep ? [] : ['window の最初の input の聞き手が、keepInput ではない']), ...others]
 }
 
-// keepInput が付ける関数そのもの。
-async function keepFn(): Promise<unknown> {
+// 部品をはじめから読みこむ形にして、keepInput が付ける関数そのものを調べる。
+// このあと読みこむ main.tsx は、ここで読みこんだ keepInput を使う。
+async function freshKeep(): Promise<{ fn: unknown; install: () => void }> {
   removeKeepInputForTest()
-  const log = await listenersWhile(async () => installKeepInput())
-  removeKeepInputForTest()
-  return log[0]!.fn
+  vi.resetModules()
+  const fresh = await import('./lib/keepInput.ts')
+  const log = await listenersWhile(async () => fresh.installKeepInput())
+  fresh.removeKeepInputForTest()
+  return { fn: log[0]!.fn, install: fresh.installKeepInput }
 }
 
 describe('検2：入口を動かす', () => {
@@ -103,7 +113,7 @@ describe('検2：入口を動かす', () => {
   })
 
   it('今の main.tsx を読みこむと、window の input の最初が keepInput で、ほかの input の聞き手はない（落とす見張りはうしろ） /N2', async () => {
-    const keep = await keepFn()
+    const { fn: keep } = await freshKeep()
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
     document.body.innerHTML = '<div id="root"></div>'
     const log = await listenersWhile(async () => {
@@ -115,11 +125,18 @@ describe('検2：入口を動かす', () => {
     expect(log.some((l) => l.who === '#root' && l.type === 'input')).toBe(true)
   })
 
+  it('検査の検査：テストの準備が先に読みこんだ部品の聞き手も、控えに入る /N4', async () => {
+    // setup.ts が先に読みこんだ部品（lib/tabStore など）と同じ形を作る。
+    await import('./test/listensOnImport.ts')
+    const log = await listenersWhileFresh(async () => void (await import('./test/listensOnImport.ts')))
+    expect(log.map((l) => `${l.who}:${l.type}`)).toEqual(['window:input'])
+  })
+
   it('検査の検査：読みこまれた時に window で input を聞く部品があると、名前を出して落ちる /N4', async () => {
-    const keep = await keepFn()
+    const { fn: keep, install } = await freshKeep()
     const log = await listenersWhile(async () => {
       await import('./test/listensOnImport.ts')
-      installKeepInput()
+      install()
     })
     expect(problemsOf(log, keep)).toEqual([
       'window の最初の input の聞き手が、keepInput ではない',

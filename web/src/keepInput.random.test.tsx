@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installKeepInput, removeKeepInputForTest } from './lib/keepInput.ts'
 import { readMessageDraft, resetMessageDraftMemory, type DraftPlace } from './lib/messageDrafts.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
-import { json, renderApp } from './test/helpers.tsx'
+import { push } from './test/editWorld.tsx'
+import { FakeWebSocket, lastSocket, lineAlive } from './test/fakeWebSocket.ts'
+import { json, renderApp, simulateLogoutInOtherTab } from './test/helpers.tsx'
 import { interruptInput } from './test/interrupt.ts'
 import { makeThreadWorld, rep, tmk } from './test/threadWorld.tsx'
 
 // L-128 の場面の一覧（docs/matrix-keep-input.md）の段 5。打つ・変換・送る・返事の遅れと入れ替わり・読み直し・
-// 親が消える・読み込み直し・ログイン切れを、種から作った順番で混ぜ、1 手ごとに V1・V2 を見る。
+// 親が消える・読み込み直し・ログイン切れ・ほかのタブの知らせ（線の知らせ・ログアウト）を、種から作った順番で混ぜ、1 手ごとに V1・V2 を見る。
 // V1：打った目印「〔12〕」が、どこか（欄・知らせの枠・薄いメッセージ・覚え・サーバー）にあり、入力欄は欄・React・書きかけが同じ。
 // V2：1 回の入力で、書きかけを書くのは 1 回。
 // 入力のたびに、test/interrupt.ts が「React が受け取る前の描き直し」をまねて、待たせてある返事を渡す。
@@ -56,6 +58,9 @@ async function run(seed: number) {
   window.localStorage.clear()
   resetMessageDraftMemory()
   resetOutboxInFlight()
+  // 前の種の終わりの vi.unstubAllGlobals で、線の偽物（setup.ts）も外れるので、入れ直す。
+  FakeWebSocket.instances = []
+  vi.stubGlobal('WebSocket', FakeWebSocket)
   const next = random(seed)
   const pick = <V,>(list: readonly V[]): V => list[Math.floor(next() * list.length)] as V
   const w = makeThreadWorld({ messages: [tmk(1, { body: '一つ目' }), tmk(2, { body: '親の文' }), rep(1001, 2, { seq: 1, body: '前の返信', change_seq: 0 })] })
@@ -137,6 +142,24 @@ async function run(seed: number) {
     await tick()
     await act(async () => void (await new Promise((r) => setTimeout(r, 15))))
   }
+  // 画面の知らせの線をつなぐ（作り直した画面・ログインし直した画面は、新しい線になる）。
+  async function hello() {
+    if (lineAlive() && lastSocket().readyState === 0) {
+      act(() => lastSocket().serverHello())
+      await tick()
+    }
+  }
+  // 自分でログアウトすると、書きかけは決まりどおり消える（Q-67）。送れていないメッセージは残る（Q-70）。
+  // 消える物（書きかけ・知らせの枠の文）にある目印を、手放してよい物にする。
+  function forgetByLogout() {
+    for (const place of [7, THREAD]) {
+      const d = readMessageDraft(1, place)
+      const gone = [d.body, d.edit?.body ?? '', ...(d.lostEdits ?? []).map((l) => l.body)].join('\n')
+      for (const m of gone.match(/〔\d+〕/g) ?? []) {
+        alive.delete(m)
+      }
+    }
+  }
 
   // ---- 台帳：打った目印のうち、まだ手放していないもの ----
   const alive = new Set<string>()
@@ -183,6 +206,7 @@ async function run(seed: number) {
 
   await open()
   for (let step = 0; step < STEPS; step++) {
+    await hello()
     if (loggedOut()) {
       log.push('ログインし直す')
       saw('ログインし直す')
@@ -196,7 +220,7 @@ async function run(seed: number) {
       continue
     }
     const box = boxes().length === 0 ? null : pick(boxes())
-    const what = pick(['打つ', '打つ', '打つ', '打つ', '変換', '送る', '送る', '送る', '返事', '返事', '読み直し', '親が消える', '読み込み直し', 'ログイン切れ'])
+    const what = pick(['打つ', '打つ', '打つ', '打つ', '変換', '送る', '送る', '送る', '返事', '返事', '読み直し', '親が消える', '読み込み直し', 'ログイン切れ', '線の知らせ', '線の知らせ', 'ほかのタブのログアウト'])
     const col = box === null ? '' : placeOf(box) === 7 ? '（本流）' : '（返信）'
     if ((what === '打つ' || what === '変換') && box !== null) {
       log.push(what + col)
@@ -249,6 +273,19 @@ async function run(seed: number) {
       w.me = null
       act(() => void window.dispatchEvent(new Event('focus')))
       await tick()
+    } else if (what === '線の知らせ' && lineAlive() && lastSocket().readyState === 1) {
+      log.push(what)
+      saw(what)
+      // ほかの人の発言が、線の知らせで届く。
+      w.replyExt(2, '知らせの返信')
+      push({ type: 'message_changed', workspace_id: 3, conversation_id: 7, change: w.lastChange })
+    } else if (what === 'ほかのタブのログアウト' && next() < 0.3) {
+      log.push(what)
+      saw(what)
+      forgetByLogout()
+      w.me = null
+      simulateLogoutInOtherTab(1)
+      await tick()
     }
     await tick()
     check()
@@ -258,7 +295,7 @@ async function run(seed: number) {
 }
 
 describe('順番を混ぜる（段 5）', () => {
-  it(`打った文は消えず、書きかけと同じ（${SEEDS} 通り） /J1 /J2 /J3 /J4 /J6`, async () => {
+  it(`打った文は消えず、書きかけと同じ（${SEEDS} 通り） /J1 /J2 /J3 /J4 /J5 /J6`, async () => {
     for (let seed = SEED_FROM; seed < SEED_FROM + SEEDS; seed++) {
       await run(seed)
       cleanup()
@@ -267,7 +304,7 @@ describe('順番を混ぜる（段 5）', () => {
       process.stdout.write(`${JSON.stringify(looked)}\n`)
     }
     // 空回りの見張り。
-    for (const k of ['打つ（本流）', '打つ（返信）', '変換（本流）', '送る（本流）', '送る（返信）', '読み直し', '先に届く', '親が消える', '読み込み直し', 'ログイン切れ', 'ログインし直す', '返事：成功', '返事：通信の失敗', '返事：中の失敗', '返事：断り', '返事：消されていた', '返事：届いたが返事なし']) {
+    for (const k of ['打つ（本流）', '打つ（返信）', '変換（本流）', '送る（本流）', '送る（返信）', '読み直し', '先に届く', '親が消える', '読み込み直し', 'ログイン切れ', 'ログインし直す', '線の知らせ', 'ほかのタブのログアウト', '返事：成功', '返事：通信の失敗', '返事：中の失敗', '返事：断り', '返事：消されていた', '返事：届いたが返事なし']) {
       expect(looked[k] ?? 0, k).toBeGreaterThan(0)
     }
   }, 3_600_000)
