@@ -596,25 +596,17 @@
 
 ## 作ったあとの照合
 
-- OK のあとに変えたこと：表 9 に G14 を 1 行足し、テストを 1 本足した。理由：作ったあとの照合で、編集中のメッセージが消されて文を移す道が表にないと分かり、ユーザーが「この PR で足す」と答えた。製品は変えていない。
+- OK のあとに変えたこと：表 9 に G14 を 1 行足し、テストを 1 本足した。理由：作ったあとの照合で、編集中のメッセージが消されて文を移す道が表にないと分かり、ユーザーが「この PR で足す」と答えた。製品は変えていない。そのあと、PR の門の指摘で、残7（一時保存から戻る）のテストを 1 本足した（keepInput.back.test.tsx の /N6。jsdom のまね）。
 
 | 番号 | テスト（`ファイル › 名前`） | テストが実際にする操作（→ でつなぐ） | 証拠（ファイル:行） | 判定（合う／足りない） | だれが |
 | --- | --- | --- | --- | --- | --- |
 | 残5 | web/src/keepInput.attach.test.tsx › 画像を貼りつけて返事が着いても、添付は 1 つで、欄の文は変わらない /M4/K4 | 文を入れる → focus → paste（画像）→ 窓に戻る → 添付の頼み 1・見本 1・欄と書きかけは同じ文 | keepInput.attach.test.tsx:46 | 合う | 別の担当（読んだ） |
 | 残6 | web/src/keepInput.attach.test.tsx › ファイルを落として返事が着いても、添付は 1 つで、欄の文は変わらない /M5/K4 | 文を入れる → dragEnter・dragOver・drop → 窓に戻る → 同上 | keepInput.attach.test.tsx:54 | 合う | 別の担当（読んだ） |
-| 残7 | （自動テストはない。ブラウザーの試し） | 一時保存を切らずに Chromium → 会話 → ほかのページ → 戻る → persisted を確かめる → 読み直しを流しながらキーなしの挿入 → 消えた数と合図の数を出す | 試しの写しで動かした（221 回で 0・合図 442。台本はリポジトリに入れていない） | 合う（作った担当の記録を読んだ） | 別の担当（読んだ） |
+| 残7 | web/src/keepInput.back.test.tsx › ほかのページから戻った合図のあと、キーなしで入れた文は、返事が重なっても残る /N6 | jsdom のまね（本物の一時保存ではない）：会話の欄を開く → 出る・戻るの合図（pagehide・pageshow の persisted）を出し、同じ欄が続くことを見る → 割りこみを仕掛けてキーなしで入れる → 返事が着く → 欄と書きかけに文が残る | keepInput.back.test.tsx:84-100（keepInput を外すと落ちることを 1 回見た）。本物は Chromium で一時保存から戻り、280 回の挿入で消えた 0（GitHub の Linux のブラウザー・2026-12-31。台本はリポジトリに入れていない） | 合う（テストはまね。本物の数は流した担当の記録） | 別の担当（読んだ） |
 | 残8 | web/src/keepInput.entry.test.ts › 製品の main.tsx は、import のあとの最初の文で、1 回だけ付けている /N1 | main.tsx を読む → 構文で最初の文を見る → 1 回かを数える | keepInput.entry.test.ts:26、main.tsx:23 | 合う | 別の担当（読んだ） |
 | 残9 | web/src/keepInput.entry.test.ts › 今の main.tsx を読みこむと、window の input の最初が keepInput で、ほかの input の聞き手はない（落とす見張りはうしろ） /N2 | 部品をはじめから読みこむ形にする → addEventListener を控える → main.tsx を import → window の最初の input が keepInput・ほかはない・#root の聞き手が見える | keepInput.entry.test.ts:115 | 合う（前の照合で言われた、準備が先に読みこむ部品のすり抜けは直った。わざと壊して落ちることは まだ） | 別の担当（657e69d を読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：いちばん先 /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：見張りが、うしろに足された /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：落とす見張りが、前に移った /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：新しい見張りが、前に足された /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：直に付けた聞き手が前にある /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：ほかの文が前にある /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：ない /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：コメントだけ /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：2 回 /N3 | 書いた例を検1 に通す（いちばん先・うしろに足されたは通り、ほかは落ちる） | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
-| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：今の main.tsx の順番を入れかえる（落とす見張りを前へ）と落ちる /N3 | main.tsx の写しで順番を入れかえる → 検1 が false | keepInput.entry.test.ts:45 | 合う | 別の担当（読んだ） |
+| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：%s /N3 | 書いた main.tsx の例 9 つ（いちばん先／見張りが、うしろに足された／落とす見張りが、前に移った／新しい見張りが、前に足された／直に付けた聞き手が前にある／ほかの文が前にある／ない／コメントだけ／2 回） → 検1 に通す → 初めの 2 つは通り、ほかの 7 つは落ちる | keepInput.entry.test.ts:41 | 合う | 別の担当（読んだ） |
+| 残10 | web/src/keepInput.entry.test.ts › 検査の検査：今の main.tsx の順番を入れかえる（落とす見張りを前へ）と落ちる /N3 | main.tsx の写しで順番を入れかえる → 検1 に通す → 落ちる（false） | keepInput.entry.test.ts:45 | 合う | 別の担当（読んだ） |
 | 残11 | web/src/keepInput.entry.test.ts › 検査の検査：読みこまれた時に window で input を聞く部品があると、名前を出して落ちる /N4 | listensOnImport を import → installKeepInput → 問題 2 つ（名前つき） | keepInput.entry.test.ts:135 | 合う | 別の担当（読んだ） |
 | 残11 | web/src/keepInput.entry.test.ts › 検査の検査：テストの準備が先に読みこんだ部品の聞き手も、控えに入る /N4 | 部品を 1 回読みこむ → 読みこみ直す形にする → もう一度読みこむ → window の input が控えに入る | keepInput.entry.test.ts:128 | 合う | 別の担当（657e69d を読んだ） |
 | 残12 | web/src/lib/keepInput.test.ts › 2 回つけても、写しは 1 つだけ /N5 | もう 1 回付ける → 入れる → 合図 2・onChange 1 | keepInput.test.ts:154 | 合う | 別の担当（読んだ） |
@@ -622,7 +614,7 @@
 | 残13 | web/src/lib/keepInput.test.ts › 写しを送る呼び出しが例外を出しても、印は戻り、次の入力でも写しを送る /N8 | 写しを送る呼び出しだけを例外にする → 入れる → 戻す → もう 1 回入れる → 2 が欄と onChange に届く | keepInput.test.ts:119 | 合う（finally をやめて落ちることは まだ） | 別の担当（657e69d を読んだ） |
 | N10 | web/src/lib/keepInput.test.ts › 写しの処理の中で、別の欄の input が出ても、その分の写しは送らない /N10 | 写しを受けた処理で別の欄の input を出す → その欄の聞き手が受けるのは 1 回 | keepInput.test.ts:91 | 合う（前の照合の「名前とマスが合わない」は直った。壊して落ちることは まだ） | 別の担当（657e69d を読んだ） |
 | 残14 | web/src/keepInput.composer.test.tsx › もとの合図が続いても、エラーは出ず、処理は 1 回 /N9 | 入れると欄が消える小さい部品 → 入れる → onChange 1・console.error なし | keepInput.composer.test.tsx:706 | 合う | 別の担当（読んだ） |
-| 残15 | web/src/keepInput.composer.test.tsx › 画面を開いて欄が出た直後に入れた文も残る /N14 | 開く → 欄が出たらすぐ、割りこみつきで入れる → 欄・React・書きかけ | keepInput.composer.test.tsx:83 | 合う | 別の担当（読んだ） |
+| 残15 | web/src/keepInput.composer.test.tsx › 画面を開いて欄が出た直後に入れた文も残る /N14 | 画面を開く → 欄が出たらすぐ、割りこみを仕掛けてキーなしで入れる → 返事が着く → 欄・React・書きかけに残る | keepInput.composer.test.tsx:83 | 合う | 別の担当（読んだ） |
 | 残16 | web/src/keepInput.composer.test.tsx › 返事の割りこみと同時に入れた文は、欄・React・書きかけに残る /W1/K1 | 開く → 割りこみ（読み直しも頼む）→ キーなしで入れる → 3 つ同じ | keepInput.composer.test.tsx:73 | 合う | 別の担当（読んだ） |
 | 残17 | web/src/keepInput.search.test.tsx › 返事の割りこみと同時に会話を選ぶと、選びが残り、同じ値で探す /W1/K2 | 検索を開く → 割りこみ → 会話を選ぶ → 「探す」→ 頼みの conversation が同じ | keepInput.search.test.tsx:40 | 合う | 別の担当（読んだ） |
 | 残18 | web/src/keepInput.radio.test.tsx › チャンネルの種類：押しの途中の描き直しで、プライベートが戻らない /W1/K3 | 設定を開く → click の行きの段で書き戻し＋読み直し → プライベートを押す → 残る | keepInput.radio.test.tsx:36 | 合う | 別の担当（読んだ） |
@@ -637,7 +629,7 @@
 | 残28 | web/src/keepInput.composer.test.tsx › 全部消すのと返事が重なると、空が React と書きかけに届く /L1 | 入れる → 割りこみ → 空にする → 3 つ空 | keepInput.composer.test.tsx:153 | 合う | 別の担当（読んだ） |
 | 残29 | web/src/keepInput.composer.test.tsx › 同じ文に置き換えても、書きかけを書き直さない（処理は増えない） /L2 | 入れる → setItem を見張る → 割りこみ → 同じ文 → 書きかけの書きこみ 0 | keepInput.composer.test.tsx:163 | 合う | 別の担当（読んだ） |
 | 残30 | web/src/keepInput.composer.test.tsx › 5 万字を一度に入れても、書きかけを書くのは 1 回 /L3 | 割りこみ → 5 万字 → 書きこみ 1 → 3 つ同じ | keepInput.composer.test.tsx:176 | 合う | 別の担当（読んだ） |
-| 残31 | web/src/keepInput.composer.test.tsx › 絵文字・前後の空白・改行の文は、そのまま残る /L4 | 割りこみ → その文を入れる → 3 つ同じ | keepInput.composer.test.tsx:188 | 合う | 別の担当（読んだ） |
+| 残31 | web/src/keepInput.composer.test.tsx › 絵文字・前後の空白・改行の文は、そのまま残る /L4 | 欄を開く → 割りこみを仕掛けて、その文をキーなしで入れる → 返事が着く → 欄・React・書きかけがそのまま | keepInput.composer.test.tsx:188 | 合う | 別の担当（読んだ） |
 | 残32 | web/src/keepInput.composer.test.tsx › 文の途中に入れると残り、カーソルは入れた字の後ろ /L5 | 入れる → 割りこみ → カーソルを 1 → **キーで X**（条件は「キーなし」）→ 文とカーソル | keepInput.composer.test.tsx:198 | 合う（注：jsdom ではどちらも同じ input。条件の文との違いは記録する） | 別の担当（読んだ） |
 | 残33 | web/src/keepInput.composer.test.tsx › 返事の割りこみと一緒に 50 回続けて入れても、50 回とも残る /L6 | 割りこみ → 50 回入れる（毎回欄を見る）→ 割りこみ 50・3 つ同じ | keepInput.composer.test.tsx:212 | 合う | 別の担当（読んだ） |
 | 残34 | web/src/keepInput.composer.test.tsx › 打ったあと読み込み直すと、入れた文が出る /S2 | 割りこみ → 入れる → 読み込み直し → 同じ文 | keepInput.composer.test.tsx:341 | 合う | 別の担当（読んだ） |
@@ -679,8 +671,7 @@
 | 残64 | web/src/keepInput.composer.test.tsx › 入れた文のあと返事が着き、絵文字を入れると、前の文と絵文字が出る /G4 | 割りこみ → 入れる → 絵文字の窓 → 絵文字 → 前の文＋絵文字 | keepInput.composer.test.tsx:314 | 合う | 別の担当（読んだ） |
 | 残65 | web/src/keepInput.search.test.tsx › 探す言葉を書き換えて探さずに「戻る」と、前の場所の条件が出る /G5 | 会議 → 資料へ → 割りこみ → 打ちかけ（入ったことを見る）→「戻る」→ 会議 | keepInput.search.test.tsx:90 | 合う | 別の担当（657e69d を読んだ） |
 | 残66 | web/src/keepInput.composer.test.tsx › 断りの理由が出ている間に入れても、理由の片づけの処理で文は変わらない /G9 | 送る →「ログインが切れていた」の理由 → 次の文を入れる → 確かめ直しの返事 → 理由が覚えと画面から消える → 次の文のまま | keepInput.composer.test.tsx:441 | 合う | 別の担当（657e69d を読んだ） |
-| 残68 | web/src/keepInput.composer.test.tsx › タブの覚えに書けなくても（全部書けない）、欄と React に残り、注意が出る。読み込み直すと消える /L7 | 覚えに書けない形にする → 割りこみ → 入れる → 欄・React・注意 → 読み込み直し → 空 | keepInput.composer.test.tsx:391 | 合う | 別の担当（読んだ） |
-| 残68 | web/src/keepInput.composer.test.tsx › タブの覚えに書けなくても（いっぱいに近い）、欄と React に残り、注意が出る。読み込み直すと消える /L7 | 覚えに書けない形にする → 割りこみ → 入れる → 欄・React・注意 → 読み込み直し → 空 | keepInput.composer.test.tsx:391 | 合う | 別の担当（読んだ） |
+| 残68 | web/src/keepInput.composer.test.tsx › タブの覚えに書けなくても（%s）、欄と React に残り、注意が出る。読み込み直すと消える /L7 | 2 通り（全部書けない／いっぱいに近い）：覚えに書けない形にする → 割りこみを仕掛けてキーなしで入れる → 返事が着く → 欄・React に残り、注意が出る → 読み込み直す → 空 | keepInput.composer.test.tsx:388-406 | 合う | 別の担当（読んだ） |
 | 残69 | （自動テストはない。ブラウザーの試し） | 組み立てた製品・WebKit → 読み直しを流す → キーなしの挿入・送った直後の次の文 → 数を出す | 試しの写しで動かした（99 回・60 回で 0。台本はリポジトリに入れていない） | 合う（作った担当の記録を読んだ） | 別の担当（読んだ） |
 | 残70 | web/src/keepInput.pages.test.tsx › ✕ で消すのと返事が重なっても、欄は空で、候補は絞られていない並びに戻る /M3/K1 | 窓 → 割りこみ → ねこ（絞られる）→ 空の input（✕ のまね）→ 窓に戻る → 欄は空・候補は全部 | keepInput.pages.test.tsx:215 | 合う（注：一覧の「候補も空のまま」は「絞られていない並び」と直す） | 別の担当（読んだ） |
 | 残72 | web/src/keepInput.composer.test.tsx › 本物のキーで打っても、返事を流しながら全部残る /M1/K1 | 割りこみ → 11 字をキーで打つ → 割りこみ 11・3 つ同じ | keepInput.composer.test.tsx:227 | 合う | 別の担当（読んだ） |
@@ -689,21 +680,21 @@
 | 残75 | web/src/keepInput.composer.test.tsx › 貼り付けは 1 回だけ入り、切り取りも残る /M4/K1 | 割りこみ → 貼り付け → 1 回だけ → 2 字を切り取り → 残り | keepInput.composer.test.tsx:237 | 合う | 別の担当（読んだ） |
 | 残76 | web/src/keepInput.composer.test.tsx › 外から文を落として返事が重なっても残る /M5/K1 | 前の文 → 割りこみ → dragOver・drop → insertFromDrop → 同じ欄の中の引いて移す（deleteByDrag → insertFromDrop）→ 欄・React・書きかけ | keepInput.composer.test.tsx:252 | 合う（まね） | 別の担当（657e69d を読んだ） |
 | 残77 | web/src/keepInput.composer.test.tsx › 拡張が、上へ伝わらない input だけを出しても、React と書きかけに届く /M7/K1 | 割りこみ → 値を直に書く → bubbles なしの input → 3 つ同じ | keepInput.composer.test.tsx:273 | 合う | 別の担当（読んだ） |
-| 残77 | web/src/lib/keepInput.test.ts › 上へ伝わらない input でも、写しは伝わるので React に届く /M7/K1 | 小さい画面で同じ形（本当に描き直す） | keepInput.test.ts:172 | 合う | 別の担当（読んだ） |
+| 残77 | web/src/lib/keepInput.test.ts › 上へ伝わらない input でも、写しは伝わるので React に届く /M7/K1 | 小さい画面（本当に描き直す）の欄に、台本で値を入れる → 上へ伝わらない input を出す → 欄の値が残り、onChange に届く | keepInput.test.ts:172 | 合う | 別の担当（読んだ） |
 | 残78 | web/src/lib/keepInput.test.ts › 拡張が選ぶ欄に input を出すと、写しの change で React に届く /M7/K2 | select の値を書く → input だけ → onChange が b | keepInput.test.ts:178 | 合う | 別の担当（読んだ） |
 | 残79 | web/src/keepInput.composer.test.tsx › 元に戻す（Ctrl+Z）で戻った文も、React と書きかけに届く /M8/K1 | 打つ → 割りこみ → historyUndo の input → 3 つ同じ | keepInput.composer.test.tsx:283 | 合う（まね） | 別の担当（読んだ） |
 | 残80 | web/src/keepInput.composer.test.tsx › 絵文字を入れるのは画面のコードで、写しは動かず、書きかけを書くのは 1 回 /M9/K1 | 入れる → 絵文字 → input 0・書きこみ 1 | keepInput.composer.test.tsx:294 | 合う | 別の担当（読んだ） |
 | 残81 | web/src/keepInput.search.test.tsx › 選んだあと別の条件で開き直すと、条件どおりの選びが出る /M9/K2 | 会話を選ぶ → 別の条件で開く → 条件どおり | keepInput.search.test.tsx:78 | 合う | 別の担当（読んだ） |
-| 残85 | web/src/keepInput.radio.test.tsx › 肌の色：コピーの知らせを消す描き直しが押しに重なっても、押した色が残る /W5/K3 | jsdom のまね（残24 と同じ）。ブラウザーの試しは WebKit だけ 21 回・25 回で 0（台本はリポジトリに入れていない） | keepInput.radio.test.tsx:47 | まだ（条件は 3 ブラウザー。Chromium・Firefox は流していない） | 別の担当（657e69d を読んだ） |
-| 残87 | （PR の CI で全テスト） | — | — | まだ | 別の担当（657e69d を読んだ） |
-| 3 ブラウザーの本番 | （作る順番 5） | 組み立てた製品の画面を WebKit・Chromium・Firefox で 1 つずつ | — | まだ | 別の担当（657e69d を読んだ） |
+| 残85 | web/src/keepInput.radio.test.tsx › 肌の色：コピーの知らせを消す描き直しが押しに重なっても、押した色が残る /W5/K3 | jsdom のまね（残24 と同じ）：絵文字の窓を開く → 描き直しを割りこませながら、肌の色を順番を変えて 6 回押す → 毎回、押した色が残る | keepInput.radio.test.tsx:47。3 ブラウザーの本番（GitHub の Linux のブラウザー・2026-12-31。台本はリポジトリに入れていない）：直しありは Chromium 311 回・Firefox 603 回と 116 回・WebKit 223 回で戻り 0。直しを外すと Chromium 305 回中 2 回・Firefox 544 回中 18 回戻った | 合う（テストはまね。3 ブラウザーの戻り 0 は流した担当の記録） | 別の担当（読んだ） |
+| 残87 | web/src/test/keepInput.setup.test.tsx › テストの準備が keepInput を付けている：欄の合図には写しが 1 つ足される | 準備（setup.ts）が installKeepInput() を呼ぶ → 欄に input を出すと写しが 1 つ足される（このテスト） → 直しを入れた枝で PR を出すと、CI が画面のテストを 3 つの組に分け、この準備で全部流す → 1 つでも落ちれば「web（React）」が赤になる | test/keepInput.setup.test.tsx:6、test/setup.ts:45、web/vite.config.ts:56、.github/workflows/ci.yml:158-213 | 合う（条件と、準備・CI の形。全テストの結果は、PR の CI が出るまで出ていない） | 別の担当（読んだ） |
+| 3 ブラウザーの本番 | （自動テストはない。ブラウザーの試し。作る順番 5） | 組み立てた製品の画面を WebKit・Chromium・Firefox で開く → 返事を流しながら打った字を入れる → 消えた数を数える | 直しありは 3 つとも消えた 0。WebKit で直しを外すと 187 回中 3 回消え、98 回中 6 回くずれた（GitHub の Linux のブラウザー・2026-12-31。台本はリポジトリに入れていない） | 合う（流した担当の記録） | 別の担当（記録を受け取った。自分では流していない） |
 | 残88 | web/src/keepInput.pages.test.tsx › 返事を待つ間の伏せ字の欄には打てず、失敗の返事で空になる（消える字はない） /G11 | 送る（待たせる）→ readOnly → 打とうとする（input 0）→ 失敗 → 伏せ字は空・ID は残る | keepInput.pages.test.tsx:130 | 合う | 別の担当（読んだ） |
 | 残89 | web/src/keepInput.pages.test.tsx › 作れた返事を待つ間の名前の欄には打てず、返事で空になる（消える字はない） /G12 | 打つ →「作る」（待たせる）→ readOnly → 打とうとする（input 0）→ 成功 → 作れた会話へ移る → 設定を開き直す → 名前の欄は空 | keepInput.pages.test.tsx:59 | 合う | 別の担当（657e69d を読んだ） |
 | 残90 | web/src/keepInput.search.test.tsx › 一覧の列の探す欄に入れて Enter：入れた言葉で探し、欄は空になる /G13 | 割りこみ → 入れる → Enter → 頼みの q・欄は空・input 0 | keepInput.search.test.tsx:103 | 合う | 別の担当（読んだ） |
 | 残92 | web/src/keepInput.pages.test.tsx › 表示名を入れるのと同時に 401 の返事が着いても、ログインし直すと欄に戻る /P7 | プロフィール → 割りこみで 401 → 名前を入れる → ログインの画面 → ログインし直す → 欄に戻る | keepInput.pages.test.tsx:195 | 合う | 別の担当（読んだ） |
-| 残93 | web/src/keepInput.random.test.tsx › 打った文は消えず、書きかけと同じ（100 通り） /J1 /J2 /J3 /J4 /J5 /J6 | 打つ・変換・送る・返事 6 種・読み直し・親が消える・読み込み直し・ログイン切れ・線の知らせ・ほかのタブのログアウトを混ぜる → 1 手ごとに V1・入力ごとに V2 | keepInput.random.test.tsx:298 | 合う（前の照合で足りなかった J5 の出来事は入った） | 別の担当（657e69d を読んだ） |
+| 残93 | web/src/keepInput.random.test.tsx › 打った文は消えず、書きかけと同じ（${SEEDS} 通り） /J1 /J2 /J3 /J4 /J5 /J6 | ふだんは 100 通り：打つ・変換・送る・返事 6 種・読み直し・親が消える・読み込み直し・ログイン切れ・線の知らせ・ほかのタブのログアウトを混ぜる → 1 手ごとに V1・入力ごとに V2 | keepInput.random.test.tsx:298 | 合う（前の照合で足りなかった J5 の出来事は入った） | 別の担当（657e69d を読んだ） |
 | 残93 | web/src/keepInput.random.test.tsx › 道具が効くかの確かめ：keepInput を外すと、打った字が消えて落ちる | keepInput を外す → 種 1 → 落ちる | keepInput.random.test.tsx:312 | 合う（外すと V2「書きこみ 0」が先に落ちるので、V1 が効く証拠ではない） | 別の担当（読んだ） |
-| 残93 | （上の 1 本目を KEEP_SEEDS=600 で） | 600 通り流して落ち 0 | 出来事を足す前の版では 600 通り合格。今の版は 100 通りまで | まだ | 別の担当（657e69d を読んだ） |
+| 残93 | web/src/keepInput.random.test.tsx › 打った文は消えず、書きかけと同じ（${SEEDS} 通り） /J1 /J2 /J3 /J4 /J5 /J6 | 上と同じテストを KEEP_SEEDS=600 で流す → 1 手ごとに V1・V2 を見る → 落ち 0 | keepInput.random.test.tsx:21、298。今の版で 600 通り流して落ち 0（GitHub・2026-12-31） | 合う（600 通りの結果は流した担当の記録） | 別の担当（読んだ） |
 | G14 | web/src/keepInput.composer.test.tsx › 直している間にメッセージが消されると、直していた文は知らせの枠に入って残る /G14 | 編集 → 打つのと同時に「消された」知らせ → 編集の欄がなくなる → 「書いていた文」の枠と覚えに打った文 | keepInput.composer.test.tsx:668 | 合う | 別の担当（657e69d を読んだ） |
 
 - テストの版は 657e69d。判定はテストの操作と expect を読んで比べた（照合では流していない）。証拠の行番号はテストのファイルの行（`src/` より下の名前は `web/src/` のファイル）。
@@ -729,7 +720,7 @@
 | 段3 | 段 3：全マス | 動かすマス 139 と、表 4 の 48（コードの場所 → 場面の表も） | 動かした／読んだ |
 | 段4 | 段 4：本当に起きるか・起きないか | 別の担当 1 人。136 マスと表 4 の 48 マス。合う 124・ちがう 8・言い切れない 4（残1・残2・残82・残7。表 4 は 46・1・1 で、1 はあとで「起きない」と確かめた） | 動かした／読んだ |
 | 段5 | 段 5：続けて起きる順番 | J1〜J7 の 7 つを時系列でたどった。破れる順番は 0 | 読んだ |
-| 段6 | 段 6：直したあとの見直し | 予測を 2 つ書いた。見直しはコードのあと | まだ（残93） |
+| 段6 | 段 6：直したあとの見直し | 予測を 2 つ書いた。作ったあとに見直し、2 つとも起きなかった（順番を混ぜる 600 通り落ち 0・準備を変えた影響の画面のテスト 998 本合格） | 動かした／読んだ |
 
 ## 確かめた記録
 （一覧を書いた時の記録）

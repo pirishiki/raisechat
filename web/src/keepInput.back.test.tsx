@@ -77,3 +77,24 @@ describe('「戻る」の失敗と重なる', () => {
     expect(((await screen.findByRole('radio', { name: /^プライベート/ })) as HTMLInputElement).checked).toBe(true)
   })
 })
+
+// 本物のブラウザーの一時保存（bfcache）は、同じ画面が止まって、そのまま戻る。jsdom ではできないので、
+// 出る・戻るの合図（pagehide・pageshow の persisted）だけをまねる。本物は、GitHub の Chromium で確かめた（台本はリポジトリに入れていない）。
+describe('一時保存の画面に戻ったあと（jsdom のまね）', () => {
+  it('ほかのページから戻った合図のあと、キーなしで入れた文は、返事が重なっても残る /N6', async () => {
+    const { b } = await open('/w/3/c/9', false)
+    const box = (await screen.findByRole('textbox', { name: 'メッセージ' })) as HTMLTextAreaElement
+    act(() => void window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+    act(() => void window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await quiet(b)
+    // 同じ画面が続いている（作り直されていない）。
+    expect(box.isConnected).toBe(true)
+    const cut = interruptInput(() => window.dispatchEvent(new Event('focus')))
+    fireEvent.input(box, { target: { value: '戻ったあとの文' } })
+    await quiet(b)
+    cut.stop()
+    expect(cut.count()).toBe(1)
+    expect(box.value).toBe('戻ったあとの文')
+    expect(readMessageDraft(1, 9).body).toBe('戻ったあとの文')
+  })
+})
