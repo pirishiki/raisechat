@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { Link } from 'react-router'
 import { isComposingKey } from '../lib/composing.ts'
 import { firstChar } from '../lib/firstChar.ts'
+import { holdFocus } from '../lib/holdFocus.ts'
 import { loadFailureMessage } from '../lib/messages.ts'
 import { countLabel, useUnread } from '../unread/context.ts'
 import { otherWorkspaceSummary, summarySuffix } from './badges.ts'
@@ -137,6 +138,8 @@ export function WorkspaceSwitcher({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-label={label}
+        // 開く前から置く：閉じている時に押して開いたあとの Esc も、ボタンに届くように（4.3）。
+        onMouseDown={(event) => holdFocus(event, event.currentTarget)}
         onClick={() => {
           if (open) {
             close(true)
@@ -156,7 +159,8 @@ export function WorkspaceSwitcher({
         )}
       </button>
       {open && (
-        <div id={menuId} className="ws-switcher-menu">
+        // 行や余白を押した時に、一覧の箱がフォーカスを取る（取らないと、Safari では外の見出しへ移り、押し終わる前に一覧が閉じる）。
+        <div id={menuId} className="ws-switcher-menu" tabIndex={-1}>
           {state.status === 'loading' && (
             <p role="status" className="sub">
               読み込んでいます…
