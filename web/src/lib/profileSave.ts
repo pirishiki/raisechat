@@ -719,7 +719,7 @@ class ProfileSaveStore {
 
 // 「まだ確かめられません」を見せたあとで「入っていない」と分かった：その文を答えに替えるだけで、上の枠には出さない（G7）。
 function replacesWait(item: Item): boolean {
-  // ほかのページがもう欄に当てた結果（applied）は、S-08 には渡さない。文を替える画面がないので、上の枠に出す（E30）。
+  // ほかのページがもう欄に当てた結果（applied）は、S-08 には渡さない（view.sent が空）。だから、上の枠に出す（E30）。
   return item.told && !item.applied && item.outcome?.kind === 'notSaved'
 }
 

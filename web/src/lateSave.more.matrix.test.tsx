@@ -381,6 +381,7 @@ describe('しまわれたページが戻る（E30）：古い値の画面に、�
     sessionStorage.setItem(KEEP, JSON.stringify({ ...kept(), outcome: { kind: 'refused', reason: '入力を確かめてください' } }))
     await pageShow()
     const refused = [`${X.F_FAILED}入力を確かめてください`]
+    expect(old).toBeDefined()
     expect(frame()).toEqual(refused)
     if (r === 'real') old?.done(json(200, { answer: 'saved', profile: o.s.profileOf(1) }))
     else old?.fail()
@@ -412,9 +413,11 @@ describe('しまわれたページが戻る（E30）：古い値の画面に、�
     expect(look().文).toEqual([X.CHECKING])
     await answer()
     expect([frame(), look().文]).toEqual([[X.F_NETWORK], []])
-    // S-08 を離れても、閉じるまで残る。
+    // S-08 を離れても、閉じるまで残る。閉じたら、覚えごと消える。
     await goTo(OUT)
-    expect(frame()).toEqual([X.F_NETWORK])
+    expect([frame(), kept()?.outcome?.kind]).toEqual([[X.F_NETWORK], 'notSaved'])
+    await press(screen.getByRole('button', { name: /閉じる/ }))
+    expect([frame(), sessionStorage.getItem(KEEP)]).toEqual([[], null])
   })
   it('E30 同じ「入っていない」を、S-08 のないページに戻って、読みに失敗している間に S-08 を開く：上の枠に出す', async () => {
     const o = await open()
