@@ -503,6 +503,17 @@ describe('表サ n3：移っている途中', () => {
     await press(goButton()); await refuse(); act(() => refused()); await wait(); nav.traverseTo = real
     stillAsking(); await press(stayButton()); await type(NAME); await wait(); stayed(); await goBack(o); left([T.TOO_LARGE])
   })
+  it('m25/n3 行き先の 1 件がもうない：待つ間に変えた欄がなくなっていても、「移る」は取りやめず「/」へ移る', async () => {
+    const o = await open(); const x = await pick(o.s); await ask(o)
+    const nav = window.navigation as unknown as { traverseTo: (k: string) => unknown }
+    const real = nav.traverseTo.bind(window.navigation)
+    let notFound = () => {}
+    nav.traverseTo = () => { const f = new Promise((_r, no) => { notFound = () => no(new DOMException('x', 'InvalidStateError')) }); f.catch(() => {}); return { committed: f, finished: f } }
+    await press(goButton()); await fail(o, x); expect(here()).toBe(ME)
+    act(() => notFound()); nav.traverseTo = real; await quiet(o.b)
+    // 「/」は、開くと、入っているワークスペースの会話へ自分で移る。
+    expect(here()).toBe('/w/3/c/7'); expect(inFrame()).toEqual([T.UP_SERVER])
+  })
   it('m26/n3 「閉じる」：そのまま移る。閉じた文は枠に出ない', async () => {
     const o = await open(); await type('新'); await go(o); await refuse(); await press(closeButtons()[0] as HTMLElement); await land(o); left()
   })
@@ -572,6 +583,11 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
   it('s14 確かめを待つ間に、次の送りも失敗：古い確かめの「ない」でも、文が出る（見本だけが黙って戻らない）', async () => {
     const o = await open(); const check = hold(o, checkOf(await finish(o, await pick(o.s)))); await fail(o, await pick(o.s)); await fail(o, await pick(o.s))
     expect(check.waiting).toHaveLength(2); await check.reply(gone(), 0); expect(notices()).toEqual([T.UNAVAILABLE])
+  })
+  it('s14 送りの失敗と断りが並んでいる時に「ない」：失敗の文だけが、その場で替わる。その「閉じる」にあるフォーカスは動かない', async () => {
+    const o = await open(); const check = hold(o, checkOf(await finish(o, await pick(o.s)))); await fail(o, await pick(o.s)); await refuse()
+    expect(notices()).toEqual([T.UP_SERVER, T.TOO_LARGE]); const close = closeButtons()[0] as HTMLElement; act(() => close.focus())
+    await check.reply(gone()); expect(notices()).toEqual([T.UNAVAILABLE, T.TOO_LARGE]); expect(closeButtons()[0]).toBe(close); expect(document.activeElement).toBe(close)
   })
   it('s16 断り → 閉じずに移る → 戻る：枠に 1 回。戻ると画像の下に戻り、枠にはない', async () => {
     const o = await open(); await refuse(); await goBack(o); left([T.TOO_LARGE]); expect(frame().split(PLACE)).toHaveLength(2)
