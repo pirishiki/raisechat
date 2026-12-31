@@ -7,6 +7,7 @@ import {
 import { loadFailureMessage } from './lib/messages.ts'
 import { json, pending, returnToTab } from './test/helpers.tsx'
 import { connect, openDmDialog, push, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
+import { chooseFile, imageFile } from './test/profileWorld.tsx'
 
 // 頼んだことの失敗の赤い文（L-191）の、組み合わせのテスト。表は docs/matrix-failure-list.md の段 3。
 // 名前の終わりの /L1/H1 が表 2（場所 × なくなり方）、/O1/R1 が表 3（2 つの相手 × 届き方）のマス。1 マス 1 本。
@@ -95,6 +96,20 @@ async function logoutSpot(): Promise<Spot> {
   connect()
   s.on('POST /api/logout', () => failWith(REASON_A))
   return { s, place: '', text: `ログアウトできませんでした。${REASON_A}`, fail: async () => { await s.user.click(await screen.findByRole('button', { name: 'ログアウト' })) } }
+}
+// プロフィール画像の断り（送る前に、画面が断る）。
+async function avatarSpot(): Promise<Spot> {
+  const s = open('/me', { handlers: { 'GET /api/me/profile': () => json(200, { id: 1, login_id: 'taro', display_name: '山田 太郎', avatar_url: null, status_emoji: '', status_text: '', version: 1 }) } })
+  connect()
+  const reason = '画像が大きすぎます（5MB まで）。'
+  return {
+    s, place: 'プロフィール画像：', text: reason,
+    fail: async () => {
+      await screen.findByRole('button', { name: '画像を選ぶ' })
+      act(() => chooseFile(imageFile('big.png', 'image/png', 6 * 1024 * 1024)))
+      await screen.findByText(reason)
+    },
+  }
 }
 
 type Row = [id: string, name: string, make: () => Promise<Spot>, how: Partial<Record<'H1' | 'H2' | 'H3' | 'H4', [How, (typeof STAYS)?, (() => Promise<Spot>)?]>>]
@@ -584,6 +599,7 @@ const CLOSES: CloseRow[] = [
   ['pages/InvitePage.tsx:{`join:${token}`}', '招待から参加', op('招待から参加', '', ''), button('参加する'), '「参加する」'],
   ['pages/MePage.tsx:"leave-workspace:"', 'ワークスペースをやめる', op('ワークスペースをやめる', '', ''), () => screen.getByRole('heading', { name: 'ワークスペースをやめる' }), '「ワークスペースをやめる」の見出し'],
   ['pages/NewWorkspacePage.tsx:"create-workspace:"', 'ワークスペースを作る', op('ワークスペースを作る', '', ''), button('作る'), '「作る」'],
+  ['pages/ProfileSection.tsx:{AVATAR_FAILURE_KEYS}', 'プロフィール画像', avatarSpot, button('画像を選ぶ'), '「画像を選ぶ」'],
   ['pages/WorkspacePage.tsx:{`leave:${conversation.id}`}', 'チャンネルから抜ける', op('チャンネルから抜ける', '', ''), () => screen.getByRole('heading', { level: 2, name: /random/ }), '会話の見出し'],
   ['pages/WorkspaceSettingsPage.tsx:{`invite-revoke:${workspaceId}:`}', 'リンクを無効に', op('招待リンクを無効にする', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
   ['pages/WorkspaceSettingsPage.tsx:{`invite-create:${workspaceId}`}', 'リンクを作る', op('招待リンクを作る', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
