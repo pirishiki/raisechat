@@ -241,6 +241,7 @@ button.secondary {
   padding: 12px 0;
   background: var(--bg);
   border-right: 1px solid var(--line);
+  position: relative;
   overflow-y: auto;
 }
 
@@ -309,6 +310,7 @@ button.secondary {
 .ws-channels {
   flex: 1;
   padding: 12px 8px;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -511,6 +513,7 @@ button.secondary {
   flex: 1;
   display: flex;
   flex-direction: column-reverse;
+  position: relative;
   overflow-y: auto;
   overflow-anchor: none;
 }
@@ -961,8 +964,12 @@ button.secondary {
   white-space: pre-wrap;
 }
 
-/* 目には見せず、読み上げにだけ伝える文。 */
+/* 目には見せず、読み上げにだけ伝える文。画面の長さ・スクロールの量・押せる所を変えない（L-221）。
+   余白は、p などに余白を付けるどの決まりにも負けないように !important。
+   縦に送る枠（overflow-y: auto など）には、同じ決まりに position を必ず書く：書かないと、中のこの文が枠の外へ抜けて、
+   画面が何もない所まで伸びる（test/scrollFrameCss.test.ts が見張る）。横だけに送る枠には書かない（隣の行のリンクの押せる所を取るため）。 */
 .visually-hidden {
+  margin: -1px !important;
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1477,6 +1484,7 @@ button.secondary {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -1980,6 +1988,7 @@ button.danger {
   flex-direction: column;
   gap: 8px;
   max-height: calc(var(--app-height, 100vh) * 0.3);
+  position: relative;
   overflow-y: auto;
   padding: 8px 16px;
 }
@@ -2130,6 +2139,7 @@ button.danger-text {
   width: 100%;
   max-width: 480px;
   max-height: 100%;
+  position: relative;
   overflow-y: auto;
   padding: 16px;
   background: var(--panel);
@@ -2344,6 +2354,7 @@ button.danger-text {
   .ws-list {
     flex: 1 1 auto;
     border-right: none;
+    position: relative;
     overflow-y: auto;
   }
 
@@ -2395,6 +2406,13 @@ button.danger-text {
   border-top: 1px solid var(--line);
 }
 
+/* スマホの幅の一覧は、画面ごとスクロールする。上限を残すと、はみ出した DM の行が、下の自分の名前・ログアウトに重なる（L-221）。 */
+@media (max-width: 767px) {
+  .ws-channels.ws-dms {
+    max-height: none;
+  }
+}
+
 /* 「+」はボタン（チャンネルの「+」はリンク）。ボタンの既定の枠・背景を消して、同じ見た目にする。 */
 .ws-dms button.ws-channel-add {
   background: transparent;
@@ -2426,6 +2444,13 @@ button.danger-text {
   background: transparent;
   font-weight: 700;
   text-align: left;
+}
+
+/* スマホの幅では、すぐ下の本文のリンクが、押せる所を上へ広げて名前に重なる。見えている名前を押したら、名前が受ける（L-221）。 */
+@media (max-width: 767px) {
+  .msg-meta button.msg-name-button {
+    position: relative;
+  }
 }
 
 .msg-meta button.msg-name-button:hover,
@@ -2657,6 +2682,11 @@ button.danger-text {
   border-radius: 8px 8px 0 0;
 }
 
+/* 広い形は、見えている高さ（キーボードを除いた高さ）をこえない。置き場所は emoji/EmojiPicker.tsx の placeNear（上下に 4px ずつ空ける）。 */
+.emoji-picker:not(.emoji-picker-narrow) {
+  max-height: calc(var(--app-height, 100%) - 8px);
+}
+
 .emoji-search {
   padding: 6px 8px;
   background: var(--bg);
@@ -2667,6 +2697,7 @@ button.danger-text {
 .emoji-grid {
   flex: 1;
   min-height: 0;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -3095,6 +3126,7 @@ button.danger-text {
 .search-results {
   flex: 1;
   min-height: 0;
+  position: relative;
   overflow-y: auto;
   padding: 0 16px 16px;
 }
@@ -3455,6 +3487,7 @@ mark.search-hit {
   max-width: calc(100vw - 16px);
   box-sizing: border-box;
   max-height: var(--available-height);
+  position: relative;
   overflow-y: auto;
   padding: 4px 0;
   background: var(--panel);
@@ -3563,6 +3596,7 @@ mark.search-hit {
   box-sizing: border-box;
   max-height: min(var(--tall, 280px), var(--room, var(--tall, 280px)));
   margin: 0;
+  position: relative;
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
