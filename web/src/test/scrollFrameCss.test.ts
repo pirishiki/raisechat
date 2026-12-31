@@ -139,3 +139,19 @@ describe('検査の検査：わざと壊すと見つかる', () => {
     expect(undone(`${css}\n${extra}`)).toHaveLength(1)
   })
 })
+
+// 同じ PR で直した、置き場所の決まり。消した写しでは落ちる。
+const has = (text: string, sel: string, at: string[], prop: string, value: string) =>
+  rulesOf(text).some((r) => r.sel === sel && r.at.join() === at.join() && r.decls.some(([k, v]) => k === prop && v === value))
+
+const PLACES: [string, string, string[], string, string][] = [
+  ['スマホの幅の DM の一覧に、高さの上限がない（下の自分の名前・ログアウトに重ならない）', '.ws-channels.ws-dms', ['@media (max-width: 767px)'], 'max-height', 'none'],
+]
+
+describe.each(PLACES)('%s', (_, sel, at, prop, value) => {
+  it('決まりがある・消すと見つかる', () => {
+    expect(has(css, sel, at, prop, value)).toBe(true)
+    const broken = css.replaceAll(`${prop}: ${value};`, '')
+    expect(has(broken, sel, at, prop, value)).toBe(false)
+  })
+})

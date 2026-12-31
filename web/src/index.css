@@ -2326,6 +2326,13 @@ button.danger-text {
   border-top: 1px solid var(--line);
 }
 
+/* スマホの幅の一覧は、画面ごとスクロールする。上限を残すと、はみ出した DM の行が、下の自分の名前・ログアウトに重なる（L-221）。 */
+@media (max-width: 767px) {
+  .ws-channels.ws-dms {
+    max-height: none;
+  }
+}
+
 /* 「+」はボタン（チャンネルの「+」はリンク）。ボタンの既定の枠・背景を消して、同じ見た目にする。 */
 .ws-dms button.ws-channel-add {
   background: transparent;
