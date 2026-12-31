@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type FocusEvent,
   type KeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,10 +17,12 @@ import { moveVertical, type Section } from './pickerNav.ts'
 import { isComposingKey } from '../lib/composing.ts'
 import { readEmojiTone, readRecentEmojis, takeEmojiStamp, writeEmojiTone, type EmojiStamp, type EmojiTone } from '../lib/emojiMemory.ts'
 import { useCover } from '../lib/cover.ts'
+import { holdFocus } from '../lib/holdFocus.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useClosesOnOutside } from '../lib/outsidePress.ts'
 import { useOpenerHiddenRescue } from '../lib/useOpenerHiddenRescue.ts'
+import { visibleArea } from '../lib/viewportHeight.ts'
 
 // 絵文字を選ぶ部品（画面設計書の「小さい部品」の「絵文字を選ぶ部品」、要件定義書の Q-139）。
 //
@@ -42,23 +43,29 @@ const TONES: readonly EmojiTone[] = [0, 1, 2, 3, 4, 5]
 // スマホの幅かは、lib/narrow.ts の 1 つの決まりで見る。
 const isNarrow = isNarrowNow
 
-// 開いたボタンの近くの、画面からはみ出さない場所を決める。下に入らなければ上に出す。
+// 開いたボタンの近くの、見えている範囲（キーボードを除いた範囲）からはみ出さない場所を決める。下に入らなければ上に出す。
 // 開いたボタンが画面から消えた（大きさが 0）ときは null（今の場所のまま動かさない）。
 function placeNear(anchor: HTMLElement): CSSProperties | null {
+  const area = visibleArea()
   if (isNarrow()) {
     // スマホの幅は、画面の下に横いっぱい・高さは画面の半分（CSS の .emoji-picker-narrow）。
-    return {}
+    // キーボードが画面に重なる時は、その上に出す。1px 以下の差は、高さの端数なので動かさない。
+    // 高さの上限はいつも付ける：見ている場所が下の端までずれると、覆われた高さは 0 でも、見える範囲は狭い（横向き）。
+    const covered = document.documentElement.clientHeight - area.bottom
+    return { bottom: covered > 1 ? covered : 0, maxHeight: area.bottom - area.top - 2 * GAP_PX }
   }
   const rect = anchor.getBoundingClientRect()
   if (!anchor.isConnected || (rect.width === 0 && rect.height === 0)) {
     return null
   }
   const vw = window.innerWidth
-  const vh = window.innerHeight
+  // 低い画面では、CSS が窓を同じだけ縮める（.emoji-picker:not(.emoji-picker-narrow)）。
+  const height = Math.min(HEIGHT_PX, area.bottom - area.top - 2 * GAP_PX)
   const left = Math.max(GAP_PX, Math.min(rect.left, vw - WIDTH_PX - GAP_PX))
   const below = rect.bottom + GAP_PX
-  const top = below + HEIGHT_PX <= vh || rect.top - GAP_PX - HEIGHT_PX < 0 ? below : rect.top - GAP_PX - HEIGHT_PX
-  return { left, top: Math.max(GAP_PX, Math.min(top, vh - HEIGHT_PX - GAP_PX)) }
+  const above = rect.top - GAP_PX - height
+  const top = below + height <= area.bottom || above < area.top ? below : above
+  return { left, top: Math.max(area.top + GAP_PX, Math.min(top, area.bottom - height - GAP_PX)) }
 }
 
 type LoadState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: EmojiData }
@@ -203,8 +210,27 @@ export function EmojiPicker({
         setStyle(next)
       }
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    // 見えている高さが変わると、会話の並びは次の描画のあとに送りの位置を直し、開いたボタンが動く。
+    // そこで、すぐと、2 つあとの描画の、2 回決め直す。
+    let frame = 0
+    const onViewport = () => {
+      onResize()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(onResize)
+      })
+    }
+    const viewport = window.visualViewport
+    window.addEventListener('resize', onViewport)
+    // iPhone・iPad のキーボードは画面の上に重なり、window の resize は来ない。見えている高さと位置だけが変わる。
+    viewport?.addEventListener('resize', onViewport)
+    viewport?.addEventListener('scroll', onViewport)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('resize', onViewport)
+      viewport?.removeEventListener('resize', onViewport)
+      viewport?.removeEventListener('scroll', onViewport)
+    }
   }, [anchor])
 
   // 窓の外を押したら閉じる（共通の部品。lib/outsidePress.ts）。開いたボタンそのものは「中」に入れ、ボタンの側で閉じる
@@ -212,30 +238,42 @@ export function EmojiPicker({
   // 開いている間だけ描かれる：呼ぶ側は開いているときだけ描く（MessagePane の picker・emojiAnchor、ProfileSection の pickerAnchor）。
   useClosesOnOutside(true, () => [boxRef.current, anchor], () => onCloseRef.current('outside'))
 
-  // フォーカスが窓と開いたボタンの外へ出たら閉じる（Tab で外へ出た窓が、開いたまま重なって残らないように）。
-  // どこにもない（null）ときは、窓の中のボタンが消えただけ（探すたびに並びが変わる）なので、閉じない。
-  function handleBlur(e: FocusEvent<HTMLDivElement>) {
-    const next = e.relatedTarget
-    if (!(next instanceof Node)) {
-      return
-    }
-    if (boxRef.current?.contains(next) === true || anchor.contains(next)) {
-      return
-    }
-    onCloseRef.current('blur')
-  }
-
-  // 開いたボタンへ移ったあと、そこから外へ出たときも閉じる（窓の blur だけでは分からない）。
+  // 窓と開いたボタンのほかの物にフォーカスが入ったら閉じる（Tab で外へ出た窓が、開いたまま重なって残らないように）。
+  // 「出た時」でなく「入った時」を見る：画面の端から Tab で出ると、行き先が分からないまま出る（窓が残る）ため。
+  // どこにもない（body に落ちた）だけなら閉じない：窓の中のボタンが消えただけのことがある（探すたびに並びが変わる）。
+  // 閉じる・選ぶを知らせたあと（toldRef）と、窓がもう外された時（boxRef が null）は何もしない（知らせを重ねない）。
   useEffect(() => {
-    const onAnchorBlur = (e: globalThis.FocusEvent) => {
-      const next = e.relatedTarget
-      if (next instanceof Node && boxRef.current?.contains(next) !== true && !anchor.contains(next)) {
-        onCloseRef.current('blur')
+    const onFocusIn = (e: globalThis.FocusEvent) => {
+      const next = e.target
+      const box = boxRef.current
+      if (toldRef.current || box === null || !(next instanceof Node) || box.contains(next) || anchor.contains(next)) {
+        return
+      }
+      onCloseRef.current('blur')
+    }
+    // 外を押して閉じる処理ではない：フォーカスが、窓と開いたボタンのほかの物に入ったのを見る
+    document.addEventListener('focusin', onFocusIn, true)
+    return () => document.removeEventListener('focusin', onFocusIn, true)
+  }, [anchor])
+
+  // 開いている間の、開いたボタンの押しと Esc。
+  useEffect(() => {
+    const onAnchorDown = (e: MouseEvent) => holdFocus(e, anchor)
+    // フォーカスが開いたボタンにある時の Esc も、窓だけを閉じる。スレッド・編集の欄・確かめの窓には届けない（Q-318）。
+    const onAnchorKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !isComposingKey({ keyCode: e.keyCode, nativeEvent: e })) {
+        e.preventDefault()
+        e.stopPropagation()
+        onCloseRef.current('esc')
       }
     }
-    // 外を押して閉じる処理ではない：Tab などで、フォーカスが開いたボタンから外へ出たのを見る
-    anchor.addEventListener('focusout', onAnchorBlur)
-    return () => anchor.removeEventListener('focusout', onAnchorBlur)
+    // 外を押して閉じる処理ではない：開いたボタンそのものの押しで、フォーカスをボタンに置く
+    anchor.addEventListener('mousedown', onAnchorDown)
+    anchor.addEventListener('keydown', onAnchorKey)
+    return () => {
+      anchor.removeEventListener('mousedown', onAnchorDown)
+      anchor.removeEventListener('keydown', onAnchorKey)
+    }
   }, [anchor])
 
   const data = load.status === 'ready' ? load.data : null
@@ -390,7 +428,6 @@ export function EmojiPicker({
       // 中の余白・種類の見出しを押したときに、窓そのものがフォーカスを取る（取らないと body に落ちて、Esc が届かなくなる）。
       tabIndex={-1}
       onKeyDown={handleKeyDown}
-      onBlur={handleBlur}
     >
       <input
         ref={searchRef}

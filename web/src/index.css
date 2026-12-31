@@ -2602,6 +2602,11 @@ button.danger-text {
   border-radius: 8px 8px 0 0;
 }
 
+/* 広い形は、見えている高さ（キーボードを除いた高さ）をこえない。置き場所は emoji/EmojiPicker.tsx の placeNear（上下に 4px ずつ空ける）。 */
+.emoji-picker:not(.emoji-picker-narrow) {
+  max-height: calc(var(--app-height, 100%) - 8px);
+}
+
 .emoji-search {
   padding: 6px 8px;
   background: var(--bg);

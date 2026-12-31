@@ -147,12 +147,17 @@ const has = (text: string, sel: string, at: string[], prop: string, value: strin
 const PLACES: [string, string, string[], string, string][] = [
   ['スマホの幅の DM の一覧に、高さの上限がない（下の自分の名前・ログアウトに重ならない）', '.ws-channels.ws-dms', ['@media (max-width: 767px)'], 'max-height', 'none'],
   ['スマホの幅の名前のボタンが、本文のリンクの広げた所より上にある', '.msg-meta button.msg-name-button', ['@media (max-width: 767px)'], 'position', 'relative'],
+  ['広い形の絵文字の窓が、見えている高さをこえない', '.emoji-picker:not(.emoji-picker-narrow)', [], 'max-height', 'calc(var(--app-height, 100%) - 8px)'],
 ]
 
 describe.each(PLACES)('%s', (_, sel, at, prop, value) => {
   it('決まりがある・消すと見つかる', () => {
     expect(has(css, sel, at, prop, value)).toBe(true)
-    const broken = css.replaceAll(`${prop}: ${value};`, '')
+    // その決まりの中の 1 行だけを消す（ほかの決まりの同じ行は残す）。
+    const start = css.lastIndexOf(`${sel} {`)
+    const line = css.indexOf(`${prop}: ${value};`, start)
+    expect(line).toBeGreaterThan(start)
+    const broken = css.slice(0, line) + css.slice(line + `${prop}: ${value};`.length)
     expect(has(broken, sel, at, prop, value)).toBe(false)
   })
 })
