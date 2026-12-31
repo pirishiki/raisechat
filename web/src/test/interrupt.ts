@@ -1,6 +1,7 @@
 // Safari で起きる順番のまね：input・click の聞き手の間で、返事の続きが画面を描き直す（L-128）。
 // jsdom は、聞き手と聞き手の間に何も動かさないので、描き直しで React が欄にすること
-// （最後に描いた値・選びを書き戻す）を、聞き手の中でそのままする。
+// （最後に描いた値・選びを書き戻す）を、聞き手の中でそのままする。テストが終わると、ひとりでに外れる。
+import { onTestFinished } from 'vitest'
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
 type Props = { value?: unknown; checked?: boolean }
@@ -48,7 +49,9 @@ export function interruptInput(run: () => void = () => {}, times = 1): { stop: (
     }
   }
   window.addEventListener('input', on, true)
-  return { stop: () => window.removeEventListener('input', on, true), count: () => count }
+  const stop = () => window.removeEventListener('input', on, true)
+  onTestFinished(stop)
+  return { stop, count: () => count }
 }
 
 // ラジオの押し（click）の途中の描き直し。行きの段で、React が受け取る前に、選びを書き戻す。
@@ -63,5 +66,7 @@ export function interruptClick(run: () => void = () => {}): { stop: () => void; 
     }
   }
   document.addEventListener('click', on, true)
-  return { stop: () => document.removeEventListener('click', on, true), count: () => count }
+  const stop = () => document.removeEventListener('click', on, true)
+  onTestFinished(stop)
+  return { stop, count: () => count }
 }
