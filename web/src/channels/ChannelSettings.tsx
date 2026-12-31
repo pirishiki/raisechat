@@ -530,6 +530,8 @@ export function NewChannelSection({
           )}
         </div>
 
+        {/* ラジオは React が click で受けるので、keepInput（input を守る）が届かない。押しの途中の描き直しで選びが戻らないよう、
+            onClick にも同じ処理を付ける（L-128。test/radio.rules.test.ts）。 */}
         <fieldset className="channel-kind">
           <legend>種類（あとから変えられません）</legend>
           <label>
@@ -538,6 +540,7 @@ export function NewChannelSection({
               name="channel-kind"
               checked={!isPrivate}
               onChange={() => changeKind(false)}
+              onClick={() => changeKind(false)}
               aria-disabled={locked}
             />
             <span>パブリック：メンバーなら誰でも参加できます。</span>
@@ -548,6 +551,7 @@ export function NewChannelSection({
               name="channel-kind"
               checked={isPrivate}
               onChange={() => changeKind(true)}
+              onClick={() => changeKind(true)}
               aria-disabled={locked}
             />
             <span>プライベート：招待された人だけが入れます。ほかの人には見えません。</span>

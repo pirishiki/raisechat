@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, configure } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { resetAttachmentUploadsForTest } from '../lib/attachmentUploads.ts'
+import { installKeepInput } from '../lib/keepInput.ts'
 import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetEmojiMemory } from '../lib/emojiMemory.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
@@ -40,6 +41,9 @@ configure({ asyncUtilTimeout: 4000 })
 
 // 本物のブラウザーと同じく、マウス・指の click に、押したものの種類（pointerType）を入れる（中身は clickPointerType.ts。L-144）。
 installClickPointerType()
+
+// 本物の入口（main.tsx）と同じく、欄の合図を守るしくみを、input を聞く物の中で最初に付ける（L-128。上の installClickPointerType は input を聞かない）。画面のテストが、本物の画面と同じ形になる。
+installKeepInput()
 
 // 描画の合図（requestAnimationFrame）を、setTimeout で動かす。
 // 偽の時計（vi.useFakeTimers）を使ったテストのあと、jsdom の合図は、時計を戻しても二度と来ない（合図を刻む時計が、偽の時計の中で作られるため）。
