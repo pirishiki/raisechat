@@ -10,11 +10,17 @@ import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { installDragPointer } from './lib/dragPointer.ts'
 import { installDropGuard } from './lib/dropGuard.ts'
 import { installEnterRepeatGuard } from './lib/enterRepeat.ts'
+import { installKeepInput } from './lib/keepInput.ts'
 import { installTabStart } from './lib/tabStart.ts'
 import { createAppRouter } from './lib/moveOrder.ts'
 import { installPressNotice, showPressNotice } from './lib/pressNotice.ts'
 import { installRepeatPress } from './lib/repeatPress.ts'
 import { installViewportHeight } from './lib/viewportHeight.ts'
+
+// Safari で、入力した文がサーバーの返事と重なると消えるのを防ぐ（L-128・L-210。lib/keepInput.ts）。
+// import のあとの最初の文にする：input を先に聞く物が 1 つでもあると効かないので、画面を作る前・どの見張りより前に付ける。
+// 聞くのは input だけで、下の見張り（押し・引きずり・Tab・落とす）とは重ならないので、下の順番の決まりは変わらない。
+installKeepInput()
 
 // 行き先の切り替えは、データのルーター（createBrowserRouter）で包む。保存していない変更があるとき、
 // ブラウザの「戻る」もふくめて、移る前に止められる（useBlocker。F-03「保存しないで離れるとき」・Q-226）。
