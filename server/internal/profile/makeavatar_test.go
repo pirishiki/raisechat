@@ -28,6 +28,9 @@ func TestMakeAvatarHeldReturnsTurnOnPanic(t *testing.T) {
 	if used, _ := s.gate.turn.Count(); used != 0 {
 		t.Fatal("順番が返っていない（次のアップロードが止まる）")
 	}
+	if s.gate.making.Keys() != 0 {
+		t.Fatal("並べている数が戻っていない（その人が、あと 2 つしか並べなくなる）")
+	}
 	if n := len(logs.Find(slog.LevelError, "アバターを作る途中で panic しました")); n != 1 {
 		t.Fatalf("panic の Error の記録が %d 個（1 個のはず）:\n%s", n, logs.Dump())
 	}

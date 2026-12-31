@@ -90,6 +90,7 @@ func TestNextAvatarFailures(t *testing.T) {
 		is   error // nil なら、DB の故障（決まった名前がない）
 	}{
 		{"a2 一時ファイル", ends(fmt.Errorf("%w（書く）", tmpfile.ErrDisk)), tmpfile.ErrDisk},
+		{"番号を取る", setup{sql: "SELECT nextval"}, nil},
 		{"a3 行を入れる", setup{sql: "INSERT INTO avatar_uploads"}, nil},
 		{"a4 置き場", setup{put: func(_ context.Context, next func()) error { next(); return fault }}, fault},
 		{"a5 使えるようにする", setup{sql: "SET ready = true"}, nil},
@@ -135,6 +136,10 @@ func TestNextAvatarFailures(t *testing.T) {
 			}
 			if err == nil || errors.Is(err, ErrUploadUnavailable) || (r.is != nil && !errors.Is(err, r.is)) {
 				t.Errorf("前 = %v、ほしいのは、前に起きた失敗そのもの（%v）", err, r.is)
+			}
+			// どこで失敗しても、作る順番と、並べている数は戻る（戻らないと、その人は起動し直すまで選べなくなる。K8）。
+			if used, waiting := svc.gate.turn.Count(); used != 0 || waiting != 0 || svc.gate.making.Keys() != 0 {
+				t.Errorf("残っている: 作っている %d・待っている %d・数のある人 %d", used, waiting, svc.gate.making.Keys())
 			}
 			// 前の行は残らず、次の行は使えるまま。
 			if ready, n := e.rows(t, uid); ready != nextID || n != 1 {

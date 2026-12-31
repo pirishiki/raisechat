@@ -120,4 +120,20 @@ func TestMigration00020(t *testing.T) {
 		t.Errorf("行が入り続けている間に戻せません（%d 行入った）: %v", n, err)
 	}
 	want("使える行が 2 つ以上ある人", `SELECT user_id::text FROM avatar_uploads WHERE ready GROUP BY user_id HAVING count(*) > 1`)
+
+	// 戻す間は、選ぶ・保存が待つ。1 人が 1 日にためられる最大（780 個）を 10 人がためていても、画面の時間切れ（20 秒）より短く終わる。
+	if _, err := provider.UpTo(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO users (id, login_id, password_hash, display_name) OVERRIDING SYSTEM VALUE SELECT 100 + n, 'mig20many' || n, 'x', 'x' FROM generate_series(1, 10) n`)
+	exec(`INSERT INTO avatar_uploads (user_id, object_key, content_type, ready) SELECT 100 + 1 + n % 10, 'many-' || n, 'image/png', true FROM generate_series(1, 7800) n`)
+	start := time.Now()
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	t.Logf("7,800 行を戻すのに %v", took)
+	if took > 20*time.Second {
+		t.Errorf("戻すのに %v かかった（その間、選ぶ・保存が時間切れになる）", took)
+	}
 }
