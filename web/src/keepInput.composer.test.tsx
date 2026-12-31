@@ -323,12 +323,13 @@ describe('入力欄：返事と重なる', () => {
   it('401 の返事と同時に入れた文は、ログインし直すと書きかけに出る /P7', async () => {
     const w = world()
     const box = await open()
-    interruptInput(() => {
+    const cut = interruptInput(() => {
       w.me = null
       window.dispatchEvent(new Event('focus'))
     })
     w.on('GET /api/workspaces/3/conversations/7/messages', () => (w.me === null ? json(401, { code: 'unauthenticated', message: 'ログインしてください' }) : (undefined as unknown as Response)))
     put(box, '切れる直前の文')
+    cut.stop()
     await settle(200)
     await waitFor(() => expect(currentLocation()).toContain('/login'))
     expect(draft()).toBe('切れる直前の文')
