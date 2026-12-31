@@ -4,8 +4,8 @@ import { profileSave } from './lib/profileSave.ts'
 import { FakeWebSocket } from './test/fakeWebSocket.ts'
 import { currentLocation } from './test/helpers.tsx'
 import {
-  DRAFT, N, O, OUT, X, asksBeforeUnload, back, comeBack, endLateSave, enter, expire, failed500, flush, frame, goButton, goTo, kept, leave, lockName, look, many,
-  nameBox, online, open, otherPerson, pageHide, pageShow, pass, press, pressLogout, pressSave, reread, startLateSave, type, typeStatus, withAvatar,
+  DRAFT, N, O, json, OUT, X, asksBeforeUnload, back, comeBack, endLateSave, enter, expire, failed500, flush, frame, goButton, goTo, kept, leave, lockName, look, many,
+  nameBox, online, open, otherPerson, pageHide, pageShow, pass, pickButton, pickDone, picture, press, pressLogout, pressSave, reread, startLateSave, type, typeStatus, withAvatar,
   type Reply, type World,
 } from './test/lateSaveWorld.tsx'
 
@@ -14,8 +14,9 @@ import {
 // 保存・締め・打つ・読み直し・ほかのタブの保存・移る・開く・読み込み直し・ログイン切れ・止まっていた保存があとから着く、を
 // 種から作った順で混ぜ、1 つ起きるたびに見る。ページがしまわれて戻る・画像を外す・ログアウトも混ぜる。
 //   I1・I3 「保存できませんでした」と出たあとに着いた古い保存は、何も変えない。「保存しました」と出た物は、その値がサーバーに入っていた
+//   I2     別の保存で版が進んだあとに着いた古い保存は、何も変えない
 //   I4     送っていない欄は変わらない
-//   I5     打った字は、黙って消えない
+//   I5     打った字と選んだ画像は、黙って消えない
 //   I7     「まだ確かめられません」は、確かめている間だけ出ている。最後に全部つなぐと、必ず結果が出る
 //   G1     飛んでいる頼みは、いつも 1 本まで。上の枠の知らせも 1 つまで
 // たくさん流すとき：LATE_RANDOM_SEEDS=300 npx vitest run src/lateSave.random.test.tsx
@@ -25,7 +26,7 @@ const SEEDS = Number(env.LATE_RANDOM_SEEDS ?? '24')
 const FIRST = Number(env.LATE_RANDOM_FIRST ?? '1')
 const STEPS = 24
 // 見たい順番（打つ → 保存 → 届かない → 「入っていない」→ あとから着く）が起きやすいように、くじの数を増やす。
-const OFTEN: Record<string, number> = { 名前を打つ: 4, 保存する: 6, 保存が届かない: 8, 締めに答える: 6, 止まっていた保存が着く: 6 }
+const OFTEN: Record<string, number> = { 名前を打つ: 4, 保存する: 8, 保存が届かない: 10, 締めに答える: 8, 止まっていた保存が着く: 9 }
 
 beforeEach(startLateSave)
 afterEach(endLateSave)
@@ -60,6 +61,12 @@ async function play(seed: number, broken: Broken): Promise<void> {
   const sentAll: Body[] = []
   // サーバーの値の移り変わり。
   const names = new Set<string>([O])
+  // いちばん新しい保存を送ってから、サーバーに入った名前。
+  let namesSent = new Set<string>()
+  // 選んだ画像と、選んでから保存された画像。
+  let picked: number | null = null
+  let pickedSaved = false
+  let savedShown = false
   const texts = new Set<string>([''])
   let typedName: string | null = null
   let typedText: string | null = null
@@ -69,13 +76,15 @@ async function play(seed: number, broken: Broken): Promise<void> {
   let made = 0
 
   const server = () => o.s.profileOf(1)
-  const note = () => { names.add(server().display_name); namesSince.add(server().display_name); texts.add(server().status_text) }
+  const note = () => { names.add(server().display_name); namesSince.add(server().display_name); namesSent.add(server().display_name); texts.add(server().status_text); pickedSaved ||= picked !== null && o.s.savedUploadId === picked }
   const arrive = (body: Body) => {
     const before = { ...server() }
     // 画像のアドレスは、保存のたびに版が変わるので、あるかないかだけを比べる。
     const pictureOf = (p: { avatar_url: string | null }) => p.avatar_url !== null
     o.s.applySave(broken === 'save' ? { ...body, base_version: before.version } : body)
     const now = server()
+    // 版の合わない保存が効くと、版が進む。
+    if (body.base_version !== before.version) expect([now.version, now.display_name, now.status_text], 'I2').toEqual([before.version, before.display_name, before.status_text])
     if (dead.includes(body)) {
       expect([now.display_name, now.status_text, pictureOf(now)], 'I1：「保存できませんでした」のあとに着いた保存が効いた').toEqual([before.display_name, before.status_text, pictureOf(before)])
     }
@@ -90,7 +99,7 @@ async function play(seed: number, broken: Broken): Promise<void> {
     await run()
     const now = new Set(o.saves.map((w) => w.body))
     for (const body of before) if (!now.has(body)) late.push(body)
-    for (const body of now) if (!sentAll.includes(body)) sentAll.push(body)
+    for (const body of now) if (!sentAll.includes(body)) { sentAll.push(body); namesSent = new Set([server().display_name]) }
   }
   const failTexts: string[] = [X.SAVE_NETWORK, X.SAVE_SERVER, X.SHORT, X.SHORT_NETWORK]
   const check = () => {
@@ -103,16 +112,25 @@ async function play(seed: number, broken: Broken): Promise<void> {
       const { 文, 赤 } = look()
       expect(文.filter((t) => t === X.CHECKING).length, 'I7').toBeLessThanOrEqual(1)
       if (文.includes(X.CHECKING)) expect(profileSave.current().stage, 'I7').toBe('checking')
-      if (文.includes(X.SAVED)) {
+      // 出た時に、送った値がサーバーの値になっている（そのあと、ほかのタブが変えるのはよい）。
+      if (文.includes(X.SAVED) && !savedShown) {
         const last = sentAll.at(-1) ?? {}
-        if ('display_name' in last) expect([...names], 'I3').toContain(last.display_name)
-        if ('status_text' in last) expect([...texts], 'I3').toContain(last.status_text)
+        if ('display_name' in last) expect(server().display_name, 'I3').toBe(last.display_name)
+        if ('status_text' in last) expect(server().status_text, 'I3').toBe(last.status_text)
+      }
+      savedShown = 文.includes(X.SAVED)
+      // 選んだ画像は、保存されるか、「使えなくなりました」と出るまで、見本に残る。
+      if (picked !== null && picture() !== picked) {
+        if (!pickedSaved) expect(赤.join(), 'I5 画像').toContain(X.UNAVAILABLE)
+        picked = null
       }
       failed ||= 赤.some((t) => failTexts.includes(t))
       // 打った字が替わってよいのは、その字がサーバーに入ったことがある（＝もう変えた欄でない）時だけ。
       if (typedName !== null && nameBox().value !== typedName) expect([...namesSince], 'I5 表示名').toContain(typedName)
       if (typedText !== null && statusInput()?.value !== typedText) expect([...texts], 'I5 ステータス').toContain(typedText)
     } else {
+      savedShown = false
+      picked = null
       // 画面を離れたら、打った字は、窓で確かめてから捨てる（表ウ）。ここでは見ない。
       // ログインが切れた時だけは、覚えておいて、同じ人が戻ったら元に戻す（Q-320）。
       const kept = currentLocation().startsWith('/login') ? drafted() : {}
@@ -133,20 +151,21 @@ async function play(seed: number, broken: Broken): Promise<void> {
       const name = made > 0 && random() < 0.35 ? pick(old) : `名前${++made}`
       const pending = profileSave.current().sent
       await type(name)
-      // 変えた欄になっていない（今の値と同じ）・結果を待っている字と同じなら、あとで替わってよい。
-      const free = pending?.displayName === undefined ? drafted().displayName !== name : pending.displayName === name
-      typedName = free ? null : name
-      namesSince = new Set([server().display_name])
+      // 変えた欄になっていない（今の値と同じ）なら、あとで替わってよい。
+      typedName = pending?.displayName === undefined && drafted().displayName !== name ? null : name
+      // 結果を待っている字と同じなら、送ってから入った値も数える（入っていれば、あとで替わってよい）。
+      namesSince = pending?.displayName === name ? new Set(namesSent) : new Set([server().display_name])
     } },
     ステータスを打つ: { can: onForm, run: async () => { typedText = `文${++made}`; await typeStatus(typedText) } },
-    画像を外す: { can: () => onForm() && removeButton() !== null, run: () => press(removeButton()) },
+    画像を外す: { can: () => onForm() && removeButton() !== null, run: async () => { const old = picture(); await press(removeButton()); if (picture() !== old) picked = null } },
+    画像を選ぶ: { can: () => onForm() && pickButton().getAttribute('aria-disabled') !== 'true', run: async () => { picked = null; pickedSaved = false; picked = await pickDone(o) } },
     しまわれて戻る: { can: () => true, run: async () => { await pageHide(true); await pageShow() } },
     保存する: { can: onForm, run: pressSave },
     '保存する（もう一度）': { can: onForm, run: pressSave },
     保存に答える: { can: () => o.saves.length > 0, run: () => o.reply('save', 'real') },
     保存が届かない: { can: () => o.saves.length > 0, run: async () => { if (random() < 0.4) arrive((o.saves[0] as { body: Body }).body); await o.reply('save', pick<Reply>(['lost', failed500()])) } },
     締めに答える: { can: () => o.settles.length > 0, run: settleReal },
-    締めが届かない: { can: () => o.settles.length > 0, run: () => o.reply('settle', pick<Reply>(['lost', 'applied-lost', many()])) },
+    締めが届かない: { can: () => o.settles.length > 0, run: () => o.reply('settle', pick<Reply>(['lost', 'applied-lost', many(), json(400, { code: 'bad_request', message: 'x' })])) },
     止まっていた保存が着く: { can: () => late.length > 0, run: async () => arrive(pick(late)) },
     ほかのタブが名前を保存: { can: () => true, run: async () => { o.s.changeExt(1, { display_name: `ほか${++made}` }); note() } },
     ほかのタブがステータスを保存: { can: () => true, run: async () => { o.s.changeExt(1, { status_text: `ほか${++made}` }); note() } },
@@ -159,7 +178,7 @@ async function play(seed: number, broken: Broken): Promise<void> {
     開く: { can: () => o.s.w.me !== null && currentLocation() !== '/me', run: () => goTo('/me') },
     読み込み直す: { can: () => o.s.w.me !== null, run: async () => {
       // 変えた欄があれば、ブラウザーの確かめが出る。それでも読み込み直したら、打った字は消えてよい。
-      if (asksBeforeUnload()) { typedName = null; typedText = null }
+      if (asksBeforeUnload()) { typedName = null; typedText = null; picked = null }
       const to = currentLocation()
       await o.leavePage()
       await o.show(to)
@@ -234,7 +253,7 @@ describe('順番を混ぜる（残11）', () => {
         await play(seed, broken)
       } catch (error) {
         // ほかの決まりで落ちたのは、数えない。
-        if (String(error).includes('I1')) found += 1
+        if (/I1：|I2/.test(String(error))) found += 1
       }
       endLateSave()
     }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { until } from './test/heldClock.ts'
 import { currentLocation, simulateLogoutWhileAway } from './test/helpers.tsx'
 import {
-  DRAFT, KEEP, N, O, OUT, X, badName, comeBack, endLateSave, enter, expire, flush, frame, goButton, goTo, json, kept, leave, lockName, look, noImage, open, otherPerson, pass,
+  DRAFT, KEEP, N, O, OUT, X, badName, comeBack, endLateSave, enter, expire, flush, frame, goButton, goTo, json, kept, leave, lockName, look, noImage, open, otherPerson, pageHide, pageShow, pass,
   pickDone, picture, press, pressLogout, pressSave, removeImageButton, reread, startLateSave, type, typeStatus, withAvatar,
   type World,
 } from './test/lateSaveWorld.tsx'
@@ -244,12 +244,69 @@ describe('PR 前のレビューで見つけた形', () => {
     await pass(2_000)
     const answer = holdRead(o)
     await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
-    expect(look()).toMatchObject({ 名前: O, 赤: [X.UNKNOWN], 押せる: true })
-    // 今の値を、自分で読み直す。
+    // 今の値を読めるまでは、結果として出さない。
+    expect(look()).toMatchObject({ 名前: O, 赤: [], 文: [X.CHECKING], 押せる: false })
     await answer()
-    expect(look()).toMatchObject({ 名前: O, 押せる: true })
+    expect(look()).toMatchObject({ 名前: O, 赤: [X.UNKNOWN], 押せる: true })
     await pressSave()
     expect(o.saves[0]?.body).toEqual({ base_version: 2, display_name: O })
+  })
+  it('E14 今の値を読めない：「まだ確かめられません」のまま、間を空けて読み直す。その間に元の値へ打っても、黙って替わらない', async () => {
+    const o = await open()
+    await enter('P2', o, { applied: true })
+    let down = true
+    o.s.w.on('GET /api/me/profile', () => (down ? json(500, { code: 'internal', message: 'x' }) : undefined))
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    expect(look()).toMatchObject({ 文: [X.CHECKING], 押せる: false })
+    await type(O)
+    down = false
+    const before = o.settleCount()
+    await pass(2_000)
+    await flush()
+    expect([look().名前, look().赤, look().押せる, o.settleCount()]).toEqual([O, [X.UNKNOWN], true, before])
+    // 空白つきで保存しても、整えた値が入り、変えた欄は残らない。
+    await type(`${O} `)
+    await pressSave()
+    await o.reply('save', 'real')
+    expect(look()).toMatchObject({ 名前: O, 文: [X.SAVED], 押せる: false })
+  })
+  it('E14 今の値を読んでいる間に読み込み直す：聞き直さず「分かりません」を上の枠に出す', async () => {
+    const o = await open()
+    await enter('P2', o)
+    holdRead(o)
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    expect(kept()?.outcome?.kind).toBe('unknown')
+    const before = o.settleCount()
+    await o.leavePage()
+    o.s.w.on('GET /api/me/profile', () => undefined)
+    await o.show('/me')
+    expect([frame(), look().赤, o.settleCount()]).toEqual([[X.F_UNKNOWN], [], before])
+  })
+  it('E2 → ログインし直す → E14 送り直しのあとの「分からない」でも、作り直した画面で打ち直した字は残る', async () => {
+    const o = await open()
+    await enter('P1', o)
+    o.s.changeExt(1, { status_text: 'ほか' })
+    await o.reply('save', 'real')
+    await expire(o)
+    await comeBack(o)
+    await type('途中')
+    await type(O)
+    await o.reply('save', 'applied-lost')
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    await reread()
+    expect(look()).toMatchObject({ 名前: O, 押せる: true })
+  })
+  it.each([true, false])('E30 しまわれている間に、ほかのページが「入っていた」まで進めた（打ち直した：%s）：新しい値を読んでから出す', async (retyped) => {
+    const o = await open()
+    await enter('P3', o, { applied: true })
+    if (retyped) await type(O)
+    await pageHide(true)
+    sessionStorage.setItem(KEEP, JSON.stringify({ ...kept(), outcome: { kind: 'saved', reason: '' } }))
+    const before = o.settleCount()
+    await pageShow()
+    expect([look().名前, look().文, look().押せる, o.settleCount()]).toEqual([retyped ? O : N, [X.SAVED], retyped, before])
+    await reread()
+    expect(look().名前).toBe(retyped ? O : N)
   })
   it('E14 × D2 読み直して、入っていないと分かれば、元の値は「変えていない」に戻る', async () => {
     const o = await open()

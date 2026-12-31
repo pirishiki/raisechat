@@ -19,7 +19,7 @@ const SAVING = { 名前: N, 文: [] as string[], 赤: [] as string[], ボタン:
 const CHECKING = { 名前: N, 文: [X.CHECKING], 赤: [] as string[], ボタン: '保存する', 押せる: false, 理由: X.WAIT_CHECK }
 const SAVED = { 名前: N, 文: [X.SAVED], 赤: [] as string[], ボタン: '保存する', 押せる: false, 理由: X.NO_CHANGE }
 const failedWith = (text: string) => ({ 名前: N, 文: [] as string[], 赤: [text], ボタン: '保存する', 押せる: true, 理由: '' })
-const LOOKS: Record<P, object> = { P0: {}, P1: SAVING, P2: SAVING, P3: CHECKING, P4: CHECKING, P5: {} }
+const LOOKS: Record<P, object> = { P0: { 文: [], 赤: [], ボタン: '保存する', 押せる: false }, P1: SAVING, P2: SAVING, P3: CHECKING, P4: CHECKING, P5: {} }
 // その進みのまま、変わっていない。
 const still = (p: P, o: World) => {
   if (p === 'P5') {

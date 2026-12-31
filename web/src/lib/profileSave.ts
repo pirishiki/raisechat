@@ -11,7 +11,7 @@
 //   - 1 件をタブに覚える。複製したタブは続けない：1 件ごとの鍵（Web Locks）を持つタブだけが続ける（G9）。
 
 import type { ApiError, ApiResult } from '../api/client.ts'
-import { saveProfile, settleProfile, staleProfileOf, type Profile, type ProfileChanges } from '../api/profiles.ts'
+import { getMyProfile, saveProfile, settleProfile, staleProfileOf, type Profile, type ProfileChanges } from '../api/profiles.ts'
 import { AWAY_CHECK_NETWORK, AWAY_RETRY_LATER } from '../awayNotice/context.ts'
 import { clearProfileDraft, readProfileDraft } from './profileDraft.ts'
 import { generation, isLoggingOut, logoutCount, whenLogoutEnds } from './tabGuard.ts'
@@ -45,6 +45,8 @@ type Item = {
   // 元の失敗の種類（「入っていない」と分かった時の文が変わる）。
   cause: Cause
   outcome: SaveOutcome | null
+  // 答えは決まったが、サーバーの今の値をまだ読めていない。読めるまでは、結果として出さない（下の ask）。
+  answer: Exclude<SaveOutcome['kind'], 'refused'> | null
   // 上の枠の失敗の理由（結果と一緒に決まる）。
   reason: string
   // 送った画面が消えたか（true なら、結果は上の枠に出す。G6）。
@@ -146,7 +148,7 @@ class ProfileSaveStore {
     const item: Item = {
       id: newId(), userId, version, sent, onSaved,
       logouts: logoutCount(userId), generation: generation(userId),
-      phase: 'saving', cause: 'network', outcome: null, reason: '',
+      phase: 'saving', cause: 'network', outcome: null, answer: null, reason: '',
       away: false, told: false, framed: false, applied: false, restored: false, held: true, locked: false, written: true,
       startedAt: performance.now(),
     }
@@ -191,7 +193,7 @@ class ProfileSaveStore {
   // 人が分からない・ログアウトの返事待ち・鍵を待つ間は、まだ見せない。
   outcomeFor(id: string | null): { id: string; outcome: SaveOutcome; cause: Cause; replacesWait: boolean } | null {
     const item = this.item
-    if (item === null || item.id !== id || item.outcome === null || item.applied || !item.held || this.person(item) !== 'go') {
+    if (item === null || item.id !== id || item.outcome === null || !item.held || this.person(item) !== 'go') {
       return null
     }
     return { id: item.id, outcome: item.outcome, cause: item.cause, replacesWait: item.away && replacesWait(item) }
@@ -296,10 +298,16 @@ class ProfileSaveStore {
         item.version = kept.version
         item.told = kept.told
         if (kept.outcome !== null && item.phase !== 'done') {
-          item.phase = 'done'
-          item.outcome = outcomeOfKept(kept)
-          item.reason = kept.outcome.reason
           item.cause = kept.cause
+          if (kept.outcome.kind === 'refused') {
+            item.phase = 'done'
+            item.outcome = outcomeOfKept(kept)
+            item.reason = kept.outcome.reason
+          } else {
+            // 覚えに、今の値は書いていない。この画面の値は古いので、読んでから出す。
+            item.phase = 'waiting'
+            item.answer = kept.outcome.kind
+          }
         }
         this.relock(item)
       }
@@ -383,6 +391,8 @@ class ProfileSaveStore {
   }
 
   // 締める。聞けなかったら、間を空けてまた聞く。
+  // 結果には、いつもサーバーの今の値を付ける。値のない結果を画面に当てると、画面は古い値と比べることになり、
+  // 待つ間に打ち直した字が、次の読み直しで黙って替わる（I5）。だから、答えに値がない時は、読めてから結果にする。
   private async ask(item: Item): Promise<void> {
     this.stopTimer()
     if (this.person(item) === 'gone') {
@@ -396,6 +406,10 @@ class ProfileSaveStore {
     if (item.phase !== 'settling') {
       item.phase = 'asking'
       this.changed()
+    }
+    if (item.answer !== null) {
+      await this.readThenFinish(item, item.answer)
+      return
     }
     const res = await orNetwork(settleProfile(item.sent, item.version))
     if (this.item !== item) {
@@ -420,7 +434,26 @@ class ProfileSaveStore {
     if (canAskAgain(res.error)) {
       this.wait(item)
     } else {
-      this.finish(item, { kind: 'unknown', profile: null })
+      item.answer = 'unknown'
+      this.write(item)
+      await this.readThenFinish(item, 'unknown')
+    }
+  }
+
+  // 今の値を読み、答えと一緒に結果にする。読めなければ、聞けなかった時と同じに、間を空けてまた読む。
+  private async readThenFinish(item: Item, kind: Exclude<SaveOutcome['kind'], 'refused'>): Promise<void> {
+    const res = await orNetwork(getMyProfile())
+    if (this.item !== item) {
+      return
+    }
+    if (this.person(item) === 'gone') {
+      this.drop()
+      return
+    }
+    if (res.ok) {
+      this.finish(item, { kind, profile: res.data })
+    } else {
+      this.wait(item)
     }
   }
 
@@ -508,9 +541,11 @@ class ProfileSaveStore {
   }
 
   private write(item: Item): void {
+    // 答えが決まっていれば、値をまだ読めていなくても覚える（開き直したページは、自分で新しい値を読む）。
+    const answered: SaveOutcome | null = item.outcome ?? (item.answer === null ? null : { kind: item.answer, profile: null })
     const kept: Kept = {
       id: item.id, version: item.version, sent: item.sent, cause: item.cause, told: item.told, applied: item.applied,
-      outcome: item.outcome === null ? null : { kind: item.outcome.kind, reason: item.reason },
+      outcome: answered === null ? null : { kind: answered.kind, reason: item.outcome === null ? reasonFor(answered, item.cause) : item.reason },
     }
     item.written = writeTab(item.userId, KEY + String(item.userId), JSON.stringify(kept))
   }
@@ -526,7 +561,7 @@ class ProfileSaveStore {
     const item: Item = {
       id: kept.id, userId, version: kept.version, sent: kept.sent, onSaved: null,
       logouts: logoutCount(userId), generation: generation(userId),
-      phase: kept.outcome === null ? 'waiting' : 'done', cause: kept.cause, outcome: outcomeOfKept(kept), reason: kept.outcome?.reason ?? '',
+      phase: kept.outcome === null ? 'waiting' : 'done', cause: kept.cause, outcome: outcomeOfKept(kept), answer: null, reason: kept.outcome?.reason ?? '',
       away: true, told: kept.told, framed: false, applied: kept.applied, restored: true, held: false, locked: false, written: true,
       startedAt: performance.now(),
     }
