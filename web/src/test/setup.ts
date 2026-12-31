@@ -7,6 +7,7 @@ import { setArmMsForTest } from '../lib/useArmed.ts'
 import { resetEmojiMemory } from '../lib/emojiMemory.ts'
 import { resetMessageDraftMemory } from '../lib/messageDrafts.ts'
 import { resetSending } from '../lib/sending.ts'
+import { profileSave } from '../lib/profileSave.ts'
 import { resetTabStore } from '../lib/tabStore.ts'
 import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
@@ -100,6 +101,8 @@ afterEach(() => {
   resetEditSaves()
   // 「作る」の応答待ちと、sessionStorage に書けなかった作りかけの控えも、持ちこさない。
   resetSending()
+  // 結果を確かめているプロフィールの保存（時計・鍵・ページの中の 1 件）も、持ちこさない（L-245）。
+  profileSave.reset()
   resetTabStore()
   // 「最近使った絵文字」・肌の色（ページの中の印と、ブラウザ全体の分）も、持ちこさない。
   resetEmojiMemory()

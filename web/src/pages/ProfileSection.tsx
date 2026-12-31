@@ -5,19 +5,21 @@
 //   - ほかのタブで変わった（知らせ profile）ら、base を新しくし、この画面でまだ変えていない欄だけ新しい値にする。
 //   - 保存できたら base を返事の値にし、送った欄は返事の値（前後の空白を取ったあと）に直す。
 //     ただし、返事を待つ間にまた書き換えた欄は、書き換えたほうを残す（黙って消さない）。
+//   - 保存そのもの（送る・送り直す・返事が来なかった時に確かめる・離れたあとの知らせ）は、置き場（lib/profileSave.ts）が持つ。
+//     ここは、置き場の様子を映し、出た結果を欄に当てるだけ（L-245）。
 // アバターの下書きは「そのまま」「アップロードしたもの（保存前）」「外す」の 3 つ。
 // 保存前のアップロードは、サーバーが勝手に消さない（Q-908）。この画面が手放した時（次の画像ができた・「画像を外す」・
 // 保存しないで離れる）に、その番号だけを消すよう頼む。
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { User } from '../api/auth.ts'
+import { useAuth } from '../auth/context.ts'
 import { isAbortError, type ApiError } from '../api/client.ts'
 import {
   checkAvatarUpload,
   deleteAvatarUpload,
   deleteAvatarUploadOnUnload,
   getMyProfile,
-  saveProfile,
   uploadAvatar,
   type AvatarUploadHandle,
   type Profile,
@@ -40,8 +42,8 @@ import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { AVATAR_FAILURE_KEYS, useAvatarFailures } from '../awayNotice/useAvatarFailures.ts'
-import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { clearProfileDraft, readProfileDraft, writeProfileDraft, type ProfileDraftFields } from '../lib/profileDraft.ts'
+import { profileSave, type SaveOutcome, type SaveView } from '../lib/profileSave.ts'
 
 // 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
 const TEXT = {
@@ -62,6 +64,12 @@ const TEXT = {
   tooLarge: '画像が大きすぎます（5MB まで）。',
   unavailable: '選んだ画像が使えなくなりました。もう一度選んでください。',
   leaveConfirm: '保存していない変更があります。移ると消えます。',
+  // 返事の来なかった保存を確かめている間（L-245。Q-998・Q-1000・Q-1003）。
+  checking: '保存できたか、まだ確かめられません。通信がつながったら確かめます。',
+  waitCheck: '前の保存を確かめています。',
+  waitLogout: 'ログアウトの返事を待っています。',
+  unknown: '保存できたか分かりません。今の内容を確かめてください。',
+  leaveChecking: '前の保存を確かめている途中です。移ると、保存できていなかった変更は消えます。',
 } as const
 
 // 保存の失敗の文。long は、変えた欄がある（「保存する」が押せる）時。short は、変えた欄がない時：
@@ -76,6 +84,8 @@ const SAVE_FAILED = {
     short: '保存できませんでした。前に選んだ画像が使えなくなりました。',
   },
 } satisfies Record<string, SaveFailure>
+const SAVE_NOT_DONE: SaveFailure = { long: '保存できませんでした。', short: '保存できませんでした。' }
+const SAVE_UNKNOWN: SaveFailure = { long: TEXT.unknown, short: TEXT.unknown }
 const SAVE_TOO_MANY_SHORT = '保存できませんでした。短い時間に操作が多すぎます。'
 
 // 5MB（5,242,880 バイト）まで（F-03「アバター画像」）。
@@ -101,7 +111,13 @@ const FINAL_UPLOAD_CODES = new Set(['avatar_unsupported', 'avatar_too_large', 'a
 
 type AvatarDraft = { kind: 'keep' } | { kind: 'upload'; id: number; previewUrl: string } | { kind: 'remove' }
 
-type Draft = { name: string; emoji: string; text: string; avatar: AvatarDraft }
+type DraftField = 'name' | 'emoji' | 'text' | 'avatar'
+
+// typed：保存の結果を待つ間に、人が、送った値とちがう値にした欄。元の値と同じでも「変えた欄」に数える：
+// 保存が入っていれば、元の値はもう「変えていない値」ではないため（G10。数えないと、打ち直した字が黙って消える）。
+type Draft = { name: string; emoji: string; text: string; avatar: AvatarDraft; typed: ReadonlySet<DraftField> }
+
+const NONE_TYPED: ReadonlySet<DraftField> = new Set()
 
 type FieldErrors = { display_name?: string; status_emoji?: string; status_text?: string }
 
@@ -113,62 +129,121 @@ type UploadState =
 
 type LoadState = { status: 'loading' } | { status: 'error'; failure: LoadFailure } | { status: 'ready' }
 
-// 覚えていた欄を、読んだ値の上に当てる（覚えていなければ、そのまま）。
-function withRememberedFields(d: Draft, r: ProfileDraftFields | null): Draft {
+// 送った値とちがう欄（送っていない欄は、いつも入れない）。keys は、見る欄。
+function typedAfter(d: Draft, sent: ProfileChanges | null, keys: readonly DraftField[]): Draft {
+  if (sent === null) {
+    return d
+  }
+  const typed = new Set(d.typed)
+  const note = (key: DraftField, wasSent: boolean, same: boolean) => {
+    if (wasSent && keys.includes(key)) {
+      if (same) {
+        typed.delete(key)
+      } else {
+        typed.add(key)
+      }
+    }
+  }
+  note('name', sent.displayName !== undefined, d.name === sent.displayName)
+  note('emoji', sent.statusEmoji !== undefined, d.emoji === sent.statusEmoji)
+  note('text', sent.statusText !== undefined, d.text === sent.statusText)
+  note('avatar', sent.avatar !== undefined, isSentAvatar(d.avatar, sent))
+  return { ...d, typed }
+}
+
+// 覚えていた欄を、読んだ値の上に当てる（覚えていなければ、そのまま）。sent は、結果を待っている保存で送った欄。
+function withRememberedFields(d: Draft, r: ProfileDraftFields | null, sent: ProfileChanges | null): Draft {
   if (r === null) {
     return d
   }
-  return { ...d, name: r.displayName ?? d.name, emoji: r.statusEmoji ?? d.emoji, text: r.statusText ?? d.text }
+  const keys: DraftField[] = []
+  if (r.displayName !== undefined) {
+    keys.push('name')
+  }
+  if (r.statusEmoji !== undefined) {
+    keys.push('emoji')
+  }
+  if (r.statusText !== undefined) {
+    keys.push('text')
+  }
+  return typedAfter({ ...d, name: r.displayName ?? d.name, emoji: r.statusEmoji ?? d.emoji, text: r.statusText ?? d.text }, sent, keys)
 }
 
 function draftOf(p: Profile): Draft {
-  return { name: p.displayName, emoji: p.statusEmoji, text: p.statusText, avatar: { kind: 'keep' } }
+  return { name: p.displayName, emoji: p.statusEmoji, text: p.statusText, avatar: { kind: 'keep' }, typed: NONE_TYPED }
 }
 
 // 変えた欄があるか。
 function changedFields(base: Profile, d: Draft): ProfileChanges {
   const c: ProfileChanges = {}
-  if (d.name !== base.displayName) {
+  if (d.name !== base.displayName || d.typed.has('name')) {
     c.displayName = d.name
   }
-  if (d.emoji !== base.statusEmoji) {
+  if (d.emoji !== base.statusEmoji || d.typed.has('emoji')) {
     c.statusEmoji = d.emoji
   }
-  if (d.text !== base.statusText) {
+  if (d.text !== base.statusText || d.typed.has('text')) {
     c.statusText = d.text
   }
   if (d.avatar.kind === 'upload') {
     c.avatar = { uploadId: d.avatar.id }
-  } else if (d.avatar.kind === 'remove' && base.avatarUrl !== null) {
+  } else if (d.avatar.kind === 'remove' && (base.avatarUrl !== null || d.typed.has('avatar'))) {
     c.avatar = { remove: true }
   }
   return c
 }
 
 // rebaseDraft は、サーバーの新しい値（next）を、入力中の下書き（d）に当てる（Q-200・Q-208）。
+// sent は、結果を待っている保存（か、いま結果が出た保存）で送った欄。own は、この画面が送ったか。how は、何が起きたか：
+//   read：読み直した（結果はまだ）／saved：入っていた／kept：入っていない・断られた／unknown：聞いても分からない
 // 欄ごとに：
-//   - 送った欄（sentDraft があり、送ったときから書き換えていない）→ next の値に直す
+//   - 送ったあとで、人が別の値にした欄（typed）→ 入力を残す
+//   - 送った欄：入っていた → next の値。ほかは、送った画面なら、欄にある字は送った字なので残す
+//     （読み直しで決めない。決めるのは返事だけ。Q-679・G11）
 //   - 変えていない欄（今の base（cur）と同じ）→ next の値に替える（ほかのタブの変更を取りこむ）
 //   - それ以外（入力中に書き換えた）→ 入力を残す
-//   - 保存の返事を待つ間の読み直し（sent だけがある）で、送った欄 → 触らない。返事が届いた時に決める
-//     （元の値へ打ち直した欄を「変えていない」と見て、送った値で黙って上書きしないため。Q-679）
 // 送らなかった欄を古いまま残すと、次の保存で、ほかのタブの変更を黙って消すため。
-function rebaseDraft(d: Draft, cur: Profile, next: Profile, sentDraft: Draft | null, sent: ProfileChanges | null): Draft {
-  const pick = (mine: string, curVal: string, nextVal: string, wasSent: boolean, sentVal: string | undefined) => {
-    if (wasSent) {
-      // 送った欄は、送ったときのままなら返事の値。返事を待つ間に書き換えた（前の値に打ち直した、もふくむ）なら、
-      // 入力を残す（前の値に戻したのを「変えていない」と見て、送った値で上書きしない）。
-      // 返事の前の読み直しでは sentVal がないので、いつも入力を残す。
-      return mine === sentVal ? nextVal : mine
+type Rebase = { sent: ProfileChanges | null; own: boolean; how: 'read' | 'saved' | 'kept' | 'unknown' }
+function rebaseDraft(d: Draft, cur: Profile, next: Profile, { sent, own, how }: Rebase): Draft {
+  const pick = (key: DraftField, mine: string, curVal: string, nextVal: string, sentVal: string | undefined) => {
+    if (sentVal !== undefined) {
+      if (d.typed.has(key)) {
+        return mine
+      }
+      if (how === 'saved') {
+        return nextVal
+      }
+      if (own) {
+        return mine
+      }
     }
     return mine === curVal ? nextVal : mine
   }
-  return {
-    name: pick(d.name, cur.displayName, next.displayName, sent?.displayName !== undefined, sentDraft?.name),
-    emoji: pick(d.emoji, cur.statusEmoji, next.statusEmoji, sent?.statusEmoji !== undefined, sentDraft?.emoji),
-    text: pick(d.text, cur.statusText, next.statusText, sent?.statusText !== undefined, sentDraft?.text),
-    avatar: sentDraft !== null && sameAvatar(d.avatar, sentDraft.avatar) ? { kind: 'keep' } : d.avatar,
+  let avatar = d.avatar
+  if (how !== 'read') {
+    const usedNow = how === 'saved' && sent !== null && isSentAvatar(avatar, sent)
+    // 分からない時は、「外す」だけ取り消す：ほかの画面で付けた新しい画像を、見ないまま消さないため（Q-1000）。
+    const undoRemove = avatar.kind === 'remove' && (next.avatarUrl === null || (how === 'unknown' && sent?.avatar !== undefined))
+    if (usedNow || undoRemove) {
+      avatar = { kind: 'keep' }
+    }
   }
+  return {
+    name: pick('name', d.name, cur.displayName, next.displayName, sent?.displayName),
+    emoji: pick('emoji', d.emoji, cur.statusEmoji, next.statusEmoji, sent?.statusEmoji),
+    text: pick('text', d.text, cur.statusText, next.statusText, sent?.statusText),
+    avatar,
+    // 結果が出たら、待つ間の印は要らない。
+    typed: how === 'read' ? d.typed : NONE_TYPED,
+  }
+}
+
+// 画像の下書きが、送った物のままか。
+function isSentAvatar(a: AvatarDraft, sent: ProfileChanges): boolean {
+  if (sent.avatar === undefined) {
+    return false
+  }
+  return 'remove' in sent.avatar ? a.kind === 'remove' : a.kind === 'upload' && a.id === sent.avatar.uploadId
 }
 
 function sameAvatar(a: AvatarDraft, b: AvatarDraft): boolean {
@@ -191,17 +266,25 @@ export function ProfileSection({
   const roster = useRoster()
   const { subscribe } = useRealtime()
   const aliveRef = useAliveRef()
-  // 返事を待つ間に画面が消えたときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
-  const beginAway = useAwayOperation()
+  const { loggingOutUserId } = useAuth()
+  const loggingOut = loggingOutUserId === user.id
   // 画像の下の文（画面の断り・送りの失敗・「使えなくなりました」）の出し先。
   const avatarFailures = useAvatarFailures()
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   const [base, setBase] = useState<Profile | null>(null)
-  const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' } })
+  const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' }, typed: NONE_TYPED })
   const [upload, setUpload] = useState<UploadState>({ status: 'idle' })
   // 「画像を選びました。保存すると使われます。」を出しているか。
   const [picked, setPicked] = useState(false)
-  const [saving, setSaving] = useState(false)
+  // 保存の様子（置き場の写し）。mine は、この画面が送った保存か。
+  // 置き場をじかに読まず、結果を当てるのと同じ所で写す：別々に描き直すと、「保存中でない・まだ変えた欄がある」に一瞬見えて、
+  // 待たせてある移動の確かめが開いてしまう。
+  const [save, setSave] = useState<{ stage: SaveView['stage']; mine: boolean }>({ stage: 'none', mine: false })
+  // この画面が送った保存の、はじめの答え（締めの答えもふくむ）を待っている。
+  const saving = save.mine && save.stage === 'sending'
+  // 保存が飛んでいる・はじめの締めを待っている（開き直した画面でも）。この間は、画像を変えられない（返事で見本が決まるため）。
+  const sending = save.stage === 'sending'
+  const checking = save.stage === 'checking'
   const [saved, setSaved] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [saveError, setSaveError] = useState<SaveFailure | null>(null)
@@ -217,8 +300,15 @@ export function ProfileSection({
   })
   // 2 回押しを止める（画面の書き換えを待たずに止める）。
   const savingRef = useRef(false)
-  // 返事を待っている保存で送った欄（待っていなければ null）。
-  const sendingRef = useRef<ProfileChanges | null>(null)
+  // この画面が送った保存の印と、結果をもう欄に当てた保存の印（置き場の id）。
+  const ownIdRef = useRef<string | null>(null)
+  const appliedIdRef = useRef<string | null>(null)
+  // 結果を待っている（まだ欄に当てていない）保存で送った欄。なければ null。
+  const pendingSent = () => {
+    const now = profileSave.current()
+    return now.id === appliedIdRef.current ? null : now.sent
+  }
+  const isOwn = (id: string | null) => id !== null && ownIdRef.current === id && !profileSave.isAway(id)
   // 進んでいるアップロード（やめる・画面を離れるときに止める）。
   const uploadRef = useRef<AvatarUploadHandle | null>(null)
   // 保存前のアップロードの番号（離れるときに消すよう頼む）。保存した・外した・頼んだら null。
@@ -235,6 +325,18 @@ export function ProfileSection({
   // ---- 読む ----
   // いつ読むか・1 本ずつ読む・聞き直す・片づけは、共通の部品（lib/spreadReader.ts）が持つ。ここは、1 回の読みと当て方だけ。
   const retryButtonRef = useRef<HTMLButtonElement | null>(null)
+  // サーバーの今の値を、欄に当てる（保存の結果はまだ）。
+  const mergeRead = (p: Profile) => {
+    const cur = baseRef.current
+    if (cur === null || p.version <= cur.version) {
+      return
+    }
+    const rebase: Rebase = { sent: pendingSent(), own: isOwn(profileSave.current().id), how: 'read' }
+    setDraft((d) => rebaseDraft(d, cur, p, rebase))
+    // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
+    baseRef.current = p
+    setBase(p)
+  }
   const read = (signal: AbortSignal): Promise<ReadOutcome> => {
     // 読めなかった。前に読めた値があれば、それを出したまま、ほかの画面と同じに読めるまで聞き直す（回数の上限はない。Q-587。
     // やめると、サーバーが直っても次の知らせまで古い値が残るため）。聞き直すのは、届かない・サーバーの中の失敗だけ。
@@ -254,14 +356,17 @@ export function ProfileSection({
         if (!res.ok) {
           return failed(loadFailureOf(res.error.kind === 'http' ? res.error.code : undefined), res.error)
         }
-        const p = res.data
+        // 読んでいる間に保存の結果が出て、そちらのほうが新しければ、そちらを使う（古い返事で、保存できた値を隠さない）。
+        const settled = profileSave.outcomeFor(profileSave.current().id)?.outcome
+        const known = settled !== undefined && 'profile' in settled ? settled.profile : null
+        const p = known !== null && known.version > res.data.version ? known : res.data
         roster?.apply(p)
         const cur = baseRef.current
         if (cur === null) {
           // 初めて読めた。ログインが切れて移る前に変えていた欄があれば、戻す（同じ人がログインし直した。Q-320）。
           baseRef.current = p
           setBase(p)
-          setDraft(withRememberedFields(draftOf(p), readProfileDraft(user.id)))
+          setDraft(withRememberedFields(draftOf(p), readProfileDraft(user.id), pendingSent()))
           // 読めなかった画面が、つなぎ直して自分で開いたとき：「もう一度試す」は消えるので、フォーカスを見出しへ移す。
           if (retryButtonRef.current !== null && document.activeElement === retryButtonRef.current) {
             headingRef.current?.focus()
@@ -270,13 +375,7 @@ export function ProfileSection({
           return 'ok'
         }
         // 読み直した。変えていない欄だけ替える。行き違いで届いた古い返事では書き換えない（Q-208）。
-        if (p.version > cur.version) {
-          const sending = sendingRef.current
-          setDraft((d) => rebaseDraft(d, cur, p, null, sending))
-          // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
-          baseRef.current = p
-          setBase(p)
-        }
+        mergeRead(p)
         return 'ok'
       })
       .catch((err: unknown): ReadOutcome => (signal.aborted || isAbortError(err) ? 'stop' : failed('network', { kind: 'network' })))
@@ -307,8 +406,11 @@ export function ProfileSection({
 
   const changes = base === null ? {} : changedFields(base, draft)
   const uploading = upload.status === 'uploading'
+  // 前の保存の結果が出るまでは、次の保存を始めない（Q-1003）。鍵を待つ間もふくむ。
+  const saveWaits = sending || checking || save.stage === 'locking'
   // 変えた欄がある（アップロードの途中も、選んだ画像を捨てることになるので、変えたものとして扱う）。
   const dirty = Object.keys(changes).length > 0 || uploading
+  const saveBlocked = saveWaits || loggingOut || uploading || !dirty
   const dirtyRef = useRef(dirty)
   // 変えた欄（画像のほか）を、変えた欄がある間はタブに覚える。なくなったら消す（Q-320。lib/profileDraft.ts）。
   // 読み終わる前（base がない）は、覚えたものを読む前なので、触らない。
@@ -341,8 +443,9 @@ export function ProfileSection({
   // ただし、いま返事を待っている保存で送った画像は、頼まない：保存と先着の争いになり、「保存する」を押したのに断られる
   // （保存されなかった時に残る分は、次の保存か 24 時間の片づけが消す）。
   const releaseUpload = useCallback((id: number | null, ask: (id: number) => void = deleteAvatarUpload) => {
-    const sending = sendingRef.current?.avatar
-    if (id !== null && !(sending !== undefined && 'uploadId' in sending && sending.uploadId === id)) {
+    const now = profileSave.current()
+    const flying = now.inFlight ? now.sent?.avatar : undefined
+    if (id !== null && !(flying !== undefined && 'uploadId' in flying && flying.uploadId === id)) {
       ask(id)
     }
   }, [])
@@ -355,6 +458,15 @@ export function ProfileSection({
     releaseUpload(id)
   }, [releaseUpload])
 
+  // 画面が消えた：この画面が送った保存の結果は、上の枠に出す。
+  useEffect(
+    () => () => {
+      if (ownIdRef.current !== null) {
+        profileSave.leave(ownIdRef.current)
+      }
+    },
+    [],
+  )
   // 画面が消える（ほかの画面へ移った・ログアウトした）：途中のアップロードをやめ、保存前のものを消すよう頼む。
   useEffect(() => () => discardUpload(), [discardUpload])
   // タブを閉じる・読み込み直す：変えた欄があればブラウザの確かめ。閉じたら保存前のものを消すよう頼む。
@@ -476,7 +588,8 @@ export function ProfileSection({
     // 移り終わる前にまた変えた分は、もう一度確かめる。
     reconsider()
     setSaved(false)
-    setDraft((d) => ({ ...d, ...next }))
+    const sent = pendingSent()
+    setDraft((d) => typedAfter({ ...d, ...next }, sent, Object.keys(next) as DraftField[]))
   }
 
   function closePicker(emoji: string | null, reason: PickerCloseReason, stamp: EmojiStamp | null = null) {
@@ -521,6 +634,11 @@ export function ProfileSection({
       if (uploadRef.current !== null || savingRef.current || !sameAvatar(draftRef.current.avatar, prev)) {
         return
       }
+      // 結果を待っている保存で送った画像：アバターになったので、もうないのかもしれない。結果が出た時に決める。
+      const sent = pendingSent()
+      if (sent !== null && isSentAvatar(prev, sent)) {
+        return
+      }
       // 次のアップロードの成功と、この返事が続けて着くと、見本の写し（draftRef）はまだ前の画像のまま（描き直しのあとで
       // 変わる）。覚えている番号は、その場で変わるので、番号でも見る：見ないと、使える新しい画像の番号を忘れてしまう。
       if (draftUploadIdRef.current !== prev.id) {
@@ -532,6 +650,11 @@ export function ProfileSection({
       // 送りの失敗の文が出ていれば、これに替わる（同じ鍵。前の画像が消えたほうが大事なので。「もう一度」は残る）。
       avatarFailures.unavailable(TEXT.unavailable)
     })
+  }
+
+  // 画像を変えられない間か（保存の返事・はじめの確かめを待っている。開き直した画面でも）。描き直しを待たずに見る。
+  function imageLocked(): boolean {
+    return savingRef.current || profileSave.current().stage === 'sending'
   }
 
   function startUpload(file: File) {
@@ -608,7 +731,7 @@ export function ProfileSection({
   }
 
   function onPickButton() {
-    if (savingRef.current) {
+    if (imageLocked()) {
       // 保存の返事を待つ間は変えない（返事で見本が決まるため。理由はボタンの下に出す）。
       return
     }
@@ -627,7 +750,7 @@ export function ProfileSection({
   }
 
   function removeImage() {
-    if (savingRef.current) {
+    if (imageLocked()) {
       return
     }
     // 選んだばかりの保存前のアップロードは、もう使わないので消すよう頼む。
@@ -638,79 +761,109 @@ export function ProfileSection({
     // 描画のあと（requestAnimationFrame）に移すと、その間フォーカスがどこにもなくなる（フォーカスの迷子）。
     fileButtonRef.current?.focus()
     setPicked(false)
-    edit({ avatar: base !== null && base.avatarUrl !== null ? { kind: 'remove' } : { kind: 'keep' } })
+    // 結果を待っている保存で画像を送っていれば、入っているかもしれないので、元の画像がなくても「外す」として持つ。
+    const hasSaved = (base !== null && base.avatarUrl !== null) || pendingSent()?.avatar !== undefined
+    edit({ avatar: hasSaved ? { kind: 'remove' } : { kind: 'keep' } })
   }
 
   // ---- 保存 ----
-  async function save() {
-    if (savingRef.current || base === null || uploading || !dirty) {
+  function startSave() {
+    if (saveBlocked || savingRef.current || base === null) {
       return
     }
-    const sent = changedFields(base, draft)
-    const sentDraft = draft
+    const id = profileSave.start(user.id, base.version, changes, (p) => roster?.apply(p))
+    if (id === null) {
+      return
+    }
+    ownIdRef.current = id
     savingRef.current = true
-    sendingRef.current = sent
     // 移り終わる前に保存した：保存が済むまで待つ。
     reconsider()
     // 人が「保存する」を選んだ：確かめに答えたのと同じなので、全部保存できたら、そのまま移る。
     askShownRef.current = false
     avatarFailedRef.current = false
-    setSaving(true)
     setSaveError(null)
     setSaved(false)
-    const awayOp = beginAway('profile-save', '', true)
-    let res
-    try {
-      res = await saveProfile(sent)
-    } catch {
-      res = { ok: false as const, error: { kind: 'network' as const } }
+    setSave({ stage: 'sending', mine: true })
+  }
+
+  // 置き場が変わった。様子を写し、出せる結果があれば欄に当てる。
+  const onSaveChange = () => {
+    const now = profileSave.current()
+    if (now.latest !== null) {
+      mergeRead(now.latest)
     }
-    sendingRef.current = null
-    if (res.ok) {
-      awayOp.done()
-    }
-    if (!aliveRef.current) {
-      // 画面が消えた（ログイン切れ・別の人。アプリの中の移動は、保存が終わるまで待つ）あとに届いた返事（4.8 操作の表）。
-      if (res.ok) {
-        // 保存できた：名簿の自分の名前だけ直す。
-        roster?.apply(res.data)
-        // タブに覚えた変えた欄が、送ったものと同じなら消す（保存済みの値を、次に「保存していない」として戻さない）。
-        // 送ったあとにさらに変えた欄があれば（保存していない変更）、残す。
-        const remembered = readProfileDraft(user.id)
-        if (
-          remembered !== null &&
-          remembered.displayName === sent.displayName &&
-          remembered.statusEmoji === sent.statusEmoji &&
-          remembered.statusText === sent.statusText
-        ) {
-          clearProfileDraft(user.id)
-        }
-      } else {
-        // 保存できなかった：共通の枠に出す（ログイン切れ・別の人は、確かめ直しのあとで枠が決める）。
-        // 入力の断り（validation）の理由も、サーバーの文で出す。
-        awayOp.fail('プロフィールを保存できませんでした。', res.error)
+    // 移っている途中の結果は、当てずに待つ：画面が消えれば上の枠に、移れずに残ればここに出す（G6）。
+    const got = isGoing() || appliedIdRef.current === now.id ? null : profileSave.outcomeFor(now.id)
+    const mine = isOwn(now.id)
+    if (got !== null && now.sent !== null && baseRef.current !== null) {
+      appliedIdRef.current = got.id
+      applyValues(got.outcome, { sent: now.sent, own: mine, how: got.outcome.kind === 'refused' || got.outcome.kind === 'notSaved' ? 'kept' : got.outcome.kind })
+      if (mine) {
+        showOutcome(got.outcome, got.cause, now.sent)
+        profileSave.take(got.id)
+      } else if (got.replacesWait) {
+        // 開き直したこの画面に、「まだ確かめられません」が出ていた。その文を、答えに替える（G7 ①）。
+        setSaveError(SAVE_NOT_DONE)
+        profileSave.take(got.id)
       }
+    }
+    const after = profileSave.current()
+    if (after.stage === 'done' && mine) {
+      // 結果はあるが、まだ出せない（ログアウトの返事待ち・移っている途中）：前の様子のまま待つ。
       return
     }
-    saveFailedRef.current = !res.ok
-    setSaving(false)
-    if (res.ok) {
-      const p = res.data
+    if (after.stage === 'checking' && mine && savingRef.current) {
+      // 移る頼みを待たせていたら、移らずに、この文を見せる。
+      saveFailedRef.current = true
+    }
+    setSave({ stage: after.stage, mine: mine && after.id !== null })
+  }
+  const onSaveChangeRef = useRef(onSaveChange)
+  useLayoutEffect(() => {
+    onSaveChangeRef.current = onSaveChange
+  })
+  const ready = load.status === 'ready'
+  useLayoutEffect(() => {
+    const run = () => onSaveChangeRef.current()
+    const stop = profileSave.subscribe(run)
+    run()
+    return stop
+    // 読めた時・移るのをやめた時にも見る（待たせてある結果があるかもしれない）。
+  }, [ready, leaveStage])
+  useLayoutEffect(() => (ready ? profileSave.attach() : undefined), [ready])
+
+  // 結果の値を、欄に当てる。
+  function applyValues(outcome: SaveOutcome, rebase: Rebase) {
+    const cur = baseRef.current
+    if (cur === null) {
+      return
+    }
+    const p = 'profile' in outcome ? outcome.profile : null
+    if (p !== null) {
       roster?.apply(p)
-      // 返事を待つ間に、ほかのタブの保存のあとの値（版が大きい）を読み直していたら、そちらを正にする（Q-208）。
-      // 古い返事で base を戻すと、フォームがサーバーとちがう値のまま「変えていない」扱いになるため。
-      const cur = baseRef.current ?? p
-      const next = p.version >= cur.version ? p : cur
-      // 送った欄は返事（か、もっと新しい値）に直す。送らなかった欄も、変えていなければ新しい値に替える。
-      // 返事を待つ間に書き換えた欄は、書き換えたほうを残す（rebaseDraft）。
-      setDraft((d) => rebaseDraft(d, cur, next, sentDraft, sent))
-      baseRef.current = next
-      setBase(next)
-      if (sentDraft.avatar.kind === 'upload' && draftUploadIdRef.current === sentDraft.avatar.id) {
+    }
+    // 返事を待つ間に、ほかのタブの保存のあとの値（版が大きい）を読み直していたら、そちらを正にする（Q-208）。
+    // 古い返事で base を戻すと、フォームがサーバーとちがう値のまま「変えていない」扱いになるため。
+    const next = p !== null && p.version >= cur.version ? p : cur
+    setDraft((d) => rebaseDraft(d, cur, next, rebase))
+    baseRef.current = next
+    setBase(next)
+  }
+
+  // この画面が送った保存の結果を、文と欄に出す。
+  function showOutcome(outcome: SaveOutcome, cause: 'network' | 'server', sent: ProfileChanges) {
+    if (savingRef.current) {
+      saveFailedRef.current = outcome.kind !== 'saved'
+    }
+    const sentUpload = sent.avatar !== undefined && 'uploadId' in sent.avatar ? sent.avatar.uploadId : null
+    if (outcome.kind === 'saved') {
+      if (sentUpload !== null && draftUploadIdRef.current === sentUpload) {
         // そのアップロードはアバターになった（消すよう頼まない）。
         draftUploadIdRef.current = null
       }
       setFieldErrors({})
+      setSaveError(null)
       // 返事を待つ間に別の画像を選んでいたら（番号が残っている）、「画像を選びました」は残す：まだ保存していない。
       if (draftUploadIdRef.current === null) {
         setPicked(false)
@@ -718,15 +871,20 @@ export function ProfileSection({
       setSaved(true)
       return
     }
-    const err = res.error
+    if (outcome.kind !== 'refused') {
+      setFieldErrors({})
+      setSaveError(outcome.kind === 'unknown' ? SAVE_UNKNOWN : SAVE_FAILED[cause])
+      return
+    }
+    const err = outcome.error ?? { kind: 'network' as const }
     if (err.kind === 'http' && err.code === 'validation' && err.fields !== undefined) {
       // 応答を待つ間に書き換えた欄には、前の値の理由を付けない（今の値の間違いではない。Q-548）。理由は、まとめて上に出す。
       const now = draftRef.current
       const under = (reason: string | undefined, unchanged: boolean) => (unchanged ? reason : undefined)
       const f: FieldErrors = {
-        display_name: under(err.fields.display_name, now.name === sentDraft.name),
-        status_emoji: under(err.fields.status_emoji, now.emoji === sentDraft.emoji),
-        status_text: under(err.fields.status_text, now.text === sentDraft.text),
+        display_name: under(err.fields.display_name, now.name === sent.displayName),
+        status_emoji: under(err.fields.status_emoji, now.emoji === sent.statusEmoji),
+        status_text: under(err.fields.status_text, now.text === sent.statusText),
       }
       setFieldErrors(f)
       const others = [
@@ -751,8 +909,7 @@ export function ProfileSection({
       }
     }
     if (err.kind === 'http' && err.code === 'avatar_upload_unavailable') {
-      const sentId = sentDraft.avatar.kind === 'upload' ? sentDraft.avatar.id : null
-      if (draftUploadIdRef.current !== sentId || uploadRef.current !== null) {
+      if (draftUploadIdRef.current !== sentUpload || uploadRef.current !== null) {
         // 待つ間に次の画像を選んだ（できた・まだ送っている）。断られたのは前の画像なので、いまの見本・番号・フォーカスは
         // 触らず、保存できなかったことを「保存する」の近くに出す。見本でなく番号で見るのは、見本は描き直しのあとで変わるため。
         setFieldErrors({})
@@ -762,7 +919,7 @@ export function ProfileSection({
       // 見本を保存前のアバターに戻し、見本の下に文。ほかの欄の入力は残す（保存全体が断られた）。
       draftUploadIdRef.current = null
       setPicked(false)
-      setDraft((d) => (sameAvatar(d.avatar, sentDraft.avatar) ? { ...d, avatar: { kind: 'keep' } } : d))
+      setDraft((d) => (isSentAvatar(d.avatar, sent) ? { ...d, avatar: { kind: 'keep' } } : d))
       avatarFailures.unavailable(TEXT.unavailable)
       // 断られた欄（アバター）へフォーカス（S-08「断られた最初の欄」。アバターは一番上の欄）。
       fileButtonRef.current?.focus()
@@ -817,10 +974,19 @@ export function ProfileSection({
 
   const shownUrl = draft.avatar.kind === 'upload' ? draft.avatar.previewUrl : draft.avatar.kind === 'remove' ? null : base.avatarUrl
   const hasImage = shownUrl !== null
-  const saveBlocked = saving || uploading || !dirty
   const saveReasonId = `${ids}-save-reason`
   const avatarWaitId = `${ids}-avatar-wait`
-  const saveReason = uploading ? TEXT.waitUpload : !dirty && !saving ? TEXT.noChange : null
+  const saveReason = sending
+    ? null
+    : saveWaits
+      ? TEXT.waitCheck
+      : loggingOut
+        ? TEXT.waitLogout
+        : uploading
+          ? TEXT.waitUpload
+          : !dirty
+            ? TEXT.noChange
+            : null
   const nameErrorId = `${ids}-name-error`
   const textErrorId = `${ids}-text-error`
   const emojiErrorId = `${ids}-emoji-error`
@@ -866,8 +1032,8 @@ export function ProfileSection({
               // 同じボタンのまま役が替わる。続けて押した 2 回目が、替わった役を動かさないための印（lib/repeatPress.ts。Q-815）。
               data-press={uploading ? 'stop' : 'pick'}
               onClick={onPickButton}
-              aria-disabled={saving || undefined}
-              aria-describedby={saving ? avatarWaitId : undefined}
+              aria-disabled={sending || undefined}
+              aria-describedby={sending ? avatarWaitId : undefined}
             >
               {uploading ? 'アップロードをやめる' : '画像を選ぶ'}
             </button>
@@ -876,8 +1042,8 @@ export function ProfileSection({
                 type="button"
                 className="secondary"
                 onClick={removeImage}
-                aria-disabled={saving || undefined}
-                aria-describedby={saving ? avatarWaitId : undefined}
+                aria-disabled={sending || undefined}
+                aria-describedby={sending ? avatarWaitId : undefined}
               >
                 画像を外す
               </button>
@@ -891,7 +1057,7 @@ export function ProfileSection({
             tabIndex={-1}
             onChange={(e) => onFileChange(e.currentTarget)}
           />
-          {saving && (
+          {sending && (
             <p id={avatarWaitId} className="sub">
               {TEXT.waitSave}
             </p>
@@ -908,10 +1074,10 @@ export function ProfileSection({
           <button
             type="button"
             className="secondary"
-            aria-disabled={saving || undefined}
-            aria-describedby={saving ? avatarWaitId : undefined}
+            aria-disabled={sending || undefined}
+            aria-describedby={sending ? avatarWaitId : undefined}
             onClick={() => {
-              if (upload.status === 'failed' && upload.retry !== null && !savingRef.current) {
+              if (upload.status === 'failed' && upload.retry !== null && !imageLocked()) {
                 // 「もう一度」は消えるので、フォーカスを「アップロードをやめる」（同じボタン）へ。
                 fileButtonRef.current?.focus()
                 startUpload(upload.retry)
@@ -1032,7 +1198,7 @@ export function ProfileSection({
       >
         <ConfirmBox
           open={leaving}
-          question={TEXT.leaveConfirm}
+          question={checking ? TEXT.leaveChecking : TEXT.leaveConfirm}
           actLabel="移る"
           cancelLabel="残る"
           // 保存前のアップロード・途中のもの・タブに覚えた欄は、移り終わって画面が消える時に消す
@@ -1054,7 +1220,7 @@ export function ProfileSection({
         </p>
       )}
       <p role="status" className="sub status-line">
-        {saved ? TEXT.saved : ''}
+        {checking ? TEXT.checking : saved ? TEXT.saved : ''}
       </p>
       <div>
         <button
@@ -1062,13 +1228,13 @@ export function ProfileSection({
           className="primary"
           aria-disabled={saveBlocked}
           aria-describedby={saveReason !== null ? saveReasonId : undefined}
-          onClick={() => void save()}
+          onClick={startSave}
         >
-          {saving ? TEXT.saving : '保存する'}
+          {sending ? TEXT.saving : '保存する'}
         </button>
         {saveReason !== null && (
-          // 「変えたところはありません。」は読み上げだけ（見た目は押せない形で分かる）。アップロード中の文は見せる（F-03）。
-          <p id={saveReasonId} className={uploading ? 'sub' : 'visually-hidden'}>
+          // 「変えたところはありません。」は読み上げだけ（見た目は押せない形で分かる）。ほかの理由は見せる（F-03）。
+          <p id={saveReasonId} className={saveReason === TEXT.noChange ? 'visually-hidden' : 'sub'}>
             {saveReason}
           </p>
         )}

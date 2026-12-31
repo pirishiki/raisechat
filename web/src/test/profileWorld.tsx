@@ -12,7 +12,10 @@ import { json } from './helpers.tsx'
 // requirements.md の Q-199〜Q-210）と、呼び出しの形（api15.md）だけ。作った側のプログラムは見ていない。
 //
 // 偽物のサーバーが決まりどおりにすること：
-//   - プロフィールは人ごとに持ち、変えるたびに版の番号（version）が 1 進む。何も変わらない保存では進まない。
+//   - プロフィールは人ごとに持ち、保存が通るたびに版の番号（version）が 1 進む。値が変わらない保存でも進む（L-245 の K2）。
+//   - 保存は、画面が見ている版（base_version）を必ず付ける（なければ 400）。版がちがう時は、送った欄が今と全部同じなら
+//     何も変えずに成功、ちがえば 409 profile_stale と今のプロフィール（K1・K2）。
+//   - 締め（/api/me/profile/settle）は、版が同じ＝版を進めて not_saved／値が全部同じ＝saved／ほか＝unknown（K4）。
 //   - 保存は、送られた欄だけを変える。表示名・ステータスの文は前後の空白を取って返す。
 //   - アバターのアップロードは、1 人がいくつも持てる。新しいアップロードが終わっても、前のものは使える（Q-908）。
 //     保存で使うと、その番号と、それより小さい番号の使えるものが消える（Q-909）。
@@ -103,8 +106,12 @@ export function makeProfileWorld(
     w,
     profiles,
     myId: me0.id,
-    // 受けた保存（JSON のまま）・名簿の読み直しの番号（呼ばれた順）・自分のプロフィールを読んだ回数。
+    // 通った保存（JSON のまま。版だけは saveVersions に取り分ける）・名簿の読み直しの番号（呼ばれた順）・自分のプロフィールを読んだ回数。
     saves: [] as Record<string, unknown>[],
+    // 通った保存の版（saves と同じ順）。
+    saveVersions: [] as number[],
+    // 受けた締め（JSON のまま）。
+    settles: [] as Record<string, unknown>[],
     reads: [] as number[][],
     meReads: 0,
     // 受けた呼び出しの「誰のつもりか」のヘッダー（保存・アップロードの取り消し）。
@@ -154,6 +161,9 @@ export function makeProfileWorld(
       }
     },
     lastSave: () => server.saves.at(-1),
+    // サーバーの中だけで保存・締めを行う（返事が画面に届かなかった形や、止まっていた頼みがあとから着いた形を作る）。
+    applySave: (body: Record<string, unknown>, user: number = me0.id): Response => save(body, String(user)),
+    applySettle: (body: Record<string, unknown>, user: number = me0.id): Response => settle(body, String(user)),
     readsOf: (id: number) => server.reads.filter((r) => r.includes(id)).length,
   }
 
@@ -165,13 +175,43 @@ export function makeProfileWorld(
     return { id: p.id, login_id: p.login_id, display_name: p.display_name }
   }
 
+  // 送られた欄が、今の値と全部同じか（サーバーの saved.has と同じ）。
+  function hasAll(cur: Profile, body: Record<string, unknown>): boolean {
+    const a = body.avatar as { upload_id?: number; remove?: boolean } | undefined
+    return (
+      (!('display_name' in body) || String(body.display_name).trim() === cur.display_name) &&
+      (!('status_text' in body) || String(body.status_text).trim() === cur.status_text) &&
+      (!('status_emoji' in body) || String(body.status_emoji) === cur.status_emoji) &&
+      (a === undefined || (a.remove === true ? cur.avatar_url === null : cur.avatar_url !== null && a.upload_id === server.savedUploadId))
+    )
+  }
+
+  const badVersion = (body: Record<string, unknown>) =>
+    !Number.isSafeInteger(body.base_version) || (body.base_version as number) <= 0
+
+  function settle(body: Record<string, unknown>, userHeader: string | null): Response {
+    if (server.forceUserChanged || (userHeader !== null && userHeader !== String(server.myId))) {
+      return json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。画面を確かめ直します' })
+    }
+    if (badVersion(body)) {
+      return json(400, { code: 'bad_request', message: '入力が正しくありません' })
+    }
+    const cur = server.profileOf(server.myId)
+    server.settles.push(body)
+    if (body.base_version === cur.version) {
+      cur.version += 1
+      return json(200, { answer: 'not_saved', profile: publicOf(cur) })
+    }
+    return json(200, { answer: hasAll(cur, body) ? 'saved' : 'unknown', profile: publicOf(cur) })
+  }
+
   function save(body: Record<string, unknown>, userHeader: string | null): Response {
     server.saveUsers.push(userHeader)
     if (server.forceUserChanged || (userHeader !== null && userHeader !== String(server.myId))) {
       return json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。画面を確かめ直します' })
     }
     const keys = ['display_name', 'status_emoji', 'status_text', 'avatar']
-    if (!keys.some((k) => k in body)) {
+    if (!keys.some((k) => k in body) || badVersion(body)) {
       return json(400, { code: 'bad_request', message: '入力が正しくありません' })
     }
     const cur = server.profileOf(server.myId)
@@ -194,6 +234,11 @@ export function makeProfileWorld(
     }
     if (Object.keys(fields).length > 0) {
       return json(400, { code: 'validation', message: '入力を確かめてください', fields })
+    }
+    if (body.base_version !== cur.version) {
+      return hasAll(cur, body)
+        ? json(200, publicOf(cur))
+        : json(409, { code: 'profile_stale', message: 'プロフィールが、ほかの画面で変わっています。', profile: publicOf(cur) })
     }
     let avatar = cur.avatar_url
     let avatarChanged = false
@@ -220,9 +265,13 @@ export function makeProfileWorld(
     }
     const emoji = 'status_emoji' in body ? String(body.status_emoji) : cur.status_emoji
     const changed = name !== cur.display_name || text !== cur.status_text || emoji !== cur.status_emoji || avatarChanged
-    server.saves.push(body)
+    const { base_version: version, ...sent } = body
+    server.saves.push(sent)
+    server.saveVersions.push(version as number)
     server.savedUploadId = savedUploadId
-    if (changed) {
+    if (!changed) {
+      cur.version += 1
+    } else {
       cur.display_name = name
       cur.status_text = text
       cur.status_emoji = emoji
@@ -247,6 +296,7 @@ export function makeProfileWorld(
 
     const own =
       path === '/api/me/profile' ||
+      path === '/api/me/profile/settle' ||
       path === '/api/users/profiles' ||
       /^\/api\/me\/avatar-uploads\/\d+(\/delete)?$/.test(path) ||
       /^\/api\/workspaces\/3\/conversations\/\d+\/members$/.test(path) ||
@@ -271,6 +321,9 @@ export function makeProfileWorld(
       }
       if (method === 'POST' && path === '/api/me/profile') {
         return save(body ?? {}, headers.get('X-RaiseChat-User'))
+      }
+      if (method === 'POST' && path === '/api/me/profile/settle') {
+        return settle(body ?? {}, headers.get('X-RaiseChat-User'))
       }
       if (method === 'GET' && path === '/api/users/profiles') {
         const raw = new URLSearchParams(queryText).get('ids') ?? ''

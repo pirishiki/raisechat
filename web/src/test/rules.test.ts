@@ -1718,7 +1718,7 @@ describe('テストを飛ばさない（L-50 の 2 つ目の PR で、飛ばし�
 const WRITE_CALLS = [
   'signup', 'login', 'logout', 'createChannel', 'deleteChannel', 'joinChannel', 'leaveChannel', 'inviteToChannel',
   'startDm', 'createInvite', 'revokeInvite', 'joinInvite', 'kickMember', 'leaveWorkspace', 'transferOwner',
-  'editMessage', 'reactToMessage', 'deleteMessage', 'saveProfile', 'createWorkspace',
+  'editMessage', 'reactToMessage', 'deleteMessage', 'saveProfile', 'settleProfile', 'createWorkspace',
 ]
 
 describe('離れたあとの失敗を黙って捨てない（画面設計書 4.8「離れたあとの知らせの枠」の機械の検査。Q-339）', () => {
@@ -2032,6 +2032,19 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     ...TELL_ONLY,
   }
 
+  // 自分の置き場を持ち、枠はその中身を見て描くだけのもの（始める・成功を知らせる、が要らない）。
+  const OWN_STORE: Record<string, string> = {
+    'lib/profileSave.ts': 'プロフィールの保存：いつも 1 件だけを持ち、新しい保存を始めた時に前の知らせを消す（docs/matrix-late-profile-save.md の G8・G14）',
+  }
+
+  it('自分の置き場を持つものだけが、その頼みを送り、枠がその中身を描く', () => {
+    const codes = Object.entries(appSources).map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
+    const senders = codes.filter(([path, code]) => !path.startsWith('api/') && /\b(?:saveProfile|settleProfile)\(/.test(code)).map(([path]) => path)
+    expect(senders).toEqual(Object.keys(OWN_STORE))
+    const frame = import.meta.glob<string>('../awayNotice/AwayNoticeProvider.tsx', { query: '?raw', import: 'default', eager: true })
+    expect(Object.values(frame).join('')).toContain('useSyncExternalStore(profileSave.subscribe, profileSave.notice)')
+  })
+
   it('useAwayOperation を使うファイルは、成功を知らせる done も使う（一覧の外で）', () => {
     const users = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
@@ -2148,7 +2161,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
   it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
     const results = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
-      .filter(([path]) => !path.startsWith('api/') && TELL_ONLY[path] === undefined)
+      .filter(([path]) => !path.startsWith('api/') && TELL_ONLY[path] === undefined && OWN_STORE[path] === undefined)
       .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
     expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
@@ -2199,7 +2212,6 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   // 置き場は枠だけが使うので、頼み直しても枠の前の文を消さない（beginAway の 3 つめの keepOld が true）。
   const OWN_TEXT: Record<string, string> = {
     'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）',
-    'pages/ProfileSection.tsx:saveProfile': '相手が 1 つ。欄の下に、欄ごとの理由を出す',
     'pages/LoginPage.tsx:login': 'できたら画面が替わる',
     'pages/SignupPage.tsx:signup': '同上',
   }
@@ -2216,7 +2228,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
     'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
-    'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（上の OWN_TEXT）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
+    'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（相手が 1 つ。結果は lib/profileSave.ts が持つ）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
     'pages/WorkspacePage.tsx': 5,
     'pages/WorkspaceSettingsPage.tsx': 1,
   }

@@ -118,7 +118,8 @@ const N2: Record<string, Call> = {
 const PROFILE_CALLS: Record<string, Call> = {
   自分のプロフィール: () => profiles.getMyProfile(),
   名簿: () => profiles.listProfiles([1]),
-  プロフィールの保存: () => profiles.saveProfile({ displayName: 'a' }),
+  プロフィールの保存: () => profiles.saveProfile({ displayName: 'a' }, 1),
+  プロフィールの保存の締め: () => profiles.settleProfile({ displayName: 'a' }, 1),
 }
 
 const LATEST = { kind: 'latest' } as const

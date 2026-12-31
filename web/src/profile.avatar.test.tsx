@@ -620,7 +620,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
   it('[A16c] あとのタブの画像が保存されたあと、先のタブで保存すると「使えなくなりました」（黙って別の画像にならない）', async () => {
     const user = userEvent.setup()
     const { s, second } = await pickInTwoTabs()
-    const saved = await fetch('/api/me/profile', { method: 'POST', body: JSON.stringify({ avatar: { upload_id: second } }) })
+    const saved = await fetch('/api/me/profile', { method: 'POST', body: JSON.stringify({ base_version: s.profileOf(1).version, avatar: { upload_id: second } }) })
     expect(saved.status).toBe(200)
     await user.click(saveButton())
     expect(await within(section()).findByText(T.UNAVAILABLE)).toBeInTheDocument()

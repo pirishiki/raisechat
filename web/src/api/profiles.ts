@@ -100,8 +100,9 @@ export type ProfileChanges = {
   avatar?: { uploadId: number } | { remove: true }
 }
 
-export async function saveProfile(changes: ProfileChanges): Promise<ApiResult<Profile>> {
-  const body: Record<string, unknown> = {}
+// 保存と締めの本文（同じ形）。baseVersion は、画面が見ている版（L-245）。
+function saveBody(changes: ProfileChanges, baseVersion: number): Record<string, unknown> {
+  const body: Record<string, unknown> = { base_version: baseVersion }
   if (changes.displayName !== undefined) {
     body.display_name = changes.displayName
   }
@@ -114,12 +115,41 @@ export async function saveProfile(changes: ProfileChanges): Promise<ApiResult<Pr
   if (changes.avatar !== undefined) {
     body.avatar = 'remove' in changes.avatar ? { remove: true } : { upload_id: changes.avatar.uploadId }
   }
-  const res = await request<unknown>('POST', '/api/me/profile', body)
+  return body
+}
+
+// 保存する。版が古ければ断られる（staleProfileOf）。呼ぶのは lib/profileSave.ts だけ。
+export async function saveProfile(changes: ProfileChanges, baseVersion: number): Promise<ApiResult<Profile>> {
+  const res = await request<unknown>('POST', '/api/me/profile', saveBody(changes, baseVersion))
   if (!res.ok) {
     return res
   }
   const p = toProfile(res.data)
   return p === null ? { ok: false, error: badShape } : { ok: true, data: p }
+}
+
+// 「版が古い」（409）で断られた時の、サーバーの今の値。ほかの断りなら null。
+export function staleProfileOf(error: ApiError): Profile | null {
+  return error.kind === 'http' && error.code === 'profile_stale' ? toProfile(error.raw?.profile) : null
+}
+
+export type SettleAnswer = 'not_saved' | 'saved' | 'unknown'
+
+// 返事の来なかった保存が入ったかを聞き、まだなら、もう入らないようにする（締め。Q-998）。渡すのは、その保存と同じ物。
+export async function settleProfile(
+  changes: ProfileChanges,
+  baseVersion: number,
+): Promise<ApiResult<{ answer: SettleAnswer; profile: Profile }>> {
+  const res = await request<unknown>('POST', '/api/me/profile/settle', saveBody(changes, baseVersion))
+  if (!res.ok) {
+    return res
+  }
+  const v = res.data
+  const profile = isRecord(v) ? toProfile(v.profile) : null
+  const answer = isRecord(v) ? v.answer : undefined
+  return profile === null || (answer !== 'not_saved' && answer !== 'saved' && answer !== 'unknown')
+    ? { ok: false, error: badShape }
+    : { ok: true, data: { answer, profile } }
 }
 
 // 使わなくなった保存前のアバターを消すよう頼む（失敗しても、あとの画像の保存か 24 時間の片づけで消えるので、結果は見ない）。
