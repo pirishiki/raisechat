@@ -435,6 +435,14 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(s.uploadDeletes).toEqual([pid, cid]) // 番号も覚えている
   })
 
+  // 「もう一度」がない時は、その箱ごと置かない（空の箱が残ると、間があいて「保存する」の場所が動く）。確かめの入れ物だけは、いつもある。
+  each('空の箱を残さない', COLS, async () => {
+    const empty = () => [...section().querySelectorAll('div')].filter((d) => d.childNodes.length === 0 && d.className !== 'leave-confirm-host').map((d) => d.className)
+    expect(empty()).toEqual([])
+    await refuse()
+    expect(empty()).toEqual([])
+  })
+
   it.each([['c9 失敗の文あり', false, true], ['c10 確かめ待ち', true, false], ['c11 失敗の文あり・確かめ待ち', true, true]] as const)('画像のない人が P を外す／%s：文は残り、変えた欄なしに戻り、P を消すよう頼む', async (_name, wait, failed) => {
     const s = makeProfileWorld({ me: profile(1, 'taro', NAME) })
     renderApp('/me')
