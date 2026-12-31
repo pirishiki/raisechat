@@ -41,7 +41,8 @@ jobs:
         run: node .github/scripts/try-plan.mjs plan >> "$GITHUB_OUTPUT"
 
   run:
-    name: ${{ matrix.item.name }}
+    # 頭に「試し」を付ける。付けないと、必須のチェックと同じ名前（「web（React）」など）を、試しの側でも名のれてしまう
+    name: 試し：${{ matrix.item.name }}
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -50,8 +51,14 @@ jobs:
       fail-fast: false
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
+    env:
+      # 名前や引数を、シェルの文に直に入れない（記号が命令として動くのを防ぐ）
+      TRY_ITEM: ${{ toJSON(matrix.item) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 動かす台本から、GitHub の合言葉を読めないようにする
+          persist-credentials: false
 
       # ---- 画面のテストと、ブラウザーの確かめに要る物 ----
       - uses: actions/setup-node@v7
@@ -59,6 +66,10 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
+
+      # サーバーを組み立てる前に当てる（あとだと、サーバーの直しが効かないまま緑になる）
+      - name: 頼まれた直しを当てる
+        run: node .github/scripts/try-plan.mjs patch
 
       - name: 画面の部品を入れる
         if: matrix.item.kind != 'server'
@@ -115,8 +126,6 @@ jobs:
 
       - name: 動かす
         env:
-          # 名前や引数を、シェルの文に直に入れない（記号が命令として動くのを防ぐ）
-          TRY_ITEM: ${{ toJSON(matrix.item) }}
           TRY_BASE: http://127.0.0.1:5177
           TRY_PLAYWRIGHT: ${{ runner.temp }}/pw/node_modules/playwright/index.js
           TRY_OUT: ${{ runner.temp }}/out
