@@ -43,6 +43,7 @@ type cxIdxKey struct{}
 type cxProbe struct {
 	mu     sync.Mutex
 	stmts  []string
+	args   []any // いま送ろうとしている文の引数（onStart の中で見る）
 	cancel context.CancelFunc
 	expire bool // expireFrom を使う（db.WithCommitWindowFuncForTests）
 	// expireFrom 番目の文より前が全部送られたあとに作る「最後までやる札・確定のあとの札」は、もう切れた期限で作らせる。
@@ -73,6 +74,7 @@ func (cxTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Tr
 	p.mu.Lock()
 	idx := len(p.stmts)
 	p.stmts = append(p.stmts, data.SQL)
+	p.args = data.Args
 	fn := p.onStart
 	slow := p.slow
 	p.mu.Unlock()

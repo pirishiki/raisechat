@@ -1,67 +1,57 @@
 package profile
 
 import (
-	"bytes"
 	"go/ast"
 	"go/parser"
-	"go/printer"
 	"go/token"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// failuresWithReply は、故障なのに upload が返事を決めているもの（「パッケージ.名前」）。記録は要るので、expectedWhenSuperseded には足さない。
-var failuresWithReply = []string{}
+// failures は、Upload が返す名前のうち、故障（返事は 500 の共通の文で、受け口が Error に記録する）。断りではないので、返事を決めない。
+var failures = []string{"profile.ErrStorage", "tmpfile.ErrDisk"}
 
-// 「故障ではない失敗」（断り）は、2 か所に手で書いてある：次のアバターが来た時に記録しない一覧（expectedWhenSuperseded）と、
-// 断りごとの返事を決める所（httpapi の profileHandlers.upload）。片方だけに足すと、故障でないのに Error が出て、本物の故障が埋もれる。
-// コードを読んで、同じ集まりかを比べる。読み取れない書き方（errors.As・別の関数への切り出しなど）は、黙って通さずに落とす。
-func TestRefusalListsMatch(t *testing.T) {
-	listed := listedRefusals(t)
-	// 断りではなく、「打ち切られただけ」の印。返事は決めない。
-	for _, mark := range []string{"context.Canceled", "profile.errSuperseded"} {
-		i := slices.Index(listed, mark)
-		if i < 0 {
-			t.Fatalf("expectedWhenSuperseded に %s がありません：%v", mark, listed)
-		}
-		listed = slices.Delete(listed, i, i+1)
+// Upload が返す断りには、どれも返事（httpapi の profileHandlers.upload の case）が要る。
+// 忘れると、断りなのに 500 になり、故障でない Error の記録が増えて、本物の故障が埋もれる。
+// コードを読んで比べる。読み取れない書き方（errors.As・別の関数への切り出しなど）は、黙って通さずに落とす。
+func TestRefusalsAnswered(t *testing.T) {
+	answered := answeredRefusals(t)
+	var returned []string
+	for _, name := range []string{"Upload", "receiveAvatar", "makeAvatarHeld"} {
+		fn, _, pkg := funcIn(t, "profile.go", name)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Is" {
+					return false // 見分けているだけで、返していない
+				}
+			case *ast.SelectorExpr:
+				if x, ok := n.X.(*ast.Ident); ok && isErrName(n.Sel.Name) {
+					returned = append(returned, x.Name+"."+n.Sel.Name)
+				}
+				return false
+			case *ast.Ident:
+				if isErrName(n.Name) {
+					returned = append(returned, pkg+"."+n.Name)
+				}
+			}
+			return true
+		})
 	}
-	answered := slices.DeleteFunc(answeredRefusals(t), func(name string) bool { return slices.Contains(failuresWithReply, name) })
-	wantPlainUse(t)
-	if len(listed) == 0 || !slices.Equal(listed, answered) {
-		t.Errorf("アバターの断りの一覧が、2 か所でちがいます。\n"+
-			"断り（故障ではない）なら、両方に同じものを書いてください。\n"+
-			"故障に返事を付けたのなら、expectedWhenSuperseded には足さず（足すと故障が記録に残らない）、この検査の failuresWithReply に足してください。\n"+
-			"expectedWhenSuperseded（記録しない）：%v\nhttpapi の upload（返事を決める）：%v", listed, answered)
+	// アバターを作る部品（media.MakeAvatar）が返す断り。
+	returned = append(returned, "media.ErrTooManyPixels", "media.ErrAvatarTooManyPixels")
+	returned = slices.DeleteFunc(returned, func(name string) bool { return slices.Contains(failures, name) })
+	slices.Sort(returned)
+	if returned = slices.Compact(returned); !slices.Equal(returned, answered) {
+		t.Errorf("アバターの断りと、返事を決めている所がちがいます。\n断りなら httpapi の upload に case を足し、故障なら、この検査の failures に足してください。\n"+
+			"Upload が返す断り：%v\nhttpapi の upload が返事を決める物：%v", returned, answered)
 	}
 }
 
-// listedRefusals は、expectedWhenSuperseded の一覧の名前を返す。一覧のほかの部分は、下の形ちょうどでなければ落とす。
-func listedRefusals(t *testing.T) []string {
-	t.Helper()
-	fn, fset, pkg := funcIn(t, "profile.go", "expectedWhenSuperseded")
-	var names []string
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if lit, ok := n.(*ast.CompositeLit); ok {
-			for _, e := range lit.Elts {
-				names = append(names, errorName(t, pkg, e))
-			}
-			lit.Elts = nil
-		}
-		return true
-	})
-	var b bytes.Buffer
-	if err := printer.Fprint(&b, fset, fn.Body); err != nil {
-		t.Fatal(err)
-	}
-	// 一覧のどれかなら true を返すだけの形。
-	const shape = `{ for _, expected := range []error{} { if errors.Is(err, expected) { return true } } return false }`
-	if got := strings.Join(strings.Fields(b.String()), " "); got != shape {
-		t.Fatalf("expectedWhenSuperseded が「一覧のどれかなら true」だけの形ではないので、比べられません：\n%s", got)
-	}
-	slices.Sort(names)
-	return names
+// isErrName は、決まった失敗の名前（ErrXxx）か（Errorf・ctx.Err は、ちがう）。
+func isErrName(name string) bool {
+	return len(name) > 3 && strings.HasPrefix(name, "Err") && name[3] >= 'A' && name[3] <= 'Z'
 }
 
 // answeredRefusals は、upload が errors.Is で見分けて返事を決めている名前を返す。err をほかの形で使っていたら落とす。
@@ -112,29 +102,6 @@ func answeredRefusals(t *testing.T) []string {
 	})
 	slices.Sort(names)
 	return slices.Compact(names)
-}
-
-// wantPlainUse は、Upload が expectedWhenSuperseded の答えだけで記録するかを決めていることを確かめる
-// （条件に別の失敗を足すと、一覧に出ないまま、故障の記録が消える）。
-func wantPlainUse(t *testing.T) {
-	t.Helper()
-	fn, fset, _ := funcIn(t, "profile.go", "Upload")
-	plain := 0
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if s, ok := n.(*ast.IfStmt); ok {
-			var b bytes.Buffer
-			if err := printer.Fprint(&b, fset, s.Cond); err != nil {
-				t.Fatal(err)
-			}
-			if b.String() == "!expectedWhenSuperseded(err)" {
-				plain++
-			}
-		}
-		return true
-	})
-	if plain != 1 {
-		t.Errorf("Upload に「if !expectedWhenSuperseded(err)」ちょうどの条件が %d 個あります（1 個のはず）。記録しない失敗は、条件ではなく expectedWhenSuperseded の一覧に足してください", plain)
-	}
 }
 
 func funcIn(t *testing.T, file, name string) (*ast.FuncDecl, *token.FileSet, string) {

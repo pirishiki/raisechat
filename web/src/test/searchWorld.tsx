@@ -618,7 +618,7 @@ export const empty200: Handler = () => json(200, { results: [], has_more: false,
 // 聞き直しても変わらない失敗（機能定義書 2.1「取り直しに失敗したとき」：繰り返すのは、届かない・サーバーの中の失敗だけ）。
 export const badRequest400: Handler = () => json(400, { code: 'bad_request', message: '送られた内容を読めません' })
 export const forbidden403: Handler = () => json(403, { code: 'cross_origin', message: 'この呼び出しは受け付けられません' })
-export const tooMany429: Handler = () => json(429, { code: 'too_many', message: 'しばらく待ってから、もう一度試してください' })
+export const tooMany429: Handler = () => json(429, { code: 'rate_limited', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' })
 
 // ---- 設計書のままの文 ----
 

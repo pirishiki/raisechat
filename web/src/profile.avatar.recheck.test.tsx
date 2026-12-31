@@ -71,7 +71,7 @@ const present: Reply = { status: 200, text: 'image-bytes', type: 'image/png' } /
 const gone: Reply = { status: 404, json: { code: 'not_found', message: '見つかりません' } }
 const unauth: Reply = { status: 401, json: { code: 'unauthenticated', message: 'ログインしてください' } }
 const userChanged: Reply = { status: 409, json: { code: 'user_changed', message: 'ログインしている人が変わっています' } }
-const forbidden: Reply = { status: 403, json: { code: 'forbidden', message: '権限がありません' } }
+const forbidden: Reply = { status: 403, json: { code: 'cross_origin', message: 'この呼び出しは受け付けられません' } }
 const unknowns: [string, Reply][] = [
   ['500', { status: 500, json: { code: 'internal', message: 'サーバーでエラーが起きました。' } }],
   ['あいだの仕組みの 404（JSON でない）', { status: 404, text: '<html>Not Found</html>' }],

@@ -432,9 +432,10 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     expect(nameBox()).toHaveValue('山田 太郎')
   })
 
+  // 元の値へ打ち直すと「保存する」が押せないので、「もう一度」と言わない短い文になる（Q-928）。
   it.each([
-    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), T.SAVE_SERVER],
-    ['届かない', () => { throw new TypeError('Failed to fetch') }, T.SAVE_NETWORK],
+    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), '保存できませんでした。'],
+    ['届かない', () => { throw new TypeError('Failed to fetch') }, '保存できませんでした。通信を確かめてください。'],
     ['欄の断り', () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }), '保存できませんでした。書き換える前の値：使えない文字があります'],
   ])('RV6e：元の値へ打ち直して離れようとしたあと、保存が失敗（%s）したら、画面に残って理由を見せる。もう一度押せば移れる', async (_n, fail, text) => {
     const user = userEvent.setup()

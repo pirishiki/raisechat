@@ -2216,6 +2216,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
     'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
+    'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（上の OWN_TEXT）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
     'pages/WorkspacePage.tsx': 5,
     'pages/WorkspaceSettingsPage.tsx': 1,
   }

@@ -21,12 +21,15 @@ func TestMakeAvatarHeldReturnsTurnOnPanic(t *testing.T) {
 	logs := testlog.Capture(t)
 
 	s := &Service{gate: NewUploadGate()}
-	out, ct, err := s.receiveAvatar(context.Background(), strings.NewReader("x"))
+	out, ct, err := s.receiveAvatar(context.Background(), 1, strings.NewReader("x"))
 	if !errors.Is(err, media.ErrUnsupported) || out != nil || ct != "" {
 		t.Fatalf("panic のとき = %v・%q・%v、ほしいのは ErrUnsupported", out, ct, err)
 	}
 	if used, _ := s.gate.turn.Count(); used != 0 {
 		t.Fatal("順番が返っていない（次のアップロードが止まる）")
+	}
+	if s.gate.making.Keys() != 0 {
+		t.Fatal("並べている数が戻っていない（その人が、あと 2 つしか並べなくなる）")
 	}
 	if n := len(logs.Find(slog.LevelError, "アバターを作る途中で panic しました")); n != 1 {
 		t.Fatalf("panic の Error の記録が %d 個（1 個のはず）:\n%s", n, logs.Dump())

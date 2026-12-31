@@ -38,7 +38,7 @@ type profileHandlers struct {
 	messages *message.Service
 	realtime *realtimeHandlers
 	// service は、使うときに作る（置き場は、起動やテストで NewHandler のあとに決まることがあるため）。
-	// uploads は、アバターを作る順番と、前のアップロードの打ち切り（Q-211・Q-230）。受け口で 1 つだけ持つ。
+	// uploads は、アバターを作る順番（全体で 1 枚ずつ。Q-211）と、1 人がその順番に並べる数。受け口で 1 つだけ持つ。
 	uploads *profile.UploadGate
 }
 
@@ -230,6 +230,9 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, profile.ErrUploadBusy):
 		writeError(w, http.StatusServiceUnavailable, errorResponse{Code: codeAvatarUploadBusy, Message: msgAvatarUploadBusy})
 		return
+	case errors.Is(err, profile.ErrTooManyMaking):
+		writeError(w, http.StatusTooManyRequests, errorResponse{Code: codeTooManyUploads, Message: msgTooManyUploads})
+		return
 	case errors.Is(err, profile.ErrAvatarTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, errorResponse{Code: codeAvatarTooLarge, Message: msgAvatarTooLarge})
 		return
@@ -247,8 +250,7 @@ func (h *profileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, errorResponse{Code: codeAvatarTooManyPixels, Message: msgAvatarTooManyPixels})
 		return
 	case errors.Is(err, profile.ErrUploadUnavailable):
-		// 入れている間に、ほかのタブの次のアップロードで消えた（Q-207）。一時ファイルに書けないのと重なると、本文がまだ残っている。
-		drainBody(r, limitAvatar)
+		// 入れている間に、自分の行が消えた（版を入れ替えている間の、古いサーバーが消した など）。本文は、もう読み終えている。
 		writeError(w, http.StatusConflict, errorResponse{Code: codeAvatarUploadUnavailable, Message: msgAvatarUploadUnavailable})
 		return
 	case err != nil:

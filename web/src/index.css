@@ -1739,6 +1739,11 @@ button.secondary {
   font-size: 16px;
 }
 
+/* フォーカスが確かめの中にあるかを見るだけの入れ物。箱を作ると、確かめを出していない間も、すき間が 1 つ増える。 */
+.leave-confirm-host {
+  display: contents;
+}
+
 .settings-section .alert-box {
   align-self: stretch;
 }
