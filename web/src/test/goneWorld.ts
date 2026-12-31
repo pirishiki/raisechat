@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, vi } from 'vitest'
+import { loadEmojiData } from '../emoji/emojiData.ts'
 import { readMessageDraft } from '../lib/messageDrafts.ts'
 import { setSpreadForTest } from '../lib/spreadReader.ts'
 import { FakeXHR, att, file, fileInput, installBrowserStubs, previewNames } from './attachWorld.tsx'
@@ -39,6 +40,9 @@ export const CHANNEL_DELETED = 'このチャンネルは削除されました。
 
 // テストの前後の片づけ。使うテストのファイルの先頭で 1 回呼ぶ。
 export function installGoneHooks() {
+  // 絵文字の表（約 160KB）を、先に読んでおく。最初に窓を開いた時に読むと、heldClock の until が回数で打ち切る
+  // （本物の時間では約 40 ミリ秒）ので、混んだ PC では間に合わずに落ちる。
+  beforeAll(() => loadEmojiData())
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()

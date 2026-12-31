@@ -52,7 +52,7 @@ type CloseResult = 'discarded' | 'member' | 'unknown'
 
 const CLOSE_FAILED = '確かめられませんでした。通信を確かめて、もう一度押してください。'
 
-// 残っている書きかけを持つ。送っている途中だった文が、あとから「送れなかった」と分かって書きかけに戻ってきたら、読み直す。
+// 残っている書きかけを持つ。送っている途中だった文が、あとから「送れなかった」と分かって薄いメッセージとして残ったら、読み直す。
 function useLeftovers(userId: number, workspaceId: number, extra?: ReadonlyMap<number, KnownChannel>) {
   const [leftovers, setLeftovers] = useState(() => collectLeftovers(userId, workspaceId, extra))
   // 「閉じる」の確かめの返事を待っている間（2 回押しを止める・ボタンの文を変える）と、確かめられなかったときの文。

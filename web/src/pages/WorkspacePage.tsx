@@ -735,8 +735,8 @@ function WorkspaceView({
     focusNoticeRef.current = null
     if (notice.kind === 'deleted') {
       // 「閉じる」を押した。削除されたチャンネルの書きかけは、ここで捨てる。
-      // 「見たことのあるチャンネル」には残す：返事を待っていた送信が、このあと「送れませんでした」で
-      // 書きかけに戻ってきたら、下の見回りが見つけて、もう一度この知らせを出す（黙って消さない）。
+      // 「見たことのあるチャンネル」には残す：返事を待っていた送信が、このあと断られて
+      // 送れなかった文として残ったら、下の見回りが見つけて、もう一度この知らせを出す（黙って消さない）。
       clearMessageDraft(user.id, notice.conversationId)
     } else {
       // 抜けたプライベートチャンネルの書きかけは、そのチャンネルの書きかけとして残す（また招待されたら、入力欄に戻る。A-06）。
@@ -1576,7 +1576,7 @@ function WorkspaceView({
   }, [detail, visible, dms, stamp, user.id, workspaceId, addNotice])
 
   // 開いていない会話への送信が、「チャンネルの様子が違う」と断られた（削除されていた・入っていなかった）。
-  // 文は書きかけに戻っている。一覧を読み直して、上の見回りを動かす
+  // 文は薄いメッセージのまま、覚えに残っている。一覧を読み直して、上の見回りを動かす
   // （開いている会話の分は、会話の列が同じことを頼んでくる）。
   useEffect(() => {
     const onOutbox = (event: Event) => {
@@ -2469,9 +2469,9 @@ function clearReturnReasons(userId: number, conversationId: number, reasons: rea
 // 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
 function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
   const [text, setText] = useState(() => leftoverText(userId, conversationId))
-  // 付けていた添付の名前（F-16）。送っていた添付は、断られると入力欄の見本に戻るので、文と一緒に読み直す。
+  // 付けていた添付の名前（F-16）。送っていた添付も、断られると薄いメッセージと一緒に残るので、文と一緒に読み直す。
   const [fileNames, setFileNames] = useState(() => leftoverFileNames(userId, conversationId))
-  // 送っている途中だった文は、あとから「送れなかった」と分かって、書きかけに戻ってくる。そのときに読み直す。
+  // 送っている途中だった文は、あとから「送れなかった」と分かって、薄いメッセージとして残る。そのときに読み直す。
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail
