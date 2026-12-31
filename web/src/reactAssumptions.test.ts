@@ -1,5 +1,7 @@
+import { fireEvent, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { parseAst } from 'rolldown/parseAst'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 // React の前提に頼る決まりの、機械の検査（Q-457・Q-459。画面設計書「機械の検査（rules.test.ts。…）」の最後の箇条）。
 //
@@ -328,5 +330,22 @@ describe('検査の検査（置いてはいけない書き方を、すり抜け�
     ['use で始まる自分の hook', "import { useAliveRef } from './lib/useAliveRef.ts'\nexport const x = useAliveRef"],
   ])('拾わない：%s', (_name, code) => {
     expect(check(code), code).toEqual([])
+  })
+})
+
+// lib/keepInput.ts（L-128）が頼る前提：同じ欄へ写し → もとの合図、と 2 回届いても、欄の文が同じなら onChange は 1 回。
+// React を上げて崩れたら、1 回の入力で書きかけを 2 回書く・「押すたびに足す」が 2 回になるので、ここで気づく。
+// 写しは、テストの準備（test/setup.ts の installKeepInput）が送る。
+describe('React の前提：写しともとの合図で、文の欄の onChange は 1 回（L-128）', () => {
+  it.each(['input', 'textarea'])('%s', (tag) => {
+    const onChange = vi.fn()
+    const { container } = render(createElement(tag, { defaultValue: '', onChange }))
+    const seen = vi.fn()
+    window.addEventListener('input', seen)
+    fireEvent.input(container.querySelector(tag)!, { target: { value: 'あ' } })
+    window.removeEventListener('input', seen)
+    // 写しが本当に送られた（2 回届いた）うえで、1 回。
+    expect(seen).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenCalledTimes(1)
   })
 })

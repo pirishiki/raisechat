@@ -459,6 +459,9 @@ export function EmojiPicker({
                   aria-label={TONE_NAMES[t]}
                   checked={tone === t}
                   onChange={() => pickTone(t)}
+                  // ラジオは React が click で受けるので、keepInput が届かない。コピーの知らせを消す描き直しが押しに重なると
+                  // 色が戻るので、onClick にも同じ処理を付ける（L-128。test/radio.rules.test.ts）。
+                  onClick={() => pickTone(t)}
                 />
                 <span aria-hidden="true">{TONE_SAMPLES[t]}</span>
               </label>
