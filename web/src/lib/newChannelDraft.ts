@@ -4,7 +4,7 @@
 
 import { useMemo } from 'react'
 import { draftKeyName } from './newWorkspaceDraft.ts'
-import { removeTab, useTabValue, writeTab } from './tabStore.ts'
+import { readTab, removeTab, useTabValue, writeTab } from './tabStore.ts'
 
 export type ChannelDraft = {
   name: string
@@ -12,8 +12,11 @@ export type ChannelDraft = {
   isPrivate: boolean
 }
 
+// 覚えの名前の頭。この後ろに「人の番号:ワークスペースの番号」が付く（leftDrafts が、どのワークスペースの分があるかを拾うのに使う）。
+export const CHANNEL_DRAFT_PREFIX = 'raisechat:new-channel-draft:'
+
 export function channelDraftName(userId: number, workspaceId: number): string {
-  return `raisechat:new-channel-draft:${userId}:${workspaceId}`
+  return `${CHANNEL_DRAFT_PREFIX}${userId}:${workspaceId}`
 }
 
 export function emptyChannelDraft(): ChannelDraft {
@@ -30,6 +33,15 @@ export function draftSignature(name: string, description: string, isPrivate: boo
 export function useChannelDraft(userId: number, workspaceId: number): ChannelDraft {
   const raw = useTabValue(channelDraftName(userId, workspaceId))
   return useMemo(() => parseChannelDraft(raw), [raw])
+}
+
+// コピーできる形で残す時の文（名前と説明のうち、空白だけでない方）。残す物がなければ空の文字。
+export function channelDraftText({ name, description }: ChannelDraft): string {
+  return [name, description].filter((s) => s.trim() !== '').join('\n')
+}
+
+export function readChannelDraft(userId: number, workspaceId: number): ChannelDraft {
+  return parseChannelDraft(readTab(channelDraftName(userId, workspaceId)))
 }
 
 function parseChannelDraft(raw: string | null): ChannelDraft {
@@ -66,7 +78,7 @@ export function writeChannelDraft(userId: number, workspaceId: number, draft: Ch
   )
 }
 
-// 作りかけを消す（作れた・退出の画面で捨てた）。
+// 作りかけを消す（作れた）。
 export function clearChannelDraft(userId: number, workspaceId: number): void {
   removeTab(channelDraftName(userId, workspaceId))
 }

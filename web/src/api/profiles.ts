@@ -252,7 +252,7 @@ export function uploadAvatar(file: File, onProgress: (ratio: number) => void): A
         finish({ ok: false, error: { kind: 'network' } })
         return
       }
-      finish({ ok: false, error: errorFromResponse(xhr.status, data, '/api/me/avatar-uploads') })
+      finish({ ok: false, error: errorFromResponse(xhr.status, data, '/api/me/avatar-uploads', null) })
     }
     xhr.onerror = () => finish({ ok: false, error: { kind: 'network' } })
     xhr.onabort = () => finish(aborted ? { aborted: true } : { ok: false, error: { kind: 'network' } })

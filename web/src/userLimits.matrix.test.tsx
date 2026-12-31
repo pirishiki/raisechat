@@ -18,6 +18,8 @@ import { findReplyBox, findThreadColumn, makeThreadWorld, tmk, typeReply } from 
 // P17〜P22・P27・P29〜P33 は awayNotice.matrix.test.tsx の「操作の表：回数の断り（429）」、P21・P22・P35 は createAgain.matrix.test.tsx の r4。
 
 const LIMIT = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
+// 参加の失敗には、どのワークスペースの何ができなかったかの頭が付く（docs/matrix-failure-list.md の T5・Z8。L-191）。
+const JOIN_LIMIT = `『開発チーム』に参加できませんでした。${LIMIT}`
 const SEND_LIMIT = '短い時間に送りすぎています。少し待ってから、「もう一度送る」を押してください。'
 const CUT = '接続が切れています。つなぎ直しています…'
 const TOO_MANY = '開いているタブが多すぎるため、新しいメッセージがすぐに届きません。使っていないタブを閉じてください。'
@@ -437,7 +439,7 @@ describe('登録の直後の、そのままの参加（P28）', () => {
     })
     markAutoJoin(TOKEN, 1)
     renderApp(`/invite/${TOKEN}`)
-    expect(await screen.findByText(LIMIT)).toBeInTheDocument()
+    expect(await screen.findByText(JOIN_LIMIT)).toBeInTheDocument()
     expect(screen.getByText('『開発チーム』に参加しますか？')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '参加する' })).toBeEnabled()
     expect(hasAutoJoin(TOKEN, 1)).toBe(false)
@@ -729,7 +731,7 @@ describe('招待リンクの確かめ（I1・I2・I3）', () => {
     await waitFor(() => expect(s.server.count(`POST /api/invites/${token}/join`)).toBe(1))
     // P28：そのままの参加も断られると、「参加しますか？」に戻り、理由。もう自動では参加しない。
     expect(await screen.findByRole('button', { name: '参加する' })).toBeInTheDocument()
-    expect(screen.getByText(LIMIT)).toBeInTheDocument()
+    expect(screen.getByText(JOIN_LIMIT)).toBeInTheDocument()
     expect(hasAutoJoin(token, 1)).toBe(false)
   })
 

@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { useLocation, useNavigate } from 'react-router'
 import { createChannel, deleteChannel } from '../api/channels.ts'
 import type { Conversation } from '../api/workspaces.ts'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import {
   channelDraftName,
   clearChannelDraft,
@@ -16,9 +15,9 @@ import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { ChannelInputTail } from './ChannelInputTail.tsx'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 
 // ワークスペースの設定（S-07）の、「チャンネル」と「チャンネルを作る」のまとまり（F-22・F-23・F-33）。
@@ -55,7 +54,6 @@ export function ChannelSection({
   // 一覧が、今の様子と違うと分かったときに呼ぶ（外側が読み直す）。
   onReload: () => void
 }) {
-  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   // 「削除しますか？」と確かめているチャンネルの番号。
@@ -112,7 +110,6 @@ export function ChannelSection({
   })
 
   function openConfirm(id: number) {
-    setError(null)
     setNotice('')
     setConfirmId(id)
   }
@@ -128,14 +125,13 @@ export function ChannelSection({
     }
     deletingRef.current.add(id)
     setDeletingIds((prev) => [...prev, id])
-    setError(null)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの一覧の名前。
     const channelName = channels.find((c) => c.id === id)?.name ?? ''
     const awayOp = beginAway(`delete-channel:${workspaceId}:${id}`)
-    const awayLead = `#${channelName} を削除できませんでした。`
+    const lead = `#${channelName} を削除できませんでした。`
     try {
       const result = await deleteChannel(workspaceId, id)
       if (result.ok) {
@@ -164,17 +160,9 @@ export function ChannelSection({
         // （オーナーでなくなっていたら、設定の画面ごと「見つかりません」になる）。
         onReload()
       }
-      if (away()) {
-        awayOp.fail(awayLead, err)
-      } else {
-        setError(awayOp.here(actionErrorMessage(err, '削除できませんでした。少ししてから、もう一度試してください。')))
-      }
+      awayOp.fail(lead, err)
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setError(awayOp.here('削除できませんでした。少ししてから、もう一度試してください。'))
-      }
+      awayOp.fail(lead, null)
     } finally {
       deletingRef.current.delete(id)
       if (aliveRef.current) {
@@ -207,7 +195,7 @@ export function ChannelSection({
         </p>
       </div>
 
-      <FailureText failure={error} className="alert-box" />
+      <FailureList match={`delete-channel:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">
         {notice}
@@ -310,7 +298,6 @@ export function NewChannelSection({
   const { name, description, isPrivate } = useChannelDraft(userId, workspaceId)
   const [nameError, setNameError] = useState<string | null>(null)
   const [descriptionError, setDescriptionError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
   // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
   const sendingName = `create-channel:${workspaceId}`
@@ -326,6 +313,7 @@ export function NewChannelSection({
   const sectionRef = useRef<HTMLElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const descriptionRef = useRef<HTMLInputElement>(null)
+  const createRef = useRef<HTMLButtonElement>(null)
 
   // メインの画面の「+」から来たとき（#new-channel）は、このまとまりが見えるところまで送り、名前の入力にフォーカスを置く。
   const fromPlus = location.hash === NEW_CHANNEL_HASH
@@ -379,7 +367,6 @@ export function NewChannelSection({
       // 上限のときは、送らない（理由は、上の枠に出ている）。
       return
     }
-    setError(null)
     setNameError(null)
     setDescriptionError(null)
 
@@ -398,15 +385,13 @@ export function NewChannelSection({
     const away = () => !aliveRef.current || !stillHere()
     // 鍵は名前ごと（別の名前で作るのが失敗しても、前の名前の知らせを差しかえて消さない。Q-345 の 3）。
     const awayOp = beginAway(`create-channel:${workspaceId}:${name}`)
-    const awayLead = `#${name} を作れませんでした。`
-    // 枠の文の続き（入力は、作りかけとしてタブに残っている。4.8 操作の表）。
+    // 文の続き（入力は、作りかけとしてタブに残っている。4.8 操作の表）は、描く時に決める（ChannelInputTail）。
     // ワークスペースが見つからないときは、作る画面をもう開けないので、続きを付けない（Q-345 の 1）。
-    // キックされた・やめたときは付ける（設定の画面を開くと退出の画面になり、入力した文はそこに出る。Q-346 の 1）。
-    const awayFail = (err: Parameters<typeof awayOp.fail>[1]) =>
+    const fail = (err: Parameters<typeof awayOp.fail>[1]) =>
       awayOp.fail(
-        awayLead,
+        `#${name} を作れませんでした。`,
         err,
-        err?.kind === 'http' && err.code === 'not_found' ? '' : ' 入力は、作る画面を開くと残っています。',
+        err?.kind === 'http' && err.code === 'not_found' ? '' : <ChannelInputTail userId={userId} workspaceId={workspaceId} />,
       )
     try {
       const result = await createChannel(workspaceId, { name, description, isPrivate }, clientKey)
@@ -441,10 +426,12 @@ export function NewChannelSection({
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_limit')) {
           onReload()
         }
-        awayFail(err)
+        fail(err)
         return
       }
       if (err.kind === 'http' && err.code === 'not_found') {
+        // 設定の画面ごと替わるので、作れなかったことは枠に出る（T14）。
+        fail(err)
         onNotFound()
         return
       }
@@ -469,13 +456,9 @@ export function NewChannelSection({
           return
         }
       }
-      setError(actionErrorMessage(err, 'チャンネルを作れませんでした。少ししてから、もう一度試してください。'))
+      fail(err)
     } catch {
-      if (away()) {
-        awayFail(null)
-      } else {
-        setError('チャンネルを作れませんでした。少ししてから、もう一度試してください。')
-      }
+      fail(null)
     } finally {
       finishSending()
     }
@@ -491,11 +474,7 @@ export function NewChannelSection({
           チャンネルは {limit} 個までです。使わないチャンネルを削除すると、また作れます。
         </p>
       )}
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
+      <FailureList match={`create-channel:${workspaceId}:`} focusAfter={() => createRef.current?.focus()} />
       {!canRemember && (
         <p role="status" className="info-box">
           このブラウザでは、送信の控えを覚えておけません。「作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、チャンネルが
@@ -583,7 +562,7 @@ export function NewChannelSection({
           )}
           {/* 送っている間・上限の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
               押されても、送る処理の入り口で止める。 */}
-          <button type="submit" className="primary" aria-disabled={submitting || atLimit}>
+          <button ref={createRef} type="submit" className="primary" aria-disabled={submitting || atLimit}>
             {submitting ? '作っています…' : '作る'}
           </button>
         </div>

@@ -143,6 +143,11 @@ export type Run = {
   // 枠に出る文（〇〇は理由）。
   text: (reason: string) => string
 }
+// 枠の文から、画面の中に出る文を作る（画面の中では、前の「どこの」を付けない。docs/matrix-failure-list.md の Z8）。
+export const inPlaceText = (frameText: string) =>
+  frameText.replace(/^(?:#\S+ に (?=佐藤)|#\S+ の (?=\S+ を)|#\S+ の(?=メッセージ)|『[^』]+』(?:から |の)(?=鈴木|招待リンク|オーナー))/, '')
+// 画面の中の赤い文を、今までどおり自分の文で出す操作（失敗の置き場は、枠だけが使う。同じ表の決 13）。
+export const OWN_TEXT = ['メッセージの編集', 'プロフィールの保存', 'ログイン', '登録']
 export const LEAVE_8 = 'POST /api/workspaces/3/conversations/8/leave'
 export async function fillLogin(s: S, id = 'taro'): Promise<void> {
   await s.user.type(await screen.findByLabelText('ユーザー ID'), id)
@@ -302,7 +307,7 @@ export const OPS: Op[] = [
           await s.user.click(group.querySelector('button') as HTMLElement)
         },
         () => json(200, { message: fullMsg({ reactions: [{ emoji: '😀', count: 1, mine: true, users: [{ id: 1, display_name: '山田 太郎' }] }] }), changed: true }),
-        (r) => `#random のリアクションを付けられませんでした。${r}`,
+        (r) => `#random の 😀 を付けられませんでした。${r}`,
       )
     },
   },
@@ -319,7 +324,7 @@ export const OPS: Op[] = [
           await s.user.click(within(within(row).getByLabelText('リアクション')).getByRole('button', { name: '👍 1 人' }))
         },
         () => json(200, { message: fullMsg({ id: 5, seq: 5, body: 'リアクション付き', reactions: [] }), changed: true }),
-        (r) => `#random のリアクションを外せませんでした。${r}`,
+        (r) => `#random の 👍 を外せませんでした。${r}`,
       )
     },
   },
@@ -358,11 +363,12 @@ export const OPS: Op[] = [
         async () => {
           await s.user.click(await screen.findByRole('button', { name: /^メンバー\s*\d+\s*人/ }))
           const dialog = await screen.findByRole('dialog')
-          await within(dialog).findByText(/佐藤 三郎/)
+          // やり直す時は、前の失敗の文にも名前が入っている（L-191 の T5）ので、行のほうを待つ。
+          await within(dialog).findByText('佐藤 三郎')
           await s.user.click(within(dialog).getByRole('button', { name: '招待する' }))
         },
         noContent,
-        (r) => `#secret に 佐藤 三郎さん を招待できませんでした。${r}`,
+        (r) => `#secret に 佐藤 三郎（@saburo）さん を招待できませんでした。${r}`,
       )
     },
   },
@@ -379,7 +385,7 @@ export const OPS: Op[] = [
           await s.user.click(await within(dialog).findByRole('button', { name: /佐藤 三郎/ }))
         },
         () => json(200, { conversation_id: 21 }),
-        (r) => `佐藤 三郎さんとの DM を始められませんでした。${r}`,
+        (r) => `佐藤 三郎（@saburo）さんとの DM を始められませんでした。${r}`,
       )
     },
   },
@@ -452,7 +458,7 @@ export const OPS: Op[] = [
           await pressConfirmOk(s, 'このリンクを無効にしますか？ 渡した相手は入れなくなります。')
         },
         noContent,
-        (r) => `『開発チーム』の招待リンクを無効にできませんでした。${r}`,
+        (r) => `『開発チーム』の招待リンク（…bCdE）を無効にできませんでした。${r}`,
       )
     },
   },
@@ -470,7 +476,7 @@ export const OPS: Op[] = [
           await pressConfirmOk(s, '鈴木 次郎さんを退出させますか？')
         },
         () => json(200, {}),
-        (r) => `『開発チーム』から 鈴木 次郎さん を退出させられませんでした。${r}`,
+        (r) => `『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${r}`,
       )
     },
   },
@@ -488,7 +494,7 @@ export const OPS: Op[] = [
           await pressConfirmOk(s, '鈴木 次郎さんにオーナーを譲りますか？ あなたはオーナーではなくなります')
         },
         () => json(200, {}),
-        (r) => `『開発チーム』のオーナーを 鈴木 次郎さん に譲れませんでした。${r}`,
+        (r) => `『開発チーム』のオーナーを 鈴木 次郎（@jiro）さん に譲れませんでした。${r}`,
       )
     },
   },

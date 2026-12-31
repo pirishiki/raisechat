@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { DONE, E0, expectNoFrame, failWith, fillLogin, fullMsg, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
+import { DONE, E0, expectNoFrame, failWith, fillLogin, fullMsg, inPlaceText, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
 import { currentLocation, json, pending, returnToTab } from './test/helpers.tsx'
 import { jiro, mk, openDmDialog, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
@@ -15,6 +15,7 @@ const reds = () =>
     .map((a) => a.textContent ?? '')
 
 const DMS = 'POST /api/workspaces/3/dms'
+const DM_TEXT = '鈴木 次郎（@jiro）さんとの DM を始められませんでした。'
 const dmOk = () => json(200, { conversation_id: 21 })
 const byCard = async (s: S) => {
   await s.user.click((await screen.findAllByRole('button', { name: '鈴木 次郎さんの札を開く' }))[0] as HTMLElement)
@@ -33,23 +34,24 @@ const pressOutside = async (s: S) => {
 const PARENT = { ...mk(2, jiro), reply_count: 2, last_reply_at: new Date().toISOString(), body: '親の文' }
 const thumbs = (mine: boolean) => ({ emoji: '👍', count: mine ? 2 : 1, mine, users: [{ id: 2, display_name: '鈴木 次郎' }, ...(mine ? [{ id: 1, display_name: '山田 太郎' }] : [])] })
 
-type Case = { s: S; key: string; first: () => Promise<void>; close: () => Promise<void>; second: () => Promise<void>; ok: () => Response }
+// text は、画面の中に出る文の頭（L-191 の T5。どの相手の・何が）。
+type Case = { s: S; key: string; text: string; first: () => Promise<void>; close: () => Promise<void>; second: () => Promise<void>; ok: () => Response }
 const CASES: [string, string, () => Promise<Case>][] = [
   ['N11', '名前の札で頼み、札を閉じ、同じ人の札を開き直して頼む', async () => {
     const s = open(E0)
-    return { s, key: DMS, first: () => byCard(s), close: () => pressOutside(s), second: () => byCard(s), ok: dmOk }
+    return { s, key: DMS, text: DM_TEXT, first: () => byCard(s), close: () => pressOutside(s), second: () => byCard(s), ok: dmOk }
   }],
   ['N12', '名前の札で頼み、札を閉じ、「DM を始める」の窓で頼む', async () => {
     const s = open(E0)
-    return { s, key: DMS, first: () => byCard(s), close: () => pressOutside(s), second: () => byDialog(s), ok: dmOk }
+    return { s, key: DMS, text: DM_TEXT, first: () => byCard(s), close: () => pressOutside(s), second: () => byDialog(s), ok: dmOk }
   }],
   ['N13', 'メンバーの窓で招待し、窓を閉じ、開き直して同じ人を招待する', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに招待') as (typeof OPS)[number]).make()
-    return { s: r.s, key: r.key, first: r.start, close: () => esc(r.s), second: r.start, ok: noContent }
+    return { s: r.s, key: r.key, text: '佐藤 三郎（@saburo）さん を招待できませんでした。', first: r.start, close: () => esc(r.s), second: r.start, ok: noContent }
   }],
   ['N14', '「DM を始める」の窓で頼み、窓を閉じ、開き直して頼む', async () => {
     const s = open(E0)
-    return { s, key: DMS, first: () => byDialog(s), close: () => esc(s), second: () => byDialog(s), ok: dmOk }
+    return { s, key: DMS, text: DM_TEXT, first: () => byDialog(s), close: () => esc(s), second: () => byDialog(s), ok: dmOk }
   }],
   ['N15', 'スレッドの親にリアクションを付け、列を閉じ、開き直して付ける', async () => {
     const s = open({ pathname: '/w/3/c/8', search: '?thread=2' }, {
@@ -63,6 +65,7 @@ const CASES: [string, string, () => Promise<Case>][] = [
     return {
       s,
       key: 'POST /api/workspaces/3/conversations/8/messages/2/reactions/add',
+      text: '👍 を付けられませんでした。',
       first: press,
       close: async () => {
         await s.user.click(screen.getByRole('button', { name: 'スレッドを閉じる' }))
@@ -75,6 +78,8 @@ const CASES: [string, string, () => Promise<Case>][] = [
   }],
 ]
 
+// 見えている場所の全部に同じ文が出る（N15 は、本流とスレッドの親の両方。L-191 の T9）。
+const shows = (text: string) => waitFor(() => expect([...new Set(reds())]).toEqual([text]))
 describe('画面は離れず、部品だけ閉じて開き直し、もう一度頼む', () => {
   for (const [id, name, make] of CASES)
     for (const order of ['1 が成功 → 2 が失敗', '2 が失敗 → 1 が成功'])
@@ -90,8 +95,8 @@ describe('画面は離れず、部品だけ閉じて開き直し、もう一度�
         await waitFor(() => expect(c.s.count(c.key)).toBe(2))
         const one = async () => { await act(async () => { p1.resolve(c.ok()) }); await settleFor(60) }
         const two = async () => { await act(async () => { p2.resolve(failWith(REASON_B)) }); await settleFor(60) }
-        if (order.startsWith('1')) { await one(); await two() } else { await two(); expect(reds()).toEqual([REASON_B]); await one() }
-        await waitFor(() => expect(reds()).toEqual([REASON_B + DONE]))
+        if (order.startsWith('1')) { await one(); await two() } else { await two(); await shows(c.text + REASON_B); await one() }
+        await shows(c.text + REASON_B + DONE)
         await expectNoFrame()
       }, 15000)
 })
@@ -125,10 +130,11 @@ describe('1 の返事を待つ間にログアウトし、同じ人がログイ�
       await r.start()
       await waitFor(() => expect(r.s.count(r.key)).toBe(2))
       await act(async () => { p2.resolve(failWith(REASON_B)) })
-      await waitFor(() => expect(reds()).toEqual([REASON_B]))
+      const text = id === 'N20' ? REASON_B : inPlaceText(r.text(REASON_B))
+      await waitFor(() => expect(reds()).toEqual([text]))
       await act(async () => { r.p.resolve(r.ok()) })
       await settleFor(100)
-      expect(reds()).toEqual([REASON_B])
+      expect(reds()).toEqual([text])
       await expectNoFrame()
     }, 25000)
 })

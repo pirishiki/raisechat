@@ -1419,7 +1419,7 @@ describe('4.12 窓・部品を開いたまま、開いた列が隠れる（Q-604
     await delMsg.open(s)
     await s.vp.setNarrow(true)
     await s.user.click(screen.getByRole('button', { name: '削除する' }))
-    const why = await within(screen.getByRole('alertdialog')).findByText('削除できませんでした。少ししてから、もう一度試してください。')
+    const why = await within(screen.getByRole('alertdialog')).findByText('メッセージを削除できませんでした。少ししてから、もう一度試してください。')
     expect(why.closest('[hidden]')).toBeNull()
   })
 

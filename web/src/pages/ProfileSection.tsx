@@ -593,7 +593,7 @@ export function ProfileSection({
     setSaving(true)
     setSaveError(null)
     setSaved(false)
-    const awayOp = beginAway('profile-save')
+    const awayOp = beginAway('profile-save', '', true)
     let res
     try {
       res = await saveProfile(sent)

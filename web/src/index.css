@@ -209,6 +209,8 @@ button.secondary {
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--text-sub);
+  /* 切れ目のない長い名前・ファイル名でも、枠からはみ出さない。 */
+  overflow-wrap: anywhere;
 }
 
 /* 長い名前でも、枠からはみ出さない。 */
@@ -1746,6 +1748,11 @@ button.secondary {
   border-radius: 6px;
 }
 
+/* リンクの終わりの 4 文字（失敗の文の「…AbCd」と見比べる）。 */
+.invite-tail {
+  color: var(--text-sub);
+}
+
 .invite-remaining {
   white-space: nowrap;
   color: var(--text-sub);
@@ -1906,6 +1913,17 @@ button.danger {
 
 .away-notice p {
   margin: 0;
+  /* 切れ目のない長いファイル名でも、折り返す。 */
+  overflow-wrap: anywhere;
+}
+
+/* 頼んだことの失敗の文の並び（awayNotice/FailureList.tsx）。画面の中の、頼んだ場所の近くに置く。
+   高さの上限と位置は、ここに書かない（使う側の外の箱で決める）。文が 0 なら、箱ごと描かれない。 */
+.failure-list {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* 会話の列の上の知らせ（削除された・抜けた）。 */
@@ -1914,6 +1932,10 @@ button.danger {
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px 0;
+}
+/* 中の知らせが全部閉じられた：余白も残さない。 */
+.channel-notices:empty {
+  display: none;
 }
 
 .channel-notice {
@@ -1972,6 +1994,13 @@ button.danger {
 }
 
 /* 退出の画面（Q-85）。 */
+.ws-left > .info-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .ws-left-title {
   margin: 0 0 8px;
   font-size: 1.25rem;
@@ -2326,6 +2355,8 @@ button.danger-text {
 
 /* 表示名のすぐ上（場所がなければ下）に、重ねて出す小さい札（場所は lib/floatBeside.ts）。 */
 .member-card {
+  /* 失敗の長い文が出ても、「メッセージを送る」と「閉じる」がスクロールせずに見えるように、候補より高くする（L-191 の問 58）。 */
+  --tall: 360px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -2345,10 +2376,6 @@ button.danger-text {
   overflow-wrap: anywhere;
 }
 
-.member-card .field-error {
-  margin: 0;
-}
-
 /* DM の相手がいないときの、入力欄の場所（Q-128）。 */
 .dm-gone > p {
   margin: 0;
@@ -2359,7 +2386,8 @@ button.danger-text {
   margin-top: 4px;
 }
 
-.reactions-box > .field-error {
+.reactions-box > .field-error,
+.reaction-failures {
   margin: 4px 0 0;
 }
 
@@ -3449,11 +3477,11 @@ mark.search-hit {
 }
 
 /* 場所を取らずに重ねて出す箱（名前の札・メンションの候補）。場所と --room（使える高さ）は lib/floatBeside.ts が決める。
-   入りきらない時は、中でスクロールする。 */
+   高さの上限は 280px。名前の札だけは高い（.member-card の --tall）。入りきらない時は、中でスクロールする。 */
 .float-box {
   z-index: 9;
   box-sizing: border-box;
-  max-height: min(280px, var(--room, 280px));
+  max-height: min(var(--tall, 280px), var(--room, var(--tall, 280px)));
   margin: 0;
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);

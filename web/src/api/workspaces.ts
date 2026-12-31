@@ -1,4 +1,5 @@
-import { isReplayed, request, type ApiError, type ApiResult } from './client.ts'
+import { askOrder, clearWorkspaceGone, markWorkspaceGone, noteWorkspaceList } from '../lib/goneWorkspaces.ts'
+import { expectedUser, isReplayed, request, type ApiError, type ApiResult } from './client.ts'
 
 // ワークスペース。
 export type Workspace = {
@@ -177,15 +178,24 @@ function toListItem(v: unknown): WorkspaceListItem | null {
 
 // 入っているワークスペースを、入った順に聞く。
 export async function fetchWorkspaces(signal?: AbortSignal): Promise<ApiResult<WorkspaceListItem[]>> {
+  const userId = expectedUser()
+  const asked = askOrder()
   const result = await request<unknown>('GET', '/api/workspaces', undefined, signal)
-  return convertResult(result, (data) => (isRecord(data) ? toList(data.workspaces, toListItem) : null))
+  const list = convertResult(result, (data) => (isRecord(data) ? toList(data.workspaces, toListItem) : null))
+  if (list.ok && userId !== null) {
+    // 一覧から消えていたら、外されている（そのワークスペースを開いていない画面では、ここで分かる。L-191 の問 63）。
+    noteWorkspaceList(userId, list.data.map((w) => w.id), asked)
+  }
+  return list
 }
 
 // ワークスペース 1 つを聞く。メンバーでない・ないときは、code が not_found の失敗が返る。
 // 自分がキックされた・やめたワークスペースなら、code は kicked・left（Q-85）。
 export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<ApiResult<WorkspaceDetail>> {
+  const userId = expectedUser()
+  const asked = askOrder()
   const result = await request<unknown>('GET', `/api/workspaces/${id}`, undefined, signal)
-  return convertResult(result, (data) => {
+  const detail = convertResult(result, (data): WorkspaceDetail | null => {
     if (!isRecord(data)) {
       return null
     }
@@ -206,6 +216,13 @@ export async function fetchWorkspace(id: number, signal?: AbortSignal): Promise<
       channelLimit: isId(data.channel_limit) ? data.channel_limit : null,
     }
   })
+  // 読めた＝メンバー、「見つかりません」＝メンバーでない。キックされた・やめた（kicked・left）は、client.ts が印を付ける。
+  if (userId !== null && detail.ok) {
+    clearWorkspaceGone(userId, id, asked)
+  } else if (userId !== null && !detail.ok && detail.error.kind === 'http' && detail.error.code === 'not_found') {
+    markWorkspaceGone(userId, id)
+  }
+  return detail
 }
 
 // ワークスペースを作る（F-21）。clientKey は、同じ送信が 2 回届いても 1 つしか作らないための合言葉。

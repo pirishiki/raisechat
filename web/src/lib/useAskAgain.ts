@@ -17,10 +17,9 @@ export type AskAgain<E> = {
   asked: Asked<E> | null
   // 出すたびに 1 増える。枠の key に使い、聞き直すたびに枠を作り直す（0.5 秒を数え直し、フォーカスも問いの文へ移る）。
   round: number
-  // 「作る」の結果の文。ほかの操作の知らせとは別に持つ（あとから来た別の知らせで、消えないように）。
+  // 「作る」の知らせの文。ほかの操作の知らせとは別に持つ（あとから来た別の知らせで、消えないように）。
+  // 作れなかった理由は、ここには持たない（失敗の置き場。awayNotice/store.ts）。
   notice: string
-  error: string | null
-  fail: (text: string) => void
   // 前に作ったものが返った、などの知らせ。
   tell: (text: string) => void
   // 送る前に呼ぶ。more は、「もう 1 つ作る」で送るか。
@@ -46,7 +45,6 @@ export function useAskAgain<E>(
   const [asked, setAsked] = useState<Asked<E> | null>(null)
   const [round, setRound] = useState(0)
   const [notice, setNotice] = useState('')
-  const [error, setError] = useState<string | null>(null)
   // 返事が届いた時に読むための、今の値の控え（返事を待つ関数の中の asked は、押した時のままなので）。
   const askedRef = useRef(false)
   // 送る時に、フォーカスがあった所。
@@ -72,10 +70,7 @@ export function useAskAgain<E>(
     }
   })
 
-  const clearResult = useCallback(() => {
-    setNotice('')
-    setError(null)
-  }, [])
+  const clearResult = useCallback(() => setNotice(''), [])
 
   const close = useCallback(
     (focusMain: boolean) => {
@@ -127,5 +122,5 @@ export function useAskAgain<E>(
     setNotice(text)
   }
 
-  return { asked, round, notice, error, fail: setError, tell: setNotice, begin, refused, close, closedByBox, clearResult }
+  return { asked, round, notice, tell: setNotice, begin, refused, close, closedByBox, clearResult }
 }

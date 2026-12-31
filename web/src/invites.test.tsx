@@ -37,7 +37,7 @@ const NOTICE_LOGIN = '『開発チーム』に招待されています。ログ�
 const NOTICE_SIGNUP_NO_NAME = '招待リンクから来ています。登録すると、そのまま参加します。'
 const NOTICE_LOGIN_NO_NAME = '招待リンクから来ています。ログインすると、そのまま参加します。'
 const NEED_LOGIN = 'ログインが必要です。ログインすると、元の画面に戻ります。'
-const JOIN_SEND_FAILED = '送れませんでした。通信を確かめて、もう一度「参加する」を押してください。'
+const JOIN_SEND_FAILED = '『開発チーム』に参加できませんでした。通信を確かめて、もう一度試してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 
@@ -446,7 +446,7 @@ describe('ほかのタブで別の人がログインしていたとき（C-11）
 
     await user.click(await screen.findByRole('button', { name: '参加する' }))
 
-    expect(await screen.findByText(USER_CHANGED_ALERT)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』に参加できませんでした。${USER_CHANGED_ALERT}`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '参加する' })).toBeEnabled()
   })
 })

@@ -566,7 +566,7 @@ describe('画面に出す文は、設計書に書いてある（Q-76〜Q-79）',
     expect(Object.keys(serverSources).length).toBeGreaterThan(10)
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように、形ごとに 1 つずつ確かめる。
     expect(screen.has('画面の表示に失敗しました。最初の画面から開き直してください。'), 'JSX の文').toBe(true)
-    expect(screen.has('ログアウトできませんでした。通信を確かめて、もう一度押してください。'), "'…' の文").toBe(true)
+    expect(screen.has('通信を確かめて、もう一度試してください。'), "'…' の文").toBe(true)
     expect(screen.has('間違いが続いたため、ログインを止めています。あと約 〇〇 分で、また試せます。'), '`…` の文').toBe(true)
     expect(screen.has('〇〇（@〇〇）さんとして参加します。'), 'タグと {…} をはさんだ JSX の文').toBe(true)
     expect(server.has('もうログインしています'), 'サーバーの Message').toBe(true)
@@ -2007,6 +2007,12 @@ describe('離れたあとの知らせの枠の表（画面設計書 4.8）のマ
   })
 })
 
+// サーバーに何も頼まず、枠に知らせを出すだけのファイル（頼む順・成功・失敗の道・画面の中の場所の決まりは、頼んだことのための物なので、当たらない）。
+// 本当に頼んでいないことは、下の「知らせを出すだけのファイルは…」が見る。頼む操作を足したら、ここから外すこと。
+const TELL_ONLY: Record<string, string> = {
+  'messages/AttachmentTray.tsx': '外されたので添付しなかった、と知らせるだけ（docs/matrix-failure-list.md の T22・J71）',
+}
+
 describe('枠へ失敗を出す操作は、頼む前に始め、成功も知らせる（画面設計書 4.8 共通の枠の表。Q-345 の 4・L-181）', () => {
   // なぜ：同じ操作をやり直して成功したのに、枠に「〜できませんでした。」が残ると、まちがった知らせになる。
   // 枠へ出す関数（useAwayOperation）を使うファイルは、成功も知らせる（done）。
@@ -2021,6 +2027,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
     'pages/LoginPage.tsx': 'ログインできた：ログイン前の枠は捨てる（共通の枠の表「ログイン前の画面の枠に知らせがあるまま、ログインできた」）',
     'pages/SignupPage.tsx': '登録できた：同上',
     'components/LogoutButton.tsx': 'ログアウトできた：枠は消える（共通の枠の表「自分でログアウト」）',
+    ...TELL_ONLY,
   }
 
   it('useAwayOperation を使うファイルは、成功を知らせる done も使う（一覧の外で）', () => {
@@ -2038,6 +2045,15 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
       return entry === undefined || !/\buseAwayOperation\(\)/.test(codeOnly(entry[1]))
     })
     expect(stale).toEqual([])
+  })
+
+  it('知らせを出すだけのファイルは、サーバーに書かず、失敗も入れず、知らせ（tell）だけを出す', () => {
+    const write = new RegExp(String.raw`(?<![\w.])(?:${WRITE_CALLS.join('|')})\(`)
+    for (const path of Object.keys(TELL_ONLY)) {
+      const code = codeOnly(Object.entries(appSources).find(([p]) => p.endsWith(path))?.[1] ?? '')
+      const begins = code.match(/\bbeginAway\(/g)?.length ?? 0
+      expect([path, begins > 0, code.match(/\.tell\(/g)?.length, write.test(code), /\.fail\(/.test(code)]).toEqual([path, true, begins, false, false])
+    }
   })
 
   // 書く呼び出し（上の WRITE_CALLS）1 つごとに、「始める → 送る → 成功を知らせる」がそろっているかを、書いてある順に見る：
@@ -2130,7 +2146,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
   it('書く操作は、送る前に始め、成功を知らせる（1 つずつ）', () => {
     const results = Object.entries(appSources)
       .map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), text] as const)
-      .filter(([path]) => !path.startsWith('api/'))
+      .filter(([path]) => !path.startsWith('api/') && TELL_ONLY[path] === undefined)
       .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
     expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
@@ -2166,109 +2182,123 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
   })
 })
 
-describe('頼みの失敗の赤い文は、どの頼みの失敗かと一緒に持つ（画面設計書 4.8・L-184）', () => {
-  // なぜ：赤い文を文字だけで持つと、先に頼んだ同じことがあとで成功しても、「〜できませんでした」が画面の中に残る。
-  // awayOp.here(文) で作り、FailureText（か useShownFailure）で描くと、頼んだ順と届いた成功から、出すかどうかが決まる。
+describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureList で描く（画面設計書 4.8・L-184・L-191 の T1・T7）', () => {
+  // なぜ：赤い文を部品の state に文字で持つと、先に頼んだ同じことがあとで成功しても「〜できませんでした」が残り（L-184）、
+  // 部品が消える道（移る・窓を閉じる・列が隠れる・行が消える…）の数だけ、失敗が黙って消える（L-191）。
+  // awayOp.fail(頭, 断り) で置き場に入れ、FailureList で描くと、頼んだ順と、いま見えている場所から、出すかどうか・どこに出すかが決まる。
+  // L-191 で here・plainFailure はなくなった（作れないので、文字のまま持つ形だけを見張ればよい）。
   const appSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts', '!../**/*.test.tsx', '!../test/**', '!../awayNotice/**'], {
     query: '?raw',
     import: 'default',
     eager: true,
   })
   const files = Object.entries(appSources).map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
-  // 赤い文を文字のまま持ってよい操作（ファイル:操作）と、その理由（場面の表は docs/matrix-inline-failure.md の表 1）。
-  const NO_SECOND: Record<string, string> = {
-    'messages/MessagePane.tsx:editMessage': '返事を待つ間は、離れて戻っても 2 回目を頼めない',
-    'channels/ChannelSettings.tsx:createChannel': '同上',
-    'pages/WorkspaceSettingsPage.tsx:createInvite': '同上',
-    'pages/NewWorkspacePage.tsx:createWorkspace': '同上',
-    'pages/ProfileSection.tsx:saveProfile': '同上',
+  // 画面の中の文を、自分の文で出してよい操作（ファイル:操作）と、その理由（docs/matrix-failure-list.md の決 13）。
+  // 置き場は枠だけが使うので、頼み直しても枠の前の文を消さない（beginAway の 3 つめの keepOld が true）。
+  const OWN_TEXT: Record<string, string> = {
+    'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）',
+    'pages/ProfileSection.tsx:saveProfile': '相手が 1 つ。欄の下に、欄ごとの理由を出す',
     'pages/LoginPage.tsx:login': 'できたら画面が替わる',
     'pages/SignupPage.tsx:signup': '同上',
-    'components/LogoutButton.tsx:logout': '同上',
   }
-  // here を使うファイルの中で、失敗の文を文字のまま state や確かめの枠（ask.fail）に入れてよい所の数（「チャンネルを作る」「招待リンクを作る」の 2 つずつ。どちらも、返事を待つ間は 2 回目を頼めない）。
-  // 下の「直に描く数」だけだと、前からある赤い文の置き場に、頼みの失敗を文字のまま入れた形を拾えない。
-  const TEXT_STATE: Record<string, number> = { 'channels/ChannelSettings.tsx': 2, 'pages/WorkspaceSettingsPage.tsx': 2 }
-  // here を使うファイルの中で、FailureText を通さずに直に描いてよい赤い文（role="alert"）の数。
+  // FailureList を置くファイルの中で、直に描いてよい赤い文（role="alert"）の数。
   // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。
-  // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・2 回頼めない操作）を確かめる。
+  // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・上の OWN_TEXT）を確かめる。
   const DIRECT_ALERTS: Record<string, number> = {
-    'channels/ChannelSettings.tsx': 3,
+    'channels/ChannelSettings.tsx': 2, // 名前・説明の欄の断り
     'channels/MembersDialog.tsx': 1,
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
-    'messages/MessagePane.tsx': 14, // 編集の保存の理由は、下書きに覚える文字のまま（上の NO_SECOND）。編集の欄・知らせの枠・読めない列の 2 か所に出す
+    'messages/MessagePane.tsx': 14, // 編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
+    'messages/ReactionBar.tsx': 1, // 「このチャンネルに入っていません」（頼んでいない。決 13 の④）
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
+    'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
     'pages/WorkspacePage.tsx': 5,
-    'pages/WorkspaceSettingsPage.tsx': 2,
+    'pages/WorkspaceSettingsPage.tsx': 1,
   }
 
-  // サーバーに頼んでいない断りだけを、plainFailure で作ってよい（ファイルと個数）。
-  // 別の名前で読みこむ・値として渡す形も数えるため、名前の出てくる数で見る（読みこむ 1 と、使う 1）。
-  const PLAIN: Record<string, number> = { 'messages/MessagePane.tsx': 2 }
-
-  // beginAway( ごとに、次の beginAway( までを 1 つの操作として見る。here で作っていない操作の名前を返す。
+  // beginAway( ごとに、次の beginAway( までを 1 つの操作として見る。
   const WRITE = new RegExp(String.raw`(?<![\w.])(${WRITE_CALLS.join('|')})\(`)
-  function operations(code: string): { name: string; here: boolean }[] {
-    return code
+  type Operation = { name: string; key: string; keepOld: boolean; fails: number; texts: number }
+  const operations = (code: string): Operation[] =>
+    code
       .split(/\bbeginAway\(/)
       .slice(1)
-      .map((part) => ({ name: WRITE.exec(part)?.[1] ?? '（書く呼び出しがない）', here: /\.here\(/.test(part) }))
-  }
-  const withoutHere = (path: string, code: string) =>
-    operations(code).filter((op) => !op.here && NO_SECOND[`${path}:${op.name}`] === undefined).map((op) => op.name)
+      .map((part) => ({
+        name: WRITE.exec(part)?.[1] ?? '（書く呼び出しがない）',
+        // 鍵の頭（react:… の react）。
+        key: /^['"`]([a-z-]+)/.exec(part)?.[1] ?? '',
+        keepOld: /^[^\n]*, true\)\n/.test(part),
+        fails: part.match(/\bfail\(/g)?.length ?? 0,
+        texts: textStates(part).length,
+      }))
   // role の値を条件で選ぶ・名前に入れて渡す形も拾うため、'alert' という文字の数で数える。
   const directAlerts = (code: string) => code.match(/['"`]alert['"`]/g)?.length ?? 0
-  // 失敗の文を、here を通さずに state や確かめの枠に入れている行。
+  // 失敗の文を、置き場に入れずに state や確かめの枠に入れている行。
   const textStates = (code: string) =>
-    code.split('\n').filter((line) => /\bask\.fail\(|\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)/.test(line) && !/\.here\(/.test(line))
-  // 赤い文の中身を読み書きする道具。awayNotice/ の外で使うと、決め方を通さずに文を作れる・描ける。
-  // （ほかの書き方は、型（INSIDE）が組み立てで止める。）
-  const INSIDE_TOOLS = /\b(?:failureOf|insideOf)\b/g
+    code.split('\n').filter((line) => /\bset[A-Z]\w*\(.*(?:actionErrorMessage|ませんでした|_FAILED\b|\bfallback\b)|\bask\.tell\(.*ませんでした/.test(line))
+  // その操作が、決まりに合わないところ。
+  const wrong = (path: string, code: string) =>
+    operations(code).flatMap((op) => {
+      if (OWN_TEXT[`${path}:${op.name}`] !== undefined) return op.keepOld ? [] : [`${op.name}：自分の文で出すのに、keepOld がない`]
+      return [
+        ...(op.keepOld ? [`${op.name}：FailureList で描くのに、keepOld で前の文を残している`] : []),
+        // サーバーの断りと、思わぬ失敗（catch）の 2 つの道。
+        ...(op.fails < 2 ? [`${op.name}：失敗を置き場に入れない道がある`] : []),
+        ...(op.texts > 0 ? [`${op.name}：失敗の文を文字のまま state に入れている`] : []),
+      ]
+    })
+  // FailureList（とリアクションの並び）が描く鍵の頭。
+  const drawnKeys = (code: string) =>
+    [...code.matchAll(/(?:<FailureList[^>]*?\bmatch|\bfailureMatch)=(\{[^\n]*|"[^"]*")/g)].flatMap((m) => [...(m[1] as string).matchAll(/['"`]([a-z-]+)(?=[:'"`])/g)].map((k) => k[1] as string))
+  // 置き場の中身を、awayNotice/ の外でさわる道具。使うと、決め方を通さずに文を作れる・描ける。
+  const STORE_TOOLS = /\b(?:AwayNoticeContext|NoticeStore|FailureText|useShownFailures)\b/g
 
-  it('2 回頼める操作は、どれも here で赤い文を作る', () => {
+  it('頼みの失敗は、どの道でも置き場に入れ、文字のまま state に入れない', () => {
     expect(files.flatMap(([, code]) => operations(code)).length).toBeGreaterThanOrEqual(20)
-    expect(files.flatMap(([path, code]) => withoutHere(path, code).map((name) => `${path}：${name}`))).toEqual([])
+    expect(files.filter(([path]) => TELL_ONLY[path] === undefined).flatMap(([path, code]) => wrong(path, code).map((text) => `${path}：${text}`))).toEqual([])
   })
 
-  it('文字のまま持ってよい操作の一覧は、今も使われている', () => {
-    const used = new Set(files.flatMap(([path, code]) => operations(code).filter((op) => !op.here).map((op) => `${path}:${op.name}`)))
-    expect(Object.keys(NO_SECOND).filter((name) => !used.has(name))).toEqual([])
+  it('自分の文で出してよい操作の一覧は、今も使われている', () => {
+    const used = new Set(files.flatMap(([path, code]) => operations(code).map((op) => `${path}:${op.name}`)))
+    expect(Object.keys(OWN_TEXT).filter((name) => !used.has(name))).toEqual([])
   })
 
-  it('plainFailure は、決まった所だけで使う', () => {
-    const found = Object.fromEntries(files.map(([path, code]) => [path, code.match(/\bplainFailure\b/g)?.length ?? 0] as const).filter(([, n]) => n > 0))
-    expect(found, 'サーバーに頼んだ失敗なら awayOp.here(文) で作る').toEqual(PLAIN)
+  it('置き場に入れる操作には、画面の中に描く場所（FailureList）がある', () => {
+    const drawn = new Set(files.flatMap(([, code]) => drawnKeys(code)))
+    const keys = files.filter(([path]) => TELL_ONLY[path] === undefined).flatMap(([path, code]) => operations(code).filter((op) => OWN_TEXT[`${path}:${op.name}`] === undefined).map((op) => op.key))
+    // メンバーのまとまりだけは、鍵の頭を種類（kick・transfer）から作る。
+    expect(keys.filter((key) => key === '')).toHaveLength(1)
+    expect([...keys.filter((key) => key !== ''), 'kick', 'transfer'].filter((key) => !drawn.has(key))).toEqual([])
   })
 
-  it('here を使うファイルで、直に描く赤い文は、決まった数だけ', () => {
+  it('FailureList を置くファイルで、直に描く赤い文は、決まった数だけ', () => {
     const found = Object.fromEntries(
-      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
+      files.filter(([, code]) => /<FailureList\b/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
     )
-    expect(found, '頼みの失敗なら、awayOp.here(文) で作って FailureText で描く').toEqual(DIRECT_ALERTS)
+    expect(found, '頼みの失敗なら、awayOp.fail(頭, 断り) で置き場に入れて FailureList で描く').toEqual(DIRECT_ALERTS)
   })
 
-  it('here を使うファイルは、どの道でも、失敗の文を文字のまま state や確かめの枠に入れない', () => {
-    const found = Object.fromEntries(
-      files.filter(([, code]) => /\.here\(/.test(code)).map(([path, code]) => [path, textStates(code).length] as const).filter(([, n]) => n > 0),
-    )
-    expect(found, '頼みの失敗の文は awayOp.here(文) で作る').toEqual(TEXT_STATE)
+  it('置き場の中身をさわる道具は、awayNotice/ の外で使わない', () => {
+    expect(files.flatMap(([path, code]) => (code.match(STORE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
   })
 
-  it('赤い文の中身を読み書きする道具は、awayNotice/ の外で使わない', () => {
-    expect(files.flatMap(([path, code]) => (code.match(INSIDE_TOOLS) ?? []).map((m) => `${path}：${m}`))).toEqual([])
-  })
-
-  it('検査の検査：here のない操作と、直に描いた赤い文を拾い、正しい形は拾わない', () => {
-    const op = (call: string, show: string) => `const awayOp = beginAway('k')\nconst r = await ${call}(1)\nsetError(${show})\n`
-    expect(withoutHere('a.tsx', op('leaveChannel', "'x'") + op('kickMember', "awayOp.here('x')"))).toEqual(['leaveChannel'])
-    // 文字のままでよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
-    const create = op('createChannel', "'x'")
-    expect([withoutHere('channels/ChannelSettings.tsx', create), withoutHere('a.tsx', create)]).toEqual([[], ['createChannel']])
-    expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureText failure={c} className="alert-box" />')).toBe(2)
+  it('検査の検査：置き場に入れない道・文字のまま持つ形・直に描いた赤い文を拾い、正しい形は拾わない', () => {
+    const op = (call: string, body: string, more = '') => `const awayOp = beginAway('k:1'${more})\nconst r = await ${call}(1)\n${body}\n`
+    const good = op('leaveChannel', "awayOp.fail(lead, r.error)\nawayOp.fail(lead, null)")
+    expect(wrong('a.tsx', good)).toEqual([])
+    expect(wrong('a.tsx', op('leaveChannel', 'awayOp.fail(lead, r.error)'))).toHaveLength(1)
+    expect(wrong('a.tsx', good + op('kickMember', "awayOp.fail(lead, null)\nawayOp.fail(lead, null)\nsetError('退出させられませんでした。')"))).toEqual(['kickMember：失敗の文を文字のまま state に入れている'])
+    expect(wrong('a.tsx', good.replace("'k:1'", "'k:1', '', true"))).toHaveLength(1)
+    // 自分の文でよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
+    const login = op('login', "setError('ログインできませんでした。')", ", '', true")
+    expect([wrong('pages/LoginPage.tsx', login).length, wrong('a.tsx', login).length]).toEqual([0, 3])
+    expect(wrong('pages/LoginPage.tsx', login.replace(", '', true", ''))).toHaveLength(1)
+    expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureList match="k:" focusAfter={f} />')).toBe(2)
     expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
-    expect(textStates("setError(actionErrorMessage(e, X))\nask.fail('無効にできませんでした。')\nsetError(awayOp.here('できませんでした。'))\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)
+    expect(textStates("setError(actionErrorMessage(e, X))\nsetError('無効にできませんでした。')\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)
+    expect(drawnKeys('<FailureList match={[`kick:${a}:`, `transfer:${a}:`]} />\n<FailureList match="logout" visible />\nfailureMatch={`react:${a}:`}')).toEqual(['kick', 'transfer', 'logout', 'react'])
   })
 })
 

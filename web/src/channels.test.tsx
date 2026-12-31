@@ -23,7 +23,7 @@ import {
 
 // ---- 文 ----
 
-const SEND_FAILED = '送れませんでした。通信を確かめて、もう一度押してください。'
+const SEND_FAILED = '通信を確かめて、もう一度試してください。'
 const JOIN_NOTICE = 'このチャンネルに参加すると、書き込めます。'
 const LIMIT_NOTICE = 'チャンネルは 100 個までです。使わないチャンネルを削除すると、また作れます。'
 const NOT_JOINED_ALERT = 'このチャンネルに入っていません。送れませんでした。'
@@ -145,7 +145,7 @@ function makeWorld(channels: Ch[], opts: { isOwner?: boolean; extra?: number } =
     handlers: (over: Handlers = {}): Handlers => {
       const h: Handlers = {
         'GET /api/me': loggedIn,
-        'GET /api/workspaces': () => json(200, { workspaces: [team] }),
+        'GET /api/workspaces': () => json(200, { workspaces: [{ ...team, is_owner: w.isOwner }] }),
         [DETAIL]: () => w.detail(),
         [CREATE]: (body) => w.create(body),
       }
@@ -407,7 +407,7 @@ describe('入っていないパブリックの「参加する」（F-22・場面
     expect(server.count(JOIN(10))).toBe(1)
   })
 
-  it('「参加する」が届かなかったら「送れませんでした。通信を確かめて、もう一度押してください。」が出て、もう一度押せる（場面 6）', async () => {
+  it('「参加する」が届かなかったら「#lounge に入れませんでした。通信を確かめて、もう一度試してください。」が出て、もう一度押せる（場面 6）', async () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), lounge()])
     let n = 0
@@ -419,7 +419,7 @@ describe('入っていないパブリックの「参加する」（F-22・場面
     })
 
     await user.click(await screen.findByRole('button', { name: '参加する' }))
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`#lounge に入れませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '参加する' })).toBeEnabled()
 
     await user.click(screen.getByRole('button', { name: '参加する' }))
@@ -614,7 +614,7 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     await within(dialog).findByText(/佐藤 三郎/)
     await user.click(within(dialog).getByRole('button', { name: '招待する' }))
 
-    expect(await within(dialog).findByText('送れませんでした。通信を確かめて、もう一度押してください。')).toBeInTheDocument()
+    expect(await within(dialog).findByText(`佐藤 三郎（@saburo）さん を招待できませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     await settle()
     expect(server.count(INVITE(9))).toBe(1)
     expect(screen.queryByText(/を招待しました/)).not.toBeInTheDocument()
@@ -702,7 +702,9 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
 
     expect(await screen.findByText(/この人は、もうワークスペースにいません/)).toBeInTheDocument()
     await waitFor(() => expect(server.count(MEMBERS(9))).toBeGreaterThan(before))
-    await waitFor(() => expect(within(dialog).queryByText(/佐藤 三郎/)).not.toBeInTheDocument())
+    // 行は消える。失敗の文には名前が入っているので、文のほかに名前がないことを見る（L-191 の T5。文は、行が消えても残る）。
+    await waitFor(() => expect(within(dialog).queryAllByText(/佐藤 三郎/).filter((el) => el.getAttribute('role') !== 'alert')).toEqual([]))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('佐藤 三郎（@saburo）さん を招待できませんでした。この人は、もうワークスペースにいません')
   })
 })
 
@@ -972,7 +974,7 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     expect(screen.getByRole('heading', { name: 'チャンネル' })).toHaveFocus()
   })
 
-  it('削除が届かなかったら「送れませんでした。通信を確かめて、もう一度押してください。」が出て、行は残る（場面 19）', async () => {
+  it('削除が届かなかったら「#random を削除できませんでした。通信を確かめて、もう一度試してください。」が出て、行は残る（場面 19）', async () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), random()])
     await openSettings(world, { [DELETE(8)]: networkDown })
@@ -981,7 +983,7 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     await screen.findByText(DELETE_CONFIRM('random'))
     await user.click(screen.getByRole('button', { name: '削除する' }))
 
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    expect(await screen.findByText(`#random を削除できませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(queryRow('random')).not.toBeNull()
   })
 })
@@ -1109,11 +1111,12 @@ describe('チャンネルを作る（F-22・F-23・場面 20・22〜27）', () =
     const server = await openSettings(world, { [CREATE]: networkDown })
 
     await fillAndMake(user, 'planning', '計画')
-    expect(await screen.findByText(SEND_FAILED)).toBeInTheDocument()
+    const failed = `#planning を作れませんでした。${SEND_FAILED} 入力は、作る画面を開くと残っています。`
+    expect(await screen.findByText(failed)).toBeInTheDocument()
 
     await user.click(makeButton())
     await waitFor(() => expect(createCalls(server)).toHaveLength(2))
-    await screen.findByText(SEND_FAILED)
+    await screen.findByText(failed)
 
     await user.type(nameBox(), '2')
     await user.click(makeButton())

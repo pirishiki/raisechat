@@ -37,16 +37,16 @@ function interleavings(n: number): Ev[][] {
   return out
 }
 // 決まりをそのまま書いた答え（作りとは別の書き方）：そこまでの出来事だけから、出ているはずの知らせを決める。
-//   あとに頼んだものが成功していたら、出ない。残った失敗のうち、いちばんあとに頼んだものだけ。
+//   出るのは、届いた失敗のうち、いちばんあとに頼んだもの 1 つだけ。あとに頼んだものが成功していたら、出ない。
+//   もう一度頼んだら、前の失敗は消える（L-191 の T3）。それより古い失敗があとから届いても、出さない（同じ T3・問 10）。
 //   頼んだあとに、先に頼んだ同じ中身のものが成功していたら「＋」（先に押した分はできたので、…）。
-//   「閉じる」の前に届いた失敗は、もう出ない。
+//   「閉じる」の前に届いた失敗も、それより古い失敗も、もう出ない（問 10）。
 function expected(evs: Ev[], wants: string[]): string[] {
   const pos = (t: string, i: number) => evs.findIndex((e) => e.t === t && e.i === i)
-  const closed = evs.map((e) => e.t).lastIndexOf('C')
+  const cleared = Math.max(...['C', 'B'].map((t) => evs.map((e) => e.t as string).lastIndexOf(t)))
   const ok = evs.filter((e) => e.t === 'S').map((e) => e.i)
-  const alive = evs.filter((e, k) => e.t === 'F' && k > closed).map((e) => e.i).filter((f) => !ok.some((s) => s > f))
-  if (alive.length === 0) return []
-  const f = Math.max(...alive)
+  const f = Math.max(-1, ...evs.filter((e) => e.t === 'F').map((e) => e.i))
+  if (f === -1 || pos('F', f) < cleared || ok.some((s) => s > f)) return []
   return [`失敗${f}${ok.some((s) => s < f && wants[s] === wants[f] && pos('S', s) > pos('B', f)) ? '＋' : ''}`]
 }
 // 出ている知らせを、どこかで 1 回閉じる順番も足す。
@@ -82,11 +82,11 @@ describe('順番を混ぜる', () => {
     act(() => b.done()); act(() => a.fail('失敗a。', null)); expect(shown()).toEqual(['失敗a'])
     act(() => begin('b').done()); expect(shown()).toEqual(['失敗a'])
   })
-  it('失敗を閉じたあと、古いほうの失敗が届く：また出る（黙って捨てない） /K2', () => {
+  it('失敗を閉じたあと、古いほうの失敗が届く：出さない（人はもう、新しいほうの答えを見て閉じた。L-191 の問 10） /K2', () => {
     const { begin } = setup()
     const a = begin('a'); const b = begin('a')
     act(() => b.fail('失敗2。', null)); act(() => screen.getByRole('button', { name: '閉じる' }).click()); expect(shown()).toEqual([])
-    act(() => a.fail('失敗1。', null)); expect(shown()).toEqual(['失敗1'])
+    act(() => a.fail('失敗1。', null)); expect(shown()).toEqual([])
   })
   it('ログイン切れの確かめ直しの間に、あとから頼んだほうが成功した：出さない /K4', async () => {
     const { begin } = setup()
@@ -104,7 +104,7 @@ describe('順番を混ぜる', () => {
     const { begin } = setup()
     const a = begin('a'); const b = begin('a')
     act(() => b.fail('#random から抜けられませんでした。', { kind: 'network' } as never)); act(() => a.done()); act(() => a.done())
-    expect(screen.getByRole('alert').textContent).toBe('#random から抜けられませんでした。少ししてから、もう一度試してください。先に押した分はできたので、今の様子を確かめてください。')
+    expect(screen.getByRole('alert').textContent).toBe('#random から抜けられませんでした。通信を確かめて、もう一度試してください。先に押した分はできたので、今の様子を確かめてください。')
   })
   it('「。」で終わらないサーバーの理由でも、文がつながる /K7', () => {
     const { begin } = setup()

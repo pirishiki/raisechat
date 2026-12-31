@@ -426,7 +426,7 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     expect(nav.log.filter((l) => /^(PUSH|REPLACE) \/w\/4$/.test(l))).toHaveLength(1)
   })
 
-  it('退出の画面 × 2回押し：書きかけの「閉じる」を 2 回：確かめるのは 1 回（押せない見た目。F-32 Q-91）', async () => {
+  it('退出の画面 × 2回押し：書きかけの「閉じる」を 2 回：1 回目で欄が隠れ、サーバーには聞かず、文は残る（L-192 の T11・W22）', async () => {
     const s = begin('/w/3/c/8')
     await s.user.type(await screen.findByRole('textbox', { name: 'メッセージ' }), '書きかけの文です')
     await connect()
@@ -436,7 +436,9 @@ describe('4.8 表 3：2 回押し（足りなかったマス）', () => {
     const before = s.mw.w.count(/^GET \/api\/workspaces\/3$/)
     pressTwice(close)
     await settleFor(150)
-    expect(s.mw.w.count(/^GET \/api\/workspaces\/3$/) - before).toBe(1)
+    expect(s.mw.w.count(/^GET \/api\/workspaces\/3$/) - before).toBe(0)
+    expect(screen.queryByRole('button', { name: /閉じる/ })).toBeNull()
+    expect(window.sessionStorage.getItem('raisechat:message-drafts:1')).toContain('書きかけの文です')
   })
 
   it('ワークスペースを読み込めなかった × 2回押し：「もう一度試す」を 2 回：読み直すのは 1 回（S-05）', async () => {
