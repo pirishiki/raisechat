@@ -372,6 +372,22 @@ describe('しまわれたページが戻る（E30）：古い値の画面に、�
     await pass(60_000)
     expect([frame(), kept()?.outcome?.kind, o.settles.length]).toEqual([[X.F_SAVED], 'saved', 0])
   })
+  it.each(['real', 'lost'] as const)('E30/P4 ほかのページが断りで終わらせたあとで、切れていなかった締めの返事（%s）が着く：断りのまま', async (r) => {
+    const o = await open()
+    await enter('P4', o, { applied: true })
+    await leave()
+    const old = o.settles.shift()
+    await pageHide(true)
+    sessionStorage.setItem(KEEP, JSON.stringify({ ...kept(), outcome: { kind: 'refused', reason: '入力を確かめてください' } }))
+    await pageShow()
+    const refused = [`${X.F_FAILED}入力を確かめてください`]
+    expect(frame()).toEqual(refused)
+    if (r === 'real') old?.done(json(200, { answer: 'saved', profile: o.s.profileOf(1) }))
+    else old?.fail()
+    await flush()
+    await pass(60_000)
+    expect([frame(), kept()?.outcome?.kind, o.settles.length]).toEqual([refused, 'refused', 0])
+  })
   it('E30 ほかのページが欄に当てた結果は、S-08 のないページに戻ってから開いても、もう当てない', async () => {
     const o = await open()
     await enter('P3', o, { applied: true })
