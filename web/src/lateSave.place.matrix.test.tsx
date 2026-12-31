@@ -462,6 +462,20 @@ describe('表キ 時間', () => {
       await o.reply('settle', 'lost')
     }
   })
+  it('T3 読み込み直したあとも、間は 2・4 秒から始まる（鍵を待っていて聞けなかった分は数えない）', async () => {
+    const o = await open()
+    await enter('P3', o)
+    await o.leavePage()
+    await o.show('/me')
+    for (const ms of [2_000, 4_000]) {
+      expect(o.settles).toHaveLength(1)
+      await o.reply('settle', 'lost')
+      await pass(ms - 1)
+      expect(o.settles).toHaveLength(0)
+      await pass(1)
+    }
+    expect(o.settles).toHaveLength(1)
+  })
   it('T8・T9 保存の回数の上限（429）は確かな断り。締めは、待ってまた聞く', async () => {
     const o = await open()
     await enter('P4', o)

@@ -530,6 +530,8 @@ class ProfileSaveStore {
       item.locked = locked
       if (!item.held) {
         item.held = true
+        // 鍵を待っていて聞けなかった分は、聞いた回数に数えない（間は、また 2 秒から）。
+        this.asked = 0
         this.settleAway(item)
         this.changed()
         this.wake()
