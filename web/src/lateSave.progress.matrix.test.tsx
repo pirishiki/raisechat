@@ -191,6 +191,7 @@ describe('締めの返事（E9〜E14）', () => {
       await enter(p, o)
       await o.reply('settle', many())
       expect(look()).toEqual(CHECKING)
+      expect(o.settles).toHaveLength(0)
       await pass(4_000)
       expect(o.settles).toHaveLength(1)
     })

@@ -286,11 +286,11 @@ describe('表コ 返事・合図 × 今の人', () => {
     await g.back()
     shown(m, { 文: X.SAVED }, X.F_SAVED)
   })
-  it.each(MS)('E11・E14/%s 締め：分からない', async (m) => {
+  it.each(MS.flatMap((m) => [['E11', m], ['E14', m]] as [string, M][]))('E11・E14 %s/%s 締め：分からない', async (e, m) => {
     const o = await open()
     await enter('P2', o)
     const g = await person(m, o)
-    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    await o.reply('settle', e === 'E14' ? json(400, { code: 'bad_request', message: 'x' }) : json(200, { answer: 'unknown', profile: { ...o.s.profileOf(1), version: 3, status_emoji: '🍣' } }))
     hidden(m)
     await g.back()
     shown(m, { 赤: X.UNKNOWN }, X.F_UNKNOWN)

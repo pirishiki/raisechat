@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
 )
 
@@ -289,6 +290,51 @@ func TestLateSaveRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// q2：保存 X が確定の手前で止まっている間に、X の締めが着く。鍵を待ち、X の確定を見てから「入っている」と答える。
+func TestSettleWaitsForItsOwnSave(t *testing.T) {
+	e := newOpenEnv(t)
+	uid := e.person(t)
+	in := UpdateInput{BaseVersion: e.version(t, uid), DisplayName: sp("X")}
+	commit := e.holdName(t, uid, "X")
+	commit()
+	out, err := e.s.Settle(t.Context(), uid, in)
+	if err != nil || out.Answer != AnswerSaved || out.Profile.DisplayName != "X" || out.Profile.Version != in.BaseVersion+1 {
+		t.Errorf("締め = %+v %v、ほしいのは「入っている」で、版は 1 つだけ進む", out, err)
+	}
+}
+
+// q12・J4：締めの返事がなくなり、サーバーが起動し直し、もう一度締める（「分からない」）。そのあと X が着いても、入らない。
+func TestSettleTwiceThenLateSave(t *testing.T) {
+	e := newOpenEnv(t)
+	uid := e.person(t)
+	x := UpdateInput{BaseVersion: e.version(t, uid), DisplayName: sp("X")}
+	if out, err := e.s.Settle(t.Context(), uid, x); err != nil || out.Answer != AnswerNotSaved {
+		t.Fatalf("1 本目 = %+v %v", out, err)
+	}
+	want := e.state(t, uid)
+	e.s = NewService(e.s.pool, storage.NewMemory()) // 起動し直した：メモリーの物は、何も残っていない
+	if out, err := e.s.Settle(t.Context(), uid, x); err != nil || out.Answer != AnswerUnknown {
+		t.Fatalf("2 本目 = %+v %v", out, err)
+	}
+	var stale *StaleError
+	if _, err := e.s.Update(t.Context(), uid, x); !errors.As(err, &stale) || e.state(t, uid) != want {
+		t.Errorf("遅れた保存 = %v、値 %s → %s", err, want, e.state(t, uid))
+	}
+}
+
+// Z3：前からある行にも、1 以上の版が必ず入る（列が空を許さず、はじめの値が 1）。
+func TestProfileVersionAlwaysSet(t *testing.T) {
+	e := newOpenEnv(t)
+	var nullable, first string
+	if err := e.s.pool.QueryRow(t.Context(), `SELECT is_nullable, column_default FROM information_schema.columns
+		WHERE table_name = 'users' AND column_name = 'profile_version'`).Scan(&nullable, &first); err != nil {
+		t.Fatal(err)
+	}
+	if nullable != "NO" || first != "1" || e.version(t, e.person(t)) != 1 {
+		t.Errorf("空を許す=%s・はじめの値=%s", nullable, first)
 	}
 }
 

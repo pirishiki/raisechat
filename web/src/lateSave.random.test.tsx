@@ -5,7 +5,7 @@ import { FakeWebSocket } from './test/fakeWebSocket.ts'
 import { currentLocation } from './test/helpers.tsx'
 import {
   N, O, OUT, X, asksBeforeUnload, back, comeBack, endLateSave, enter, expire, failed500, flush, frame, goButton, goTo, kept, leave, lockName, look, many,
-  nameBox, online, open, pass, press, pressSave, reread, startLateSave, type, typeStatus,
+  nameBox, online, open, otherPerson, pass, press, pressSave, reread, startLateSave, type, typeStatus,
   type Reply, type World,
 } from './test/lateSaveWorld.tsx'
 
@@ -23,7 +23,9 @@ import {
 const env = process.env
 const SEEDS = Number(env.LATE_RANDOM_SEEDS ?? '24')
 const FIRST = Number(env.LATE_RANDOM_FIRST ?? '1')
-const STEPS = 18
+const STEPS = 24
+// 見たい順番（打つ → 保存 → 届かない → 「入っていない」→ あとから着く）が起きやすいように、くじの数を増やす。
+const OFTEN: Record<string, number> = { 名前を打つ: 3, 保存する: 4, 保存が届かない: 5, 締めに答える: 4, 止まっていた保存が着く: 3 }
 
 beforeEach(startLateSave)
 afterEach(endLateSave)
@@ -116,7 +118,7 @@ async function play(seed: number, broken: Broken): Promise<void> {
     if (broken === 'settle' && server().version === before + 1) server().version = before
   }
   const steps: Record<string, { can: () => boolean; run: () => Promise<unknown> }> = {
-    名前を打つ: { can: onForm, run: async () => { typedName = random() < 0.25 ? O : `名前${++made}`; await type(typedName) } },
+    名前を打つ: { can: onForm, run: async () => { typedName = made > 0 && random() < 0.25 ? O : `名前${++made}`; await type(typedName) } },
     ステータスを打つ: { can: onForm, run: async () => { typedText = `文${++made}`; await typeStatus(typedText) } },
     保存する: { can: onForm, run: pressSave },
     '保存する（もう一度）': { can: onForm, run: pressSave },
@@ -150,8 +152,23 @@ async function play(seed: number, broken: Broken): Promise<void> {
     check()
   }
   try {
+    // 奇数の種は、保存の返事がなくなった所から混ぜ始める（ここまで進む種が少なく、見張りが弱くなるため）。
+    if (seed % 2 === 1) for (const name of ['名前を打つ', '保存する', '保存が届かない']) await one(name)
     for (let i = 0; i < STEPS; i += 1) {
-      await one(pick(Object.keys(steps).filter((name) => steps[name]?.can())))
+      await one(pick(Object.keys(steps).filter((name) => steps[name]?.can()).flatMap((name) => Array<string>(OFTEN[name] ?? 1).fill(name))))
+    }
+    // 4 回に 1 回は、別の人がログインして終わる（I6）：前の人の 1 件は捨て、新しい人は何も変わらない。
+    if (random() < 0.25) {
+      log.push('別の人がログイン')
+      const before = { ...o.s.profileOf(2) }
+      const flying = [...o.saves, ...o.settles]
+      await otherPerson(o)
+      const sent = o.saveCount() + o.settleCount()
+      for (const one of flying) one.done(undefined)
+      await flush()
+      await pass(60_000)
+      expect([o.s.profileOf(2), o.saveCount() + o.settleCount(), kept(), frame()], 'I6').toEqual([before, sent, null, []])
+      return
     }
     // 最後に、全部つなぐ：結果が必ず出て、「まだ確かめられません」が消える。
     log.push('全部つなぐ')
@@ -175,8 +192,8 @@ describe('順番を混ぜる（残11）', () => {
 
   // この見張りが効いているか：サーバーの決まりを壊すと、どれかの種で必ず落ちる。
   it.each(['save', 'settle'] as const)('サーバーを壊すと落ちる：%s', async (broken) => {
-    let found = ''
-    for (let seed = 1; seed <= 60 && found === ''; seed += 1) {
+    let found = 0
+    for (let seed = 1; seed <= 20; seed += 1) {
       startLateSave()
       // 1 本の中で世界を作り直すので、setup.ts の分も、毎回入れ直す。
       FakeWebSocket.instances = []
@@ -184,16 +201,18 @@ describe('順番を混ぜる（残11）', () => {
       try {
         await play(seed, broken)
       } catch (error) {
-        found = String(error)
+        // ほかの決まりで落ちたのは、数えない。
+        if (String(error).includes('I1')) found += 1
       }
       endLateSave()
     }
-    expect(found).toContain('I1')
+    // 20 の種のうち、いくつも見つける（1 つだけなら、見張りとして弱い）。
+    expect(found).toBeGreaterThanOrEqual(3)
   }, 120_000)
 })
 
 describe('表カ 置き場の残り', () => {
-  it('残9 タブに覚えられない時は、確かめが終わるまで、離れる前にブラウザーの確かめを出す', async () => {
+  it('w4/c7 タブに覚えられない時も、確かめが終わるまで、離れる前にブラウザーの確かめを出す', async () => {
     const real = Storage.prototype.setItem
     Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
       if (key.startsWith('raisechat:profile-save:')) throw new DOMException('いっぱい', 'QuotaExceededError')

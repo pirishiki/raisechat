@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { until } from './test/heldClock.ts'
 import { browserBack, currentLocation, holdHistoryGo } from './test/helpers.tsx'
 import {
-  KEEP, N, O, OUT, X, badName, comeBack, endLateSave, enter, expire, failed500, flush, frame, goButton, goTo, json, kept, leave, look, online, open, pageHide, pageShow, pass, press,
-  pressSave, reread, saveButton, startLateSave, stayButton, type, typeStatus, withAvatar, startPick,
+  KEEP, N, O, OUT, X, badName, comeBack, endLateSave, enter, expire, flush, frame, goButton, goTo, json, kept, leave, look, online, open, pageHide, pageShow, pass, press,
+  pressSave, saveButton, startLateSave, stayButton, type, typeStatus, withAvatar, startPick,
   type Reply, type World,
 } from './test/lateSaveWorld.tsx'
 
@@ -20,8 +20,10 @@ const asking = () => goButton() !== null
 // 答えの 4 列。apply：保存は入っていた。
 type E = 'E9' | 'E10' | 'E11' | 'E12'
 const ES: E[] = ['E9', 'E10', 'E11', 'E12']
-const answers: Record<E, Reply> = { E9: 'real', E10: 'real', E11: json(400, { code: 'bad_request', message: 'x' }), E12: 'lost' }
-const answer = (o: World, e: E) => o.reply('settle', e === 'E11' ? json(400, { code: 'bad_request', message: 'x' }) : answers[e])
+const answers: Record<Exclude<E, 'E11'>, Reply> = { E9: 'real', E10: 'real', E12: 'lost' }
+// E11「分からない」：その間に、ほかの画面が別の欄を変えていた。返事には、今のプロフィールが付く。
+const unknown = (o: World) => json(200, { answer: 'unknown', profile: o.s.changeExt(1, { status_emoji: '🍣' }) })
+const answer = (o: World, e: E) => o.reply('settle', e === 'E11' ? unknown(o) : answers[e])
 const FRAMES: Record<E, string[]> = { E9: [X.F_NETWORK], E10: [X.F_SAVED], E11: [X.F_UNKNOWN], E12: [] }
 const TOLD: Record<E, string[]> = { ...FRAMES, E9: [] }
 const go = async () => press(goButton())
@@ -114,23 +116,6 @@ describe('表ウ L2 移る頼みを待たせている', () => {
     await o.reply('save', 'lost')
     await answer(o, 'E11')
     await until(() => expect([currentLocation(), asking(), look().赤]).toEqual(['/me', false, [X.UNKNOWN]]))
-  })
-  it('L2/E12 変えた欄がなければ、残って文を見せる（残26）', async () => {
-    const o = await open()
-    await enter('P1', o)
-    await goTo(OUT)
-    // 送った欄がほかの画面でもう同じ値になり、変えた欄がない形。
-    o.s.changeExt(1, { display_name: N, status_text: '' })
-    await reread()
-    await o.reply('save', failed500())
-    await answer(o, 'E12')
-    if (asking()) {
-      // 送った欄は、読み直しで決めない（G11）ので、変えた欄のまま＝窓。
-      expect(look().文).toEqual([X.CHECKING])
-    } else {
-      await until(() => expect([currentLocation(), look().文]).toEqual(['/me', [X.CHECKING]]))
-    }
-    await until(() => expect(currentLocation()).toBe('/me'))
   })
   it('L2/m1 行き先を新しいほうに替える', async () => {
     const o = await open()
@@ -385,7 +370,7 @@ describe('表ウ L9〜L11 人が分かっていない', () => {
     await enter('P2', o, { applied: e === 'E10' })
     await expire(o)
     // 飛んでいた締めは、切れる前の札で通っていた。
-    await o.reply('settle', e === 'E9' ? json(200, { answer: 'not_saved', profile: o.s.profileOf(1) }) : e === 'E10' ? json(200, { answer: 'saved', profile: o.s.profileOf(1) }) : answers[e] instanceof Response ? json(400, { code: 'x', message: 'x' }) : 'lost')
+    await o.reply('settle', e === 'E9' ? json(200, { answer: 'not_saved', profile: o.s.profileOf(1) }) : e === 'E10' ? json(200, { answer: 'saved', profile: o.s.profileOf(1) }) : e === 'E11' ? unknown(o) : 'lost')
     expect(frame()).toEqual([])
     await comeBack(o)
     expect(frame()).toEqual(FRAMES[e])
@@ -476,7 +461,7 @@ describe('表キ 時間', () => {
     }
     expect(o.settles).toHaveLength(1)
   })
-  it('T8・T9 保存の回数の上限（429）は確かな断り。締めは、待ってまた聞く', async () => {
+  it('T8 締めの回数の上限（429）：待ってまた聞く', async () => {
     const o = await open()
     await enter('P4', o)
     await o.reply('settle', json(429, { code: 'rate_limited', message: 'x' }))

@@ -103,6 +103,54 @@ func TestProfileSettleRoute(t *testing.T) {
 	})
 }
 
+// f3・f4・f6・f10：ほかの端末・ログインし直した人・オーナー・外された人の保存と締めも、同じ決まりで通る。
+// 本文にほかの人の番号を入れても、自分にだけ効く。ログインしていない人の頼みは、何も変えない。
+func TestProfileSettleWho(t *testing.T) {
+	e := newPrfEnv(t)
+	owner, p, gone := e.person(t), e.person(t), e.person(t)
+	wid, cid := e.workspace(t, owner)
+	e.join(t, wid, cid, p)
+	e.join(t, wid, cid, gone)
+	e.kick(t, wid, owner, gone)
+	login := func(q prfP) prfP {
+		var id string
+		if err := e.pool.QueryRow(t.Context(), `SELECT login_id FROM users WHERE id = $1`, q.id).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		rec := call(t, e.h, http.MethodPost, "/api/login", loginRequest{LoginID: id, Password: goodPassword}, nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return prfP{c: sessionCookie(rec), id: q.id}
+	}
+	for who, q := range map[string]prfP{"f3 ほかの端末": login(p), "f4 ログインし直した": login(p), "f10 オーナー": owner, "f10 メンバー": p, "f10 外された人": gone} {
+		t.Run(who, func(t *testing.T) {
+			other := e.person(t)
+			before, v := e.row(t, other.id), e.row(t, q.id).Version
+			body := map[string]any{"id": other.id, "user_id": other.id, "display_name": who}
+			if got := prfDecode(t, e.saveAt(t, q, v, body)); got.ID != q.id || got.Version != v+1 || got.DisplayName != who {
+				t.Errorf("保存 = %+v", got)
+			}
+			prfWantSettled(t, "入った保存の締め", e.settle(t, q, v, body), "saved", e.row(t, q.id))
+			prfWantErr(t, "古い版の保存", e.saveAt(t, q, v, map[string]any{"display_name": "だめ"}), http.StatusConflict, "profile_stale", "")
+			rec := e.settle(t, q, v+1, map[string]any{"display_name": "だめ"})
+			prfWantSettled(t, "入っていない保存の締め", rec, "not_saved", e.row(t, q.id))
+			if after := e.row(t, other.id); after != before {
+				t.Errorf("ほかの人の行が変わった：%+v → %+v", before, after)
+			}
+		})
+	}
+	before := e.row(t, p.id)
+	for _, path := range []string{"/api/me/profile", prfSettlePath} {
+		if rec := call(t, e.h, http.MethodPost, path, prfWithVersion(t, map[string]any{"display_name": "だめ"}, before.Version), nil, nil); rec.Code != http.StatusUnauthorized {
+			t.Errorf("ログインなしの %s = %d", path, rec.Code)
+		}
+	}
+	if after := e.row(t, p.id); after != before {
+		t.Errorf("401 なのに変わった：%+v → %+v", before, after)
+	}
+}
+
 // K14・Y5：形のおかしい保存と締めは 400 で、版も進めない。大きいだけの版は 400 ではない（保存は 409、締めは「分からない」）。
 func TestProfileVersionShape(t *testing.T) {
 	e := newPrfEnv(t)
