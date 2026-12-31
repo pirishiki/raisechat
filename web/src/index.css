@@ -2366,6 +2366,13 @@ button.danger-text {
   text-align: left;
 }
 
+/* スマホの幅では、すぐ下の本文のリンクが、押せる所を上へ広げて名前に重なる。見えている名前を押したら、名前が受ける（L-221）。 */
+@media (max-width: 767px) {
+  .msg-meta button.msg-name-button {
+    position: relative;
+  }
+}
+
 .msg-meta button.msg-name-button:hover,
 .msg-meta button.msg-name-button[aria-expanded='true'] {
   text-decoration: underline;

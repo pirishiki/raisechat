@@ -146,6 +146,7 @@ const has = (text: string, sel: string, at: string[], prop: string, value: strin
 
 const PLACES: [string, string, string[], string, string][] = [
   ['スマホの幅の DM の一覧に、高さの上限がない（下の自分の名前・ログアウトに重ならない）', '.ws-channels.ws-dms', ['@media (max-width: 767px)'], 'max-height', 'none'],
+  ['スマホの幅の名前のボタンが、本文のリンクの広げた所より上にある', '.msg-meta button.msg-name-button', ['@media (max-width: 767px)'], 'position', 'relative'],
 ]
 
 describe.each(PLACES)('%s', (_, sel, at, prop, value) => {
