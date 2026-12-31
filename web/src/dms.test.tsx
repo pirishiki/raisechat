@@ -1410,7 +1410,8 @@ describe('PR 前のレビューの直し（S-05・Q-134）', () => {
     push({ type: 'channels', workspace_id: 3 })
     await waitFor(() => expect(screen.queryByText(/見つかりません/)).not.toBeInTheDocument())
     expect(await findBox()).toHaveValue('書いている途中')
-    expect(screen.getByText('相手が始めた DM')).toBeInTheDocument()
+    // 断りは、読み直しを始めた時に消える。文は、その返事が届いてから出るので、出るまで待つ
+    expect(await screen.findByText('相手が始めた DM')).toBeInTheDocument()
   })
 
   it('R7 札を開いた行が、前の行とまとまって名前が出なくなると、札は閉じる。そのあと名前の出る形に戻っても、札はひとりでに開かない', async () => {
