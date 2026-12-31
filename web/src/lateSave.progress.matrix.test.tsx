@@ -1,5 +1,6 @@
 import { act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { until } from './test/heldClock.ts'
 import { currentLocation } from './test/helpers.tsx'
 import {
   DRAFT, N, O, OUT, PS, X, asksBeforeUnload, back, badName, closeFrame, endLateSave, enter, failed500, flush, frame, goTo, html, json, kept, KEEP, lockName, look, many,
@@ -546,7 +547,7 @@ describe('知らせを閉じる・画像の確かめ・覚え・複製（E32〜E
 async function leaveAndOpen(to = '/me') {
   await goTo(OUT)
   await press([...document.querySelectorAll('button')].find((b) => b.textContent === '移る') ?? null)
-  expect(currentLocation()).toBe(OUT)
+  await until(() => expect(currentLocation()).toBe(OUT))
   await goTo(to)
 }
 // タブを複製した：タブの覚えの写しを持ち、鍵は元のタブが持っている。

@@ -680,6 +680,7 @@ describe('テストで「その場所に移った」を見るときは、移る�
   // 「窓が消えた」などを待った直後に場所を見ると、CI が混んでいるときだけ、まだ前の場所のままで落ちる
   // （スレッドの CH-1・DM の D6・DM の D3 で 3 回続いた）。
   // 「移った」を見るときは await waitFor(() => expect(currentLocation())...) と書く。
+  // 止めた時計（test/heldClock.ts）の下では waitFor が使えないので、同じように待つ until(() => ...) と書く。
   // 「まだ移っていない」（.not.）は、待つと確かめが弱くなるので、その場で見てよい。
   const testSources = import.meta.glob<string>(['../**/*.test.tsx'], {
     query: '?raw',
@@ -701,7 +702,7 @@ describe('テストで「その場所に移った」を見るときは、移る�
     for (const [path, text] of Object.entries(testSources)) {
       text.split('\n').forEach((line, i) => {
         // waitFor の中にない、肯定の形（toBe・toContain・toMatch など。.not. を除く）を拾う。
-        if (/expect\(currentLocation\(\)\)\.(?!not\.)/.test(line) && !/waitFor\(\(\) => expect\(currentLocation\(\)\)/.test(line)) {
+        if (/expect\(currentLocation\(\)\)\.(?!not\.)/.test(line) && !/(?:waitFor|until)\(\(\) => expect\(currentLocation\(\)\)/.test(line)) {
           bare.push(`${path}:${i + 1}`)
         }
       })
@@ -2164,7 +2165,7 @@ describe('枠へ失敗を出す操作は、頼む前に始め、成功も知ら�
       .filter(([path]) => !path.startsWith('api/') && TELL_ONLY[path] === undefined && OWN_STORE[path] === undefined)
       .map(([path, text]) => ({ path, ...awayProblems(text, NO_DONE[path] === undefined) }))
     // 拾い方が壊れて 0 個になり、何も確かめずに通ることがないように。
-    expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length)
+    expect(results.reduce((sum, r) => sum + r.writes, 0)).toBeGreaterThanOrEqual(WRITE_CALLS.length - 2) // 2 つは OWN_STORE が送る saveProfile・settleProfile
     expect(results.flatMap((r) => r.problems.map((p) => `${r.path}：${p}`))).toEqual([])
   })
 
