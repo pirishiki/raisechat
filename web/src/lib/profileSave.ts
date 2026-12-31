@@ -53,6 +53,8 @@ type Item = {
   told: boolean
   // 上の枠に出したか（ログアウトの返事を待つ間も、出ている物は消さない）。
   framed: boolean
+  // 結果を、S-08 の欄にもう当てたか（上の枠は残っている）。当てた物は、作り直した画面でも、もう一度当てない（I5）。
+  applied: boolean
   // タブの覚えから戻したか。
   restored: boolean
   // 鍵を持っているか。持つまでは、聞かず・見せない。
@@ -73,6 +75,7 @@ export type SaveView = {
   stage: 'none' | 'sending' | 'checking' | 'locking' | 'done'
   // 保存そのものが飛んでいる（送り直しがありうる）。
   inFlight: boolean
+  // まだ欄に当てていない保存で送った欄。当てたあとは null。
   sent: ProfileChanges | null
   // 送り直しの前に分かった、サーバーの今の値。
   latest: Profile | null
@@ -84,11 +87,11 @@ const EMPTY: SaveView = { id: null, stage: 'none', inFlight: false, sent: null, 
 
 // 送り直しは 3 回まで・押してから 20 秒まで（G5）。
 const MAX_SENDS = 4
-export const RESEND_LIMIT_MS = 20_000
+const RESEND_LIMIT_MS = 20_000
 // 聞き直しの間（G4）。最後の長さをくり返す。
-export const ASK_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const
+const ASK_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const
 // 覚えから戻した時に、鍵を待つ長さ（G9）。
-export const LOCK_WAIT_MS = 2_000
+const LOCK_WAIT_MS = 2_000
 
 const KEY = 'raisechat:profile-save:'
 const SAVED_NOTICE = 'プロフィールは保存されていました。'
@@ -110,8 +113,10 @@ class ProfileSaveStore {
   private asked = 0
   // 鍵を放す・順番待ちをやめる。
   private unlock: (() => void) | null = null
-  // 今出ている S-08 の数（読めた物だけ）。
+  // 今出ている S-08 の数（読んでいる途中・読めなかった物もふくむ）。
   private screens = 0
+  // そのうち、値を読めた物の数（「まだ確かめられません」が見える）。
+  private readied = 0
   // 複製したタブに出す知らせ（覚えない。読み込み直すと消える）。
   private elsewhere: { userId: number; seq: number } | null = null
   private seq = 0
@@ -142,7 +147,7 @@ class ProfileSaveStore {
       id: newId(), userId, version, sent, onSaved,
       logouts: logoutCount(userId), generation: generation(userId),
       phase: 'saving', cause: 'network', outcome: null, reason: '',
-      away: false, told: false, framed: false, restored: false, held: true, locked: false, written: true,
+      away: false, told: false, framed: false, applied: false, restored: false, held: true, locked: false, written: true,
       startedAt: performance.now(),
     }
     this.item = item
@@ -154,10 +159,17 @@ class ProfileSaveStore {
     return item.id
   }
 
-  // S-08 が読めた。返すのは、消えた時に呼ぶ関数。
+  // S-08 の値が読めた：「まだ確かめられません」が見える。返すのは、消えた時に呼ぶ関数。
+  ready(): () => void {
+    this.readied += 1
+    this.noteTold()
+    return () => void (this.readied -= 1)
+  }
+
+  // S-08 が出た（まだ読めていなくても）。読んでいる間に「入っていない」と分かった時も、読めてから答えを出せるように、
+  // 読めた時（ready）と分ける。返すのは、消えた時に呼ぶ関数。
   attach(): () => void {
     this.screens += 1
-    this.noteTold()
     return () => {
       this.screens -= 1
       if (this.item !== null) {
@@ -179,7 +191,7 @@ class ProfileSaveStore {
   // 人が分からない・ログアウトの返事待ち・鍵を待つ間は、まだ見せない。
   outcomeFor(id: string | null): { id: string; outcome: SaveOutcome; cause: Cause; replacesWait: boolean } | null {
     const item = this.item
-    if (item === null || item.id !== id || item.outcome === null || !item.held || this.person(item) !== 'go') {
+    if (item === null || item.id !== id || item.outcome === null || item.applied || !item.held || this.person(item) !== 'go') {
       return null
     }
     return { id: item.id, outcome: item.outcome, cause: item.cause, replacesWait: item.away && replacesWait(item) }
@@ -187,6 +199,15 @@ class ProfileSaveStore {
 
   isAway(id: string): boolean {
     return this.item?.id !== id || this.item.away
+  }
+
+  // 結果を欄に当てた。上の枠の文は、閉じるまで残す。
+  markApplied(id: string): void {
+    if (this.item?.id === id && !this.item.applied) {
+      this.item.applied = true
+      this.write(this.item)
+      this.changed()
+    }
   }
 
   // 結果を見せた・閉じた。
@@ -301,6 +322,7 @@ class ProfileSaveStore {
     this.latest = null
     this.elsewhere = null
     this.screens = 0
+    this.readied = 0
     this.asked = 0
     this.changed()
   }
@@ -461,7 +483,7 @@ class ProfileSaveStore {
   // 「まだ確かめられません」が、いま画面に出たか。
   private noteTold(): void {
     const item = this.item
-    if (item !== null && !item.told && item.phase === 'waiting' && this.screens > 0) {
+    if (item !== null && !item.told && item.phase === 'waiting' && this.readied > 0) {
       item.told = true
       this.write(item)
     }
@@ -487,7 +509,7 @@ class ProfileSaveStore {
 
   private write(item: Item): void {
     const kept: Kept = {
-      id: item.id, version: item.version, sent: item.sent, cause: item.cause, told: item.told,
+      id: item.id, version: item.version, sent: item.sent, cause: item.cause, told: item.told, applied: item.applied,
       outcome: item.outcome === null ? null : { kind: item.outcome.kind, reason: item.reason },
     }
     item.written = writeTab(item.userId, KEY + String(item.userId), JSON.stringify(kept))
@@ -505,7 +527,7 @@ class ProfileSaveStore {
       id: kept.id, userId, version: kept.version, sent: kept.sent, onSaved: null,
       logouts: logoutCount(userId), generation: generation(userId),
       phase: kept.outcome === null ? 'waiting' : 'done', cause: kept.cause, outcome: outcomeOfKept(kept), reason: kept.outcome?.reason ?? '',
-      away: true, told: kept.told, framed: false, restored: true, held: false, locked: false, written: true,
+      away: true, told: kept.told, framed: false, applied: kept.applied, restored: true, held: false, locked: false, written: true,
       startedAt: performance.now(),
     }
     this.item = item
@@ -595,11 +617,12 @@ class ProfileSaveStore {
             id: item.id,
             stage: stageOf(item),
             inFlight: item.phase === 'saving',
-            sent: item.sent,
+            sent: item.applied ? null : item.sent,
             latest: this.latest,
           }
     if (
-      view.id !== this.view.id || view.stage !== this.view.stage || view.inFlight !== this.view.inFlight || view.latest !== this.view.latest
+      view.id !== this.view.id || view.stage !== this.view.stage || view.inFlight !== this.view.inFlight ||
+      view.sent !== this.view.sent || view.latest !== this.view.latest
     ) {
       this.view = view
     }
@@ -695,6 +718,7 @@ type Kept = {
   sent: ProfileChanges
   cause: Cause
   told: boolean
+  applied: boolean
   outcome: { kind: SaveOutcome['kind']; reason: string } | null
 }
 
@@ -722,7 +746,7 @@ function parseKept(raw: string): Kept | null {
   } catch {
     return null
   }
-  if (!isRecord(v) || typeof v.id !== 'string' || v.id === '' || !isCount(v.version) || typeof v.told !== 'boolean') {
+  if (!isRecord(v) || typeof v.id !== 'string' || v.id === '' || !isCount(v.version) || typeof v.told !== 'boolean' || typeof v.applied !== 'boolean') {
     return null
   }
   if ((v.cause !== 'network' && v.cause !== 'server') || !isRecord(v.sent)) {
@@ -753,7 +777,7 @@ function parseKept(raw: string): Kept | null {
     }
     outcome = { kind, reason }
   }
-  return { id: v.id, version: v.version, sent, cause: v.cause, told: v.told, outcome }
+  return { id: v.id, version: v.version, sent, cause: v.cause, told: v.told, applied: v.applied, outcome }
 }
 
 function outcomeOfKept(kept: Kept): SaveOutcome | null {

@@ -167,8 +167,12 @@ export async function open({ me = plain(), path = '/me', locks = new FakeLocks()
     // 読み込み直す：前のページの頼み・時計・鍵は消え、タブの覚えだけが残る。
     leavePage: async () => {
       act(() => void window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false })))
+      // 本物の読み込み直しでは、部品の片づけは動かない。タブの覚えを、片づける前の形に戻す。
+      const kept = Object.entries(sessionStorage)
       cleanup()
       profileSave.reset()
+      sessionStorage.clear()
+      for (const [name, value] of kept) sessionStorage.setItem(name, value)
       saves.splice(0)
       settles.splice(0)
       await flush()

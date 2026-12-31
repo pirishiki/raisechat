@@ -167,6 +167,100 @@ describe('続けて起きる順番の残り', () => {
   })
 })
 
+describe('PR 前のレビューで見つけた形', () => {
+  it.each([['締めが先', true], ['読みが先', false]] as const)('L7/E9 待つ文を見せたあと S-08 で読み込み直し、「入っていない」：%s でも、必ず答えが出る', async (_name, settleFirst) => {
+    const o = await open()
+    await enter('P3', o)
+    await o.leavePage()
+    const answer = holdRead(o)
+    await o.show('/me')
+    if (settleFirst) {
+      await o.reply('settle', 'real')
+      await answer()
+    } else {
+      await answer()
+      await o.reply('settle', 'real')
+    }
+    expect([look().赤, look().文, frame(), kept()]).toEqual([[X.SHORT], [], [], null])
+  })
+  it('L7/E9 結果まで覚えてから、もう一度読み込み直しても、答えが出る', async () => {
+    const o = await open()
+    await enter('P3', o)
+    await o.leavePage()
+    holdRead(o)
+    await o.show('/me')
+    await o.reply('settle', 'real')
+    expect(kept()?.outcome?.kind).toBe('notSaved')
+    await o.leavePage()
+    const answer = holdRead(o)
+    await o.show('/me')
+    await answer()
+    expect([look().赤, kept()]).toEqual([[X.SHORT], null])
+  })
+  it('L7/E9 読めないまま S-08 を離れたら、何も出さずに消える（G7 ②）', async () => {
+    const o = await open()
+    await enter('P3', o)
+    await o.leavePage()
+    holdRead(o)
+    await o.show('/me')
+    await o.reply('settle', 'real')
+    await goTo(OUT)
+    expect([frame(), kept()]).toEqual([[], null])
+  })
+  it.each(['ログインし直す', '移って戻る', '読み込み直す'])('P5 もう欄に当てた結果は、画面が作り直されても（%s）、もう一度当てない：打った字は消えない', async (how) => {
+    const o = await open()
+    await enter('P3', o, { applied: true })
+    await leave()
+    await pass(2_000)
+    await o.reply('settle', 'real')
+    await goTo('/me')
+    expect([frame(), look().名前]).toEqual([[X.F_SAVED], N])
+    // ほかのタブが名前を変え、読み直した。
+    o.s.changeExt(1, { display_name: 'ほかのタブ' })
+    await reread()
+    expect(look().名前).toBe('ほかのタブ')
+    if (how === '移って戻る') {
+      await goTo(OUT)
+      await goTo('/me')
+    } else if (how === '読み込み直す') {
+      await o.leavePage()
+      await o.show('/me')
+    }
+    await type(N)
+    expect(look().押せる).toBe(true)
+    if (how === 'ログインし直す') {
+      await expire(o)
+      await comeBack(o)
+    } else {
+      o.s.changeExt(1, { status_text: 'また変えた' })
+      await reread()
+    }
+    expect(look()).toMatchObject({ 名前: N, 押せる: true })
+  })
+  it('E14 × D3 今の値の付かない「分からない」でも、打ち直した字は残り、読み直しでも消えない', async () => {
+    const o = await open()
+    await enter('P3', o, { applied: true })
+    await type(O)
+    await pass(2_000)
+    const answer = holdRead(o)
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    expect(look()).toMatchObject({ 名前: O, 赤: [X.UNKNOWN], 押せる: true })
+    // 今の値を、自分で読み直す。
+    await answer()
+    expect(look()).toMatchObject({ 名前: O, 押せる: true })
+    await pressSave()
+    expect(o.saves[0]?.body).toEqual({ base_version: 2, display_name: O })
+  })
+  it('E14 × D2 読み直して、入っていないと分かれば、元の値は「変えていない」に戻る', async () => {
+    const o = await open()
+    await enter('P3', o)
+    await type(O)
+    await pass(2_000)
+    await o.reply('settle', json(400, { code: 'bad_request', message: 'x' }))
+    expect(look()).toMatchObject({ 名前: O, 押せる: false, 理由: X.NO_CHANGE })
+  })
+})
+
 describe('人の残り', () => {
   it('G15 覚えだけが残ったタブで、別の人がログインした：前の人の覚えを消し、聞かない', async () => {
     const o = await open()

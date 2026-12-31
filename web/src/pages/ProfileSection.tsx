@@ -203,13 +203,14 @@ function changedFields(base: Profile, d: Draft): ProfileChanges {
 //   - 変えていない欄（今の base（cur）と同じ）→ next の値に替える（ほかのタブの変更を取りこむ）
 //   - それ以外（入力中に書き換えた）→ 入力を残す
 // 送らなかった欄を古いまま残すと、次の保存で、ほかのタブの変更を黙って消すため。
-type Rebase = { sent: ProfileChanges | null; own: boolean; how: 'read' | 'saved' | 'kept' | 'unknown' }
-function rebaseDraft(d: Draft, cur: Profile, next: Profile, { sent, own, how }: Rebase): Draft {
+// keepTyped：待つ間の印（typed）を残すか。サーバーの今の値が分かるまでは残す（消すと、元の値へ打ち直した字が、次の読み直しで黙って替わる）。
+type Rebase = { sent: ProfileChanges | null; own: boolean; how: 'read' | 'saved' | 'kept' | 'unknown'; keepTyped: boolean }
+function rebaseDraft(d: Draft, cur: Profile, next: Profile, { sent, own, how, keepTyped }: Rebase): Draft {
   const pick = (key: DraftField, mine: string, curVal: string, nextVal: string, sentVal: string | undefined) => {
+    if (d.typed.has(key)) {
+      return mine
+    }
     if (sentVal !== undefined) {
-      if (d.typed.has(key)) {
-        return mine
-      }
       if (how === 'saved') {
         return nextVal
       }
@@ -233,8 +234,7 @@ function rebaseDraft(d: Draft, cur: Profile, next: Profile, { sent, own, how }: 
     emoji: pick('emoji', d.emoji, cur.statusEmoji, next.statusEmoji, sent?.statusEmoji),
     text: pick('text', d.text, cur.statusText, next.statusText, sent?.statusText),
     avatar,
-    // 結果が出たら、待つ間の印は要らない。
-    typed: how === 'read' ? d.typed : NONE_TYPED,
+    typed: keepTyped ? d.typed : NONE_TYPED,
   }
 }
 
@@ -300,14 +300,12 @@ export function ProfileSection({
   })
   // 2 回押しを止める（画面の書き換えを待たずに止める）。
   const savingRef = useRef(false)
-  // この画面が送った保存の印と、結果をもう欄に当てた保存の印（置き場の id）。
+  // この画面が送った保存の印（置き場の id）。
   const ownIdRef = useRef<string | null>(null)
-  const appliedIdRef = useRef<string | null>(null)
+  // 「分からない」で終わり、サーバーの今の値もまだ読めていない。読めるまで、待つ間の印（typed）を残す。
+  const needReadRef = useRef(false)
   // 結果を待っている（まだ欄に当てていない）保存で送った欄。なければ null。
-  const pendingSent = () => {
-    const now = profileSave.current()
-    return now.id === appliedIdRef.current ? null : now.sent
-  }
+  const pendingSent = () => profileSave.current().sent
   const isOwn = (id: string | null) => id !== null && ownIdRef.current === id && !profileSave.isAway(id)
   // 進んでいるアップロード（やめる・画面を離れるときに止める）。
   const uploadRef = useRef<AvatarUploadHandle | null>(null)
@@ -328,10 +326,24 @@ export function ProfileSection({
   // サーバーの今の値を、欄に当てる（保存の結果はまだ）。
   const mergeRead = (p: Profile) => {
     const cur = baseRef.current
-    if (cur === null || p.version <= cur.version) {
+    if (cur === null) {
       return
     }
-    const rebase: Rebase = { sent: pendingSent(), own: isOwn(profileSave.current().id), how: 'read' }
+    const sent = pendingSent()
+    // 待っている保存がなく、今の値が分かった：待つ間の印は、もう要らない（版が同じでも外す）。
+    const keepTyped = sent !== null
+    const typedDone = needReadRef.current && !keepTyped
+    if (p.version <= cur.version) {
+      if (typedDone && p.version === cur.version) {
+        needReadRef.current = false
+        setDraft((d) => ({ ...d, typed: NONE_TYPED }))
+      }
+      return
+    }
+    if (typedDone) {
+      needReadRef.current = false
+    }
+    const rebase: Rebase = { sent, own: isOwn(profileSave.current().id), how: 'read', keepTyped }
     setDraft((d) => rebaseDraft(d, cur, p, rebase))
     // 写しもすぐ書き換える（次の読み直し・保存の返事が、描き直しの前に届いても、新しい base と比べるため）。
     baseRef.current = p
@@ -794,11 +806,15 @@ export function ProfileSection({
       mergeRead(now.latest)
     }
     // 移っている途中の結果は、当てずに待つ：画面が消えれば上の枠に、移れずに残ればここに出す（G6）。
-    const got = isGoing() || appliedIdRef.current === now.id ? null : profileSave.outcomeFor(now.id)
+    const got = isGoing() ? null : profileSave.outcomeFor(now.id)
     const mine = isOwn(now.id)
     if (got !== null && now.sent !== null && baseRef.current !== null) {
-      appliedIdRef.current = got.id
-      applyValues(got.outcome, { sent: now.sent, own: mine, how: got.outcome.kind === 'refused' || got.outcome.kind === 'notSaved' ? 'kept' : got.outcome.kind })
+      const { kind } = got.outcome
+      // 今の値の付かない「分からない」（と、その値をまだ読めていない間の断り）：印を残し、すぐ読み直す。
+      const noValue = !('profile' in got.outcome) || got.outcome.profile === null
+      const keepTyped = noValue && (kind === 'unknown' || (kind === 'refused' && needReadRef.current))
+      applyValues(got.outcome, { sent: now.sent, own: mine, how: kind === 'refused' || kind === 'notSaved' ? 'kept' : kind, keepTyped })
+      needReadRef.current = keepTyped
       if (mine) {
         showOutcome(got.outcome, got.cause, now.sent)
         profileSave.take(got.id)
@@ -806,6 +822,11 @@ export function ProfileSection({
         // 開き直したこの画面に、「まだ確かめられません」が出ていた。その文を、答えに替える（G7 ①）。
         setSaveError(SAVE_NOT_DONE)
         profileSave.take(got.id)
+      } else {
+        profileSave.markApplied(got.id)
+      }
+      if (keepTyped) {
+        void reader.now()
       }
     }
     const after = profileSave.current()
@@ -831,7 +852,8 @@ export function ProfileSection({
     return stop
     // 読めた時・移るのをやめた時にも見る（待たせてある結果があるかもしれない）。
   }, [ready, leaveStage])
-  useLayoutEffect(() => (ready ? profileSave.attach() : undefined), [ready])
+  useLayoutEffect(() => (ready ? profileSave.ready() : undefined), [ready])
+  useLayoutEffect(() => profileSave.attach(), [])
 
   // 結果の値を、欄に当てる。
   function applyValues(outcome: SaveOutcome, rebase: Rebase) {
