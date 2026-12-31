@@ -219,7 +219,9 @@ async function run(seed: number) {
   }
   const forgetMissing = () => {
     const now = everywhere()
-    alive.forEach((c, k) => alive.set(k, Math.min(c, now.marks.get(k) ?? 0)))
+    // 古い覚えから戻った、もう届いている送信の薄いメッセージは、サーバーの行と同じ 1 つの文なので、2 つに数えない。
+    const twice = marksIn(...PLACES.flatMap((p) => (rows.has(draft(p).pending?.clientKey ?? '') ? [draft(p).pending?.body ?? ''] : [])))
+    alive.forEach((c, k) => alive.set(k, Math.min(c, (now.marks.get(k) ?? 0) - (twice.get(k) ?? 0))))
     files.forEach((id) => now.ids.has(id) || files.delete(id))
   }
 
@@ -320,6 +322,8 @@ async function run(seed: number) {
       if (this === window.sessionStorage && k.includes('drafts')) snaps.push(dump())
     })
     const before = flights.length
+    // 前に書けなかった分を、まだ書き直していない（知らせは出ている）。書き直す前に落ちたら、なくなってよい。
+    const lossy = unsavedText() || unsavedFiles()
     await does()
     a.mockRestore()
     b.mockRestore()
@@ -331,6 +335,10 @@ async function run(seed: number) {
     const kept = snaps[Math.floor(next() * (snaps.length - 1))] as Record<string, string>
     if (inBoth(kept)) saw('同じ添付が欄と薄の両方の覚えにある形で落ちた')
     await reopen(kept)
+    if (lossy) {
+      doubled = true
+      forgetMissing()
+    }
   }
 
   // ---- 手順 ----
