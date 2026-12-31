@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { LOGGED_OUT_MESSAGE } from './lib/messages.ts'
 import { E0, REASON_A, REASON_B, leaveText, failWith, noContent, type Pending, noticeTexts, closeButtons, expectTexts, expectNoFrame, type Run, LEAVE_8, type Op, fullMsg, rowWith, inviteRow, OPS, startAndLeave, DONE, ORDERS, ONCE, OUT, settle } from './test/awayOps.tsx'
 import { currentLocation, json, pending, returnToTab } from './test/helpers.tsx'
 import { pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
@@ -69,7 +70,7 @@ describe('同じことを 2 回頼んだ', () => {
 
 describe('そのほかの場面', () => {
   const opOf = (name: string) => OPS.find((o) => o.name === name) as Op
-  // 1 の断りがログイン切れ：待ちの印は先に外れ、知らせは、ログインの確かめ直しを待ってから出る。その間に、もう一度頼めて、できた。
+  // 1 の断りがログイン切れ：待ちの印は先に外れ、知らせは、ログインの確かめ直しを待たずに出る。その間に、もう一度頼めて、できた。
   // again は、戻った画面でもう一度頼む手順。after は、できたあとにすること。
   const AGAIN: [string, string, (r: Run) => Promise<void>, ((r: Run) => Promise<void>)?, (() => Response)?][] = [
     ['K8a', 'メッセージの編集',
@@ -97,7 +98,8 @@ describe('そのほかの場面', () => {
       r.s.on('GET /api/me', me.handler)
       await act(async () => { r.p.resolve(failWith('', 401, 'unauthenticated')) })
       await waitFor(() => expect(r.s.count('GET /api/me')).toBeGreaterThan(0))
-      await expectNoFrame()
+      // 確かめ直しの結果を待たずに、すぐ出ている（L-191 の Q-966）。このあと 2 ができたら消え、結果が出ても戻らない。
+      await expectTexts([r.text(LOGGED_OUT_MESSAGE)])
       const p2 = pending()
       r.s.on(r.key, p2.handler)
       await pushTo(home)

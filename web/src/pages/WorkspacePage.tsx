@@ -3,7 +3,6 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
-import { clearWorkspaceGone, markWorkspaceGone } from '../lib/goneWorkspaces.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { focusDefaultScreenTop, focusIsNowhere, useScreenTopFocus } from '../lib/screenTop.ts'
@@ -312,8 +311,6 @@ function WorkspaceView({
           movedDmsRef.current = []
           const detail = moved === result.data.dms ? result.data : { ...result.data, dms: moved }
           beforeShowRef.current(detail)
-          // まだメンバー：退出の印があれば外す（入り直した。ファイルを選ぶ窓の遅れた答えを、また受ける。Q-329）。
-          clearWorkspaceGone(user.id, workspaceId)
           setState({ status: 'ready', detail })
           setStamp((n) => n + 1)
           return 'ok'
@@ -333,8 +330,6 @@ function WorkspaceView({
           // 左の一覧は「読み込んでいます」にしない（後ろで読み直す。退出の画面の「〇〇へ移る」を、読めるまで消さないため）。
           const prev = stateRef.current
           loadedRef.current = false
-          // 外された印（あとから閉じたファイルを選ぶ窓の答えを、このワークスペースの書きかけに入れない。Q-329・L-19）。
-          markWorkspaceGone(user.id, workspaceId)
           setState({
             status: 'gone',
             reason: result.error.code,

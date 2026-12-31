@@ -14,7 +14,7 @@
 import { useLayoutEffect } from 'react'
 import { subscribeUploads } from './attachmentUploads.ts'
 import { KNOWN_CHANNELS_PREFIX, leftoverFileNames, leftoverText, readKnownChannels, type KnownChannel } from './channelNotices.ts'
-import { clearWorkspaceGone, markWorkspaceGone } from './goneWorkspaces.ts'
+import { closeWorkspaceGone, openWorkspaceGone } from './goneWorkspaces.ts'
 import { DRAFTS_CHANGED_EVENT } from './messageDrafts.ts'
 import { CHANNEL_DRAFT_PREFIX, channelDraftText, readChannelDraft } from './newChannelDraft.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
@@ -109,7 +109,7 @@ function closedName(userId: number, workspaceId: number): string {
 export function closeLeftovers(userId: number, workspaceId: number): void {
   writeTab(userId, closedName(userId, workspaceId), '1')
   // ファイルを選ぶ窓の答えが遅れて届いても、隠した書きかけに入れない（messages/AttachmentTray.tsx。T22）。
-  markWorkspaceGone(userId, workspaceId)
+  closeWorkspaceGone(userId, workspaceId)
 }
 
 export function useLeftoversClosed(userId: number, workspaceId: number): boolean {
@@ -127,7 +127,7 @@ export function useOpenLeftovers(userId: number, workspaceId: number, open: bool
     }
     const clear = () => {
       // 「閉じる」が一緒に付けた「外された」の印も外す（残ると、そのあと届いたファイルが入らない）。
-      clearWorkspaceGone(userId, workspaceId)
+      openWorkspaceGone(userId, workspaceId)
       if (readTab(closedName(userId, workspaceId)) !== null) {
         removeTab(closedName(userId, workspaceId))
       }

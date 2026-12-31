@@ -118,6 +118,8 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
       }
       // 失敗したのに「ログアウトしました」と見せない。サーバーには、まだ使える札が残っている。消さない。
       // 別の人がログインしていた（user_changed）ときも同じ：サーバーは、その人をログアウトさせていない。
+      // 返事はもう出たので、送っている間の印を先に外す（印があると、この失敗の文まで、確かめ直しの結果を待ってしまう。useAwayFailure.ts）。
+      setLoggingOut(userId, false)
       awayOp.fail(lead, result.error)
     } catch {
       awayOp.fail(lead, null)

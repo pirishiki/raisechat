@@ -2507,6 +2507,32 @@ describe('列だけ作り直されたときの表', () => {
   it('列だけ作り直されたときの表：リアクション（外す） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', false))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × スレッドの列を閉じた：「外す」の返事のあとに送り、失敗は共通の枠に出す', () => rebuiltUnreact('thread', true))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', true))
+  it('列だけ作り直されたときの表：チャンネルに入る × スレッドの列を閉じた：本流の「参加する」が見えていれば、その下に出す。見えなければ共通の枠', async () => {
+    const JOIN = 'POST /api/workspaces/3/conversations/10/join'
+    const s = open(
+      { pathname: '/w/3/c/10', search: '?thread=2' },
+      {
+        prepare: (mw) => {
+          mw.w.msgs[10] = [{ ...(mw.w.msgs[8] ?? [])[1], id: 2, seq: 2 } as ApiMsg]
+        },
+      },
+    )
+    const p = pending()
+    s.on(JOIN, p.handler)
+    const column = await findThreadColumn()
+    await s.user.click(await within(column).findByRole('button', { name: '参加する' }))
+    await waitFor(() => expect(s.count(JOIN)).toBe(1))
+    await pushTo('/w/3/c/10')
+    await settleFor(40)
+    await reply(p, failWith(REASON_A))
+    const text = `#lounge に入れませんでした。${REASON_A}`
+    // 見えている：本流の「参加する」の下。
+    await expectInPlace(text)
+    // 見えない（狭い幅で一覧へ戻った）：共通の枠。
+    await s.vp.setNarrow(true)
+    await pushTo('/w/3')
+    await expectTexts([text])
+  })
   it('列だけ作り直されたときの表：チャンネルに入る × 検索の結果で同じ会話の途中へ移った：「参加する」がまた見えているので、そのそばに出る（L-191 の T9。前は枠）', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに入る') as Op).make(false)
     await r.start()

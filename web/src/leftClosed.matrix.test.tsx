@@ -18,24 +18,27 @@ import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from 
 // 表は docs/matrix-failure-list.md の段 3。/W21/G1 が表 4（閉じる前後に起きたこと × 閉じた場所）、/X1/G1 が表 5（残っている物 × 出す場所）のマス。
 // G1＝会話の画面から出た退出の画面、G2＝設定の画面から出た退出の画面、G3＝ほかのワークスペースの画面に出る知らせ。
 
-// 印を外した直後（読めた答えが届いて、まだ書き直していない時）に割りこむ口。中身は本物のまま（/W25/G1）。
-const cut = vi.hoisted(() => ({ after: null as null | (() => void) }))
-vi.mock('./lib/goneWorkspaces.ts', async (original) => {
-  const real = await original<typeof import('./lib/goneWorkspaces.ts')>()
-  return {
-    ...real,
-    clearWorkspaceGone: (userId: number, workspaceId: number) => {
-      real.clearWorkspaceGone(userId, workspaceId)
-      const run = cut.after
-      cut.after = null
-      if (run !== null) queueMicrotask(run)
-    },
+// 読めた答えで「外された」の印が外れた直後（まだ書き直していない時）に割りこむ。steps は、外れてから何歩（microtask）あとか（/W25/G1）。
+const cutAfterClear = (answer: Response, steps: number, run: () => void): Response => {
+  const read = answer.text.bind(answer)
+  answer.text = async () => {
+    const text = await read()
+    let left = 200
+    let wait = steps
+    const look = () => {
+      if (left-- <= 0) return
+      if (isWorkspaceGone(1, 3)) queueMicrotask(look)
+      else if (wait-- > 0) queueMicrotask(look)
+      else run()
+    }
+    queueMicrotask(look)
+    return text
   }
-})
+  return answer
+}
 
 setupMobileSuite()
 beforeEach(() => {
-  cut.after = null
   forgetPage()
   reopenUser(1)
 })
@@ -328,19 +331,22 @@ describe('表 4 「閉じる」の前後に起きたこと × 閉じた場所', 
     }
   }, 60000)
   it('答えが届いて「外された」の印が外れたあと、書き直しの前に「閉じる」：どちらの印も残らない /W25/G1', async () => {
-    const w = await world()
-    await leftAt(w, 'G1')
-    w.rejoin()
-    const button = closers()[0] as HTMLElement
-    let pressed = false
-    cut.after = () => { pressed = button.isConnected; button.click() }
-    await returnToTab()
-    await settleFor(250)
-    expect(pressed).toBe(true)
-    expect((await composer()).value).toBe('前の文')
-    expect(marked()).toBe(false)
-    expect(isWorkspaceGone(1, 3)).toBe(false)
-  }, 30000)
+    for (const steps of [0, 1, 2, 3, 4, 6]) {
+      const w = await world()
+      await leftAt(w, 'G1')
+      w.rejoin()
+      const button = closers()[0] as HTMLElement
+      let pressed = false
+      w.s.on('GET /api/workspaces/3', () => cutAfterClear(w.member(), steps, () => { pressed ||= button.isConnected; button.click() }))
+      await returnToTab()
+      await settleFor(250)
+      expect(pressed, `${steps} 歩あと`).toBe(true)
+      expect((await composer()).value).toBe('前の文')
+      expect(marked()).toBe(false)
+      expect(isWorkspaceGone(1, 3)).toBe(false)
+      restart()
+    }
+  }, 60000)
 
   row('W26', '入り直して打ち足す：ふつうの書きかけとして覚える', async (place) => {
     const w = await world()
@@ -549,9 +555,9 @@ describe('表 4 「閉じる」の前後に起きたこと × 閉じた場所', 
     await choose(input, ['late.png'])
     expect(conversationFileNames(1, 7)).toEqual([])
     await expectTexts2([lateText(['late.png'])])
-    // 同じ入力欄は 1 つの鍵：もう一度選ぶと、文だけが差しかわる。
+    // 同じ入力欄でも、1 回ごとに 1 つの知らせ（問 62。前は、文だけが差しかわって、1 件目が消えていた）。
     await choose(input, ['late2.png'])
-    await expectTexts2([lateText(['late2.png'])])
+    await expectTexts2([lateText(['late.png']), lateText(['late2.png'])])
   }, 30000)
   it('名前を知らない時は「前に入っていたワークスペース」。ログアウトした人の分は、知らせも出さない（Q-69） /W35/G1', async () => {
     const w = await world()

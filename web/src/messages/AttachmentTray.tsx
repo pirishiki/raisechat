@@ -28,6 +28,9 @@ import { useFilePicker } from '../lib/useFilePicker.ts'
 // ファイルを選ぶ窓で選べる種類（F-16「種類」）。
 const ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm'
 
+// 「添付していません」と知らせた回数（知らせの鍵に使う）。
+let goneNotices = 0
+
 // クリップの印のボタンと、隠したファイルを選ぶ窓。
 // reserved は、見本の外にもう付いている添付の数（編集の欄の元の添付。10 個の上限に数える）。
 export function AttachButton({
@@ -82,7 +85,9 @@ export function AttachButton({
           }
           if (isWorkspaceGone(t.userId, t.workspaceId)) {
             const from = workspaceLabel(knownWorkspaceName(t.userId, t.workspaceId))
-            beginAway(`attach-gone:${t.workspaceId}:${now.slot}`).tell(
+            // 鍵は 1 回ごとに別にする：同じにすると、2 件目の知らせが 1 件目を消し、入っていないファイルに気づけない（問 62）。
+            goneNotices += 1
+            beginAway(`attach-gone:${t.workspaceId}:${now.slot}:${goneNotices}`).tell(
               `選んだファイル（${files.map((f) => f.name).join('、')}）は、${from}から退出になったため、添付していません。入り直しているときは、その会話を開いて、もう一度選んでください。`,
             )
             return

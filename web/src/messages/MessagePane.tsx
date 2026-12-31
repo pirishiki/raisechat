@@ -2643,6 +2643,8 @@ export function MessagePane({
 
   // 最後に開いた窓のメッセージ（閉じたあとに「削除」へ戻すため）。
   const lastDeleteRef = useRef<number | null>(null)
+  // 削除の窓の「削除する」（失敗の文の「閉じる」のあとの行き先。決 3）。
+  const deleteActRef = useRef<HTMLButtonElement>(null)
 
   function openDelete(messageId: number) {
     lastDeleteRef.current = messageId
@@ -4591,6 +4593,7 @@ export function MessagePane({
         question="メッセージを削除しますか？"
         detail="元に戻せません。"
         actLabel="削除する"
+        actRef={deleteActRef}
         busyLabel="削除しています…"
         busy={deleteBusy}
         initialFocus="cancel"
@@ -4606,7 +4609,7 @@ export function MessagePane({
         onMoveFocusLost={focusListOrNext}
       >
         {/* 「閉じる」のあとは「削除する」へ（窓に見出しがないので、頼んだボタン。決 3）。 */}
-        <FailureList match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(document.querySelector<HTMLElement>('[role="dialog"] button.danger'))} />
+        <FailureList match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(deleteActRef.current)} />
       </ConfirmBox>
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}

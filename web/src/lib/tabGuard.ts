@@ -41,12 +41,19 @@ export function reopenUser(userId: number): void {
 // この間は、その人のメッセージを送らせない（Q-72。押したあとに送った文が、確かめなしで消えないように）。
 // 画面の表示は AuthContext の loggingOutUserId を使う。送る直前の確かめは、画面の書き換えを待たずに、こちらを読む。
 let loggingOutUser: number | null = null
+// ログアウトの返事を待っている処理（whenLogoutEnds）。
+let logoutWaiters: (() => void)[] = []
 
 export function markLoggingOut(userId: number, inFlight: boolean): void {
   if (inFlight) {
     loggingOutUser = userId
   } else if (loggingOutUser === userId) {
     loggingOutUser = null
+    const waiters = logoutWaiters
+    logoutWaiters = []
+    for (const done of waiters) {
+      done()
+    }
   }
 }
 
@@ -54,11 +61,17 @@ export function isLoggingOut(userId: number): boolean {
   return loggingOutUser === userId
 }
 
+// その人のログアウトの返事が出るまで待つ。送っていなければ、すぐ終わる（返事は、長くて 20 秒で必ず決まる。api/client.ts）。
+export function whenLogoutEnds(userId: number): Promise<void> {
+  return isLoggingOut(userId) ? new Promise((resolve) => logoutWaiters.push(resolve)) : Promise.resolve()
+}
+
 // テストが、前のテストの印を持ちこさないために使う。
 export function resetTabGuard(): void {
   closed.clear()
   generations.clear()
   loggingOutUser = null
+  logoutWaiters = []
   unsaved.clear()
 }
 

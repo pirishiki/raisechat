@@ -100,6 +100,19 @@ export class NoticeStore {
     this.put({ ...text, id: `fail ${op.key}`, op, info: false, earlierDone: done.some((s) => isEarlierTwin(s, op)) })
   }
 
+  // その頼みの失敗の理由を、あとから分かったものに差しかえる（ログインの確かめ直しが終わった。問 61）。null なら、もう当てはまらないので消す。
+  // まだ出ている、その頼みの文だけが相手：閉じた・頼み直して消えた・あとの頼みの文に替わった時は、何もしない（消えた文を戻さない）。
+  // 頼み直しても前の文を消さない操作（keepOld。決 13）では、文が残っているので、返事を待つ間も差しかえる。
+  // 同じ頼みの文なので、並び・フォーカス・足した文（earlierDone）は変わらない。
+  revise(op: AwayOp, reason: string | null): void {
+    const mine = (n: Notice) => !n.info && n.op.key === op.key && n.op.start === op.start
+    this.set(
+      reason === null
+        ? this.notices.filter((n) => !mine(n))
+        : this.notices.map((n) => (mine(n) && n.reason !== reason ? { ...n, reason } : n)),
+    )
+  }
+
   // 失敗でない知らせ。成功のあとでも、そのまま出す。
   tell(op: AwayOp, text: string): void {
     this.put({ place: '', head: text, reason: '', tail: null, id: `info ${op.key}`, op, info: true, earlierDone: false })
@@ -136,7 +149,11 @@ export class NoticeStore {
           this.claims.delete(p)
         }
       }
-      this.refresh()
+      // この鍵に当たる失敗が 1 つもなければ、枠に出す物は変わらない。引き受けが多い時（リアクションの並びは行の数だけある）に、
+      // 増減のたびに全部の引き受けとくらべ直さない。
+      if (this.failures(patterns).length > 0) {
+        this.refresh()
+      }
     }
     add(1)
     return () => add(-1)

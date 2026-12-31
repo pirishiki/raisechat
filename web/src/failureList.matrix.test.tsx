@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import {
   E0, expectTexts, failWith, inviteRow, innermostRow, memberList, noContent, noticeTexts, open, OPS, OWNER, person,
@@ -559,3 +559,64 @@ describe('画面での決めごと', () => {
   }, 20000)
 })
 const extraMsg = () => ({ id: 2, seq: 2, user: { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }, body: '親の文', created_at: new Date(2026, 11, 9).toISOString(), edited_at: null, change_seq: 0, deleted: false, reply_count: 2, last_reply_at: new Date().toISOString() })
+
+// ---- 「閉じる」のあとのフォーカス：FailureList を使う場所ごとに 1 本（決 3・表 6 の F1） ----
+
+const found = (el: Element | null | undefined): HTMLElement => {
+  if (!(el instanceof HTMLElement)) throw new Error('行き先がない')
+  return el
+}
+const byId = (id: string) => () => found(document.getElementById(id))
+const button = (name: string) => () => screen.getByRole('button', { name })
+// id は「ファイル:match の書き方」。下の機械の検査が、ソースの <FailureList と突き合わせる。
+type CloseRow = [site: string, name: string, make: () => Promise<Spot>, to: () => HTMLElement, toName: string]
+const CLOSES: CloseRow[] = [
+  ['channels/ChannelSettings.tsx:{`delete-channel:${workspaceId}:`}', 'チャンネルの削除', op('チャンネルの削除', '', ''), byId('channels-heading'), '「チャンネル」の見出し'],
+  ['channels/ChannelSettings.tsx:{`create-channel:${workspaceId}:`}', 'チャンネルを作る', op('チャンネルを作る', '', ''), button('作る'), '「作る」'],
+  ['channels/MembersDialog.tsx:{`invite-channel:${conversationId}:`}', 'チャンネルに招待', op('チャンネルに招待', '', ''), byId('members-dialog-heading'), '窓の見出し'],
+  ['components/LogoutButton.tsx:"logout"', 'ログアウト', logoutSpot, button('ログアウト'), '「ログアウト」'],
+  ['dms/MemberCard.tsx:{`start-dm:${workspaceId}:${person.id}`}', '名前の札', cardSpot, button('メッセージを送る'), '「メッセージを送る」'],
+  ['dms/StartDmDialog.tsx:{`start-dm:${workspaceId}:`}', 'DM の窓', op('DM を始める', '', ''), byId('start-dm-heading'), '窓の見出し'],
+  ['members/MemberSection.tsx:{[`kick:${workspaceId}:`, `transfer:${workspaceId}:`]}', '退出させる', op('退出させる', '', ''), byId('members-heading'), '「メンバー」の見出し'],
+  ['messages/MessagePane.tsx:{`delete:${conversationId}:${deleteTarget}`}', 'メッセージの削除', op('メッセージの削除', '', ''), () => within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }), '窓の「削除する」'],
+  ['messages/MessagePane.tsx:{`join-channel:${conversationId}`}', 'チャンネルに入る', op('チャンネルに入る', '', ''), button('参加する'), '「参加する」'],
+  ['messages/ReactionBar.tsx:{failureMatch}', 'リアクション（外す）', op('リアクション（外す）', '', ''), button('👍 1 人'), '頼んだ絵文字のボタン'],
+  ['pages/InvitePage.tsx:{`join:${token}`}', '招待から参加', op('招待から参加', '', ''), button('参加する'), '「参加する」'],
+  ['pages/MePage.tsx:"leave-workspace:"', 'ワークスペースをやめる', op('ワークスペースをやめる', '', ''), () => screen.getByRole('heading', { name: 'ワークスペースをやめる' }), '「ワークスペースをやめる」の見出し'],
+  ['pages/NewWorkspacePage.tsx:"create-workspace:"', 'ワークスペースを作る', op('ワークスペースを作る', '', ''), button('作る'), '「作る」'],
+  ['pages/WorkspacePage.tsx:{`leave:${conversation.id}`}', 'チャンネルから抜ける', op('チャンネルから抜ける', '', ''), () => screen.getByRole('heading', { level: 2, name: /random/ }), '会話の見出し'],
+  ['pages/WorkspaceSettingsPage.tsx:{`invite-revoke:${workspaceId}:`}', 'リンクを無効に', op('招待リンクを無効にする', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
+  ['pages/WorkspaceSettingsPage.tsx:{`invite-create:${workspaceId}`}', 'リンクを作る', op('招待リンクを作る', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
+]
+
+describe('「閉じる」のあとのフォーカスは、決まりの行き先（body に落ちない）', () => {
+  for (const [, name, make, to, toName] of CLOSES)
+    for (const how of ['ふつうの押し', '先に blur が起きる押し（Safari 風）'] as const)
+      it(`${name}：${how} → ${toName}`, async () => {
+        const x = await make()
+        await x.fail()
+        const box = await rowsOf('.failure-list .away-notice')
+        await wait()
+        const close = within(box).getByRole('button', { name: '閉じる' })
+        if (how === 'ふつうの押し') await x.s.user.click(close)
+        else {
+          act(() => (document.activeElement as HTMLElement).blur())
+          fireEvent.click(close)
+        }
+        await wait()
+        expect(document.querySelector('.failure-list')).toBeNull()
+        expect(document.activeElement).not.toBe(document.body)
+        expect(document.activeElement).toBe(to())
+      }, 20000)
+
+  it('FailureList を使う所は、全部この一覧にある（増えたら、ここに行き先のテストを足す）', () => {
+    const files = import.meta.glob<string>(['./**/*.tsx', '!./**/*.test.tsx', '!./test/**'], { query: '?raw', import: 'default', eager: true })
+    const used = Object.entries(files).flatMap(([file, source]) =>
+      Array.from(source.matchAll(/<FailureList\b[\s\S]*?\bmatch=("[^"]*"|\{(?:[^{}]|\{[^{}]*\})*\})/g), (m) => `${file.slice(2)}:${m[1]}`),
+    )
+    const tags = Object.values(files).reduce((n, source) => n + (source.match(/<FailureList\b/g)?.length ?? 0), 0)
+    // match を読み取れない書き方が増えても、数で気づく。
+    expect(used).toHaveLength(tags)
+    expect(used.sort()).toEqual(CLOSES.map(([site]) => site).sort())
+  })
+})
