@@ -313,10 +313,11 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(checks(s)).toBe(pid === 0 ? 0 : 1)
   })
 
-  each('a13 返事：409（受け取っている間に、行が消えた）。送り直せない断りと同じ', inPhase('送り中'), async ({ s, x, before }) => {
+  each('a13 返事：409（受け取っている間に、行が消えた）。送り直せない断りと同じ', inPhase('送り中'), async ({ s, x, before, pid }) => {
     s.failUpload(x as FakeXHR, 409, 'avatar_upload_unavailable', T.UNAVAILABLE)
     await tick()
     expect(look(s)).toEqual({ ...before, 送り中: false, 文: [T.UNAVAILABLE] })
+    expect(checks(s)).toBe(pid === 0 ? 0 : 1)
   })
 
   const MANY = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
@@ -434,19 +435,25 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(s.uploadDeletes).toEqual([pid, cid]) // 番号も覚えている
   })
 
-  it.each([['c9 失敗の文あり', false], ['c11 失敗の文あり・確かめ待ち', true]] as const)('画像のない人が P を外す／%s：文は残り、変えた欄なしに戻り、P を消すよう頼む', async (_name, wait) => {
+  it.each([['c9 失敗の文あり', false, true], ['c10 確かめ待ち', true, false], ['c11 失敗の文あり・確かめ待ち', true, true]] as const)('画像のない人が P を外す／%s：文は残り、変えた欄なしに戻り、P を消すよう頼む', async (_name, wait, failed) => {
     const s = makeProfileWorld({ me: profile(1, 'taro', NAME) })
     renderApp('/me')
     await waitLoaded()
     const pid = s.finishUpload(await pick(s))
     await tick()
     const check = wait ? hold(s, `GET /api/me/avatar-uploads/${pid}`) : null
-    s.failUpload(await pick(s, imageFile('b.png', 'image/png')), 500, 'internal', 'x')
+    const b = await pick(s, imageFile('b.png', 'image/png'))
+    if (failed) {
+      s.failUpload(b, 500, 'internal', 'x')
+    } else {
+      press(pickButton()) // 「アップロードをやめる」
+    }
     await tick()
+    expect(check?.waiting.length ?? 1).toBe(1)
     press(removeImageButton())
     await tick()
     await check?.reply(gone())
-    expect(look(s)).toEqual({ 画像: '外', 送り中: false, 選びました: false, 文: [T.UP_SERVER], もう一度: true, 消して: [pid] })
+    expect(look(s)).toEqual({ 画像: '外', 送り中: false, 選びました: false, 文: failed ? [T.UP_SERVER] : [], もう一度: failed, 消して: [pid] })
     expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
