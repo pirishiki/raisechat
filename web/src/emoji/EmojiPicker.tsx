@@ -68,6 +68,9 @@ function placeNear(anchor: HTMLElement): CSSProperties | null {
   return { left, top: Math.max(area.top + GAP_PX, Math.min(top, area.bottom - height - GAP_PX)) }
 }
 
+const samePlace = (a: CSSProperties, b: CSSProperties): boolean =>
+  a.left === b.left && a.top === b.top && a.bottom === b.bottom && a.maxHeight === b.maxHeight
+
 type LoadState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: EmojiData }
 
 // 絵文字のボタン 1 つ。矢印で動くたびに全部（約 1,900 個）を書き直さないよう、変わったものだけ書き直す。
@@ -116,7 +119,7 @@ export function EmojiPicker({
   // 呼ぶのは消した書き直しの中なので、使う側は、行き先を覚えておき、書き直しのあとで移す。
   // gone が false なのは、消えていなかったとき（下の setBox）。覚えた行き先を取り消す。
   onVanish?: (gone: boolean) => void
-  // Esc・窓の外を押した・フォーカスが窓と開いたボタンの外へ出た（画面設計書）。
+  // Esc・窓の外を押した・フォーカスが、窓でも開いたボタンでもない物に入った（画面設計書）。
   onClose: (reason: PickerCloseReason) => void
 }) {
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
@@ -207,7 +210,8 @@ export function EmojiPicker({
     const onResize = () => {
       const next = placeNear(anchor)
       if (next !== null) {
-        setStyle(next)
+        // 場所が同じなら、前の物を返して書き直さない（キーボードを出したまま画面を動かすと、続けて何度も来る）。
+        setStyle((prev) => (samePlace(prev, next) ? prev : next))
       }
     }
     // 見えている高さが変わると、会話の並びは次の描画のあとに送りの位置を直し、開いたボタンが動く。

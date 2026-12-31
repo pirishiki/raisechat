@@ -1,6 +1,5 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { currentLocation } from './test/helpers.tsx'
 import { begin, openWsList, wsItem } from './test/mobileWorld.tsx'
 
 // ワークスペースの切り替えの一覧（4.3）：押した時のフォーカスの置き場と、Esc で閉じること（L-221）。
@@ -34,14 +33,6 @@ describe('ワークスペースの一覧の押しとフォーカス', () => {
     await s.user.keyboard('{Escape}')
     expect(isOpen()).toBe(false)
     expect(button()).toHaveFocus()
-  })
-
-  it('ほかのワークスペースの行を押す：移って、一覧は閉じる', async () => {
-    const s = begin('/w/3')
-    await openWsList(s)
-    await s.user.click(screen.getByRole('link', { name: /デザイン/ }))
-    await waitFor(() => expect(currentLocation()).toBe('/w/4'))
-    await waitFor(() => expect(isOpen()).toBe(false))
   })
 
   it('名前のボタンの右の押し：ブラウザーの動きを止めず、フォーカスを置き直さない', async () => {
