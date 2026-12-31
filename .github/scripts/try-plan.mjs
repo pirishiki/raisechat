@@ -56,7 +56,10 @@ export function problemsOf(items, has = (file) => fs.existsSync(path.join(ROOT, 
         const files = item.args.filter((a) => !a.startsWith('-'))
         if (files.length === 0) bad.push(`${at}：テストのファイルがない`)
         // Vitest は、合うファイルが 1 つでもあれば、書きまちがえた残りを黙って飛ばす
-        for (const f of files) if (!has(`web/${f}`)) bad.push(`${at}：web/${f} がない`)
+        for (const f of files) {
+          if (!has(`web/${f}`)) bad.push(`${at}：web/${f} がない`)
+          else if (!/\.test\.tsx?$/.test(f)) bad.push(`${at}：web/${f} はテストのファイルでない`)
+        }
         for (const o of item.args) if (o.startsWith('-') && !/^--[A-Za-z][\w.-]*=./.test(o)) bad.push(`${at}：指定は --名前=値 の形で書く（${o}）`)
       }
       if (item.kind === 'browser' && !(/^try\/[^.].*\.mjs$/.test(item.args[0]) && has(item.args[0]))) bad.push(`${at}：args の 1 つ目は、try/ にある台本（.mjs）`)

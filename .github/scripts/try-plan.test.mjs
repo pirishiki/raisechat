@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { commandOf, judge, problemsOf } from './try-plan.mjs'
 
-const files = ['web/src/a.test.tsx', 'try/c.mjs', 'try/a.patch']
+const files = ['web/src/a.test.tsx', 'web/src/a.tsx', 'try/c.mjs', 'try/a.patch']
 const has = (file) => files.includes(file)
 const web = { name: 'a', kind: 'web', args: ['src/a.test.tsx'] }
 const go = { name: 'b', kind: 'server', args: ['./...'] }
@@ -33,6 +33,7 @@ test('書きまちがいを見つける', () => {
   finds([{ ...web, args: [] }], 'args は')
   finds([{ ...web, args: 'src/a.test.tsx' }], 'args は')
   finds([{ ...web, args: ['src/a.test.tsx', 'src/typo.test.tsx'] }], 'web/src/typo.test.tsx がない')
+  finds([{ ...web, args: ['src/a.test.tsx', 'src/a.tsx'] }], 'テストのファイルでない')
   finds([{ ...web, args: ['--reporter=dot'] }], 'テストのファイルがない')
   finds([{ ...web, args: ['src/a.test.tsx', '-t'] }], '--名前=値')
   finds([{ ...web, args: ['src/a.test.tsx', '--passWithNoTests=true'] }], '動かさない指定')
