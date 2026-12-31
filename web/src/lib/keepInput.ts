@@ -7,8 +7,9 @@
 // もとの合図は止めない。React は、欄の文が前と同じなら何もしないので、2 回目の処理は起きない。
 //
 // 気をつけること：
-// - 選ぶ欄（select）の onChange は 2 回動く（写しの change と、ブラウザーの change）。同じ値を入れるだけの処理にする
-//   （「押すたびに足す」を書くと、2 回足される）。
+// - 写しで 2 回動くものがある：選ぶ欄（select）の onChange（写しの change と、ブラウザーの change）、React の onInput、
+//   欄に直接付けた input の聞き手。どれも、同じ値を入れるだけの処理にする（「押すたびに足す」を書くと、2 回足される）。
+//   onInput と、欄に直接付けた input の聞き手は、今のアプリ（テストを除く）には 0 件。
 // - ラジオは React が click で受けるので、ここでは守れない。onChange と同じ処理を onClick にも付ける（test/radio.rules.test.ts）。
 
 let sending = false
