@@ -2,7 +2,7 @@
 // このファイルは、部品を 1 つも出さない手伝いだけ（テストの道具）。
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import { FakeWebSocket, lastSocket } from './fakeWebSocket.ts'
+import { lastSocket, lineAlive } from './fakeWebSocket.ts'
 import { json, renderApp, taro } from './helpers.tsx'
 
 // 「かたまり 13：メンションと通知」の画面のテストが使う、偽物のサーバーと、画面を触る手伝い（mentions.test.tsx・notify.test.tsx）。
@@ -339,7 +339,7 @@ export async function openConversation(path = '/w/3/c/7'): Promise<void> {
 }
 
 export async function connect(): Promise<void> {
-  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  await waitFor(() => expect(lineAlive()).toBe(true))
   act(() => {
     lastSocket().serverHello()
   })

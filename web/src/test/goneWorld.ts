@@ -234,6 +234,9 @@ export type X = ReturnType<typeof setup>
 
 export async function start(path = '/w/3/c/7') {
   vi.useRealTimers()
+  // 開き終えるまでは、ずらさずに読む。2 回目に開く時（読み込み直す）は、下で決めた 90 が残っている。そのままだと、つながった合図（hello）の
+  // 待ちだけが本物の時計で始まり、下で偽の時計に替えたあとも本物で進む：機械の速さで、読み直しが手順の途中に割りこむ・来ないまま終わる。
+  setSpreadForTest(() => 0)
   renderApp(path)
   await connect()
   await waitFor(() => expect(mainItems().length).toBeGreaterThan(0))

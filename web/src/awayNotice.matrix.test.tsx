@@ -581,6 +581,8 @@ describe('共通の枠の表：つながり直し・定期的な読み直し', (
       lastSocket().serverClose()
     })
     await settleFor(40)
+    // つなぎ直しの待ちを飛ばして、新しい線を作らせる。
+    act(() => void window.dispatchEvent(new Event('online')))
     await act(async () => {
       lastSocket().serverHello()
     })

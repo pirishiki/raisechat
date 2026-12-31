@@ -2,11 +2,13 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { composeSlot, readSlot, resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { readMessageDraft, resetMessageDraftMemory, type DraftPlace } from './lib/messageDrafts.ts'
+import { setSpreadForTest } from './lib/spreadReader.ts'
 import { logoutCount } from './lib/tabGuard.ts'
 import { PASSING_REASONS, SENT_THEN_DELETED_MESSAGE } from './lib/sendReasons.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeXHR, att, file, fileInput } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
+import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { breakStorage, fillStorage } from './test/fullStorage.ts'
 import { POST, WS, click, general, installGoneHooks, later, lineBack, lineDown, offline, release, setup, start, type as change, type Answer } from './test/goneWorld.ts'
 import { flush, pass, until } from './test/heldClock.ts'
@@ -23,13 +25,16 @@ import { noticeOf, tmk, trange } from './test/threadWorld.tsx'
 // 落ちたら、文に「種の番号」と「そこまでの手順」が出る。直す前に、その順番を短くした名前つきのテストを 1 本足す
 // （出来事を足すと、同じ番号でも順番が変わるため）。
 //
+// 同じ種なら、いつでも同じ結果になる。アプリの中の乱数（つなぎ直しの待ちなど）も種から決め、待ちは全部、偽の時計で進める。
+//
 // 広く探す時：OUTBOX_SEED_FROM=1001 OUTBOX_SEEDS=2000 を付けて流す（順番札を通す）。
-// 1〜600 に広げると、種 116・557 が落ちる：覚えを書けない間に「合言葉が別の送信のもの」と断られ、読み込み直すと文が消える。
+// 1〜1000 に広げると、種 116・557・620・625 が落ちる：覚えを書けない間に「合言葉が別の送信のもの」と断られ、読み込み直すと文が消える。
 // 前からある形で、L-227 の ① の PR で直す（Q-992）。直したら、この 2 行を消す。
 
 installGoneHooks()
 
-const SEED_FROM = Number(process.env.OUTBOX_SEED_FROM ?? 1)
+// ふだんの 100 通りは 301〜400（1〜100 と 201〜300 には、下の「見たい状態」に 1 つずつ入らない物がある）。
+const SEED_FROM = Number(process.env.OUTBOX_SEED_FROM ?? 301)
 const SEEDS = Number(process.env.OUTBOX_SEEDS ?? 100)
 const STEPS = 30
 
@@ -902,8 +907,37 @@ async function run(seed: number) {
 
 describe('段 5 続けて起きる順番', () => {
   it.each(Array.from({ length: SEEDS }, (_, i) => i + SEED_FROM))('種 %i', async (seed) => {
-    await run(seed)
+    // React のテストの道具（act）は、ファイルで最初の 1 回だけ乱数を引く。先に引かせて、種の乱数がずれないようにする。
+    await act(async () => {})
+    const spy = vi.spyOn(Math, 'random').mockImplementation(random(seed + 1_000_000))
+    try {
+      await run(seed)
+    } finally {
+      spy.mockRestore()
+    }
   }, 40_000)
+  // 前は、開き直した時の hello が、機械の速さで、前の閉じた線（何も起きない）か新しい線に届いた。新しい線の時は、読み直しの待ちだけが
+  // 本物の時計に残り、種 396・435・722 が落ちた。
+  it('台：開き直す間はずらさず、すぐつなぎ直しても、偽の時計だけで一覧を読み直す', async () => {
+    const x = setup()
+    await start()
+    // 開き終えるまで（本物の時計の間）は、前に決めたずらす長さを一度も使わない。使うと、その待ちが本物の時計に残る。
+    const asked: string[] = []
+    setSpreadForTest((part) => {
+      asked.push(part)
+      return 199
+    })
+    cleanup()
+    resetOutboxInFlight()
+    resetMessageDraftMemory()
+    await start()
+    expect(asked).toEqual([])
+    expect(lastSocket()).toMatchObject({ closedByPage: false, readyState: FakeWebSocket.OPEN })
+    x.mark()
+    lineBack()
+    await later(300)
+    expect(x.count(WS)).toBe(1)
+  })
   it('どこかの種で、見たい状態に必ず入っている（空回りしていない）', () => {
     expect(Object.entries(looked).filter(([, count]) => count === 0)).toEqual([])
   })

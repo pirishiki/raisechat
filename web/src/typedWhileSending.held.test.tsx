@@ -1,6 +1,7 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { POST, WS, attach, button, click, go, installGoneHooks, later, offline, openThread, release, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
+import { setSpreadForTest } from './lib/spreadReader.ts'
+import { POST, WS, attach, button, click, go, installGoneHooks, later, lineBack, offline, openThread, release, setup, start, threadBox, type, type Answer, type X } from './test/goneWorld.ts'
 import { LEFT, SENDING, floats, frames, heldNotes, heldShape, lefts, says } from './test/heldNotes.ts'
 import { flush, pass, until } from './test/heldClock.ts'
 import { installViewport } from './test/mobileWorld.tsx'
@@ -285,6 +286,39 @@ describe('29：目立ちが残る出来事・終わる出来事', () => {
     await rereadList()
     await until(() => expect(queryField()).toBeNull())
     // 「参加する」の枠の中の短い文は、目立たせない。
+    expect(heldShape()).toBe('なし')
+    setJoined(x, true)
+    await rereadList()
+    await until(() => expect(queryField()).not.toBeNull())
+    await plain()
+  })
+
+  // 読み直しはばらけて来るので、押したあとの 0.1 秒に当たることがある。
+  it.each(['押したばかり', '目立っている間に、また押した'])('%s：枠と読み上げの文が入る前の 0.1 秒に、外されたと分かる：欄ごと消え、戻ってもひとりでに目立たない', async (when) => {
+    const x = setup()
+    setJoined(x, true)
+    await start()
+    await sent(x, answers.tooLong)
+    await type(field(), NEXT)
+    if (when !== '押したばかり') {
+      await sendMain()
+      await pass(100)
+    }
+    // 読み直しは 150ms あと。99ms で押すので、押してから 51ms に当たる。
+    setSpreadForTest(() => 150)
+    setJoined(x, false)
+    lineBack()
+    await flush(6)
+    await pass(99)
+    expect(queryField()).not.toBeNull()
+    await sendMain()
+    expect(heldShape()).toBe(when === '押したばかり' ? '目立つ' : '目立つ（枠は付け直し中）')
+    await pass(99)
+    await flush(6)
+    expect(queryField()).toBeNull()
+    expect(heldShape()).toBe('なし')
+    expect(heldNotes()).toHaveLength(0)
+    await later(500)
     expect(heldShape()).toBe('なし')
     setJoined(x, true)
     await rereadList()
