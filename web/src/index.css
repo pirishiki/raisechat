@@ -241,6 +241,7 @@ button.secondary {
   padding: 12px 0;
   background: var(--bg);
   border-right: 1px solid var(--line);
+  position: relative;
   overflow-y: auto;
 }
 
@@ -309,6 +310,7 @@ button.secondary {
 .ws-channels {
   flex: 1;
   padding: 12px 8px;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -511,6 +513,7 @@ button.secondary {
   flex: 1;
   display: flex;
   flex-direction: column-reverse;
+  position: relative;
   overflow-y: auto;
   overflow-anchor: none;
 }
@@ -960,8 +963,12 @@ button.secondary {
   white-space: pre-wrap;
 }
 
-/* 目には見せず、読み上げにだけ伝える文。 */
+/* 目には見せず、読み上げにだけ伝える文。画面の長さ・スクロールの量・押せる所を変えない（L-221）。
+   余白は、p などに余白を付けるどの決まりにも負けないように !important。
+   縦に送る枠（overflow-y: auto など）には、同じ決まりに position を必ず書く：書かないと、中のこの文が枠の外へ抜けて、
+   画面が何もない所まで伸びる（test/scrollFrameCss.test.ts が見張る）。横だけに送る枠には書かない（隣の行のリンクの押せる所を取るため）。 */
 .visually-hidden {
+  margin: -1px !important;
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1458,6 +1465,7 @@ button.secondary {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -1900,6 +1908,7 @@ button.danger {
   flex-direction: column;
   gap: 8px;
   max-height: calc(var(--app-height, 100vh) * 0.3);
+  position: relative;
   overflow-y: auto;
   padding: 8px 16px;
 }
@@ -2050,6 +2059,7 @@ button.danger-text {
   width: 100%;
   max-width: 480px;
   max-height: 100%;
+  position: relative;
   overflow-y: auto;
   padding: 16px;
   background: var(--panel);
@@ -2264,6 +2274,7 @@ button.danger-text {
   .ws-list {
     flex: 1 1 auto;
     border-right: none;
+    position: relative;
     overflow-y: auto;
   }
 
@@ -2587,6 +2598,7 @@ button.danger-text {
 .emoji-grid {
   flex: 1;
   min-height: 0;
+  position: relative;
   overflow-y: auto;
 }
 
@@ -3015,6 +3027,7 @@ button.danger-text {
 .search-results {
   flex: 1;
   min-height: 0;
+  position: relative;
   overflow-y: auto;
   padding: 0 16px 16px;
 }
@@ -3375,6 +3388,7 @@ mark.search-hit {
   max-width: calc(100vw - 16px);
   box-sizing: border-box;
   max-height: var(--available-height);
+  position: relative;
   overflow-y: auto;
   padding: 4px 0;
   background: var(--panel);
@@ -3483,6 +3497,7 @@ mark.search-hit {
   box-sizing: border-box;
   max-height: min(var(--tall, 280px), var(--room, var(--tall, 280px)));
   margin: 0;
+  position: relative;
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
