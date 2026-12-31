@@ -539,7 +539,7 @@ it('[L23] 形が違うと断られた（400）取り消しは済みにする。�
 it.each([
   [401, 'unauthenticated'],
   [409, 'user_changed'],
-  [429, 'too_many'],
+  [429, 'rate_limited'],
 ] as const)('[L25] ログインが切れた・人が変わった・多すぎる（%i）は、そこでやめて残す', async (status, code) => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0

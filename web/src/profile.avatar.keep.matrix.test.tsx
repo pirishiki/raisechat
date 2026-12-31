@@ -320,7 +320,8 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(checks(s)).toBe(pid === 0 ? 0 : 1)
   })
 
-  const MANY = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
+  // 4 つ目の送りの、サーバーの断り（httpapi/user_slots.go の msgTooManyUploads）。
+  const MANY = '同時に送っているファイルが多すぎます。少し待ってから、もう一度試してください。'
   const BUSY = '混み合っています。少し待ってから、もう一度選んでください。'
   for (const [status, code, message, shown] of [
     [500, 'internal', 'x', T.UP_SERVER],
@@ -778,7 +779,7 @@ describe('表ク 保存の返事', () => {
   })
 
   const fields = () => json(400, { code: 'validation', message: '入力を確かめてください', fields: { display_name: T.NAME_LONG } })
-  const many = () => json(429, { code: 'too_many_requests', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' })
+  const many = () => json(429, { code: 'rate_limited', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' })
   const answers = [
     ['h3 400（欄の断り）', fields, T.NAME_LONG],
     ['h4 429', many, '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'],

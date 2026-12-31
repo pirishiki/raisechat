@@ -126,7 +126,7 @@ async function run(seed: number, log: string[]) {
     act(() => (list.shift() as Held).go(r?.()))
     await wait()
   }
-  const quota = () => json(429, { code: 'too_many_requests', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' })
+  const quota = () => json(429, { code: 'rate_limited', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' })
   const events: Ev[] = [
     { name: '選ぶ', may: () => true, weight: () => (sending() === null && (saves.length > 0 || checks.length > 0) ? 6 : 2), clears: FAILURES, run: async () => { act(() => chooseFile(imageFile(`p${++n}.png`, 'image/png'))); await wait() } },
     { name: '選ぶ（断られる）', may: () => true, run: async () => { act(() => chooseFile(imageFile('big.png', 'image/png', 6 * 1024 * 1024))); await wait() } },

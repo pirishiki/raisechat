@@ -31,7 +31,7 @@ export const answers = {
   mismatch: refuse(409, 'client_key_mismatch'),
   reply: refuse(422, 'parent_is_reply'),
   unreadable: refuse(400, 'bad_request', { message: '送られた内容を読めません' }),
-  limited: refuse(429, 'too_many_requests'),
+  limited: refuse(429, 'rate_limited'),
   expired: refuse(401, 'unauthenticated'),
   otherUser: refuse(409, 'user_changed'),
   deleted: refuse(409, 'message_deleted'),
