@@ -491,7 +491,7 @@ describe('アバターを外す（F-03「アバターを外す」）', () => {
 // 離れる・使えなくなった
 // ======================================================================
 
-describe('保存しないで画面を離れる・使えなくなったアップロード（Q-207）', () => {
+describe('保存しないで画面を離れる・使えなくなったアップロード（Q-908）', () => {
   async function enter(user: ReturnType<typeof userEvent.setup>, opts: Parameters<typeof makeProfileWorld>[0] = {}) {
     const s = makeProfileWorld(opts)
     renderApp('/w/3/c/7')

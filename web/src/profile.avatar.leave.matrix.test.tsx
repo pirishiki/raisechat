@@ -251,6 +251,11 @@ describe('表サ n1：確かめが出ている間', () => {
     act(() => stayButton().focus()); act(() => void fireEvent.blur(stayButton(), { relatedTarget: null })); expect(document.activeElement).toBe(stayButton())
     await otherTab(o, { display_name: '同じ名前' }); stayed(); expect(document.activeElement).toBe(link)
   })
+  // 何もない所を押した：移り先は空で、フォーカスの場所も確かめの中ではなくなる。ほかの窓へ移った時とは分ける。
+  it('m21/n1 何もない所を押してから閉じた：フォーカスを動かさない', async () => {
+    const o = await open(); await type('同じ名前'); await ask(o); act(() => stayButton().focus()); act(() => stayButton().blur()); expect(document.activeElement).toBe(document.body)
+    await otherTab(o, { display_name: '同じ名前' }); stayed(); expect(document.activeElement).toBe(document.body)
+  })
   it('m21/n1 確かめの外へフォーカスを移してから閉じた：動かさない', async () => {
     const o = await open(); await type('同じ名前'); await ask(o); act(() => stayButton().focus()); act(() => pickButton().focus())
     await otherTab(o, { display_name: '同じ名前' }); stayed(); expect(document.activeElement).toBe(pickButton())
@@ -439,7 +444,7 @@ describe('表サ n3：移っている途中', () => {
     const o = await open({}, true); await type('新'); await go(o); await press(screen.getByRole('link', { name: '設定へ' })); await land(o); expect(here()).toBe('/w/3/settings'); expect(asking()).toBe(0)
   })
   it('m10/n3 もう一度「戻る」：止めない', async () => {
-    const o = await open(); await selfGo(o); act(() => window.history.back()); await wait(); await land(o); expect(here()).not.toBe(ME); expect(asking()).toBe(0)
+    const o = await open(); await selfGo(o); act(() => window.history.back()); await wait(); await land(o); expect(here()).toBe(OUT); expect(asking()).toBe(0)
   })
   it('m11/n3 Esc：閉じたあと、着いた時に確かめがもう一度出る', async () => {
     const o = await open(); await type('新'); await go(o); act(() => stayButton().focus()); await o.user.keyboard('{Escape}'); await wait(); stayed(); await land(o); stillAsking()
@@ -483,10 +488,10 @@ describe('表サ n3：移っている途中', () => {
   it('m25/n3 自分で移り始めて移れなかった（変えた欄なし）：この画面に残り、確かめは出ない。もう一度「戻る」で移る', async () => {
     const o = await open(); const nav = window.navigation as unknown as { traverseTo: (k: string) => unknown }
     const real = nav.traverseTo.bind(window.navigation)
-    let refused = () => {}
+    let refused = () => {}; let tried = 0
     const save = await pending(o)
-    nav.traverseTo = () => { const f = new Promise((_r, no) => { refused = () => no(new DOMException('x', 'AbortError')) }); f.catch(() => {}); return { committed: f, finished: f } }
-    await save.reply(okName('新しい名前')); act(() => refused()); await wait(); nav.traverseTo = real
+    nav.traverseTo = () => { tried += 1; const f = new Promise((_r, no) => { refused = () => no(new DOMException('x', 'AbortError')) }); f.catch(() => {}); return { committed: f, finished: f } }
+    await save.reply(okName('新しい名前')); await wait(); expect(tried).toBe(1); act(() => refused()); await wait(); nav.traverseTo = real
     stayed(); await goBack(o); left()
   })
   it('m25/n3 移れなかった：変えた欄があれば確かめに戻り、なければ残る。断りの文は残り、あとで移れば枠に出る', async () => {

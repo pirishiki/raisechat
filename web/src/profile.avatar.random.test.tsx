@@ -75,7 +75,7 @@ async function run(seed: number, log: string[]) {
   const rand = numbers(seed)
   const s = makeProfileWorld({ me: profile(1, 'taro', NAME, { avatar_url: '/api/users/1/avatar?v=1' }) })
   // 保存・確かめ・「消して」は手で返す。返す時に、偽物のサーバーが決まりどおりに決める（頼みが着いた順になる）。
-  type Held = { go: (r?: Response) => void; body?: { avatar?: { upload_id?: number } } }
+  type Held = { go: (r?: Response) => void; id?: number; body?: { avatar?: { upload_id?: number } } }
   const saves: Held[] = []
   const checks: Held[] = []
   let lost = false // 保存はできたが、返事が届かない
@@ -85,7 +85,7 @@ async function run(seed: number, log: string[]) {
     const isCheck = (init?.method ?? 'GET') === 'GET' && /avatar-uploads\/\d+/.test(String(input))
     if (isSave || isCheck) {
       const forced = await new Promise<Response | undefined>((go) =>
-        (isSave ? saves : checks).push({ go, body: isSave ? (JSON.parse(String(init?.body)) as Held['body']) : undefined }),
+        (isSave ? saves : checks).push({ go, id: isCheck ? Number(String(input).split('/').at(-1)) : undefined, body: isSave ? (JSON.parse(String(init?.body)) as Held['body']) : undefined }),
       )
       if (forced !== undefined) return forced
     }
@@ -150,16 +150,16 @@ async function run(seed: number, log: string[]) {
     { name: '送りの返事：500', may: () => sending() !== null, run: async () => { const x = sending() as FakeXHR; done.add(x); s.failUpload(x, 500, 'internal', 'x'); await wait() } },
     { name: '送りが届かない', may: () => sending() !== null, run: async () => { const x = sending() as FakeXHR; done.add(x); act(() => x.emit('error')); await wait() } },
     { name: '確かめの返事', may: () => checks.length > 0, weight: () => (shownId() !== null && !usable(shownId() as number) ? 8 : 1), run: answer(checks) },
-    { name: '送りの返事と、前の画像の確かめの返事が、続けて着く', may: () => sending() !== null && checks.length > 0, weight: () => 4, clears: [T.UP_SERVER, T.UP_NETWORK, T.UNAVAILABLE], run: async () => {
+    { name: '送りの返事と、前の画像の確かめの返事が、続けて着く', may: () => sending() !== null && checks.length > 0, weight: () => 15, clears: [T.UP_SERVER, T.UP_NETWORK, T.UNAVAILABLE], run: async () => {
       const x = sending() as FakeXHR
       done.add(x)
       let made = 0
+      if (checks.some((c) => c.id === shownId())) looked.続けて着いた += 1 // 待っている確かめが、いまの見本の物の時だけ数える
       await act(async () => {
         made = s.finishUpload(x)
         for (const c of checks.splice(0)) c.go(json(404, { code: 'not_found', message: '見つかりません' }))
         await new Promise((r) => setTimeout(r, 40))
       })
-      looked.続けて着いた += 1
       expect(shownId(), 'I10 使える新しい画像が、前の画像の確かめで消えた').toBe(made)
     } },
     { name: '確かめの返事：500', may: () => checks.length > 0, run: answer(checks, () => json(500, { code: 'internal', message: 'x' })) },

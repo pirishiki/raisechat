@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pirishiki/raisechat/server/internal/message"
 )
@@ -228,14 +229,34 @@ func TestAvatarRowsLarge(t *testing.T) {
 		many(t, p, "1 minute")
 		id, _ := e.insertUpload(t, p, true, "0 seconds")
 		later, _ := e.insertUpload(t, p, true, "0 seconds")
+		start := time.Now()
 		e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": id}})
+		took := time.Since(start)
+		t.Logf("780 行を消す保存に %v", took)
+		if took > 20*time.Second {
+			t.Errorf("保存に %v かかった（画面の時間切れの 20 秒をこえる）", took)
+		}
 		if rows := e.upRows(t, p.id); len(rows) != 1 || rows[0].ID != later {
 			t.Errorf("残った行が %d 個", len(rows))
+		}
+	})
+	t.Run("名前だけ・外す・見本・消して：ほかの行は 1 つも変わらない", func(t *testing.T) {
+		p := e.person(t)
+		many(t, p, "1 minute")
+		id := e.mustUpload(t, p, prfPNG(8, 8)).ID
+		e.mustSave(t, p, map[string]any{"display_name": "新しい名前"})
+		e.mustSave(t, p, map[string]any{"avatar": map[string]any{"remove": true}})
+		if rec := e.preview(t, p, id, ""); rec.Code != http.StatusOK || len(e.upRows(t, p.id)) != 781 {
+			t.Errorf("見本 = %d・行 %d、ほしいのは 200 と 781", rec.Code, len(e.upRows(t, p.id)))
+		}
+		if rec := e.deleteUpload(t, p, id); rec.Code != http.StatusNoContent || len(e.upRows(t, p.id)) != 780 {
+			t.Errorf("消して = %d・行 %d、ほしいのは 204 と 780", rec.Code, len(e.upRows(t, p.id)))
 		}
 	})
 	t.Run("片づけ", func(t *testing.T) {
 		p := e.person(t)
 		many(t, p, "25 hours")
+		fresh, _ := e.insertUpload(t, p, true, "1 hour") // 新しい行は残る
 		svc := message.NewService(e.pool)
 		first, err := svc.CleanupAvatarUploads(t.Context(), message.UnsentLifetime)
 		if err != nil || first != 500 {
@@ -244,8 +265,8 @@ func TestAvatarRowsLarge(t *testing.T) {
 		if err := prfCleanup(t.Context(), e); err != nil {
 			t.Fatal(err)
 		}
-		if rows := e.upRows(t, p.id); len(rows) != 0 {
-			t.Errorf("行が %d 個残った", len(rows))
+		if rows := e.upRows(t, p.id); len(rows) != 1 || rows[0].ID != fresh {
+			t.Errorf("行が %d 個残った（新しい 1 つだけのはず）", len(rows))
 		}
 	})
 }

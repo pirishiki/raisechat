@@ -98,13 +98,13 @@ func TestAvatarSaveCut(t *testing.T) {
 	}
 }
 
-// 「文は DB で効いたが、返事が届かなかった」のまね：idx 番目の文を送る瞬間に、別の線で同じことをしてから、その線を切る。
+// 「文は DB で効いたが、返事が届かなかった」のまね：idx 番目の文を送る瞬間に、別の線で同じ文を同じ引数で流してから、その線を切る。
 // rest が true なら、そのあとの文（後始末）も全部切る。
-func (e cxEnv) lostAnswer(t *testing.T, idx int, rest bool, sql string, args ...any) cxPlan {
+func (e cxEnv) lostAnswer(t *testing.T, idx int, rest bool) cxPlan {
 	return func(p *cxProbe) {
-		p.onStart = func(i int, _ string, _ context.Context, conn *pgx.Conn) {
+		p.onStart = func(i int, sql string, _ context.Context, conn *pgx.Conn) {
 			if i == idx {
-				if _, err := e.admin.Exec(context.Background(), sql, args...); err != nil {
+				if _, err := e.admin.Exec(context.Background(), sql, p.args...); err != nil {
 					t.Error(err)
 				}
 			}
@@ -120,7 +120,6 @@ func TestAvatarUploadUnknown(t *testing.T) {
 	e, pe := avCutEnv(t)
 	up := cxAvatarUp()
 	sh := cxUpShape(t, e, up)
-	ready := `UPDATE avatar_uploads SET ready = true WHERE user_id = $1`
 	want500 := func(t *testing.T, res cxResult) {
 		t.Helper()
 		if res.rec.Code != http.StatusInternalServerError {
@@ -129,7 +128,7 @@ func TestAvatarUploadUnknown(t *testing.T) {
 	}
 	t.Run("r8 使えるようにする文は効いた・後始末もできない：使える行とファイルが、両方残る", func(t *testing.T) {
 		c, p, _ := up.mk(t, e)
-		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.readyLast(sh), true, ready, p.id)))
+		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.readyLast(sh), true)))
 		row := pe.upRow(t, p.id)
 		if !row.Ready {
 			t.Fatalf("行 = %+v、ほしいのは、使える行が残ること", row)
@@ -140,7 +139,7 @@ func TestAvatarUploadUnknown(t *testing.T) {
 	})
 	t.Run("r8 使えるようにする文は効いた・後始末はできる：行もファイルも残らない", func(t *testing.T) {
 		c, p, _ := up.mk(t, e)
-		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.readyLast(sh), false, ready, p.id)))
+		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.readyLast(sh), false)))
 		if rows := pe.upRows(t, p.id); len(rows) != 0 {
 			t.Errorf("残った行 = %+v", rows)
 		}
@@ -148,17 +147,16 @@ func TestAvatarUploadUnknown(t *testing.T) {
 	})
 	t.Run("r6 行を入れる文は効いた：入れかけの行が残り、24 時間の片づけが消す", func(t *testing.T) {
 		c, p, _ := up.mk(t, e)
-		key := "cut-" + wsKey(t)
-		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.insertStart(sh), false,
-			`INSERT INTO avatar_uploads (user_id, object_key, content_type) VALUES ($1, $2, 'image/png')`, p.id, key)))
-		if row := pe.upRow(t, p.id); !row.Found || row.Ready {
+		want500(t, e.exec(t, c, false, e.lostAnswer(t, up.insertStart(sh), false)))
+		row := pe.upRow(t, p.id)
+		if !row.Found || row.Ready {
 			t.Fatalf("行 = %+v、ほしいのは、入れかけの行", row)
 		}
 		pe.exec(t, `UPDATE avatar_uploads SET created_at = now() - interval '25 hours' WHERE user_id = $1`, p.id)
 		if err := prfCleanup(context.Background(), pe); err != nil {
 			t.Fatal(err)
 		}
-		if pe.upRow(t, p.id).Found || !pe.queued(t, key) {
+		if pe.upRow(t, p.id).Found || !pe.queued(t, row.Key) {
 			t.Error("入れかけの行が、片づけで消えていない")
 		}
 	})
@@ -343,8 +341,9 @@ func TestAvatarCleanupSkipsHeld(t *testing.T) {
 	e := newPrfEnv(t)
 	lockDeletionQueue(t, e.pool)
 	p, q := e.person(t), e.person(t)
-	held, _ := e.insertUpload(t, p, true, "25 hours")
-	e.insertUpload(t, q, true, "25 hours")
+	// 1 回に消すのは古い順に 500 個までなので、DB にほかの残りがあっても、必ず入るくらい古くする。
+	held, _ := e.insertUpload(t, p, true, "20 years")
+	e.insertUpload(t, q, true, "20 years")
 	tx, err := e.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -358,5 +357,54 @@ func TestAvatarCleanupSkipsHeld(t *testing.T) {
 	}
 	if !e.upRow(t, p.id).Found || e.upRow(t, q.id).Found {
 		t.Error("持っている行を残し、ほかの行を消す、になっていない")
+	}
+}
+
+// 表オ o1/f6・o2/f9・o4/f9、表カ x1/u5・x4/u5：ログインしていない人の大きい本文は、返事を届けるための少し（256KB）しか読まない。やめた人も、自分の見本を何回でも見て、消せる。
+func TestAvatarUploadByWho(t *testing.T) {
+	e := newPrfEnv(t)
+	body := &countBody{r: strings.NewReader(string(make([]byte, 3<<20)))}
+	req := httptest.NewRequest(http.MethodPost, "/api/me/avatar-uploads", body)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || body.n > 256<<10 {
+		t.Errorf("ログインなし = %d・読んだ数 = %d、ほしいのは 401 と、256KB 以下", rec.Code, body.n)
+	}
+	owner, gone, kicked := e.person(t), e.person(t), e.person(t)
+	wid, cid := e.workspace(t, owner)
+	e.join(t, wid, cid, gone)
+	e.join(t, wid, cid, kicked)
+	e.leave(t, wid, gone)
+	e.kick(t, wid, owner, kicked)
+	for _, p := range []prfP{gone, kicked} {
+		id := e.mustUpload(t, p, prfPNG(8, 8)).ID
+		first := e.preview(t, p, id, "")
+		for range 3 {
+			if again := e.preview(t, p, id, ""); again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+				t.Errorf("見本 = %d（前と同じ中身のはず）", again.Code)
+			}
+		}
+		if len(e.upRows(t, p.id)) != 1 {
+			t.Error("見本を読んだだけで、行が変わった")
+		}
+		if rec := e.deleteUpload(t, p, id); rec.Code != http.StatusNoContent || len(e.upRows(t, p.id)) != 0 {
+			t.Errorf("消して = %d・残った行 %d", rec.Code, len(e.upRows(t, p.id)))
+		}
+	}
+}
+
+// 表ウ w1/r1・r2：番号を取る文の所で去った。何も残らない。
+func TestAvatarGoneAtNumber(t *testing.T) {
+	e, pe := avCutEnv(t)
+	up := cxAvatarUp()
+	sh := cxUpShape(t, e, up)
+	for name, plan := range map[string]cxPlan{"送る瞬間": cxCancelAtStart(sh.last - 2), "終わった瞬間": cxCancelAtEnd(sh.last - 2)} {
+		c, p, _ := up.mk(t, e)
+		res := e.exec(t, c, false, plan)
+		if res.rec.Code != 499 || len(pe.upRows(t, p.id)) != 0 {
+			t.Errorf("%s：返事 = %d・残った行 %d、ほしいのは 499 と 0", name, res.rec.Code, len(pe.upRows(t, p.id)))
+		}
+		e.wantGone(t, name)
+		pe.wantNoOrphans(t, name)
 	}
 }

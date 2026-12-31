@@ -313,6 +313,12 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(checks(s)).toBe(pid === 0 ? 0 : 1)
   })
 
+  each('a13 返事：409（受け取っている間に、行が消えた）。送り直せない断りと同じ', inPhase('送り中'), async ({ s, x, before }) => {
+    s.failUpload(x as FakeXHR, 409, 'avatar_upload_unavailable', T.UNAVAILABLE)
+    await tick()
+    expect(look(s)).toEqual({ ...before, 送り中: false, 文: [T.UNAVAILABLE] })
+  })
+
   const MANY = '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'
   const BUSY = '混み合っています。少し待ってから、もう一度選んでください。'
   for (const [status, code, message, shown] of [
@@ -414,6 +420,7 @@ describe('表ア 見本と送り（保存していない時）', () => {
   // 指摘：見本の写しは描き直しのあとで変わるので、番号で見ないと、使える画像に「使えなくなりました」と出て、番号も忘れる。
   each('a22 前の確かめの「ない」が、次の成功と続けて着く（描き直しをはさまない）', checking, async ({ s, check, pid }) => {
     const x = await pick(s, imageFile('c.png', 'image/png'))
+    expect(check?.waiting).toHaveLength(1)
     let cid = 0
     await act(async () => {
       cid = s.finishUpload(x)
@@ -425,6 +432,22 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(look(s)).toEqual({ 画像: cid, 送り中: false, 選びました: true, 文: [], もう一度: false, 消して: [pid] })
     await hide(false)
     expect(s.uploadDeletes).toEqual([pid, cid]) // 番号も覚えている
+  })
+
+  it.each([['c9 失敗の文あり', false], ['c11 失敗の文あり・確かめ待ち', true]] as const)('画像のない人が P を外す／%s：文は残り、変えた欄なしに戻り、P を消すよう頼む', async (_name, wait) => {
+    const s = makeProfileWorld({ me: profile(1, 'taro', NAME) })
+    renderApp('/me')
+    await waitLoaded()
+    const pid = s.finishUpload(await pick(s))
+    await tick()
+    const check = wait ? hold(s, `GET /api/me/avatar-uploads/${pid}`) : null
+    s.failUpload(await pick(s, imageFile('b.png', 'image/png')), 500, 'internal', 'x')
+    await tick()
+    press(removeImageButton())
+    await tick()
+    await check?.reply(gone())
+    expect(look(s)).toEqual({ 画像: '外', 送り中: false, 選びました: false, 文: [T.UP_SERVER], もう一度: true, 消して: [pid] })
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('画像のない人が P を外す：元のまま（変えた欄なし）に戻り、P を消すよう頼む', async () => {
@@ -874,7 +897,7 @@ describe('表ク 保存の返事', () => {
     await vanish(o)
     await o.answer.reply(reply())
     expect(o.s.uploadDeletes).toEqual([])
-    expect(currentLocation()).toMatch(/^\/login/)
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
     expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
   })
   it('h1/g8 画面が消えたあとの 200：P は頼まず、枠にも何も出ない', async () => {
@@ -882,6 +905,14 @@ describe('表ク 保存の返事', () => {
     await vanish(o)
     await o.answer.reply(saved())
     expect(o.s.uploadDeletes).toEqual([])
+    expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
+  })
+
+  it('h6 401／g2 失敗の文がある：ログインの画面へ。枠にも出ない', async () => {
+    const o = await saving('P', 'なし', withFailure)
+    o.s.w.me = null
+    await o.answer.reply(json(401, { code: 'unauthenticated', message: 'ログインしてください' }))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
     expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
   })
 

@@ -241,3 +241,104 @@ func (e makingEnv) readyRows(t *testing.T, uid int64) (ready, n int) {
 	}
 	return ready, n
 }
+
+// 作っている間・入れている間に、ほかの出来事が重なる場面（表ウ の w1・w4・w11、表ウ2 の p2）。
+func TestAvatarWhileMakingMore(t *testing.T) {
+	// 「あとから選んだ画像」の行を、番号の大きい使える行として入れる（作る順番は 1 枚ずつなので、送る形では重ねられない）。
+	later := func(t *testing.T, e makingEnv, uid int64) (id int64) {
+		t.Helper()
+		if err := e.s.pool.QueryRow(t.Context(), `INSERT INTO avatar_uploads (user_id, object_key, content_type, ready)
+			VALUES ($1, 'later-' || gen_random_uuid(), 'image/png', true) RETURNING id`, uid).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	t.Run("w4/r5 作っている間に、あとの画像を保存した：前の画像も使える", func(t *testing.T) {
+		e := newMakingEnv(t)
+		uid := e.person(t)
+		first := e.upload(t.Context(), uid)
+		<-e.at
+		b := later(t, e, uid)
+		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: b}}); err != nil {
+			t.Fatal(err)
+		}
+		close(e.going)
+		if a := <-first; a.err != nil || a.up.ID >= b || e.avatarID(t, uid) != b {
+			t.Errorf("前 = %+v・アバター %d（%d のはず）", a, e.avatarID(t, uid), b)
+		}
+	})
+	t.Run("w1/r5 作っている途中で去った：作り終わるまで数に残り、終わると 0", func(t *testing.T) {
+		e := newMakingEnv(t)
+		uid := e.person(t)
+		ctx, leave := context.WithCancel(t.Context())
+		first := e.upload(ctx, uid)
+		<-e.at
+		leave()
+		if n := e.s.gate.making.Keys(); n != 1 {
+			t.Errorf("作っている間の、数のある人 = %d、ほしいのは 1", n)
+		}
+		close(e.going)
+		if a := <-first; !errors.Is(a.err, context.Canceled) {
+			t.Errorf("去ったもの = %v", a.err)
+		}
+		if used, waiting := e.s.gate.turn.Count(); used != 0 || waiting != 0 || e.s.gate.making.Keys() != 0 {
+			t.Errorf("残っている: 作っている %d・待っている %d・数のある人 %d", used, waiting, e.s.gate.making.Keys())
+		}
+		if _, n := e.rows(t, uid); n != 0 {
+			t.Errorf("行が %d 残った", n)
+		}
+	})
+	t.Run("p2 順番の持ち主が自分の 1 枚：2 枚まで並べ、その次は断る", func(t *testing.T) {
+		e := newMakingEnv(t)
+		uid := e.person(t)
+		all := []chan makingRes{e.upload(t.Context(), uid)}
+		<-e.at
+		for i := range 2 {
+			all = append(all, e.upload(t.Context(), uid))
+			e.waiting(t, i+1)
+		}
+		if r := <-e.upload(t.Context(), uid); !errors.Is(r.err, ErrTooManyMaking) {
+			t.Errorf("4 枚目 = %v", r.err)
+		}
+		close(e.going)
+		for _, c := range all {
+			if r := <-c; r.err != nil {
+				t.Error(r.err)
+			}
+		}
+	})
+	// 入れ替えの間、古い版のサーバーは、使える行にする時に、自分より小さい番号の行を全部消す（前の決まり Q-230）。
+	oldNext := func(t *testing.T, e makingEnv, uid int64) {
+		t.Helper()
+		if _, err := e.s.pool.Exec(t.Context(), `DELETE FROM avatar_uploads WHERE user_id = $1 AND id < $2`, uid, later(t, e, uid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("w11 置き場に入れている間に、古い版の次が来た：断られ、行は次の 1 つだけ", func(t *testing.T) {
+		e := newMakingEnv(t)
+		close(e.going)
+		uid := e.person(t)
+		store := storage.NewMemory()
+		store.PutHook = func(context.Context, string) error { oldNext(t, e, uid); return nil }
+		if _, err := NewService(e.s.pool, store).Upload(t.Context(), uid, bytes.NewReader(e.pic)); !errors.Is(err, ErrUploadUnavailable) {
+			t.Errorf("前 = %v、ほしいのは ErrUploadUnavailable", err)
+		}
+		if ready, n := e.readyRows(t, uid); ready != 1 || n != 1 || len(store.Keys()) != 0 {
+			t.Errorf("使える行 %d・行 %d・残ったファイル %d", ready, n, len(store.Keys()))
+		}
+	})
+	t.Run("w11 行を入れる前に、古い版の次が来た：どちらも使える", func(t *testing.T) {
+		e := newMakingEnv(t)
+		uid := e.person(t)
+		first := e.upload(t.Context(), uid)
+		<-e.at
+		oldNext(t, e, uid)
+		close(e.going)
+		if a := <-first; a.err != nil {
+			t.Error(a.err)
+		}
+		if ready, _ := e.readyRows(t, uid); ready != 2 {
+			t.Errorf("使える行 %d、ほしいのは 2", ready)
+		}
+	})
+}
