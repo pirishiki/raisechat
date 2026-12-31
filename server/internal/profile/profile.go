@@ -65,6 +65,8 @@ var (
 	ErrUploadUnavailable = errors.New("選んだ画像が使えなくなりました")
 	// ErrNothingToSave は、保存に欄が 1 つもない。
 	ErrNothingToSave = errors.New("変える欄がありません")
+	// ErrNoVersion は、保存・締めに、画面が見ていた版がない（0 以下もふくむ）。
+	ErrNoVersion = errors.New("画面が見ていた版がありません")
 	// ErrStorage は、置き場とやりとりできない。
 	ErrStorage = errors.New("置き場とやりとりできません")
 	// ErrAvatarTooLarge は、選んだ画像が 5MB をこえる。
@@ -185,8 +187,36 @@ type AvatarChange struct {
 	Remove bool
 }
 
-// UpdateInput は、保存で送られた欄（nil の欄は変えない。Q-200）。
+// StaleError は、保存した画面が見ていた版が古く、値もちがう（何も変えていない）。Profile は今のもの。
+// 画面は、この版で送り直す。
+type StaleError struct {
+	Profile Profile
+}
+
+func (e *StaleError) Error() string { return "画面が見ていた版が古い" }
+
+// Answer は、締めの答え（Q-998）。
+type Answer string
+
+const (
+	// AnswerNotSaved は、その保存は入っていなかった。版を進めたので、あとから届いても入らない。
+	AnswerNotSaved Answer = "not_saved"
+	// AnswerSaved は、送った欄が今の値と全部同じ。
+	AnswerSaved Answer = "saved"
+	// AnswerUnknown は、版が進んでいて値もちがう（入ったあとほかで変わったのか、入らなかったのかは分からない。Q-1000）。
+	AnswerUnknown Answer = "unknown"
+)
+
+// Settled は、締めの結果。
+type Settled struct {
+	Answer  Answer
+	Profile Profile
+}
+
+// UpdateInput は、保存で送られた欄（nil の欄は変えない。Q-200）。締め（Settle）にも、確かめたい保存と同じものを渡す。
 type UpdateInput struct {
+	// BaseVersion は、画面が見ていた版。
+	BaseVersion int64
 	DisplayName *string
 	StatusEmoji *string
 	StatusText  *string
@@ -205,40 +235,169 @@ type Updated struct {
 	AudienceErr error
 }
 
-// Update は、送られた欄だけを確かめて書き換える（F-03「保存」。DB 設計書「5. 同時」）。
-//
-//	① 入力を直して確かめる（いくつも間違いがあれば全部返す）
-//	② 自分の users の行に FOR NO KEY UPDATE（同じ人の保存・アップロードを 1 つずつ並べる）
-//	③ アバターを替えるなら、保存前のアバターの行に FOR UPDATE。使えなければ、何も変えずに断る
-//	④ 変わる欄だけ書き換え、変わったら版の番号を 1 進める。知らせる相手も同じまとまりの中で調べる
-func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Updated, error) {
+// clean は、形を確かめ、名前とステータスを、保存する形に直して返す（前後の空白・NFC）。
+// 保存と締めが同じ直し方をするために、1 つにしている（ちがうと、入った保存を「ちがう」と答える）。
+func (in UpdateInput) clean() (UpdateInput, error) {
+	if in.BaseVersion <= 0 {
+		return in, ErrNoVersion
+	}
 	if in.DisplayName == nil && in.StatusEmoji == nil && in.StatusText == nil && in.Avatar == nil {
-		return Updated{}, ErrNothingToSave
+		return in, ErrNothingToSave
 	}
 	if in.Avatar != nil && (in.Avatar.Remove == (in.Avatar.UploadID != 0) || in.Avatar.UploadID < 0) {
 		// 「外す」と「この画像にする」は、どちらか 1 つ。
-		return Updated{}, ErrNothingToSave
+		return in, ErrNothingToSave
 	}
-	errs := FieldErrors{}
-	var displayName, statusText *string
 	if in.DisplayName != nil {
 		v := names.Clean(*in.DisplayName)
-		if msg := auth.CheckDisplayName(v); msg != "" {
-			errs[FieldDisplayName] = msg
-		}
-		displayName = &v
+		in.DisplayName = &v
 	}
 	if in.StatusText != nil {
 		v := names.Clean(*in.StatusText)
-		if msg := auth.CheckStatusText(v); msg != "" {
+		in.StatusText = &v
+	}
+	return in, nil
+}
+
+// check は、直したあとの入力を確かめる（いくつも間違いがあれば全部返す）。
+func (in UpdateInput) check() FieldErrors {
+	errs := FieldErrors{}
+	if in.DisplayName != nil {
+		if msg := auth.CheckDisplayName(*in.DisplayName); msg != "" {
+			errs[FieldDisplayName] = msg
+		}
+	}
+	if in.StatusText != nil {
+		if msg := auth.CheckStatusText(*in.StatusText); msg != "" {
 			errs[FieldStatusText] = msg
 		}
-		statusText = &v
 	}
 	if in.StatusEmoji != nil && *in.StatusEmoji != "" && !message.IsReactionEmoji(*in.StatusEmoji) {
 		errs[FieldStatusEmoji] = msgBadEmoji
 	}
-	if len(errs) > 0 {
+	return errs
+}
+
+// saved は、今 DB に入っている値。
+type saved struct {
+	displayName, statusText string
+	statusEmoji, avatarKey  *string
+	avatarUploadID          *int64
+	version                 int64
+}
+
+// lockSaved は、自分の users の行に鍵をかけて、今の値を読む（同じ人の保存・締め・アップロードを 1 つずつ並べる）。
+func lockSaved(ctx context.Context, tx pgx.Tx, userID int64) (saved, error) {
+	var cur saved
+	err := tx.QueryRow(ctx,
+		`SELECT display_name, status_emoji, status_text, avatar_key, avatar_upload_id, profile_version
+		   FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID).
+		Scan(&cur.displayName, &cur.statusEmoji, &cur.statusText, &cur.avatarKey, &cur.avatarUploadID, &cur.version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return saved{}, ErrNotFound
+	}
+	return cur, err
+}
+
+// has は、送られた欄が、今の値と全部同じか（in は clean のあとのもの）。
+func (cur saved) has(in UpdateInput) bool {
+	if in.DisplayName != nil && *in.DisplayName != cur.displayName {
+		return false
+	}
+	if in.StatusText != nil && *in.StatusText != cur.statusText {
+		return false
+	}
+	if in.StatusEmoji != nil && !sameString(emojiColumn(*in.StatusEmoji), cur.statusEmoji) {
+		return false
+	}
+	switch {
+	case in.Avatar == nil:
+		return true
+	case in.Avatar.Remove:
+		return cur.avatarKey == nil
+	default:
+		return cur.usesUpload(in.Avatar.UploadID)
+	}
+}
+
+// usesUpload は、今のアバターが、そのアップロードのものか。
+func (cur saved) usesUpload(uploadID int64) bool {
+	return cur.avatarKey != nil && cur.avatarUploadID != nil && *cur.avatarUploadID == uploadID
+}
+
+// emojiColumn は、状態の絵文字を DB の列の形にする（"" は「なし」で、空 NULL）。
+func emojiColumn(emoji string) *string {
+	if emoji == "" {
+		return nil
+	}
+	return &emoji
+}
+
+// bumpVersion は、版の番号を 1 進める。
+func bumpVersion(ctx context.Context, tx pgx.Tx, userID int64) error {
+	_, err := tx.Exec(ctx, `UPDATE users SET profile_version = profile_version + 1 WHERE id = $1`, userID)
+	return err
+}
+
+func readProfile(ctx context.Context, tx pgx.Tx, userID int64) (Profile, error) {
+	return scanProfile(tx.QueryRow(ctx, `SELECT `+profileColumns+` FROM users u WHERE u.id = $1`, userID))
+}
+
+// Settle は、返事の来なかった保存が「入ったか」を答え、まだなら、もう入らないようにする（Q-998。L-245）。
+//
+// 版は 1 回しか使えない（Update の②）。だから、版が同じなら、その保存はまだ入っていない。ここで版を進めれば、
+// 止まっていた保存があとから届いても、版が古いので入らない。値がたまたま同じでも「入っていない」と答える。
+//
+// 入力の決まり（長さ・使えない文字）は確かめない：断られるはずの保存も「入っていない」と答えられるように、くらべるだけ。
+// ほかの人への知らせは要らない（値は変わらない）。
+func (s *Service) Settle(ctx context.Context, userID int64, in UpdateInput) (Settled, error) {
+	in, err := in.clean()
+	if err != nil {
+		return Settled{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Settled{}, err
+	}
+	defer func() { _ = db.Rollback(ctx, tx) }()
+	cur, err := lockSaved(ctx, tx, userID)
+	if err != nil {
+		return Settled{}, err
+	}
+	out := Settled{Answer: AnswerUnknown}
+	switch {
+	case cur.version == in.BaseVersion:
+		out.Answer = AnswerNotSaved
+		if err := bumpVersion(ctx, tx, userID); err != nil {
+			return Settled{}, err
+		}
+	case cur.has(in):
+		out.Answer = AnswerSaved
+	}
+	if out.Profile, err = readProfile(ctx, tx, userID); err != nil {
+		return Settled{}, err
+	}
+	if err := db.CommitToEnd(ctx, tx); err != nil {
+		return Settled{}, err
+	}
+	return out, nil
+}
+
+// Update は、送られた欄だけを確かめて書き換える（F-03「保存」。DB 設計書「5. 同時」）。
+//
+//	① 入力を直して確かめる（いくつも間違いがあれば全部返す）
+//	② 自分の users の行に FOR NO KEY UPDATE（同じ人の保存・アップロードを 1 つずつ並べる）。画面が見ていた版が
+//	   今の版とちがえば、何も変えない：送られた欄が今の値と全部同じなら成功（同じ保存の 2 回目）、ちがえば StaleError。
+//	   画面が「保存できませんでした」と出したあとで届いた保存が、あとから効くのを止める（L-245）
+//	③ アバターを替えるなら、保存前のアバターの行に FOR UPDATE。使えなければ、何も変えずに断る
+//	④ 変わる欄だけ書き換え、版の番号を 1 進める。値が変わらなくても進める（版は 1 回しか使えない。
+//	   進めないと、同じ版の古い保存が、あとから届いて入る）
+func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Updated, error) {
+	in, err := in.clean()
+	if err != nil {
+		return Updated{}, err
+	}
+	if errs := in.check(); len(errs) > 0 {
 		return Updated{}, errs
 	}
 
@@ -249,41 +408,36 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
 	// ② 今の値を、鍵をかけて読む。
-	var cur struct {
-		displayName, statusText string
-		statusEmoji, avatarKey  *string
-		avatarUploadID          *int64
-	}
-	err = tx.QueryRow(ctx,
-		`SELECT display_name, status_emoji, status_text, avatar_key, avatar_upload_id
-		   FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID).
-		Scan(&cur.displayName, &cur.statusEmoji, &cur.statusText, &cur.avatarKey, &cur.avatarUploadID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Updated{}, ErrNotFound
-	}
+	cur, err := lockSaved(ctx, tx, userID)
 	if err != nil {
 		return Updated{}, err
 	}
+	if cur.version != in.BaseVersion {
+		p, err := readProfile(ctx, tx, userID)
+		if err != nil {
+			return Updated{}, err
+		}
+		if cur.has(in) {
+			return Updated{Profile: p}, nil
+		}
+		return Updated{}, &StaleError{Profile: p}
+	}
 
 	changed := false
-	if displayName != nil && *displayName != cur.displayName {
-		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2 WHERE id = $1`, userID, *displayName); err != nil {
+	if in.DisplayName != nil && *in.DisplayName != cur.displayName {
+		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2 WHERE id = $1`, userID, *in.DisplayName); err != nil {
 			return Updated{}, err
 		}
 		changed = true
 	}
-	if statusText != nil && *statusText != cur.statusText {
-		if _, err := tx.Exec(ctx, `UPDATE users SET status_text = $2 WHERE id = $1`, userID, *statusText); err != nil {
+	if in.StatusText != nil && *in.StatusText != cur.statusText {
+		if _, err := tx.Exec(ctx, `UPDATE users SET status_text = $2 WHERE id = $1`, userID, *in.StatusText); err != nil {
 			return Updated{}, err
 		}
 		changed = true
 	}
 	if in.StatusEmoji != nil {
-		// "" は「なし」（DB では空 NULL）。
-		var next *string
-		if *in.StatusEmoji != "" {
-			next = in.StatusEmoji
-		}
+		next := emojiColumn(*in.StatusEmoji)
 		if !sameString(next, cur.statusEmoji) {
 			if _, err := tx.Exec(ctx, `UPDATE users SET status_emoji = $2 WHERE id = $1`, userID, next); err != nil {
 				return Updated{}, err
@@ -314,7 +468,7 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				// もうない。今のアバターがそのアップロードのものなら、同じ保存の 2 回目（F-03「2 回押し」）。
-				if cur.avatarUploadID == nil || *cur.avatarUploadID != in.Avatar.UploadID || cur.avatarKey == nil {
+				if !cur.usesUpload(in.Avatar.UploadID) {
 					return Updated{}, ErrUploadUnavailable
 				}
 			case err != nil:
@@ -340,12 +494,10 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 	}
 
 	// ④ 版の番号。
-	if changed {
-		if _, err := tx.Exec(ctx, `UPDATE users SET profile_version = profile_version + 1 WHERE id = $1`, userID); err != nil {
-			return Updated{}, err
-		}
+	if err := bumpVersion(ctx, tx, userID); err != nil {
+		return Updated{}, err
 	}
-	p, err := scanProfile(tx.QueryRow(ctx, `SELECT `+profileColumns+` FROM users u WHERE u.id = $1`, userID))
+	p, err := readProfile(ctx, tx, userID)
 	if err != nil {
 		return Updated{}, err
 	}

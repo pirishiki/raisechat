@@ -95,10 +95,20 @@ var cxOpsD11More = []cxOp{
 		name := "保存" + wsKey(t)[1:5]
 		return cxCase{
 			method: http.MethodPost, path: "/api/me/profile", ctype: "application/json", who: p, expectUser: true,
-			body:   cxJSON(t, map[string]any{"display_name": name}),
+			body:   cxJSON(t, map[string]any{"base_version": 1, "display_name": name}),
 			okCode: http.StatusOK,
 			state:  cxCount(t, e, `SELECT count(*) FROM users WHERE id = $1 AND display_name = $2`, p.id, name),
 			// 知らせの相手は設計書にない（報告の「あいまいな所」）。確定した番号と結果だけを見る。
+		}
+	}},
+	{"プロフィールの保存の締め", func(t *testing.T, e cxEnv) cxCase {
+		p := e.newPerson(t, "active")
+		return cxCase{
+			method: http.MethodPost, path: "/api/me/profile/settle", ctype: "application/json", who: p, expectUser: true,
+			body:   cxJSON(t, map[string]any{"base_version": 1, "display_name": "入っていない名前"}),
+			okCode: http.StatusOK,
+			state:  cxCount(t, e, `SELECT count(*) FROM users WHERE id = $1 AND profile_version = 2`, p.id),
+			// 値は変わらないので、だれにも知らせない。
 		}
 	}},
 }

@@ -32,7 +32,7 @@ func TestAvatarNumberOrder(t *testing.T) {
 		return r.up.ID
 	}
 	save := func(e makingEnv, t *testing.T, uid, id int64) error {
-		_, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
+		_, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
 		return err
 	}
 
@@ -86,18 +86,19 @@ func TestAvatarNumberOrder(t *testing.T) {
 		}
 	})
 
-	// まだ残っている形：あとから選んだ画像の保存が先に押され、遅れて着くと、そちらに戻る。
-	// 要件定義書の L-245 で直す。直したら、このテストの期待を「断る」に変える。
-	t.Run("L-245 あとから選んだ画像の、遅れて着いた保存は、まだ効く", func(t *testing.T) {
+	// あとから選んだ画像の保存が先に押され、遅れて着く形。番号の順では断れないので、版で断る。
+	t.Run("L-245 あとから選んだ画像の、遅れて着いた保存は断る", func(t *testing.T) {
 		e := newMakingEnv(t)
 		close(e.going)
 		uid := e.person(t)
 		c, a := one(t, e, uid), one(t, e, uid)
+		late := UpdateInput{BaseVersion: e.version(t, uid), Avatar: &AvatarChange{UploadID: a}}
 		if err := save(e, t, uid, c); err != nil {
 			t.Fatal(err)
 		}
-		if err := save(e, t, uid, a); err != nil || e.avatarID(t, uid) != a {
-			t.Errorf("保存 = %v・アバター %d", err, e.avatarID(t, uid))
+		var stale *StaleError
+		if _, err := e.s.Update(t.Context(), uid, late); !errors.As(err, &stale) || e.avatarID(t, uid) != c {
+			t.Errorf("遅れた保存 = %v・アバター %d（%d のはず）", err, e.avatarID(t, uid), c)
 		}
 	})
 

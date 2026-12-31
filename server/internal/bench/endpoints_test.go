@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestS3CoversAllRoutes は、S3 の表が server.go の受け口と 1 対 1 かを見る（DB 設計書の 7.4「49 の受け口を全部」）。
+// TestS3CoversAllRoutes は、S3 の表が server.go の受け口と 1 対 1 かを見る（DB 設計書の 7.4「50 の受け口を全部」）。
 // 受け口を足したのに S3 に足し忘れると、その受け口の速さが測られないまま「遅い所はない」と決めてしまうため。
 func TestS3CoversAllRoutes(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "httpapi", "server.go"))

@@ -179,7 +179,7 @@ func (r *mixRun) finish(t *testing.T, p *mixPerson, leave bool) {
 }
 
 func (r *mixRun) save(t *testing.T, p *mixPerson, id int64) {
-	_, err := r.e.s.Update(t.Context(), p.id, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
+	_, err := r.e.saveNow(t, p.id, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
 	r.note("人%d 保存=%d → %v", p.id, id, err)
 	switch {
 	case p.rows[id]:
@@ -317,7 +317,7 @@ func (r *mixRun) step(t *testing.T, rnd *rand.Rand) {
 			in = UpdateInput{Avatar: &AvatarChange{Remove: true}}
 			p.avatar = 0
 		}
-		if _, err := r.e.s.Update(t.Context(), p.id, in); err != nil {
+		if _, err := r.e.saveNow(t, p.id, in); err != nil {
 			t.Fatal(err)
 		}
 		r.note("人%d 画像なしの保存（外す=%v）", p.id, in.Avatar != nil)
@@ -364,7 +364,7 @@ func TestAvatarMixedTogether(t *testing.T) {
 			t.Fatal(first.err)
 		}
 		ids = append(ids, first.up.ID)
-		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: first.up.ID}}); err != nil {
+		if _, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{UploadID: first.up.ID}}); err != nil {
 			t.Fatal(err)
 		}
 		saved[first.up.ID] = true
@@ -400,7 +400,7 @@ func TestAvatarMixedTogether(t *testing.T) {
 		})
 		work(2, func(rnd *rand.Rand) {
 			id := pick(rnd)
-			_, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
+			_, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{UploadID: id}})
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -440,7 +440,7 @@ func TestAvatarMixedTogether(t *testing.T) {
 		if res.err != nil {
 			t.Fatal(res.err)
 		}
-		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: res.up.ID}}); err != nil {
+		if _, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{UploadID: res.up.ID}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.s.pool.QueryRow(t.Context(), `SELECT count(*) FROM avatar_uploads WHERE user_id = $1`, uid).Scan(&smaller); err != nil {

@@ -412,11 +412,20 @@ func openMust(t *testing.T, label string, err error) {
 	}
 }
 
+// openSaveProfile は、今の版を付けて保存する。
+func (w *openW) openSaveProfile(t *testing.T, uid int64, in profile.UpdateInput) (profile.Updated, error) {
+	t.Helper()
+	now, err := w.prof.Get(context.Background(), uid)
+	openMust(t, "プロフィールを読む", err)
+	in.BaseVersion = now.Version
+	return w.prof.Update(context.Background(), uid, in)
+}
+
 // openUpdateProfile は、表示名と状態を変える（本物の保存）。
 func (w *openW) openUpdateProfile(t *testing.T, uid int64, name, status string) {
 	t.Helper()
 	emoji := "😀"
-	_, err := w.prof.Update(context.Background(), uid, profile.UpdateInput{DisplayName: &name, StatusEmoji: &emoji, StatusText: &status})
+	_, err := w.openSaveProfile(t, uid, profile.UpdateInput{DisplayName: &name, StatusEmoji: &emoji, StatusText: &status})
 	openMust(t, "プロフィールの保存", err)
 }
 
@@ -429,7 +438,7 @@ func (w *openW) openSetAvatar(t *testing.T, uid int64) {
 	openMust(t, "画像を作る", png.Encode(&buf, img))
 	up, err := w.prof.Upload(context.Background(), uid, &buf)
 	openMust(t, "アバターのアップロード", err)
-	_, err = w.prof.Update(context.Background(), uid, profile.UpdateInput{Avatar: &profile.AvatarChange{UploadID: up.ID}})
+	_, err = w.openSaveProfile(t, uid, profile.UpdateInput{Avatar: &profile.AvatarChange{UploadID: up.ID}})
 	openMust(t, "アバターの保存", err)
 }
 
@@ -1110,7 +1119,7 @@ func openRows() []openRow {
 			w.openSetAvatar(t, w.viewer)
 			w.openSetAvatar(t, w.alice)
 			emoji, text := "🍵", "お茶"
-			_, err := w.prof.Update(ctx, w.bob, profile.UpdateInput{StatusEmoji: &emoji, StatusText: &text})
+			_, err := w.openSaveProfile(t, w.bob, profile.UpdateInput{StatusEmoji: &emoji, StatusText: &text})
 			openMust(t, "bob の状態", err)
 		})
 	}

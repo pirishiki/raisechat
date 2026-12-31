@@ -276,7 +276,7 @@ func hfUploadID(t *testing.T, rec *httptest.ResponseRecorder) int64 {
 func hfAvatar(t *testing.T, e cxEnv, c cxCase) {
 	t.Helper()
 	id := hfUploadID(t, c.serve(e.h, context.Background()))
-	if rec := call(t, e.h, http.MethodPost, "/api/me/profile", fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, id), c.who.c, nil); rec.Code != 200 {
+	if rec := prfSave(t, e.h, c.who.c, nil, fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, id)); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 }

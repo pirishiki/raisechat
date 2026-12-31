@@ -180,7 +180,7 @@ func TestWhileMakingAvatar(t *testing.T) {
 		if err := e.s.RemoveUpload(t.Context(), uid, 1<<60); err != nil { // 「画像を外す」は、作っているものに触らない
 			t.Error(err)
 		}
-		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{Remove: true}}); err != nil {
+		if _, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{Remove: true}}); err != nil {
 			t.Error(err)
 		}
 		close(e.going)
@@ -259,7 +259,7 @@ func TestAvatarWhileMakingMore(t *testing.T) {
 		first := e.upload(t.Context(), uid)
 		<-e.at
 		b := later(t, e, uid)
-		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: b}}); err != nil {
+		if _, err := e.saveNow(t, uid, UpdateInput{Avatar: &AvatarChange{UploadID: b}}); err != nil {
 			t.Fatal(err)
 		}
 		close(e.going)
