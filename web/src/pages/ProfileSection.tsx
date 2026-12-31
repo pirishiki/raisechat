@@ -6,8 +6,8 @@
 //   - 保存できたら base を返事の値にし、送った欄は返事の値（前後の空白を取ったあと）に直す。
 //     ただし、返事を待つ間にまた書き換えた欄は、書き換えたほうを残す（黙って消さない）。
 // アバターの下書きは「そのまま」「アップロードしたもの（保存前）」「外す」の 3 つ。
-// 保存前のアップロードは 1 人 1 つで、新しいアップロードが終わるとサーバーが前のものを消す（Q-207）。
-// 保存しないで離れるとき・「画像を外す」のときは、使わなくなったアップロードを消すよう頼む。
+// 保存前のアップロードは、サーバーが勝手に消さない（Q-908）。この画面が手放した時（次の画像ができた・「画像を外す」・
+// 保存しないで離れる）に、その番号だけを消すよう頼む。
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { User } from '../api/auth.ts'
@@ -38,6 +38,8 @@ import { useFilePicker } from '../lib/useFilePicker.ts'
 import { useLeaveGuard } from '../lib/useLeaveGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { AVATAR_FAILURE_KEYS, useAvatarFailures } from '../awayNotice/useAvatarFailures.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { clearProfileDraft, readProfileDraft, writeProfileDraft, type ProfileDraftFields } from '../lib/profileDraft.ts'
 
@@ -61,6 +63,20 @@ const TEXT = {
   unavailable: '選んだ画像が使えなくなりました。もう一度選んでください。',
   leaveConfirm: '保存していない変更があります。移ると消えます。',
 } as const
+
+// 保存の失敗の文。long は、変えた欄がある（「保存する」が押せる）時。short は、変えた欄がない時：
+// 押せないのに「もう一度」と言わない（Q-928）。どちらを出すかは、描くたびに決める（打ち直すと替わる）。
+type SaveFailure = { long: string; short: string }
+const SAVE_FAILED = {
+  network: { long: TEXT.saveNetwork, short: '保存できませんでした。通信を確かめてください。' },
+  server: { long: TEXT.saveServer, short: '保存できませんでした。' },
+  // 前に選んだ画像が使えなくなったが、見本はもう別の画像（か、次の画像を送っている途中）。
+  oldImage: {
+    long: '保存できませんでした。前に選んだ画像が使えなくなりました。画像を確かめて、もう一度保存してください。',
+    short: '保存できませんでした。前に選んだ画像が使えなくなりました。',
+  },
+} satisfies Record<string, SaveFailure>
+const SAVE_TOO_MANY_SHORT = '保存できませんでした。短い時間に操作が多すぎます。'
 
 // 5MB（5,242,880 バイト）まで（F-03「アバター画像」）。
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024
@@ -89,11 +105,11 @@ type Draft = { name: string; emoji: string; text: string; avatar: AvatarDraft }
 
 type FieldErrors = { display_name?: string; status_emoji?: string; status_text?: string }
 
-// アップロードの様子。failed の retry は「もう一度」で送り直すファイル（null なら「もう一度」を出さない）。
+// アップロードの様子。failed の retry は「もう一度」で送り直すファイル（null なら「もう一度」を出さない）。失敗の文は、置き場が持つ。
 type UploadState =
   | { status: 'idle' }
   | { status: 'uploading'; progress: number }
-  | { status: 'failed'; message: string; retry: File | null }
+  | { status: 'failed'; retry: File | null }
 
 type LoadState = { status: 'loading' } | { status: 'error'; failure: LoadFailure } | { status: 'ready' }
 
@@ -177,18 +193,18 @@ export function ProfileSection({
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面が消えたときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」）。
   const beginAway = useAwayOperation()
+  // 画像の下の文（画面の断り・送りの失敗・「使えなくなりました」）の出し先。
+  const avatarFailures = useAvatarFailures()
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   const [base, setBase] = useState<Profile | null>(null)
   const [draft, setDraft] = useState<Draft>({ name: '', emoji: '', text: '', avatar: { kind: 'keep' } })
   const [upload, setUpload] = useState<UploadState>({ status: 'idle' })
-  // アバターの下の文（画面が先に断った・使えなくなった）。アップロードの失敗は upload の failed に持つ。
-  const [avatarError, setAvatarError] = useState<string | null>(null)
   // 「画像を選びました。保存すると使われます。」を出しているか。
   const [picked, setPicked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<SaveFailure | null>(null)
   // 絵文字を選ぶ部品を開いたボタン（開いていなければ null）。
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
 
@@ -321,16 +337,23 @@ export function ProfileSection({
   })
 
   // ---- 離れる ----
+  // 手放した保存前のアップロードを、消すよう頼む。
+  // ただし、いま返事を待っている保存で送った画像は、頼まない：保存と先着の争いになり、「保存する」を押したのに断られる
+  // （保存されなかった時に残る分は、次の保存か 24 時間の片づけが消す）。
+  const releaseUpload = useCallback((id: number | null, ask: (id: number) => void = deleteAvatarUpload) => {
+    const sending = sendingRef.current?.avatar
+    if (id !== null && !(sending !== undefined && 'uploadId' in sending && sending.uploadId === id)) {
+      ask(id)
+    }
+  }, [])
   // 保存前のアップロードを捨てる（アップロードの途中ならやめ、できていたら消すよう頼む）。
   const discardUpload = useCallback(() => {
     uploadRef.current?.abort()
     uploadRef.current = null
     const id = draftUploadIdRef.current
     draftUploadIdRef.current = null
-    if (id !== null) {
-      deleteAvatarUpload(id)
-    }
-  }, [])
+    releaseUpload(id)
+  }, [releaseUpload])
 
   // 画面が消える（ほかの画面へ移った・ログアウトした）：途中のアップロードをやめ、保存前のものを消すよう頼む。
   useEffect(() => () => discardUpload(), [discardUpload])
@@ -347,12 +370,10 @@ export function ProfileSection({
       // タブを閉じる・読み込み直す：変えた欄は捨てる決まり（ブラウザの確かめで「離れる」を選んだ）。覚えたものも消す。
       // ただし、ブラウザの一時保存（bfcache）に入るだけのとき（persisted）は、戻ってくると同じ画面が続くので、覚えは残す
       // （戻ったあとにログインが切れても、変えた欄を戻せるように。Q-320）。
+      // 保存前の画像も同じ：戻ってきた画面の見本がなくならないよう、入るだけのときは頼まない。
       if (!event.persisted) {
         clearProfileDraft(user.id)
-      }
-      const id = draftUploadIdRef.current
-      if (id !== null) {
-        deleteAvatarUploadOnUnload(id)
+        releaseUpload(draftUploadIdRef.current, deleteAvatarUploadOnUnload)
       }
     }
     window.addEventListener('beforeunload', onBeforeUnload)
@@ -361,7 +382,7 @@ export function ProfileSection({
       window.removeEventListener('beforeunload', onBeforeUnload)
       window.removeEventListener('pagehide', onPageHide)
     }
-  }, [user.id])
+  }, [user.id, releaseUpload])
 
   // アプリの中の移動（「戻る」「設定へ」などのリンク・ブラウザの「戻る」・プログラムからの移動）は、
   // 変えた欄があれば、移る前に止めて確かめる（F-03「アプリの中の移動」・Q-226）。
@@ -390,24 +411,55 @@ export function ProfileSection({
   const leaving = leaveStage !== null && !saving && dirty
   // 最後の保存が失敗したか。止めている移動の保存が終わったときに 1 回だけ見る。
   const saveFailedRef = useRef(false)
+  // 止めた移動の確かめを、実際に画面に出したか（止めた移動がなくなる・保存を始める、で消す）。
+  // 出したあとは、打ち直しなどで変えた欄がなくなっても、人が「移る」を押さずに移らない（Q-982）。
+  const askShownRef = useRef(false)
+  // 保存の返事を待つ間に、画像の失敗の知らせが出たか。見ないうちに移らない（Q-983）。saveFailedRef と同じく、1 回だけ見る。
+  const avatarFailedRef = useRef(false)
+  // 確かめの中にフォーカスがあるか。変えた欄がなくなると確かめは先に消えるので、消える前に覚えておく。
+  const focusInConfirmRef = useRef(false)
+  useLayoutEffect(() => {
+    if (leaveStage === null) {
+      askShownRef.current = false
+    } else if (leaving) {
+      askShownRef.current = true
+    }
+  })
+  // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。
+  const focusBack = useCallback((target: HTMLElement | null) => {
+    if (target !== null && target.isConnected && target !== document.body) {
+      target.focus()
+    } else {
+      headingRef.current?.focus()
+    }
+  }, [])
   useEffect(() => {
     if (saving) {
       return
     }
     const failed = saveFailedRef.current
     saveFailedRef.current = false
+    const avatarFailed = avatarFailedRef.current
+    avatarFailedRef.current = false
     if (leaveStage !== 'asked' || dirty) {
       return
     }
-    if (failed) {
-      // 保存は失敗したが、待つ間に元の値へ打ち直した・使えなくなった画像を戻したので、変えた欄はない。
-      // そのまま移ると、失敗の理由がどこにも出ない。この画面に残って見せる（もう一度押せば、確かめなしで移れる）。
-      stay()
+    if (failed || avatarFailed || askShownRef.current) {
+      // 変えた欄はないが、そのまま移ると困る：失敗の理由（保存・画像）を見ないうちに移る／確かめに答える前に移る。
+      // この画面に残る（もう一度押せば、確かめなしで移れる）。止めた移動は必ず捨てる：残すと、次に 1 字打った時に、
+      // 古い確かめが急に出てフォーカスを奪う。
+      const inConfirm = focusInConfirmRef.current
+      focusInConfirmRef.current = false
+      const target = stay()
+      // 確かめと一緒に行き場をなくしたフォーカスだけを戻す。欄を打っている人のフォーカスは動かさない。
+      if (inConfirm) {
+        focusBack(target)
+      }
       return
     }
     // 保存が終わって、もう変えた欄がない（全部保存できた）：確かめずにそのまま移る。
     leaveNow()
-  }, [leaveStage, saving, dirty, leaveNow, stay])
+  }, [leaveStage, saving, dirty, leaveNow, stay, focusBack])
 
   // 確かめを閉じる（「残る」・Esc）。止めた移動を取りやめ、押したものへフォーカスを戻す。
   // 画面ごと移った（'move'）ときは、もう止めた移動が済んでいて、確かめは画面から消える。何もしない。
@@ -415,13 +467,7 @@ export function ProfileSection({
     if (reason === 'move') {
       return
     }
-    const target = stay()
-    // 移ろうとして押したものへ戻す（画面に残っていれば）。ブラウザの「戻る」などで、押したものがないときは見出しへ。
-    if (target !== null && target.isConnected && target !== document.body) {
-      target.focus()
-    } else {
-      headingRef.current?.focus()
-    }
+    focusBack(stay())
   }
 
   // ---- 欄を変える ----
@@ -451,8 +497,15 @@ export function ProfileSection({
   }
 
   // ---- アバター ----
+  // 画像の失敗の知らせを出したら、保存の返事を待っている間かを覚える（返事のあと、見ないうちに移らないため）。
+  function noteAvatarFailure() {
+    if (savingRef.current) {
+      avatarFailedRef.current = true
+    }
+  }
+
   // 新しいアップロードをやめた・失敗したあとで、見本の「前に選んだ保存前の画像」がまだあるかを確かめる（Q-286）。
-  // サーバーで新しいほうが終わった（前の画像を消した）直後にやめた・返事が届かなかったときは、もうない。
+  // ほかのタブで、あとから選んだ画像を保存した・24 時間たったときは、もうない（Q-909）。
   // ないと分かったら、見本を保存済みの画像に戻して「選び直してください」と出す（保存のときに断られる前に知らせる）。
   function recheckPreviousUpload() {
     const prev = draftRef.current.avatar
@@ -471,17 +524,15 @@ export function ProfileSection({
       draftUploadIdRef.current = null
       setPicked(false)
       setDraft((d) => (sameAvatar(d.avatar, prev) ? { ...d, avatar: { kind: 'keep' } } : d))
-      setAvatarError(TEXT.unavailable)
-      // 失敗の文が出ていると、その文が先に出て「使えなくなりました」が見えない。前の画像が消えたほうが大事なので、
-      // 失敗の文をこれに替える（「もう一度」は残す：新しい画像をもう一度送るのは、まだできるため）。
-      setUpload((u) => (u.status === 'failed' ? { ...u, message: TEXT.unavailable } : u))
+      // 送りの失敗の文が出ていれば、これに替わる（同じ鍵。前の画像が消えたほうが大事なので。「もう一度」は残る）。
+      avatarFailures.unavailable(TEXT.unavailable)
     })
   }
 
   function startUpload(file: File) {
     // 移り終わる前に選んだ画像も、確かめなしに捨てない。
     reconsider()
-    setAvatarError(null)
+    const send = avatarFailures.beginSend()
     setPicked(false)
     setSaved(false)
     uploadRef.current?.abort()
@@ -503,7 +554,9 @@ export function ProfileSection({
         return
       }
       if (res.ok) {
-        // 前の保存前のアップロードは、サーバーが消したので頼まない（F-03「画像を選び直したとき」）。
+        send.done()
+        // 見本が新しい画像に替わるので、前の保存前のアップロードを手放す（F-03「画像を選び直したとき」・Q-908）。
+        releaseUpload(draftUploadIdRef.current)
         draftUploadIdRef.current = res.data.id
         setUpload({ status: 'idle' })
         setDraft((d) => ({ ...d, avatar: { kind: 'upload', id: res.data.id, previewUrl: res.data.previewUrl } }))
@@ -511,18 +564,23 @@ export function ProfileSection({
         return
       }
       const err = res.error
-      // 失敗でも、サーバーでは終わっていて前の画像を消したかもしれない（返事だけ届かなかった）。
-      recheckPreviousUpload()
+      const fail = (message: string, retry: File | null) => {
+        send.fail(message, err)
+        noteAvatarFailure()
+        setUpload({ status: 'failed', retry })
+      }
       if (err.kind === 'network') {
-        setUpload({ status: 'failed', message: TEXT.upNetwork, retry: file })
+        fail(TEXT.upNetwork, file)
       } else if (err.status >= 500) {
-        setUpload({ status: 'failed', message: TEXT.upServer, retry: file })
+        fail(TEXT.upServer, file)
       } else if (FINAL_UPLOAD_CODES.has(err.code)) {
-        setUpload({ status: 'failed', message: err.message !== '' ? err.message : TEXT.unsupported, retry: null })
+        fail(err.message !== '' ? err.message : TEXT.unsupported, null)
       } else {
         // 短い時間に選びすぎた・同時に送りすぎた（429。機能定義書の 2.6）ときは、待てば通るので「もう一度」も出す。
-        setUpload({ status: 'failed', message: actionErrorMessage(err, TEXT.upServer), retry: err.status === 429 ? file : null })
+        fail(actionErrorMessage(err, TEXT.upServer), err.status === 429 ? file : null)
       }
+      // 見本が前の画像に戻ったので、まだ使えるかを確かめる。
+      recheckPreviousUpload()
     })
   }
 
@@ -535,9 +593,10 @@ export function ProfileSection({
     }
     const problem = checkAvatarFile(file)
     if (problem !== null) {
-      setUpload({ status: 'idle' })
+      // 前の画像を送っている途中・送りの失敗は、そのまま（断ったのは、いま選んだ画像だけ。Q-996）。
       setPicked(false)
-      setAvatarError(problem)
+      avatarFailures.refuse(problem)
+      noteAvatarFailure()
       return
     }
     startUpload(file)
@@ -552,8 +611,9 @@ export function ProfileSection({
       // 「アップロードをやめる」：送るのをやめ、見本を前の画像のまま（下書きは替えていない）にする。
       uploadRef.current?.abort()
       uploadRef.current = null
+      avatarFailures.cancelSend()
       setUpload({ status: 'idle' })
-      // サーバーで終わった直後にやめたなら、前の画像はもうない（Q-286）。
+      // 見本が前の画像に戻ったので、まだ使えるかを確かめる（Q-286）。
       recheckPreviousUpload()
       return
     }
@@ -568,14 +628,11 @@ export function ProfileSection({
     // 選んだばかりの保存前のアップロードは、もう使わないので消すよう頼む。
     const id = draftUploadIdRef.current
     draftUploadIdRef.current = null
-    if (id !== null) {
-      deleteAvatarUpload(id)
-    }
+    releaseUpload(id)
     // 押したボタンは次の描画で消えるので、消える前に、いつもある「画像を選ぶ」へフォーカスを移す。
     // 描画のあと（requestAnimationFrame）に移すと、その間フォーカスがどこにもなくなる（フォーカスの迷子）。
     fileButtonRef.current?.focus()
     setPicked(false)
-    setAvatarError(null)
     edit({ avatar: base !== null && base.avatarUrl !== null ? { kind: 'remove' } : { kind: 'keep' } })
   }
 
@@ -590,6 +647,9 @@ export function ProfileSection({
     sendingRef.current = sent
     // 移り終わる前に保存した：保存が済むまで待つ。
     reconsider()
+    // 人が「保存する」を選んだ：確かめに答えたのと同じなので、全部保存できたら、そのまま移る。
+    askShownRef.current = false
+    avatarFailedRef.current = false
     setSaving(true)
     setSaveError(null)
     setSaved(false)
@@ -646,8 +706,10 @@ export function ProfileSection({
         draftUploadIdRef.current = null
       }
       setFieldErrors({})
-      setPicked(false)
-      setAvatarError(null)
+      // 返事を待つ間に別の画像を選んでいたら（番号が残っている）、「画像を選びました」は残す：まだ保存していない。
+      if (draftUploadIdRef.current === null) {
+        setPicked(false)
+      }
       setSaved(true)
       return
     }
@@ -668,7 +730,8 @@ export function ProfileSection({
         f.status_text === undefined ? err.fields.status_text : undefined,
       ].filter((reason) => reason !== undefined)
       if (others.length > 0) {
-        setSaveError(`保存できませんでした。書き換える前の値：${others.join(' ')}`)
+        const text = `保存できませんでした。書き換える前の値：${others.join(' ')}`
+        setSaveError({ long: text, short: text })
       }
       // 最初の断りの欄へフォーカス（上から：表示名 → 絵文字 → 文）。
       if (f.display_name !== undefined) {
@@ -683,22 +746,32 @@ export function ProfileSection({
       }
     }
     if (err.kind === 'http' && err.code === 'avatar_upload_unavailable') {
+      const sentId = sentDraft.avatar.kind === 'upload' ? sentDraft.avatar.id : null
+      if (draftUploadIdRef.current !== sentId || uploadRef.current !== null) {
+        // 待つ間に次の画像を選んだ（できた・まだ送っている）。断られたのは前の画像なので、いまの見本・番号・フォーカスは
+        // 触らず、保存できなかったことを「保存する」の近くに出す。見本でなく番号で見るのは、見本は描き直しのあとで変わるため。
+        setFieldErrors({})
+        setSaveError(SAVE_FAILED.oldImage)
+        return
+      }
       // 見本を保存前のアバターに戻し、見本の下に文。ほかの欄の入力は残す（保存全体が断られた）。
       draftUploadIdRef.current = null
       setPicked(false)
       setDraft((d) => (sameAvatar(d.avatar, sentDraft.avatar) ? { ...d, avatar: { kind: 'keep' } } : d))
-      setAvatarError(TEXT.unavailable)
+      avatarFailures.unavailable(TEXT.unavailable)
       // 断られた欄（アバター）へフォーカス（S-08「断られた最初の欄」。アバターは一番上の欄）。
       fileButtonRef.current?.focus()
       return
     }
     setFieldErrors({})
     if (err.kind === 'network') {
-      setSaveError(TEXT.saveNetwork)
+      setSaveError(SAVE_FAILED.network)
     } else if (err.status >= 500) {
-      setSaveError(TEXT.saveServer)
+      setSaveError(SAVE_FAILED.server)
     } else {
-      setSaveError(actionErrorMessage(err, TEXT.saveServer))
+      const long = actionErrorMessage(err, TEXT.saveServer)
+      const short = err.status === 429 ? SAVE_TOO_MANY_SHORT : long === TEXT.saveServer ? SAVE_FAILED.server.short : long
+      setSaveError({ long, short })
     }
   }
 
@@ -746,7 +819,6 @@ export function ProfileSection({
   const nameErrorId = `${ids}-name-error`
   const textErrorId = `${ids}-text-error`
   const emojiErrorId = `${ids}-emoji-error`
-  const avatarErrorText = upload.status === 'failed' ? upload.message : avatarError
   const statusLine = uploading ? TEXT.uploading : picked ? TEXT.picked : ''
   const percent = upload.status === 'uploading' ? Math.round(upload.progress * 100) : 0
 
@@ -825,28 +897,24 @@ export function ProfileSection({
       <p role="status" className="sub status-line">
         {statusLine}
       </p>
-      {avatarErrorText !== null && (
+      <FailureList match={AVATAR_FAILURE_KEYS} focusAfter={() => fileButtonRef.current?.focus()} />
+      {avatarFailures.sendShown && upload.status === 'failed' && upload.retry !== null && (
         <div>
-          <p className="field-error" role="alert">
-            {avatarErrorText}
-          </p>
-          {upload.status === 'failed' && upload.retry !== null && (
-            <button
-              type="button"
-              className="secondary"
-              aria-disabled={saving || undefined}
-              aria-describedby={saving ? avatarWaitId : undefined}
-              onClick={() => {
-                if (upload.status === 'failed' && upload.retry !== null && !savingRef.current) {
-                  // 「もう一度」は消えるので、フォーカスを「アップロードをやめる」（同じボタン）へ。
-                  fileButtonRef.current?.focus()
-                  startUpload(upload.retry)
-                }
-              }}
-            >
-              もう一度
-            </button>
-          )}
+          <button
+            type="button"
+            className="secondary"
+            aria-disabled={saving || undefined}
+            aria-describedby={saving ? avatarWaitId : undefined}
+            onClick={() => {
+              if (upload.status === 'failed' && upload.retry !== null && !savingRef.current) {
+                // 「もう一度」は消えるので、フォーカスを「アップロードをやめる」（同じボタン）へ。
+                fileButtonRef.current?.focus()
+                startUpload(upload.retry)
+              }
+            }}
+          >
+            もう一度
+          </button>
         </div>
       )}
 
@@ -943,26 +1011,38 @@ export function ProfileSection({
       )}
 
       {/* 保存しないで離れるときの確かめ（「保存する」の上。S-08） */}
-      <ConfirmBox
-        open={leaving}
-        question={TEXT.leaveConfirm}
-        actLabel="移る"
-        cancelLabel="残る"
-        // 保存前のアップロード・途中のもの・タブに覚えた欄は、移り終わって画面が消える時に消す
-        //（押した時に消すと、移れずに残った時に、画面の欄と食いちがう）。
-        onAct={leaveNow}
-        onClose={onLeaveClose}
-        // 戻し先は onLeaveClose が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
-        // ここは、それが済まなかったときの見出し。
-        returnFocus={() => headingRef.current}
-        // 同じ画面のまま移って閉じ、行き場がなくなったら「プロフィール」の見出しへ（Q-335）。
-        onMoveFocusLost={() => headingRef.current?.focus()}
-      />
+      <div
+        className="leave-confirm-host"
+        onFocus={() => {
+          focusInConfirmRef.current = true
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) {
+            focusInConfirmRef.current = false
+          }
+        }}
+      >
+        <ConfirmBox
+          open={leaving}
+          question={TEXT.leaveConfirm}
+          actLabel="移る"
+          cancelLabel="残る"
+          // 保存前のアップロード・途中のもの・タブに覚えた欄は、移り終わって画面が消える時に消す
+          //（押した時に消すと、移れずに残った時に、画面の欄と食いちがう）。
+          onAct={leaveNow}
+          onClose={onLeaveClose}
+          // 戻し先は onLeaveClose が、閉じる前にその場で移す（押したリンク、なければ見出し。どちらもいつも画面にある）。
+          // ここは、それが済まなかったときの見出し。
+          returnFocus={() => headingRef.current}
+          // 同じ画面のまま移って閉じ、行き場がなくなったら「プロフィール」の見出しへ（Q-335）。
+          onMoveFocusLost={() => headingRef.current?.focus()}
+        />
+      </div>
 
       {/* 5. 保存する */}
       {saveError !== null && (
         <p role="alert" className="alert-box">
-          {saveError}
+          {Object.keys(changes).length > 0 ? saveError.long : saveError.short}
         </p>
       )}
       <p role="status" className="sub status-line">

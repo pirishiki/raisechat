@@ -122,7 +122,7 @@ export async function saveProfile(changes: ProfileChanges): Promise<ApiResult<Pr
   return p === null ? { ok: false, error: badShape } : { ok: true, data: p }
 }
 
-// 使わなくなった保存前のアバターを消すよう頼む（失敗しても、次のアップロードか 24 時間の片づけで消えるので、結果は見ない）。
+// 使わなくなった保存前のアバターを消すよう頼む（失敗しても、あとの画像の保存か 24 時間の片づけで消えるので、結果は見ない）。
 export function deleteAvatarUpload(uploadId: number): void {
   void request('POST', `/api/me/avatar-uploads/${uploadId}/delete`).catch(() => {})
 }
@@ -143,13 +143,13 @@ export function deleteAvatarUploadOnUnload(uploadId: number): void {
       keepalive: true,
     }).catch(() => {})
   } catch {
-    // 送れなくても、次のアップロードか 24 時間の片づけで消える（Q-207）。
+    // 送れなくても、あとの画像の保存か 24 時間の片づけで消える（Q-909）。
   }
 }
 
 // 保存前のアバターが、まだサーバーにあるかを確かめる（Q-286）。
-// 新しいアップロードがサーバーで終わる（前の保存前のアバターを消す）のと、画面が「やめる」・返事が届かないのが
-// 重なると、見本は前の画像のままなのに、その画像はもうない。画面はこれで早めに気づき、選び直してもらう。
+// ほかのタブで、あとから選んだ画像を保存した・24 時間たった、のあとは、見本は出ているのに、その画像はもうない（Q-909）。
+// 画面はこれで早めに気づき、選び直してもらう。もう保存されて今のアバターになっている番号は「ある」と答える。
 // 'present'＝ある、'gone'＝ない（サーバーが「見つかりません」not_found の 404 で答えた）、
 // 'unknown'＝分からない（通信の失敗・あいだの仕組みの返事・ほかの断り）。
 // 分からないときは画面は何もしない（保存のときに「使えなくなりました」で断られて戻る。Q-232）。
@@ -211,8 +211,7 @@ export function uploadAvatar(file: File, onProgress: (ratio: number) => void): A
     resolveResult(value)
   }
   // 進んだら、止まったと見るまでの時計を巻き直す。送り終えたあとは、返事を待つ長い時計にする。
-  // 時間が来たら xhr をやめる（添付とちがい、返事は捨ててよい：サーバーは確定の直前に呼び出しが切られたかを見て、
-  // 切られていれば新しい画像を使わず、前の保存前のアバターを残す。Q-230）。
+  // 時間が来たら xhr をやめる（添付とちがい、返事は捨ててよい：新しい画像ができても、前の保存前のアバターは消えない。Q-908）。
   const rearm = (ms: number) => {
     if (stallTimer !== null) {
       clearTimeout(stallTimer)

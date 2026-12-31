@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pirishiki/raisechat/server/internal/media"
@@ -293,26 +294,34 @@ type prfUpRow struct {
 	Found bool
 }
 
+// upRow は、保存前のアバターの行（1 つだけのはずの場面で使う）。
 func (e prfEnv) upRow(t *testing.T, uid int64) prfUpRow {
 	t.Helper()
-	var r prfUpRow
-	rows, err := e.pool.Query(context.Background(), `SELECT id, object_key, content_type, ready FROM avatar_uploads WHERE user_id = $1`, uid)
+	rows := e.upRows(t, uid)
+	if len(rows) == 0 {
+		return prfUpRow{}
+	}
+	if len(rows) > 1 {
+		t.Errorf("保存前のアバターが %d 行（この場面では 1 つのはず）", len(rows))
+	}
+	return rows[len(rows)-1]
+}
+
+// upRows は、保存前のアバターの行の全部（番号の順）。
+func (e prfEnv) upRows(t *testing.T, uid int64) []prfUpRow {
+	t.Helper()
+	rows, err := e.pool.Query(context.Background(), `SELECT id, object_key, content_type, ready FROM avatar_uploads WHERE user_id = $1 ORDER BY id`, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		n++
-		if err := rows.Scan(&r.ID, &r.Key, &r.CT, &r.Ready); err != nil {
-			t.Fatal(err)
-		}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (prfUpRow, error) {
+		r := prfUpRow{Found: true}
+		return r, row.Scan(&r.ID, &r.Key, &r.CT, &r.Ready)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n > 1 {
-		t.Errorf("保存前のアバターが 1 人に %d 行（1 人 1 つのはず）", n)
-	}
-	r.Found = n >= 1
-	return r
+	return out
 }
 
 func (e prfEnv) queued(t *testing.T, key string) bool {
@@ -818,29 +827,30 @@ func TestProfileAvatarUploadAccepted(t *testing.T) {
 	})
 }
 
-// 1 人 1 つ（Q-207）：2 回目のアップロードで 1 回目が消え、置き場の名前が file_deletions に入る。
-func TestProfileAvatarUploadOnePerUser(t *testing.T) {
+// 次のアップロードは、前の画像に触らない（Q-908）：どちらの見本も読め、どちらでも保存できる。
+func TestProfileAvatarUploadKeepsPrevious(t *testing.T) {
 	e := newPrfEnv(t)
 	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
 	p := e.person(t)
 	first := e.mustUpload(t, p, prfPNG(20, 20))
-	firstKey := e.upRow(t, p.id).Key
 	second := e.mustUpload(t, p, prfJPEG(20, 20))
-	row := e.upRow(t, p.id)
-	if row.ID != second.ID || row.Key == firstKey {
-		t.Errorf("行 = %+v（2 回目の id %d・1 回目の key %q のはず）", row, second.ID, firstKey)
+	rows := e.upRows(t, p.id)
+	if len(rows) != 2 || rows[0].ID != first.ID || rows[1].ID != second.ID || !rows[0].Ready || !rows[1].Ready {
+		t.Fatalf("行 = %+v、ほしいのは、使える %d と %d", rows, first.ID, second.ID)
 	}
-	if !e.queued(t, firstKey) {
-		t.Errorf("1 回目の名前が file_deletions に入っていない")
+	for _, r := range rows {
+		if e.queued(t, r.Key) {
+			t.Errorf("%d の名前が file_deletions に入っている", r.ID)
+		}
+		if rec := e.preview(t, p, r.ID, ""); rec.Code != http.StatusOK {
+			t.Errorf("%d の見本 = %d", r.ID, rec.Code)
+		}
 	}
-	if e.queued(t, row.Key) {
-		t.Errorf("2 回目の名前が file_deletions に入っている")
-	}
-	if rec := e.preview(t, p, first.ID, ""); rec.Code != http.StatusNotFound {
-		t.Errorf("消えた 1 回目の見本 = %d、404 のはず", rec.Code)
-	}
-	if rec := e.preview(t, p, second.ID, ""); rec.Code != http.StatusOK {
-		t.Errorf("2 回目の見本 = %d", rec.Code)
+	// 先に選んだほうで保存しても、あとから選んだほうは残り、続けて保存できる。
+	e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": first.ID}})
+	e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": second.ID}})
+	if e.row(t, p.id).UploadID != second.ID || len(e.upRows(t, p.id)) != 0 {
+		t.Errorf("保存のあと：users = %+v・行 = %+v", e.row(t, p.id), e.upRows(t, p.id))
 	}
 }
 
@@ -960,9 +970,9 @@ func TestProfileAvatarSave(t *testing.T) {
 		{"ほかの人のアップロード", func(t *testing.T, p prfP) int64 {
 			return e.mustUpload(t, e.person(t), prfPNG(10, 10)).ID
 		}},
-		{"次のアップロードで消えた古い番号", func(t *testing.T, p prfP) int64 {
+		{"あとから選んだ画像を保存したあとの、古い番号（Q-909）", func(t *testing.T, p prfP) int64 {
 			old := e.mustUpload(t, p, prfPNG(10, 10)).ID
-			e.mustUpload(t, p, prfPNG(11, 11))
+			e.mustSave(t, p, map[string]any{"avatar": map[string]any{"upload_id": e.mustUpload(t, p, prfPNG(11, 11)).ID}})
 			return old
 		}},
 		{"自分で delete した番号", func(t *testing.T, p prfP) int64 {
@@ -1595,44 +1605,27 @@ func TestProfileRaceTwoSaves(t *testing.T) {
 func TestProfileRaceUploads(t *testing.T) {
 	e := newPrfEnv(t)
 	lockDeletionQueue(t, e.pool) // 待ち行列を確かめるので、片づけのテストと 1 つずつにする
-	// Q-230：ready にするとき、あとから選び直したもの（番号が大きい行）がもうあれば、古いほうは捨てて 409 を返す。
-	// どちらが先に ready になるかで、2 つとも 201（古いほうは、新しいほうが ready になるときに消える）か、
-	// 片方が 409 になる。どちらでも、最後に残るのは 201 を返したうちの番号が大きいほう 1 つだけ。
-	t.Run("同じ人のアップロード 2 つが同時：1 つ以上は 201・残る行は 1 つ・負けたほうの名前は待ち行列へ", func(t *testing.T) {
+	// Q-908：どちらも使える。どちらの順で終わっても、消えない。
+	t.Run("同じ人のアップロード 2 つが同時：2 つとも 201 で、2 つとも残る", func(t *testing.T) {
 		p := e.person(t)
 		res := memRace(t, "アップロード 2 つ",
 			func() *httptest.ResponseRecorder { return e.upload(t, p, prfPNG(20, 20)) },
 			func() *httptest.ResponseRecorder { return e.upload(t, p, prfJPEG(20, 20)) },
 		)
-		var newest int64
 		for i, r := range res {
-			switch r.Code {
-			case http.StatusCreated:
-				var u prfUp
-				if err := json.Unmarshal(r.Body.Bytes(), &u); err != nil {
-					t.Fatal(err)
-				}
-				newest = max(newest, u.ID)
-			case http.StatusConflict:
-				prfWantErr(t, "アップロード", r, http.StatusConflict, "avatar_upload_unavailable", prfMsgUnavailable)
-			default:
+			if r.Code != http.StatusCreated {
 				t.Errorf("%d 番目 = %d（%s）", i, r.Code, r.Body.String())
 			}
 		}
-		if newest == 0 {
-			t.Fatalf("201 が 1 つもない")
-		}
-		row := e.upRow(t, p.id)
-		if !row.Found || !row.Ready || row.ID != newest {
-			t.Errorf("残った行 = %+v、ほしいのは ready の %d", row, newest)
+		if rows := e.upRows(t, p.id); len(rows) != 2 || !rows[0].Ready || !rows[1].Ready {
+			t.Errorf("行 = %+v、ほしいのは、使える行が 2 つ", rows)
 		}
 		e.wantNoOrphans(t, "アップロード 2 つ")
 	})
-	// Q-230：前の保存前のアバターは、次のアップロードが ready になるまで消さない。
-	// 再レビューの指摘：先に始めたアップロード A が置き場に入れている間に、あとから選んだ B が ready になって A の行を消し、
-	// 片づけがその名前を（まだファイルがないので何も消さずに）外したあとで A が入れ終わる。A は負けて終わるが、
+	// 版を入れ替えている間だけ起きる：古いサーバーが、置き場に入れている途中の A の行を消し（前の決まり Q-230）、
+	// 片づけがその名前を（まだファイルがないので何も消さずに）外したあとで A が入れ終わる。A は 409 で終わり、
 	// 入れたファイルは、行にも待ち行列にもない「誰も持っていないファイル」になってはいけない。
-	t.Run("負けたアップロードが入れ終えたファイルは、置き場に残り続けない", func(t *testing.T) {
+	t.Run("入れている間に行が消えたら 409 で、入れ終えたファイルは置き場に残り続けない", func(t *testing.T) {
 		p := e.person(t)
 		var mu sync.Mutex
 		var firstKey string
@@ -1669,16 +1662,17 @@ func TestProfileRaceUploads(t *testing.T) {
 			t.Fatal("A が見切り（合否ではない）まで置き場の手前に着きません")
 		}
 		b := e.mustUpload(t, p, prfJPEG(20, 20))
-		// 片づけが A の名前を処理した（ファイルはまだないので、消すものがないまま行を外した）のと同じにする。
+		// 古いサーバーが A の行を消し、片づけが A の名前を処理した（ファイルはまだないので、消すものがないまま外した）のと同じにする。
+		e.exec(t, `DELETE FROM avatar_uploads WHERE object_key = $1`, firstKey)
 		e.exec(t, `DELETE FROM file_deletions WHERE object_key = $1`, firstKey)
 		close(release)
 		ra := <-resA
-		prfWantErr(t, "負けたアップロード", ra, http.StatusConflict, "avatar_upload_unavailable", prfMsgUnavailable)
+		prfWantErr(t, "行が消えたアップロード", ra, http.StatusConflict, "avatar_upload_unavailable", prfMsgUnavailable)
 		row := e.upRow(t, p.id)
 		if !row.Found || !row.Ready || row.ID != b.ID {
 			t.Errorf("残った行 = %+v、ほしいのは ready の %d", row, b.ID)
 		}
-		e.wantNoOrphans(t, "負けたアップロード")
+		e.wantNoOrphans(t, "行が消えたアップロード")
 	})
 	t.Run("置き場に入れている人が何人いても、次の人を断らない（受け付ける数は絞らない。Q-233 の「4 つまで」をやめた）", func(t *testing.T) {
 		const n = 6
@@ -1754,7 +1748,7 @@ func TestProfileRaceUploads(t *testing.T) {
 		}
 		e.wantNoOrphans(t, "次が失敗")
 	})
-	t.Run("保存とアップロードが同時：止まらず、結果が 1 つの順に決まる", func(t *testing.T) {
+	t.Run("保存とアップロードが同時：止まらず、保存は通り、新しい画像も残る", func(t *testing.T) {
 		for round := 0; round < 6; round++ {
 			p := e.person(t)
 			first := e.mustUpload(t, p, prfPNG(20, 20))
@@ -1767,19 +1761,12 @@ func TestProfileRaceUploads(t *testing.T) {
 			if res[1].Code != http.StatusCreated {
 				t.Errorf("round %d: アップロード = %d（%s）", round, res[1].Code, res[1].Body.String())
 			}
-			row := e.row(t, p.id)
-			switch res[0].Code {
-			case http.StatusOK: // 保存が先：1 回目がアバターになった
-				if row.UploadID != first.ID || row.Key == "" {
-					t.Errorf("round %d: 保存は 200 だが users = %+v", round, row)
-				}
-			case http.StatusConflict: // アップロードが先：1 回目は消えていて、保存は断られた
-				prfWantErr(t, "保存", res[0], http.StatusConflict, "avatar_upload_unavailable", prfMsgUnavailable)
-				if row.Key != "" {
-					t.Errorf("round %d: 断られたのに users にアバターがある: %+v", round, row)
-				}
-			default:
-				t.Errorf("round %d: 保存 = %d（%s）", round, res[0].Code, res[0].Body.String())
+			// アップロードは前の画像に触らないので、保存はいつも通る。新しい画像も残る。
+			if row := e.row(t, p.id); res[0].Code != http.StatusOK || row.UploadID != first.ID || row.Key == "" {
+				t.Errorf("round %d: 保存 = %d（%s）・users = %+v", round, res[0].Code, res[0].Body.String(), row)
+			}
+			if rows := e.upRows(t, p.id); len(rows) != 1 || !rows[0].Ready || rows[0].ID == first.ID {
+				t.Errorf("round %d: 行 = %+v、ほしいのは、新しい画像の 1 つ", round, rows)
 			}
 			e.wantNoOrphans(t, "保存とアップロード")
 		}

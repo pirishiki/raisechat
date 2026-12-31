@@ -14,8 +14,10 @@ import { json } from './helpers.tsx'
 // 偽物のサーバーが決まりどおりにすること：
 //   - プロフィールは人ごとに持ち、変えるたびに版の番号（version）が 1 進む。何も変わらない保存では進まない。
 //   - 保存は、送られた欄だけを変える。表示名・ステータスの文は前後の空白を取って返す。
-//   - アバターのアップロードは「保存前の見本」を 1 人 1 つだけ持つ。新しいアップロードが終わると、前のものは使えなくなる（Q-207）。
+//   - アバターのアップロードは、1 人がいくつも持てる。新しいアップロードが終わっても、前のものは使える（Q-908）。
+//     保存で使うと、その番号と、それより小さい番号の使えるものが消える（Q-909）。
 //   - 使えなくなったアップロードで保存すると 409 avatar_upload_unavailable（ほかの欄も変えない）。
+//     いまのアバターになっている番号なら、同じ保存の 2 回目として、何も変えずに成功する。
 //   - メッセージの返事に入っている表示名は、変えない（仮の名前。名簿が優先されることを確かめるため）。
 //   - 知らせ（profile）は、テストが push() で「サーバー役」として送る。
 
@@ -111,6 +113,8 @@ export function makeProfileWorld(
     nextUploadId: 7,
     // 画面が「消して」と頼んできたアップロードの番号。
     uploadDeletes: [] as number[],
+    // いまのアバターになっているアップロードの番号（なければ null）。
+    savedUploadId: null as number | null,
     // true の間、保存の呼び出しは「人が変わっている」と断る（C-11）。
     forceUserChanged: false,
     xhrs: () => FakeXHR.instances,
@@ -131,13 +135,8 @@ export function makeProfileWorld(
       }
       return { ...p }
     },
-    // アップロードを成功させる（ファイルの中身は見ない）。前の保存前のアバターは使えなくなる（Q-207）。
+    // アップロードを成功させる（ファイルの中身は見ない）。前の保存前のアバターには触らない（Q-908）。
     finishUpload(x: FakeXHR): number {
-      for (const u of server.uploads.values()) {
-        if (u.owner === server.myId) {
-          u.ready = false
-        }
-      }
       const id = server.nextUploadId++
       server.uploads.set(id, { owner: server.myId, ready: true })
       x.respond(201, { id, preview_url: `/api/me/avatar-uploads/${id}` })
@@ -198,28 +197,37 @@ export function makeProfileWorld(
     }
     let avatar = cur.avatar_url
     let avatarChanged = false
+    let savedUploadId = server.savedUploadId
     const a = body.avatar as { upload_id?: number; remove?: boolean } | undefined
     if (a !== undefined) {
       if (a.remove === true) {
         avatarChanged = avatar !== null
         avatar = null
-      } else if (typeof a.upload_id === 'number') {
+        savedUploadId = null
+      } else if (typeof a.upload_id === 'number' && a.upload_id !== server.savedUploadId) {
         const u = server.uploads.get(a.upload_id)
         if (u === undefined || !u.ready || u.owner !== server.myId) {
           return json(409, { code: 'avatar_upload_unavailable', message: T.UNAVAILABLE })
         }
+        for (const [id, other] of server.uploads) {
+          if (other.owner === server.myId && id <= a.upload_id) {
+            other.ready = false
+          }
+        }
+        savedUploadId = a.upload_id
         avatarChanged = true
       }
     }
     const emoji = 'status_emoji' in body ? String(body.status_emoji) : cur.status_emoji
     const changed = name !== cur.display_name || text !== cur.status_text || emoji !== cur.status_emoji || avatarChanged
     server.saves.push(body)
+    server.savedUploadId = savedUploadId
     if (changed) {
       cur.display_name = name
       cur.status_text = text
       cur.status_emoji = emoji
       cur.version += 1
-      if (a !== undefined && typeof a.upload_id === 'number') {
+      if (avatarChanged && savedUploadId !== null) {
         avatar = `/api/users/${cur.id}/avatar?v=${cur.version}`
       }
       cur.avatar_url = avatar === null ? null : `/api/users/${cur.id}/avatar?v=${cur.version}`
@@ -240,7 +248,7 @@ export function makeProfileWorld(
     const own =
       path === '/api/me/profile' ||
       path === '/api/users/profiles' ||
-      /^\/api\/me\/avatar-uploads\/\d+\/delete$/.test(path) ||
+      /^\/api\/me\/avatar-uploads\/\d+(\/delete)?$/.test(path) ||
       /^\/api\/workspaces\/3\/conversations\/\d+\/members$/.test(path) ||
       path === '/api/workspaces/3/members' ||
       path === '/api/unread' ||
@@ -272,6 +280,14 @@ export function makeProfileWorld(
         }
         server.reads.push(ids)
         return json(200, { profiles: [...new Set(ids)].flatMap((id) => (profiles.has(id) ? [publicOf(server.profileOf(id))] : [])) })
+      }
+      const sample = /^\/api\/me\/avatar-uploads\/(\d+)$/.exec(path)
+      if (method === 'GET' && sample !== null) {
+        const id = Number(sample[1])
+        const u = server.uploads.get(id)
+        return id === server.savedUploadId || (u !== undefined && u.ready && u.owner === server.myId)
+          ? new Response('image-bytes', { status: 200, headers: { 'Content-Type': 'image/png' } })
+          : json(404, { code: 'not_found', message: '見つかりません' })
       }
       const del = /^\/api\/me\/avatar-uploads\/(\d+)\/delete$/.exec(path)
       if (method === 'POST' && del !== null) {

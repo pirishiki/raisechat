@@ -12,11 +12,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/slots"
 	"github.com/pirishiki/raisechat/server/internal/testlog"
@@ -163,7 +165,21 @@ func (e shEnv) avatarRows(t *testing.T) int {
 	return e.count(t, `SELECT count(*) FROM avatar_uploads WHERE user_id = $1`, e.ownerID)
 }
 
-// readyID は、使える保存前のアバターの番号（なければ 0）。
+// readyIDs は、使える保存前のアバターの番号（小さい順）。
+func (e shEnv) readyIDs(t *testing.T) []int64 {
+	t.Helper()
+	rows, err := e.pool.Query(t.Context(), `SELECT id FROM avatar_uploads WHERE user_id = $1 AND ready ORDER BY id`, e.ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// readyID は、使える保存前のアバターの番号（なければ 0。いくつもあれば、いちばん大きいもの）。
 func (e shEnv) readyID(t *testing.T) int64 {
 	t.Helper()
 	return int64(e.count(t, `SELECT coalesce(max(id), 0) FROM avatar_uploads WHERE user_id = $1 AND ready`, e.ownerID))
@@ -224,12 +240,12 @@ func TestAvatarMatrix(t *testing.T) {
 				wantTurn(t, e.parts.avatarTurn, 0, 0)
 			})
 		}
-		each("a1・a9・H20", func(t *testing.T, e shEnv, prev *shCall, go1 func(), _ int64) {
+		each("a1・a9・H20", func(t *testing.T, e shEnv, prev *shCall, go1 func(), old int64) {
+			// Q-908：次が来ても、前は打ち切られず、どちらも使える行になる。
 			next := e.sendAll(t, e.owner, "avatar", nil)
 			switch state {
 			case "A2":
-				// 前は、順番を待つのをやめる。次が列に入る。
-				shWantCode(t, "前のもの", prev, http.StatusConflict, codeAvatarUploadUnavailable)
+				wantTurn(t, e.parts.avatarTurn, 1, 2) // 前は並んだまま、次はその後ろに並ぶ
 				go1()
 			case "A1", "A4":
 				next.wait(t, "次のもの", 201)
@@ -239,11 +255,16 @@ func TestAvatarMatrix(t *testing.T) {
 				default:
 				}
 				go1()
-				shWantCode(t, "前のもの", prev, http.StatusConflict, codeAvatarUploadUnavailable)
 			}
 			next.wait(t, "次のもの", 201)
-			if got, want := e.readyID(t), shUploadID(t, next); got != want || e.avatarRows(t) != 1 {
-				t.Errorf("残った見本 = %d（行 %d）、ほしいのは %d", got, e.avatarRows(t), want)
+			want := []int64{old, shUploadID(t, next)}
+			if prev != nil {
+				prev.wait(t, "前のもの", 201)
+				want = []int64{old, shUploadID(t, prev), shUploadID(t, next)}
+			}
+			// 番号は、受け付けた順（終わった順ではない）。
+			if got := e.readyIDs(t); !slices.Equal(got, want) || e.avatarRows(t) != len(want) {
+				t.Errorf("使える見本 = %v（行 %d）、ほしいのは %v", got, e.avatarRows(t), want)
 			}
 		})
 		each("a2", func(t *testing.T, e shEnv, prev *shCall, go1 func(), _ int64) {
@@ -261,6 +282,23 @@ func TestAvatarMatrix(t *testing.T) {
 		if state == "A0" {
 			continue
 		}
+		// 表ウの w4・表エの k3・k4：送っている途中に、あとから選んだ画像を保存しても、送っている分は消えず、使える行になる。
+		each("w4", func(t *testing.T, e shEnv, prev *shCall, go1 func(), _ int64) {
+			var later int64
+			if err := e.pool.QueryRow(t.Context(), `INSERT INTO avatar_uploads (user_id, object_key, content_type, ready)
+				VALUES ($1, 'w4-' || gen_random_uuid(), 'image/jpeg', true) RETURNING id`, e.ownerID).Scan(&later); err != nil {
+				t.Fatal(err)
+			}
+			if rec := call(t, e.h, http.MethodPost, "/api/me/profile", fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, later), e.owner, nil); rec.Code != 200 {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			go1()
+			prev.wait(t, "送っていたもの", 201)
+			sent := shUploadID(t, prev)
+			if got := e.readyIDs(t); !slices.Equal(got, []int64{sent}) || sent > later {
+				t.Errorf("使える見本 = %v、ほしいのは、保存した %d より前に受け付けた %d だけ", got, later, sent)
+			}
+		})
 		each("a3・a7", func(t *testing.T, e shEnv, prev *shCall, go1 func(), old int64) {
 			prev.cancel()
 			<-prev.done
@@ -305,7 +343,8 @@ func TestAvatarMatrix(t *testing.T) {
 	}
 }
 
-// P5：A→B→C と送り、A・B・C の順に受け取り終わる。C だけが残る。
+// P5：A→B→C と送り、C・B・A の順（受け付けたのと逆）に終わっても、3 つとも残り、番号は受け付けた順（Q-908・K5）。
+// だから、A を保存しても、あとから選んだ B・C は消えない。
 func TestAvatarThreeInARow(t *testing.T) {
 	e := newShEnv(t, 0, false)
 	var calls []*shCall
@@ -315,13 +354,46 @@ func TestAvatarThreeInARow(t *testing.T) {
 		e.wantSends(t, i+1)
 		calls = append(calls, c)
 	}
-	for i, c := range calls {
-		c.free()
-		c.wait(t, "終わり", []int{409, 409, 201}[i])
+	ids := make([]int64, 3)
+	for i := 2; i >= 0; i-- {
+		calls[i].free()
+		calls[i].wait(t, "終わり", 201)
+		ids[i] = shUploadID(t, calls[i])
 	}
-	if e.readyID(t) != shUploadID(t, calls[2]) || e.avatarRows(t) != 1 {
-		t.Errorf("残った見本 = %d", e.readyID(t))
+	if got := e.readyIDs(t); !slices.Equal(got, ids) {
+		t.Errorf("使える見本 = %v、受け付けた順なら %v", got, ids)
 	}
+	if rec := call(t, e.h, http.MethodPost, "/api/me/profile", fmt.Sprintf(`{"avatar":{"upload_id":%d}}`, ids[0]), e.owner, nil); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if got := e.readyIDs(t); !slices.Equal(got, ids[1:]) {
+		t.Errorf("先に選んだ A を保存したら、使える見本 = %v、ほしいのは %v", got, ids[1:])
+	}
+}
+
+// 表ウ2 の q3・Y13：1 人が順番に 3 つ並んでいると、4 つ目は待たずに 429 と「もう一度」。前の 3 つは進み、ほかの人は並べる。
+func TestAvatarFourthInLine(t *testing.T) {
+	e := newShEnv(t, 0, false)
+	_ = e.parts.avatarTurn.Take(t.Context())
+	var calls []*shCall
+	for i := range 3 {
+		calls = append(calls, e.sendAll(t, e.owner, "avatar", nil))
+		wantTurn(t, e.parts.avatarTurn, 1, i+1)
+	}
+	fourth := e.sendAll(t, e.owner, "avatar", nil)
+	shWantCode(t, "4 つ目", fourth, http.StatusTooManyRequests, codeTooManyUploads)
+	var b errorResponse
+	if json.Unmarshal(fourth.body, &b) != nil || b.Message != msgTooManyUploads {
+		t.Errorf("文 = %s", fourth.body)
+	}
+	calls = append(calls, e.sendAll(t, e.member(t).c, "avatar", nil))
+	wantTurn(t, e.parts.avatarTurn, 1, 4)
+	e.parts.avatarTurn.Give()
+	for _, c := range calls {
+		c.wait(t, "並んでいたもの", 201)
+	}
+	e.sendAll(t, e.owner, "avatar", nil).wait(t, "空いたあとの、次の 1 つ", 201)
+	e.noIdle(t)
 }
 
 // ---- 行ごとの場面

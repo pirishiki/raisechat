@@ -2,7 +2,8 @@
 //
 //   - 見られる人（Q-206）：本人と、同じワークスペースに入っている人・入っていた人。
 //   - 保存は、送られた欄だけを変える（Q-200）。何か変わったら、版の番号（profile_version）を 1 進める（Q-208）。
-//   - アバターは、サーバーが 256×256 に書き出したものだけを置き場に置く（Q-201）。保存前のアバターは 1 人 1 つ（Q-207）。
+//   - アバターは、サーバーが 256×256 に書き出したものだけを置き場に置く（Q-201）。保存前のアバターは、
+//     1 人がいくつも持てる（Q-908）。消えるのは、画面が手放した時・保存した時・24 時間の片づけの 3 つだけ。
 package profile
 
 import (
@@ -14,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -73,25 +73,22 @@ var (
 	ErrUploadBusy = errors.New("アップロードが混み合っています")
 	// ErrBadBody は、送られた画像の本文を読み切れなかった（相手が途中で去った・壊れた送り方）。送り方の誤り（400）。
 	ErrBadBody = errors.New("送られた画像を読めません")
+	// ErrTooManyMaking は、同じ人が、アバターを作る順番にもう maxMakingPerUser 個並べている。
+	ErrTooManyMaking = errors.New("アバターを作る順番に、同じ人がもういくつも並んでいます")
 )
 
-// errSuperseded は、同じ人の新しいアップロードが来たので、前のアップロードを打ち切った印（Q-230）。
-var errSuperseded = errors.New("同じ人の新しいアップロードが来ました")
+// maxMakingPerUser は、1 人が同時に「作る順番」に並べる・作れるアバターの数（K8）。
+// 作るのは全員で 1 枚ずつなので、1 人が送りの枠（10 本）の分だけ並べると、ほかの人が待ちきれずに断られる。
+const maxMakingPerUser = 3
 
-// UploadGate は、アバターのアップロードの順番。受け口で 1 つだけ持ち、Service に渡す。
+// UploadGate は、アバターを作る順番。受け口で 1 つだけ持ち、Service に渡す。
 //   - turn：作るのは、サーバー全体で 1 枚ずつ（Q-211。開いたときの量は 1 枚で約 200MB まで。Q-231）
-//   - byUser：人ごとの、いま受け付けているアップロード。同じ人の新しいものが来たら、前のものを打ち切る
-//     （前に始めたほうは、終わっても使われない。Q-230）
+//   - making：人ごとの、順番に並んでいる・作っている数（maxMakingPerUser まで）
 //
-// 受け付ける数は絞らない。受け取り中と順番待ちはメモリーを使わない（一時ファイルに置く）ため。
+// 受け取り中の数はここでは絞らない。受け取り中と順番待ちはメモリーを使わない（一時ファイルに置く）ため。
 type UploadGate struct {
 	turn   *slots.Turn
-	mu     sync.Mutex
-	byUser map[int64]*uploadTicket
-}
-
-type uploadTicket struct {
-	cancel context.CancelCauseFunc
+	making *slots.Slots
 }
 
 // NewUploadGate は、順番を作る。
@@ -100,34 +97,11 @@ func NewUploadGate() *UploadGate {
 }
 
 func newUploadGate(wait time.Duration) *UploadGate {
-	return &UploadGate{turn: slots.NewTurn(1, wait), byUser: map[int64]*uploadTicket{}}
+	return &UploadGate{turn: slots.NewTurn(1, wait), making: slots.New(maxMakingPerUser)}
 }
 
 // Turn は、アバターを作る順番（受け口のテストが、数を見る・先に使っておくために受け取る）。
 func (g *UploadGate) Turn() *slots.Turn { return g.turn }
-
-// enter は、アップロードを 1 つ受け付ける。
-// 返す ctx は、同じ人の次のアップロードが来ると errSuperseded で取り消される。終わったら leave を必ず呼ぶ。
-func (g *UploadGate) enter(ctx context.Context, userID int64) (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	me := &uploadTicket{cancel: cancel}
-	g.mu.Lock()
-	if prev := g.byUser[userID]; prev != nil {
-		prev.cancel(errSuperseded)
-	}
-	g.byUser[userID] = me
-	g.mu.Unlock()
-	leave := func() {
-		cancel(nil)
-		g.mu.Lock()
-		// 自分のあとに同じ人の次が入っていたら、その印は消さない。
-		if g.byUser[userID] == me {
-			delete(g.byUser, userID)
-		}
-		g.mu.Unlock()
-	}
-	return ctx, leave
-}
 
 // FieldErrors は、入力の名前ごとの断りの文。
 type FieldErrors map[string]string
@@ -150,7 +124,7 @@ type Profile struct {
 type Service struct {
 	pool  *pgxpool.Pool
 	store storage.Store
-	// gate は、アバターを作る順番（Q-211）と、同じ人の前のアップロードの打ち切り（Q-230）。
+	// gate は、アバターを作る順番（Q-211）と、1 人が並べる数。
 	gate *UploadGate
 }
 
@@ -352,7 +326,12 @@ func (s *Service) Update(ctx context.Context, userID int64, in UpdateInput) (Upd
 					userID, key, contentType, in.Avatar.UploadID); err != nil {
 					return Updated{}, err
 				}
-				if _, err := tx.Exec(ctx, `DELETE FROM avatar_uploads WHERE id = $1`, in.Avatar.UploadID); err != nil {
+				// 使った行と、それより前に選んだ使える行を消す（Q-909）：止まっていた古い保存が、あとから届いても断れるように。
+				// 番号は受け付けた順（Upload）。入れかけの行は消さない：まだ誰も保存を頼めないので、消しても守れるものがなく、
+				// ほかのタブが送っている途中の画像を断ることになる。
+				if _, err := tx.Exec(ctx,
+					`DELETE FROM avatar_uploads WHERE user_id = $1 AND (id = $2 OR (id < $2 AND ready))`,
+					userID, in.Avatar.UploadID); err != nil {
 					return Updated{}, err
 				}
 				changed = true
@@ -429,55 +408,31 @@ func newObjectKey() (string, error) {
 	return "v/" + hex.EncodeToString(b[:]), nil
 }
 
-// Upload は、選ばれた画像からアバターを作り、保存前のアバターとして持つ（F-03「アバターを選ぶ」。Q-207）。
+// Upload は、選ばれた画像からアバターを作り、保存前のアバターとして持つ（F-03「アバターを選ぶ」。Q-908）。
 //
 // 体は 5MB（+1 バイト）まで読む。こえたら ErrAvatarTooLarge。アバターを作るのは 1 枚ずつ（Q-211）。
+// 本文は一時ファイルに受け取り、メモリーに載せるのは順番が来てから。待っても来なければ ErrUploadBusy。
+//
+// 本人のほかの行は、読まない・消さない・打ち切らない。どちらが先に選んだものかをサーバーが当てると、
+// 遅れて着いた古いアップロードが、あとから選んだ画像を消すため（L-163）。前の画像は、画面が手放した時に「消して」と頼む。
+//
 // 行を先、ファイルをあと（添付の Q-186 と同じ）：
 //
-//	① ready でない行を入れて確定（前の保存前のアバターは、まだ消さない。Q-230）
+//	⓪ 本文を受け取る前に、番号を取る。番号が「受け付けた順」になり、保存が「それより前に選んだもの」を消すのに使える（Q-909）。
+//	   作り終えてから取ると、先に選んだ大きい画像の番号が、あとから選んだ小さい画像より大きくなる
+//	① ready でない行を、その番号で入れて確定
 //	② 置き場に入れる
-//	③ 自分の users の行に FOR NO KEY UPDATE を取り、行がまだあれば ready にして、本人のほかの行（前の保存前のアバター・
-//	   古い入れかけ）を消す（トリガーで待ち行列へ）。自分より新しい行（あとから選び直した）があれば、自分を捨てる。
-//	   行が消えていたら（その間に「画像を外す」・片づけ・新しいほうが先に ready になった）、入れたファイルを消す
-//
-// 本文は一時ファイルに受け取り、メモリーに載せるのは順番が来てから。待っても来なければ ErrUploadBusy。
-// 同じ人の次のアップロードが来たら、こちらは打ち切って ErrUploadUnavailable（前に始めたほうは使わない。Q-230）。
+//	③ 自分の行を ready にする。行が消えていたら（入れ替え中の古い版のサーバーが消した など）、入れたファイルを消す
 func (s *Service) Upload(ctx context.Context, userID int64, body io.Reader) (AvatarUpload, error) {
 	if s.store == nil {
 		return AvatarUpload{}, ErrStorage
 	}
-	ctx, leave := s.gate.enter(ctx, userID)
-	defer leave()
-	up, err := s.upload(ctx, userID, body)
-	// 同じ人の次のアップロードで打ち切られた：途中の片づけ（行・ファイル）は upload の中で済んでいる。
-	if err != nil && errors.Is(context.Cause(ctx), errSuperseded) {
-		if !expectedWhenSuperseded(err) {
-			// 答えは「次が来た」に置きかえるが、裏で起きていた故障（DB・置き場・一時ファイル）は記録に残す。
-			reqctx.LogFailure(ctx, slog.LevelError, "次のアバターが来て打ち切ったアップロードが、故障していました", err)
-		}
-		return AvatarUpload{}, ErrUploadUnavailable
+	// ⓪
+	var id int64
+	if err := s.pool.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('avatar_uploads', 'id'))`).Scan(&id); err != nil {
+		return AvatarUpload{}, fmt.Errorf("保存前のアバターの番号を取れません: %w", err)
 	}
-	return up, err
-}
-
-// expectedWhenSuperseded は、次のアバターが来た前のアップロードの失敗が、故障ではない（打ち切られただけ・画像の断り）かを返す。
-// 断りを足したら、ここと、返事を決める httpapi の upload の両方に足す（片方だけだと TestRefusalListsMatch が落ちる）。
-func expectedWhenSuperseded(err error) bool {
-	for _, expected := range []error{
-		context.Canceled, errSuperseded,
-		ErrAvatarTooLarge, media.ErrUnsupported, media.ErrTooManyPixels, media.ErrAvatarTooManyPixels,
-		ErrUploadBusy, ErrBadBody, ErrUploadUnavailable,
-	} {
-		if errors.Is(err, expected) {
-			return true
-		}
-	}
-	return false
-}
-
-// upload は、受け付けたあとの Upload の中身（①〜③）。
-func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (AvatarUpload, error) {
-	out, contentType, err := s.receiveAvatar(ctx, body)
+	out, contentType, err := s.receiveAvatar(ctx, userID, body)
 	if err != nil {
 		return AvatarUpload{}, err
 	}
@@ -488,12 +443,11 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	}
 
 	// ①
-	var id int64
 	// 最後までやる 1 文（DB 設計書 5.1）：やめると、結果が分からないときに行だけが残る。
 	// 最後までやれば、次の置き場への書きこみで打ち切りに気づき、行を消す。
-	err = db.ScanToEnd(ctx, s.pool,
-		`INSERT INTO avatar_uploads (user_id, object_key, content_type) VALUES ($1, $2, $3) RETURNING id`,
-		[]any{userID, key, contentType}, &id)
+	_, err = db.ExecToEnd(ctx, s.pool,
+		`INSERT INTO avatar_uploads (id, user_id, object_key, content_type) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4)`,
+		id, userID, key, contentType)
 	if err != nil {
 		return AvatarUpload{}, fmt.Errorf("保存前のアバターを入れられません: %w", err)
 	}
@@ -522,61 +476,21 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 		// 元の失敗を包んだまま返す。去ったことが原因なら打ち切りを含むので、記録されない（機能定義書 2.5）。
 		return fail(fmt.Errorf("%w: %w", ErrStorage, err))
 	}
-	// ③ 1 つのトランザクションで「自分を ready にする」と「本人のほかの行を消す」をする。
-	// users の行の鍵で、同じ人の ③ と保存（Save）を 1 つずつにする（ready の行が 2 つにならない。Q-207）。
-	// 呼び出しが切られていたら確定しない（画面はもう返事を待っていないので、前の画像を消さない）。
-	gone, superseded := false, false
-	err = func() error {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = db.Rollback(ctx, tx) }()
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
-			return err
-		}
-		// あとから選び直したアップロード（番号が大きい）がもうあれば、自分は使われないので捨てる。
-		// 新しいほうが失敗しても、前の保存前のアバターはここで消していないので残る。
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM avatar_uploads WHERE user_id = $1 AND id > $2)`, userID, id).Scan(&superseded); err != nil {
-			return err
-		}
-		if superseded {
-			return db.CommitOrStop(ctx, tx)
-		}
-		// 自分の行がまだあるかを先に確かめる（ないのに、ほかの行＝前の保存前のアバターを消さない）。
-		var mine bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM avatar_uploads WHERE id = $1 AND NOT ready)`, id).Scan(&mine); err != nil {
-			return err
-		}
-		if !mine {
-			gone = true
-			return db.CommitOrStop(ctx, tx)
-		}
-		// ほかの行を先に消してから ready にする（ready の行は 1 人 1 つの決まり avatar_uploads_one_ready があるため）。
-		// 消すのは自分より前の行だけ（前の保存前のアバター・前に始めた入れかけ）。自分のあとに入った行（あとから選び直した）は
-		// 消さない：そのほうが ③ に来たときに自分を消して ready になる（あとから選んだほうが勝つ）。
-		if _, err := tx.Exec(ctx, `DELETE FROM avatar_uploads WHERE user_id = $1 AND id < $2`, userID, id); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE avatar_uploads SET ready = true WHERE id = $1`, id); err != nil {
-			return err
-		}
-		// やめてよい確定（DB 設計書 5.1）：呼び出しが切られていたら確定しない（前の保存前のアバターを消さない。Q-207）。
-		return db.CommitOrStop(ctx, tx)
-	}()
-	// 置き場に入れたあとで、使わずに終える（③ の失敗・呼び出しが切られた・新しいほうに負けた・行が消えていた）。
+	// ③ 自分の 1 行だけを書き換える 1 文。送り始めたら最後までやる（DB 設計書 5.1）。
+	tag, err := db.ExecToEnd(ctx, s.pool, `UPDATE avatar_uploads SET ready = true WHERE id = $1`, id)
+	// 行が消えていた。
+	gone := err == nil && tag.RowsAffected() == 0
+	// 置き場に入れたあとで、使わずに終える（③ の失敗・呼び出しが切られた・行が消えていた）。
 	// 行がまだあれば消したうえで、名前を待ち行列に入れ直してから、ここで置き場から消す（添付の Upload と同じ。DB 設計書 5.1）。
-	// 確定の結果が分からない時は、ready になっているかもしれない。行が残っている・使っている名前なら、RequeueFile が入れないので、
+	// ③ の結果が分からない時は、ready になっているかもしれない。行が残っている・使っている名前なら、RequeueFile が入れないので、
 	// 置き場からも消さない（行は、あとの片づけが名前と一緒に消す）。
 	discard := func(cause error) (AvatarUpload, error) {
 		cctx, cancel := db.KeepGoing(ctx, uploadDiscardTimeout)
 		defer cancel()
 		deleteRow(cctx)
 		queued, qErr := db.RequeueFile(cctx, s.pool, key)
-		// 入れ直しに失敗しても、自分の行が ready になっていないと分かっている時（負けた・行が消えていた）は、使っていないので消す。
-		unused := queued || (qErr != nil && (superseded || gone))
+		// 入れ直しに失敗しても、行が消えていたと分かっている時は、使っていないので消す。
+		unused := queued || (qErr != nil && gone)
 		var rmErr error
 		if unused {
 			rmErr = s.store.Remove(cctx, key)
@@ -589,12 +503,12 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 	}
 	if err != nil {
 		// 去ったことが原因なら、err は打ち切りを含む（記録しない）。本当の故障と重なったときは、故障のまま返して記録に残す（機能定義書 2.5）。
-		return discard(fmt.Errorf("保存前のアバターを確定できません: %w", err))
+		return discard(fmt.Errorf("保存前のアバターを使えるようにできません: %w", err))
 	}
-	if superseded || gone {
+	if gone {
 		return discard(ErrUploadUnavailable)
 	}
-	// 確定してから呼び出しが切られていたと分かった：画面はもう待っていないので、すぐ行を消す（DB 設計書 5.1 の D4）。
+	// ③ のあとで、呼び出しが切られていたと分かった：この番号を知る画面はないので、すぐ行を消す（DB 設計書 5.1 の D4）。
 	if err := ctx.Err(); err != nil {
 		return discard(err)
 	}
@@ -602,7 +516,7 @@ func (s *Service) upload(ctx context.Context, userID int64, body io.Reader) (Ava
 }
 
 // receiveAvatar は、送られた画像を一時ファイルに受け取り、順番を待ってアバターを作る。
-func (s *Service) receiveAvatar(ctx context.Context, body io.Reader) (out []byte, contentType string, err error) {
+func (s *Service) receiveAvatar(ctx context.Context, userID int64, body io.Reader) (out []byte, contentType string, err error) {
 	file, n, err := tmpfile.Receive(body, media.MaxAvatarBytes)
 	switch {
 	case errors.Is(err, tmpfile.ErrDisk):
@@ -618,6 +532,12 @@ func (s *Service) receiveAvatar(ctx context.Context, body io.Reader) (out []byte
 	case n == 0:
 		return nil, "", media.ErrUnsupported
 	}
+	// 1 人が並べる数を、順番を取る前に数える。いっぱいなら待たせずに断る（前に並んだ分は、打ち切らない）。
+	// 返すのは、順番を返したあと（makeAvatarHeld は、終わる時に順番を返す）。
+	if !s.gate.making.Try(userID) {
+		return nil, "", ErrTooManyMaking
+	}
+	defer s.gate.making.Release(userID)
 	// 1 枚ずつ作る（待つ間に呼び出しが切られたら、やめる）。
 	if err := s.gate.turn.Take(ctx); err != nil {
 		if errors.Is(err, slots.ErrBusy) {
@@ -665,10 +585,15 @@ type Image struct {
 }
 
 // OpenUpload は、本人の保存前のアバター（見本）を開く。
+// その番号がもう保存されて今のアバターになっていれば、その画像を返す：保存できているのに「使えなくなりました」と言わないため。
+// 保存は、行を消すのと users を書き換えるのが同じまとまりなので、1 つの文で両方を読む（分けると、間に「ない」と答える）。
 func (s *Service) OpenUpload(ctx context.Context, userID, uploadID int64) (Image, error) {
 	var img Image
 	err := s.pool.QueryRow(ctx,
-		`SELECT object_key, content_type FROM avatar_uploads WHERE id = $1 AND user_id = $2 AND ready`,
+		`SELECT object_key, content_type FROM avatar_uploads WHERE id = $1 AND user_id = $2 AND ready
+		 UNION ALL
+		 SELECT avatar_key, avatar_content_type FROM users WHERE id = $2 AND avatar_key IS NOT NULL AND avatar_upload_id = $1
+		 LIMIT 1`,
 		uploadID, userID).Scan(&img.Key, &img.ContentType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Image{}, ErrNotFound
@@ -676,7 +601,8 @@ func (s *Service) OpenUpload(ctx context.Context, userID, uploadID int64) (Image
 	if err != nil {
 		return Image{}, err
 	}
-	return s.open(ctx, img, `SELECT EXISTS (SELECT 1 FROM avatar_uploads WHERE id = $1 AND object_key = $2)`, uploadID)
+	return s.open(ctx, img, `SELECT EXISTS (SELECT 1 FROM avatar_uploads WHERE id = $1 AND object_key = $2)
+		OR EXISTS (SELECT 1 FROM users WHERE avatar_upload_id = $1 AND avatar_key = $2)`, uploadID)
 }
 
 // OpenAvatar は、viewer が見られる人（Q-206）のアバターを開く。見られない・アバターがない＝ErrNotFound。

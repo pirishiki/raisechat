@@ -287,8 +287,10 @@ type cxUp struct {
 	insertEnd   func(sh cxShape) int // 行を入れる文が終わる位置
 	readyBegin  func(sh cxShape) int // 「ready にする」の最初の位置
 	readyLast   func(sh cxShape) int // 「ready にする」が確定する最後の位置
-	// 「ready にする」を最初に送る瞬間に去る＝やめてよい（巻き戻す）位置。
+	// 「ready にする」で DB のつなぎを切る位置。
 	readyAbort func(sh cxShape) int
+	// どの書きこみもトランザクションを使わない（アバター）。
+	noTx bool
 	// 行が消えていたことを作る位置。
 	goneAt func(sh cxShape) int
 	// 行が消えていたときの返事の番号（「今のまま」。添付は 404、アバターは 409 avatar_upload_unavailable）。
@@ -337,13 +339,14 @@ func cxAvatarUp() cxUp {
 		},
 		deleteRow: `DELETE FROM avatar_uploads WHERE user_id = $1`,
 		goneCode:  http.StatusConflict,
-		// アバター：行を入れる 1 文（begin の直前）と、そのあとの「ready にする」の tx（begin から最初の commit まで）。
-		insertStart: func(sh cxShape) int { return sh.begin - 1 },
-		insertEnd:   func(sh cxShape) int { return sh.begin - 1 },
-		readyBegin:  func(sh cxShape) int { return sh.begin },
-		readyLast:   func(sh cxShape) int { return sh.commits[0] },
-		readyAbort:  func(sh cxShape) int { return sh.begin + 1 },
-		goneAt:      func(sh cxShape) int { return sh.begin },
+		// アバター：番号を取る 1 文・行を入れる 1 文・「ready にする」1 文（最後の文）。どれもトランザクションを使わない。
+		insertStart: func(sh cxShape) int { return sh.last - 1 },
+		insertEnd:   func(sh cxShape) int { return sh.last - 1 },
+		readyBegin:  func(sh cxShape) int { return sh.last },
+		readyLast:   func(sh cxShape) int { return sh.last },
+		readyAbort:  func(sh cxShape) int { return sh.last },
+		goneAt:      func(sh cxShape) int { return sh.last },
+		noTx:        true,
 		readyRows: func(t *testing.T, e cxEnv, uid int64) int {
 			return wsCount(t, e.pool, `SELECT count(*) FROM avatar_uploads WHERE user_id = $1 AND ready`, uid)
 		},
@@ -359,6 +362,13 @@ func cxUpShape(t *testing.T, e cxEnv, up cxUp) cxShape {
 	c, _, _ := up.mk(t, en)
 	sh := en.dry(t, c)
 	t.Logf("%sのアップロードが送った文の並び（begin=%d・commit=%v・最後=%d）:\n  %s", up.name, sh.begin, sh.commits, sh.last, strings.Join(sh.seq, "\n  "))
+	if up.noTx {
+		if sh.hasTx() || sh.last < 2 || !strings.Contains(sh.seq[sh.last-2], "nextval") ||
+			!strings.Contains(sh.seq[sh.last-1], "INSERT INTO avatar_uploads") || !strings.Contains(sh.seq[sh.last], "SET ready = true") {
+			t.Fatalf("%sのアップロードの文の並びが、想定した形（番号・行を入れる・ready にする、の 1 文ずつ）ではありません", up.name)
+		}
+		return sh
+	}
 	if len(sh.commits) < 1 || sh.begin < 1 {
 		t.Fatalf("%sのアップロードの文の並びが、想定した形（行を入れる文と ready にする文）ではありません", up.name)
 	}
@@ -373,8 +383,7 @@ func cxUpShape(t *testing.T, e cxEnv, up cxUp) cxShape {
 //   - ⓪ 本文を読む前・読んでいる途中：499。何も残らない。
 //   - 行を入れる文を送る瞬間：最後までやる（行ができる）→ 置き場への書きこみが打ち切りで失敗して、行を消す → 499。
 //   - 置き場に入れる途中：行を消す → 499。
-//   - ready にする：tx の最初の文を送る瞬間は、やめてよい（行を消す → 499）。確定を送る瞬間・確定の終わった瞬間は、
-//     確定してしまった：アバターはすぐ消し（discard）、499。
+//   - ready にする 1 文：送る瞬間・終わった瞬間に去ったら、確定してしまった：アバターはすぐ消し（discard）、499。
 //
 // 置き場にファイルが残っていても、その名前は消す待ち行列（file_deletions）に入っていること。
 func TestCancelD4Avatar(t *testing.T) {
@@ -392,7 +401,6 @@ func TestCancelD4Avatar(t *testing.T) {
 		{name: "⓪a 呼び出しの前に去った", pre: true},
 		{name: "行を入れる文を送る瞬間に去った", plan: cxCancelAtStart(up.insertStart(sh)), committedRow: true},
 		{name: "置き場に入れる途中（行を入れたあと）に去った", plan: cxCancelAtEnd(up.insertEnd(sh))},
-		{name: "ready にする tx の最初の文を送る瞬間に去った（やめてよい）", plan: cxCancelAtStart(up.readyAbort(sh))},
 		{name: "ready にする確定を送る瞬間に去った（確定してしまう）", plan: cxCancelAtStart(up.readyLast(sh))},
 		{name: "ready にする確定が終わった瞬間に去った（確定のあとで気づく）", plan: cxCancelAtEnd(up.readyLast(sh))},
 	}
@@ -458,6 +466,19 @@ func TestCancelD4Avatar(t *testing.T) {
 		en.wantGone(t, "アバター・本文を読んでいる途中")
 	})
 
+	// b：番号を取る文で DB のつなぎが切れた：500・Error。本文は読み捨ててから返す（読み残すと、つなぎが切れて返事が届かない）。
+	t.Run("b 番号を取る文で DB のつなぎが切れた", func(t *testing.T) {
+		en := e.fresh(t)
+		c, p, _ := up.mk(t, en)
+		res := en.exec(t, c, false, en.killAtStart(t, sh.last-2))
+		if res.rec.Code != http.StatusInternalServerError {
+			t.Errorf("返事 = %d（%s）、ほしいのは 500", res.rec.Code, res.rec.Body.String())
+		}
+		if n := up.rows(t, en, p.id); n != 0 {
+			t.Errorf("行が %d つ残った", n)
+		}
+		en.wantError(t, "アバターの番号を取る文")
+	})
 	// b：行を入れる文・ready にする確定で DB のつなぎが切れた：500・Error。
 	t.Run("b 行を入れる文で DB のつなぎが切れた", func(t *testing.T) {
 		en := e.fresh(t)
@@ -468,7 +489,7 @@ func TestCancelD4Avatar(t *testing.T) {
 		}
 		en.wantError(t, "アバターの行を入れる文")
 	})
-	t.Run("b ready にする tx の中の文で DB のつなぎが切れた", func(t *testing.T) {
+	t.Run("b ready にする文で DB のつなぎが切れた", func(t *testing.T) {
 		en := e.fresh(t)
 		c, p, _ := up.mk(t, en)
 		res := en.exec(t, c, false, en.killAtStart(t, up.readyAbort(sh)))
@@ -1345,19 +1366,18 @@ func TestCancelWhoOutsiders(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// アバター：同じ人の次のアップロードで、サーバーが前の呼び出しを打ち切る（Q-230）
+// アバター：同じ人の次のアップロードが来ても、前の呼び出しを打ち切らない（Q-908）
 // ---------------------------------------------------------------------------------------------
 
-// TestCancelAvatarSupersededByNextUpload は、DB 設計書 5.1 D4 の下の決まり：同じ人の次のアップロードが来ると、サーバー自身が前のアップロードを打ち切る。
-// 相手は去っていないので、前の呼び出しは 409 avatar_upload_unavailable。行とファイルは片づく。Error・Warn も、打ち切りの Info も書かない。
-func TestCancelAvatarSupersededByNextUpload(t *testing.T) {
+// TestCancelAvatarNotStoppedByNextUpload は、前のものが ready にする直前で止まっている間に、同じ人の次が最後まで終わる場面。
+// 前も 201 で、行は 2 つ。Error・Warn も、打ち切りの Info も書かない。
+func TestCancelAvatarNotStoppedByNextUpload(t *testing.T) {
 	e := newCxEnv(t)
 	lockDeletionQueue(t, e.pool)
 	up := cxAvatarUp()
 	sh := cxUpShape(t, e, up)
 	en := e.fresh(t)
 	c1, p, _ := up.mk(t, en)
-	keysBefore := en.store.Keys()
 
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -1394,23 +1414,13 @@ func TestCancelAvatarSupersededByNextUpload(t *testing.T) {
 	case <-testwait.After(): // 見切り（合否ではない）
 		t.Fatal("1 回目のアップロードが終わりません")
 	}
-	if res.rec.Code != http.StatusConflict || !strings.Contains(res.rec.Body.String(), "avatar_upload_unavailable") {
-		t.Errorf("前の呼び出しの返事 = %d（%s）、ほしいのは 409 avatar_upload_unavailable", res.rec.Code, res.rec.Body.String())
+	if res.rec.Code != http.StatusCreated {
+		t.Errorf("前の呼び出しの返事 = %d（%s）、ほしいのは 201", res.rec.Code, res.rec.Body.String())
 	}
-	if n := wsCount(t, en.pool, `SELECT count(*) FROM avatar_uploads WHERE user_id = $1`, p.id); n != 1 {
-		t.Errorf("行 = %d、2 回目の 1 つだけのはず", n)
+	if n := up.readyRows(t, en, p.id); n != 2 {
+		t.Errorf("使える行 = %d、前と次の 2 つのはず", n)
 	}
-	var live string
-	_ = en.pool.QueryRow(context.Background(), `SELECT object_key FROM avatar_uploads WHERE user_id = $1`, p.id).Scan(&live)
-	for _, k := range cxNewKeys(keysBefore, en.store.Keys()) {
-		if k == live {
-			continue
-		}
-		if n := wsCount(t, en.pool, `SELECT count(*) FROM file_deletions WHERE object_key = $1`, k); n != 1 {
-			t.Errorf("前のアップロードのファイル %s が、置き場に残り、待ち行列にもありません", k)
-		}
-	}
-	en.wantNoFailure(t, "前のアップロードの打ち切り")
+	en.wantNoFailure(t, "次が先に終わったアップロード")
 	if got := en.log.Find(slog.LevelInfo, cxMsgCancelled); len(got) != 0 {
 		t.Errorf("相手は去っていないのに、打ち切りの Info が %d 件", len(got))
 	}

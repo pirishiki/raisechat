@@ -147,13 +147,6 @@ func TestAvatarNameWait(t *testing.T) {
 		{"E1/S5 使えるようにする前に去る", func(_ makingEnv, _ int64, leave func()) func(context.Context, func() error) error {
 			return func(_ context.Context, store func() error) error { err := store(); leave(); return err }
 		}, false, context.Canceled, "10 分", false},
-		{"E1/S2 次を選び直した", func(e makingEnv, uid int64, _ func()) func(context.Context, func() error) error {
-			return func(ctx context.Context, _ func() error) error {
-				_, done := e.s.gate.enter(context.Background(), uid)
-				defer done()
-				return ctx.Err()
-			}
-		}, false, ErrUploadUnavailable, "10 分", false},
 		{"E8/S2 途中で行が消えた", func(e makingEnv, uid int64, _ func()) func(context.Context, func() error) error {
 			return func(_ context.Context, store func() error) error {
 				if _, err := e.s.pool.Exec(context.Background(), `DELETE FROM avatar_uploads WHERE user_id = $1 AND NOT ready`, uid); err != nil {
@@ -201,7 +194,7 @@ func TestAvatarNameWait(t *testing.T) {
 			uid := e.person(t)
 			st := &hookedStore{Memory: storage.NewMemory()}
 			e.s = NewService(e.s.pool, st)
-			// 前の保存前のアバター。新しいのが失敗したら、残っていないといけない（Q-207）。
+			// 前の保存前のアバター。新しいのが失敗しても、成功しても、残っていないといけない（Q-908）。
 			st.put = func(_ context.Context, store func() error) error { return store() }
 			prev, err := e.s.Upload(testwait.Context(t), uid, bytes.NewReader(e.pic))
 			if err != nil {
@@ -222,11 +215,17 @@ func TestAvatarNameWait(t *testing.T) {
 				t.Errorf("ファイルがある = %v、ほしいのは %v", ok, c.file)
 			}
 			ready, n := e.rows(t, uid)
-			if n != 1 || (ready == prev.ID) == c.wantOK {
+			if want := map[bool]int{false: 1, true: 2}[c.wantOK]; n != want || (ready == prev.ID) == c.wantOK {
 				t.Errorf("使える番号 = %d（前は %d）・行 = %d", ready, prev.ID, n)
 			}
 			if c.wantOK {
-				// 前の分も、「画像を外す」も同じ。
+				// 前の分は、画面が「消して」と頼むまで残る。頼まれて消えた時も、「画像を外す」も同じ。
+				if got := e.nameWait(t, prevKey); got != "なし" {
+					t.Errorf("次ができただけなのに、前の分の名前 = %s", got)
+				}
+				if err := e.s.RemoveUpload(t.Context(), uid, prev.ID); err != nil {
+					t.Fatal(err)
+				}
 				if got := e.nameWait(t, prevKey); got != "10 分" {
 					t.Errorf("前の分の名前 = %s、10 分待つはず", got)
 				}

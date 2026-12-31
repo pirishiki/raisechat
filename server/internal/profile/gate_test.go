@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -8,55 +9,96 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/pirishiki/raisechat/server/internal/media"
 	"github.com/pirishiki/raisechat/server/internal/slots"
 )
 
-// アップロードの順番（Q-211・Q-230）の場面。DB を使わず、順番だけを確かめる。
+// アップロードの順番（Q-211）と、1 人が並べる数（K8）の場面。DB を使わず、順番だけを確かめる。
 
-// a1・a2：同じ人の次が来たら、前のものを打ち切る。ほかの人は打ち切らない。受け付ける数は絞らない。
-func TestUploadGateSameUserSupersedes(t *testing.T) {
+// K8：1 人が順番に並べるのは 3 つまで。4 つ目は待たずに断り、前の 3 つは打ち切らない。ほかの人は並べる。終わったら、また並べる。
+func TestMakingLimitPerUser(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := NewUploadGate()
+		s := &Service{gate: g}
+		if err := g.turn.Take(t.Context()); err != nil { // だれかが作っている
+			t.Fatal(err)
+		}
+		start := func(ctx context.Context, user int64) chan error {
+			res := make(chan error, 1)
+			go func() {
+				_, _, err := s.receiveAvatar(ctx, user, strings.NewReader("x")) // 絵ではないので、作る所まで行けば ErrUnsupported
+				res <- err
+			}()
+			synctest.Wait()
+			return res
+		}
+		wantWaiting := func(n int) {
+			t.Helper()
+			if _, waiting := g.turn.Count(); waiting != n {
+				t.Fatalf("待っている数 = %d、ほしいのは %d", waiting, n)
+			}
+		}
+		leaveCtx, leave := context.WithCancel(t.Context())
+		first := []chan error{start(t.Context(), 7), start(t.Context(), 7), start(leaveCtx, 7)}
+		wantWaiting(3)
+		before := time.Now()
+		if err := <-start(t.Context(), 7); !errors.Is(err, ErrTooManyMaking) || time.Since(before) != 0 {
+			t.Fatalf("4 つ目 = %v（%v 待った）、ほしいのは、待たずに ErrTooManyMaking", err, time.Since(before))
+		}
+		wantWaiting(3) // 前の 3 つは、並んだまま
+		other := start(t.Context(), 8)
+		wantWaiting(4)
+		// 1 つが去ると、その分だけまた並べる。
+		leave()
+		if err := <-first[2]; !errors.Is(err, context.Canceled) {
+			t.Fatalf("去ったもの = %v", err)
+		}
+		again := start(t.Context(), 7)
+		wantWaiting(4)
+		if err := <-start(t.Context(), 7); !errors.Is(err, ErrTooManyMaking) {
+			t.Fatalf("去った分より多く並べた: %v", err)
+		}
+		g.turn.Give()
+		for i, c := range []chan error{first[0], first[1], other, again} {
+			if err := <-c; !errors.Is(err, media.ErrUnsupported) {
+				t.Errorf("%d 番目 = %v、ほしいのは、作る所まで進むこと", i, err)
+			}
+		}
+		if n := g.making.Keys(); n != 0 {
+			t.Errorf("終わったのに、数が残っている人が %d 人", n)
+		}
+	})
+}
+
+// 数えるのは、受け取り終え、空と大きさの断りを通ってから。断られるものは、数に入れない。
+func TestMakingLimitCountsAfterChecks(t *testing.T) {
 	g := NewUploadGate()
-	ctxA, leaveA := g.enter(context.Background(), 7)
-	ctxOther, leaveOther := g.enter(context.Background(), 8)
-	ctxB, leaveB := g.enter(context.Background(), 7)
-	// 同じ人の前のアップロードは、新しいものが来た印で打ち切られる。
-	if !errors.Is(context.Cause(ctxA), errSuperseded) {
-		t.Fatalf("前のアップロードが打ち切られていない: cause = %v", context.Cause(ctxA))
+	s := &Service{gate: g}
+	for range maxMakingPerUser {
+		g.making.Try(7)
 	}
-	// ほかの人・新しいほうは、そのまま。
-	if ctxOther.Err() != nil || ctxB.Err() != nil {
-		t.Fatalf("打ち切ってはいけないものが打ち切られた: other=%v B=%v", ctxOther.Err(), ctxB.Err())
+	if _, _, err := s.receiveAvatar(t.Context(), 7, strings.NewReader("")); !errors.Is(err, media.ErrUnsupported) {
+		t.Errorf("空 = %v", err)
 	}
-	// 前のものが終わっても、新しいほうの印は消さない（このあと 3 つ目が来たら、新しいほうを打ち切れるように）。
-	leaveA()
-	_, leaveC := g.enter(context.Background(), 7)
-	if !errors.Is(context.Cause(ctxB), errSuperseded) {
-		t.Fatalf("前のものが終わったあと、新しいほうの印が消えていた: cause = %v", context.Cause(ctxB))
-	}
-	leaveB()
-	leaveC()
-	leaveOther()
-	if len(g.byUser) != 0 {
-		t.Fatalf("終えたのに残っている: byUser=%d", len(g.byUser))
+	if _, _, err := s.receiveAvatar(t.Context(), 7, bytes.NewReader(make([]byte, media.MaxAvatarBytes+1))); !errors.Is(err, ErrAvatarTooLarge) {
+		t.Errorf("大きすぎる = %v", err)
 	}
 }
 
-// a4・P14：順番が来なければ「混み合っています」。先に次のアップロードに打ち切られていれば、そちらを返す。
+// a4・P14：順番が来なければ「混み合っています」。先に相手が去っていれば、そちらを返す。どちらも、数と順番を返す。
 func TestReceiveAvatarBusy(t *testing.T) {
 	g := newUploadGate(0) // 待つ長さ 0：来たときには、もう上限
 	s := &Service{gate: g}
-	if _, _, err := s.receiveAvatar(context.Background(), strings.NewReader("x")); !errors.Is(err, ErrUploadBusy) {
+	if _, _, err := s.receiveAvatar(context.Background(), 1, strings.NewReader("x")); !errors.Is(err, ErrUploadBusy) {
 		t.Fatalf("err = %v", err)
 	}
-	ctx, leave := g.enter(context.Background(), 1)
-	defer leave()
-	_, leaveNext := g.enter(context.Background(), 1)
-	defer leaveNext()
-	if _, _, err := s.receiveAvatar(ctx, strings.NewReader("x")); !errors.Is(err, context.Canceled) {
-		t.Fatalf("打ち切られたあと: err = %v", err)
+	ctx, leave := context.WithCancel(context.Background())
+	leave()
+	if _, _, err := s.receiveAvatar(ctx, 1, strings.NewReader("x")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("去ったあと: err = %v", err)
 	}
-	if used, waiting := g.Turn().Count(); used != 0 || waiting != 0 {
-		t.Fatalf("順番が残っている: 使っている %d・待っている %d", used, waiting)
+	if used, waiting := g.Turn().Count(); used != 0 || waiting != 0 || g.making.Keys() != 0 {
+		t.Fatalf("残っている: 使っている %d・待っている %d・数のある人 %d", used, waiting, g.making.Keys())
 	}
 }
 

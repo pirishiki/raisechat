@@ -21,7 +21,7 @@ func TestMakeAvatarHeldReturnsTurnOnPanic(t *testing.T) {
 	logs := testlog.Capture(t)
 
 	s := &Service{gate: NewUploadGate()}
-	out, ct, err := s.receiveAvatar(context.Background(), strings.NewReader("x"))
+	out, ct, err := s.receiveAvatar(context.Background(), 1, strings.NewReader("x"))
 	if !errors.Is(err, media.ErrUnsupported) || out != nil || ct != "" {
 		t.Fatalf("panic のとき = %v・%q・%v、ほしいのは ErrUnsupported", out, ct, err)
 	}

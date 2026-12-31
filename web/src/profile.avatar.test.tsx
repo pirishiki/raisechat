@@ -580,20 +580,37 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     expect(s.saves).toEqual([{ display_name: '新しい名前', avatar: { upload_id: id2 } }])
   })
 
-  it('[A16] 2 つのタブで続けて選んだとき：先のタブのアップロードは消えているので、先のタブで保存すると「使えなくなりました」（黙って別の画像にならない）', async () => {
-    const user = userEvent.setup()
+  // 2 つのタブで続けて選ぶ：送っただけでは、先のタブの画像は消えない。消えるのは、あとの画像を保存した時だけ。
+  async function pickInTwoTabs() {
     const s = await openMe()
     const first = s.finishUpload(await pick(s))
     await within(section()).findByText(T.PICKED)
-    // もう 1 つのタブが、続けてアップロードを終えた（サーバーは、前のものを消す。Q-207）。
+    // もう 1 つのタブが、続けてアップロードを終えた。
     const other = new FakeXHR()
     other.open('POST', '/api/me/avatar-uploads')
     other.send(new File([new Uint8Array(1)], 'b.png'))
     const second = s.finishUpload(other)
     expect(second).not.toBe(first)
+    return { s, first, second }
+  }
+
+  it('[A16] 2 つのタブで続けて選んだとき：先のタブの画像は消えないので、先のタブで保存すると、先のタブで選んだ画像になる', async () => {
+    const user = userEvent.setup()
+    const { s, first } = await pickInTwoTabs()
+    await user.click(saveButton())
+    expect(await within(section()).findByText(T.SAVED)).toBeInTheDocument()
+    expect(s.savedUploadId).toBe(first)
+    expect(within(section()).queryByText(T.UNAVAILABLE)).not.toBeInTheDocument()
+  })
+
+  it('[A16c] あとのタブの画像が保存されたあと、先のタブで保存すると「使えなくなりました」（黙って別の画像にならない）', async () => {
+    const user = userEvent.setup()
+    const { s, second } = await pickInTwoTabs()
+    const saved = await fetch('/api/me/profile', { method: 'POST', body: JSON.stringify({ avatar: { upload_id: second } }) })
+    expect(saved.status).toBe(200)
     await user.click(saveButton())
     expect(await within(section()).findByText(T.UNAVAILABLE)).toBeInTheDocument()
-    expect(s.profileOf(1).avatar_url).toBeNull()
+    expect(s.savedUploadId).toBe(second)
   })
 
   it('[A16b] 保存を 2 回押しても（返事を待つ間）、同じアップロードの保存は 1 回だけ送る', async () => {

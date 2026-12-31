@@ -8,7 +8,6 @@ import (
 	"errors"
 	"image"
 	"image/png"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,8 +16,8 @@ import (
 	"github.com/pirishiki/raisechat/server/internal/db"
 	"github.com/pirishiki/raisechat/server/internal/storage"
 	"github.com/pirishiki/raisechat/server/internal/testdb"
-	"github.com/pirishiki/raisechat/server/internal/testlog"
 	"github.com/pirishiki/raisechat/server/internal/testwait"
+	"github.com/pirishiki/raisechat/server/internal/tmpfile"
 )
 
 // アバターを作っている途中（docs/matrix-slow-and-heavy.md の表「アバター」の A3 の列）。
@@ -39,6 +38,9 @@ func newMakingEnv(t *testing.T) makingEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	if err := db.Migrate(testwait.Context(t), pool); err != nil {
+		t.Fatal(err)
+	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
@@ -113,7 +115,7 @@ func (e makingEnv) rows(t *testing.T, uid int64) (ready int64, n int) {
 }
 
 func TestWhileMakingAvatar(t *testing.T) {
-	t.Run("a1/A3 次が来ると、前は作り終えてから断られ、次だけが残る", func(t *testing.T) {
+	t.Run("a1/A3 次が来ても、前は最後まで進み、どちらも使える", func(t *testing.T) {
 		e := newMakingEnv(t)
 		uid := e.person(t)
 		first := e.upload(t.Context(), uid)
@@ -121,12 +123,12 @@ func TestWhileMakingAvatar(t *testing.T) {
 		next := e.upload(t.Context(), uid)
 		e.waiting(t, 1) // 次は、前が作り終わるまで待つ
 		close(e.going)
-		if r := <-first; !errors.Is(r.err, ErrUploadUnavailable) {
-			t.Errorf("前 = %v", r.err)
+		a, b := <-first, <-next
+		if a.err != nil || b.err != nil || a.up.ID >= b.up.ID {
+			t.Errorf("前 = %+v・次 = %+v（番号は、受け付けた順のはず）", a, b)
 		}
-		r := <-next
-		if ready, n := e.rows(t, uid); r.err != nil || ready != r.up.ID || n != 1 {
-			t.Errorf("次 = %+v・使える行 %d・行 %d", r, ready, n)
+		if ready, n := e.readyRows(t, uid); ready != 2 || n != 2 {
+			t.Errorf("使える行 %d・行 %d、どちらも 2 のはず", ready, n)
 		}
 	})
 	t.Run("a2/A3 別の人は待ち、どちらも使える（同時に作るのは 1 枚）", func(t *testing.T) {
@@ -187,40 +189,55 @@ func TestWhileMakingAvatar(t *testing.T) {
 			t.Errorf("結果 = %+v・使える行 %d", r, ready)
 		}
 	})
-	t.Run("a5/A1 次のアバターに打ち切られていても、一時ファイルの失敗は記録に残る", func(t *testing.T) {
+	t.Run("a5/A1 一時ファイルの失敗は、そのまま返す（受け口が故障として記録する）", func(t *testing.T) {
 		e := newMakingEnv(t)
 		uid := e.person(t)
-		logs := testlog.Capture(t)
 		for _, k := range []string{"TMPDIR", "TMP", "TEMP"} { // Linux は TMPDIR、Windows は TMP
 			t.Setenv(k, t.TempDir()+"/nai")
 		}
-		ctx, cancel := context.WithCancelCause(t.Context())
-		cancel(errSuperseded)
-		if _, err := e.s.Upload(ctx, uid, bytes.NewReader(e.pic)); !errors.Is(err, ErrUploadUnavailable) {
+		if _, err := e.s.Upload(t.Context(), uid, bytes.NewReader(e.pic)); !errors.Is(err, tmpfile.ErrDisk) {
 			t.Errorf("err = %v", err)
 		}
-		if n := len(logs.AtLevel(slog.LevelError)); n != 1 {
-			t.Errorf("Error の記録 = %d 個\n%s", n, logs.Dump())
+		if _, n := e.rows(t, uid); n != 0 {
+			t.Errorf("行が %d つ残った", n)
 		}
 	})
-	t.Run("P11 人とアップロードを混ぜても、最後の 1 つだけが残る", func(t *testing.T) {
+	t.Run("P11 人とアップロードを混ぜても、成功した分がちょうど残り、断りは「並びすぎ」だけ", func(t *testing.T) {
 		e := newMakingEnv(t)
 		close(e.going)
 		uids := []int64{e.person(t), e.person(t)}
+		var made [2]atomic.Int64
 		var wg sync.WaitGroup
 		for i := range 40 {
 			wg.Go(func() {
-				_, _ = e.s.Upload(t.Context(), uids[i%2], bytes.NewReader(e.pic))
+				switch _, err := e.s.Upload(t.Context(), uids[i%2], bytes.NewReader(e.pic)); {
+				case err == nil:
+					made[i%2].Add(1)
+				case !errors.Is(err, ErrTooManyMaking):
+					t.Errorf("err = %v", err)
+				}
 			})
 		}
 		wg.Wait()
-		for _, uid := range uids {
-			if ready, n := e.rows(t, uid); ready == 0 || n != 1 {
-				t.Errorf("使える行 %d・行 %d", ready, n)
+		for i, uid := range uids {
+			if ready, n := e.readyRows(t, uid); int64(ready) != made[i].Load() || n != ready || n == 0 {
+				t.Errorf("使える行 %d・行 %d・成功 %d", ready, n, made[i].Load())
 			}
 		}
 		if e.peak.Load() != 1 {
 			t.Errorf("同時に %d 枚作った", e.peak.Load())
 		}
+		if n := e.s.gate.making.Keys(); n != 0 {
+			t.Errorf("終わったのに、数が残っている人が %d 人", n)
+		}
 	})
+}
+
+// readyRows は、人の保存前のアバターの、使える行の数と、行の数。
+func (e makingEnv) readyRows(t *testing.T, uid int64) (ready, n int) {
+	t.Helper()
+	if err := e.s.pool.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE ready), count(*) FROM avatar_uploads WHERE user_id = $1`, uid).Scan(&ready, &n); err != nil {
+		t.Fatal(err)
+	}
+	return ready, n
 }

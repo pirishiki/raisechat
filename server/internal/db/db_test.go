@@ -188,60 +188,8 @@ func TestMigrate00010BackfillAndRollback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.GiveUp)
 	defer cancel()
 
-	admin, err := Open(ctx, testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-
-	// 拡張（pg_trgm）は、先に public に置いておく。
-	// まだない新しい DB でこのテストが最初に動くと、00001 の CREATE EXTENSION が、探す場所の先頭＝専用スキーマに拡張を作る。
-	// すると最後の DROP SCHEMA ... CASCADE が拡張ごと消し、並んで動くほかのテストが public に作った索引まで巻きこむ。
-	// 置くのは、ほかのテストと同じ Migrate で（public の表を全部作る）。Migrate は DB の鍵で 1 つずつ動くので、
-	// まっさらな DB で、ほかのパッケージのテストの Migrate と同時に拡張を作って「同じ名前がもうある」でぶつかることがない
-	// （CREATE EXTENSION IF NOT EXISTS は、同時に 2 つ動くと片方が失敗しうる）。
-	if err := Migrate(ctx, admin); err != nil {
-		t.Fatal(err)
-	}
-
-	// 専用のスキーマ。名前は一時的なもので、最後に必ず消す。
 	const schema = "mig00010_test"
-	if _, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		// ctx が切れていても消せるよう、新しい ctx を使う。
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
-	}()
-
-	// この接続は、専用スキーマを先頭に探す（表も goose の記録表も、ここにできる）。
-	// 拡張（pg_trgm）の部品は public にあるので、public も後ろに残す。
-	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
-	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
-	UseLeaveGrace(cfg)
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-
-	files, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB := stdlib.OpenDBFromPool(pool)
-	defer closeQuietly(sqlDB)
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool, provider := migrationSchema(ctx, t, schema)
 
 	// 00009 まで（00010 の前の形）。
 	if _, err := provider.UpTo(ctx, 9); err != nil {
@@ -349,4 +297,64 @@ func hasColumn(ctx context.Context, t *testing.T, pool *pgxpool.Pool, schema, ta
 		t.Fatal(err)
 	}
 	return n > 0
+}
+
+// migrationSchema は、専用のスキーマを作り、そこだけに DB の変更を当てる道具（goose）と、そこを先に探すつなぎを返す。
+// ほかのテストが使う public の表を、上げ下げしないため。
+func migrationSchema(ctx context.Context, t *testing.T, schema string) (*pgxpool.Pool, *goose.Provider) {
+	t.Helper()
+	admin, err := Open(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+
+	// 拡張（pg_trgm）は、先に public に置いておく。
+	// まだない新しい DB でこのテストが最初に動くと、00001 の CREATE EXTENSION が、探す場所の先頭＝専用スキーマに拡張を作る。
+	// すると最後の DROP SCHEMA ... CASCADE が拡張ごと消し、並んで動くほかのテストが public に作った索引まで巻きこむ。
+	// 置くのは、ほかのテストと同じ Migrate で（public の表を全部作る）。Migrate は DB の鍵で 1 つずつ動くので、
+	// まっさらな DB で、ほかのパッケージのテストの Migrate と同時に拡張を作って「同じ名前がもうある」でぶつかることがない
+	// （CREATE EXTENSION IF NOT EXISTS は、同時に 2 つ動くと片方が失敗しうる）。
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+
+	// 専用のスキーマ。名前は一時的なもので、最後に必ず消す。
+	if _, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// ctx が切れていても消せるよう、新しい ctx を使う。
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	})
+
+	// この接続は、専用スキーマを先頭に探す（表も goose の記録表も、ここにできる）。
+	// 拡張（pg_trgm）の部品は public にあるので、public も後ろに残す。
+	cfg, err := pgxpool.ParseConfig(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	sqlwatch.Attach(cfg) // テストが自分で作るつなぎにも、② の見張りを付ける（Q-273）
+	UseLeaveGrace(cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	files, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { closeQuietly(sqlDB) })
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool, provider
 }

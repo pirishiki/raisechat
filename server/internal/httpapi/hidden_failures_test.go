@@ -408,7 +408,7 @@ func TestHiddenStorage(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) }
 	}))
 
-	// P2：前のアバターの置き場が故障 → 次が来て、入れ終わる → 前のものが失敗で返る。次だけが残る。
+	// P2：前のアバターの置き場が故障 → 次が来て、入れ終わる → 前のものは、故障のまま（500 と記録）返る。次だけが残る。
 	t.Run("P2", func(t *testing.T) {
 		c, rows := hfPlaces()[1].mk(t, e)
 		var once sync.Once
@@ -424,7 +424,7 @@ func TestHiddenStorage(t *testing.T) {
 			}
 		})
 		t.Cleanup(e.unhook)
-		e.hfCheck(t, e.exec(t, c, false, nil), hfWant{409, 1, 0})
+		e.hfCheck(t, e.exec(t, c, false, nil), hfWant{500, 1, 0})
 		if rows() != 1 {
 			t.Errorf("行 = %d、ほしいのは、次のものの 1 つ", rows())
 		}
@@ -656,7 +656,7 @@ func TestHiddenSessionCheck(t *testing.T) {
 	}
 }
 
-// P6：次のアバターが来て、止める合図も来る。合図は処理中の呼び出しを切らないので、前は 409、次は 201。記録なし。
+// P6：次のアバターが来て、止める合図も来る。どちらも処理中の呼び出しを切らないので、前も次も 201。記録なし。
 func TestHiddenAvatarNextAndStop(t *testing.T) {
 	e := newShEnv(t, 0, false)
 	lg := testlog.Capture(t)
@@ -668,7 +668,7 @@ func TestHiddenAvatarNextAndStop(t *testing.T) {
 	e.wantSends(t, 2)
 	done := e.shutdown(t)
 	a.free()
-	shWantCode(t, "前のもの", a, http.StatusConflict, codeAvatarUploadUnavailable)
+	a.wait(t, "前のもの", 201)
 	b.free()
 	b.wait(t, "次のもの", 201)
 	done()
