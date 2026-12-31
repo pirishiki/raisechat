@@ -3,7 +3,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import type userEvent from '@testing-library/user-event'
 import { expect, vi } from 'vitest'
-import { FakeWebSocket, lastSocket } from './fakeWebSocket.ts'
+import { lastSocket, lineAlive } from './fakeWebSocket.ts'
 import { json, taro } from './helpers.tsx'
 
 // 「かたまり 7：メッセージの編集・削除」の画面のテストが使う、偽物のサーバーと、画面を触る手伝い。
@@ -395,7 +395,8 @@ export async function settle(ms = 60) {
 // ---- 線（WebSocket） ----
 
 export async function connect() {
-  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  // 開き直した時は、前の画面の閉じた線が残っている。新しい線ができるまで待つ（待たないと、どちらの線に送るかが、機械の速さで変わる）。
+  await waitFor(() => expect(lineAlive()).toBe(true))
   act(() => {
     lastSocket().serverHello()
   })

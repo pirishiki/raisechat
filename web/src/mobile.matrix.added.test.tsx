@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
+import { FakeWebSocket, lastSocket, lineAlive } from './test/fakeWebSocket.ts'
 import { currentLocation, json, returnToTab, taro, type Handler } from './test/helpers.tsx'
 import {
   backToConv,
@@ -456,9 +456,9 @@ function registerCells(row: Spec) {
   it(`${n} × 知らせの「閉じる」：（枠は出さない）`, async () => {
     const s = row.build()
     await row.ok(s)
-    // 線がつながる画面（ログインしている人）には、チャンネルが消された知らせを届ける。つながらない画面には、届く元がない。
+    // 線がつながる画面（ログインしている人）には、チャンネルが消された知らせを届ける。つながらない画面（ログインが切れて、線が閉じた画面もふくむ）には、届く元がない。
     await settleFor(60)
-    if (FakeWebSocket.instances.length > 0) {
+    if (lineAlive()) {
       await connect()
       s.mw.deleteChannelAndNotify(8)
     }

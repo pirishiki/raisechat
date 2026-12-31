@@ -78,8 +78,8 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-describe('会話を開いていない間に断られた文は、理由と一緒に戻る', () => {
-  it('返事を待っている間に別の会話へ移り、その間に断られた → 戻ると、入力欄に文があり、下に理由が出ている。書き換えると理由は消える', async () => {
+describe('会話を開いていない間に断られた文は、理由と一緒に残る', () => {
+  it('返事を待っている間に別の会話へ移り、その間に断られた → 戻ると、薄いメッセージに理由が出ている。入力欄に戻して書き換えると、理由は消える', async () => {
     const user = userEvent.setup()
     const slow = pending()
     // 断られたあとの一覧は読めない（読めて、まだ入っていると分かれば、この理由は消える。L-140）。
@@ -102,8 +102,11 @@ describe('会話を開いていない間に断られた文は、理由と一緒�
 
     await user.click(screen.getByRole('link', { name: /general/ }))
     const box = await findBox()
-    expect(box).toHaveValue('消えた会話への文')
+    expect(box).toHaveValue('')
     expect(await screen.findByText(NOT_FOUND_ALERT)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '入力欄に戻す' }))
+    expect(box).toHaveValue('消えた会話への文')
+    expect(screen.getByText(NOT_FOUND_ALERT)).toBeInTheDocument()
     expect(box).not.toHaveAttribute('readonly')
 
     await user.type(box, 'あ')

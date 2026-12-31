@@ -515,7 +515,8 @@ button.secondary {
   overflow-anchor: none;
 }
 
-/* 読めなかった時（理由の文と「もう一度試す」だけで、行も、送っているメッセージもない）は、上の端から見せる。読めたら元の向きに戻り、一番下から始まる。 */
+/* 読めなかった時は、上の端から見せる（理由の文と「もう一度試す」が、低い画面で上に隠れないように）。「送った文は、届いたあとに
+   削除されました。」だけが下に出ている時も同じ。送っている・送れなかったメッセージがある時は、元の向きのまま。読めたら元の向きに戻り、一番下から始まる。 */
 .ws-messages.from-top {
   flex-direction: column;
 }
@@ -1444,6 +1445,24 @@ button.secondary {
   margin-top: 4px;
 }
 
+/* 断られた理由は、「送れませんでした」の次の行に、幅いっぱいで出す（ボタンはその下に並ぶ）。 */
+.msg-failed-reason {
+  flex-basis: 100%;
+}
+
+/* 「送った文は、届いたあとに削除されました。」と「閉じる」。左の端は、メッセージの本文にそろえる（.msg-copy-note と同じ）。 */
+.msg-sent-deleted {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0 8px 46px;
+}
+
+.msg-sent-deleted p {
+  margin: 0;
+}
+
 /* ---- ログインしたあとの画面の外側と、接続が切れたときの帯（C-06） ---- */
 
 /* 帯を上に、画面をその下に置く。帯が出ても、画面の高さが窓からはみ出さないようにする。 */
@@ -1492,9 +1511,70 @@ button.secondary {
 }
 
 .composer-row {
+  /* 止めた時の知らせ（.send-held-note）を置く場所の元。 */
+  position: relative;
   display: flex;
   gap: 8px;
   align-items: flex-end;
+}
+
+/* 前のメッセージが片づいていない間に「送信」を押した時の知らせ（L-204）。入力欄のすぐ上に重ね、中身を動かさない。押しは下へ通す。
+   見た目は入口の見張りの知らせ（.press-note）と同じ。@ の候補（.float-box の 9）より後ろ。 */
+.send-held-note {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 8;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(18em, 100%);
+  padding: 8px 12px;
+  /* ふだんは見えない枠。Windows のハイコントラスト（地の色と影が消える）では、枠の線になる。 */
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 文が入るまでは見せない（display: none にすると、読み上げの欄として数えられない）。 */
+.send-held-note:empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+/* 送れなかったメッセージが残っている間に「送信」を押した時（L-204）。浮かぶ知らせは薄いメッセージのボタンを隠すので出さず、
+   入力欄の下の文に枠を重ねて、文字を明るくする。中身が動かないよう、変えるのは色と、重ねる枠だけ（太さ・余白は変えない）。
+   枠は本物の線なので、Windows のハイコントラストでも残る。押し・文を選ぶことは、枠の下へ通す。 */
+.held-left {
+  position: relative;
+}
+
+.held-on {
+  color: var(--text);
+}
+
+.held-frame {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-left-width: 6px;
+  border-radius: 6px;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 前のメッセージが片づいていない間の「送信」。見た目だけ薄く、押せば理由が出る。 */
+.composer .composer-held {
+  opacity: 0.6;
 }
 
 /* 入力欄の包み（.grow-wrap）が、行の残りの幅を取る。 */

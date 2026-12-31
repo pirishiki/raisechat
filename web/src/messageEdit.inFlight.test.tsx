@@ -476,7 +476,7 @@ describe('2.2 待つ間の人の操作', () => {
     FakeXHR.instances = []
   })
 
-  it('送信が、添付が使えなくて断られたときも同じ：「×」で外すと、入力欄の下の理由は消え、覚えからも消える。文は残る', async () => {
+  it('送信が、添付が使えなくて断られたときも同じ：入力欄に戻して、「×」で外すと、入力欄の下の理由は消え、覚えからも消える。文は残る', async () => {
     const user = userEvent.setup()
     const aw = makeAttachWorld({ messages: [amk(1, [], {})] })
     await openAt('/w/3/c/7')
@@ -488,6 +488,7 @@ describe('2.2 待つ間の人の操作', () => {
     aw.expire(added.id)
     await waitFor(() => expect(isInert(screen.getByRole('button', { name: '送信' }))).toBe(false))
     await user.click(screen.getByRole('button', { name: '送信' }))
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByText(/^送れなかった添付があります。/)).toBeInTheDocument()
     await user.click(removeButton('new.png'))
     await waitFor(() => expect(screen.queryByText(/^送れなかった添付があります。/)).toBeNull())

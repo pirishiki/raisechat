@@ -541,7 +541,7 @@ describe('SYN-5：返信の書きかけは、親ごと・本流とは別に残�
     expect(storedAnywhere('おくった')).toBe(false)
   })
 
-  it('直さないと送れない断り（422）で戻した文は、読み込み直しても、入力欄の下の理由と一緒に残る', async () => {
+  it('直さないと送れない断り（422）の文は、読み込み直しても理由と一緒に残り、入力欄に戻したあとも、読み込み直して残る', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     let n = 0
@@ -552,6 +552,10 @@ describe('SYN-5：返信の書きかけは、親ごと・本流とは別に残�
     await sendReply(user, '断られる文')
     expect(await within(threadColumn()).findByText('メッセージは 4,000 文字までにしてください')).toBeInTheDocument()
 
+    await reloadAt('/w/3/c/7?thread=2')
+    expect(await findReplyBox()).toHaveValue('')
+    expect(await within(threadColumn()).findByText('メッセージは 4,000 文字までにしてください')).toBeInTheDocument()
+    await user.click(within(threadColumn()).getByRole('button', { name: '入力欄に戻す' }))
     await reloadAt('/w/3/c/7?thread=2')
 
     expect(await findReplyBox()).toHaveValue('断られる文')

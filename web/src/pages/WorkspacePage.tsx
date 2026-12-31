@@ -48,10 +48,11 @@ import {
   useOpenLeftovers,
   workspacesInTab,
 } from '../lib/leftDrafts.ts'
-import { clearMessageDraft, readMessageDraft, threadPlacesOf, writeMessageDraft, type DraftPlace } from '../lib/messageDrafts.ts'
+import { clearMessageDraft, forgetReasons, hasReason, threadPlacesOf, type DraftPlace } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
+import { DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE } from '../lib/sendReasons.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
-import { channelReasonOf, DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
+import { channelReasonOf, OUTBOX_EVENT, type OutboxDetail } from '../messages/outbox.ts'
 import { ThreadPane } from '../messages/ThreadPane.tsx'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -718,8 +719,8 @@ function WorkspaceView({
     focusNoticeRef.current = null
     if (notice.kind === 'deleted') {
       // 「閉じる」を押した。削除されたチャンネルの書きかけは、ここで捨てる。
-      // 「見たことのあるチャンネル」には残す：返事を待っていた送信が、このあと「送れませんでした」で
-      // 書きかけに戻ってきたら、下の見回りが見つけて、もう一度この知らせを出す（黙って消さない）。
+      // 「見たことのあるチャンネル」には残す：返事を待っていた送信が、このあと断られて
+      // 送れなかった文として残ったら、下の見回りが見つけて、もう一度この知らせを出す（黙って消さない）。
       clearMessageDraft(user.id, notice.conversationId)
     } else {
       // 抜けたプライベートチャンネルの書きかけは、そのチャンネルの書きかけとして残す（また招待されたら、入力欄に戻る。A-06）。
@@ -1576,7 +1577,7 @@ function WorkspaceView({
   }, [detail, visible, dms, stamp, user.id, workspaceId, addNotice])
 
   // 開いていない会話への送信が、「チャンネルの様子が違う」と断られた（削除されていた・入っていなかった）。
-  // 文は書きかけに戻っている。一覧を読み直して、上の見回りを動かす
+  // 文は薄いメッセージのまま、覚えに残っている。一覧を読み直して、上の見回りを動かす
   // （開いている会話の分は、会話の列が同じことを頼んでくる）。
   useEffect(() => {
     const onOutbox = (event: Event) => {
@@ -1675,7 +1676,7 @@ function WorkspaceView({
           // 届いた相手で、その場で開く（「見つかりません」にしない）。一覧が古いだけのときのために、1 回だけ読み直す。
           // 一覧に出ないので、「見つかりません」の理由は、一覧ではなくここで消す（L-140）。会話の列が出る前に消す。
           for (const place of reasonsBefore) {
-            forgetReturnReason(user.id, place)
+            forgetReasons(user.id, place, [NOT_FOUND_MESSAGE])
           }
           setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
           if (staleReloadedRef.current !== missingId) {
@@ -2449,28 +2450,21 @@ function WorkspaceView({
 
 // その会話（本流と、そのスレッドの全部）のうち、断られた理由として reasons のどれかを覚えている場所。
 function placesWithReason(userId: number, conversationId: number, reasons: readonly string[]): DraftPlace[] {
-  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) =>
-    reasons.includes(readMessageDraft(userId, place).returnedError ?? ''),
-  )
-}
-
-// 覚えてある、断られた理由を消す。戻ってきた文は残す。出している画面には、覚えが変わった知らせで伝わる。
-function forgetReturnReason(userId: number, place: DraftPlace): void {
-  writeMessageDraft(userId, place, { ...readMessageDraft(userId, place), returnedError: undefined })
+  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) => hasReason(userId, place, reasons))
 }
 
 function clearReturnReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
   for (const place of placesWithReason(userId, conversationId, reasons)) {
-    forgetReturnReason(userId, place)
+    forgetReasons(userId, place, reasons)
   }
 }
 
 // 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
 function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
   const [text, setText] = useState(() => leftoverText(userId, conversationId))
-  // 付けていた添付の名前（F-16）。送っていた添付は、断られると入力欄の見本に戻るので、文と一緒に読み直す。
+  // 付けていた添付の名前（F-16）。送っていた添付も、断られると薄いメッセージと一緒に残るので、文と一緒に読み直す。
   const [fileNames, setFileNames] = useState(() => leftoverFileNames(userId, conversationId))
-  // 送っている途中だった文は、あとから「送れなかった」と分かって、書きかけに戻ってくる。そのときに読み直す。
+  // 送っている途中だった文は、あとから「送れなかった」と分かって、薄いメッセージとして残る。そのときに読み直す。
   useEffect(() => {
     const onOutbox = (event: Event) => {
       const detail = (event as CustomEvent<OutboxDetail>).detail

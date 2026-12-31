@@ -52,7 +52,11 @@ export class FakeWebSocket {
   // ---- ここから下は、テストが「サーバー役」として呼ぶ ----
 
   // つながった（まだ hello は送っていない）。
+  // 閉じた線には、もう届かない。開き直したテストが、前の画面の線に hello を送って「つながった」つもりになるのを、ここで落とす。
   serverOpen(): void {
+    if (this.readyState === FakeWebSocket.CLOSED) {
+      throw new Error('閉じた線に、つながった合図を送った（開き直したあとは、新しい線ができるまで待つ）')
+    }
     this.readyState = 1
     this.onopen?.(new Event('open'))
   }
@@ -73,6 +77,12 @@ export class FakeWebSocket {
     this.readyState = 3
     this.onclose?.({ code, reason: '', wasClean: code !== 1006 })
   }
+}
+
+// 合図を送れる線（閉じていない線）があるか。開き直した時は、前の画面の閉じた線が残っているので、数では見分けられない。
+export function lineAlive(): boolean {
+  const socket = FakeWebSocket.instances.at(-1)
+  return socket !== undefined && socket.readyState !== FakeWebSocket.CLOSED
 }
 
 // 一番新しく作られた線。まだ 1 つもなければ、テストを失敗させる。

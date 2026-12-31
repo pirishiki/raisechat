@@ -110,7 +110,7 @@ async function goTo(user: User, name: 'general' | 'random') {
   await findBox()
 }
 
-// general で文を送り、送れなかった薄いメッセージを作る（入力欄は、薄いメッセージがある間は書き換えられない）。
+// general で文を送り、送れなかった薄いメッセージを作る（入力欄には、薄いメッセージがある間も次の文を書ける。L-204）。
 async function makeFailedThin(user: User, text: string) {
   await typeText(user, text)
   await user.click(screen.getByRole('button', { name: '送信' }))

@@ -494,7 +494,12 @@ describe('表 4 「閉じる」の前後に起きたこと × 閉じた場所', 
       w.rejoin()
       await comeBack(place)
       if (answer === '送れた') expect(drafts()).toBe('なし')
-      if (answer === '断られた') expect(field()?.value).toBe('送る文')
+      if (answer === '断られた') {
+        // 断られた文は、欄に戻さず、薄いメッセージのまま残る（L-204・Q-882）。
+        expect(field()?.value).toBe('')
+        expect(screen.getByText('送る文')).toBeInTheDocument()
+        for (const name of ['もう一度送る', '入力欄に戻す', '取り消す']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+      }
       if (answer === '届かない') expect(screen.getByRole('button', { name: 'もう一度送る' })).toBeInTheDocument()
       restart()
     }

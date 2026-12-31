@@ -36,12 +36,13 @@ let goneNotices = 0
 export function AttachButton({
   target,
   slot,
-  blocked,
+  blocked = false,
   reserved = 0,
 }: {
   target: UploadTarget | null
   slot: string
-  blocked: boolean
+  // 編集の保存の返事を待つ間（もう送ってあるので、足しても効かない）。
+  blocked?: boolean
   reserved?: number
 }) {
   // ファイルを選ぶ窓。開いている間の 2 回目の押しは何もしない（U-05 ②・Q-316）。
@@ -107,7 +108,7 @@ export function AttachButton({
         type="button"
         className="secondary composer-attach"
         aria-label="ファイルを添付"
-        // 書き換えられない間（薄いメッセージがある）は押せない。理由は入力欄の下に出ている（絵文字のボタンと同じ）。
+        // 書き換えられない間（編集の保存の返事を待つ間）は押せない。
         aria-disabled={blocked || undefined}
         onClick={() => {
           if (!blocked) {

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import { FakeWebSocket, lastSocket } from './fakeWebSocket.ts'
+import { lastSocket, lineAlive } from './fakeWebSocket.ts'
 import { json, pending, renderApp, taro, type Handler } from './helpers.tsx'
 
 // 「かたまり 12：未読」の画面のテスト（unread.test.tsx・unread.read.test.tsx）が、共通で使う手伝いの部品。
@@ -296,7 +296,7 @@ export async function openApp(path = '/w/3/c/7'): Promise<void> {
 
 // 線が作られるのを待ってから、hello を届ける（画面は、resync として受ける）。
 export async function connect(): Promise<void> {
-  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  await waitFor(() => expect(lineAlive()).toBe(true))
   act(() => {
     lastSocket().serverHello()
   })

@@ -1,6 +1,6 @@
 import { isComposingKey } from '../lib/composing.ts'
 import { useCovered } from '../lib/cover.ts'
-import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
+import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
@@ -53,14 +53,19 @@ import {
   discardPending,
   dismissLostEdit,
   DRAFTS_CHANGED_EVENT,
-  draftBodyApartFromPending,
   forgetSentMessage,
+  forgetReasons,
+  isAllRemembered,
   moveEditToLost,
   withoutEditError,
   moveThreadDraftToLost,
   editAwayKey,
   readMessageDraft,
   rebaseKept,
+  returnPendingToDraft,
+  subscribeRemembered,
+  unmarkRefused,
+  writeDraftBody,
   lostFramesOf,
   threadLostEditsOf,
   threadParentsWithText,
@@ -71,7 +76,17 @@ import {
   type EditDraft,
   type LostAt,
   type LostEdit,
+  type MessageDraft,
+  type Refused,
 } from '../lib/messageDrafts.ts'
+import {
+  ATTACHMENT_UNAVAILABLE_MESSAGE,
+  DM_PARTNER_GONE_MESSAGE,
+  NOT_JOINED_MESSAGE,
+  PASSING_REASONS,
+  SENT_THEN_DELETED_MESSAGE,
+  reasonUnderThin,
+} from '../lib/sendReasons.ts'
 import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
@@ -87,13 +102,9 @@ import { EditBox } from './MessageEditParts.tsx'
 import { NewNotice } from './NewNotice.tsx'
 import {
   deliver,
-  ATTACHMENT_UNAVAILABLE_MESSAGE,
-  DM_PARTNER_GONE_MESSAGE,
   channelReasonOf,
   isInFlight,
   isOutboxFor,
-  NOT_FOUND_MESSAGE,
-  NOT_JOINED_MESSAGE,
   OUTBOX_EVENT,
   settleGoneSends,
   wasGone,
@@ -104,6 +115,7 @@ import { clearComposerFocus, showComposerFor, wantsComposerFocus } from '../lib/
 import { MemberCard } from '../dms/MemberCard.tsx'
 import { removeAttachment, type Attachment } from '../api/attachments.ts'
 import {
+  canRestore,
   composeSlot,
   discardSlot,
   doneAttachments,
@@ -113,6 +125,7 @@ import {
   restoreAttachments,
   slotKeyOf,
   subscribeRemoved,
+  subscribeUploads,
   takeAll,
   type UploadTarget,
 } from '../lib/attachmentUploads.ts'
@@ -175,16 +188,30 @@ type RefreshKind = 'full' | 'changes'
 
 // 送って、まだ「送れた」と分かっていないメッセージ（画面には、薄く出す。C-07）。会話に 1 つまで（Q-38）。
 //   sending：返事を待っている（「送っています…」）
-//   failed：送れなかった（「送れませんでした」「もう一度送る」「取り消す」）
-// error は、「もう一度送る」が、届いたか分からないまま断られたときの理由（ログイン切れなど。L-139）。薄いメッセージと一緒に消える。
+//   failed：送れなかった（「送れませんでした」と、できることのボタン）。
+// refused は、サーバーに断られた印（理由と、できることの種類。覚えと同じもの）。なければ、届いたか分からない。
+// error は、届いたか分からないまま断られたときの理由（ログイン切れなど。L-139）。覚えない（Q-691）。
 // unreadable は、その理由が「読めない」（「本文をコピー」を出す。Q-693）。
-type Outbox = { body: string; clientKey: string; attachments?: Attachment[]; status: 'sending' | 'failed'; error?: string; unreadable?: boolean }
+type Outbox = {
+  body: string
+  clientKey: string
+  attachments?: Attachment[]
+  refused?: Refused
+  status: 'sending' | 'failed'
+  error?: string
+  unreadable?: boolean
+}
+// 覚えてある送信を、画面に出す形にする。今も返事を待っているなら sending、もう待っていない（読み込み直したあと・断られた）なら failed。
+function outboxOf(userId: number, draft: MessageDraft): Outbox | null {
+  return draft.pending === null ? null : { ...draft.pending, status: isInFlight(userId, draft.pending.clientKey) ? 'sending' : 'failed' }
+}
 // 「本文をコピー」の知らせを出す所。メッセージの番号か、送れなかった薄いメッセージ。
 type CopyTarget = number | 'outbox'
 
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
-// notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）。
-type FocusTarget = 'input' | 'list' | 'notFound'
+// notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）、
+// swapped は、送れなかった薄いメッセージで、消えたボタンの代わりに出たボタン（「入力欄に戻す」⇔「本文をコピー」）。
+type FocusTarget = 'input' | 'list' | 'notFound' | 'swapped'
 
 // 書きかけの覚えが変わったという知らせを受ける（閉じたスレッドに残った文を、本流の知らせの枠に出し直すため）。
 function subscribeDrafts(onChange: () => void): () => void {
@@ -910,6 +937,11 @@ export function MessagePane({
   const newNoticeRef = useVanishWatch(rescueFocusRef, 'list')
   // 送れなかったメッセージの「もう一度送る」「取り消す」。消えたら、入力欄へ。
   const failedBoxRef = useVanishWatch(rescueFocusRef, 'input')
+  // その中の「入力欄に戻す」と「本文をコピー」。入力欄がなくなる・また出ると入れ替わるので、替わったボタンへ（Q-889）。
+  const returnButtonRef = useVanishWatch(rescueFocusRef, 'swapped')
+  const copyButtonRef = useVanishWatch(rescueFocusRef, 'swapped')
+  // 「届いたあとに削除されました」の「閉じる」。次に送って消えたら、同じく入力欄へ。
+  const sentDeletedRef = useVanishWatch(rescueFocusRef, 'input')
   // 入力欄と「送信」。会話が見つからないと分かって消えたら、「この会話は見つかりません。」の文へ。
   // 入っていないと分かって、入力欄が「参加する」に変わったときは、そのボタンへ。
   const composerRef = useVanishWatch(rescueFocusRef, 'notFound')
@@ -984,11 +1016,19 @@ export function MessagePane({
   // 画面ごと移って絵文字の部品が閉じ、フォーカスの行き場がなくなったときの行き先（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
   const armMoveRescue = useFocusRescue(focusListOrNext)
   useLayoutEffect(() => {
-    const target = rescueFocusRef.current
+    let target = rescueFocusRef.current
     if (target === null) {
       return
     }
     rescueFocusRef.current = null
+    // 薄いメッセージのボタンが消えた。薄いメッセージごと消えた時は、「送れませんでした」の箱が消えた時と同じ（入力欄へ）。
+    // （箱ごと消える時、React は外の箱 → 中のボタンの順に ref を外すので、印は「swapped」のほうが残る。）
+    let swapped: HTMLElement | null = null
+    if (target === 'swapped') {
+      const box = listRef.current?.querySelector('.msg-pending .msg-failed') ?? null
+      swapped = box?.querySelector<HTMLElement>('[data-press="return"], [data-press="copy"]') ?? null
+      target = box === null ? 'input' : 'swapped'
+    }
     // 本当に消えたなら、フォーカスはページ全体（body）に落ちている。まだどこかにあるなら、移さない。
     // （開発中の StrictMode は、部品をいったん外したことにして ref を null で呼ぶが、画面からは外さない。
     //  そのときに「消えた」と見て移すと、開いたときに入れた返信の入力欄から、見出しへ取り上げてしまう。12-11 に実物の画面で見つけた）
@@ -998,7 +1038,11 @@ export function MessagePane({
     }
     if (target === 'input' && inputRef.current !== null) {
       focusNoScroll(inputRef.current)
-    } else if (target === 'list') {
+    } else if (swapped !== null) {
+      focusNoScroll(swapped)
+    } else if (target === 'list' || target === 'swapped') {
+      // 替わるボタンがない（本文が空の、添付だけの文）時も、メッセージの枠へ。「取り消す」へは移さない
+      // （続けて Enter を押すと、添付ごと捨ててしまうため）。
       focusListOrNext()
     } else if (threadMode) {
       // スレッドの列で、返信の入力欄がなくなった（親が消えた・見つからない）。スレッドの列の見出しへ（F-14「押したものが消えるとき」）。
@@ -1418,28 +1462,29 @@ export function MessagePane({
   const [initialDraft] = useState(() => readMessageDraft(user.id, place))
   // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
   const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
-  const [body, setBody] = useState(() => draftBodyApartFromPending(initialDraft))
-  // 入力欄の下に出す理由。会話を開いていない間に「直さないと送れない」と断られていたら、
-  // 文と一緒に覚えてある理由を、開いたときから出す（文だけが黙って戻っている、にしない）。
-  const [error, setError] = useState<string | null>(() => initialDraft.returnedError ?? null)
-  // 送っているメッセージ。覚えてあった送信は、今も返事を待っているなら sending、
-  // もう待っていない（読み込み直したあとなど）なら failed として出す。
-  const [outbox, setOutboxState] = useState<Outbox | null>(() =>
-    initialDraft.pending === null
-      ? null
-      : { ...initialDraft.pending, status: isInFlight(user.id, initialDraft.pending.clientKey) ? 'sending' : 'failed' },
+  const [body, setBody] = useState(() => initialDraft.body)
+  // 覚えてある理由（returnedError）は 1 つで、文によって出す場所が違う。
+  // 「届いたあとに削除されました」は、入力欄の文の話ではないので、薄いメッセージの場所に「閉じる」つきで出す（sentDeleted）。
+  // それ以外は、「入力欄に戻す」で戻した文の理由なので、入力欄の下に出す（error）。2 つは互いに消さない。
+  const [sentDeleted, setSentDeleted] = useState(() => initialDraft.returnedError === SENT_THEN_DELETED_MESSAGE)
+  const [error, setError] = useState<string | null>(() =>
+    initialDraft.returnedError === SENT_THEN_DELETED_MESSAGE ? null : (initialDraft.returnedError ?? null),
   )
+  // 送っている・送れなかったメッセージ。
+  const [outbox, setOutboxState] = useState<Outbox | null>(() => outboxOf(user.id, initialDraft))
   // 押した瞬間に読むための写し（2 回押し・Enter の連打で、2 回送らないように）。
   const outboxRef = useRef(outbox)
   const setOutbox = useCallback((next: Outbox | null) => {
     outboxRef.current = next
     setOutboxState(next)
   }, [])
-  // 書きかけを、タブの中に覚えられるか。開いたときに 1 回書いてみて確かめ、そのあとも書くたびに見直す。
-  const [canRemember, setCanRemember] = useState(() =>
-    // 覚えてある理由（returnedError）は、そのまま残す。
-    writeMessageDraft(user.id, place, { ...initialDraft, body: draftBodyApartFromPending(initialDraft) }),
-  )
+  // 書きかけと添付を、タブの中に覚えられているか。書いた所ごとに結果を受け取らず、覚えの側に聞く
+  // （受け取り忘れた所で、知らせずに消えるため。Q-988）。
+  const canRemember = useSyncExternalStore(subscribeRemembered, () => isAllRemembered(user.id))
+  // 開いたときに、今の覚えを 1 回書いてみて確かめる（止められているブラウザなら、打つ前から知らせる）。
+  useLayoutEffect(() => {
+    writeMessageDraft(user.id, place, readMessageDraft(user.id, place))
+  }, [user.id, place])
 
   // 参加し直したら、「このチャンネルに入っていません。送れませんでした。」の理由を消す（もう入っている）。
   // 覚えてある理由も消す（消さないと、読み込み直すたびに、また出る）。戻ってきた文は、入力欄に残す。
@@ -1461,14 +1506,24 @@ export function MessagePane({
   // 断られてから一覧を読み直すまでの間に相手が戻ると、一覧は一度も「いない」にならず、理由が残り続ける。
   // 知らせを受けるのは、その理由を出している間だけ。
   // 「入っていません」「見つかりません」も同じ（入り直したのに、一覧が一度も「入っていない」にならないと、理由が残る。L-140）。
-  const listReason = error === DM_PARTNER_GONE_MESSAGE || error === NOT_JOINED_MESSAGE || error === NOT_FOUND_MESSAGE ? error : null
+  // ログイン切れ・人ちがいは、その人がログインしていると確かめた時に、AuthProvider が消す（Q-884）。
+  // 薄いメッセージの下の理由も同じ。消えるのは理由の文だけで、文とボタンは残る（L-204）。
+  const listReason = error !== null && PASSING_REASONS.includes(error) ? error : null
+  const thinPassing = outbox?.refused?.reason !== undefined && PASSING_REASONS.includes(outbox.refused.reason) ? outbox.refused.reason : null
   useEffect(() => {
-    if (listReason === null) {
+    if (listReason === null && thinPassing === null) {
       return
     }
     const sync = () => {
-      if (readMessageDraft(user.id, place).returnedError !== listReason) {
+      const draft = readMessageDraft(user.id, place)
+      if (listReason !== null && draft.returnedError !== listReason) {
         setError((shown) => (shown === listReason ? null : shown))
+      }
+      // 同じ送信が、断られたまま止まっている時だけ合わせる（送り直しを始めたあと・片づいたあとに、前の形へ戻さない）。
+      const shown = outboxRef.current
+      const kept = draft.pending
+      if (shown?.refused?.reason !== undefined && kept?.refused !== undefined && kept.clientKey === shown.clientKey && kept.refused.reason === undefined) {
+        setOutbox({ ...shown, refused: kept.refused })
       }
     }
     // 覚えは、ほかの列を描いている途中で書かれることもある。描いている途中に状態を変えないよう、描き終わってから見る。
@@ -1476,7 +1531,7 @@ export function MessagePane({
     // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
     sync()
     return stop
-  }, [listReason, user.id, place])
+  }, [listReason, thinPassing, user.id, place, setOutbox])
   // 一覧に出ない DM（相手が始めた、まだ空の DM）は、外側の一覧では消せない。相手が戻ったと分かったときに、ここで覚えから消す
   // （上の知らせで、出ている理由も消える）。
   const partnerGoneBeforeRef = useRef(dmPartnerGone)
@@ -1486,10 +1541,7 @@ export function MessagePane({
     if (!was || dmPartnerGone) {
       return
     }
-    const draft = readMessageDraft(user.id, place)
-    if (draft.returnedError === DM_PARTNER_GONE_MESSAGE) {
-      writeMessageDraft(user.id, place, { body: draft.body, pending: draft.pending })
-    }
+    forgetReasons(user.id, place, [DM_PARTNER_GONE_MESSAGE])
   }, [dmPartnerGone, user.id, place])
 
   // DM を開いた直後（窓・札の「メッセージを送る」）は、入力欄へフォーカスを置く（画面設計書の S-05）。
@@ -1568,10 +1620,7 @@ export function MessagePane({
     if (was || !joined) {
       return
     }
-    const draft = readMessageDraft(user.id, place)
-    if (draft.returnedError === NOT_JOINED_MESSAGE) {
-      writeMessageDraft(user.id, place, { body: draft.body, pending: draft.pending })
-    }
+    forgetReasons(user.id, place, [NOT_JOINED_MESSAGE])
   }, [joined, user.id, place])
 
   // ---- 送れたとき ----
@@ -1637,12 +1686,12 @@ export function MessagePane({
         // （入力欄の場所を「参加する」に変える・全員のチャンネルへ移す）。
         staleRef.current()
       }
-      if (result.kind === 'returned' && (result.reason === 'parent_deleted' || result.reason === 'parent_not_found')) {
+      if (result.kind === 'parentGone') {
         // 返信先がもうない（F-14「親が消えたあとの返信」「返信先が見つからない」）。送った文と書きかけは、
         // 送る仕組み（deliver）が「行き場のなくなった文」に移してある。入力欄を消し、知らせの枠に出す。
         // この知らせは、薄いメッセージがもうない（前の画面が送った）ときも使う（親がないことは変わらない）。
         onParentGoneRef.current()
-        if (result.reason === 'parent_deleted') {
+        if (result.parent === 'parent_deleted') {
           setParentRejected(true)
           // 親の今の形（消された）を読み直す。本流の列も、親を一覧から外す。
           void refreshNew()
@@ -1660,14 +1709,12 @@ export function MessagePane({
         if (mine) {
           setOutbox(null)
         }
-        setCanRemember(true)
         handleSent(result.message)
       } else if (result.kind === 'delivered') {
         // 断られたが、文は届いていた（L-139）。送れたときと同じに片づける。入力欄に別の文があれば、それは残る。
         if (mine) {
           setOutbox(null)
         }
-        setCanRemember(true)
         handleSent(null)
       } else if (!mine) {
         // もう薄いメッセージがない（先に、取り直しで届いていた）。失敗の知らせは、使わない。
@@ -1675,54 +1722,49 @@ export function MessagePane({
         // 届いたか分からないまま断られた（ログイン切れなど。L-139）ときは、理由も付く。
         setOutbox({ ...current, status: 'failed', error: result.error, unreadable: result.unreadable })
       } else if (result.kind === 'gone') {
-        // 届いていて、もう消されていた（L-100）。薄いメッセージを消し、文は戻さない。理由があれば、入力欄の下に出す。
+        // 届いていて、もう消されていた（L-100）。薄いメッセージを消し、文は残さない。理由があれば、その場所に出す。
         // 「送れた」とは分ける：見せる文がないので、最新を読み直さない（途中を読んでいる人の場所を動かさない）。
         setOutbox(null)
-        setCanRemember(true)
         if (result.error !== null) {
-          setError(result.error)
+          setSentDeleted(true)
         }
       } else {
-        // 直さないと送れない断り。文は、もう書きかけに戻してある。入力欄に出して、下に理由を出す。
-        setOutbox(null)
-        setBody(draftBodyApartFromPending(readMessageDraft(user.id, place)))
-        setError(result.error)
+        // 断られた。印は覚えに付いている（合言葉が新しくなっていることもある）ので、覚えを読み直して出す。入力欄には触らない。
+        setOutbox(outboxOf(user.id, readMessageDraft(user.id, place)))
       }
-      if ((result.kind === 'failed' || result.kind === 'returned') && parentLost()) {
+      if ((result.kind === 'failed' || result.kind === 'refused') && parentLost()) {
         // 待つ間に親が消えて（見つからなくなって）いて、送れなかった。この列にはもう入力欄がないので、
-        // 理由によらず、送った文と戻ってきた文を知らせの枠へ移す（隠れたままにしない。Q-836）。
+        // 理由によらず、送った文を知らせの枠へ移す（隠れたままにしない。Q-836）。
         onParentGoneRef.current()
       }
     }
     window.addEventListener(OUTBOX_EVENT, onOutbox)
 
     // 知らせを受け始める前に、結果がもう出ていたかもしれない（画面を出す準備をしている、短い間）。
-    // 覚える場所と見比べて、合わせる。合わせないと、「送っています…」のまま、入力欄が止まり続ける。
+    // 覚える場所と見比べて、合わせる。合わせないと、「送っています…」のまま、次の文を送れなくなる。
     const current = outboxRef.current
     if (current !== null) {
       const draft = readMessageDraft(user.id, place)
-      if (draft.pending === null || draft.pending.clientKey !== current.clientKey) {
-        // 送れた・文が書きかけに戻った。戻ったときは、覚えてある理由も出す。
-        // スレッドで返信先がもうなかったときは、文は「行き場のなくなった文」に移っている。それも出す。
-        setOutbox(null)
-        setBody(draftBodyApartFromPending(draft))
-        setError(draft.returnedError ?? null)
+      if (draft.pending?.clientKey !== current.clientKey || (current.status === 'sending' && !isInFlight(user.id, current.clientKey))) {
+        // 片づいた（覚えにもうない）なら null。断られていた（合言葉が新しくなっていることもある）・届かなかったなら、その形で出す。
+        // 理由と、「行き場のなくなった文」に移った文も、覚えに合わせる。
+        setOutbox(outboxOf(user.id, draft))
+        setSentDeleted(draft.returnedError === SENT_THEN_DELETED_MESSAGE)
         setLostEdits(draft.lostEdits ?? [])
+        // 片づいて、入力欄の文も一緒に移っていたら、欄からも外す（残すと、同じ文が 2 か所に出る）。それ以外は、欄に触らない。
+        // （打った文はいつもすぐ覚えに書くので、覚えが空なのは、移った時か、もともと欄が空の時だけ）
+        const moved = draft.pending === null && draft.body === ''
+        setBody((now) => (moved ? '' : now))
+        setError((now) => (moved ? null : now))
         // 途中を出しているなら（読み込み中なら、読めたあとに）最新を読み直す（Q-240）。
         // 届いたあとに消されていたなら、見せる文がないので、読んでいる場所を動かさない（L-100）。
-        if (!wasGone(user.id, current.clientKey)) {
+        if (draft.pending === null && !wasGone(user.id, current.clientKey)) {
           afterOwnSend()
         }
-      } else if (current.status === 'sending' && !isInFlight(user.id, current.clientKey)) {
-        setOutbox({ ...current, status: 'failed' })
       }
     }
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
   }, [user.id, conversationId, parentId, place, handleSent, refreshNew, setOutbox, tellOtherPane, afterOwnSend, flags, stateRef, retry, listAsk])
-
-  // 送れなかった理由。薄いメッセージの理由（「もう一度送る」が断られた）は、薄いメッセージと一緒に消える。
-  // 入力欄・「参加する」・「相手がいない」のどの画面でも、同じものを出す。
-  const sendError = outbox?.error ?? error
 
   const messages = state.status === 'ready' ? state.messages : null
   // 描く行（K10）：cut があれば seq ≤ cut の行だけ（一覧の先頭からの続き）。画面に関わる値（日付の線・続けての名前・
@@ -1746,7 +1788,7 @@ export function MessagePane({
   // （返事より先に取り直しで届いた・読み込み直したら、じつは届いていたと分かった）。
   // 薄いメッセージは出さず（同じ文を 2 つ並べない）、その送信を「送れた」ものとして忘れる。
   // 忘れるのは、画面に描くのと同じ瞬間（useLayoutEffect）。useEffect だと、薄いメッセージが消えた画面が見えてから
-  // 忘れるまでの間（PC が重いと長くなる）、入力欄が書けないまま・「送信」を押しても送らない（前の送信がまだあると見る）
+  // 忘れるまでの間（PC が重いと長くなる）、「送信」を押しても送らない（前の送信がまだあると見る）
   // ままになる（全体のテストの 1 回目で、まれに落ちていた。2026-12-19 に PC を重くして再現した）。
   const outboxKey = outbox?.clientKey ?? null
   // 届いたかは、描いたかではなく一覧（サーバーの今）で見る。隠している（K10）・削除済みで描かない行でも、届いていれば片づける
@@ -1770,26 +1812,25 @@ export function MessagePane({
     [user.id, workspaceId, conversationId],
   )
 
+  // 「入力欄に戻す」を押したが、添付が合わせて 10 個をこえるので戻せなかった（理由を薄いメッセージの下に出す）。覚えない。
+  const [restoreBlocked, setRestoreBlocked] = useState(false)
+  const restorable = useSyncExternalStore(subscribeUploads, () => canRestore(user.id, attachSlot, outbox?.attachments ?? []))
+  // 「入力欄に戻す」のあとに置く、カーソルの場所。
+  const fieldCaretRef = useRef<number | null>(null)
+
   function handleChange(event: ChangeEvent<HTMLTextAreaElement>) {
-    if (outboxRef.current !== null) {
-      // 薄いメッセージがある間は、書き換えられない（Q-38）。
-      return
-    }
+    // 薄いメッセージがある間も書ける（L-204）。止めると、打った文字が黙って消える。
     setBody(event.target.value)
     setError(null)
-    setCanRemember(writeMessageDraft(user.id, place, { body: event.target.value, pending: null }))
+    writeDraftBody(user.id, place, event.target.value)
   }
 
   // 入力欄の絵文字のボタンで選んだ絵文字を入れたあとの文（S-05。Q-147）。打った文と同じく、書きかけとして覚える。
   // 入ったら true。
   function insertText(value: string): boolean {
-    if (outboxRef.current !== null) {
-      // 薄いメッセージがある間は、書き換えられない（Q-38）。
-      return false
-    }
     setBody(value)
     setError(null)
-    setCanRemember(writeMessageDraft(user.id, place, { body: value, pending: null }))
+    writeDraftBody(user.id, place, value)
     return true
   }
 
@@ -1800,7 +1841,7 @@ export function MessagePane({
       return
     }
     if (outboxRef.current !== null) {
-      // 前の送信の返事を待っている・送れなかったメッセージが残っている。1 つずつ送る（Q-38）。
+      // 前の送信の返事を待っている・送れなかったメッセージが残っている。1 つずつ送る（Q-38）。理由は、入力欄の部品（Composer）が出す。
       return
     }
     const cleaned = cleanBody(body)
@@ -1826,10 +1867,11 @@ export function MessagePane({
     // 文は、入力欄から「送っているメッセージ」に移す。入力欄は空になる。
     // 添付も、送っているメッセージに移す（入力欄の見本は空になる。送り直しでも同じ添付を送る。Q-188）。
     const pending = { body: cleaned, clientKey: newClientKey(), ...(attachments.length > 0 ? { attachments } : {}) }
-    setCanRemember(writeMessageDraft(user.id, place, { body: '', pending }))
+    writeMessageDraft(user.id, place, { body: '', pending })
     takeAll(user.id, attachSlot)
     setBody('')
     setError(null)
+    setSentDeleted(false)
     setOutbox({ ...pending, status: 'sending' })
     onOwnSend?.()
     // 送った文が見えるように、一番下を見せる。途中を出している間は、一番下に貼り付けない（送れたら最新を読み直す。Q-240）。
@@ -1849,8 +1891,12 @@ export function MessagePane({
     if (current === null || current.status !== 'failed' || isLoggingOut(user.id)) {
       return
     }
-    // 前の「もう一度送る」が断られた理由は、もう済んだこと。
-    setOutbox({ ...current, status: 'sending', error: undefined, unreadable: undefined })
+    // 前に断られた印と理由は、もう済んだこと。印は、覚えからも外してから送る（外さないと、返事が届かないまま読み込み直した時に
+    // 「入力欄に戻す」が出て、届いていた文を 2 つ目として送れてしまう）。
+    if (current.refused !== undefined) {
+      unmarkRefused(user.id, place, current.clientKey)
+    }
+    setOutbox({ ...current, status: 'sending', refused: undefined, error: undefined, unreadable: undefined })
     onOwnSend?.()
     if (!flags.middle) {
       followBottomRef.current('press')
@@ -1877,6 +1923,9 @@ export function MessagePane({
     if (current === null || current.status !== 'failed') {
       return
     }
+    // 断られた文かは、画面の写しではなく覚えで見る（送り直しで印を外したあと・戻ってきた直後にも、食いちがわない）。
+    const stored = readMessageDraft(user.id, place).pending
+    const refused = stored?.clientKey === current.clientKey && stored.refused !== undefined
     discardPending(user.id, place, current.clientKey)
     // 一緒に送った添付も捨てる（「×」と同じく、待たずにサーバーから消す。Q-189）。
     // じつは届いていてメッセージに付いていたら、サーバーは消さない（送っていない添付だけを消す）。
@@ -1887,9 +1936,57 @@ export function MessagePane({
     // じつは届いていたかもしれない。すぐ取り直して、届いていた分を一覧に出す
     // （出るのが遅いと、届いていないと思って同じ文を書き直し、2 つになる）。
     // 途中を出している間は、取り直しが新しい分を読まないので、最新を読み直す（Q-240）。
-    afterOwnSend()
+    // 断られた文は届いていないので、読み直さない（読んでいる場所を動かさない。Q-890）。
+    if (!refused) {
+      afterOwnSend()
+    }
     // 押したボタンは消える。キーボードの人が場所を見失わないように、入力欄へ移す。
     focusNoScroll(inputRef.current)
+  }
+
+  // 「入力欄に戻す」（断られた文だけ。Q-882）。断られた文を、今の入力欄の文の前に、改行でつないで戻す。
+  function returnToField() {
+    const current = outboxRef.current
+    if (current?.refused === undefined || current.status !== 'failed' || isLoggingOut(user.id)) {
+      return
+    }
+    const files = current.attachments ?? []
+    if (!canRestore(user.id, attachSlot, files)) {
+      // 文だけを戻すと、添付が離ればなれになるので、何も戻さない。
+      setRestoreBlocked(true)
+      return
+    }
+    // 添付が先、文があと。逆にすると、間でページが閉じた時に、添付がどこにも残らない
+    // （この順なら両方に残り、開き直した時に、見本の側から外す。lib/attachmentUploads.ts の loadUser）。
+    if (files.length > 0) {
+      restoreAttachments(user.id, attachSlot, files, current.refused.unavailableIds)
+    }
+    const next = returnPendingToDraft(user.id, place, current.clientKey)
+    setOutbox(outboxOf(user.id, next))
+    setBody(next.body)
+    setError(next.returnedError ?? null)
+    // 続きを直せるように、入力欄へ移し、カーソルは断られた文の終わりに置く（置くのは、文を書き換えたあと）。
+    focusNoScroll(inputRef.current)
+    fieldCaretRef.current = current.body === '' ? next.body.length : current.body.length
+  }
+  useLayoutEffect(() => {
+    const caret = fieldCaretRef.current
+    if (caret !== null) {
+      fieldCaretRef.current = null
+      inputRef.current?.setSelectionRange(caret, caret)
+    }
+  })
+
+  // 「送った文は、届いたあとに削除されました。」の「閉じる」。
+  function closeSentDeleted() {
+    setSentDeleted(false)
+    forgetReasons(user.id, place, [SENT_THEN_DELETED_MESSAGE])
+    // 押したボタンは消える。入力欄へ、なければメッセージの枠へ。
+    if (inputRef.current !== null) {
+      focusNoScroll(inputRef.current)
+    } else {
+      focusListOrNext()
+    }
   }
 
   // ---- 編集（F-13・Q-94・Q-95） ----
@@ -1926,7 +2023,7 @@ export function MessagePane({
     (next: EditDraft | null) => {
       editRef.current = next
       setEditState(next)
-      setCanRemember(writeEditDraft(user.id, place, next))
+      writeEditDraft(user.id, place, next)
     },
     [user.id, place],
   )
@@ -1937,10 +2034,7 @@ export function MessagePane({
       subscribeRemoved((slotKey) => {
         if (slotKey === slotKeyOf(user.id, attachSlot)) {
           setError(null)
-          const draft = readMessageDraft(user.id, place)
-          if (draft.returnedError !== undefined) {
-            writeMessageDraft(user.id, place, { body: draft.body, pending: draft.pending })
-          }
+          writeDraftBody(user.id, place, readMessageDraft(user.id, place).body)
           return
         }
         const current = editRef.current
@@ -2256,8 +2350,8 @@ export function MessagePane({
         detail.userId === user.id &&
         detail.conversationId === conversationId &&
         detail.parentId !== null &&
-        // 断られて書きかけに戻った時も（長すぎる文など、サーバーが親を見る前に断ると、親が消えていても分からない。L-194）。
-        (detail.result.kind === 'failed' || detail.result.kind === 'returned')
+        // 断られた時も（長すぎる文など、サーバーが親を見る前に断ると、親が消えていても分からない。L-194）。
+        (detail.result.kind === 'failed' || detail.result.kind === 'refused')
       ) {
         checkClosedThreads([detail.parentId])
       }
@@ -3206,6 +3300,25 @@ export function MessagePane({
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
+  // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない（スレッドの列。F-14）。
+  const parentGone =
+    threadMode &&
+    state.status === 'ready' &&
+    (parentRejected || (threadParent !== null && isGoneParent(threadParent)))
+  // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
+  const gone = state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted'
+  // 入力欄（と「参加する」）を出すか。スレッドの親が消えて返信もないときは、もう書けないので出さない（F-14）。
+  const canWrite = !gone && !parentGone
+  // 入力欄が出ているか（「参加する」「この人はワークスペースにいません」の画面では出ない）。
+  const hasField = canWrite && joined && !dmPartnerGone
+  // 薄いメッセージに「本文をコピー」を出すか：読めないと断られた（Q-693）か、断られたのに戻す入力欄がない。
+  const canCopyOutbox =
+    outbox !== null && outbox.status === 'failed' && outbox.body !== '' && (outbox.unreadable === true || (outbox.refused !== undefined && !hasField))
+  // 戻せるようになった・「入力欄に戻す」が出ていない間は、戻せない理由を消す（また戻せなくなっても、押すまで出さない）。
+  if (restoreBlocked && (restorable || !hasField || outbox?.refused === undefined)) {
+    setRestoreBlocked(false)
+  }
+
   // そのメッセージが、まだ画面にあるか。
   const alive = (id: number) => {
     const m = threadParent !== null && threadParent.id === id ? threadParent : messages?.find((one) => one.id === id)
@@ -3214,7 +3327,7 @@ export function MessagePane({
   }
   // 知らせを出していた行が一覧から消えたら、知らせを捨てる（戻っても、ひとりでに出し直さない）。
   // 描いている間に直す（effect で直すと、消えたものを 1 回描いてから直すことになるため。React の「描く間に state を合わせる」形）。
-  if (messages !== null && copyNote !== null && !(copyNote.target === 'outbox' ? outbox?.unreadable === true : alive(copyNote.target))) {
+  if (copyNote !== null && (copyNote.target === 'outbox' ? !canCopyOutbox : messages !== null && !alive(copyNote.target))) {
     setCopyNote(null)
   }
   // 「リアクションした人」の窓に出す物がなくなった：行が消えた・リアクションが 0 件になった・一覧ごと読めなくなった（返信先が見つからない、など）。
@@ -3602,12 +3715,6 @@ export function MessagePane({
   }, [])
 
   // ---- スレッドの列の親（F-14） ----
-  // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない。
-  const parentGone =
-    threadMode &&
-    state.status === 'ready' &&
-    (parentRejected || (threadParent !== null && isGoneParent(threadParent)))
-
   // スレッドの列が開いたら、返信の入力欄へ。入力欄がない（入っていないパブリック）ときは、列の見出しへ（F-14「押したものが消えるとき」）。
   // 読み込みのあとで入力欄が消えた（親が消えていた・見つからない）ときは、上の「押したものが消えるとき」の見張りが見出しへ移す。
   const openedRef = useRef(false)
@@ -3688,8 +3795,24 @@ export function MessagePane({
       </p>
     )
 
+  // 送れなかった理由。断られた理由は、出ているボタンだけを指す文に置きかえる（lib/sendReasons.ts の表）。
+  const thinReason =
+    shownOutbox?.refused?.reason !== undefined ? reasonUnderThin(shownOutbox.refused.reason, hasField) : (shownOutbox?.error ?? null)
+  // 一覧の一番下に出すもの：送っている・送れなかったメッセージか、「届いたあとに削除されました」の理由（両方が残ることはない。
+  // 次に送ると、理由は消える）。
   const outboxItem =
-    shownOutbox === null ? null : (
+    shownOutbox === null ? (
+      sentDeleted ? (
+        <li key="sent-deleted" className="msg-sent-deleted" ref={sentDeletedRef}>
+          <p role="alert" className="field-error">
+            {SENT_THEN_DELETED_MESSAGE}
+          </p>
+          <button type="button" className="secondary" onClick={closeSentDeleted}>
+            閉じる
+          </button>
+        </li>
+      ) : null
+    ) : (
       <li
         key="outbox"
         className="msg msg-head msg-pending"
@@ -3713,20 +3836,55 @@ export function MessagePane({
                 送っています…
               </p>
             ) : (
+              // ボタンには、役ごとに別の key と data-press を付ける。同じ場所のボタンの役が替わった時に、続けて押した 2 回目を、
+              // 入口の見張り（lib/repeatPress.ts）が「同じボタン」と見ないように。
               <div className="msg-failed" ref={failedBoxRef}>
                 <p role="alert" className="field-error">
                   送れませんでした
                 </p>
-                <button type="button" className="secondary" onClick={resend} aria-disabled={loggingOut || undefined}>
-                  もう一度送る
-                </button>
-                {/* 「読めない」は、何度押しても続くことがある。「取り消す」の前に、文を写せるようにする（Q-693）。 */}
-                {shownOutbox.unreadable === true && shownOutbox.body !== '' && (
-                  <button type="button" className="secondary" onClick={() => void copyBody('outbox', shownOutbox.body)}>
+                {thinReason !== null && (
+                  <p role="alert" className="field-error msg-failed-reason">
+                    {thinReason}
+                  </p>
+                )}
+                {restoreBlocked && (
+                  <p role="alert" className="field-error msg-failed-reason">
+                    添付が 10 個をこえるので戻せません。入力欄の添付を減らしてから、もう一度押してください。
+                  </p>
+                )}
+                {shownOutbox.refused?.canResend !== false && (
+                  <button key="resend" data-press="resend" type="button" className="secondary" onClick={resend} aria-disabled={loggingOut || undefined}>
+                    もう一度送る
+                  </button>
+                )}
+                {/* 届いたか分からない文には出さない（届いていた文を戻して送ると、2 つになる）。 */}
+                {shownOutbox.refused !== undefined && hasField && (
+                  <button
+                    key="return"
+                    ref={returnButtonRef}
+                    data-press="return"
+                    type="button"
+                    className="secondary"
+                    onClick={returnToField}
+                    aria-disabled={loggingOut || undefined}
+                  >
+                    入力欄に戻す
+                  </button>
+                )}
+                {/* 「取り消す」の前に、文を写せるようにする（「読めない」は、何度押しても続くことがある。Q-693。断られた文は、入力欄がない間）。 */}
+                {canCopyOutbox && (
+                  <button
+                    key="copy"
+                    ref={copyButtonRef}
+                    data-press="copy"
+                    type="button"
+                    className="secondary"
+                    onClick={() => void copyBody('outbox', shownOutbox.body)}
+                  >
                     本文をコピー
                   </button>
                 )}
-                <button type="button" className="secondary" onClick={cancelOutbox}>
+                <button key="cancel" data-press="cancel" type="button" className="secondary" onClick={cancelOutbox}>
                   取り消す
                 </button>
               </div>
@@ -4264,7 +4422,7 @@ export function MessagePane({
   let content
   if (state.status === 'loading') {
     // 読み込み中の薄い仮の行（L-24）。送っている・送れなかったメッセージは、読み込み中も隠さず仮の行の下に出す
-    // （隠すと、入力欄の下の「送れなかったメッセージがあります。「もう一度送る」か…」が指すボタンがなくなる。F-11「送っている間」）。
+    // （隠すと、入力欄の下の「送れなかったメッセージがあります。片づけると、次のメッセージを送れます。」が指す行がなくなる。F-11「送っている間」）。
     content = (
       <>
         <LoadingSkeleton kind={threadMode ? 'thread' : 'conversation'} />
@@ -4285,11 +4443,11 @@ export function MessagePane({
             {outboxItem}
           </ol>
         )}
-        {/* 入力欄を出さない間も、送れなかった理由と、書いていた文を読めるようにする（一覧の答えが出るまでの間。L-194）。
+        {/* 入力欄を出さない間も、戻した文の理由と、書いていた文を読めるようにする（一覧の答えが出るまでの間。L-194）。
             メッセージが見つからない時は、文は上の知らせの枠へ移っている。 */}
-        {sendError !== null && (
+        {error !== null && (
           <p role="alert" className="field-error">
-            {sendError}
+            {error}
           </p>
         )}
         {editReason !== null && (
@@ -4362,7 +4520,7 @@ export function MessagePane({
         )}
       </>
     )
-  } else if (state.messages.length === 0 && outboxItem === null && newerBox === null && !state.hasOlder) {
+  } else if (state.messages.length === 0 && shownOutbox === null && newerBox === null && !state.hasOlder) {
     // 古い分がある間は「まだメッセージがありません」にしない（Q-526 ①）。読み込んだ分が全部消されて 0 件になっても、
     // さらに古いメッセージはある。ここで文だけにすると、古い分を読むボタンも、スクロールで読む道もなくなるため。
     content = (
@@ -4370,6 +4528,12 @@ export function MessagePane({
         <p className="sub">
           {joined ? 'まだメッセージがありません。最初のメッセージを送りましょう' : 'まだメッセージがありません。'}
         </p>
+        {/* 「届いたあとに削除されました」の理由。名前（key）は、下の形と同じにする（ほかの人の新着で形が替わっても、「閉じる」のフォーカスを失わない）。 */}
+        {outboxItem !== null && (
+          <ol key="msg-list" aria-label={listLabel} className="msg-list">
+            {outboxItem}
+          </ol>
+        )}
       </>
     )
   } else {
@@ -4390,11 +4554,6 @@ export function MessagePane({
   // スレッドの列の親も、人の書いたメッセージ。返信が 0 件でも数える（消されて返信もない親は、決まった文だけなので数えない。L-170）。
   const hasMessages =
     (state.status === 'ready' && state.messages.length > 0) || outboxItem !== null || (parentBlock !== null && !parentGone)
-
-  // 会話がもう開けない（見つからない・削除された）。入力欄も「参加する」も出さない。
-  const gone = state.status === 'notFound' || state.status === 'messageGone' || state.status === 'deleted'
-  // 入力欄（と「参加する」）を出すか。スレッドの親が消えて返信もないときは、もう書けないので出さない（F-14）。
-  const canWrite = !gone && !parentGone
 
   // 編集中にメッセージが消されて行き場のなくなった文・覚えてある編集のメッセージを読み込めなかったときの知らせ（F-13）。
   // 編集中のメッセージが一覧に出ていないのに、別のメッセージの「編集」を押した（編集の欄がないので、ここに理由を出す）。
@@ -4625,7 +4784,8 @@ export function MessagePane({
       <div
         // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、理由の文と「もう一度試す」が上に隠れる。Q-841）。
         // 送っている・送れなかったメッセージがある時は、いつもどおり下の端から（送った結果が見えるように。F-11「送っている間」）。
-        className={state.status === 'error' && outboxItem === null ? 'ws-messages from-top' : 'ws-messages'}
+        // 「送った文は、届いたあとに削除されました。」だけの時は、上の端から。
+        className={state.status === 'error' && shownOutbox === null ? 'ws-messages from-top' : 'ws-messages'}
         ref={listRef}
         onScroll={handleScroll}
         // 人の入力（wheel・指・キー・ポインター）は、保つしくみが枠の要素に直接付けた聞き手で受ける（下の「保つしくみを作る」）。
@@ -4682,10 +4842,10 @@ export function MessagePane({
           buttonRef={joinButtonRef}
           workspaceId={workspaceId}
           conversationId={conversationId}
-          // 送ろうとして断られた理由（「このチャンネルに入っていません。送れませんでした。」）は、ここにも出す。
-          // 文は、書きかけとして残っている。参加すると、入力欄に戻る。
-          notice={sendError}
-          hasDraft={body !== '' || outbox !== null}
+          // 「入力欄に戻す」で戻した文の理由。断られた文そのもの（薄いメッセージ）は、参加しても入力欄に戻らないので、数えない。
+          notice={error}
+          hasFailed={outbox?.status === 'failed'}
+          hasDraft={body !== ''}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
           behindThread={concealed}
@@ -4695,8 +4855,9 @@ export function MessagePane({
         <DmGoneBox
           boxRef={goneBoxRef}
           textRef={goneTextRef}
-          notice={sendError}
-          text={[outbox?.body ?? '', body].filter((part) => part !== '').join('\n')}
+          notice={error}
+          hasFailed={outbox?.status === 'failed'}
+          text={body}
         />
       )}
       {canWrite && joined && !dmPartnerGone && (
@@ -4708,9 +4869,8 @@ export function MessagePane({
           label={threadMode ? '返信' : 'メッセージ'}
           placeholder={threadMode ? '返信を書く' : 'メッセージを書く'}
           body={body}
-          error={sendError}
-          locked={outbox !== null}
-          hasFailed={outbox !== null && outbox.status === 'failed'}
+          error={error}
+          thin={outbox?.status ?? null}
           loggingOut={loggingOut}
           canRemember={canRemember}
           onChange={handleChange}
@@ -4815,19 +4975,22 @@ function UnsentBox({
 }
 
 // DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。
-// 書きかけ・送れていない文は、消さずに、選んでコピーできる形で出す。相手が戻ったら、入力欄に戻る。
+// 入力欄の書きかけは、消さずに、選んでコピーできる形で出す（送れなかった文は、薄いメッセージにある）。相手が戻ったら、入力欄に戻る。
 function DmGoneBox({
   boxRef,
   textRef,
   notice,
+  hasFailed,
   text,
 }: {
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
   textRef: RefObject<HTMLParagraphElement | null>
-  // 送ろうとして断られたときの理由（ないときは null）。
+  // 「入力欄に戻す」で戻した文の、断られた理由（ないときは null）。
   notice: string | null
-  // 残っている文（送れていない文と、入力欄の書きかけ）。なければ空。
+  // 送れなかったメッセージが残っているか（上を読んでいても、残っていると気づけるように。Q-891）。
+  hasFailed: boolean
+  // 入力欄の書きかけ。なければ空。
   text: string
 }) {
   return (
@@ -4837,6 +5000,7 @@ function DmGoneBox({
           {notice}
         </p>
       )}
+      {hasFailed && <FailedLeft />}
       {/* tabIndex -1：入力欄が消えたときの、フォーカスの行き先。 */}
       <p className="sub" ref={textRef} tabIndex={-1}>
         この人はワークスペースにいません
@@ -4859,6 +5023,16 @@ function DmGoneBox({
   )
 }
 
+// 入力欄がない画面で、送れなかったメッセージが残っていることを知らせる文（K9・Q-891）。
+// 「片づけると送れます」は付けない（片づけても、参加するまで・相手が戻るまでは送れないため）。
+function FailedLeft() {
+  return (
+    <p role="status" className="info-box">
+      送れなかったメッセージがあります。
+    </p>
+  )
+}
+
 // 入っていないパブリックチャンネルで、入力欄の場所に出す「参加する」（F-22）。
 function JoinBox({
   boxRef,
@@ -4866,6 +5040,7 @@ function JoinBox({
   workspaceId,
   conversationId,
   notice,
+  hasFailed,
   hasDraft,
   onChanged,
   awayPlace,
@@ -4878,9 +5053,11 @@ function JoinBox({
   buttonRef: RefObject<HTMLButtonElement | null>
   workspaceId: number
   conversationId: number
-  // 送ろうとして断られたときの理由（ないときは null）。
+  // 「入力欄に戻す」で戻した文の、断られた理由（ないときは null）。
   notice: string | null
-  // 書きかけ・送れていない文が残っているか。
+  // 送れなかったメッセージが残っているか（Q-891）。
+  hasFailed: boolean
+  // 入力欄の書きかけがあるか。
   hasDraft: boolean
   // 参加できた・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
   onChanged: () => void
@@ -4935,6 +5112,7 @@ function JoinBox({
           {notice}
         </p>
       )}
+      {hasFailed && <FailedLeft />}
       <FailureList match={`join-channel:${conversationId}`} visible={!behindThread} focusAfter={() => focusNoScroll(buttonRef.current)} />
       <div className="join-row">
         <p id={hintId} className="sub">
@@ -4981,6 +5159,47 @@ type ComposerMention = {
   onOpen: () => void
 }
 
+// 前のメッセージが片づいていない間に「送信」・Enter を押した時の理由（L-204 の K8）。
+const SENDING_TEXT = '前のメッセージを送っています。届いたら送れます。'
+const FAILED_TEXT = '送れなかったメッセージがあります。片づけると、次のメッセージを送れます。'
+// 読み上げの欄（role="status"）は、先に空で置き、あとから文を入れないと、読まれないことがある（lib/pressNotice.ts と同じ）。
+const HELD_FILL_MS = 100
+
+// 出てから HELD_FILL_MS たったか。
+function useHeldFilled(): boolean {
+  const [filled, setFilled] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setFilled(true), HELD_FILL_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return filled
+}
+
+// 送っている間の理由。入力欄のすぐ上に重ねて出す（K7。見た目は index.css の .send-held-note）。押すたびに、別の key で作り直す（もう一度読み上げる）。
+function SendHeldNote() {
+  const filled = useHeldFilled()
+  return (
+    <div role="status" className="send-held-note">
+      {filled ? SENDING_TEXT : ''}
+    </div>
+  )
+}
+
+// 止まっている間の理由（Q-956）。浮かべると、片づけるためのボタン（「入力欄に戻す」など）を隠すので、入力欄の下にいつも出ている文を目立たせる。
+// ここは、その文に重ねる枠と、目に見えない読み上げの箱。文は作り直さず、押すたびに、こちらを別の key で作り直す。
+// again：目立っている間に、また押した。枠を 0.1 秒消してから付け直し、押したことが目でも分かるようにする。
+function LeftHeldMark({ again }: { again: boolean }) {
+  const filled = useHeldFilled()
+  return (
+    <>
+      {(filled || !again) && <div aria-hidden="true" className="held-frame" />}
+      <div role="status" className="visually-hidden">
+        {filled ? FAILED_TEXT : ''}
+      </div>
+    </>
+  )
+}
+
 // 入力欄と「送信」（F-11）。本文の決まり（文字の数など）は、サーバーだけが確かめる。
 // 送る処理と状態は、外側（MessagePane）が持つ。ここは、出すだけ。
 function Composer({
@@ -4991,8 +5210,7 @@ function Composer({
   placeholder,
   body,
   error,
-  locked,
-  hasFailed,
+  thin,
   loggingOut,
   canRemember,
   onChange,
@@ -5018,10 +5236,8 @@ function Composer({
   placeholder: string
   body: string
   error: string | null
-  // 薄いメッセージがある間（送っている・送れなかった）は、書き換えも送信もできない（Q-38）。
-  locked: boolean
-  // 送れなかったメッセージが残っているか。
-  hasFailed: boolean
+  // 薄いメッセージ（送っている・送れなかった・ない）。ある間も書けるが、送るのは 1 つずつ（Q-38・L-204）。
+  thin: 'sending' | 'failed' | null
   // ログアウトを送っている最中か。この間は送れない（Q-72）。
   loggingOut: boolean
   canRemember: boolean
@@ -5040,12 +5256,11 @@ function Composer({
   const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
   // ファイルを運んで、入力欄の上にいる間（枠を青い点線にする）。
   const [dragging, setDragging] = useState(false)
-  const drop = useAttachDrop(attachTarget, attachSlot, locked, setDragging)
+  const drop = useAttachDrop(attachTarget, attachSlot, false, setDragging)
   // 入力欄の絵文字のボタン（S-05。Q-147）。開いている部品の置き場（押したボタン）。
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null)
   // 列が隠れたら閉じる（リアクションの部品と同じ。残すと、見えていない入力欄に入る。Q-605）。
-  // 書き換えられなくなったときも閉じる（戻っても、ひとりでに開き直さない）。
-  if ((concealed || locked) && emojiAnchor !== null) {
+  if (concealed && emojiAnchor !== null) {
     setEmojiAnchor(null)
   }
   // 絵文字を入れたあとに置くカーソルの場所（画面を書き換えたあとに置く）。
@@ -5104,8 +5319,20 @@ function Composer({
     input.setSelectionRange(caret, caret)
   })
 
-  // 送れないとき：送っている・ログアウトの途中・アップロードが終わっていない・本文も添付も空（F-11・F-16「送る前」）。
-  const cannotSend = locked || loggingOut || summary.unfinished || (cleanBody(body) === '' && summary.done === 0)
+  // 本文も見本もない（F-11）。この間は、押しても何も出さない。
+  const empty = cleanBody(body) === '' && uploads.items.length === 0
+  // 「送信」を押せないとき：空・ログアウトの途中・アップロードが終わっていない（F-16「送る前」）。
+  // 前のメッセージが片づいていない間は、押せるままにして、押した時に理由を出す（押せなくすると、入口の見張り（lib/repeatPress.ts）が
+  // 押しを止めた時にも、何も知らせられない）。理由は 1 つだけで、アップロードの理由より先（K8）。
+  const cannotSend = empty || loggingOut || (thin === null && summary.unfinished)
+  // 止めた時の知らせ。薄いメッセージの様子が変わった・列が隠れた・入力欄が空になったら消す（ひとりでに次の理由は出さない）。
+  const [held, setHeld] = useState<{ key: number; why: 'sending' | 'failed' } | null>(null)
+  if (held !== null && (held.why !== thin || concealed || empty)) {
+    setHeld(null)
+  }
+
+  // 止まった薄いメッセージがある間の、入力欄の下の文（K9）。
+  const leftRef = useRef<HTMLParagraphElement>(null)
 
   // @channel の確かめ（すぐ下）を開いているか。
   const [confirmChannel, setConfirmChannel] = useState(false)
@@ -5119,7 +5346,7 @@ function Composer({
     allowChannel: mention.channel !== null,
     onOpen: mention.onOpen,
     // 確かめを出している間は、候補を重ねない。
-    disabled: locked || (confirmChannel && mention.channel !== null),
+    disabled: confirmChannel && mention.channel !== null,
   })
 
   // @channel の確かめ（A-10・Q-171）を出しているか。
@@ -5132,6 +5359,15 @@ function Composer({
 
   // 送る前に、6 人以上のチャンネルで @channel があれば確かめる。
   function trySend() {
+    if (thin !== null && !cannotSend && !isLoggingOut(userId)) {
+      // 前のメッセージが片づいていない。送らずに理由を出し、続きを書けるように入力欄へ戻す。
+      suggest.dismiss()
+      setHeld((prev) => ({ key: (prev?.key ?? 0) + 1, why: thin }))
+      focusNoScroll(inputRef.current)
+      // 低い窓で欄の下の文が切れていると、押しても何も出ないように見える。その時だけ、文が見える所まで動かす（Q-980）。あとからは動かさない（Q-981）。
+      showWhole(leftRef.current)
+      return
+    }
     const channel = mention.channel
     // 送れないとき（アップロードの途中・本文も添付も空など）は、確かめを開かない（送らないので。理由は欄の下に出ている）。
     if (!cannotSend && channel !== null && channel.memberCount >= channelConfirmMin && findMentions(body).channel) {
@@ -5180,13 +5416,14 @@ function Composer({
   // 説明の文の id。本流とスレッドの列に 1 つずつ出るので、列ごとに分ける。
   const idBase = useId()
   const errorId = `${idBase}-error`
-  const blockedId = `${idBase}-blocked`
+  const failedId = `${idBase}-failed`
+  const waitingId = `${idBase}-waiting`
   const loggingOutId = `${idBase}-logging-out`
   const uploadingId = `${idBase}-uploading`
   // 入力欄が指す説明の文。出ている文だけを指す（ない文を指さない）。
   const describedBy = [
     error !== null ? errorId : null,
-    hasFailed ? blockedId : null,
+    thin === 'failed' ? failedId : null,
     loggingOut ? loggingOutId : null,
     uploading ? uploadingId : null,
   ]
@@ -5231,6 +5468,7 @@ function Composer({
         onMoveFocusLost={() => focusNoScroll(inputRef.current)}
       />
       <div className="composer-row">
+        {held?.why === 'sending' && <SendHeldNote key={held.key} />}
         {/* 入力欄の高さは CSS で決める（Q-434）：包みの ::after に今の文の写しを描き、textarea と同じマスに重ねる。
             JS で高さを書かないので、打っている間にカーソル・変換中の文字・欄の中の位置が動かない。上限は CSS の max-height。 */}
         <div className="grow-wrap" data-value={body}>
@@ -5267,9 +5505,6 @@ function Composer({
             noteFieldLeft(e.currentTarget)
             suggest.close()
           }}
-          // 薄いメッセージがある間は、書き換えられないようにする。
-          // disabled にしないのは、入力欄からカーソルが外れないようにするため。
-          readOnly={locked}
           placeholder={placeholder}
         />
         </div>
@@ -5278,12 +5513,7 @@ function Composer({
           className="secondary composer-emoji"
           aria-label="絵文字を入れる"
           aria-expanded={emojiAnchor !== null}
-          // 薄いメッセージがある間は、書き換えられない（理由は、下の文に出ている）。
-          aria-disabled={locked || undefined}
           onClick={(e) => {
-            if (locked) {
-              return
-            }
             if (emojiAnchor !== null) {
               // もう一度押して閉じた。押したボタンにフォーカスを置く（押してもフォーカスを取らないブラウザでは、
               // 部品の中にあったフォーカスが行き場をなくすため）。
@@ -5297,10 +5527,12 @@ function Composer({
         >
           <span aria-hidden="true">😀</span>
         </button>
-        <AttachButton target={attachTarget} slot={attachSlot} blocked={locked} />
+        <AttachButton target={attachTarget} slot={attachSlot} />
         <button
           type="submit"
-          className="primary"
+          // 前のメッセージが片づいていない間は、見た目だけ薄くする（押すと理由が出る。上の cannotSend）。押す前にも分かるように、説明を付ける。
+          className={thin === null ? 'primary' : 'primary composer-held'}
+          aria-describedby={thin === null ? undefined : thin === 'failed' ? failedId : waitingId}
           disabled={cannotSend}
         >
           送信
@@ -5330,10 +5562,18 @@ function Composer({
           {error}
         </p>
       )}
-      {hasFailed && (
-        <p id={blockedId} role="status" className="info-box">
-          送れなかったメッセージがあります。「もう一度送る」か「取り消す」を選ぶと、次のメッセージを書けます。
+      {thin === 'sending' && (
+        <p id={waitingId} className="visually-hidden">
+          {SENDING_TEXT}
         </p>
+      )}
+      {thin === 'failed' && (
+        <div className="held-left">
+          <p ref={leftRef} id={failedId} role="status" className={held === null ? 'info-box' : 'info-box held-on'}>
+            {FAILED_TEXT}
+          </p>
+          {held?.why === 'failed' && <LeftHeldMark key={held.key} again={held.key > 1} />}
+        </div>
       )}
       {loggingOut && (
         <p id={loggingOutId} role="status" className="info-box">
