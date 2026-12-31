@@ -41,7 +41,7 @@ import { browserPush, currentLocation, inertLeft, json, pending, reachableOutsid
 //   G1 入力欄の代わりに「この人はワークスペースにいません」。書きかけがなければ説明は出ない
 //   G2 書きかけがあれば説明の文と、書き換えられない「書きかけの文」
 //   G3 入力欄にフォーカスがあったら、文へ移る
-//   G4 送って断られる → 文が書きかけに戻り、読み直してこの形になる
+//   G4 送って断られる → 文は薄いメッセージに残り、読み直してこの形になる
 //   G5 相手が戻る（`members` → 読み直し）→ 入力欄に文が戻り、理由が消える。フォーカスは「枠の中なら入力欄へ・外なら動かさない」
 // 退出
 //   Q1 退出の画面：DM の書きかけが「〇〇さんとの DM」と読み上げ「〇〇さんとの DM の書きかけの文」で出る
@@ -1075,7 +1075,7 @@ describe('相手がいない DM（F-12・Q-128・Q-131・画面設計書「DM �
     expect(user).toBeDefined()
   })
 
-  it('G4 送ったら「この人はワークスペースにいません。送れませんでした。」と断られた → 文が書きかけに戻り、一覧を読み直して、入力欄が「この人はワークスペースにいません」に変わる', async () => {
+  it('G4 送ったら「この人はワークスペースにいません。送れませんでした。」と断られた → 文は薄いメッセージに残り、一覧を読み直して、入力欄が「この人はワークスペースにいません」に変わる', async () => {
     const user = userEvent.setup()
     const w = makeWorld({ dms: [dm(20, jiroP)], msgs: { 20: [mk(1, jiroP, '前の会話')] } })
     await open(w, '/w/3/c/20')
@@ -1089,13 +1089,13 @@ describe('相手がいない DM（F-12・Q-128・Q-131・画面設計書「DM �
 
     expect(await screen.findByText(PARTNER_GONE_BOX)).toBeInTheDocument()
     expect(w.count(DETAIL)).toBeGreaterThan(before)
-    // 送った文は、消えずに「書きかけの文」に残る。
-    expect(screen.getByText(DRAFT_NOTE)).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: '書きかけの文' })).toHaveValue(DRAFT)
+    // 送った文は、消えずに薄いメッセージに残る（L-204）。入力欄がないので、「入力欄に戻す」の代わりに「本文をコピー」を出す。
+    const thin = screen.getByRole('listitem', { name: '送れなかったメッセージ' })
+    expect(within(thin).getByText(DRAFT)).toBeInTheDocument()
+    expect(within(thin).getAllByRole('button').map((b) => b.textContent)).toEqual(['もう一度送る', '本文をコピー', '取り消す'])
+    // 入力欄の書きかけではないので、「入力欄に戻ります」とは言わない。
+    expect(screen.queryByText(DRAFT_NOTE)).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'メッセージ' })).not.toBeInTheDocument()
-    // 「送れませんでした」の薄いメッセージ（もう一度送る・取り消す）にはならない。
-    expect(screen.queryByRole('listitem', { name: '送れなかったメッセージ' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'もう一度送る' })).not.toBeInTheDocument()
     expect(w.callsTo(/^POST \/api\/workspaces\/3\/conversations\/20\/messages$/)).toHaveLength(1)
   })
 

@@ -338,7 +338,8 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
       'invite.ts:noteInviteExpired':
         'ログインしていない人の S-03 の出し方の覚え（誰のものでもない。中身はリンクの文字と切れ方だけ。tabMemory.ts の NOT_USER_KEY_KINDS「invite-expired」）',
       'tabGuard.ts:writeWritten': '書いたときの回数の表。書く部品が、止める確かめを通って書けたあとにだけ呼ぶ（noteWritten）',
-      'messageDrafts.ts:storeEntries': 'writeMessageDraft（isClosed で止めている）と forgetMessageDrafts（消すだけ）の中から呼ぶ',
+      'pendingFiles.ts:storeDrafts': '書く手段だけ（人の番号を持たない）。呼ぶ関数のほうを、この検査で 1 つずつ見る',
+      'messageDrafts.ts:storeEntries': 'writeMessageDraftと、添付が変わった時の見張り（どちらも isClosed で止めている）、forgetMessageDrafts（消すだけ）の中から呼ぶ',
       'emojiMemory.ts:write': 'noteEmojiUsed・writeEmojiTone（どちらも canWrite の isClosed で止めている）の中からだけ呼ぶ',
       'lastPlace.ts:forgetWorkspace': '最後に開いていた場所。書いた中身ではないので、ログアウトでは消さない（tabMemory.ts の NOT_USER_KEY_KINDS「last-place」）',
       'lastPlace.ts:rememberPlace': '同じく、最後に開いていた場所',
@@ -354,7 +355,8 @@ describe('ブラウザに覚えるものは、ログアウトで消す一覧に�
       const starts = [...text.matchAll(/function (\w+)\(/g)]
       starts.forEach((start, i) => {
         const body = text.slice(start.index, starts[i + 1]?.index ?? text.length)
-        if (!/(?:session|local)Storage\.setItem\(/.test(body)) {
+        // storeDrafts（書きかけの覚えを書く、ただ 1 つの所）を呼ぶ関数も、書く関数として見る。
+        if (!/(?:session|local)Storage\.setItem\(|storeDrafts\(/.test(body)) {
           return
         }
         const name = `${file}:${start[1]}`
@@ -2209,7 +2211,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'channels/MembersDialog.tsx': 1,
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
-    'messages/MessagePane.tsx': 14, // 編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
+    'messages/MessagePane.tsx': 17, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
     'messages/ReactionBar.tsx': 1, // 「このチャンネルに入っていません」（頼んでいない。決 13 の④）
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,

@@ -829,7 +829,7 @@ describe('削除されたチャンネル（F-33・C-05・場面 13・14）', () 
 })
 
 describe('入っていないパブリックに送って断られた（F-22・C-05・場面 15）', () => {
-  it('「このチャンネルに入っていません。送れませんでした。」が出て「参加する」に変わる。参加し直すと、送ろうとした文が入力欄に残っている', async () => {
+  it('「このチャンネルに入っていません。送れませんでした。」が出て「参加する」に変わる。参加し直すと、送ろうとした文を入力欄に戻せる', async () => {
     const user = userEvent.setup()
     // 古い画面：一覧では入っている。送ると断られ、そのあとの読み直しでは入っていない。
     const world = makeWorld([general(), random()])
@@ -851,6 +851,8 @@ describe('入っていないパブリックに送って断られた（F-22・C-0
 
     await user.click(join)
     const box = (await messageBox()) as HTMLTextAreaElement
+    expect(box.value).toBe('')
+    await user.click(screen.getByRole('button', { name: '入力欄に戻す' }))
     expect(box.value).toBe('こんにちは')
     expect(server.count(JOIN(8))).toBe(1)
   })
@@ -1404,11 +1406,14 @@ describe('止まったまま・出たままにしない（レビューで足し�
     await screen.findByText(NOT_JOINED_ALERT)
 
     await user.click(await screen.findByRole('button', { name: '参加する' }))
-    expect(((await messageBox()) as HTMLTextAreaElement).value).toBe('こんにちは')
+    await messageBox()
     await waitFor(() => expect(screen.queryByText(NOT_JOINED_ALERT)).not.toBeInTheDocument())
 
     cleanup()
     renderApp('/w/3/c/8')
+    await messageBox()
+    expect(screen.queryByText(NOT_JOINED_ALERT)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '入力欄に戻す' }))
     expect(((await messageBox()) as HTMLTextAreaElement).value).toBe('こんにちは')
     expect(screen.queryByText(NOT_JOINED_ALERT)).not.toBeInTheDocument()
   })

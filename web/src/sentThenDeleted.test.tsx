@@ -5,7 +5,8 @@ import { leftoverText } from './lib/channelNotices.ts'
 import { readMessageDraft, writeMessageDraft } from './lib/messageDrafts.ts'
 import { reopenUser } from './lib/tabGuard.ts'
 import { announceLogout, receiveLogout } from './lib/tabMemory.ts'
-import { DM_PARTNER_GONE_MESSAGE, isInFlight, resetOutboxInFlight } from './messages/outbox.ts'
+import { isInFlight, resetOutboxInFlight } from './messages/outbox.ts'
+import { DM_PARTNER_GONE_MESSAGE } from './lib/sendReasons.ts'
 import { connect, push, type Handler } from './test/editWorld.tsx'
 import { browserPush, json, renderApp } from './test/helpers.tsx'
 import { makeJumpWorld, waitMainRow } from './test/jumpWorld.tsx'
@@ -335,7 +336,7 @@ describe('L-100 で直した', () => {
     expect(readMessageDraft(1, { conversationId: 7, parentId: PARENT }).pending).toBeNull()
   })
 
-  it('別の会話にいる間に、返信も親も消えて「消されている」と返る：戻っても、知らせの枠も「送れませんでした」も出さない：/R18', async () => {
+  it('別の会話にいる間に、返信も親も消えて「消されている」と返る：戻っても、知らせの枠も「送れませんでした」も出さず、理由だけを出す：/R18', async () => {
     const s = await reach('S4', 't')
     s.w.deleteExt(1001)
     s.remove()
@@ -346,20 +347,21 @@ describe('L-100 で直した', () => {
     expect(screen.queryByText(TEXT)).toBeNull()
     expect(readonlyBoxWith(TEXT)).toBeUndefined()
     expect(screen.queryByText(/送れませんでした/)).toBeNull()
-    // 入力欄がないので、理由も出さない（列には「このメッセージは削除されました。」が出ている）。
-    expect(screen.queryByText(REASON)).toBeNull()
+    // 入力欄がなくても、文がどうなったかは「閉じる」つきで出す（L-204 の K16）。
+    expect(screen.getAllByText(REASON)).toHaveLength(1)
   })
 
-  it('理由は、次の文を打つと消え、新しい合言葉でふつうに送れる：/R7', async () => {
+  it('理由は、次の文を打っても残り、送ると消える。新しい合言葉でふつうに送れる：/R7', async () => {
     const s = await reach('S2', 'm')
     s.remove()
     await resend(s, 'm')
     await s.answer('E4')
     expect(await screen.findByText(REASON)).toBeInTheDocument()
     fireEvent.change(await findMainBox(), { target: { value: '次の文' } })
-    expect(screen.queryByText(REASON)).toBeNull()
+    expect(screen.getByText(REASON)).toBeInTheDocument()
     await s.user.click(screen.getByRole('button', { name: '送信' }))
     await waitFor(() => expect(s.tries()).toBe(3))
+    expect(screen.queryByText(REASON)).toBeNull()
     const keys = s.w.posts().map((p) => p.client_key)
     expect(keys[2]).not.toBe(keys[0])
   })
@@ -735,7 +737,8 @@ describe('レビューで直した', () => {
     await browserPush('/w/3/c/7')
     await settle()
     await browserPush('/w/3/c/20')
-    expect(await findMainBox()).toHaveValue('次郎へ')
+    expect(await findMainBox()).toHaveValue('')
+    expect(screen.getByText('次郎へ')).toBeInTheDocument()
     expect(screen.getByText(DM_PARTNER_GONE_MESSAGE)).toBeInTheDocument()
   })
 
@@ -746,7 +749,8 @@ describe('レビューで直した', () => {
     fireEvent.change(await findMainBox(), { target: { value: '次郎へ' } })
     await userEvent.setup().click(screen.getByRole('button', { name: '送信' }))
     await settle(400)
-    expect(await findMainBox()).toHaveValue('次郎へ')
+    expect(screen.getByText('次郎へ')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '入力欄に戻す' })).toBeInTheDocument()
     expect(screen.queryByText(DM_PARTNER_GONE_MESSAGE)).toBeNull()
   })
 

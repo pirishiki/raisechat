@@ -1,11 +1,11 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, loggedIn, renderApp, stubServer, type Handlers } from './test/helpers.tsx'
 
 // PR 前のレビューで見つかった形のテスト（かたまり 3：メッセージを送る）。
 //
-// かたまり 4 で、送っている間の作りが変わった（入力欄は書き換えられず、送った文は薄いメッセージに移る）ので、
+// かたまり 4 で、送っている間の作りが変わった（送った文は薄いメッセージに移り、入力欄には残らない）ので、
 // 「返事を待つ間に会話を移って戻り、文を書き換えた」場面のテスト 2 つは、意味がなくなった。
 // 同じ場面（返事を待つ間に移って戻る・返事が届く）は messages.outbox.test.tsx の
 // 「送っている間に、別の会話へ移って戻る」で、新しい決まりに合わせて確かめている。
@@ -59,9 +59,9 @@ describe('送られた内容を、サーバーが読めなかったとき', () =
     await user.type(box, 'こんにちは')
     await user.click(screen.getByRole('button', { name: '送信' }))
 
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした。送られた内容に、読めない文字が入っています')
-    // 直さないと送れない断りなので、文は入力欄に戻る。
-    await waitFor(() => expect(box).toHaveValue('こんにちは'))
+    expect(box).toHaveValue('こんにちは')
   })
 
   it('413 のときは、データが大きすぎることを出す。文は残る', async () => {
@@ -73,8 +73,8 @@ describe('送られた内容を、サーバーが読めなかったとき', () =
     await user.type(box, 'こんにちは')
     await user.click(screen.getByRole('button', { name: '送信' }))
 
+    await user.click(await screen.findByRole('button', { name: '入力欄に戻す' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('メッセージのデータが大きすぎます。絵文字や記号を減らしてください')
-    // 直さないと送れない断りなので、文は入力欄に戻る。
-    await waitFor(() => expect(box).toHaveValue('こんにちは'))
+    expect(box).toHaveValue('こんにちは')
   })
 })

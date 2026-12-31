@@ -34,6 +34,14 @@ export function focusNoScroll(el: HTMLElement | null | undefined): void {
   }
 }
 
+// 会話の枠の外の要素（入力欄の下の文など）を、全部見える所まで、すぐ動かす。もう全部見えていれば動かない。
+// 会話の枠は動かさない（枠の中の要素には使わない。上の focusAndReveal を使う）。scrollIntoView のない環境（テストの道具）では何もしない。
+export function showWhole(el: HTMLElement | null): void {
+  if (el !== null && frameOf(el) === null && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'nearest' })
+  }
+}
+
 // whole：el を含む、まとめて見せたい物（確かめの枠など）。省くと el だけを見せる。
 export function focusAndReveal(el: HTMLElement | null | undefined, whole?: HTMLElement | null): void {
   if (el === null || el === undefined) {

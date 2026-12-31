@@ -81,18 +81,18 @@ import {
 //                     | 親が 0 件で消されていた         | 親の場所に「このメッセージは削除されました。」。入力欄なし。知らせの枠なし。フォーカス＝見出し | DEL-10
 //                     | 狭                             | 会話の列は出ない。列だけ                                               | NAR-1, NAR-3
 // 返信を送る          | 広・入                         | POST に parent_id。本流には出ない。親の「返信 〇〇 件」「最後の返信」が（知らせで）変わる | SND-1, SND-3, SND-4
-//                     | 返事を待つ間                    | 薄い「送信中のメッセージ」「送っています…」。入力欄は空・書き換え不可・「送信」不可 | SND-2
+//                     | 返事を待つ間                    | 薄い「送信中のメッセージ」「送っています…」。入力欄は空になり、次の文を書ける（L-204） | SND-2
 //                     | 2 回押し                        | 送るのは 1 回                                                          | SND-5
 //                     | 空・空白だけ・Enter・Shift+Enter| 送れない／送る／改行                                                   | SND-6
-//                     | 4,001 文字                      | 理由を出し、文は入力欄に戻る                                           | SND-7
+//                     | 4,001 文字                      | 薄いメッセージに残り理由が出る                                         | SND-7
 //                     | 本流の書きかけがある            | 混ざらない（本流の入力欄は変わらない）                                  | SND-8
 //                     | 通信が切れている・500           | 「送れませんでした」「もう一度送る」「取り消す」・入力欄の下の知らせ     | SND-9
 //                     | 返事が来ない（20 秒）           | 同上                                                                   | SND-10
 //                     | 「もう一度送る」2 回押し        | 同じ合言葉・同じ返信先。送るのは 1 回                                   | SND-11
 //                     | 「取り消す」                    | 薄いメッセージが消える。文は戻らない。次は別の合言葉                     | SND-12
-//                     | 直さないと送れない断り（422・合言葉違い）| 文が入力欄に戻り理由が出る。別の合言葉で送り直せる                  | SND-13
+//                     | 直さないと送れない断り（422・合言葉違い）| 薄いメッセージに残り理由が出る。「入力欄に戻す」のあと、別の合言葉で送り直せる                  | SND-13
 //                     | 親が消えた（0 件）・親がない     | 入力欄が消え「削除されました。」か「見つかりません。」。書いた文は知らせの枠に | REJ-1, REJ-2, REJ-3
-//                     | 返信を親にした（422）           | 薄いメッセージは残らず、文は入力欄へ                                    | REJ-4
+//                     | 返信を親にした（422）           | 薄いメッセージに残り、「入力欄に戻す」で戻せる                              | REJ-4
 //                     | 親が「削除されました」（返信あり）| 送れる                                                                | DEL-7
 // 返信を直す・消す     | 自分／他人／オーナー            | 操作の出る人は本流と同じ                                               | RE-1
 //                     | 保存・キャンセル・Esc            | 「（編集済み）」。親の数は変わらない。フォーカスは「編集」               | RE-2, RE-3
@@ -123,6 +123,10 @@ const POST_KEY = 'POST /api/workspaces/3/conversations/7/messages'
 const REPLIES_2 = 'GET /api/workspaces/3/conversations/7/messages/2/replies'
 const KEY_FORMAT = /^[A-Za-z0-9_-]{16,64}$/
 const BUSY_EDIT = '編集中の文があります。保存するかキャンセルしてから、ほかのメッセージを直してください。'
+
+// 断られた返信を、「入力欄に戻す」で戻す（L-204）。
+const putBack = async (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(await within(threadColumn()).findByRole('button', { name: '入力欄に戻す' }))
 
 let scrollIntoView = vi.fn()
 
@@ -611,7 +615,7 @@ describe('SND：返信を送る', () => {
     expect(first?.parent_id).toBe(2)
   })
 
-  it('SND-2 返事を待つ間：スレッドの列の中に薄い「送信中のメッセージ」と「送っています…」。入力欄は空で書き換えられず、「送信」は押せない。本流には薄いメッセージは出ない', async () => {
+  it('SND-2 返事を待つ間：スレッドの列の中に薄い「送信中のメッセージ」と「送っています…」。入力欄は空になり、続きを書ける（空の間は「送信」を押せない）。本流には薄いメッセージは出ない', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     const g = gate()
@@ -623,7 +627,7 @@ describe('SND：返信を送る', () => {
     expect(within(thin).getByText('ゆっくり')).toBeInTheDocument()
     expect(within(thin).getByRole('status')).toHaveTextContent(T.SENDING)
     expect(box).toHaveValue('')
-    expect(box).toHaveAttribute('readonly')
+    expect(box).not.toHaveAttribute('readonly')
     expect(replySendButton()).toBeDisabled()
     expect(screen.getAllByRole('listitem', { name: THIN_NAME })).toHaveLength(1)
     g.open()
@@ -710,7 +714,7 @@ describe('SND：返信を送る', () => {
     expect(w.posts()[0]?.body).toBe('1 行目\n2 行目')
   })
 
-  it('SND-7 4,001 文字：入力欄の下に「メッセージは 4,000 文字までにしてください」。文は入力欄に戻り、薄いメッセージは残らない', async () => {
+  it('SND-7 4,001 文字：薄いメッセージの下に「メッセージは 4,000 文字までにしてください」。「入力欄に戻す」で戻せる', async () => {
     const user = userEvent.setup()
     await open({ messages: trange(1, 3) })
     await openOf(user)
@@ -720,7 +724,9 @@ describe('SND：返信を送る', () => {
     await user.click(replySendButton())
 
     expect(await within(threadColumn()).findByText('メッセージは 4,000 文字までにしてください')).toBeInTheDocument()
-    await waitFor(() => expect(box).toHaveValue(long))
+    expect(box).toHaveValue('')
+    await putBack(user)
+    expect(box).toHaveValue(long)
     expect(queryThinInThread()).toBeNull()
     expect(box).not.toHaveAttribute('readonly')
   })
@@ -743,7 +749,7 @@ describe('SND：返信を送る', () => {
   it.each<[string, ReturnType<typeof makeThreadWorld>['overrides'][string]]>([
     ['届かない（fetch が失敗）', networkDown],
     ['サーバーの中の失敗（500）', server500],
-  ])('SND-9 %s → 薄いメッセージが残り、「送れませんでした」「もう一度送る」「取り消す」と、入力欄の下の知らせ。入力欄は書き換えられない', async (_name, failure) => {
+  ])('SND-9 %s → 薄いメッセージが残り、「送れませんでした」「もう一度送る」「取り消す」と、入力欄の下の知らせ。入力欄には次の文を書ける', async (_name, failure) => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     w.on(POST_KEY, failure)
@@ -757,7 +763,7 @@ describe('SND：返信を送る', () => {
     expect(within(thin).getByRole('alert')).toHaveTextContent(T.FAILED)
     expect(within(thin).getByRole('button', { name: 'もう一度送る' })).toBeInTheDocument()
     expect(within(thin).getByRole('button', { name: '取り消す' })).toBeInTheDocument()
-    expect(box).toHaveAttribute('readonly')
+    expect(box).not.toHaveAttribute('readonly')
     expect(box).toHaveValue('')
     expect(within(col).getByText(T.FAILED_NOTICE).closest('[role="status"]')).not.toBeNull()
   })
@@ -844,7 +850,7 @@ describe('SND：返信を送る', () => {
       'メッセージは 4,000 文字までにしてください',
     ],
     ['409 client_key_mismatch（合言葉が合わない）', () => json(409, { code: 'client_key_mismatch', message: '合言葉が合いません' }), T.MISMATCH],
-  ])('SND-13 直さないと送れない断り：%s → 薄いメッセージが消え、文が入力欄に戻って理由が出る。別の合言葉で送り直せる', async (_name, rejection, reason) => {
+  ])('SND-13 直さないと送れない断り：%s → 薄いメッセージに残る。「入力欄に戻す」で戻すと理由も出る。別の合言葉で送れる', async (_name, rejection, reason) => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     let n = 0
@@ -852,8 +858,9 @@ describe('SND：返信を送る', () => {
     await openOf(user)
     const box = await sendReply(user, 'なおす前の文')
 
+    await putBack(user)
     expect(await within(threadColumn()).findByText(reason)).toBeInTheDocument()
-    await waitFor(() => expect(box).toHaveValue('なおす前の文'))
+    expect(box).toHaveValue('なおす前の文')
     expect(queryThinInThread()).toBeNull()
     expect(within(threadColumn()).queryByRole('button', { name: 'もう一度送る' })).not.toBeInTheDocument()
     expect(box).not.toHaveAttribute('readonly')
@@ -920,7 +927,7 @@ describe('REJ：親が見つからない・消えた・返信だった（F-14「
     expect(screen.getByRole('button', { name: '閉じる' })).toBeInTheDocument()
   })
 
-  it('REJ-4 送ったとき parent_is_reply で断られる（画面を通さない返信）：薄いメッセージは残らず、文は入力欄に戻る。列は壊れない', async () => {
+  it('REJ-4 送ったとき parent_is_reply で断られる（画面を通さない返信）：薄いメッセージに残り、入力欄に戻せる。列は壊れない', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     let n = 0
@@ -928,7 +935,8 @@ describe('REJ：親が見つからない・消えた・返信だった（F-14「
     await openOf(user)
     const box = await sendReply(user, '返信への返信')
 
-    await waitFor(() => expect(box).toHaveValue('返信への返信'))
+    await putBack(user)
+    expect(box).toHaveValue('返信への返信')
     expect(queryThinInThread()).toBeNull()
     expect(queryThreadColumn()).not.toBeNull()
   })

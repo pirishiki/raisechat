@@ -25,7 +25,7 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-describe('returnPendingToDraft：送った文を、書きかけに戻す（直さないと送れない断り）', () => {
+describe('returnPendingToDraft：断られた文を、「入力欄に戻す」で書きかけに戻す', () => {
   it('書きかけが空なら、書きかけが「送った文」になり、pending は null。戻したあとの書きかけを返す', () => {
     writeMessageDraft(1, 7, { body: '', pending: { body: '送った文', clientKey: KEY_A } })
 

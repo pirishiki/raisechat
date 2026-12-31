@@ -131,12 +131,12 @@ type Options = {
   onOpen?: () => void
   // 入力欄が、会話の一覧の中にあるか（編集の欄）。
   inList?: boolean
-  // 書き換えられない間（送っている途中など）は出さない。
+  // 書き換えられない間（編集の保存の返事を待つ間）と、@channel の確かめを出している間は出さない。
   disabled?: boolean
 }
 
 export type MentionSuggestControl = {
-  // 人が欄の文を変えたとき（onChange）に、文を書き換える前に呼ぶ。ほかの理由で文が替わった時（送れずに戻った文など）と分けるため。
+  // 人が欄の文を変えたとき（onChange）に、文を書き換える前に呼ぶ。ほかの理由で文が替わった時（「入力欄に戻す」で戻った文など）と分けるため。
   onType: () => void
   // 入力欄のキーを先に受ける。候補の操作に使ったら true（入力欄の Enter で送らない）。
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
@@ -196,7 +196,7 @@ export function useMentionSuggest({ inputRef, body, onInsert, people, loading = 
   }
 
   // カーソルの前の「@言葉」を読み直す。appeared は、打つ・カーソルを動かすのでなく、候補がひとりでに出るとき
-  // （入力欄に戻った・書き換えられるようになった・送れなかった文が欄に戻った）。
+  // （入力欄に戻った・書き換えられるようになった・「入力欄に戻す」で文が入った）。
   function readQuery(appeared = false) {
     const input = inputRef.current
     // ひとりでに出すのは、入力欄にいる時だけ（ほかの所を操作している間に、保存が失敗しても出さない）。

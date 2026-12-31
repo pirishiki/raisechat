@@ -1060,7 +1060,7 @@ export async function fire(ctx: Ctx, event: EventId): Promise<Probe> {
     }
     case 'E18': {
       if (state === 'S20') {
-        // 抜けたあとなので、サーバーは断る（入っていない人は書けない）。薄いメッセージを消し、文を入力欄に戻す（入力欄がないので、ここでは戻る先がない）。
+        // 抜けたあとなので、サーバーは断る（入っていない人は書けない）。文は薄いメッセージのまま残る（L-204）。
         // 本物のサーバーの断り（server の ErrNotJoined）：403 の not_joined「このチャンネルに入っていません」。
         w.when(
           /^POST \/api\/workspaces\/3\/conversations\/7\/messages$/,
