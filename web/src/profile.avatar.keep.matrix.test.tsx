@@ -1,8 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
-import { json, renderApp } from './test/helpers.tsx'
+import { currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
 import {
   T,
   chooseFile,
@@ -168,11 +167,15 @@ describe('表ア 見本と送り（保存していない時）', () => {
     }
   })
 
-  each('a2 選ぶ（画面が断る）', COLS, async ({ s, x, before }) => {
+  each('a2 選ぶ（画面が断る）', COLS, async ({ s, x, before, check }) => {
     await refuse()
     expect(look(s)).toEqual({ ...before, 選びました: false, 文: [T.TOO_LARGE, ...before.文] })
     if (before.送り中) {
       expect(x?.aborted).toBe(false)
+    }
+    if (check !== null) {
+      await check.reply(gone()) // 断っても、確かめは続いている
+      expect(look(s)).toMatchObject({ 画像: '元', 文: [T.TOO_LARGE, T.UNAVAILABLE] })
     }
   })
 
@@ -222,6 +225,15 @@ describe('表ア 見本と送り（保存していない時）', () => {
     expect(has(T.SAVED)).toBe(true)
   })
 
+  each('a6 保存する → 500 → 遅れた確かめの「ない」：使う', inPhase('確かめ待ち', '失敗・確かめ待ち'), async ({ s, check, failed }) => {
+    s.w.on('POST /api/me/profile', () => json(500, { code: 'internal', message: 'x' }))
+    press(saveButton())
+    await tick()
+    expect(has(T.SAVE_SERVER)).toBe(true)
+    await check?.reply(gone())
+    expect(look(s)).toEqual({ 画像: '元', 送り中: false, 選びました: false, 文: [T.UNAVAILABLE], もう一度: failed, 消して: [] })
+  })
+
   each('a7 移る →「移る」', COLS, async ({ s, x, before, pid, sending }) => {
     press(screen.getByRole('link', { name: '戻る' }))
     if (before.画像 !== '元' || sending) {
@@ -253,8 +265,11 @@ describe('表ア 見本と送り（保存していない時）', () => {
   })
 
   each('a9 閉じる・読み込み直す', COLS, async ({ s, pid }) => {
+    const sent = vi.spyOn(globalThis, 'fetch')
     await hide(false)
     expect(s.uploadDeletes).toEqual(pid === 0 ? [] : [pid])
+    // ページが消えても送る形（ふつうの形だと、閉じた時に取りやめになって届かない）。
+    expect(sent.mock.calls.filter(([url]) => String(url).endsWith('/delete')).map(([, init]) => init?.keepalive)).toEqual(pid === 0 ? [] : [true])
   })
 
   each('a10 しまわれる → 戻る', COLS, async ({ s, before, pid, check }) => {
@@ -266,6 +281,18 @@ describe('表ア 見本と送り（保存していない時）', () => {
       await tick()
       expect(s.saves).toEqual([{ avatar: { upload_id: pid } }])
     }
+  })
+
+  each('a10 しまわれる → 戻る（送りが続いていれば、返事を使う）', inPhase('送り中'), async ({ s, x, before, pid }) => {
+    await hide(true)
+    const bid = s.finishUpload(x as FakeXHR)
+    await tick()
+    expect(look(s)).toEqual({ ...before, 画像: bid, 送り中: false, 選びました: true, 消して: pid === 0 ? [] : [pid] })
+  })
+  each('a10 しまわれる → 戻る（送りが切れていれば、「届かない」）', inPhase('送り中'), async ({ s, x, before }) => {
+    await hide(true)
+    await act(async () => (x?.emit('error'), settle(30)))
+    expect(look(s)).toEqual({ ...before, 送り中: false, 文: [T.UP_NETWORK], もう一度: true })
   })
 
   each('a12 返事：201', inPhase('送り中'), async ({ s, x, before, pid }) => {
@@ -329,7 +356,7 @@ describe('表ア 見本と送り（保存していない時）', () => {
   })
 
   each('a19 ほかのタブが画像を替えた知らせ', COLS, async ({ s, before }) => {
-    s.changeExt(1, { avatar_url: '/api/users/1/avatar?v=2' })
+    s.changeExt(1, { avatar_url: '/api/users/1/avatar?v=2', status_text: '会議中' })
     await connect()
     push({ type: 'profile', user_id: 1 })
     await tick()
@@ -338,6 +365,7 @@ describe('表ア 見本と送り（保存していない時）', () => {
     if (before.画像 === '元') {
       expect(sampleImg()?.getAttribute('src')).toContain('v=2')
     }
+    expect(within(section()).getByLabelText('ステータスの文')).toHaveValue('会議中') // 読み直しは起きている
   })
 
   each('a20 見本の絵を読めない', COLS.filter((c) => c.base !== '外す下書き'), async ({ s, pid, sending }) => {
@@ -347,7 +375,29 @@ describe('表ア 見本と送り（保存していない時）', () => {
       press(saveButton()) // 番号は残っているので、保存できる
       await tick()
       expect(s.saves).toEqual([{ avatar: { upload_id: pid } }])
+    } else if (pid !== 0) {
+      await hide(false) // 送っている途中も、番号は残っている
+      expect(s.uploadDeletes).toEqual([pid])
     }
+  })
+
+  each('a21 捨てた送りの返事が、あとから着く：使わない', COLS, async ({ s, before, sending }) => {
+    const old = sending ? (s.xhrs().at(-1) as FakeXHR) : await pick(s, imageFile('old.png', 'image/png'))
+    press(pickButton()) // 「アップロードをやめる」
+    await tick()
+    const stopped = look(s)
+    expect(stopped.画像).toBe(before.画像)
+    s.finishUpload(old)
+    await tick()
+    expect(look(s)).toEqual(stopped)
+    // 選び直しで捨てた時も同じ。
+    const next = await pick(s, imageFile('next.png', 'image/png'))
+    await pick(s, imageFile('last.png', 'image/png'))
+    const replaced = look(s)
+    s.finishUpload(next)
+    await tick()
+    expect(look(s)).toEqual(replaced)
+    expect(replaced).toMatchObject({ 画像: before.画像, 送り中: true, 消して: [] })
   })
 
   each('a22 前の確かめの返事が、次を送っている間・次ができたあとに着く', checking, async ({ s, check, pid }) => {
@@ -359,6 +409,22 @@ describe('表ア 見本と送り（保存していない時）', () => {
     const cid = s.finishUpload(x)
     await tick()
     expect(look(s)).toEqual({ 画像: cid, 送り中: false, 選びました: true, 文: [], もう一度: false, 消して: [pid] })
+  })
+
+  // 指摘：見本の写しは描き直しのあとで変わるので、番号で見ないと、使える画像に「使えなくなりました」と出て、番号も忘れる。
+  each('a22 前の確かめの「ない」が、次の成功と続けて着く（描き直しをはさまない）', checking, async ({ s, check, pid }) => {
+    const x = await pick(s, imageFile('c.png', 'image/png'))
+    let cid = 0
+    await act(async () => {
+      cid = s.finishUpload(x)
+      for (const w of check?.waiting.splice(0) ?? []) {
+        w(gone())
+      }
+      await settle(30)
+    })
+    expect(look(s)).toEqual({ 画像: cid, 送り中: false, 選びました: true, 文: [], もう一度: false, 消して: [pid] })
+    await hide(false)
+    expect(s.uploadDeletes).toEqual([pid, cid]) // 番号も覚えている
   })
 
   it('画像のない人が P を外す：元のまま（変えた欄なし）に戻り、P を消すよう頼む', async () => {
@@ -387,8 +453,8 @@ const saveAlert = () => section().querySelector('p.alert-box')?.textContent ?? n
 
 // 保存を頼んで、返事を待っている所まで進める。send：P＝画像を送る、name＝名前だけ、remove＝外す。
 // then：待つ間に、開いていた窓から選んだ B（送り中・できた）。
-async function saving(send: 'P' | 'name' | 'remove', b: 'なし' | '送り中' | 'できた', prepare?: (s: World) => Promise<void>) {
-  const s = makeProfileWorld({ me: withAvatar() })
+async function saving(send: 'P' | 'name' | 'remove', b: 'なし' | '送り中' | 'できた', prepare?: (s: World) => Promise<void>, me = withAvatar()) {
+  const s = makeProfileWorld({ me })
   renderApp('/me')
   await waitLoaded()
   let pid = 0
@@ -419,6 +485,12 @@ const saved = (over: Parameters<typeof profile>[3] = {}, name = NAME) =>
   json(200, profile(1, 'taro', name, { avatar_url: '/api/users/1/avatar?v=2', version: 2, ...over }))
 const refused409 = () => json(409, { code: 'avatar_upload_unavailable', message: T.UNAVAILABLE })
 const failed500 = () => json(500, { code: 'internal', message: 'x' })
+// 保存の返事を待っている間に、画面が消える（ログイン切れ。アプリの中の移動は、保存が終わるまで待つので、ここには来ない）。
+async function vanish(o: { s: World }) {
+  o.s.w.me = null
+  await returnToTab()
+  await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+}
 
 describe('表イ 「消して」を頼む・頼まない', () => {
   it('b1/v5 P を保存中に B ができた：P は頼まない（保存と先着の争いにしない）', async () => {
@@ -493,6 +565,49 @@ describe('表イ 「消して」を頼む・頼まない', () => {
       expect(o.s.uploadDeletes).toEqual([o.bid])
     }
   })
+  // 保存をあきらめたあと（500）。v10＝覚えている番号なし、v11＝送った P のまま、v12＝あとから選んだ B。
+  const after = [
+    ['v10 番号なし', 'なし'],
+    ['v11 送った P', 'P'],
+    ['v12 ちがう番号 B', 'B'],
+  ] as const
+  const giveUp = async (now: (typeof after)[number][1]) => {
+    const o = await saving(now === 'なし' ? 'name' : 'P', now === 'B' ? 'できた' : 'なし')
+    await o.answer.reply(failed500())
+    return { o, want: now === 'なし' ? [] : [now === 'P' ? o.pid : o.bid] }
+  }
+  it.each(after)('保存をあきらめたあと b2 画像を外す／%s', async (_name, now) => {
+    const { o, want } = await giveUp(now)
+    press(removeImageButton())
+    await tick()
+    expect(o.s.uploadDeletes).toEqual(want)
+  })
+  it.each(after)('保存をあきらめたあと b3 画面が消える／%s', async (_name, now) => {
+    const { o, want } = await giveUp(now)
+    cleanup()
+    await act(() => settle(20))
+    expect(o.s.uploadDeletes).toEqual(want)
+  })
+  it.each(after)('保存をあきらめたあと b5 しまわれる → b4 本当に閉じる／%s', async (_name, now) => {
+    const { o, want } = await giveUp(now)
+    await hide(true)
+    expect(o.s.uploadDeletes).toEqual([])
+    await hide(false)
+    expect(o.s.uploadDeletes).toEqual(want)
+  })
+  it('b1/v10 番号なしで保存をあきらめたあとに B ができた：頼む物はない', async () => {
+    const { o } = await giveUp('なし')
+    o.s.finishUpload(await pick(o.s))
+    await tick()
+    expect(o.s.uploadDeletes).toEqual([])
+  })
+  it('b5/v5 P を保存中にしまわれて戻る → 500 → 閉じる：番号は覚えたままなので、頼む', async () => {
+    const o = await saving('P', 'なし')
+    await hide(true)
+    await o.answer.reply(failed500())
+    await hide(false)
+    expect(o.s.uploadDeletes).toEqual([o.pid])
+  })
   it('b3・b4・b5/v11 保存をあきらめたあと：しまわれるだけなら頼まず、閉じれば頼む', async () => {
     const o = await saving('P', 'なし')
     await o.answer.reply(failed500())
@@ -561,6 +676,25 @@ describe('表ク 保存の返事', () => {
       await o.answer.reply(refused409())
       expect(look(o.s)).toEqual({ 画像: '元', 送り中: false, 選びました: false, 文: [T.UNAVAILABLE], もう一度: true, 消して: [] })
     })
+    it('g2 失敗の文を閉じてあった：「使えなくなりました」と一緒に「もう一度」もまた出る', async () => {
+      const o = await saving('P', 'なし', async (s) => {
+        await withFailure(s)
+        press(within(section()).getByRole('button', { name: '閉じる' }))
+        await tick()
+        expect(retryButton()).toBeNull()
+      })
+      await o.answer.reply(refused409())
+      expect(look(o.s)).toMatchObject({ 画像: '元', 文: [T.UNAVAILABLE], もう一度: true })
+    })
+    it('g4 もう B・元の画像がない人：断られたあとに B を外すと、変えた欄がなくなり、T1 は短い形', async () => {
+      const o = await saving('P', 'できた', undefined, profile(1, 'taro', NAME))
+      await o.answer.reply(refused409())
+      expect(saveAlert()).toBe(OLD_LONG)
+      press(removeImageButton())
+      await tick()
+      expect(o.s.uploadDeletes).toEqual([o.bid])
+      expect(saveAlert()).toBe(SHORT.OLD)
+    })
     it('g3 B を送り中：見本・番号・フォーカスに触らず T1。B が失敗し、P が「ない」と分かれば、T1 は短い形', async () => {
       const o = await saving('P', '送り中')
       act(() => nameBox().focus())
@@ -574,7 +708,7 @@ describe('表ク 保存の返事', () => {
       expect(look(o.s)).toMatchObject({ 画像: '元', 文: [T.UNAVAILABLE], もう一度: true })
       expect(saveAlert()).toBe(SHORT.OLD)
     })
-    it('g4 もう B：B の見本・番号・「選びました」に触らず T1。もう一度の保存で B。外せば T1 は短い形', async () => {
+    it('g4 もう B：B の見本・番号・「選びました」に触らず T1。もう一度の保存で B', async () => {
       const o = await saving('P', 'できた')
       await o.answer.reply(refused409())
       expect(look(o.s)).toEqual({ 画像: o.bid, 送り中: false, 選びました: true, 文: [], もう一度: false, 消して: [] })
@@ -613,10 +747,10 @@ describe('表ク 保存の返事', () => {
     ['h5 500', failed500, T.SAVE_SERVER],
   ] as const
   describe.each(answers)('%s', (_name, reply, text) => {
-    it('g1 P・g2 失敗の文あり：見本と番号は残り、もう一度押せる', async () => {
-      const o = await saving('P', 'なし', withFailure)
+    it.each([false, true])('g1 P・g2 失敗の文あり（文がある＝%s）：見本と番号は残り、もう一度押せる', async (failedBefore) => {
+      const o = await saving('P', 'なし', failedBefore ? withFailure : undefined)
       await o.answer.reply(reply())
-      expect(look(o.s)).toMatchObject({ 画像: o.pid, 文: [T.UP_SERVER], もう一度: true, 消して: [] })
+      expect(look(o.s)).toMatchObject({ 画像: o.pid, 文: failedBefore ? [T.UP_SERVER] : [], もう一度: failedBefore, 消して: [] })
       expect(has(text)).toBe(true)
       expect(saveButton()).toHaveAttribute('aria-disabled', 'false')
     })
@@ -667,12 +801,111 @@ describe('表ク 保存の返事', () => {
     expect(saveAlert()).toBe(long)
   })
 
-  it('g8 画面が消えた：離れたあとの枠に理由が出る', async () => {
-    const user = userEvent.setup()
+  it('h5/g1 実は保存できていて返事がない（500）：もう一度押せば「保存しました。」', async () => {
     const o = await saving('P', 'なし')
-    o.s.w.on('POST /api/logout', () => new Response(null, { status: 204 }))
-    await user.click(screen.getByRole('button', { name: 'ログアウト' }))
+    o.s.savedUploadId = o.pid
+    o.s.changeExt(1, { avatar_url: '/api/users/1/avatar?v=2' })
+    o.s.expireUpload(o.pid) // 保存で行は消えている
+    await o.answer.reply(failed500())
+    expect(has(T.SAVE_SERVER)).toBe(true)
+    delete o.s.w.overrides['POST /api/me/profile']
+    press(saveButton())
+    await tick()
+    expect(o.s.saves).toEqual([{ avatar: { upload_id: o.pid } }])
+    expect(has(T.SAVED)).toBe(true)
+    expect(look(o.s)).toMatchObject({ 画像: '元', 文: [], 消して: [] })
+  })
+  it('保存の失敗の文は、もう一度の保存を始めると消える', async () => {
+    const o = await saving('name', 'なし')
+    await o.answer.reply(failed500())
+    expect(saveAlert()).toBe(T.SAVE_SERVER)
+    press(saveButton())
+    await waitFor(() => expect(o.answer.waiting).toHaveLength(1))
+    expect(saveAlert()).toBeNull()
+  })
+  it('保存の失敗の文は、ほかのタブが同じ値を保存した知らせで変えた欄がなくなると、短い形になる', async () => {
+    const o = await saving('name', 'なし')
+    await o.answer.reply(failed500())
+    o.s.changeExt(1, { display_name: '新しい名前' })
+    await connect()
+    push({ type: 'profile', user_id: 1 })
+    await waitFor(() => expect(saveAlert()).toBe(SHORT.SERVER))
+  })
+  it('保存の失敗の文は、元の画像がない人が画像を外して変えた欄がなくなると、短い形になる', async () => {
+    const o = await saving('P', 'なし', undefined, profile(1, 'taro', NAME))
+    await o.answer.reply(failed500())
+    expect(saveAlert()).toBe(T.SAVE_SERVER)
+    press(removeImageButton())
+    await tick()
+    expect(saveAlert()).toBe(SHORT.SERVER)
+  })
+  it('「もう一度」のない断りの文は、元の値へ戻しても同じ文', async () => {
+    const REASON = '入力が正しくありません'
+    const o = await saving('name', 'なし')
+    await o.answer.reply(json(400, { code: 'bad_request', message: REASON }))
+    const text = saveAlert()
+    expect(text).not.toBeNull()
+    await change(NAME)
+    expect(saveAlert()).toBe(text)
+  })
+  it('返事と同時に画面が消える（描き直しの前）：保存できた P は頼まない', async () => {
+    const o = await saving('P', 'なし')
+    // 描き直しをはさまずに消すため、act の外で返し、返事を受けた直後に片づける。
+    for (const w of o.answer.waiting.splice(0)) {
+      w(saved())
+    }
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve()
+    }
+    cleanup()
+    await settle(30)
+    expect(o.s.uploadDeletes).toEqual([])
+  })
+
+  // 画面が消えたあとに着いた返事：ログイン切れなので、離れたあとの枠にも出さない（枠の決まりは awayNotice.matrix の「プロフィールの保存」）。
+  // 送った画像は、保存できたか分からない間に手放したので、頼まない（24 時間の片づけに任せる）。
+  it.each([
+    ['h2 409', refused409],
+    ['h3 400', fields],
+    ['h4 429', many],
+    ['h5 500', failed500],
+  ] as const)('g8 画面が消えた：P は頼まず、ログインの画面のまま／%s', async (_name, reply) => {
+    const o = await saving('P', 'なし')
+    await vanish(o)
+    await o.answer.reply(reply())
+    expect(o.s.uploadDeletes).toEqual([])
+    expect(currentLocation()).toMatch(/^\/login/)
+    expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
+  })
+  it('h1/g8 画面が消えたあとの 200：P は頼まず、枠にも何も出ない', async () => {
+    const o = await saving('P', 'なし')
+    await vanish(o)
     await o.answer.reply(saved())
     expect(o.s.uploadDeletes).toEqual([])
+    expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
+  })
+
+  // h6：ログインの期限切れ（401）。画面ごと替わるので、欄はタブに覚え、画像は頼むが 401（24 時間の片づけが消す）。
+  it.each([
+    ['g1 P', 'P', 'なし'],
+    ['g3 B を送り中', 'P', '送り中'],
+    ['g4 もう B', 'P', 'できた'],
+    ['g5 名前だけ', 'name', 'なし'],
+    ['g6 外す', 'remove', 'なし'],
+    ['g7 名前だけ・もう B', 'name', 'できた'],
+  ] as const)('h6 401／%s：ログインの画面へ。名前は覚え、画像は覚えない', async (_name, send, b) => {
+    const o = await saving(send, b)
+    o.s.w.me = null
+    await o.answer.reply(json(401, { code: 'unauthenticated', message: 'ログインしてください' }))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+    await tick()
+    const kept = Object.entries({ ...sessionStorage }).filter(([key]) => key.includes('profile')).map(([, value]) => String(value)).join()
+    expect(kept.includes('新しい名前')).toBe(send === 'name')
+    expect(kept).not.toContain('avatar')
+    if (b === '送り中') {
+      expect(o.x?.aborted).toBe(true)
+    }
+    // 見本に P が残っていれば、画面が消える時に 1 回だけ頼む（ログイン切れなので 401 で、24 時間の片づけが消す）。
+    expect(o.s.w.calls.filter((c) => c.path.endsWith(`/${o.pid}/delete`))).toHaveLength(send === 'P' && b !== 'できた' ? 1 : 0)
   })
 })

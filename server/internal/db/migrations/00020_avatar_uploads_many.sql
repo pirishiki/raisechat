@@ -11,7 +11,9 @@ DROP INDEX avatar_uploads_one_ready;
 -- +goose Down
 
 -- 先に表への書きこみを止める：サーバーが動いたまま戻すと、減らす文と索引を作る文の間に新しい行が入り、索引を作れない。
-LOCK TABLE avatar_uploads IN SHARE ROW EXCLUSIVE MODE;
+-- 保存は、行に鍵（FOR UPDATE）をかけてから消す。それも待たせる強さ（EXCLUSIVE）にする：弱いと、途中の保存と互いに待ち合って
+-- 止まる（deadlock）。読むだけの文（見本）は待たない。
+LOCK TABLE avatar_uploads IN EXCLUSIVE MODE;
 -- 1 人 1 つに減らす：番号のいちばん大きい（あとから選んだ）使える行だけを残す。消した行の名前は、トリガーが消す待ち行列に入れる。
 DELETE FROM avatar_uploads old
  WHERE old.ready

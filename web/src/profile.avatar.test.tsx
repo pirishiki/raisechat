@@ -140,6 +140,20 @@ describe('アバターを選ぶ（F-03「アバターを選ぶ」・S-08）', ()
     expect(pickButton()).toHaveAttribute('data-press', 'pick')
   })
 
+  it('[A03c] 「アップロードをやめる」のすぐあとの 2 回目は「画像を選ぶ」を動かさない（窓が開かない）', async () => {
+    const PLACE = { clientX: 30, clientY: 200 }
+    watchPresses()
+    const s = await openMe()
+    const x = await pick(s)
+    const opened = vi.spyOn(HTMLInputElement.prototype, 'click')
+    await pressOn(pickButton(), PLACE)
+    expect(x.aborted).toBe(true)
+    passTime(100)
+    await pressOn(pickButton(), PLACE)
+    expect(opened).not.toHaveBeenCalled()
+    expect(stoppedPresses().map((p) => p.why)).toEqual(['again'])
+  })
+
   it('[A04] 終わると、見本が新しい画像（保存前の見本の場所。&user= でなく ?user=自分の番号）に替わり、「画像を選びました。保存すると使われます。」が出る。「保存する」が押せる', async () => {
     const s = await openMe()
     const x = await pick(s)
@@ -293,7 +307,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
-    // xhr はやめる（サーバーは呼び出しが切られたのを見て、新しい画像を使わない。Q-230）。
+    // xhr はやめる（サーバーは呼び出しが切られたのを見て、新しい画像を使わない。機能定義書の F-03「保存していないアバター」）。
     expect(x!.aborted).toBe(true)
     clock.resume()
     expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()

@@ -521,6 +521,11 @@ export function ProfileSection({
       if (uploadRef.current !== null || savingRef.current || !sameAvatar(draftRef.current.avatar, prev)) {
         return
       }
+      // 次のアップロードの成功と、この返事が続けて着くと、見本の写し（draftRef）はまだ前の画像のまま（描き直しのあとで
+      // 変わる）。覚えている番号は、その場で変わるので、番号でも見る：見ないと、使える新しい画像の番号を忘れてしまう。
+      if (draftUploadIdRef.current !== prev.id) {
+        return
+      }
       draftUploadIdRef.current = null
       setPicked(false)
       setDraft((d) => (sameAvatar(d.avatar, prev) ? { ...d, avatar: { kind: 'keep' } } : d))
@@ -1017,7 +1022,10 @@ export function ProfileSection({
           focusInConfirmRef.current = true
         }}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) {
+          // ほかの窓・タブへ移った時も blur が来る（移り先は空）。その時は document.activeElement が確かめの中のままなので、
+          // 「中にいる」を保つ：その間に確かめが閉じた時、戻ってきた人のフォーカスを、行き場のないままにしない。
+          const host = e.currentTarget
+          if (!host.contains(e.relatedTarget) && !host.contains(document.activeElement)) {
             focusInConfirmRef.current = false
           }
         }}

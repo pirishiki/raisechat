@@ -1826,11 +1826,20 @@ func TestProfileCleanup24h(t *testing.T) {
 	old, fresh := e.person(t), e.person(t)
 	oldID, oldKey := e.insertUpload(t, old, true, "25 hours")
 	freshID, freshKey := e.insertUpload(t, fresh, true, "23 hours")
+	// 入れかけの行（置き場に入れたあと、サーバーが落ちた）も、24 時間で消える。
+	half := e.person(t)
+	_, halfKey := e.insertUpload(t, half, false, "25 hours")
+	if err := e.store.Put(context.Background(), halfKey, strings.NewReader("x"), 1, "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
 	if err := prfCleanup(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
 	if e.upRow(t, old.id).Found || !e.queued(t, oldKey) {
 		t.Errorf("24 時間たったものが消えていない・待ち行列に入っていない")
+	}
+	if e.upRow(t, half.id).Found || !e.queued(t, halfKey) {
+		t.Errorf("入れかけの行が消えていない・ファイルの名前が待ち行列に入っていない")
 	}
 	if row := e.upRow(t, fresh.id); !row.Found || row.ID != freshID || e.queued(t, freshKey) {
 		t.Errorf("まだ新しいものが消えた")

@@ -201,8 +201,9 @@ describe('表サ n1：確かめが出ている間', () => {
     await press(screen.getByRole('link', { name: '設定へ' })); stillAsking()
     await armed(); await press(goButton()); await quiet(o.b); expect(here()).toBe('/w/3/settings')
   })
-  it('m10/n1 もう一度「戻る」：確かめは 1 つのまま', async () => {
-    const o = await open(); await type('新'); await ask(o); await goBack(o); stillAsking()
+  it('m10/n1 もう一度「戻る」：確かめは 1 つのまま、行き先を替える', async () => {
+    const o = await open({}, true); await type('新'); await o.user.click(screen.getByRole('link', { name: '設定へ' })); await armed(); stillAsking()
+    await goBack(o); stillAsking(); await armed(); await press(goButton()); await quiet(o.b); left()
   })
   it('m11/n1 Esc：確かめの中なら閉じて残る。外なら何も起きない', async () => {
     const o = await open(); await type('新'); await ask(o)
@@ -211,7 +212,7 @@ describe('表サ n1：確かめが出ている間', () => {
   })
   it('m12/n1 「残る」：止めた移動を捨てる。変えた欄は残る', async () => {
     const o = await open(); await type('新'); await ask(o); await press(stayButton())
-    stayed(); expect(nameBox()).toHaveValue('新'); expect(document.activeElement).not.toBe(document.body)
+    stayed(); expect(nameBox()).toHaveValue('新'); expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'プロフィール' }))
   })
   it('m13/n1 「移る」：移る', async () => {
     const o = await open(); await type('新'); await ask(o); await press(goButton()); await quiet(o.b); left()
@@ -241,8 +242,26 @@ describe('表サ n1：確かめが出ている間', () => {
   it('m21/n1 ほかのタブが同じ名前を保存した：変えた欄がなくなり、閉じて残る', async () => {
     const o = await open(); await type('同じ名前'); await ask(o); await otherTab(o, { display_name: '同じ名前' }); stayed()
   })
+  it('m21/n1 ほかの欄の知らせ：変えた欄が残るので、確かめは出たまま', async () => {
+    const o = await open(); await type('新'); await ask(o); await otherTab(o, { status_text: '会議中' }); stillAsking(); expect(nameBox()).toHaveValue('新')
+  })
+  // 確かめの中にフォーカスを置いたまま、ほかの窓・タブへ移る：blur は来るが、フォーカスの場所（activeElement）は変わらない。
+  it('m21/n1 ほかのタブにいる間に、そこで同じ名前を保存した：閉じて残り、フォーカスは押したリンクへ', async () => {
+    const o = await open(); await type('同じ名前'); const link = screen.getByRole('link', { name: '戻る' }); await o.user.click(link); await armed(); stillAsking()
+    act(() => stayButton().focus()); act(() => void fireEvent.blur(stayButton(), { relatedTarget: null })); expect(document.activeElement).toBe(stayButton())
+    await otherTab(o, { display_name: '同じ名前' }); stayed(); expect(document.activeElement).toBe(link)
+  })
+  it('m21/n1 確かめの外へフォーカスを移してから閉じた：動かさない', async () => {
+    const o = await open(); await type('同じ名前'); await ask(o); act(() => stayButton().focus()); act(() => pickButton().focus())
+    await otherTab(o, { display_name: '同じ名前' }); stayed(); expect(document.activeElement).toBe(pickButton())
+  })
   it('m21/n1 「外す」の下書きで、ほかのタブが画像を外した：閉じて残る', async () => {
     const o = await open({ avatar_url: '/api/users/1/avatar?v=1' }); await press(removeImageButton()); await ask(o); await otherTab(o, { avatar_url: null }); stayed()
+  })
+  it('m17/n1 遅れた「ない」で閉じる：確かめの中のフォーカスは、押したリンクへ（s8）', async () => {
+    const o = await open(); const id = await finish(o, await pick(o.s)); const check = hold(o, checkOf(id)); await fail(o, await pick(o.s))
+    const link = screen.getByRole('link', { name: '戻る' }); await o.user.click(link); await armed(); stillAsking(); act(() => stayButton().focus())
+    await check.reply(gone()); stayed(); expect(notices()).toEqual([T.UNAVAILABLE]); expect(document.activeElement).toBe(link)
   })
   it('m22/n1 つなぎ直しの読み直し：m21 と同じ', async () => {
     const o = await open(); await connect(); await type('同じ名前'); await ask(o)
@@ -344,15 +363,27 @@ describe('表サ n2：保存の返事を待っている間', () => {
   ])('m19/n2 保存が %s：変えた欄があれば、確かめが出直す', async (_n, reply) => {
     const o = await open(); const save = await pending(o); await save.reply(reply()); await quiet(o.b); stillAsking()
   })
+  it('m19/n2 保存が 409（画像が使えない）：見本が元に戻って変えた欄がなくなり、残って「使えなくなりました」を見せる', async () => {
+    const o = await open(); await finish(o, await pick(o.s)); const save = hold(o, SAVE); await press(saveButton()); await goBack(o); stayed()
+    await save.reply(json(409, { code: 'avatar_upload_unavailable', message: T.UNAVAILABLE })); await quiet(o.b); stayed(); expect(notices()).toEqual([T.UNAVAILABLE])
+    await goBack(o); left([T.UNAVAILABLE])
+  })
   it('m19/n2 保存が 500 で、変えた欄がない：残って理由を見せる', async () => {
     const o = await open(); const save = await pending(o); await type(NAME); await save.reply(failed500()); await quiet(o.b); stayed(); expect(has('保存できませんでした。')).toBe(true)
   })
   // 20 秒で打ち切った時は「届かない」になる（api の決まり）。ここでは、その「届かない」のあとを見る。
   it('m20/n2 返事が届かない：失敗と同じ。あとから保存できていても、知らせで欄が直るだけで、移らない', async () => {
-    const o = await open(); await type('新しい名前'); o.s.w.on(SAVE, () => Promise.reject(new TypeError('Failed to fetch'))); await press(saveButton()); await goBack(o); stillAsking()
+    const o = await open(); await type('新しい名前'); let cut = () => {}
+    o.s.w.on(SAVE, () => new Promise<Response>((_ok, no) => { cut = () => no(new TypeError('Failed to fetch')) }))
+    await press(saveButton()); await goBack(o); stayed()
+    act(() => cut()); await quiet(o.b); stillAsking(); expect(has(T.SAVE_NETWORK)).toBe(true)
     await otherTab(o, { display_name: '新しい名前' }); stayed()
   })
-  it('m21・m22 の n2：ほかのタブの知らせでは移らず、返事で決まる', async () => {
+  it('m22/n2 つなぎ直しの読み直しでは移らず、返事で決まる', async () => {
+    const o = await open(); await connect(); const save = await pending(o); o.s.changeExt(1, { status_text: '会議中' }); await reconnect(); stayed()
+    await save.reply(json(200, profile(1, 'taro', '新しい名前', { status_text: '会議中', version: 9 }))); await quiet(o.b); left()
+  })
+  it('m21/n2 ほかのタブの知らせでは移らず、返事で決まる', async () => {
     const o = await open(); const save = await pending(o); await otherTab(o, { status_text: '会議中' }); stayed()
     await save.reply(json(200, profile(1, 'taro', '新しい名前', { status_text: '会議中', version: 9 }))); await quiet(o.b); left()
   })
@@ -397,15 +428,18 @@ describe('表サ n3：移っている途中', () => {
   it('m07/n3 「もう一度」：着いた時に確かめが出る', async () => {
     const o = await open(); await type('新'); await fail(o, await pick(o.s)); await go(o); await press(again()); await land(o); stillAsking()
   })
+  it('m08/n3 変えた欄がなければ「保存する」は押せない', async () => {
+    const o = await open(); await selfGo(o); const save = hold(o, SAVE); await press(saveButton()); expect(save.waiting).toHaveLength(0); await land(o); left()
+  })
   it('m08/n3 打って「保存する」：着いても返事を待ち、できたら移る', async () => {
     const o = await open(); await selfGo(o); await type('二回目'); const save = hold(o, SAVE); await press(saveButton()); await land(o); stayed()
     await save.reply(okName('二回目')); await quiet(o.b); left()
   })
-  it('m09/n3 別のリンク：止めない', async () => {
-    const o = await open(); await type('新'); await go(o); await press(screen.getByRole('link', { name: '戻る' })); await land(o); expect(here()).not.toBe(ME)
+  it('m09/n3 別のリンク：止めない。そのリンクの先へ移る', async () => {
+    const o = await open({}, true); await type('新'); await go(o); await press(screen.getByRole('link', { name: '設定へ' })); await land(o); expect(here()).toBe('/w/3/settings'); expect(asking()).toBe(0)
   })
   it('m10/n3 もう一度「戻る」：止めない', async () => {
-    const o = await open(); await selfGo(o); act(() => window.history.back()); await wait(); await land(o); expect(here()).not.toBe(ME)
+    const o = await open(); await selfGo(o); act(() => window.history.back()); await wait(); await land(o); expect(here()).not.toBe(ME); expect(asking()).toBe(0)
   })
   it('m11/n3 Esc：閉じたあと、着いた時に確かめがもう一度出る', async () => {
     const o = await open(); await type('新'); await go(o); act(() => stayButton().focus()); await o.user.keyboard('{Escape}'); await wait(); stayed(); await land(o); stillAsking()
@@ -422,8 +456,10 @@ describe('表サ n3：移っている途中', () => {
   })
   it('m15/n3 送りが成功：見本に入り、画面が消える時に「消して」と頼む', async () => {
     const o = await open(); const x = await pick(o.s); await go(o); const id = await finish(o, x); await land(o)
-    if (here() === ME) { await armed(); await press(goButton()); await quiet(o.b) }
     left(); expect(o.s.uploadDeletes).toEqual([id])
+  })
+  it('m03/n3 選んだ画像が失敗し、変えた欄がなくなる：頼んだ「戻る」が着いて移る。失敗は移った先の枠', async () => {
+    const o = await open(); await selfGo(o); const x = await pick(o.s); await fail(o, x); await land(o); left([T.UP_SERVER])
   })
   it('m16/n3 前から送っていた画像が失敗：移った先の枠に出る（Q-995）', async () => {
     const o = await open(); const x = await pick(o.s); await go(o); await fail(o, x); await land(o); left([T.UP_SERVER])
@@ -432,7 +468,10 @@ describe('表サ n3：移っている途中', () => {
     const o = await open(); const id = await finish(o, await pick(o.s)); const check = hold(o, checkOf(id)); const x = await pick(o.s); await go(o)
     await fail(o, x); await check.reply(gone()); await land(o); left([T.UNAVAILABLE])
   })
-  it('m21・m22 の n3：ほかのタブの知らせ：そのまま移る', async () => {
+  it('m22/n3 つなぎ直しの読み直し：そのまま移る', async () => {
+    const o = await open(); await connect(); await type('新'); await go(o); o.s.changeExt(1, { status_text: '会議中' }); await reconnect(); await land(o); left()
+  })
+  it('m21/n3 ほかのタブの知らせ：そのまま移る', async () => {
     const o = await open(); await type('新'); await go(o); await otherTab(o, { status_text: '会議中' }); await land(o); left()
   })
   it('m23/n3 ほかのタブでログアウト：ログインの画面へ', async () => {
@@ -440,6 +479,15 @@ describe('表サ n3：移っている途中', () => {
   })
   it('m24/n3 ワークスペースから外された：止めない', async () => {
     const o = await open(); await type('新'); await go(o); await kicked(o); await land(o); expect(here()).not.toBe(ME)
+  })
+  it('m25/n3 自分で移り始めて移れなかった（変えた欄なし）：この画面に残り、確かめは出ない。もう一度「戻る」で移る', async () => {
+    const o = await open(); const nav = window.navigation as unknown as { traverseTo: (k: string) => unknown }
+    const real = nav.traverseTo.bind(window.navigation)
+    let refused = () => {}
+    const save = await pending(o)
+    nav.traverseTo = () => { const f = new Promise((_r, no) => { refused = () => no(new DOMException('x', 'AbortError')) }); f.catch(() => {}); return { committed: f, finished: f } }
+    await save.reply(okName('新しい名前')); act(() => refused()); await wait(); nav.traverseTo = real
+    stayed(); await goBack(o); left()
   })
   it('m25/n3 移れなかった：変えた欄があれば確かめに戻り、なければ残る。断りの文は残り、あとで移れば枠に出る', async () => {
     const o = await open(); await type('新'); await ask(o)
@@ -460,6 +508,14 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
     const o = await open(); await finish(o, await pick(o.s)); const save = hold(o, SAVE); await press(saveButton()); await refuse()
     await save.reply(json(200, profile(1, 'taro', NAME, { version: 2, avatar_url: '/api/users/1/avatar?v=2' }))); expect(notices()).toEqual([T.TOO_LARGE]); expect(has(T.SAVED)).toBe(true)
   })
+  it('s2 P を保存中に「戻る」→ 断られる画像 → 200：残って両方の文を見せる。もう一度「戻る」で移る', async () => {
+    const o = await open(); await finish(o, await pick(o.s)); const save = hold(o, SAVE); await press(saveButton()); await goBack(o); await refuse()
+    await save.reply(json(200, profile(1, 'taro', NAME, { version: 2, avatar_url: '/api/users/1/avatar?v=2' }))); await quiet(o.b)
+    stayed(); expect(notices()).toEqual([T.TOO_LARGE]); expect(has(T.SAVED)).toBe(true); await goBack(o); left([T.TOO_LARGE])
+  })
+  it('s4 移ろうとしていれば、500 のあとに確かめが出る', async () => {
+    const o = await open(); const save = await pending(o); await refuse(); await save.reply(failed500()); await quiet(o.b); stillAsking(); expect(notices()).toEqual([T.TOO_LARGE])
+  })
   it('s4 名前の保存中に断られる画像 → 500：断りの文と、保存の失敗の長い文', async () => {
     const o = await open(); await type('新しい名前'); const save = hold(o, SAVE); await press(saveButton()); await refuse(); await save.reply(failed500())
     expect(notices()).toEqual([T.TOO_LARGE]); expect(has(T.SAVE_SERVER)).toBe(true)
@@ -471,6 +527,13 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
     await save.reply(failed500()); expect(notices()).toEqual(both)
     await press(saveButton()); await save.reply(json(200, profile(1, 'taro', '新しい名前', { version: 2, avatar_url: '/api/users/1/avatar?v=2' }))); expect(notices()).toEqual(both)
     await press(removeImageButton()); expect(notices()).toEqual(both)
+  })
+  it('s5 「使えなくなりました」も、保存では消えない', async () => {
+    const o = await open(); const id = await finish(o, await pick(o.s)); const check = hold(o, checkOf(id)); await fail(o, await pick(o.s)); await check.reply(gone())
+    await type('新しい名前'); const save = hold(o, SAVE); await press(saveButton()); expect(notices()).toEqual([T.UNAVAILABLE]); await save.reply(okName('新しい名前')); expect(notices()).toEqual([T.UNAVAILABLE])
+  })
+  it('「残る」を押したあとに着いた失敗は、文が出るだけ', async () => {
+    const o = await open(); await type('新'); const x = await pick(o.s); await ask(o); await press(stayButton()); await fail(o, x); stayed(); expect(notices()).toEqual([T.UP_SERVER])
   })
   it('s10 失敗 →「閉じる」→ 離れる：文と「もう一度」が消え、箱も残らない。枠にも出ない', async () => {
     const o = await open(); await fail(o, await pick(o.s)); expect(again()).not.toBeNull()

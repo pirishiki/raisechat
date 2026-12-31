@@ -38,7 +38,7 @@ type profileHandlers struct {
 	messages *message.Service
 	realtime *realtimeHandlers
 	// service は、使うときに作る（置き場は、起動やテストで NewHandler のあとに決まることがあるため）。
-	// uploads は、アバターを作る順番と、前のアップロードの打ち切り（Q-211・Q-230）。受け口で 1 つだけ持つ。
+	// uploads は、アバターを作る順番（全体で 1 枚ずつ。Q-211）と、1 人が同時に送れる数。受け口で 1 つだけ持つ。
 	uploads *profile.UploadGate
 }
 

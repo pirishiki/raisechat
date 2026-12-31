@@ -85,6 +85,9 @@ var timingAllowed = []timingAllow{
 	// --- slots ---
 	{"internal/httpapi/body_wait_matrix_test.go", "TestBodyWaitBigAnswerThenNext", "sleep", 2, reasonBubble},
 	{"internal/profile/gate_test.go", "TestUploadGateDefaultWait", "since", 2, reasonBubble},
+	{"internal/profile/gate_test.go", "TestMakingLimitPerUser", "since", 2, reasonBubble},
+	{"internal/db/avatar_uploads_many_test.go", "TestMigration00020", "sleep", 2, reasonPollGap},
+	{"internal/db/avatar_uploads_many_test.go", "TestMigration00020", "since", 1, "DB の変更を戻す間、画面の頼みが待たされる長さが、画面の時間切れ（20 秒）より短いことを見る。長さそのものが決まり。ふだんは約 0.6 秒で、30 倍の余裕がある"},
 	{"internal/slots/slots_test.go", "TestTurnBusy", "durpass", 1, reasonBubble + "。順番を待つ長さ（製品の 15 秒）を渡す"},
 	{"internal/slots/slots_test.go", "TestTurnBusy", "since", 1, reasonBubble},
 	{"internal/profile/making_test.go", "makingEnv.waiting", "sleep", 1, reasonPollGap},

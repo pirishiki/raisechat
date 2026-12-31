@@ -358,12 +358,19 @@ func TestAvatarMixedTogether(t *testing.T) {
 		var mu sync.Mutex
 		var ids []int64
 		saved := map[int64]bool{}
+		// 始める前に 1 枚入れて保存しておく（保存が 1 度も通らない回でも、アバターの決まりを見られるように）。
+		first := <-e.upload(t.Context(), uid)
+		if first.err != nil {
+			t.Fatal(first.err)
+		}
+		ids = append(ids, first.up.ID)
+		if _, err := e.s.Update(t.Context(), uid, UpdateInput{Avatar: &AvatarChange{UploadID: first.up.ID}}); err != nil {
+			t.Fatal(err)
+		}
+		saved[first.up.ID] = true
 		pick := func(rnd *rand.Rand) int64 {
 			mu.Lock()
 			defer mu.Unlock()
-			if len(ids) == 0 {
-				return 1
-			}
 			return ids[len(ids)-1-rnd.IntN(min(len(ids), 6))]
 		}
 		var wg sync.WaitGroup
@@ -425,7 +432,7 @@ func TestAvatarMixedTogether(t *testing.T) {
 		if err := e.s.pool.QueryRow(t.Context(), `SELECT coalesce(avatar_upload_id, 0) FROM users WHERE id = $1`, uid).Scan(&avatar); err != nil {
 			t.Fatal(err)
 		}
-		if !saved[avatar] || len(saved) == 0 {
+		if !saved[avatar] {
 			t.Errorf("アバター %d は、保存に成功した番号ではない（成功は %d 個）", avatar, len(saved))
 		}
 		// いま、いちばん新しい番号を保存すると、それより小さい使える行は残らない（I9）。

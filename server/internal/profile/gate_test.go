@@ -15,6 +15,32 @@ import (
 
 // アップロードの順番（Q-211）と、1 人が並べる数（K8）の場面。DB を使わず、順番だけを確かめる。
 
+// 表ウ2 の p1（作る順番は空き）：自分の数が 0〜2 なら作り、3 なら、順番が空いていても断る。終わると、順番も数も元に戻る。
+func TestMakingLimitTurnFree(t *testing.T) {
+	for n := range 4 {
+		g := NewUploadGate()
+		s := &Service{gate: g}
+		for range n {
+			if !g.making.Try(7) {
+				t.Fatal("前準備の数を取れない")
+			}
+		}
+		want := media.ErrUnsupported // 絵ではないので、作る所まで行けばこれ
+		if n == 3 {
+			want = ErrTooManyMaking
+		}
+		if _, _, err := s.receiveAvatar(t.Context(), 7, strings.NewReader("x")); !errors.Is(err, want) {
+			t.Errorf("自分の数 %d：%v、ほしいのは %v", n, err, want)
+		}
+		for range n {
+			g.making.Release(7)
+		}
+		if used, waiting := g.turn.Count(); used != 0 || waiting != 0 || g.making.Keys() != 0 {
+			t.Errorf("自分の数 %d：終わったのに、順番 %d・待ち %d・数のある人 %d が残った", n, used, waiting, g.making.Keys())
+		}
+	}
+}
+
 // K8：1 人が順番に並べるのは 3 つまで。4 つ目は待たずに断り、前の 3 つは打ち切らない。ほかの人は並べる。終わったら、また並べる。
 func TestMakingLimitPerUser(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

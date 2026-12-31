@@ -215,13 +215,13 @@ func (c *amCase) wantAllKeys(t *testing.T) {
 	}
 }
 
-// 表エの k15・表ケの i2・i3：使える行が 520 個ある人の保存は、1 回で全部消える。24 時間をこえた 520 個は、片づけが続けて全部消す。
+// 表エの k15・表ケの i2・i3：使える行が 780 個（1 人が 1 日にためられる最大）ある人の保存は、1 回で全部消える。24 時間をこえた 780 個は、片づけが続けて全部消す。
 func TestAvatarRowsLarge(t *testing.T) {
 	e := newPrfEnv(t)
 	lockDeletionQueue(t, e.pool)
 	many := func(t *testing.T, p prfP, age string) {
 		e.exec(t, `INSERT INTO avatar_uploads (user_id, object_key, content_type, ready, created_at)
-			SELECT $1, 'am-' || gen_random_uuid(), 'image/jpeg', true, now() - $2::interval FROM generate_series(1, 520)`, p.id, age)
+			SELECT $1, 'am-' || gen_random_uuid(), 'image/jpeg', true, now() - $2::interval FROM generate_series(1, 780)`, p.id, age)
 	}
 	t.Run("保存", func(t *testing.T) {
 		p := e.person(t)

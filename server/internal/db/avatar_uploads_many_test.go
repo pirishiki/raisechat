@@ -73,14 +73,17 @@ func TestMigration00020(t *testing.T) {
 	want("上げたあとの行", keys, "a1")
 	must(1, "a2", true)
 	must(1, "a3", true)
-	must(1, "a4", false) // 入れかけ
-	must(2, "b1", true)  // 1 つだけの人
-	must(3, "c1", false) // 入れかけだけの人
+	must(1, "a4", false)                                                                                                                 // 入れかけ（番号が大きい）
+	exec(`INSERT INTO avatar_uploads (id, user_id, object_key, content_type) OVERRIDING SYSTEM VALUE VALUES (-1, 1, 'a0', 'image/png')`) // 入れかけ（番号が小さい）
+	exec(`UPDATE users SET avatar_key = 'saved', avatar_content_type = 'image/png', avatar_upload_id = -2 WHERE id = 1`)                 // 保存ずみのアバター
+	must(2, "b1", true)                                                                                                                  // 1 つだけの人
+	must(3, "c1", false)                                                                                                                 // 入れかけだけの人
 
 	if _, err := provider.Down(ctx); err != nil {
 		t.Fatalf("戻せません: %v", err)
 	}
-	want("戻したあとの行", keys, "a3", "a4", "b1", "c1")
+	want("戻したあとの行", keys, "a0", "a3", "a4", "b1", "c1")
+	want("戻したあとの、保存ずみのアバター", `SELECT avatar_key FROM users WHERE id = 1`, "saved")
 	want("消す待ち行列", queue, "a1", "a2")
 	if put(1, "a5", true) == nil {
 		t.Error("戻したのに、使える行が 2 つ持てる")
@@ -90,7 +93,7 @@ func TestMigration00020(t *testing.T) {
 		t.Fatalf("もう一度上げられません: %v", err)
 	}
 	must(1, "a5", true)
-	want("上げ直したあとの行", keys, "a3", "a4", "a5", "b1", "c1")
+	want("上げ直したあとの行", keys, "a0", "a3", "a4", "a5", "b1", "c1")
 
 	// サーバーが動いたまま戻す：行が入り続けていても、減らす文と索引の間に入りこまれず、成功する（LOCK TABLE）。
 	stop := make(chan struct{})
@@ -120,6 +123,43 @@ func TestMigration00020(t *testing.T) {
 		t.Errorf("行が入り続けている間に戻せません（%d 行入った）: %v", n, err)
 	}
 	want("使える行が 2 つ以上ある人", `SELECT user_id::text FROM avatar_uploads WHERE ready GROUP BY user_id HAVING count(*) > 1`)
+
+	// 保存の途中（先に選んだ画像の行に鍵をかけ、これから消す）と重なっても、互いに待ち合って止まらない：保存が先に終わり、戻すのはそのあと。
+	if _, err := provider.UpTo(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+	must(3, "c2", true)
+	must(3, "c3", true)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM avatar_uploads WHERE object_key = 'c2' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	down := make(chan error, 1)
+	go func() { _, err := provider.Down(ctx); down <- err }()
+	// 戻す側が、この保存を待ち始めるのを待つ。
+	var pid int32
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	for ok := false; !ok; time.Sleep(time.Millisecond) {
+		if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))", pid).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM avatar_uploads WHERE user_id = 3 AND ready"); err != nil {
+		t.Errorf("途中の保存が失敗した: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Errorf("途中の保存を確定できない: %v", err)
+	}
+	if err := <-down; err != nil {
+		t.Errorf("保存の途中と重なると、戻せない: %v", err)
+	}
+	want("戻したあとの、保存した人の行", "SELECT object_key FROM avatar_uploads WHERE user_id = 3 ORDER BY 1", "c1")
 
 	// 戻す間は、選ぶ・保存が待つ。1 人が 1 日にためられる最大（780 個）を 10 人がためていても、画面の時間切れ（20 秒）より短く終わる。
 	if _, err := provider.UpTo(ctx, 20); err != nil {
