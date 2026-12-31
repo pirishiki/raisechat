@@ -40,7 +40,6 @@ describe('押しで動くものは、どれも「押せるもの」の一覧（P
   const PARTS: Record<string, string> = {
     Link: 'ルーターのリンク（<a href>）',
     'Menu.Item': '「…」のメニューの項目（role="menuitem"）',
-    CloseButton: 'workspaces/LeftWorkspace.tsx の中の <button>',
   }
   // 押しを聞くが、「押せるもの」ではないもの（ファイル 要素.クラス）と、その理由。
   const NOT_PRESSABLE: Record<string, string> = {

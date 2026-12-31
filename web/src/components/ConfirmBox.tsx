@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { isComposingKey } from '../lib/composing.ts'
 import { useConfirmGroup } from '../lib/confirmGroup.ts'
 import { focusAndReveal } from '../lib/focusFrame.ts'
@@ -32,6 +32,8 @@ type Props = {
   // 「やめる」（S-08 の「やめる」だけは「キャンセル」。Q-89）。
   cancelLabel?: string
   actKind?: 'danger' | 'primary' | 'secondary'
+  // 元に戻せないボタン。使う側が、ここへフォーカスを移したい時だけ渡す（役の名前やクラスで探さない）。
+  actRef?: Ref<HTMLButtonElement>
   // 一番前に置く、もう 1 つのボタン（「作ったほうを開く」）。目立つ色。受けない間の決まりは、上のボタンと同じ。
   leadAction?: { label: string; onAct: () => void }
   // 返事を待っている間（使う側が持つ）。
@@ -122,6 +124,7 @@ function ConfirmPanel({
   busyLabel,
   cancelLabel = 'やめる',
   actKind = 'danger',
+  actRef,
   leadAction,
   busy = false,
   onAct,
@@ -243,6 +246,7 @@ function ConfirmPanel({
         </button>
       )}
       <button
+        ref={actRef}
         type="button"
         className={actKind}
         aria-describedby={actDescribedBy}

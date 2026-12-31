@@ -559,7 +559,7 @@ describe('続けて起きる順番', () => {
       await user.click(within(box!).getByRole('button', { name: 'やめる' }))
     }
     await pressYes()
-    await screen.findByText('送れませんでした。通信を確かめて、もう一度押してください。')
+    await screen.findByText('『デザイン』をやめられませんでした。通信を確かめて、もう一度試してください。')
     expect(screen.queryByText(LEFT)).toBeNull()
     await pressYes()
     await screen.findByText(LEFT)
@@ -598,7 +598,7 @@ describe('続けて起きる順番', () => {
     writeMessageDraft(1, 7, { body: '打ちかけの文', pending: null })
     renderApp('/me')
     await user.click(await screen.findByRole('button', { name: 'ログアウト' }))
-    await screen.findByText('ログアウトできませんでした。通信を確かめて、もう一度押してください。')
+    await screen.findByText('ログアウトできませんでした。通信を確かめて、もう一度試してください。')
     expect(readMessageDraft(1, 7).body).toBe('打ちかけの文')
     expect(screen.queryByRole('heading', { name: 'ログイン' })).toBeNull()
 

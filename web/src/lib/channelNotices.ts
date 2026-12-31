@@ -89,24 +89,16 @@ export function writeChannelNotices(userId: number, workspaceId: number, notices
 // に使う。
 
 // dm が true なら DM（name は相手の表示名。退出の画面で「〇〇さんとの DM」と出す。F-12）。
-export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean; dm?: true }
+// leftClosed が true なら、「#〇〇 から抜けました」の知らせを本人が閉じた（L-192 の T19）。止めるのは、その知らせだけ：
+// 覚えからは消さない（消すと、書きかけだけが残って、退出の画面などで見せる名前も場所もなくなる）。
+// また一覧に出た（また招待された）時は、画面が覚え直すので、印は消える。
+export type KnownChannel = { name: string; isPrivate: boolean; joined: boolean; dm?: true; leftClosed?: true }
 
 // 覚え書きの名前の頭。この後ろに「人の番号:ワークスペースの番号」が付く（leftDrafts が、どのワークスペースの分があるかを拾うのに使う）。
 export const KNOWN_CHANNELS_PREFIX = 'raisechat:known-channels:'
 
 function knownKey(userId: number, workspaceId: number): string {
   return `${KNOWN_CHANNELS_PREFIX}${userId}:${workspaceId}`
-}
-
-// そのワークスペースの、見たことのあるチャンネルと、チャンネルの知らせの覚え書きを消す
-// （もう入っていないワークスペースの残りを「閉じる」で捨てたとき。leftDrafts）。
-export function forgetChannelMemory(userId: number, workspaceId: number): void {
-  try {
-    window.sessionStorage.removeItem(knownKey(userId, workspaceId))
-    window.sessionStorage.removeItem(storageKey(userId, workspaceId))
-  } catch {
-    // 消せなくても、書きかけは別に消してあるので、残りの枠は二度と出ない（残りがなければ出さないため）。
-  }
 }
 
 export function readKnownChannels(userId: number, workspaceId: number): Map<number, KnownChannel> {
@@ -133,6 +125,7 @@ export function readKnownChannels(userId: number, workspaceId: number): Map<numb
           isPrivate: record.isPrivate,
           joined: record.joined,
           ...(record.dm === true ? { dm: true as const } : {}),
+          ...(record.leftClosed === true ? { leftClosed: true as const } : {}),
         })
       }
     }

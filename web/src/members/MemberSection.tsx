@@ -3,9 +3,8 @@ import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { PersonName } from '../components/PersonName.tsx'
 import { useNameOf } from '../lib/roster.tsx'
-import { isAbortError } from '../api/client.ts'
+import { isAbortError, type ApiError } from '../api/client.ts'
 import { fetchMembers, kickMember, transferOwner, type WorkspaceMember } from '../api/members.ts'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
@@ -15,9 +14,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
 // S-07 ワークスペースの設定の「メンバー」のまとまり（機能定義書の F-32 キック・A-02 オーナーを譲る、画面設計書の S-07）。
@@ -63,7 +61,6 @@ export function MemberSection({
   // 確かめ・知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
   const nameOf = useNameOf()
   const [list, setList] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<Failure | null>(null)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
@@ -195,7 +192,6 @@ export function MemberSection({
       // 返事を待っている間は開かない（理由は、ボタンに結び付けた 1 行に出ている）。
       return
     }
-    setError(null)
     setNotice('')
     lastKindRef.current = next.kind
     setConfirm({ ...next, key: newClientKey() })
@@ -206,14 +202,8 @@ export function MemberSection({
     setConfirm(null)
   }
 
-  // 失敗の返事を、画面に出す。相手がもういない・自分がオーナーでなくなっていたときは、読み直す。
-  // away は、返事を待つ間に画面ごと移ったか。そのときは、後始末（読み直し）だけして、文は共通の枠へ（info.lead の続きに理由）。
-  function showFailure(
-    err: Parameters<typeof actionErrorMessage>[0],
-    fallback: string,
-    info: { op: AwayOperation; lead: string },
-    away: boolean,
-  ) {
+  // 失敗の返事の後始末（離れたあとでも動かす）。相手がもういない・自分がオーナーでなくなっていたときは、読み直す。
+  function afterFailure(err: ApiError) {
     if (err.kind === 'http' && err.code === 'client_key_mismatch') {
       // 合言葉が取り違えになっていた（ふだんは起きない）。同じ合言葉で押し続けても通らないので、作り直す。
       setConfirm((prev) => (prev === null ? prev : { ...prev, key: newClientKey() }))
@@ -223,11 +213,6 @@ export function MemberSection({
     } else if (err.kind === 'http' && lostOwnership(err.code)) {
       onLostOwnership()
     }
-    if (away) {
-      info.op.fail(info.lead, err)
-    } else if (aliveRef.current) {
-      setError(info.op.here(actionErrorMessage(err, fallback)))
-    }
   }
 
   async function run(member: WorkspaceMember, kind: 'kick' | 'transfer', key: string) {
@@ -236,33 +221,27 @@ export function MemberSection({
     }
     busyRef.current = member.id
     setBusyId(member.id)
-    setError(null)
     setNotice('')
-    const fallback =
-      kind === 'kick'
-        ? '退出させられませんでした。少ししてから、もう一度試してください。'
-        : 'オーナーを譲れませんでした。少ししてから、もう一度試してください。'
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの名簿の名前。
-    const who = nameOf(member.id, member.displayName)
-    const awayInfo = {
-      op: beginAway(`${kind}:${workspaceId}:${member.id}`),
-      lead:
-        kind === 'kick'
-          ? `『${workspaceName}』から ${who}さん を退出させられませんでした。`
-          : `『${workspaceName}』のオーナーを ${who}さん に譲れませんでした。`,
-    }
+    const who = personLabel(nameOf(member.id, member.displayName), member.loginId)
+    const awayOp = beginAway(`${kind}:${workspaceId}:${member.id}`)
+    const lead =
+      kind === 'kick'
+        ? { place: `『${workspaceName}』から `, head: `${who} を退出させられませんでした。` }
+        : { place: `『${workspaceName}』の`, head: `オーナーを ${who} に譲れませんでした。` }
     try {
       const result =
         kind === 'kick'
           ? await kickMember(workspaceId, member.id, key)
           : await transferOwner(workspaceId, member.id, key)
       if (!result.ok) {
-        showFailure(result.error, fallback, awayInfo, away())
+        awayOp.fail(lead, result.error)
+        afterFailure(result.error)
         return
       }
-      awayInfo.op.done()
+      awayOp.done()
       if (kind === 'transfer') {
         // 一覧の「オーナー」の印を直す（設定の画面がもうなくても。4.8 操作の表）。
         refreshWorkspaces()
@@ -290,11 +269,7 @@ export function MemberSection({
       setNotice(`${nameOf(member.id, member.displayName)}さんを退出させました。`)
       load()
     } catch {
-      if (away()) {
-        awayInfo.op.fail(awayInfo.lead, null)
-      } else {
-        setError(awayInfo.op.here(fallback))
-      }
+      awayOp.fail(lead, null)
     } finally {
       busyRef.current = null
       if (aliveRef.current) {
@@ -322,7 +297,7 @@ export function MemberSection({
         {list.status === 'ready' && <p className="limit-count sub">（{members.length} 人）</p>}
       </div>
 
-      <FailureText failure={error} className="alert-box" />
+      <FailureList match={[`kick:${workspaceId}:`, `transfer:${workspaceId}:`]} focusAfter={() => headingRef.current?.focus()} />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="sub status-line">
         {notice}

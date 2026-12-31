@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { PersonName } from '../components/PersonName.tsx'
 import { isAbortError } from '../api/client.ts'
 import { fetchPeople, startDm, type Person } from '../api/dms.ts'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
@@ -10,9 +9,8 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
 import { useInertOutside } from '../lib/useInertOutside.ts'
@@ -24,8 +22,6 @@ type ListState =
   | { status: 'loading' }
   | { status: 'ready'; people: Person[] }
   | { status: 'error'; failure: LoadFailure }
-
-const START_FAILED = 'DM を始められませんでした。少ししてから、もう一度試してください。'
 
 export function StartDmDialog({
   workspaceId,
@@ -52,7 +48,6 @@ export function StartDmDialog({
   opener: () => Element | null
 }) {
   const [state, setState] = useState<ListState>({ status: 'loading' })
-  const [error, setError] = useState<Failure | null>(null)
   // 返事を待っている相手の番号。待っている間は、ほかのボタンも押せない（2 つ開かないように）。
   const [startingId, setStartingId] = useState<number | null>(null)
   const startingRef = useRef(false)
@@ -142,12 +137,11 @@ export function StartDmDialog({
     }
     startingRef.current = true
     setStartingId(person.id)
-    setError(null)
     const stillHere = takeTicket()
     // 窓が閉じた・画面ごと移ったか（どちらも、窓の中には出せない）。
     const away = () => !aliveRef.current || !stillHere()
     const awayOp = beginAway(`start-dm:${workspaceId}:${person.id}`)
-    const awayLead = `${person.displayName}さんとの DM を始められませんでした。`
+    const lead = `${personLabel(person.displayName, person.loginId)}との DM を始められませんでした。`
     try {
       const result = await startDm(workspaceId, person.id)
       if (result.ok) {
@@ -161,33 +155,23 @@ export function StartDmDialog({
         return
       }
       const err = result.error
+      awayOp.fail(lead, err)
       // not_found：自分が、このワークスペースのメンバーでない（相手がいないときは、どの場合も target_not_member。Q-136）。
       // 読み直し（後始末）は、離れたあとでも必ず動かす（4.8「返事の結果ごとの決まり」）。
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
         onWorkspaceStale()
-        if (away()) {
-          awayOp.fail(awayLead, err)
-          return
+        if (!away()) {
+          onClose()
         }
-        onClose()
         return
       }
-      if (away()) {
-        awayOp.fail(awayLead, err)
-        return
-      }
-      if (err.kind === 'http' && err.code === 'target_not_member') {
+      if (!away() && err.kind === 'http' && err.code === 'target_not_member') {
         // 相手が、もうワークスペースにいない。押したボタンは読み直しで消えるので、フォーカスを見出しへ移してから読み直す。
         headingRef.current?.focus()
         load()
       }
-      setError(awayOp.here(actionErrorMessage(err, START_FAILED)))
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setError(awayOp.here(START_FAILED))
-      }
+      awayOp.fail(lead, null)
     } finally {
       startingRef.current = false
       if (aliveRef.current) {
@@ -249,7 +233,7 @@ export function StartDmDialog({
           <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
             DM を始める
           </h2>
-          <FailureText failure={error} className="alert-box" />
+          <FailureList match={`start-dm:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
           {state.status === 'loading' && (
             <p role="status" className="sub">
               読み込んでいます…

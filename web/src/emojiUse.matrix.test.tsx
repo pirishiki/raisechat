@@ -401,8 +401,8 @@ describe('2.4 断られた・書き換えられない', () => {
 })
 
 describe('2.4 返事が届かない・読めない', () => {
-  const SEND_FAIL = '送れませんでした。通信を確かめて、もう一度押してください。'
-  const ADD_FAIL = 'リアクションを付けられませんでした。少ししてから、もう一度試してください。'
+  const SEND_FAIL = '😀 を付けられませんでした。通信を確かめて、もう一度試してください。'
+  const ADD_FAIL = '😀 を付けられませんでした。少ししてから、もう一度試してください。'
   it.each([
     ['届かない', networkDown, SEND_FAIL],
     ['中身を読めない（JSON でない）', () => new Response('こわれた', { status: 200, headers: { 'Content-Type': 'application/json' } }), SEND_FAIL],

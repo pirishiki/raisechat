@@ -1,3 +1,5 @@
+import { markWorkspaceGone } from '../lib/goneWorkspaces.ts'
+
 // サーバーを呼ぶ、一番下の部品。どの呼び出しも、ここを通す。
 
 // 呼び出しの失敗。
@@ -133,6 +135,8 @@ async function send<T>(
     headers[EXPECTED_USER_HEADER] = String(expectedUserId)
   }
 
+  // 誰のつもりで聞いたか（返事が届いた時には、画面の人が替わっていることがある）。
+  const askedBy = expectedUserId
   let res: Response
   try {
     res = await fetch(path, {
@@ -168,7 +172,7 @@ async function send<T>(
     }
     return { ok: true, data: data as T, status: res.status }
   }
-  return { ok: false, error: errorFromResponse(res.status, data, path) }
+  return { ok: false, error: errorFromResponse(res.status, data, path, askedBy) }
 }
 
 // 成功の番号（2xx）の返事が、サーバーのプログラムが書いたものか。
@@ -182,7 +186,8 @@ function isServerSuccess(res: Response): boolean {
 }
 
 // 失敗の返事（状態の番号と、読んだ中身）を、呼び出しの失敗の形に直す。fetch を使わない呼び出し（XHR）も、これを使う。
-export function errorFromResponse(status: number, data: unknown, path: string): ApiError {
+// askedBy は、聞いた時の人（今の画面の人ではない）。
+export function errorFromResponse(status: number, data: unknown, path: string, askedBy: number | null): ApiError {
   // サーバーのプログラムが書いたエラーには、必ず code がある。
   // ないものは、あいだの仕組み（手元の Vite や、本番の入り口）がサーバーに届かなかったときの返事。
   if (!isRecord(data) || typeof data.code !== 'string') {
@@ -196,6 +201,13 @@ export function errorFromResponse(status: number, data: unknown, path: string): 
   const userChanged = status === 409 && data.code === 'user_changed'
   if ((loggedOut || userChanged) && path !== '/api/me') {
     window.dispatchEvent(new Event(UNAUTHENTICATED_EVENT))
+  }
+
+  // 自分がキックされた・やめたワークスペースだと断られた（kicked・left は、どの呼び出しでも、聞いた本人のこと。Q-85）。
+  // どの画面のどの操作で分かっても、ここで印を付ける（lib/goneWorkspaces.ts。L-191 の問 63）。
+  const workspace = /^\/api\/workspaces\/(\d+)(?=[/?]|$)/.exec(path)
+  if ((data.code === 'kicked' || data.code === 'left') && workspace !== null && askedBy !== null) {
+    markWorkspaceGone(askedBy, Number(workspace[1]))
   }
 
   return {

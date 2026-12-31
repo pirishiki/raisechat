@@ -1020,6 +1020,8 @@ describe('表 5 書く操作の答え', () => {
     ['A4', T.NOT_FOUND, 0],
     ['A5', CONV_GONE, 1],
   ] as const
+  // 削除・リアクションの失敗は、サーバーの理由をそのまま出す（L-191 の T6。前は、A5 だけ画面の決まった文だった）。
+  const reasonOf = (a: 'A4' | 'A5') => (a === 'A4' ? T.NOT_FOUND : '見つかりません')
   // 操作の返事が来る時の様子にする。A5 は、一覧の返事を待たせて、その場の文を見る。
   function change(x: X, a: 'A4' | 'A5') {
     if (a === 'A4') {
@@ -1049,23 +1051,23 @@ describe('表 5 書く操作の答え', () => {
     expect(x.count(WS)).toBe(reads)
   })
 
-  it.each(answers)('窓の中に文を出す /%s/削除', async (a, text, reads) => {
+  it.each(answers)('窓の中に文を出す /%s/削除', async (a, _text, reads) => {
     const x = await start2()
     await click(button(mainRowWith('本文2'), '削除'))
     change(x, a)
     x.mark()
     await click(screen.getByRole('button', { name: '削除する' }))
-    expect(within(screen.getByRole('alertdialog')).queryByText(text)).not.toBeNull()
+    expect(within(screen.getByRole('alertdialog')).queryByText(`メッセージを削除できませんでした。${reasonOf(a)}`)).not.toBeNull()
     expect(x.count(WS)).toBe(reads)
   })
 
-  it.each(answers)('行の下に文を出す /%s/リアクション', async (a, text, reads) => {
+  it.each(answers)('行の下に文を出す /%s/リアクション', async (a, _text, reads) => {
     const x = await start2()
     const press = button(mainRowWith('本文2'), '👍 1 人')
     change(x, a)
     x.mark()
     await click(press)
-    expect(within(mainRowWith('本文2')).queryByText(text)).not.toBeNull()
+    expect(within(mainRowWith('本文2')).queryByText(`👍 を付けられませんでした。${reasonOf(a)}`)).not.toBeNull()
     expect(x.count(WS)).toBe(reads)
   })
 

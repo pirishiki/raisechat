@@ -1,5 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isCovered } from './lib/cover.ts'
 import { openPartCount } from './lib/outsidePress.ts'
@@ -107,7 +109,8 @@ const ALL: C[] = ['C1', 'C2', 'C3', 'C4', 'C5']
 const row = (c: C) => (c === 'C2' ? mainRowWith('本文2') : c === 'C5' ? replyRowWith('返信1101') : mainRowWith('本文3'))
 const idOf = (c: C) => (c === 'C2' ? 2 : c === 'C5' ? 1101 : 3)
 const other = (c: C) => (c === 'C5' ? replyRowWith('返信1102') : mainRowWith('本文4'))
-const send = () => (card() as HTMLElement).querySelector('button') as HTMLElement
+// 失敗の文の「閉じる」も札の中のボタンなので、「メッセージを送る」を見た目の種類で選ぶ（L-191 の T8）。
+const send = () => (card() as HTMLElement).querySelector('button.primary') as HTMLElement
 async function enter(c: C, d: Device = {}) {
   await open(true, d)
   await user.click(nameIn(row(c)))
@@ -245,6 +248,22 @@ const T2: [string, string, (m: M) => Promise<void>, Device?][] = [
 ]
 describe('表 2：メンションの候補', () => {
   for (const [e, what, run, d] of T2) for (const m of ['M1', 'M2', 'M3'] as M[]) it(`${what} /${e}/${m}`, async () => { await enterM(m, d, e === 'E29'); await run(m) }, 15000)
+})
+
+// jsdom は箱の高さを計算しないので、書いてある決まりを見る（実物の高さは、本物のブラウザーで測った）。
+describe('高さの上限（L-191 の問 58）', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8').replaceAll('\r\n', '\n').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim(), body: m[2] }))
+  const values = (name: string, prop: string) =>
+    rules.filter((r) => r.selector.split(',').some((s) => s.trim().split(/[\s:]/)[0] === name && !/\s/.test(s.trim()))).flatMap((r) => [...r.body.matchAll(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+);`, 'g'))].map((m) => m[1]))
+
+  it('札は 360px、候補は 280px。どちらも、使える高さ（--room）がそれより低ければ低くなる', () => {
+    expect(values('.float-box', 'max-height')).toEqual(['min(var(--tall, 280px), var(--room, var(--tall, 280px)))'])
+    expect(values('.member-card', '--tall')).toEqual(['360px'])
+    expect(values('.mention-suggest', '--tall')).toEqual([])
+    // 自分の max-height を持つと、上の決まりが効かなくなる。
+    expect([...values('.member-card', 'max-height'), ...values('.mention-suggest', 'max-height')]).toEqual([])
+  })
 })
 
 // ---- 表 3：境目・返事・入力欄の覚え ----

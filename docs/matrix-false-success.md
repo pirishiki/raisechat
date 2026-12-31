@@ -1,5 +1,6 @@
 # 【ろ】できていないのに「できた」と出る穴：場面の一覧
 
+- いまの状態は、このファイルの後ろの記録を見る。
 - 置き場：C:/Users/pirishik/cursor/raisechat
 - 枝：fix/false-success
 - 段：0〜5 まで（段 4 は別の担当が 2026-12-30 に判定。直す前の控えは matrix-false-success-before4.md）。段 6 はまだ。コードもまだ書いていない。

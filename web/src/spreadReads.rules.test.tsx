@@ -176,7 +176,7 @@ describe('まだ読めていない画面は、自分から聞き直さない（Q
 })
 
 describe('一度読めたあとに「読めない画面」になったら、そこからは自分で聞き直さない（Q-586）', () => {
-  it('Q-586 ワークスペースの画面：退出の画面で入り直しを確かめたあと、読み直しが 503 でも聞き直さない', async () => {
+  it('Q-586 ワークスペースの画面：退出の画面の「閉じる」はサーバーに聞かず（L-192 の T11）、そのあとの読み直しが 503 でも聞き直さない', async () => {
     const w = world()
     renderApp('/w/3/c/9')
     await userEvent.type(await findBox(), '書きかけ')
@@ -184,15 +184,22 @@ describe('一度読めたあとに「読めない画面」になったら、そ�
     w.state.detail = kicked
     push({ type: 'members', workspace_id: 3 })
     const close = await screen.findByRole('button', { name: '閉じる' })
-    // 「閉じる」の確かめには「入っている」と答え、そのあとの画面の読み直しは届かないことにする。
     let asked = 0
-    w.state.detail = () => (++asked === 1 ? detail() : down())
+    w.state.detail = () => {
+      asked += 1
+      return down()
+    }
     holdClock()
     fireEvent.click(close)
-    await until(() => expect(asked).toBe(2))
     await flush()
     await pass(60_000)
-    expect(asked).toBe(2)
+    expect(asked).toBe(0)
+    push({ type: 'members', workspace_id: 3 })
+    await until(() => expect(asked).toBe(1))
+    await flush()
+    await pass(60_000)
+    expect(asked).toBe(1)
+    expect(screen.getByRole('heading', { name: /退出になりました/ })).toBeInTheDocument()
   })
 
   it('Q-586 ワークスペースの画面：「見つかりません」のあとの「読めなかった」と「もう一度試す」は、聞き直さない', async () => {
@@ -239,7 +246,7 @@ describe('一度読めたあとに「読めない画面」になったら、そ�
     expect(w.lists()).toBe(before + 2)
   })
 
-  it('Q-586 設定の画面：退出の画面から読み直して 503 になったら聞き直さない。「もう一度試す」のあとも同じ', async () => {
+  it('Q-586 設定の画面：退出の画面の「閉じる」はサーバーに聞かない（L-192 の T11）。読めないまま開いた時は、「もう一度試す」のあとも聞き直さない', async () => {
     const w = world()
     renderApp('/w/3/settings')
     await userEvent.type(await screen.findByLabelText(/^名前（1〜50 文字/), '作りかけ')
@@ -248,17 +255,25 @@ describe('一度読めたあとに「読めない画面」になったら、そ�
     push({ type: 'members', workspace_id: 3 })
     const close = await screen.findByRole('button', { name: '閉じる' })
     let asked = 0
-    w.state.detail = () => (++asked === 1 ? detail() : down())
+    w.state.detail = () => {
+      asked += 1
+      return down()
+    }
     holdClock()
     fireEvent.click(close)
-    await until(() => expect(retryButton()).toBeInTheDocument())
-    await pass(60_000)
-    expect(asked).toBe(2)
-    fireEvent.click(retryButton())
-    await until(() => expect(asked).toBe(3))
     await flush()
     await pass(60_000)
-    expect(asked).toBe(3)
+    expect(asked).toBe(0)
+    cleanup()
+    renderApp('/w/3/settings')
+    await until(() => expect(retryButton()).toBeInTheDocument())
+    await pass(60_000)
+    expect(asked).toBe(1)
+    fireEvent.click(retryButton())
+    await until(() => expect(asked).toBe(2))
+    await flush()
+    await pass(60_000)
+    expect(asked).toBe(2)
   })
 })
 

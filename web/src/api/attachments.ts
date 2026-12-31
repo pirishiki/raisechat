@@ -167,7 +167,7 @@ export async function probeAttachment(id: number): Promise<void> {
     } catch {
       data = undefined
     }
-    errorFromResponse(res.status, data, path)
+    errorFromResponse(res.status, data, path, user)
   } catch {
     // 届かない・時間切れ。「読み込めませんでした」と「もう一度」のままでよい（通信のせいなので、押せば直りうる）。
   }
@@ -204,7 +204,7 @@ export async function probeUpload(userId: number, workspaceId: number, conversat
       }
       return null
     }
-    const error = errorFromResponse(res.status, data, path)
+    const error = errorFromResponse(res.status, data, path, userId)
     if (error.kind !== 'http' || error.code === 'attachment_unsupported' || error.code === 'bad_request') {
       return null
     }
@@ -346,7 +346,7 @@ export function uploadAttachment(
         finish({ ok: false, error: { kind: 'network' } })
         return
       }
-      const error: ApiError = errorFromResponse(xhr.status, data, path)
+      const error: ApiError = errorFromResponse(xhr.status, data, path, userId)
       finish({ ok: false, error })
     }
     xhr.onerror = () => {

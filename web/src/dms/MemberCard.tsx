@@ -5,19 +5,15 @@ import { useFloatBeside } from '../lib/floatBeside.ts'
 import { useCover } from '../lib/cover.ts'
 import { recountFrom } from '../lib/repeatPress.ts'
 import { startDm } from '../api/dms.ts'
-import { actionErrorMessage } from '../lib/actionError.ts'
 import { Avatar } from '../components/Avatar.tsx'
 import { usePerson } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureText } from '../awayNotice/FailureText.tsx'
-import type { Failure } from '../awayNotice/context.ts'
-import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { FailureList } from '../awayNotice/FailureList.tsx'
+import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
 // アバター・表示名・「@〇〇」と、自分でなければ「メッセージを送る」。ステータスは、かたまり 15 で足す。
-
-const START_FAILED = 'DM を始められませんでした。少ししてから、もう一度試してください。'
 
 export type CardPerson = {
   id: number
@@ -35,6 +31,7 @@ export function MemberCard({
   onMoved,
   onStarted,
   onWorkspaceStale,
+  visible,
 }: {
   workspaceId: number
   selfId: number
@@ -50,13 +47,14 @@ export function MemberCard({
   onStarted: (conversationId: number, person: CardPerson) => void
   // 自分がワークスペースにいないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
   onWorkspaceStale: () => void
+  // 札のある列が、見えているか（隠れている間の失敗は、枠に出す）。
+  visible: boolean
 }) {
   const self = person.id === selfId
   const [starting, setStarting] = useState(false)
   const startingRef = useRef(false)
   // 「メッセージを送る」を押したか。押したあとに札が（人が閉じたのでなく）消える時、続けて押した 2 回目の 0.5 秒を、消えた時から数え直す（L-189 の K9）。
   const sentRef = useRef(false)
-  const [error, setError] = useState<Failure | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
   const aliveRef = useAliveRef()
@@ -65,6 +63,8 @@ export function MemberCard({
   const beginAway = useAwayOperation()
   // 名前・アバター・ステータスは名簿から（札を開いている間に変わっても、新しいものになる。F-03「反映」）。
   const shown = usePerson(person.id, { displayName: person.displayName, loginId: person.loginId })
+  // 名簿には、ユーザー ID を知らない所（リアクションした人など）から先に入ることがある。プロフィールが読めるまでの間は、行が知っている ID を使う。
+  const loginId = shown.loginId === '' ? person.loginId : shown.loginId
 
   // 開いたら、「メッセージを送る」へ（自分の札では、札そのものへ）フォーカスを移す。
   useEffect(() => {
@@ -164,12 +164,11 @@ export function MemberCard({
     startingRef.current = true
     sentRef.current = true
     setStarting(true)
-    setError(null)
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの名簿の名前（F-12）。
     const awayOp = beginAway(`start-dm:${workspaceId}:${person.id}`)
-    const awayLead = `${shown.displayName}さんとの DM を始められませんでした。`
+    const lead = `${personLabel(shown.displayName, loginId)}との DM を始められませんでした。`
     try {
       const result = await startDm(workspaceId, person.id)
       if (result.ok) {
@@ -190,26 +189,14 @@ export function MemberCard({
         return
       }
       const err = result.error
+      awayOp.fail(lead, err)
       // not_found：自分が、このワークスペースのメンバーでない（相手がいないときは target_not_member。Q-136）。
       // 読み直し（後始末）は、離れたあとでも必ず動かす。
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
         onWorkspaceStale()
-        if (away()) {
-          awayOp.fail(awayLead, err)
-        }
-        return
       }
-      if (away()) {
-        awayOp.fail(awayLead, err)
-        return
-      }
-      setError(awayOp.here(actionErrorMessage(err, START_FAILED)))
     } catch {
-      if (away()) {
-        awayOp.fail(awayLead, null)
-      } else {
-        setError(awayOp.here(START_FAILED))
-      }
+      awayOp.fail(lead, null)
     } finally {
       startingRef.current = false
       if (aliveRef.current) {
@@ -231,7 +218,7 @@ export function MemberCard({
         <Avatar userId={shown.id} displayName={shown.displayName} avatarUrl={shown.avatarUrl} size={36} />
         <span>
           <strong>{shown.displayName}</strong>
-          {shown.loginId !== '' && <span className="sub"> @{shown.loginId}</span>}
+          {loginId !== '' && <span className="sub"> @{loginId}</span>}
         </span>
       </div>
       {(shown.statusEmoji !== '' || shown.statusText !== '') && (
@@ -241,7 +228,7 @@ export function MemberCard({
           {shown.statusText !== '' && <span>{shown.statusText}</span>}
         </p>
       )}
-      <FailureText failure={error} className="field-error" />
+      <FailureList match={`start-dm:${workspaceId}:${person.id}`} visible={visible} focusAfter={() => (sendRef.current ?? cardRef.current)?.focus({ preventScroll: true })} />
       {!self && (
         // 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
         <button

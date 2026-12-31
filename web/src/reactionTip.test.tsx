@@ -56,7 +56,7 @@ function ui(reactions: Reaction[], more: { pending?: string[] } = {}) {
   return (
     <div className="frame" style={{ overflowY: 'auto' }}>
       <div>
-        <ReactionBar reactions={reactions} pending={more.pending ?? []} failure={null} canAdd={false} pickerOpen={false} onToggle={() => {}} onOpenPicker={() => {}} />
+        <ReactionBar reactions={reactions} pending={more.pending ?? []} notJoinedText={null} failureMatch="react:1:1:" failuresVisible onFailureGone={() => {}} canAdd={false} pickerOpen={false} onToggle={() => {}} onOpenPicker={() => {}} />
       </div>
     </div>
   )
