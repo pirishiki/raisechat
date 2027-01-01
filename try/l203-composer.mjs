@@ -74,9 +74,12 @@ for (const [label, size] of Object.entries(ALL)) {
     judge(`${label}：「もう一度」は ${size.width <= 767 ? 44 : 24}px 以上の高さ`, n[again]?.[3] >= (size.width <= 767 ? 44 : 24), n[again])
     await s.shot(`${tag}-失敗`)
     b = n; await s.reply(BIG, 'c.png'); n = await at(s.p)
-    fixed(`${label}：断られた行が返事で出ても、ボタンの列は 0px`, b, n, ROW)
-    // 断られた見本は並びから消えるので、右の「×」は左へ詰まり、段が減ると上の行も下がる（今の決まり。R1b。どうするかは、ユーザーに聞く分かれ道）。ここは測るだけ。
-    console.log('測り', label, '断られた行で動いた物', moved(b, n).filter((x) => !ROW.test(x)).join(' ／ ') || 'なし')
+    fixed(`${label}：返事で断られても、見本の「×」も欄の押せる物も、全部 0px（Q-1109）`, b, n)
+    judge(`${label}：断られた見本は赤い枠で残り、行は名前と理由だけ`, await s.p.evaluate(() => {
+      const bad = document.querySelector('.attach-preview-refused'), row = [...document.querySelectorAll('.attach-reason')].find((e) => /c\.png/.test(e.textContent))
+      const red = getComputedStyle(document.querySelector('.attach-preview-failed .attach-thumb')).borderTopColor
+      return bad?.querySelector('.attach-remove')?.getAttribute('aria-label') === 'c.png を外す' && getComputedStyle(bad.querySelector('.attach-thumb')).borderTopColor === red && row.querySelectorAll('button').length === 0
+    }))
     await s.shot(`${tag}-断られた行`)
     judge(`${label}：「送信」は画面の中`, n['送信'][1] >= 0 && n['送信'][1] + n['送信'][3] <= size.height, n['送信'])
     b = n; await s.reply(NG); n = await at(s.p)

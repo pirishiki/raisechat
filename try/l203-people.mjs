@@ -87,6 +87,10 @@ export async function screen(w, path, { size = SIZES['PC 1280×800'], hold = nul
   }
 }
 
+// 「ワークスペースを作る」の画面は、ワークスペースの一覧を読み終えてから「戻る」（1 つもなければ、招待リンクの案内の文）が足され、下の「ログアウト」が下がる
+// （開いた直後の分は、今回は直さない。Q-1039・L-209）。返事で動いたかを測る前に、それが出るまで待つ（遅い機械では、開いて 1 秒では足りない）。
+export const madeReady = (p) => p.locator('main').getByText(/^(戻る|招待リンクをもらった人は、.*)$/).first().waitFor()
+
 // 押せる物・行・見出しの四角（窓が開いていれば窓の中だけ）。文は入れない（待つ間に替わるため）。
 export const boxes = (p, root = 'body', skip = '.dialog-tray, .away-notices') => p.evaluate(([root, skip]) => [...document.querySelectorAll(root)].at(-1) && [...[...document.querySelectorAll(root)].at(-1).querySelectorAll('button, a[href], textarea, input, select, li, h1, h2, h3, [data-msg-id]')]
   .filter((e) => e.closest(skip) === null && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden')

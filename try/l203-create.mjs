@@ -1,7 +1,7 @@
 // L-203 の段 15（残18）：「作る」を続けて 2 回押した時、確かめ「もう 1 つ作りますか？」が入れ替わって出た瞬間の 2 回目で、2 つできないか。
 // 断りの文が枠に出入りしても、画面が動かないか。node try/l203-create.mjs <ブラウザー>
 import { OUT, finish, judge, name, sleep, test } from './l203-world.mjs'
-import { SIZES, boxes, people, screen, shifted } from './l203-people.mjs'
+import { SIZES, boxes, madeReady, people, screen, shifted } from './l203-people.mjs'
 
 const w = await people()
 const pic = (what, at) => `${OUT}/create-${name}-${`${what}-${at}`.replaceAll(/[^\p{L}\p{N}-]/gu, '')}.png`
@@ -32,7 +32,7 @@ const asks = async (p) => { try { await p.locator('.ask-again').waitFor({ timeou
 for (const at of ['PC 1280×800', 'スマホ 375×667', '低い 375×360', 'スマホ・文字 2 倍'].filter((x) => x.startsWith(process.argv[3] ?? ''))) {
   who = w.others[serial++]
   const PAGES = [
-    { what: 'ワークスペース', path: '/workspaces/new', hold: '**/api/workspaces', button: '作る', howMany: count, state: () => who.state, ready: async (p) => p.locator('#workspace-name').fill(last) },
+    { what: 'ワークスペース', path: '/workspaces/new', hold: '**/api/workspaces', button: '作る', howMany: count, state: () => who.state, ready: async (p) => { await madeReady(p); await p.locator('#workspace-name').fill(last) } },
     { what: '招待リンク', path: `/w/${w.ws}/settings`, hold: '**/invites', button: '新しいリンクを作る', howMany: links, ready: async (p) => p.locator('li[data-invite-id]').first().waitFor() },
   ]
   for (const g of PAGES) {
