@@ -728,7 +728,7 @@ async function start(localId: string): Promise<void> {
 }
 
 // 見本を並びから外す（サーバーには何もしない）。
-function dropItem(slotKey: string, localId: string): UploadItem | null {
+function dropItem(slotKey: string, localId: string, keepCount = false): UploadItem | null {
   const state = getSlot(slotKey)
   const item = state.items.find((i) => i.localId === localId) ?? null
   if (item === null) {
@@ -742,7 +742,7 @@ function dropItem(slotKey: string, localId: string): UploadItem | null {
   if (qi >= 0) {
     queue.splice(qi, 1)
   }
-  setSlot(slotKey, { ...state, items: state.items.filter((i) => i.localId !== localId) }, item.n !== undefined)
+  setSlot(slotKey, { ...state, items: state.items.filter((i) => i.localId !== localId) }, keepCount || item.n !== undefined)
   return item
 }
 
@@ -783,12 +783,14 @@ export function heldUploadReasons(userId: number, conversationId: number, codes:
 }
 
 // 「×」（F-16「送る前」・Q-189）。途中なら送るのをやめ、終わっていればサーバーから消す。
-export function removeUpload(userId: number, slot: string, localId: string): void {
+// keepCount は、相手がいない DM の枠の「×」（前は押せなかった物）。断られた行の「×」と同じく、知らないログアウトがある間、
+// 続けて書く書きかけもふくめて、書いたときの回数を変えない（R21 (c)）。
+export function removeUpload(userId: number, slot: string, localId: string, keepCount = false): void {
   const slotKey = slotKeyOf(userId, slot)
-  emitRemoved(slotKey, getSlot(slotKey).items.some((i) => i.localId === localId && i.n !== undefined))
+  emitRemoved(slotKey, keepCount || getSlot(slotKey).items.some((i) => i.localId === localId && i.n !== undefined))
   handles.get(localId)?.abort()
   handles.delete(localId)
-  const item = dropItem(slotKey, localId)
+  const item = dropItem(slotKey, localId, keepCount)
   if (item?.attachment != null) {
     void removeAttachment(item.attachment.id, userId)
   }
@@ -868,10 +870,10 @@ export function discardSlot(userId: number, slot: string, removeServer: boolean)
   setSlot(slotKey, EMPTY_SLOT)
 }
 
-// 「アップロードの途中だったファイルがあります」の「閉じる」。
-export function dismissInterrupted(userId: number, slot: string): void {
+// 「アップロードの途中だったファイルがあります」の「閉じる」。keepCount は removeUpload と同じ（相手がいない DM の枠）。
+export function dismissInterrupted(userId: number, slot: string, keepCount = false): void {
   const slotKey = slotKeyOf(userId, slot)
-  setSlot(slotKey, { ...getSlot(slotKey), interrupted: [] })
+  setSlot(slotKey, { ...getSlot(slotKey), interrupted: [] }, keepCount)
 }
 
 // その会話の入れ物（本流・スレッド・編集）にある、添付の名前（もう送れない書きかけの知らせに出す。F-16）。

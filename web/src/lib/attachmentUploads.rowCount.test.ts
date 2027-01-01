@@ -6,6 +6,7 @@ import { simulateLogoutWhileAway } from '../test/helpers.tsx'
 import {
   addFiles,
   composeSlot,
+  dismissInterrupted,
   MSG_TOO_MANY,
   MSG_UPLOAD_AGAIN,
   readSlot,
@@ -144,6 +145,28 @@ describe('(c)(d) 押した操作と、その続き', () => {
     consumeLogoutMark(USER)
     expect(names()).toEqual([])
     expect(readMessageDraft(USER, PLACE).body).toBe('')
+  })
+  it('相手がいない DM の枠の「×」は、断られていない見本でも、残った前の添付と書きかけの文が片づく', async () => {
+    writeDraftBody(USER, PLACE, '前に書いた文')
+    restoreAttachments(USER, SLOT, [old, { ...old, id: 101, fileName: 'x.png' }])
+    const off = subscribeRemoved((_slotKey, keepCount) => void writeDraftBody(USER, PLACE, readMessageDraft(USER, PLACE).body, keepCount))
+    simulateLogoutWhileAway(USER)
+    removeUpload(USER, SLOT, idOf('x.png'), true)
+    off()
+    expect(names()).toEqual(['old.png'])
+    consumeLogoutMark(USER)
+    expect(names()).toEqual([])
+    expect(readMessageDraft(USER, PLACE).body).toBe('')
+  })
+  it('相手がいない DM の枠の、途中だった知らせの「閉じる」でも、前の添付は片づく', async () => {
+    restoreAttachments(USER, SLOT, [old])
+    await pick('a.png')
+    reload()
+    simulateLogoutWhileAway(USER)
+    dismissInterrupted(USER, SLOT, true)
+    expect(names()).toEqual(['old.png'])
+    consumeLogoutMark(USER)
+    expect(names()).toEqual([])
   })
   it('知る前に「もう一度」を押し、進み具合と返事が着いても、前の添付は片づく', async () => {
     restoreAttachments(USER, SLOT, [old])

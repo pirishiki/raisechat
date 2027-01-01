@@ -2492,9 +2492,36 @@ button.danger-text {
   overflow-wrap: anywhere;
 }
 
-/* DM の相手がいないときの、入力欄の場所（Q-128）。 */
+/* DM の相手がいないときの、入力欄の場所（Q-128）。文・途中だった知らせ・見本が全部並ぶと縦に長いので、
+   高さを決めて中で送る（会話を画面の外へ押し出さず、どの「×」にも届く）。 */
+.dm-gone {
+  position: relative;
+  flex: none;
+  max-height: 60vh;
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
 .dm-gone > p {
   margin: 0;
+}
+
+/* 枠の中では、箱を縮めずに送る（縮むと、文や行が重なる）。 */
+.dm-gone > * {
+  flex: none;
+}
+
+/* スマホの幅では、この枠の見本の「×」も 44px（V1）。入力欄の見本の「×」は変えない。 */
+@media (max-width: 767px) {
+  .dm-gone .attach-remove {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.dm-gone .attach-interrupted p {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* リアクションの並び（F-17・S-05「メッセージ 1 つの形」）。 */

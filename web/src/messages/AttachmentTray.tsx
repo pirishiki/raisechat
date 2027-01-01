@@ -134,14 +134,39 @@ export function AttachButton({
 }
 
 // アップロードの途中だったファイルの知らせ（入力欄のすぐ上。F-16「書きかけの添付」）。
-export function InterruptedNotice({ userId, slot, state }: { userId: number; slot: string; state: SlotState }) {
+// goneRef は、入力欄のない枠（相手がいない DM）で出す時だけ渡す、「閉じる」のあとのフォーカスの行き先。
+// その時は選ぶ所がないので、「もう一度選んでください。」とは言わない。
+export function InterruptedNotice({
+  userId,
+  slot,
+  state,
+  goneRef,
+}: {
+  userId: number
+  slot: string
+  state: SlotState
+  goneRef?: RefObject<HTMLElement | null>
+}) {
   if (state.interrupted.length === 0) {
     return null
   }
   return (
     <div role="status" className="info-box attach-interrupted">
-      <p>アップロードの途中だったファイルがあります：{state.interrupted.map((f) => f.name).join('、')}。もう一度選んでください。</p>
-      <button type="button" className="secondary" onClick={() => dismissInterrupted(userId, slot)}>
+      <p>
+        アップロードの途中だったファイルがあります：{state.interrupted.map((f) => f.name).join('、')}。
+        {goneRef === undefined ? 'もう一度選んでください。' : 'ファイルは添付していません。'}
+      </p>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => {
+          if (goneRef !== undefined) {
+            // 押したボタンは消えるので、先に移しておく。
+            focusNoScroll(goneRef.current)
+          }
+          dismissInterrupted(userId, slot, goneRef !== undefined)
+        }}
+      >
         閉じる
       </button>
     </div>
@@ -149,10 +174,10 @@ export function InterruptedNotice({ userId, slot, state }: { userId: number; slo
 }
 
 // 見本の「×」を押したあとのフォーカスの行き先（F-16「押したものが消えるとき」）。
-// 次の見本の「×」→ ないときは前の見本の「×」→ それもないときは文を書く欄。
+// 次の見本の「×」→ ないときは前の見本の「×」→ それもないときは文を書く欄（相手がいない DM の枠では「この人はワークスペースにいません」の文）。
 // 見本は番号（key）で並べているので、残る見本のボタンは、外したあとも同じものが画面に残る。
 // そのため、外す前に行き先を決めて、先にフォーカスを移しておけばよい（押したボタンが消えても迷子にならない）。
-function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLTextAreaElement | null>): void {
+function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLElement | null>): void {
   // 見本の並びと断られた行の並びを、続けて 1 つの並びとして数える。
   const list = button.closest('.attach-tray')
   const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('.attach-remove') ?? [])
@@ -172,13 +197,15 @@ function Preview({
   item,
   fieldRef,
   locked,
+  noField,
   loud,
 }: {
   userId: number
   slot: string
   item: UploadItem
-  fieldRef: RefObject<HTMLTextAreaElement | null>
+  fieldRef: RefObject<HTMLElement | null>
   locked: boolean
+  noField: boolean
   loud: boolean
 }) {
   const percent = Math.round(item.progress * 100)
@@ -204,7 +231,7 @@ function Preview({
               return
             }
             focusAfterRemove(e.currentTarget, fieldRef)
-            removeUpload(userId, slot, item.localId)
+            removeUpload(userId, slot, item.localId, noField)
           }}
         >
           <span aria-hidden="true">×</span>
@@ -228,22 +255,24 @@ function Preview({
           <p className="attach-error" role={loud ? 'alert' : undefined}>
             {item.error}
           </p>
-          <button
-            type="button"
-            className="secondary attach-retry"
-            aria-label={`${item.fileName} をもう一度アップロード`}
-            aria-disabled={locked || undefined}
-            onClick={(e) => {
-              if (locked) {
-                return
-              }
-              // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
-              focusNoScroll(e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove'))
-              retryUpload(userId, slot, item.localId)
-            }}
-          >
-            もう一度
-          </button>
+          {!noField && (
+            <button
+              type="button"
+              className="secondary attach-retry"
+              aria-label={`${item.fileName} をもう一度アップロード`}
+              aria-disabled={locked || undefined}
+              onClick={(e) => {
+                if (locked) {
+                  return
+                }
+                // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
+                focusNoScroll(e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove'))
+                retryUpload(userId, slot, item.localId)
+              }}
+            >
+              もう一度
+            </button>
+          )}
         </>
       )}
       {item.status === 'unavailable' && <p className="attach-error">{item.error}</p>}
@@ -259,13 +288,15 @@ function RefusedRow({
   item,
   fieldRef,
   locked,
+  noField,
   loud,
 }: {
   userId: number
   slot: string
   item: UploadItem
-  fieldRef: RefObject<HTMLTextAreaElement | null>
+  fieldRef: RefObject<HTMLElement | null>
   locked: boolean
+  noField: boolean
   loud: boolean
 }) {
   return (
@@ -284,7 +315,7 @@ function RefusedRow({
             return
           }
           focusAfterRemove(e.currentTarget, fieldRef)
-          removeUpload(userId, slot, item.localId)
+          removeUpload(userId, slot, item.localId, noField)
         }}
       >
         <span aria-hidden="true">×</span>
@@ -302,7 +333,7 @@ function KeptPreview({
 }: {
   attachment: Attachment
   onRemove: () => void
-  fieldRef: RefObject<HTMLTextAreaElement | null>
+  fieldRef: RefObject<HTMLElement | null>
   locked: boolean
 }) {
   return (
@@ -336,6 +367,7 @@ function KeptPreview({
 // 見本の並びと、そのあとの断られた行。kept は、編集の欄の残す元の添付（前に並べる）。
 // fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
 // locked は、外せない間（編集の保存の返事を待つ間。もう送ってあるので、外しても効かない）。
+// noField は、入力欄のない枠（相手がいない DM）で出す時。「もう一度」を出さず（送る先がないので、押しても通らない。R3）、「×」だけにする。
 export function AttachmentPreviews({
   userId,
   slot,
@@ -344,14 +376,16 @@ export function AttachmentPreviews({
   onRemoveKept,
   fieldRef,
   locked = false,
+  noField = false,
 }: {
   userId: number
   slot: string
   state: SlotState
   kept?: Attachment[]
   onRemoveKept?: (id: number) => void
-  fieldRef: RefObject<HTMLTextAreaElement | null>
+  fieldRef: RefObject<HTMLElement | null>
   locked?: boolean
+  noField?: boolean
 }) {
   // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
   // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
@@ -377,7 +411,7 @@ export function AttachmentPreviews({
           {state.items
             .filter((i) => i.status !== 'refused')
             .map((item) => (
-              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} loud={loud(item)} />
+              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} noField={noField} loud={loud(item)} />
             ))}
         </ul>
       )}
@@ -391,6 +425,7 @@ export function AttachmentPreviews({
               item={item}
               fieldRef={fieldRef}
               locked={locked}
+              noField={noField}
               loud={loud(item)}
             />
           ))}

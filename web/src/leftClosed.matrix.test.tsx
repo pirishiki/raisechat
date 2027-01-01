@@ -258,7 +258,7 @@ describe('表 4 「閉じる」の前後に起きたこと × 閉じた場所', 
     await waitFor(() => expect(shownTexts()).toContain('非公開の文'))
     expect(bodyText()).toContain('#secret から抜けました')
     await pushTo('/w/3/c/8')
-    await screen.findByText(/書きかけの文は、参加すると入力欄に戻ります。/)
+    await screen.findByText(/書きかけは、参加すると元の欄に戻ります。/)
   })
   it('オーナーとして設定の画面を開けた時も外れ、「作る」の欄に戻る。「オーナーではなくなった」では外れない /W24/G2', async () => {
     const w = await world()

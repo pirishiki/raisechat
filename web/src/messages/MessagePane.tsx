@@ -99,6 +99,7 @@ import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
 import { ActionLabel } from './ActionLabel.tsx'
 import { MessageBody } from './MessageBody.tsx'
+import { hasReturnable } from '../lib/channelNotices.ts'
 import { useLeftover } from '../lib/leftDrafts.ts'
 import { EditBox } from './MessageEditParts.tsx'
 import { NewNotice } from './NewNotice.tsx'
@@ -135,6 +136,7 @@ import {
 import { MessageAttachments } from './MessageAttachments.tsx'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
 import { useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useMarkEditOpen, useOpenEdits } from './openEdits.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
@@ -2660,6 +2662,8 @@ export function MessagePane({
   const editTargetShown = edit !== null && messages !== null && messages.some((m) => m.id === edit.messageId)
   // 行はあるが「このメッセージは削除されました」の形（返信が残っている親）。編集の欄は出ないので、文は知らせの枠へ移す（Q-541）。
   const editTargetDeleted = edit !== null && messages !== null && messages.some((m) => m.id === edit.messageId && m.deleted)
+  // 編集の欄が画面に出ている間は、「参加する」の枠の手がかりに数えない（R7）。
+  useMarkEditOpen(edit !== null && editTargetShown && !editTargetDeleted ? editSlot(conversationId, edit.messageId) : null)
   const myLookup = edit !== null && lookup !== null && lookup.messageId === edit.messageId ? lookup.status : null
   // 聞けなかった・一番古いところまで読んでも出てこない（本流にないメッセージ、など）。文を黙って隠さず、知らせの枠に出す。
   const lookupFailed =
@@ -4818,12 +4822,12 @@ export function MessagePane({
         <JoinBox
           boxRef={joinBoxRef}
           buttonRef={joinButtonRef}
+          userId={user.id}
           workspaceId={workspaceId}
           conversationId={conversationId}
           // 「入力欄に戻す」で戻した文の理由。断られた文そのもの（薄いメッセージ）は、参加しても入力欄に戻らないので、数えない。
           notice={error}
           hasFailed={outbox?.status === 'failed'}
-          hasDraft={body !== ''}
           cannotRemember={!canRemember && editTargetShown}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
@@ -4837,7 +4841,8 @@ export function MessagePane({
           notice={error}
           hasFailed={outbox?.status === 'failed'}
           cannotRemember={!canRemember && editTargetShown}
-          text={body}
+          userId={user.id}
+          place={place}
         />
       )}
       {canWrite && joined && !dmPartnerGone && (
@@ -4995,14 +5000,16 @@ function UnreadableEdit({ userId, place }: { userId: number; place: DraftPlace }
 }
 
 // DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。
-// 入力欄の書きかけは、消さずに、選んでコピーできる形で出す（送れなかった文は、薄いメッセージにある）。相手が戻ったら、入力欄に戻る。
+// 入力欄の書きかけは、消さずに出す：文は選んでコピーできる形、添付は入力欄と同じ見本と行（「×」だけ。「もう一度」は出さない。R6・Q-957）。
+// 送れなかった文は、薄いメッセージにある。相手が戻ったら、入力欄に戻る。
 function DmGoneBox({
   boxRef,
   textRef,
   notice,
   hasFailed,
   cannotRemember,
-  text,
+  userId,
+  place,
 }: {
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
@@ -5013,9 +5020,16 @@ function DmGoneBox({
   hasFailed: boolean
   // 開いている編集の欄の書きかけを、覚えられていないか（入力欄がないので、知らせをここに出す）。
   cannotRemember: boolean
-  // 入力欄の書きかけ。なければ空。
-  text: string
+  userId: number
+  // どこの入力欄の分か（本流・スレッド）。
+  place: DraftPlace
 }) {
+  // 出すのは、覚えと入れ物の今の中身（R1）。編集の欄は、相手がいなくても開いたままなので、ここには出さない。
+  const text = useLeftover(useCallback(() => readMessageDraft(userId, place).body, [userId, place]))
+  const slot = composeSlot(place)
+  const uploads = useUploadSlot(userId, slot)
+  // 本流とスレッドの列に 1 つずつ出るので、同じ id にしない。
+  const hintId = useId()
   return (
     <div className="composer join-box dm-gone" ref={boxRef}>
       {notice !== null && (
@@ -5028,20 +5042,14 @@ function DmGoneBox({
       <p className="sub" ref={textRef} tabIndex={-1}>
         この人はワークスペースにいません
       </p>
-      {text !== '' && (
+      {(text !== '' || slotContents(uploads).names.length > 0) && (
         <div className="leftover">
-          <p id="dm-gone-hint">書きかけの文は、この人がワークスペースに戻ると入力欄に戻ります。</p>
-          {/* 押すと全部を選ぶ（コピーしやすいように）。 */}
-          <textarea
-            readOnly
-            aria-label="書きかけの文"
-            aria-describedby="dm-gone-hint"
-            rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-            value={text}
-            onFocus={(e) => e.currentTarget.select()}
-          />
+          <p id={hintId}>書きかけは、この人がワークスペースに戻ると入力欄に戻ります。</p>
+          <LeftoverItems texts={text === '' ? [] : [{ label: '書きかけの文', body: text }]} hintId={hintId} selectAll />
         </div>
       )}
+      <InterruptedNotice userId={userId} slot={slot} state={uploads} goneRef={textRef} />
+      <AttachmentPreviews userId={userId} slot={slot} state={uploads} fieldRef={textRef} noField />
       {cannotRemember && <CannotRemember />}
     </div>
   )
@@ -5071,11 +5079,11 @@ function FailedLeft() {
 function JoinBox({
   boxRef,
   buttonRef,
+  userId,
   workspaceId,
   conversationId,
   notice,
   hasFailed,
-  hasDraft,
   cannotRemember,
   onChanged,
   awayPlace,
@@ -5086,14 +5094,13 @@ function JoinBox({
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
   buttonRef: RefObject<HTMLButtonElement | null>
+  userId: number
   workspaceId: number
   conversationId: number
   // 「入力欄に戻す」で戻した文の、断られた理由（ないときは null）。
   notice: string | null
   // 送れなかったメッセージが残っているか（Q-891）。
   hasFailed: boolean
-  // 入力欄の書きかけがあるか。
-  hasDraft: boolean
   // 開いている編集の欄の書きかけを、覚えられていないか（DmGoneBox と同じ）。
   cannotRemember: boolean
   // 参加できた・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
@@ -5101,6 +5108,9 @@ function JoinBox({
   // 失敗の文に使う、このチャンネルの呼び名（「#〇〇」）。
   awayPlace: string
 }) {
+  // 参加すれば欄に戻る書きかけが、このチャンネルのどこかにあるか（本流・返信・編集。R7）。
+  const openEdits = useOpenEdits()
+  const hasDraft = useLeftover(useCallback(() => hasReturnable(userId, conversationId, openEdits), [userId, conversationId, openEdits]))
   const [joining, setJoining] = useState(false)
   // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
   const joiningRef = useRef(false)
@@ -5154,7 +5164,7 @@ function JoinBox({
       <div className="join-row">
         <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。
-          {hasDraft && '書きかけの文は、参加すると入力欄に戻ります。'}
+          {hasDraft && '書きかけは、参加すると元の欄に戻ります。'}
         </p>
         {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button

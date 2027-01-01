@@ -8,7 +8,7 @@
 //
 // 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
 
-import { conversationFiles, type LeftFiles } from './attachmentUploads.ts'
+import { composeSlot, conversationFiles, editSlot, slotFileNames, threadParentsWithFiles, type LeftFiles } from './attachmentUploads.ts'
 import { readMessageDraft, threadPlacesOf, type DraftPlace } from './messageDrafts.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 
@@ -175,6 +175,32 @@ export function leftoverFiles(userId: number, conversationId: number): LeftFiles
 // 文か添付の、どちらかが残っているか（添付だけの書きかけも、知らせを出す。F-16）。
 export function hasLeftover(userId: number, conversationId: number): boolean {
   return leftoverText(userId, conversationId) !== '' || leftoverFiles(userId, conversationId).names.length > 0
+}
+
+// 参加すれば欄に戻る書きかけがあるか（「参加する」の枠の手がかり。R7）。本流と返信の、入力欄の文と添付・編集中の文と添付を数える
+// （添付は、断られた行・アップロードの途中だったファイルもふくむ）。
+// 上の hasLeftover を使わないのは、欄に戻らない物（薄いメッセージ・行き場のなくなった文）も数えるため。
+// openEdits は、今開いている編集の欄の入れ物の名前（messages/openEdits.ts）。その分は欄に見えているので、数えない。
+export function hasReturnable(userId: number, conversationId: number, openEdits: readonly string[]): boolean {
+  // 文のない返信は、書きかけの覚えに場所がないので、添付の入れ物からも親を集める。
+  const places: DraftPlace[] = [
+    conversationId,
+    ...threadPlacesOf(userId, conversationId),
+    ...threadParentsWithFiles(userId, conversationId).map((parentId) => ({ conversationId, parentId })),
+  ]
+  const hasFiles = (slot: string) => slotFileNames(userId, slot).length > 0
+  return places.some((place) => {
+    const { body, edit } = readMessageDraft(userId, place)
+    if (body !== '' || hasFiles(composeSlot(place))) {
+      return true
+    }
+    // 編集の欄の添付は、編集が残っている時だけ数える（編集がなければ、参加しても欄が開かず、戻らない）。
+    if (edit === undefined || edit === null) {
+      return false
+    }
+    const slot = editSlot(conversationId, edit.messageId)
+    return !openEdits.includes(slot) && (edit.body !== '' || hasFiles(slot))
+  })
 }
 
 // その会話に残っている文（送って、まだ「送れた」と分かっていない文・入力欄の書きかけ・編集中の文・
