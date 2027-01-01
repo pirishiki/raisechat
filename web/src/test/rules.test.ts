@@ -658,6 +658,49 @@ describe('押したボタンが消えるとき、フォーカスを「あとで�
   })
 })
 
+describe('旗・印を、時間（setTimeout の 0 ミリ秒）で捨てない（L-151・L-203）', () => {
+  // なぜ：「次の番で下ろす」は、ブラウザーによって次の合図より先に走り、印が早く消える（手元では通る）。
+  // 印は、終わりの合図（キーを離した・窓を離れた・効果の片づけ）で捨てる。
+  // 0 ミリ秒の予約を足すときは、旗ではないことを確かめて、下の一覧に数と理由を書く。
+  const tsSources = import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../test/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  })
+  const allowed: Record<string, { count: number; why: string }> = {
+    '../emoji/pickerClose.ts': { count: 4, why: '押し終わりの合図を受けたあとにフォーカスを見る・今の押しを配り終えてから次の押しを聞く' },
+    '../lib/composerFocus.ts': { count: 1, why: '同じ番の中の作り直しを待ってから、行き先のない頼みを捨てる（ブラウザーの合図は待たない）' },
+    '../lib/roster.tsx': { count: 1, why: '同じ描画で出た名前を、1 回の読みにまとめる' },
+    '../lib/settingsDemoted.ts': { count: 1, why: '同じ番の中の作り直しと、移った先の場所が書かれるのを待つ（ブラウザーの合図は待たない）' },
+    '../messages/MessageAttachments.tsx': { count: 1, why: '押しの見張りの予約より後から、時間を数え始める' },
+    '../lib/insertRange.ts': { count: 1, why: '次のキーが来ない時の締め。キーが来れば keydown・keyup で先に決める' },
+    '../lib/repeatPress.ts': { count: 1, why: 'テストが差しかえる時計の口（later）' },
+    '../lib/screenTop.ts': { count: 1, why: '画面が変わったあと、次の画面の見出しを探し始める' },
+  }
+
+  it('setTimeout の 0 ミリ秒は、理由を書いた所にだけある', () => {
+    const found: Record<string, number> = {}
+    for (const [path, text] of Object.entries({ ...sources, ...tsSources })) {
+      const code = codeOnly(text)
+      const re = /\bsetTimeout\s*\(/g
+      for (let m = re.exec(code); m !== null; m = re.exec(code)) {
+        let depth = 0
+        let end = m.index + m[0].length - 1
+        for (; end < code.length; end++) {
+          if (code[end] === '(') depth++
+          else if (code[end] === ')' && --depth === 0) break
+        }
+        // 待つ時間を書かない形も、0 ミリ秒と同じ。
+        const call = code.slice(m.index, end + 1)
+        if (/,\s*0\s*,?\s*\)$/.test(call) || /^setTimeout\s*\(\s*[\w.]+\s*\)$/.test(call)) {
+          found[path] = (found[path] ?? 0) + 1
+        }
+      }
+    }
+    expect(found).toEqual(Object.fromEntries(Object.entries(allowed).map(([path, { count }]) => [path, count])))
+  })
+})
+
 describe('XHR でアップロードするときは、送り終えたあと（upload.onload）を分けて扱う', () => {
   // なぜ：「進まない 30 秒」の時計は、本文を送っている間だけのもの。送り終えたあとは、サーバーが受け取って
   // 作っている間も進み具合の知らせが来ないので、同じ時計で切ると、作っている途中で失敗にしてしまう
