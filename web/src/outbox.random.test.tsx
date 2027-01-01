@@ -301,7 +301,7 @@ async function run(seed: number) {
   })
   const unsavedFiles = () => PLACES.some((p) => {
     const [d, s] = [slot(p), storedAt('attachment-drafts', p) as { done?: { id: number }[]; inflight?: string[]; interrupted?: string[] }]
-    return !same([slotIds(p), d.items.filter((i) => i.attachment === null).map((i) => i.fileName), d.interrupted], [(s.done ?? []).map((a) => a.id), s.inflight ?? [], s.interrupted ?? []])
+    return !same([slotIds(p), d.items.filter((i) => i.attachment === null).map((i) => i.fileName), d.interrupted.map((f) => f.name)], [(s.done ?? []).map((a) => a.id), s.inflight ?? [], s.interrupted ?? []])
   })
   let slowList: null | (() => void) = null
   // ページを捨てて、開き直す。kept を渡すと、タブの覚えをその時の形にする（途中で落ちた）。

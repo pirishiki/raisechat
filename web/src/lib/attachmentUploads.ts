@@ -15,7 +15,7 @@ import { fromStoredAttachments, probeUpload, removeAttachment, uploadAttachment,
 import { expectedUser } from '../api/client.ts'
 import type { DraftPlace } from './messageDrafts.ts'
 import { storeDrafts, storedPendingFileIds } from './pendingFiles.ts'
-import { isClosed, logoutCount } from './tabGuard.ts'
+import { hasUnknownLogout, isClosed, logoutCount } from './tabGuard.ts'
 import { flushUploadCancels, resetUploadCancelsForTest } from './uploadCancels.ts'
 
 // 1 つのタブで同時にアップロードする数（画像・動画を合わせて。Q-185）。
@@ -48,35 +48,97 @@ export function msgTooManyPixels(name: string): string {
   return `${name} は縦か横が大きすぎます（10,000 ピクセルまで）。`
 }
 
-export type UploadStatus = 'waiting' | 'uploading' | 'done' | 'failed' | 'unavailable'
+// 選び直さないと通らない断りの番号（画面が先に断る時も、サーバーと同じ番号を使う）。この断りのファイルは「断られた行」になる（R1b）。
+// ここにない番号の断りは、「もう一度」のある失敗にする（理由の分からないまま、ファイルを使えなくしない）。
+const CODE_TOO_LARGE = 'attachment_too_large'
+const CODE_TOO_MANY_PIXELS = 'attachment_too_many_pixels'
+const CODE_UNSUPPORTED = 'attachment_unsupported'
+const CODE_TOO_MANY = 'too_many_attachments'
+const CODE_TOO_MANY_UNSENT = 'too_many_unsent_attachments'
+
+// 断りの番号から、断られた行に出す理由を作る。選び直さないと通らない断りでなければ null。
+function refusalReason(code: string, name: string, message = ''): string | null {
+  switch (code) {
+    case CODE_TOO_LARGE:
+      return msgTooLarge(name)
+    case CODE_TOO_MANY_PIXELS:
+      return msgTooManyPixels(name)
+    case CODE_UNSUPPORTED:
+      return MSG_UNSUPPORTED
+    case CODE_TOO_MANY:
+      return MSG_TOO_MANY
+    case CODE_TOO_MANY_UNSENT:
+      return message !== '' ? message : MSG_SERVER
+    default:
+      return null
+  }
+}
+
+// 理由の文に、もうファイル名が入っている断りか（入っていなければ、画面が前に「〇〇：」を付ける）。
+export function reasonHasName(item: UploadItem): boolean {
+  return item.code === CODE_TOO_LARGE || item.code === CODE_TOO_MANY_PIXELS
+}
+
+// refused は、断られた行（名前・理由・「×」だけ。送信を止めない・10 個に数えない）。
+export type UploadStatus = 'waiting' | 'uploading' | 'done' | 'failed' | 'unavailable' | 'refused'
 
 // 見本 1 つ。
 export type UploadItem = {
   // 画面の中だけの番号（サーバーの番号は、終わってから attachment に入る）。
   localId: string
   fileName: string
-  kind: 'image' | 'video'
+  // 断られた行は、絵を出さないので null。
+  kind: 'image' | 'video' | null
   status: UploadStatus
   // 送った割合（0〜1）。
   progress: number
   // 終わったときの、サーバーの添付。
   attachment: Attachment | null
-  // 失敗の文（failed のとき）。
+  // 失敗の文（failed・unavailable）・断られた理由（refused）。
   error: string | null
+  // 断りの番号（refused のとき）。
+  code?: string
   // 見本の絵の URL（選んだファイルなら、手元のファイルの URL。覚えてあった添付なら、サーバーの URL は画面が作る）。
   previewUrl: string | null
+  // 選んだ時のログアウトの回数。サーバーか画面に断られたことのある行だけが持ち、「もう一度」で状態が変わっても変えない（R21 (a)）。
+  // この行は、断られても名前を残す。だから、入れ物の回数があとから新しくなっても、ログアウトより前に選んだ行だと分かるようにする
+  // （ないと、ほかのタブでログアウトしたあとに、前のファイルの名前が残る）。
+  n?: number
 }
+
+// アップロードの途中だったファイル。n は UploadItem と同じ（断られたことのある行だけ）。
+export type InterruptedFile = { name: string; n?: number }
 
 // 入れ物 1 つの中身。
 export type SlotState = {
   items: UploadItem[]
-  // 見本の並びの下に出す断りの文（大きさ・種類・個数など）。次に選んだときに消す。
-  notices: string[]
-  // 読み込み直す前に、アップロードの途中だったファイルの名前（「閉じる」まで出す）。
-  interrupted: string[]
+  // 読み込み直す前に、アップロードの途中だったファイル（「閉じる」まで出す）。
+  interrupted: InterruptedFile[]
 }
 
-const EMPTY_SLOT: SlotState = { items: [], notices: [], interrupted: [] }
+const EMPTY_SLOT: SlotState = { items: [], interrupted: [] }
+
+// 入れ物の中身の数え方・名前の集め方は、ここだけで決める（送れるか・10 個・出す物があるかが、場所ごとにずれないように。R1b）。
+export type SlotContents = {
+  // 送れる添付（終わった物）。
+  done: Attachment[]
+  // 終わっていない見本（途中・待ち・失敗・使えなくなった）がある。あれば送れない。断られた行は、送信を止めないので入れない。
+  unfinished: boolean
+  // 10 個に数える見本の数（断られた行は数えない）。
+  counted: number
+  // 残っている物の名前の全部（断られた行・アップロードの途中だったファイルもふくむ）。空なら、何も残っていない。
+  names: string[]
+}
+
+export function slotContents(state: SlotState): SlotContents {
+  const live = state.items.filter((i) => i.status !== 'refused')
+  return {
+    done: live.flatMap((i) => (i.status === 'done' && i.attachment !== null ? [i.attachment] : [])),
+    unfinished: live.some((i) => i.status !== 'done'),
+    counted: live.length,
+    names: [...state.items.map((i) => i.fileName), ...state.interrupted.map((f) => f.name)],
+  }
+}
 
 // アップロード先（入れ物が、どの会話の添付か。Q-181）。
 export type UploadTarget = { userId: number; workspaceId: number; conversationId: number }
@@ -84,7 +146,18 @@ export type UploadTarget = { userId: number; workspaceId: number; conversationId
 // ページの中の、入れ物ごとの中身。鍵は「人の番号|入れ物」。
 const slots = new Map<string, SlotState>()
 // 選んだファイル（もう一度送るため。読み込み直すと消える）と、送っている途中の止め方。
-const files = new Map<string, { file: File; target: UploadTarget; slotKey: string; size: { width: number; height: number } | null }>()
+// n は、選んだ時のログアウトの回数（断られた時に、行へ移す）。
+// keepCount は、断られた行の「もう一度」で始めたアップロード（前は走らなかった物）。知らないログアウトがある間は、
+// その進み具合・返事で、入れ物の回数を変えない（R21 (d)）。
+type PickedFile = {
+  file: File
+  target: UploadTarget
+  slotKey: string
+  size: { width: number; height: number } | null
+  n: number
+  keepCount: boolean
+}
+const files = new Map<string, PickedFile>()
 const handles = new Map<string, UploadHandle>()
 // 送るのを待っている見本（選んだ順）。
 const queue: string[] = []
@@ -113,15 +186,17 @@ export function subscribeUploads(listener: () => void): () => void {
 // 人が「×」で添付を外したときの合図。前に送れなかった・保存できなかった理由を、文を書き換えたときと同じく消す
 // （「印の付いた添付を外して…」が、外したあとも残っていると、直っていないように見える）。
 // 足したとき・「もう一度」では出さない：使えない添付の印が残っていれば、理由はまだ当てはまる。
-const removeListeners = new Set<(slotKey: string) => void>()
+// keepCount は、続けて書く書きかけも、書いたときの回数を変えずに書く印（断られた行の「×」。R21 (c)）。
+type RemovedListener = (slotKey: string, keepCount: boolean) => void
+const removeListeners = new Set<RemovedListener>()
 
-function emitRemoved(slotKey: string): void {
+function emitRemoved(slotKey: string, keepCount: boolean): void {
   for (const l of removeListeners) {
-    l(slotKey)
+    l(slotKey, keepCount)
   }
 }
 
-export function subscribeRemoved(listener: (slotKey: string) => void): () => void {
+export function subscribeRemoved(listener: RemovedListener): () => void {
   removeListeners.add(listener)
   return () => {
     removeListeners.delete(listener)
@@ -172,7 +247,40 @@ function slotNameOf(slotKey: string): string {
 // ほかのタブでログアウトして回数が増えたら、増える前に書いた入れ物だけを消す（書きかけの文と同じ。Q-73）。
 // done は、サーバーに置けた添付（使えなくなったものも含む。並びの順）。unavailable は、そのうち「使えなくなりました」の印が
 // 付いた添付の番号（読み込み直しても印を残す。印だけ消えて、送れない理由の分からない見本にしない）。
-type StoredSlot = { done: Attachment[]; unavailable: number[]; inflight: string[]; interrupted: string[]; n: number }
+// rowN は、断られたことのある行が上がった添付の、選んだ時の回数（添付の番号から引く）。refused は断られた行。
+// どちらも、ない時は欄ごと書かない（前の版が書いた形と同じになる）。
+type StoredName = string | { name: string; n: number }
+type StoredRefused = { name: string; code: string; reason: string; n: number }
+type StoredSlot = {
+  done: Attachment[]
+  unavailable: number[]
+  rowN?: Record<string, number>
+  inflight: StoredName[]
+  interrupted: StoredName[]
+  refused?: StoredRefused[]
+  n: number
+}
+
+// 欄の並びをそろえて作る（storeSlot が、覚えてある物と文字でくらべるため）。
+function makeStored(v: Required<StoredSlot>): StoredSlot {
+  return {
+    done: v.done,
+    unavailable: v.unavailable,
+    ...(Object.keys(v.rowN).length > 0 ? { rowN: v.rowN } : {}),
+    inflight: v.inflight,
+    interrupted: v.interrupted,
+    ...(v.refused.length > 0 ? { refused: v.refused } : {}),
+    n: v.n,
+  }
+}
+
+function toStoredName(name: string, n: number | undefined): StoredName {
+  return n === undefined ? name : { name, n }
+}
+
+function fromStoredName(v: StoredName): InterruptedFile {
+  return typeof v === 'string' ? { name: v } : v
+}
 
 function storageKey(userId: number): string {
   return `raisechat:attachment-drafts:${userId}`
@@ -182,8 +290,29 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function toNames(v: unknown): string[] {
-  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : []
+// 回数がない・形が違うときは 0（ログアウトがあれば、その前に書いたものとして扱う）。
+function toCount(v: unknown): number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0
+}
+
+function isText(v: unknown): v is string {
+  return typeof v === 'string' && v !== ''
+}
+
+function toNames(v: unknown): StoredName[] {
+  return !Array.isArray(v)
+    ? []
+    : v.flatMap((x: unknown): StoredName[] => (isText(x) ? [x] : isRecord(x) && isText(x.name) ? [{ name: x.name, n: toCount(x.n) }] : []))
+}
+
+function toStoredRefused(v: unknown): StoredRefused[] {
+  return !Array.isArray(v)
+    ? []
+    : v.flatMap((x: unknown) =>
+        isRecord(x) && isText(x.name) && isText(x.code) && isText(x.reason)
+          ? [{ name: x.name, code: x.code, reason: x.reason, n: toCount(x.n) }]
+          : [],
+      )
 }
 
 function readStored(userId: number): Map<string, StoredSlot> {
@@ -197,10 +326,20 @@ function readStored(userId: number): Map<string, StoredSlot> {
           continue
         }
         const done = fromStoredAttachments(v.done)
-        // 回数がない・形が違うときは 0（ログアウトがあれば、その前に書いたものとして扱う）。
-        const n = typeof v.n === 'number' && Number.isSafeInteger(v.n) && v.n >= 0 ? v.n : 0
         const unavailable = Array.isArray(v.unavailable) ? v.unavailable.filter((x): x is number => typeof x === 'number' && Number.isSafeInteger(x)) : []
-        out.set(slot, { done, unavailable, inflight: toNames(v.inflight), interrupted: toNames(v.interrupted), n })
+        const rowN = isRecord(v.rowN) ? Object.fromEntries(Object.entries(v.rowN).map(([id, n]) => [id, toCount(n)])) : {}
+        out.set(
+          slot,
+          makeStored({
+            done,
+            unavailable,
+            rowN,
+            inflight: toNames(v.inflight),
+            interrupted: toNames(v.interrupted),
+            refused: toStoredRefused(v.refused),
+            n: toCount(v.n),
+          }),
+        )
       }
     }
   } catch {
@@ -253,14 +392,20 @@ function storeSlot(slotKey: string): boolean {
   if (isClosed(userId)) {
     return true
   }
-  const entry: StoredSlot = {
+  const entry = makeStored({
     done: state.items.flatMap((i) => ((i.status === 'done' || i.status === 'unavailable') && i.attachment !== null ? [i.attachment] : [])),
     unavailable: state.items.flatMap((i) => (i.status === 'unavailable' && i.attachment !== null ? [i.attachment.id] : [])),
-    inflight: state.items.filter((i) => i.status === 'waiting' || i.status === 'uploading' || i.status === 'failed').map((i) => i.fileName),
-    interrupted: state.interrupted,
+    rowN: Object.fromEntries(state.items.flatMap((i) => (i.attachment !== null && i.n !== undefined ? [[String(i.attachment.id), i.n]] : []))),
+    inflight: state.items
+      .filter((i) => i.status === 'waiting' || i.status === 'uploading' || i.status === 'failed')
+      .map((i) => toStoredName(i.fileName, i.n)),
+    interrupted: state.interrupted.map((f) => toStoredName(f.name, f.n)),
+    refused: state.items.flatMap((i) =>
+      i.status === 'refused' ? [{ name: i.fileName, code: i.code ?? '', reason: i.error ?? '', n: i.n ?? 0 }] : [],
+    ),
     n: slotN.get(slotKey) ?? logoutCount(userId),
-  }
-  const next = entry.done.length === 0 && entry.inflight.length === 0 && entry.interrupted.length === 0 ? undefined : entry
+  })
+  const next = slotContents(state).names.length === 0 ? undefined : entry
   const all = readStored(userId)
   // 覚えてある物と同じなら、書かない（送った割合が変わっただけの時など。失う物がないのに「覚えておけません」を出さない）。
   if (JSON.stringify(all.get(slot)) === JSON.stringify(next)) {
@@ -297,9 +442,13 @@ function loadUser(userId: number): void {
         attachment: a,
         error: gone ? MSG_UNAVAILABLE : null,
         previewUrl: null,
+        ...(stored.rowN?.[a.id] !== undefined ? { n: stored.rowN[a.id] } : {}),
       }
     })
-    slots.set(key, { items, notices: [], interrupted: [...stored.interrupted, ...stored.inflight] })
+    for (const r of stored.refused ?? []) {
+      items.push(refusedItem(r.name, r.code, r.reason, r.n))
+    }
+    slots.set(key, { items, interrupted: [...stored.interrupted, ...stored.inflight].map(fromStoredName) })
     // 読み込んだだけなので、書いたときの回数はそのまま（今の回数にすると、前のログアウトの前に書いた分が消えなくなる）。
     slotN.set(key, stored.n)
     persist(key)
@@ -311,24 +460,34 @@ function nextId(): string {
   return `u${counter}`
 }
 
+// 断られた行を作る。
+function refusedItem(fileName: string, code: string, reason: string, n: number): UploadItem {
+  return { localId: nextId(), fileName, kind: null, status: 'refused', progress: 0, attachment: null, error: reason, code, previewUrl: null, n }
+}
+
 function getSlot(slotKey: string): SlotState {
   loadUser(userOf(slotKey))
   return slots.get(slotKey) ?? EMPTY_SLOT
 }
 
-function setSlot(slotKey: string, next: SlotState): void {
+// keepCount は、このタブの知らないログアウトがある間、書いたときの回数を前のままにする（中に残っている前の物を、新しく書いた物にしない。R21）。
+function setSlot(slotKey: string, next: SlotState, keepCount = false): void {
   slots.set(slotKey, next)
-  slotN.set(slotKey, logoutCount(userOf(slotKey)))
+  const userId = userOf(slotKey)
+  if (!(keepCount && hasUnknownLogout(userId) && slotN.has(slotKey))) {
+    slotN.set(slotKey, logoutCount(userId))
+  }
   persist(slotKey)
   emit()
 }
 
-function updateItem(slotKey: string, localId: string, change: Partial<UploadItem>): void {
+// 行がもうない時（「×」で外した・ログアウトで片づけた）は、何も書かない。
+function updateItem(slotKey: string, localId: string, change: Partial<UploadItem>, keepCount = false): void {
   const state = getSlot(slotKey)
   if (!state.items.some((i) => i.localId === localId)) {
     return
   }
-  setSlot(slotKey, { ...state, items: state.items.map((i) => (i.localId === localId ? { ...i, ...change } : i)) })
+  setSlot(slotKey, { ...state, items: state.items.map((i) => (i.localId === localId ? { ...i, ...change } : i)) }, keepCount)
 }
 
 // 入れ物の今の中身（画面が useSyncExternalStore で読む。同じ中身なら同じものを返す）。
@@ -384,28 +543,31 @@ function measureVideo(file: File): Promise<{ width: number; height: number } | n
 }
 
 // ファイルを選んだ（ボタン・落とす・貼りつける。F-16「付け方」）。数・種類・大きさを先に確かめ、通るものを並べて送り始める。
-// 断ったものは、見本にせず、並びの下の断りの文に出す。前の断りの文は消す（「次に選んだときに消す」）。
+// 断ったものは、1 つにつき 1 つの断られた行にする（名前・理由・「×」。次に選んでも消えない。R1b）。
 // reserved は、見本の外にもう付いている添付の数（編集の欄で残す元の添付）。10 個の上限に一緒に数える（F-13「編集できるもの」）。
 export function addFiles(target: UploadTarget, slot: string, picked: File[], reserved = 0): void {
   const slotKey = slotKeyOf(target.userId, slot)
   const state = getSlot(slotKey)
-  const notices: string[] = []
+  const n = logoutCount(target.userId)
   const items = [...state.items]
-  let tooMany = false
+  let counted = slotContents(state).counted + reserved
   for (const file of picked) {
+    const name = file.name !== '' ? file.name : 'file'
+    const refuse = (code: string) => items.push(refusedItem(name, code, refusalReason(code, name) ?? MSG_SERVER, n))
     const kind = kindOf(file)
     if (kind === null) {
-      notices.push(`${file.name}：${MSG_UNSUPPORTED}`)
+      refuse(CODE_UNSUPPORTED)
       continue
     }
     if (file.size > (kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES)) {
-      notices.push(msgTooLarge(file.name))
+      refuse(CODE_TOO_LARGE)
       continue
     }
-    if (items.length + reserved >= MAX_ATTACHMENTS) {
-      tooMany = true
+    if (counted >= MAX_ATTACHMENTS) {
+      refuse(CODE_TOO_MANY)
       continue
     }
+    counted += 1
     const localId = nextId()
     let previewUrl: string | null = null
     if (kind === 'image') {
@@ -415,14 +577,11 @@ export function addFiles(target: UploadTarget, slot: string, picked: File[], res
         previewUrl = null
       }
     }
-    items.push({ localId, fileName: file.name !== '' ? file.name : 'file', kind, status: 'waiting', progress: 0, attachment: null, error: null, previewUrl })
-    files.set(localId, { file, target, slotKey, size: null })
+    items.push({ localId, fileName: name, kind, status: 'waiting', progress: 0, attachment: null, error: null, previewUrl })
+    files.set(localId, { file, target, slotKey, size: null, n, keepCount: false })
     queue.push(localId)
   }
-  if (tooMany) {
-    notices.push(MSG_TOO_MANY)
-  }
-  setSlot(slotKey, { ...state, items, notices })
+  setSlot(slotKey, { ...state, items })
   pump()
 }
 
@@ -452,7 +611,8 @@ async function start(localId: string): Promise<void> {
   if (item === undefined) {
     return
   }
-  updateItem(slotKey, localId, { status: 'uploading', progress: 0, error: null })
+  const update = (change: Partial<UploadItem>) => updateItem(slotKey, localId, change, entry.keepCount)
+  update({ status: 'uploading', progress: 0, error: null })
   if (item.kind === 'video' && entry.size === null) {
     entry.size = await measureVideo(file)
   }
@@ -463,7 +623,7 @@ async function start(localId: string): Promise<void> {
   // 待っている間に、ほかのタブで人が変わった（ログアウトして別の人で入った）。選んだ人のファイルを、
   // 今の人のものとして送らない（C-11）。送らずに「もう一度」を出す（元の人で入り直せば送れる）。
   if (expectedUser() !== target.userId) {
-    updateItem(slotKey, localId, { status: 'failed', progress: 0, error: MSG_SERVER })
+    update({ status: 'failed', progress: 0, error: MSG_SERVER })
     return
   }
   // 前に送れなかったアップロードの取り消しを、先に送る（残った見えない添付で、30 個の枠をふさいだまま始めない）。
@@ -473,11 +633,11 @@ async function start(localId: string): Promise<void> {
     return
   }
   if (expectedUser() !== target.userId) {
-    updateItem(slotKey, localId, { status: 'failed', progress: 0, error: MSG_SERVER })
+    update({ status: 'failed', progress: 0, error: MSG_SERVER })
     return
   }
   const handle = uploadAttachment(target.userId, target.workspaceId, target.conversationId, file, item.fileName, entry.size, (ratio) => {
-    updateItem(slotKey, localId, { progress: ratio })
+    update({ progress: ratio })
   })
   handles.set(localId, handle)
   const result = await handle.result
@@ -487,7 +647,7 @@ async function start(localId: string): Promise<void> {
   }
   if (result.ok) {
     files.delete(localId)
-    updateItem(slotKey, localId, { status: 'done', progress: 1, attachment: result.data, error: null })
+    update({ status: 'done', progress: 1, attachment: result.data, error: null })
     return
   }
   let err = result.error
@@ -504,33 +664,26 @@ async function start(localId: string): Promise<void> {
   }
   if (err.kind === 'network' || err.status >= 500 || err.code === 'unauthenticated' || err.code === 'user_changed') {
     // もう一度送れば通るかもしれない失敗。見本に「もう一度」を出す。
-    updateItem(slotKey, localId, { status: 'failed', error: err.kind === 'network' ? MSG_NETWORK : MSG_SERVER })
+    update({ status: 'failed', error: err.kind === 'network' ? MSG_NETWORK : MSG_SERVER })
     return
   }
   if (err.status === 429) {
     // 短い時間に選びすぎた・同時に送りすぎた（機能定義書の 2.6）。待てば通るので、ファイルは外さず、理由と「もう一度」を出す。
-    updateItem(slotKey, localId, { status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER })
+    update({ status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER })
     return
   }
-  // もう一度送っても通らない断り。見本から外して、理由を並びの下に出す（F-16「アップロードの失敗」）。
-  let notice: string
-  switch (err.code) {
-    case 'attachment_too_large':
-      notice = msgTooLarge(item.fileName)
-      break
-    case 'attachment_too_many_pixels':
-      notice = msgTooManyPixels(item.fileName)
-      break
-    case 'attachment_unsupported':
-      notice = `${item.fileName}：${MSG_UNSUPPORTED}`
-      break
-    default:
-      // 送っていない数（30 個）・会話に書けない（見つからない・削除された・入っていない・相手がいない）は、サーバーの文のまま。
-      notice = err.message !== '' ? err.message : MSG_SERVER
+  // サーバーの断り。見本から外さない（名前を黙って消さない。I4）。ここからの行は、選んだ時の回数を持つ（R21 (a)）。
+  const reason = refusalReason(err.code, item.fileName, err.message)
+  if (reason === null) {
+    // 選び直さなくても通るかもしれない断り（会話に書けない・理由の分からない断り）。サーバーの文と「もう一度」を出す。
+    update({ status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER, n: entry.n })
+    return
   }
-  dropItem(slotKey, localId)
-  const state = getSlot(slotKey)
-  setSlot(slotKey, { ...state, notices: [...state.notices, notice] })
+  // 選び直さないと通らない断り。断られた行に変える（F-16「アップロードの失敗」）。手元のファイルは、もう使わない。
+  if (files.delete(localId) && item.previewUrl !== null) {
+    URL.revokeObjectURL(item.previewUrl)
+  }
+  update({ kind: null, status: 'refused', progress: 0, previewUrl: null, error: reason, code: err.code, n: entry.n })
 }
 
 // 見本を並びから外す（サーバーには何もしない）。
@@ -548,7 +701,7 @@ function dropItem(slotKey: string, localId: string): UploadItem | null {
   if (qi >= 0) {
     queue.splice(qi, 1)
   }
-  setSlot(slotKey, { ...state, items: state.items.filter((i) => i.localId !== localId) })
+  setSlot(slotKey, { ...state, items: state.items.filter((i) => i.localId !== localId) }, item.n !== undefined)
   return item
 }
 
@@ -556,10 +709,12 @@ function dropItem(slotKey: string, localId: string): UploadItem | null {
 export function retryUpload(userId: number, slot: string, localId: string): void {
   const slotKey = slotKeyOf(userId, slot)
   const item = getSlot(slotKey).items.find((i) => i.localId === localId)
-  if (item === undefined || item.status !== 'failed' || !files.has(localId)) {
+  const entry = files.get(localId)
+  if (item === undefined || item.status !== 'failed' || entry === undefined) {
     return
   }
-  updateItem(slotKey, localId, { status: 'waiting', progress: 0, error: null })
+  entry.keepCount = item.n !== undefined
+  updateItem(slotKey, localId, { status: 'waiting', progress: 0, error: null }, entry.keepCount)
   queue.push(localId)
   pump()
 }
@@ -567,7 +722,7 @@ export function retryUpload(userId: number, slot: string, localId: string): void
 // 「×」（F-16「送る前」・Q-189）。途中なら送るのをやめ、終わっていればサーバーから消す。
 export function removeUpload(userId: number, slot: string, localId: string): void {
   const slotKey = slotKeyOf(userId, slot)
-  emitRemoved(slotKey)
+  emitRemoved(slotKey, getSlot(slotKey).items.some((i) => i.localId === localId && i.n !== undefined))
   handles.get(localId)?.abort()
   handles.delete(localId)
   const item = dropItem(slotKey, localId)
@@ -578,15 +733,15 @@ export function removeUpload(userId: number, slot: string, localId: string): voi
 
 // 入れ物の、終わった添付（送るときに使う）。
 export function doneAttachments(userId: number, slot: string): Attachment[] {
-  return readSlot(userId, slot).items.flatMap((i) => (i.status === 'done' && i.attachment !== null ? [i.attachment] : []))
+  return slotContents(readSlot(userId, slot)).done
 }
 
 // アップロードの途中・待ち・失敗の見本があるか（あれば送れない。F-16「送る前」）。
 export function hasUnfinished(userId: number, slot: string): boolean {
-  return readSlot(userId, slot).items.some((i) => i.status !== 'done')
+  return slotContents(readSlot(userId, slot)).unfinished
 }
 
-// 送った・保存した。入れ物を空にする（サーバーの添付は、メッセージに付いたので消さない）。
+// 送った・保存した。入れ物を空にする（サーバーの添付は、メッセージに付いたので消さない）。断られた行も、ここで消える。
 // 「アップロードの途中だった」の知らせは、入力欄なら「閉じる」まで残す（F-16「書きかけの添付」）。
 // 編集の欄は保存すると閉じて、もう出す場所がないので、一緒に片づける（見えないまま覚え続けない）。
 export function takeAll(userId: number, slot: string): void {
@@ -598,14 +753,14 @@ export function takeAll(userId: number, slot: string): void {
     }
     files.delete(item.localId)
   }
-  setSlot(slotKey, { ...state, items: [], notices: [], interrupted: slot.startsWith('edit:') ? [] : state.interrupted })
+  setSlot(slotKey, { ...state, items: [], interrupted: slot.startsWith('edit:') ? [] : state.interrupted })
 }
 
 // 入れ物に、list の添付を戻せるか（今の見本の全部と合わせて 10 個まで。数え方は addFiles と同じ）。
 export function canRestore(userId: number, slot: string, list: readonly Attachment[]): boolean {
-  const { items } = readSlot(userId, slot)
-  const have = new Set(items.map((i) => i.attachment?.id))
-  return items.length + list.filter((a) => !have.has(a.id)).length <= MAX_ATTACHMENTS
+  const state = readSlot(userId, slot)
+  const have = new Set(state.items.map((i) => i.attachment?.id))
+  return slotContents(state).counted + list.filter((a) => !have.has(a.id)).length <= MAX_ATTACHMENTS
 }
 
 // 入れ物に、添付を戻す（断られた文を「入力欄に戻す」で戻す時。unavailableIds の添付には印を付ける）。
@@ -656,38 +811,22 @@ export function dismissInterrupted(userId: number, slot: string): void {
   setSlot(slotKey, { ...getSlot(slotKey), interrupted: [] })
 }
 
-// 入れ物の断りの文を消す。
-export function clearNotices(userId: number, slot: string): void {
-  const slotKey = slotKeyOf(userId, slot)
-  const state = getSlot(slotKey)
-  if (state.notices.length > 0) {
-    setSlot(slotKey, { ...state, notices: [] })
-  }
-}
-
 // その会話の入れ物（本流・スレッド・編集）にある、添付の名前（もう送れない書きかけの知らせに出す。F-16）。
 export function conversationFileNames(userId: number, conversationId: number): string[] {
   return conversationSlots(userId, conversationId).flatMap((slot) => slotFileNames(userId, slot))
 }
 
-// 入れ物 1 つの、添付の名前。アップロードの途中だったファイルの名前も入れる（黙って消さない）。
+// 入れ物 1 つの、添付の名前。断られた行・アップロードの途中だったファイルの名前も入れる（黙って消さない）。
 export function slotFileNames(userId: number, slot: string): string[] {
-  const state = readSlot(userId, slot)
-  return [...state.items.map((i) => i.fileName), ...state.interrupted]
+  return slotContents(readSlot(userId, slot)).names
 }
 
-// その会話のスレッドのうち、入力欄の入れ物に添付が残っている親の番号（見本か、アップロードの途中だったファイル）。
+// その会話のスレッドのうち、入力欄の入れ物に添付が残っている親の番号（見本・断られた行・アップロードの途中だったファイル）。
 // 文がなく添付だけの書きかけは、書きかけの覚え（messageDrafts.ts）には何も残らないので、入れ物の側から数える。
 export function threadParentsWithFiles(userId: number, conversationId: number): number[] {
   const prefix = `${conversationId}/`
   return conversationSlots(userId, conversationId)
-    .filter((slot) => {
-      if (!slot.startsWith(prefix)) {
-        return false
-      }
-      const state = readSlot(userId, slot)
-      return state.items.length > 0 || state.interrupted.length > 0
-    })
+    .filter((slot) => slot.startsWith(prefix) && slotFileNames(userId, slot).length > 0)
     .map((slot) => Number(slot.slice(prefix.length)))
 }
 
@@ -703,13 +842,16 @@ export function discardConversationSlots(userId: number, conversationId: number)
 // 途中のアップロードは止め、入れ物は空にする（サーバーの添付は消さない。知らせの「閉じる」が消す）。
 // skipIds の添付は、名前にも番号にも入れない（ほかから同じ添付をもう移しているとき。送っていた添付が、断られて入力欄にも
 // 戻っている場合など。同じ名前を 2 度出さない）。
+// 断られたことのある行は、選んだあとにログアウトがあれば移さない（このタブがまだ片づけていない間も。R21 (a)）。
 export function takeSlotFiles(userId: number, slot: string, skipIds: ReadonlySet<number> = new Set()): { names: string[]; ids: number[] } {
   const state = readSlot(userId, slot)
-  const items = state.items.filter((i) => i.attachment === null || !skipIds.has(i.attachment.id))
+  const count = logoutCount(userId)
+  const fresh = ({ n }: { n?: number }) => n === undefined || n >= count
+  const items = state.items.filter((i) => fresh(i) && (i.attachment === null || !skipIds.has(i.attachment.id)))
   // アップロードの途中だったファイルの名前も移す（入れ物を空にすると、知らせも消えるため）。
-  const names = [...items.map((i) => i.fileName), ...state.interrupted]
+  const { names } = slotContents({ items, interrupted: state.interrupted.filter(fresh) })
   const ids = items.flatMap((i) => (i.attachment !== null ? [i.attachment.id] : []))
-  if (state.items.length > 0 || state.interrupted.length > 0) {
+  if (slotContents(state).names.length > 0) {
     discardSlot(userId, slot, false)
   }
   return { names, ids }
@@ -717,17 +859,26 @@ export function takeSlotFiles(userId: number, slot: string, skipIds: ReadonlySet
 
 // その人の添付の書きかけを忘れる（ログアウト。書きかけの文と一緒に消す。Q-67）。送っている途中のものも止める。
 // olderThan を渡したとき（ほかのタブでログアウトしたとき。Q-69・Q-73）：回数 olderThan より前に書いた入れ物だけを消す。
+// 入れ物の回数が新しくても、断られたことのある行は、その行を選んだ時の回数が古ければ消す（R21 (a)）。
 // サーバーの添付は、24 時間の片づけに任せる（送れていないメッセージが使っているかもしれないため。Q-70）。
 // 何か消したら true。
 export function forgetAttachmentDrafts(userId: number, olderThan?: number): boolean {
   loadUser(userId)
   const old = (n: number) => olderThan === undefined || n < olderThan
+  const oldRow = ({ n }: { n?: number }) => n !== undefined && old(n)
   let removed = false
+  const trimmed: string[] = []
   for (const key of [...slots.keys()]) {
-    if (userOf(key) !== userId || !old(slotN.get(key) ?? 0)) {
+    if (userOf(key) !== userId) {
       continue
     }
-    for (const item of slots.get(key)?.items ?? []) {
+    const state = slots.get(key) ?? EMPTY_SLOT
+    const whole = old(slotN.get(key) ?? 0)
+    const gone = whole ? state.items : state.items.filter(oldRow)
+    if (!whole && gone.length === 0 && !state.interrupted.some(oldRow)) {
+      continue
+    }
+    for (const item of gone) {
       handles.get(item.localId)?.abort()
       handles.delete(item.localId)
       const qi = queue.indexOf(item.localId)
@@ -739,10 +890,16 @@ export function forgetAttachmentDrafts(userId: number, olderThan?: number): bool
       }
       files.delete(item.localId)
     }
+    removed = true
+    if (!whole) {
+      // 行だけを消す。入れ物の回数は変えない。
+      slots.set(key, { items: state.items.filter((i) => !oldRow(i)), interrupted: state.interrupted.filter((f) => !oldRow(f)) })
+      trimmed.push(key)
+      continue
+    }
     slots.delete(key)
     slotN.delete(key)
     unsaved.delete(key)
-    removed = true
   }
   const all = readStored(userId)
   for (const [slot, entry] of all) {
@@ -753,6 +910,8 @@ export function forgetAttachmentDrafts(userId: number, olderThan?: number): bool
   }
   // 消せないときは、ページの中の分だけ。
   storeDrafts(storageKey(userId), all)
+  // 行だけを消した入れ物を、覚えにも書く。
+  trimmed.forEach(persist)
   if (removed) {
     emit()
   }

@@ -120,6 +120,7 @@ import {
   discardSlot,
   doneAttachments,
   editSlot,
+  slotContents,
   slotFileNames,
   hasUnfinished,
   restoreAttachments,
@@ -131,7 +132,7 @@ import {
 } from '../lib/attachmentUploads.ts'
 import { MessageAttachments } from './MessageAttachments.tsx'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
-import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
@@ -2020,10 +2021,10 @@ export function MessagePane({
 
   // 編集中の文を変えて、覚える（null は、編集をやめる）。
   const setEdit = useCallback(
-    (next: EditDraft | null) => {
+    (next: EditDraft | null, keepCount = false) => {
       editRef.current = next
       setEditState(next)
-      writeEditDraft(user.id, place, next)
+      writeEditDraft(user.id, place, next, keepCount)
     },
     [user.id, place],
   )
@@ -2031,10 +2032,10 @@ export function MessagePane({
   // 人が「×」で添付を外したら、前に送れなかった・保存できなかった理由を消す（文を書き換えたときと同じ）。
   useEffect(
     () =>
-      subscribeRemoved((slotKey) => {
+      subscribeRemoved((slotKey, keepCount) => {
         if (slotKey === slotKeyOf(user.id, attachSlot)) {
           setError(null)
-          writeDraftBody(user.id, place, readMessageDraft(user.id, place).body)
+          writeDraftBody(user.id, place, readMessageDraft(user.id, place).body, keepCount)
           return
         }
         const current = editRef.current
@@ -2043,7 +2044,7 @@ export function MessagePane({
           slotKey === slotKeyOf(user.id, editSlot(conversationId, current.messageId)) &&
           !isEditSaving(user.id, current.messageId)
         ) {
-          setEdit(withoutEditError(current))
+          setEdit(withoutEditError(current), keepCount)
           setEditUi((ui) => ({ ...ui, error: null }))
         }
       }),
@@ -5251,7 +5252,7 @@ function Composer({
   attachTarget: UploadTarget | null
 }) {
   const uploads = useUploadSlot(userId, attachSlot)
-  const summary = slotSummary(uploads)
+  const summary = slotContents(uploads)
   // アップロードの途中・待っている見本があるか（「アップロードが終わると送信できます。」を出す）。
   const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
   // ファイルを運んで、入力欄の上にいる間（枠を青い点線にする）。
@@ -5319,8 +5320,8 @@ function Composer({
     input.setSelectionRange(caret, caret)
   })
 
-  // 本文も見本もない（F-11）。この間は、押しても何も出さない。
-  const empty = cleanBody(body) === '' && uploads.items.length === 0
+  // 本文も見本もない（F-11。断られた行は送る物ではないので、あっても「ない」に数える）。この間は、押しても何も出さない。
+  const empty = cleanBody(body) === '' && summary.counted === 0
   // 「送信」を押せないとき：空・ログアウトの途中・アップロードが終わっていない（F-16「送る前」）。
   // 前のメッセージが片づいていない間は、押せるままにして、押した時に理由を出す（押せなくすると、入口の見張り（lib/repeatPress.ts）が
   // 押しを止めた時にも、何も知らせられない）。理由は 1 つだけで、アップロードの理由より先（K8）。

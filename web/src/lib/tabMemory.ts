@@ -17,7 +17,7 @@ import { clearBodyCache } from './bodyCache.ts'
 import { forgetAttachmentDrafts } from './attachmentUploads.ts'
 import { forgetEmojiMemory } from './emojiMemory.ts'
 import { forgetMessageDrafts } from './messageDrafts.ts'
-import { closeUser, logoutCount, logoutMarkKey, readWritten, writeWritten } from './tabGuard.ts'
+import { closeUser, logoutCount, logoutMarkKey, noteLogoutCleared, readWritten, writeWritten } from './tabGuard.ts'
 import { forgetTabCopies, usersWithCopies } from './tabStore.ts'
 
 // 人ごとに覚える種類。名前は「raisechat:種類:人の番号」で始まる。
@@ -123,9 +123,6 @@ function forgetAutoJoin(userId: number, olderThan?: number): boolean {
 }
 
 // このタブで自分でログアウトしたとき：このタブから、その人の分を全部消し、このあと書かせない印を付ける。
-// 人ごとに、本文を読んだ結果の覚えを、ログアウトの回数がいくつのときに消したか（consumeLogoutMark が使う）。
-const bodyCacheClearedAt = new Map<number, number>()
-
 export function forgetUserInTab(userId: number): void {
   // 先に印を付ける。消している途中・消したあとに来た書き込みを止めるため。
   closeUser(userId)
@@ -165,9 +162,8 @@ export function consumeLogoutMark(userId: number): boolean {
   // ほかのタブでログアウトした：本文を読んだ結果の覚え（メモリーの中）も全部消す。
   // ここは、タブに戻るたびの確かめでも呼ばれ、回数は一度ログアウトすると 0 に戻らないので、
   // 回数が前に消したときより増えたときだけ消す（毎回消すと、覚えが効かなくなる）。
-  if (count > (bodyCacheClearedAt.get(userId) ?? 0)) {
+  if (noteLogoutCleared(userId, count)) {
     clearBodyCache()
-    bodyCacheClearedAt.set(userId, count)
   }
   let removed = forgetMessageDrafts(userId, count)
   removed = forgetAttachmentDrafts(userId, count) || removed

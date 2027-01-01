@@ -12,6 +12,7 @@ import { expectedUser } from '../api/client.ts'
 import {
   addFiles,
   dismissInterrupted,
+  reasonHasName,
   removeUpload,
   retryUpload,
   type SlotState,
@@ -138,7 +139,7 @@ export function InterruptedNotice({ userId, slot, state }: { userId: number; slo
   }
   return (
     <div role="status" className="info-box attach-interrupted">
-      <p>アップロードの途中だったファイルがあります：{state.interrupted.join('、')}。もう一度選んでください。</p>
+      <p>アップロードの途中だったファイルがあります：{state.interrupted.map((f) => f.name).join('、')}。もう一度選んでください。</p>
       <button type="button" className="secondary" onClick={() => dismissInterrupted(userId, slot)}>
         閉じる
       </button>
@@ -151,7 +152,8 @@ export function InterruptedNotice({ userId, slot, state }: { userId: number; slo
 // 見本は番号（key）で並べているので、残る見本のボタンは、外したあとも同じものが画面に残る。
 // そのため、外す前に行き先を決めて、先にフォーカスを移しておけばよい（押したボタンが消えても迷子にならない）。
 function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLTextAreaElement | null>): void {
-  const list = button.closest('ul')
+  // 見本の並びと断られた行の並びを、続けて 1 つの並びとして数える。
+  const list = button.closest('.attach-tray')
   const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('.attach-remove') ?? [])
   const i = buttons.indexOf(button as HTMLButtonElement)
   const next = i >= 0 ? (buttons[i + 1] ?? buttons[i - 1]) : undefined
@@ -244,6 +246,48 @@ function Preview({
   )
 }
 
+// 断られた行 1 つ（選び直さないと通らないファイル。名前・理由・「×」だけ。R1b）。
+// 断られた時に読み上げるのは loud の行だけ（AttachmentPreviews）。
+function RefusedRow({
+  userId,
+  slot,
+  item,
+  fieldRef,
+  locked,
+  loud,
+}: {
+  userId: number
+  slot: string
+  item: UploadItem
+  fieldRef: RefObject<HTMLTextAreaElement | null>
+  locked: boolean
+  loud: boolean
+}) {
+  return (
+    <li className="attach-refused">
+      <p className="attach-error" role={loud ? 'alert' : undefined}>
+        {!reasonHasName(item) && <span>{item.fileName}：</span>}
+        {item.error}
+      </p>
+      <button
+        type="button"
+        className="attach-remove"
+        aria-label={`${item.fileName} を外す`}
+        aria-disabled={locked || undefined}
+        onClick={(e) => {
+          if (locked) {
+            return
+          }
+          focusAfterRemove(e.currentTarget, fieldRef)
+          removeUpload(userId, slot, item.localId)
+        }}
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </li>
+  )
+}
+
 // 編集の欄の、残す元の添付の見本 1 つ（「×」で外す。保存するまでサーバーには何もしない。F-13「外した添付」）。
 function KeptPreview({
   attachment,
@@ -284,7 +328,7 @@ function KeptPreview({
   )
 }
 
-// 見本の並びと、その下の断りの文。kept は、編集の欄の残す元の添付（前に並べる）。
+// 見本の並びと、そのあとの断られた行。kept は、編集の欄の残す元の添付（前に並べる）。
 // fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
 // locked は、外せない間（編集の保存の返事を待つ間。もう送ってあるので、外しても効かない）。
 export function AttachmentPreviews({
@@ -304,26 +348,51 @@ export function AttachmentPreviews({
   fieldRef: RefObject<HTMLTextAreaElement | null>
   locked?: boolean
 }) {
-  if (state.items.length === 0 && state.notices.length === 0 && kept.length === 0) {
+  // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
+  // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
+  const refused = state.items.filter((i) => i.status === 'refused')
+  const [heard, setHeard] = useState(() => ({ slot, ids: refused.map((i) => i.localId), fresh: [] as string[] }))
+  const fresh = refused.map((i) => i.localId).filter((id) => !heard.ids.includes(id))
+  if (heard.slot !== slot || fresh.length > 0) {
+    setHeard({ slot, ids: refused.map((i) => i.localId), fresh: heard.slot === slot ? fresh : [] })
+  }
+  if (state.items.length + kept.length === 0) {
     return null
   }
   return (
     <div className="attach-tray">
-      {state.items.length + kept.length > 0 && (
+      {state.items.length - refused.length + kept.length > 0 && (
         <ul className="attach-previews" aria-label="添付">
           {kept.map((a) => (
             <KeptPreview key={`kept-${a.id}`} attachment={a} onRemove={() => onRemoveKept?.(a.id)} fieldRef={fieldRef} locked={locked} />
           ))}
-          {state.items.map((item) => (
-            <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} />
+          {state.items
+            .filter((i) => i.status !== 'refused')
+            .map((item) => (
+              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} />
+            ))}
+        </ul>
+      )}
+      {refused.length > 0 && (
+        <ul className="attach-refusals">
+          {refused.map((item) => (
+            <RefusedRow
+              key={item.localId}
+              userId={userId}
+              slot={slot}
+              item={item}
+              fieldRef={fieldRef}
+              locked={locked}
+              loud={heard.fresh.length === 1 && heard.fresh[0] === item.localId}
+            />
           ))}
         </ul>
       )}
-      {state.notices.map((n, i) => (
-        <p key={i} className="field-error" role="alert">
-          {n}
+      {heard.fresh.length > 1 && heard.fresh.every((id) => refused.some((i) => i.localId === id)) && (
+        <p key={heard.fresh[0]} className="visually-hidden" role="alert">
+          添付できなかったファイルが {heard.fresh.length} 個あります。
         </p>
-      ))}
+      )}
     </div>
   )
 }

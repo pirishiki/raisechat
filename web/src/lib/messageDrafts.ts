@@ -27,7 +27,7 @@ import {
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { draftsStorageKey as storageKey, storeDrafts } from './pendingFiles.ts'
 import { SENT_THEN_DELETED_MESSAGE } from './sendReasons.ts'
-import { isClosed, logoutCount } from './tabGuard.ts'
+import { hasUnknownLogout, isClosed, logoutCount } from './tabGuard.ts'
 
 // 「断られた」の印（断りの返事が来た時だけ、薄いメッセージに付ける）。
 // canResend：直さなくても、あとで送れるか（入っていない・相手がいない・ログインが切れていた、など）。
@@ -386,7 +386,8 @@ export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
 export type EditGoneDetail = { userId: number; key: string }
 
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す（画面の知らせは、isAllRemembered を見て出る）。
-export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft): boolean {
+// keepCount は、このタブの知らないログアウトがある間、書いたときの回数を前のままにする（前からある文を、新しく書いた物にしない。R21）。
+export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft, keepCount = false): boolean {
   const key = placeKey(place)
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
@@ -404,12 +405,13 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
   // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
   // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
   const all = readEntries(userId)
+  const n = (keepCount && hasUnknownLogout(userId) ? all.get(key)?.n : undefined) ?? logoutCount(userId)
   if (isEmpty(draft)) {
     // 何も残っていない会話の分は、持たない。
     all.delete(key)
   } else {
     // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
-    all.set(key, { draft, n: logoutCount(userId) })
+    all.set(key, { draft, n })
   }
   if (storeEntries(userId, all)) {
     memory.delete(userId)
@@ -430,7 +432,7 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
       ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
       ...((draft.lostEdits ?? []).length > 0 ? { lostEdits: draft.lostEdits } : {}),
     }),
-    n: logoutCount(userId),
+    n,
   })
   notifyChanged(userId)
   return false
@@ -446,9 +448,9 @@ function notifyChanged(userId: number): void {
 
 // 入力欄の文だけを書く（打った・絵文字を入れた）。覚えられたら true。
 // 薄いメッセージは、覚えてあるものをそのまま残す。画面の写しから書かないのは、待つ間に片づいた送信を、打っただけで生き返らせないため。
-export function writeDraftBody(userId: number, place: DraftPlace, body: string): boolean {
+export function writeDraftBody(userId: number, place: DraftPlace, body: string, keepCount = false): boolean {
   const draft = readMessageDraft(userId, place)
-  return writeMessageDraft(userId, place, makeDraft(body, draft.pending, keptReason(draft)))
+  return writeMessageDraft(userId, place, makeDraft(body, draft.pending, keptReason(draft)), keepCount)
 }
 
 // 断られた印を、薄いメッセージに付ける。覚えてある合言葉が違うときは、何もしない（もう別の送信になっている）。
@@ -681,9 +683,9 @@ export function withoutEditError(edit: EditDraft): EditDraft {
 }
 
 // 編集中の文を覚える・消す（null）。入力欄の書きかけと送っている文は、そのまま残す。覚えられたら true。
-export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null): boolean {
+export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null, keepCount = false): boolean {
   const draft = readMessageDraft(userId, place)
-  return writeMessageDraft(userId, place, { ...draft, edit })
+  return writeMessageDraft(userId, place, { ...draft, edit }, keepCount)
 }
 
 // 編集中のメッセージが消されたとき、編集中の文を「行き場のなくなった文」に移す（F-13）。

@@ -145,7 +145,7 @@ it('[L5] 届かなかったあと、聞き直しで「ログインしていな�
   expect(aw.probes.length).toBe(1)
 })
 
-it('[L6] 届かなかったあと、聞き直しで「このチャンネルに入っていません」なら、見本を外して、その理由を並びの下に出す', async () => {
+it('[L6] 届かなかったあと、聞き直しで「このチャンネルに入っていません」なら、見本を残して、その理由と「もう一度」を出す（L-11 の R5。前は見本を外した）', async () => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0
   aw.onProbe = () => json(403, { code: 'not_joined', message: 'このチャンネルに入っていません' })
@@ -155,7 +155,8 @@ it('[L6] 届かなかったあと、聞き直しで「このチャンネルに�
   ;(aw.xhrs()[0] as FakeXHR).networkError()
 
   expect(await screen.findByText('このチャンネルに入っていません')).toBeInTheDocument()
-  expect(queryPreview('big.png')).toBeNull()
+  expect(queryPreview('big.png')).toHaveTextContent('このチャンネルに入っていません')
+  expect(screen.getByRole('button', { name: 'big.png をもう一度アップロード' })).toBeInTheDocument()
   // 聞き直しにも、選んだ人の番号を付ける（C-11）。
   expect(aw.probes[0]?.user).toBe(String(me))
 })

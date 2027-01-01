@@ -36,7 +36,7 @@ afterEach(() => {
 
 it('[I1] 読み込み直すと、編集の欄の入れ物でも、途中だったファイルが「途中だった」として残る', () => {
   storeInflight(editSlot(7, 40), ['e.png'])
-  expect(readSlot(USER, editSlot(7, 40)).interrupted).toEqual(['e.png'])
+  expect(readSlot(USER, editSlot(7, 40)).interrupted).toEqual([{ name: 'e.png' }])
 })
 
 it('[I2] もう送れない書きかけの知らせに出す名前に、途中だったファイルも入る', () => {
@@ -70,6 +70,6 @@ it('[I4]送ったあと：入力欄の「途中だった」は「閉じる」ま
   storeInflight(editSlot(7, 40), ['n.png'])
   takeAll(USER, composeSlot(7))
   takeAll(USER, editSlot(7, 40))
-  expect(readSlot(USER, composeSlot(7)).interrupted).toEqual(['m.png'])
+  expect(readSlot(USER, composeSlot(7)).interrupted).toEqual([{ name: 'm.png' }])
   expect(readSlot(USER, editSlot(7, 40)).interrupted).toEqual([])
 })
