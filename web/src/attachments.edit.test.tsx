@@ -18,7 +18,7 @@ import {
   waitUploads,
   type AMsg,
 } from './test/attachWorld.tsx'
-import { EDIT, T as ET, changedNotice, connect, editBoxOf, findBox, push, replaceText, rows, saveButton, settle, startEdit } from './test/editWorld.tsx'
+import { EDIT, T as ET, changedNotice, connect, editBoxOf, findBox, push, replaceText, rows, saveButton, settle, startEdit, acceptReplace } from './test/editWorld.tsx'
 import { renderApp } from './test/helpers.tsx'
 
 // 「かたまり 14：添付（画像・動画）」の画面のテスト（その 3：編集の欄の添付・書きかけを出す知らせの「添付していたファイル：…」）。
@@ -429,6 +429,7 @@ describe('ほかの画面で添付が変えられていたとき（Q-94・Q-193�
     expect(previewNames(row())).toEqual(['b.png', 'c.png'])
 
     await user.click(saveButton(row()))
+    await acceptReplace(user)
     await waitFor(() => expect(aw.edits).toHaveLength(2))
     expect(aw.edits[1]?.body).toMatchObject({ attachment_ids: [11, 12] })
   })

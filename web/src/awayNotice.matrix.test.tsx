@@ -3198,9 +3198,11 @@ describe('操作の表：回数の断り（429）', () => {
         return limited ? refused() : r.ok()
       })
       await r.start()
-      expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
-      // 画面にいても枠に出す（L-203 の K24）。窓の中の操作と、自分で文を持つ編集だけは、画面の中。
-      if (![...IN_DIALOG, ...OWN_TEXT].includes(op.name)) await expectTexts([r.text(LIMIT)])
+      const own = OWN_TEXT.includes(op.name)
+      expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(own ? 2 : 1)
+      // 画面にいても枠に出す（L-203 の K24）。窓の中の操作だけは、画面の中。編集は、欄にも枠にも出す（Q-1068。欄が見えているので「その会話を開くと」は付けない）。
+      if (own) await expectTexts([r.text(LIMIT).replace(' 書きかけは、その会話を開くと残っています。', '')])
+      else if (!IN_DIALOG.includes(op.name)) await expectTexts([r.text(LIMIT)])
       else expect(frameOf()).toBeNull()
       for (const text of KEPT[op.name] ?? []) {
         expect(screen.getByDisplayValue(text)).toBeInTheDocument()

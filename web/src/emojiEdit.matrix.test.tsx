@@ -36,7 +36,7 @@ afterEach(() => {
 const EDIT_URL = (id: number) => `POST /api/workspaces/3/conversations/7/messages/${id}/edit`
 const EDITS = /^POST \/api\/workspaces\/3\/conversations\/7\/messages\/\d+\/edit/
 const GROUP = '全員への通知の確かめ'
-const SAVING = '保存しています…'
+const SAVING = '保存中…'
 const MINE = '本文2直し'
 
 const queryPicker = () => screen.queryByRole('dialog', { name: '絵文字を選ぶ' })
@@ -1046,7 +1046,7 @@ describe('2.5 別の会話へ移る・戻る', () => {
     expect(boxOf(row)).toHaveValue('本文2')
   })
 
-  it('2.5 別の会話へ × E3：今の決まりのまま（戻っても「保存しています…」）', async () => {
+  it('2.5 別の会話へ × E3：今の決まりのまま（戻っても「保存中…」）', async () => {
     const s = await e3()
     const row = await awayAndBack()
     expect(boxOf(row)).toHaveValue(MINE)

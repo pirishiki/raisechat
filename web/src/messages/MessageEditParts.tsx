@@ -1,9 +1,11 @@
 import { isComposingKey } from '../lib/composing.ts'
 import { focusNoScroll } from '../lib/focusFrame.ts'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
 import type { Attachment } from '../api/attachments.ts'
 import { slotContents, type UploadTarget } from '../lib/attachmentUploads.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
+import { useScrollStop } from '../lib/useScrollStop.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
@@ -45,12 +47,24 @@ const channelConfirmMin = 6
 // 幅の決まりは lib/narrow.ts の 1 か所。
 const isNarrowScreen = isNarrowNow
 
+// 置き換えの窓の中の、置き換わる文。長ければ、この箱の中で送る（「置き換える」「やめる」を画面の外へ押し出さない）。
+function ReplacedText({ text, messageId }: { text: string; messageId: number }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const stop = useScrollStop(ref, '置き換わる文')
+  return (
+    <div ref={ref} className="replace-text" data-replace-of={messageId} {...stop}>
+      {text}
+    </div>
+  )
+}
+
 export function EditBox({
   messageId,
   inputRef,
   body,
   saving,
   error,
+  reason,
   conflictBody,
   attachmentsChanged,
   busyNote,
@@ -66,10 +80,12 @@ export function EditBox({
   messageId: number
   inputRef: RefObject<HTMLTextAreaElement | null>
   body: string
-  // 返事を待っている間（「保存しています…」。書き換えも、もう一度の保存もできない）。
+  // 返事を待っている間（「保存中…」。書き換えも、もう一度の保存もできない）。
   saving: boolean
-  // 欄の下に出す理由（ないときは null）。
+  // 押した瞬間に画面が見つけた理由。ボタンの列の下に出す（ないときは null）。
   error: string | null
+  // サーバーに断られた・届かなかった理由。ボタンの列のすぐ上に出す（返事で下に足すと、一番下を見ている時に、ボタンが上へ動くため。L-203）。
+  reason: string | null
   // ほかの画面で直されていたときの、今の本文（Q-94）。ないときは null。
   conflictBody: string | null
   // ほかの画面で添付も変えられていて、残す添付を今の組に合わせ直した（Q-193）。
@@ -77,7 +93,8 @@ export function EditBox({
   // 編集中に、ほかのメッセージの「編集」を押したか（「編集中の文があります…」を出す）。
   busyNote: boolean
   onChange: (body: string) => void
-  onSave: () => void
+  // pressed：保存を決めた物（ボタンか、Enter を押した欄）。
+  onSave: (pressed: Element | null) => void
   onCancel: () => void
   // 絵文字を選ぶ部品（外側が、一覧の外に描く）が、この欄から開いているか。
   emojiOpen: boolean
@@ -117,7 +134,35 @@ export function EditBox({
     setConfirmChannel(false)
   }
 
-  function trySave() {
+  // ほかの画面の文を置き換える確かめの窓（Q-1059）。開いた時に見せた「今の本文」を覚え、違う文になったら閉じて、案内へ戻す。
+  const [replacing, setReplacing] = useState<string | null>(null)
+  if (replacing !== null && (replacing !== conflictBody || saving)) {
+    setReplacing(null)
+  }
+  const replaceRef = useRef<HTMLButtonElement>(null)
+  // 「置き換える」・今の本文が変わった、で窓が閉じ、フォーカスの行き場がなくなったら、欄へ（「やめる」・Esc・画面を移った時は ConfirmBox がする）。
+  const wasAskingRef = useRef(false)
+  useLayoutEffect(() => {
+    const asking = replacing !== null
+    if (wasAskingRef.current && !asking && (document.activeElement === null || document.activeElement === document.body)) {
+      focusNoScroll(inputRef.current)
+    }
+    wasAskingRef.current = asking
+  }, [replacing, inputRef])
+  const sendRef = useRef<HTMLButtonElement>(null)
+
+  // 「保存」を押した・Enter。ほかの画面で直されていたら、先に置き換えてよいかを聞く。「置き換える」のあとに、@channel の確かめ（Q-1071）。
+  function trySave(pressed: Element | null) {
+    // 保存できないとき・使えない文字があるとき（押した瞬間に断る）は、窓を開かない（聞いても保存しないので）。
+    if (conflictBody !== null && !cannotSave && !/\p{Surrogate}/u.test(body)) {
+      suggest.dismiss()
+      setReplacing(conflictBody)
+      return
+    }
+    checkChannel(pressed)
+  }
+
+  function checkChannel(pressed: Element | null) {
     const channel = mention.channel
     // 保存できないとき（返事を待っている・アップロードの途中・本文も添付も空）は、確かめを開かない（保存しないので）。
     if (
@@ -132,7 +177,7 @@ export function EditBox({
       setConfirmChannel(true)
       return
     }
-    onSave()
+    onSave(pressed)
   }
 
   // 確かめだけを閉じる（編集はやめない）。やめる・Esc のあとに入力欄へ戻すのは、ConfirmBox の returnFocus。
@@ -172,15 +217,17 @@ export function EditBox({
       // 押し続けの Enter では保存しない（会話の入力欄と同じ。Q-542）。
       return
     }
-    trySave()
+    trySave(event.currentTarget)
   }
 
   const errorId = `edit-error-${messageId}`
+  const reasonId = `edit-reason-${messageId}`
   const conflictId = `edit-conflict-${messageId}`
   const busyId = `edit-busy-${messageId}`
   const uploadingId = `edit-uploading-${messageId}`
   const describedBy = [
     error !== null ? errorId : null,
+    reason !== null ? reasonId : null,
     conflictBody !== null ? conflictId : null,
     busyNote ? busyId : null,
     uploading ? uploadingId : null,
@@ -200,16 +247,33 @@ export function EditBox({
           <p role="alert">ほかの画面で、この文に直されています。このまま保存すると、置き換わります。</p>
           {attachmentsChanged && <p>添付も変えられていたため、残す添付を今の添付に合わせました（外した添付は外したままです）。</p>}
           {/* 今の本文は、選んでコピーできる（書き換えられない入力）。 */}
-          <div className="leftover">
-            <textarea
-              readOnly
-              aria-label="今の本文"
-              value={conflictBody}
-              rows={Math.min(Math.max(conflictBody.split('\n').length, 1), 6)}
-            />
+          {/* 高さは、編集の欄と同じく CSS の写しで決める（行の数で決めると、折り返した行が切れる。Q-1063）。 */}
+          <div className="leftover now-text" data-value={conflictBody}>
+            <textarea readOnly aria-label="今の本文" value={conflictBody} rows={1} />
           </div>
         </div>
       )}
+      <ConfirmBox
+        open={replacing !== null}
+        form="dialog"
+        className="replace-confirm"
+        question="ほかの画面の文を置き換えますか？"
+        actLabel="置き換える"
+        actRef={replaceRef}
+        onAct={() => {
+          // 窓は、返事を待たずに閉じる（Q-1074。失敗は上の知らせの枠、また違っていたら案内に戻る）。フォーカスは、下の効果が欄へ移す
+          // （ここではまだ、窓の後ろが inert なので効かない）。
+          const pressed = replaceRef.current
+          setReplacing(null)
+          checkChannel(pressed)
+        }}
+        onClose={() => setReplacing(null)}
+        returnFocus={() => inputRef.current}
+        onMoveFocusLost={() => focusNoScroll(inputRef.current)}
+      >
+        {/* 窓が案内を隠すので、置き換わる文を窓の中でも読めるようにする。 */}
+        <ReplacedText text={replacing ?? ''} messageId={messageId} />
+      </ConfirmBox>
       {/* 読み込み直す前に、この編集の欄でアップロードの途中だったファイル（F-16「書きかけの添付」）。 */}
       <InterruptedNotice userId={attach.userId} slot={attach.slot} state={uploads} />
       <div className="msg-edit-field">
@@ -227,10 +291,12 @@ export function EditBox({
           onAct={() => {
             // 確かめは消える。入力欄へは、閉じる前にその場で移す（入力欄はいつも画面にある。会話の入力欄の @channel と同じ）。
             // 移さないと、保存の返事を待つ間（失敗したらそのあとも）、フォーカスがどこにもない。
+            const pressed = sendRef.current
             focusNoScroll(inputRef.current)
             setConfirmChannel(false)
-            onSave()
+            onSave(pressed)
           }}
+          actRef={sendRef}
           onClose={closeConfirm}
           returnFocus={() => inputRef.current}
           // 同じ会話のまま移って閉じ、行き場がなくなったら編集の欄へ（編集中の文は残す。Q-335）。
@@ -244,7 +310,7 @@ export function EditBox({
           ref={inputRef}
           aria-label="メッセージを編集"
           aria-describedby={describedBy !== '' ? describedBy : undefined}
-          aria-invalid={error !== null}
+          aria-invalid={error !== null || reason !== null}
           {...suggest.inputProps}
           rows={1}
           value={body}
@@ -300,10 +366,12 @@ export function EditBox({
         onRemoveKept={attach.onRemoveKept}
         fieldRef={inputRef}
         locked={saving}
+        band={{ id: uploadingId, text: 'アップロードが終わると保存できます。', on: uploading }}
       />
-      {uploading && (
-        <p id={uploadingId} role="status" className="attach-note">
-          アップロードが終わると保存できます。
+      {/* 読み上げは、同じ失敗を出す上の知らせの枠がする（両方で読むと 2 回になる）。欄に戻った時は、欄の説明として読む。 */}
+      {reason !== null && (
+        <p id={reasonId} className="field-error">
+          {reason}
         </p>
       )}
       <div className="msg-edit-buttons">
@@ -313,9 +381,9 @@ export function EditBox({
           type="button"
           className="primary"
           aria-disabled={cannotSave ? true : undefined}
-          onClick={trySave}
+          onClick={(e) => trySave(e.currentTarget)}
         >
-          {saving ? '保存しています…' : '保存'}
+          <SteadyText now={saving ? '保存中…' : '保存'} all={['保存', '保存中…']} />
         </button>
         <button type="button" className="secondary" aria-disabled={saving ? true : undefined} onClick={onCancel}>
           キャンセル

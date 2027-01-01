@@ -2259,7 +2259,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   // 画面の中の文を、自分の文で出してよい操作（ファイル:操作）と、その理由（docs/matrix-failure-list.md の決 13）。
   // 頼み直しは、どの操作でも枠の前の文を消す（beginAway の 3 つめの keepOld を渡さない。Q-1082）。
   const OWN_TEXT: Record<string, string> = {
-    'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）',
+    'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）。上の枠にも出す（Q-1068）',
   }
   // 失敗を置き場に入れるファイルの中で、直に描いてよい赤い文（role="alert"）の数。
   // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。

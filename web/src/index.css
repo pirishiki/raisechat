@@ -1459,6 +1459,62 @@ button.secondary {
   gap: 8px;
 }
 
+/* 行の右に「…」がある画面では、ボタンの行だけ、その下（44px と間の 10px）まで広げる：「保存中…」の幅を先に取っても、
+   360px の幅で「キャンセル」が次の行へ回らないように（Q-1060）。「…」は行の上の端の 32px だけなので、重ならない。 */
+.msg-row:has(> .row-dots) .msg-edit-buttons {
+  margin-right: -54px;
+}
+
+/* 置き換えの確かめ（Q-1059）：「置き換える」は右の端に離して置く（押した「保存」と重ねない）。「やめる」は左。 */
+.replace-confirm .dialog-buttons {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+
+.replace-text {
+  position: relative;
+  max-height: 40vh;
+  max-height: 40dvh;
+  padding: 8px 10px;
+  overflow-y: auto;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 案内の「今の本文」。高さは、見えない写し（::after）で文に合わせる（上限をこえたら中で送る）。 */
+.leftover.now-text {
+  display: grid;
+}
+
+.leftover.now-text > textarea,
+.leftover.now-text::after {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-height: 160px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line-strong);
+  font: inherit;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.leftover.now-text > textarea {
+  resize: none;
+}
+
+.leftover.now-text::after {
+  content: attr(data-value) ' ';
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+
 /* ボタンの文字は、言葉の途中で折らない（細い列で「キャン／セル」と折れた）。
    入らないときは、ボタンごと次の行へ回す（上の flex-wrap）。 */
 .msg-edit-buttons button,
@@ -1540,10 +1596,11 @@ button.secondary {
   font-size: 14px;
 }
 
-/* 入力欄。会話の列の一番下に置く。 */
+/* 入力欄。会話の列の一番下に置く。低い画面では、会話の一覧が先に縮み、それでも入らなければ中の箱（.composer-above）が縮む。 */
 .composer {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   gap: 6px;
   padding: 12px 16px 16px;
   border-top: 1px solid var(--line);
@@ -1551,6 +1608,46 @@ button.secondary {
 
 .composer p {
   margin: 0;
+}
+
+/* ボタンの列より上の物（案内・添付）の箱。低い画面で入りきらない時は、ここだけが縮んで中で送る（ほかは縮めない）。
+   column-reverse で、いつも下の端（ボタンの列のすぐ上の見本）から見せる。フォーカスの線が切れないよう、まわりに余白を持つ。 */
+.composer > * {
+  flex: none;
+}
+
+.composer > .composer-above {
+  flex: 0 1 auto;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+/* 中身がない間は、すき間も作らない（.composer の gap の分）。 */
+.composer > .composer-above:not(:has(.info-box, .attach-tray)) {
+  display: none;
+}
+
+.composer-above-in {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 返事でひとりでに出る・消える案内の並び（欄の一番上。Q-1047）。 */
+.composer-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-notes:empty {
+  display: none;
 }
 
 .composer-row {
@@ -1593,7 +1690,7 @@ button.secondary {
 }
 
 /* 送れなかったメッセージが残っている間に「送信」を押した時（L-204）。浮かぶ知らせは薄いメッセージのボタンを隠すので出さず、
-   入力欄の下の文に枠を重ねて、文字を明るくする。中身が動かないよう、変えるのは色と、重ねる枠だけ（太さ・余白は変えない）。
+   入力欄の上の文に枠を重ねて、文字を明るくする。中身が動かないよう、変えるのは色と、重ねる枠だけ（太さ・余白は変えない）。
    枠は本物の線なので、Windows のハイコントラストでも残る。押し・文を選ぶことは、枠の下へ通す。 */
 .held-left {
   position: relative;
@@ -2476,6 +2573,19 @@ button.danger-text {
   gap: 8px 12px;
 }
 
+/* 「あと 〇〇 個作れます」は、上限になっても場所を残す（消すと、狭い幅で「作る」が 1 行上がる。L-203）。 */
+.limit-gone {
+  visibility: hidden;
+}
+
+/* 狭い幅では、いつも 1 行を使う（数の桁が変わっても、「作る」と横に並んだり次の行へ回ったりしない）。 */
+@media (max-width: 767px) {
+  .channel-submit-row > .limit-count {
+    flex: 1 1 100%;
+    text-align: right;
+  }
+}
+
 /* スマホの幅：文字を 15px に、押せるものを 44px 以上にする（画面設計書の「2. 見た目の決まり」）。 */
 @media (max-width: 767px) {
   :root {
@@ -2994,6 +3104,15 @@ button.danger-text {
   opacity: 0.6;
 }
 
+/* スマホの幅では、ほかのボタンと同じ 44px 四方にする（入力欄も編集の欄も。Q-1067）。 */
+@media (max-width: 767px) {
+  .composer-emoji,
+  .composer-attach {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 /* ファイルを運んで入力欄の上にいる間は、枠を青い点線にする。 */
 .composer-dragging {
   outline: 2px dashed var(--link);
@@ -3009,6 +3128,24 @@ button.danger-text {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
+}
+
+/* 見本の並びと断られた行の包み。帯（.attach-band）を置く場所の元。見本の並び・帯・帯の見えない写し（data-band）を、同じマスに重ねる。 */
+.attach-tray {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.attach-tray > .attach-previews,
+.attach-tray > .attach-band,
+.attach-tray[data-band]:has(> .attach-previews)::before {
+  grid-area: 1 / 1;
+}
+
+.attach-tray[data-band]:has(> .attach-previews)::before {
+  content: attr(data-band);
+  visibility: hidden;
 }
 
 .attach-previews {
@@ -3130,11 +3267,49 @@ button.danger-text {
   background: var(--accent);
 }
 
-.composer .attach-note,
-.attach-note {
-  margin: 2px 0 0;
-  color: var(--text-sub);
+/* 見本の絵の枠の中に重ねる、進みの線（枠の下の端）。終わっても、見本の高さは変わらない。 */
+.attach-thumb > .attach-progress {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  left: 3px;
+  margin: 0;
+}
+
+/* アップロードが終わるまで送れない・保存できない理由の帯（Q-1046）。見本の並びの 1 段目の、「×」（上の端から 26px まで）と進みの線
+   （下の端の 6px）の間に 1 本だけ重ねる。下にある見本は透けて見え、押しは下へ通す。文字を大きくすると「×」も大きくなるので、上の空きは em で取る。 */
+.composer .attach-band,
+.attach-band,
+.attach-tray[data-band]:has(> .attach-previews)::before {
+  align-self: start;
+  margin: calc(6px + 2em) 0 0;
+  padding: 0.5em 6px;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.attach-band {
+  z-index: 1;
+  background: rgb(0 0 0 / 0.68);
+  color: #ffffff;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 帯のない所（相手がいない DM の枠）の「待っています」。帯と同じ場所・同じ色で、その見本の枠の中に置く。 */
+.composer .attach-wait,
+.attach-wait {
+  position: absolute;
+  inset: auto 0 10px;
+  margin: 0;
+  background: rgb(0 0 0 / 0.68);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
 }
 
 .composer .attach-error,
@@ -3606,6 +3781,11 @@ mark.search-hit {
   /* 入力欄の文字は 16px（iPhone は、16px より小さい入力欄を押すと画面を拡大するため。画面設計書 4.7）。
      入力欄ごとの「font: inherit」より強くするため、:root から書く（ほかの文字は 15px のまま）。 */
   :root :is(input, textarea, select):not([type='checkbox']):not([type='radio']) {
+    font-size: 16px;
+  }
+
+  /* 高さを決める見えない写しも、同じ大きさにする。15px のままだと、折り返す所がずれて、最後の行が欄の中に隠れる（Q-1063）。 */
+  :root :is(.grow-wrap, .leftover.now-text)::after {
     font-size: 16px;
   }
 }

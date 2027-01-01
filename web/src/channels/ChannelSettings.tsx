@@ -467,18 +467,6 @@ export function NewChannelSection({
     <section ref={sectionRef} id="new-channel" className="settings-section" aria-labelledby="new-channel-heading">
       <h2 id="new-channel-heading">チャンネルを作る</h2>
 
-      {/* 上限のときは、押す前に分かるように、入力の上に理由を出す（Q-59）。 */}
-      {atLimit && (
-        <p id="channel-limit-notice" role="status" className="info-box limit-box">
-          チャンネルは {limit} 個までです。使わないチャンネルを削除すると、また作れます。
-        </p>
-      )}
-      {!canRemember && (
-        <p role="status" className="info-box">
-          このブラウザでは、送信の控えを覚えておけません。「作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、チャンネルが
-          2 つできることがあります。
-        </p>
-      )}
 
       <form className="channel-form" onSubmit={handleSubmit} noValidate>
         <div className="field">
@@ -544,11 +532,10 @@ export function NewChannelSection({
         </fieldset>
 
         <div className="channel-submit-row">
-          {!atLimit && (
-            <p className={remaining <= NEAR_LIMIT ? 'limit-count limit-near' : 'limit-count sub'}>
-              あと {remaining} 個作れます（1 つのワークスペースに {limit} 個まで）
-            </p>
-          )}
+          {/* 上限の間は、場所だけ残して隠す（見えず、読み上げもしない）。 */}
+          <p className={`limit-count ${atLimit ? 'limit-gone' : remaining <= NEAR_LIMIT ? 'limit-near' : 'sub'}`}>
+            あと {remaining} 個作れます（1 つのワークスペースに {limit} 個まで）
+          </p>
           {/* 送っている間・上限の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
               押されても、送る処理の入り口で止める。 */}
           <button type="submit" className="primary" aria-disabled={submitting || atLimit}>
@@ -556,6 +543,20 @@ export function NewChannelSection({
           </button>
         </div>
       </form>
+
+      {/* 上限の理由と「覚えておけません」は、返事や知らせでひとりでに出る。入力の上に出すと、入力と「作る」が下がるので、下に置く
+          （L-203。Q-59 を変えた）。上限の間は入力と「作る」が薄くなり、「作る」のすぐ下に理由が見える。 */}
+      {atLimit && (
+        <p id="channel-limit-notice" role="status" className="info-box limit-box">
+          チャンネルは {limit} 個までです。使わないチャンネルを削除すると、また作れます。
+        </p>
+      )}
+      {!canRemember && (
+        <p role="status" className="info-box">
+          このブラウザでは、送信の控えを覚えておけません。「作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、チャンネルが
+          2 つできることがあります。
+        </p>
+      )}
     </section>
   )
 }

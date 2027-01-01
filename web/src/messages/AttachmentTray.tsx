@@ -239,6 +239,7 @@ function Preview({
   locked,
   noField,
   loud,
+  banded,
 }: {
   userId: number
   slot: string
@@ -247,6 +248,8 @@ function Preview({
   locked: boolean
   noField: boolean
   loud: boolean
+  // 上に帯（band）を重ねているか。
+  banded: boolean
 }) {
   const percent = Math.round(item.progress * 100)
   const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
@@ -276,20 +279,22 @@ function Preview({
         >
           <span aria-hidden="true">×</span>
         </button>
+        {/* 進みの線と「待っています」は、絵の枠の中に重ねる。枠の下に足すと、終わった時に見本の高さが変わり、まわりの「×」が動く（L-203）。 */}
+        {item.status === 'uploading' && (
+          <div
+            className="attach-progress"
+            role="progressbar"
+            aria-label={`${item.fileName} をアップロードしています ${percent}%`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent}
+          >
+            <span style={{ width: `${percent}%` }} />
+          </div>
+        )}
+        {/* 帯と同じ場所なので、帯がある間は読み上げだけに残す。 */}
+        {item.status === 'waiting' && <p className={banded ? 'visually-hidden' : 'attach-wait'}>待っています</p>}
       </div>
-      {item.status === 'uploading' && (
-        <div
-          className="attach-progress"
-          role="progressbar"
-          aria-label={`${item.fileName} をアップロードしています ${percent}%`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-        >
-          <span style={{ width: `${percent}%` }} />
-        </div>
-      )}
-      {item.status === 'waiting' && <p className="attach-note">待っています</p>}
       {item.status === 'failed' && (
         <>
           <p className="attach-error" role={loud ? 'alert' : undefined}>
@@ -407,6 +412,9 @@ function KeptPreview({
 // 見本の並びと、そのあとの断られた行。kept は、編集の欄の残す元の添付（前に並べる）。
 // fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
 // locked は、外せない間（編集の保存の返事を待つ間。もう送ってあるので、外しても効かない）。
+// band は、見本の並びに重ねて出す 1 本の帯の文（アップロードが終わるまで送れない・保存できない理由。Q-1046）。見本の上に重ねるので、
+// 出ても消えても、まわりは動かない。押しは CSS で下へ通す。on は、上げている物がある間（見本が必ず 1 つある）。
+// 帯の高さの分は、on でない間も data-band の見えない写しが取っておく（文字を大きくして帯が折り返しても、終わった時に高さが変わらない）。
 // noField は、入力欄のない枠（相手がいない DM）で出す時。「もう一度」を出さず（送る先がないので、押しても通らない。R3）、「×」だけにする。
 export function AttachmentPreviews({
   userId,
@@ -417,6 +425,7 @@ export function AttachmentPreviews({
   fieldRef,
   locked = false,
   noField = false,
+  band = null,
 }: {
   userId: number
   slot: string
@@ -426,6 +435,7 @@ export function AttachmentPreviews({
   fieldRef: RefObject<HTMLElement | null>
   locked?: boolean
   noField?: boolean
+  band?: { id: string; text: string; on: boolean } | null
 }) {
   // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
   // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
@@ -442,7 +452,7 @@ export function AttachmentPreviews({
     return null
   }
   return (
-    <div className="attach-tray">
+    <div className="attach-tray" data-band={band?.text}>
       {state.items.length - refused.length + kept.length > 0 && (
         <ul className="attach-previews" aria-label="添付">
           {kept.map((a) => (
@@ -451,9 +461,14 @@ export function AttachmentPreviews({
           {state.items
             .filter((i) => i.status !== 'refused')
             .map((item) => (
-              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} noField={noField} loud={loud(item)} />
+              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} noField={noField} loud={loud(item)} banded={band?.on === true} />
             ))}
         </ul>
+      )}
+      {band?.on === true && (
+        <p id={band.id} role="status" className="attach-band">
+          {band.text}
+        </p>
       )}
       {refused.length > 0 && (
         <ul className="attach-refusals">

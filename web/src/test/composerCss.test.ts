@@ -189,6 +189,24 @@ describe.each<[Scope, string, string]>([
   })
 })
 
+// スマホの幅では、入力欄の文字だけを 16px にしている。写しが 15px のままだと、折り返す所がずれて、最後の行が欄の中に隠れる（L-203 の段 19）。
+describe('スマホの幅で、写しの文字も入力欄と同じ大きさにする', () => {
+  it('入力欄を 16px にする所のすぐあとで、写し（.grow-wrap・.now-text の ::after）も 16px にしている', () => {
+    const at = rules.findIndex((r) => r.selector.startsWith(':root :is(input') || r.selector === ':root :is(input')
+    expect(at, '入力欄を 16px にする決まりがない').toBeGreaterThan(-1)
+    const size = SOURCE.match(/:root :is\(input, textarea, select\)[^{]*\{\s*font-size: ([^;]+);/)?.[1]
+    expect(size).toBe('16px')
+    const block = SOURCE.slice(SOURCE.indexOf(':root :is(input, textarea, select)'))
+    const copy = block.slice(0, block.indexOf('\n}\n')).match(/:root :is\(([^)]*)\)::after\s*\{\s*font-size: ([^;]+);/)
+    expect(copy?.[1].split(',').map(norm).sort(), '写しの決まりがない').toEqual(['.grow-wrap', '.leftover.now-text'])
+    expect(copy?.[2]).toBe(size)
+  })
+  it('data-value の写しを描く所は、上の 2 つだけ（足したら、上の決まりにも足す）', () => {
+    const copies = rules.filter((r) => r.decls.get('content')?.startsWith('attr(data-value)')).map((r) => r.selector)
+    expect(copies.sort()).toEqual(['.grow-wrap::after', '.leftover.now-text::after'])
+  })
+})
+
 describe('上限は入力欄と編集欄で別の値（取りちがえない）', () => {
   it('入力欄は 200px、編集欄は 240px で、2 つは同じではない', () => {
     expect(effective('textarea', 'composer').get('max-height')).toBe(COMPOSER_MAX)

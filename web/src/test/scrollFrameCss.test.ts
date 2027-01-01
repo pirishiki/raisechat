@@ -75,7 +75,7 @@ const undone = (text: string) =>
     .map((r) => r.sel)
     .filter((s) => s !== '.ws-thread .msg-row')
 
-const FRAMES = ['.attach-refusals', '.away-notices', '.dialog', '.dialog-list', '.dialog-tray', '.dm-gone', '.emoji-grid', '.float-box', '.row-menu', '.search-results', '.signed-in-body', '.ws-channels', '.ws-list', '.ws-messages', '.ws-rail', '.ws-switcher-menu']
+const FRAMES = ['.attach-refusals', '.away-notices', '.composer > .composer-above', '.dialog', '.dialog-list', '.dialog-tray', '.dm-gone', '.emoji-grid', '.float-box', '.replace-text', '.row-menu', '.search-results', '.signed-in-body', '.ws-channels', '.ws-list', '.ws-messages', '.ws-rail', '.ws-switcher-menu']
 
 describe('読み上げにだけ伝える文が、画面の長さを変えない', () => {
   it('縦に送る枠を、全部拾えている（検査の検査）', () => {

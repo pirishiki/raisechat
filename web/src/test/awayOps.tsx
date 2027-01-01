@@ -149,7 +149,7 @@ export const inPlaceText = (frameText: string) =>
   frameText.replace(/^(?:#\S+ に (?=佐藤)|#\S+ の (?=\S+ を)|#\S+ の(?=メッセージ)|『[^』]+』(?:から |の)(?=鈴木|招待リンク|オーナー))/, '')
 // 失敗を、窓の下の置き場に出す操作（窓が開いている間だけ。L-203 の K25）。ほかは、いつも上の枠だけ（K24・Q-1036）。
 export const IN_DIALOG = ['メッセージの削除', 'チャンネルに招待', 'DM を始める']
-// 画面の中の赤い文を、今までどおり自分の文で出す操作（失敗の置き場は、枠だけが使う。同じ表の決 13）。
+// 画面の中の赤い文を、自分の文で出す操作（枠にも出す。同じ表の決 13・Q-1068）。
 export const OWN_TEXT = ['メッセージの編集']
 export const LEAVE_8 = 'POST /api/workspaces/3/conversations/8/leave'
 export async function fillLogin(s: S, id = 'taro'): Promise<void> {
@@ -660,7 +660,7 @@ export const ORDERS: [string, string, [1 | 2, 'ok' | 'ng'][], string | null][] =
   ['O6', '2 が失敗 → 1 が失敗', [[2, 'ng'], [1, 'ng']], REASON_B],
 ]
 // 返事を待つ間は、もう一度は頼めないものと、その間のボタンの名前。
-export const ONCE: Record<string, string> = { 'チャンネルを作る': '作っています…', 'メッセージの編集': '保存しています…', 'ワークスペースを作る': '作っています…', '招待リンクを作る': '作っています…', 'プロフィールの保存': '保存しています…', 'チャンネルから抜ける': '抜けています…' }
+export const ONCE: Record<string, string> = { 'チャンネルを作る': '作っています…', 'メッセージの編集': '保存中…', 'ワークスペースを作る': '作っています…', '招待リンクを作る': '作っています…', 'プロフィールの保存': '保存しています…', 'チャンネルから抜ける': '抜けています…' }
 // 成功すると、枠の持ち主が替わるもの。
 export const OUT = ['ログアウト', 'ログイン', '登録']
 export const settle = (p: Pending, r: Run, what: 'ok' | 'ng', reason: string) => act(async () => { p.resolve(what === 'ok' ? r.ok() : failWith(reason)) })

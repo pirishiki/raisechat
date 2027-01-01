@@ -767,6 +767,29 @@ export function createKeepView(deps: KeepViewDeps) {
     settle()
   }
 
+  // 返事で、この行の上の物が伸び縮みする直前に呼ぶ：これから押す物（編集の欄のボタンの列）を、見ている所として覚える。
+  // 覚えないと、枠の上の端の行を保つので、間に案内や理由が足された分だけ、押そうとしていたボタンが下がる（L-203 の K1）。
+  // 一番下についている間は、下の端が起点なので何もしない。ほかへ移る頼みがある間・見えていない時も、何もしない。
+  // 人が動かしたすぐあと（待ちの間）は、覚えるだけで書かない。送ってすぐ「保存」を押し、待ちの間に返事が来ると、覚えていなければ、
+  // 待ちの終わりに枠の上の端の行が保たれ、ボタンが動くため。人がまだ動かし続けていれば、次の scroll で、見ている行を覚え直す。
+  // 覚えたあとは、頼みで出した行（kept）と同じ：人がスクロールするまで、見えている間は同じ所に保つ。
+  function holdPart(el: HTMLElement | null) {
+    if (disposed || el === null || following || pending !== null || frame.clientHeight === 0 || !isShown(el)) {
+      return
+    }
+    settle()
+    const r = el.getBoundingClientRect()
+    const f = frame.getBoundingClientRect()
+    if (following || r.bottom <= f.top || r.top >= f.bottom) {
+      return
+    }
+    const arrived = rec !== null && rec.arrived
+    remember(el, true)
+    if (rec !== null) {
+      rec.arrived = arrived
+    }
+  }
+
   // 閉じて元へ戻す focus（lib/focusFrame.ts の focusAndReveal）が、この枠の中の要素を出せるように登録する。
   const unregister = registerFrameRevealer(frame, reveal)
 
@@ -812,6 +835,7 @@ export function createKeepView(deps: KeepViewDeps) {
     ownAction,
     noteOwnMove,
     reveal,
+    holdPart,
     pressNewer,
     newerDropped,
     beforeNewerInsert,

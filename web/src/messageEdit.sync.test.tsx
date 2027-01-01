@@ -27,6 +27,7 @@ import {
   replaceText,
   rowWith,
   rows,
+  acceptReplace,
   saveButton,
   seqsShown,
   server500,
@@ -325,6 +326,7 @@ describe('編集を始めたあとに、ほかで直されていた（F-13・Q-9
     await user.click(saveButton(row))
     await screen.findByText(T.CONFLICT)
     await user.click(saveButton(row))
+    await acceptReplace(user)
 
     await waitFor(() => expect(w.count(EDIT)).toBe(2))
     expect((w.callsTo(EDIT)[1] as { body: { base: number } }).body.base).toBe(1)
@@ -344,6 +346,7 @@ describe('編集を始めたあとに、ほかで直されていた（F-13・Q-9
     await screen.findByText(T.CONFLICT)
     w.editExt(2, '2 回目の先の直し')
     await user.click(saveButton(row))
+    await acceptReplace(user)
 
     await waitFor(() => expect(readonlyBoxWith('2 回目の先の直し')).toBeDefined())
     expect(readonlyBoxWith('1 回目の先の直し')).toBeUndefined()
@@ -564,6 +567,7 @@ describe('保存の返事を待つ間に会話を移り、ほかで直されて�
     const row = editingRow() as HTMLElement
     expect(editBoxOf(row)).toHaveValue('自分の直し')
     await user.click(saveButton(row))
+    await acceptReplace(user)
 
     await waitFor(() => expect(w.count(EDIT)).toBe(2))
     expect((w.callsTo(EDIT)[1] as { body: { base: number } }).body.base).toBe(1)
@@ -582,6 +586,7 @@ describe('保存の返事を待つ間に会話を移り、ほかで直されて�
     const row = editingRow() as HTMLElement
     expect(editBoxOf(row)).toHaveValue('自分の直し')
     await user.click(saveButton(row))
+    await acceptReplace(user)
 
     await waitFor(() => expect(w.count(EDIT)).toBe(2))
     expect((w.callsTo(EDIT)[1] as { body: { base: number } }).body.base).toBe(1)

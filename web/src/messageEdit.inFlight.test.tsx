@@ -6,7 +6,7 @@ import { announceLogout, consumeLogoutMark, forgetUserInTab } from './lib/tabMem
 import { reopenUser } from './lib/tabGuard.ts'
 import { beginEditSave, isEditSaving } from './messages/editSaves.ts'
 import { FakeXHR, att, file, isInert, removeButton, selectFiles, waitUploads, makeAttachWorld, amk, previewNames } from './test/attachWorld.tsx'
-import { ch, changedNotice, connect, networkDown, push, server500, startEdit, stubNarrowScreen, type Handler, type User } from './test/editWorld.tsx'
+import { acceptReplace, ch, changedNotice, connect, networkDown, push, server500, startEdit, stubNarrowScreen, type Handler, type User } from './test/editWorld.tsx'
 import { json } from './test/helpers.tsx'
 import { rowAct } from './test/rowAct.ts'
 import { goTo, mainRow, makeJumpWorld, openAt, queryMainRow, rep, replyRow, setupJumpSuite, tmk, trange, waitMainRow, waitReplyRow } from './test/jumpWorld.tsx'
@@ -31,11 +31,13 @@ const EDIT_BOX = 'メッセージを編集'
 const LOST = 'このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。'
 const CONFLICT = 'ほかの画面で、この文に直されています。このまま保存すると、置き換わります。'
 const AWAY = /のメッセージを編集できませんでした。/
-const SAVING = '保存しています…'
+const SAVING = '保存中…'
 
 type State = 'S1' | 'S2' | 'S3' | 'S3b' | 'S4'
 const STATES: State[] = ['S1', 'S2', 'S3', 'S3b', 'S4']
 const box = (row: HTMLElement) => within(row).queryByRole('textbox', { name: EDIT_BOX })
+// 欄の中の、断られた・届かなかった理由（「保存」のすぐ上）。読み上げは上の枠がするので、role は付けない。
+const reasonIn = (row: HTMLElement) => row.querySelector<HTMLElement>('.msg-edit .field-error')
 const composer = () => screen.getByRole('textbox', { name: 'メッセージ' })
 const draft = () => readMessageDraft(1, 7)
 
@@ -131,6 +133,7 @@ describe.each(STATES)('2.1 返事 × %s', (state) => {
     expect(box(mainRow(20))).toHaveValue(MINE)
     expect(box(mainRow(20))).not.toHaveAttribute('readonly')
     await user.click(within(mainRow(20)).getByRole('button', { name: '保存' }))
+    await acceptReplace(user)
     await waitFor(() => expect(w.base.count(EDIT)).toBe(2))
     expect(w.base.callsTo(EDIT)[1]?.body).toMatchObject({ base: 1 })
     await waitFor(() => expect(box(mainRow(20))).toBeNull())
@@ -166,18 +169,17 @@ describe.each(STATES)('2.1 返事 × %s', (state) => {
     release()
     await waitFor(() => expect(isEditSaving(1, 20)).toBe(false))
     await settle()
-    if (state === 'S1' || state === 'S2') {
-      expect(screen.queryByText(AWAY)).toBeNull()
-    } else {
-      expect(screen.getByText(AWAY)).toBeInTheDocument()
-    }
+    // 枠には、いつも出す（L-203 の Q-1068）。書きかけの場所の案内は、その欄が今の画面に出ていない時だけ付ける。
+    const tail = screen.getByText(AWAY).textContent?.includes('書きかけは、その会話を開くと残っています。')
+    expect(tail).toBe(state !== 'S1')
     await comeBack(state)
-    // 理由は、どの状態でも、欄が見えたら欄の下に出ている（下書きと一緒に覚えてある）。
-    expect(within(mainRow(20)).getByRole('alert')).not.toBeEmptyDOMElement()
+    // 理由は、どの状態でも、欄が見えたら「保存」のすぐ上に出ている（下書きと一緒に覚えてある）。
+    expect(reasonIn(mainRow(20))).not.toBeEmptyDOMElement()
     const input = box(mainRow(20)) as HTMLElement
     expect(input).toHaveValue(MINE)
     fireEvent.change(input, { target: { value: '打ち直し' } })
-    expect(within(mainRow(20)).queryByRole('alert')).toBeNull()
+    expect(reasonIn(mainRow(20))).toBeNull()
+    expect(screen.queryByText(AWAY)).toBeNull()
     await user.click(within(mainRow(20)).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mainRow(20)).toHaveTextContent('打ち直し'))
     expect(w.base.count(EDIT)).toBe(2)
@@ -592,7 +594,7 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
     await waitFor(() => expect(screen.queryByText(AWAY)).toBeNull())
   })
 
-  it('待つ間にログインが切れて、同じ人が入り直した：欄は「保存しています…」。届かなければ、理由が出てまた打てる', async () => {
+  it('待つ間にログインが切れて、同じ人が入り直した：欄は「保存中…」。届かなければ、理由が出てまた打てる', async () => {
     const user = userEvent.setup()
     const w = await open()
     const release = await save(user, w, networkDown)
@@ -610,7 +612,7 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
     expect(await within(mainRow(20)).findByRole('button', { name: SAVING })).toBeInTheDocument()
     release()
     await waitFor(() => expect(box(mainRow(20))).not.toHaveAttribute('readonly'))
-    expect(within(mainRow(20)).getByRole('alert')).toHaveTextContent('保存できませんでした。')
+    expect(reasonIn(mainRow(20))).toHaveTextContent('保存できませんでした。')
     expect(box(mainRow(20))).toHaveValue(MINE)
   })
 
@@ -629,7 +631,7 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
     await goTo(AT)
     await waitMainRow(20)
     await waitFor(() => expect(box(mainRow(20))).toHaveValue(MINE))
-    expect(within(mainRow(20)).getByRole('alert')).toHaveTextContent('ログインが切れていたため、保存できませんでした。')
+    expect(reasonIn(mainRow(20))).toHaveTextContent('ログインが切れていたため、保存できませんでした。')
   })
 
   it('ログアウトして入り直したら、前の保存は「保存中」に数えず、遅れた返事も数えない（O5・N7。ほかのタブの知らせを受け損ねたときも）', () => {
@@ -823,16 +825,19 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
     const row = mainRow(3)
     expect(box(row)).toHaveValue(MINE)
     if (kind === '届かない') {
-      expect(within(row).getByRole('alert')).toHaveTextContent('保存できませんでした。')
+      expect(reasonIn(row)).toHaveTextContent('保存できませんでした。')
     } else {
       expect(within(row).getByText(CONFLICT)).toBeInTheDocument()
     }
     await user.click(within(row).getByRole('button', { name: '保存' }))
+    if (kind !== '届かない') {
+      await acceptReplace(user)
+    }
     await waitFor(() => expect(box(mainRow(3))).toBeNull())
     expect(screen.queryByText(AWAY)).toBeNull()
   })
 
-  it.each(['狭い幅で、戻ってから届いた', '広い幅で、両方の列が見えている'])('編集の保存の失敗（%s）は、欄の下だけに出る', async (kind) => {
+  it.each(['狭い幅で、戻ってから届いた', '広い幅で、両方の列が見えている'])('編集の保存の失敗（%s）は、欄と共通の枠の両方に出る（L-203 の Q-1068）', async (kind) => {
     const narrow = kind.startsWith('狭い')
     const user = userEvent.setup()
     const w = await openNarrow(narrow)
@@ -842,8 +847,8 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
       await user.click(screen.getByRole('button', { name: '会話へ戻る' }))
     }
     release()
-    expect(await within(mainRow(3)).findByRole('alert')).toHaveTextContent('保存できませんでした。')
-    expect(screen.queryByText(AWAY)).toBeNull()
+    await waitFor(() => expect(reasonIn(mainRow(3))).toHaveTextContent('保存できませんでした。'))
+    expect(screen.getByText(AWAY)).not.toHaveTextContent('書きかけは')
   })
 
   it('「参加する」：返事を待つ間に幅が狭くなって本流が隠れたら、共通の枠にも出る', async () => {

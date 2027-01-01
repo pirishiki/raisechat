@@ -370,6 +370,11 @@ export function saveButton(row: HTMLElement) {
   return within(row).getByRole('button', { name: '保存' })
 }
 
+// ぶつかりの案内が出ている間の「保存」は、置き換えの確かめの窓を通す（L-203 の Q-1059）。
+export async function acceptReplace(user: User) {
+  await user.click(within(await screen.findByRole('alertdialog', { name: 'ほかの画面の文を置き換えますか？' })).getByRole('button', { name: '置き換える' }))
+}
+
 export async function findBox() {
   return screen.findByRole('textbox', { name: 'メッセージ' })
 }

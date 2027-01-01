@@ -295,7 +295,7 @@ describe('編集の欄（F-13「編集のあと」「編集をやめたとき」
     await waitFor(() => expect(within(after).getByRole('button', { name: '編集' })).toHaveFocus())
   })
 
-  it('保存の返事を待つ間は、ボタンが「保存しています…」になり、押せない見た目で、フォーカスは残る。続けて押しても、送るのは 1 回（2 回押し）', async () => {
+  it('保存の返事を待つ間は、ボタンが「保存中…」になり、押せない見た目で、フォーカスは残る。続けて押しても、送るのは 1 回（2 回押し）', async () => {
     const user = userEvent.setup()
     const w = await open()
     const waiting = pending()
@@ -306,7 +306,7 @@ describe('編集の欄（F-13「編集のあと」「編集をやめたとき」
     await replaceText(user, box, '2 回押す')
     await user.click(saveButton(row))
 
-    const busy = await within(row).findByRole('button', { name: '保存しています…' })
+    const busy = await within(row).findByRole('button', { name: '保存中…' })
     expect(isInert(busy)).toBe(true)
     expect(busy).toHaveFocus()
     await user.click(busy)
@@ -580,7 +580,7 @@ describe('保存できなかったとき（F-13「画面に出す文」・C-05�
     await replaceText(user, box, '人が変わる前の文')
     await user.click(saveButton(row))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    expect(await within(row).findByText(/^別の人が/)).toHaveTextContent(
       '別の人がログインしていたため、保存できませんでした。画面が切り替わらないときは、読み込み直してください。',
     )
     expect(box).toHaveValue('人が変わる前の文')

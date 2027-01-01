@@ -82,7 +82,9 @@ describe('そのほかの場面', () => {
         await within(row).findByRole('textbox')
       }],
     ['K8b', 'チャンネルを作る', async (r) => { await r.s.user.click(await screen.findByRole('button', { name: '作る' })) }],
-    ['K8c', '招待リンクを作る', async (r) => { await r.s.user.click(await screen.findByRole('button', { name: '新しいリンクを作る' })) }],
+    ['K8c', '招待リンクを作る', async (r) => { await r.s.user.click(await screen.findByRole('button', { name: '新しいリンクを作る' })) },
+      // できた知らせ「新しいリンクは一覧の下に足しました。」は、上の枠に出る（L-203 の Q-1050）。それを閉じる。
+      async (r) => { await r.s.user.click((await waitFor(() => { const b = closeButtons(); if (b.length === 0) throw new Error('まだ'); return b }))[0] as HTMLElement) }],
     ['K8d', 'ワークスペースを作る', async (r) => { await r.s.user.click(await screen.findByRole('button', { name: '作る' })) },
       // 1 回目で作れていたので、「前に作ったものです」が出る。それを閉じる。
       async (r) => { await r.s.user.click((await waitFor(() => { const b = closeButtons(); if (b.length === 0) throw new Error('まだ'); return b }))[0] as HTMLElement) },

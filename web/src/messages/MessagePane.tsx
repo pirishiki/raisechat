@@ -134,6 +134,7 @@ import {
   restoreAttachments,
   slotKeyOf,
   subscribeRemoved,
+  readSlot,
   subscribeUploads,
   takeAll,
   type UploadTarget,
@@ -143,6 +144,8 @@ import { AttachButton, AttachmentPreviews, InterruptedNotice } from './Attachmen
 import { useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useMarkEditOpen, useOpenEdits } from './openEdits.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useScrollStop } from '../lib/useScrollStop.ts'
+import { recountFrom } from '../lib/repeatPress.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
@@ -269,14 +272,16 @@ function mergeMessages(current: Message[], incoming: Message[]): Message[] {
 // 編集の欄の、出しているもの（文と版は、書きかけと一緒に覚える。こちらは画面の中だけ）。
 // 保存の返事を待っているかは、ここではなく、ページの中に覚える（editSaves.ts。列が作り直されても分かるように。Q-541）。
 type EditUi = {
-  // 欄の下に出す理由（送る前に画面が見つけたもの。サーバーに断られた・届かなかった理由は、下書きと一緒に覚える＝EditDraft の error）。
+  // 押した瞬間に画面が見つけた理由（送っていない。ボタンの列の下に出す）。
   error: string | null
+  // サーバーに断られた・届かなかった理由（ボタンの列のすぐ上に出す）。下書きと一緒にも覚える（EditDraft の error）。
+  reason: string | null
   // ほかの画面で直されていたときの、今の本文（Q-94）。
   conflict: string | null
   // 編集中に、ほかのメッセージの「編集」を押した。
   busyNote: boolean
 }
-const EDIT_UI_IDLE: EditUi = { error: null, conflict: null, busyNote: false }
+const EDIT_UI_IDLE: EditUi = { error: null, reason: null, conflict: null, busyNote: false }
 
 // 編集・削除のあとに、フォーカスを移す先（画面を書き換えた直後に移す）。
 type PendingFocus =
@@ -2021,7 +2026,8 @@ export function MessagePane({
   // 編集の保存が始まった・終わったときの、描き直しの合図（保存中かどうかは、描くときに editSaves.ts から読む）。
   const [, bumpEditSaves] = useState(0)
   // 欄の下に出す理由：画面が見つけたもの、なければ、前に保存できなかった理由。
-  const editError = editUi.error ?? edit?.error ?? null
+  const editFailure = editUi.reason ?? edit?.error ?? null
+  const editError = editUi.error ?? editFailure
   const editSaving = edit !== null && isEditSaving(user.id, edit.messageId)
   const editInputRef = useRef<HTMLTextAreaElement>(null)
   // 画面を書き換えた直後に、フォーカスを移す先。
@@ -2066,7 +2072,7 @@ export function MessagePane({
           !isEditSaving(user.id, current.messageId)
         ) {
           setEdit(withoutEditError(current), keepCount)
-          setEditUi((ui) => ({ ...ui, error: null }))
+          setEditUi((ui) => ({ ...ui, error: null, reason: null }))
         }
       }),
     [user.id, attachSlot, place, conversationId, setEdit],
@@ -2074,17 +2080,19 @@ export function MessagePane({
 
   // 編集の欄から開いた絵文字の部品が出ているか（下の picker の写し）。
   const editPickerOpenRef = useRef(false)
-  // フォーカスが、編集の欄の中にあるか。欄から開いた絵文字の部品の中も「欄の中」と数える（部品は body の直下に描くため）。
+  // フォーカスが、編集の欄の中にあるか。欄から開いた絵文字の部品・確かめの窓の中も「欄の中」と数える（どちらも body の直下に描くため）。
   const inEditor = useCallback(
     () =>
       editInputRef.current?.closest('.msg-edit')?.contains(document.activeElement) === true ||
-      (editPickerOpenRef.current && document.activeElement?.closest('.emoji-picker') != null),
+      (editPickerOpenRef.current && document.activeElement?.closest('.emoji-picker') != null) ||
+      // 置き換えの確かめの窓（body の直下に描く）。この列の編集の欄から開いた物だけ。
+      (editRef.current !== null && document.activeElement?.closest('.replace-confirm')?.querySelector(`[data-replace-of="${editRef.current.messageId}"]`) != null),
     [],
   )
   // 返事を待つ間に列が作り直された（画面ごと移った）あとの失敗を、共通の枠に出す（画面設計書 4.8「離れたあとの知らせの枠」）。
   const beginAway = useAwayOperation()
   // この列が今、スレッドの列の後ろに隠れているか（concealed の今の値。返事が来たときに読む）。
-  // 隠れている間に届いた編集の失敗は、列の中に出しても見えないので、画面ごと移ったときと同じく共通の枠にも出す（Q-543）。
+  // 編集の失敗は、いつも共通の枠にも出す（Q-1068）。隠れている間（Q-543）は、枠の文に「その会話を開くと残っています」を付ける。
   // 列は残っているので、欄や行の下の理由も今までどおり直す（「←」で戻ったときに見える）。
   const behindThreadRef = useRef(concealed)
   useLayoutEffect(() => {
@@ -2113,6 +2121,11 @@ export function MessagePane({
     [user.id, place],
   )
 
+  // 返事で編集の欄の中身が伸び縮みする直前に呼ぶ：ボタンの列を、見ている所として保つ（keepView の holdPart）。
+  const holdEditButtons = useCallback(() => {
+    keepViewRef.current?.holdPart(editInputRef.current?.closest('.msg-edit')?.querySelector<HTMLElement>('.msg-edit-buttons') ?? null)
+  }, [])
+
   // ほかの列（この列に作り直される前の列）が出した保存の返事が来たら、返事に合わせて直された下書きから、編集の欄と知らせの枠を読み直す（Q-541）。
   // 本文の新しい形は、ここではなく tellOtherPane（LOCAL_CHANGES_EVENT）で届く。
   useEffect(() => {
@@ -2124,6 +2137,10 @@ export function MessagePane({
         // 欄は消える。フォーカスが欄の中にあったときだけ、行き先へ移す（人が移った先からは取り上げない）。
         const lost = (stored.lostEdits ?? []).some((l) => l.messageId === before.messageId)
         pendingFocusRef.current = lost ? { kind: 'lost', id: before.messageId } : { kind: 'editButton', id: before.messageId }
+      }
+      if (next !== null) {
+        // 離れて戻った列でも、返事で足される理由・案内で「保存」を動かさない。
+        holdEditButtons()
       }
       editRef.current = next
       setEditState(next)
@@ -2152,7 +2169,7 @@ export function MessagePane({
       reread(null)
     }
     return () => window.removeEventListener(EDIT_SAVE_EVENT, onSave)
-  }, [user.id, place, conversationId, parentId, paneId, inEditor])
+  }, [user.id, place, conversationId, parentId, paneId, inEditor, holdEditButtons])
 
   // スレッドの親が消えて返信も 0 件になった（ほかで消された・送ったら断られた）とき：このスレッドに残っている文
   // （書きかけ・送っている文・編集中の文）を「行き場のなくなった文」に移して、知らせの枠に出す（黙って消さない。F-14）。
@@ -2464,7 +2481,7 @@ export function MessagePane({
     }
     setEdit({ ...withoutEditError(current), body })
     // 理由は、書き換えたら消す（ほかで直された知らせは、保存するまで出したまま）。
-    setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
+    setEditUi((ui) => ({ ...ui, error: null, reason: null, busyNote: false }))
     return true
   }
 
@@ -2476,7 +2493,7 @@ export function MessagePane({
     }
     // 外した番号も覚える（ほかの画面で添付が変えられて合わせ直すときに、外したままにする。Q-193）。
     setEdit({ ...withoutEditError(current), kept: (current.kept ?? message.attachments).filter((a) => a.id !== id), removed: [...(current.removed ?? []), id] })
-    setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
+    setEditUi((ui) => ({ ...ui, error: null, reason: null, busyNote: false }))
   }
 
   function cancelEdit() {
@@ -2495,17 +2512,45 @@ export function MessagePane({
   // 編集：鍵はメッセージごと。書いた文は、今も下書きに残っている（その会話を開くと出る）。
   // もう消されていた（message_deleted）ときは、書いた文を知らせの枠（F-13）に移して出すので、ここには出さない。
   // 会話が見つからない・外されたときは、その会話をもう開けないので、文の続きを付けない（Q-345 の 1）。
-  // 消すのは 2 つ：保存できたとき（done）と、覚えてある編集の文がなくなったとき（やめた・移した・捨てた）に枠の側がする（EDIT_GONE_EVENT）。
+  // 消すのは：保存し直したとき（beginAway）・保存できたとき（done）と、枠の側がする分（EDIT_GONE_EVENT）：覚えてある編集の文がなくなった
+  // （やめた・移した・捨てた）・打ち直しなどで失敗の理由が消えた（Q-1062）。
   // done も要るのは、先の失敗がログインの確かめ直しを待つ間に、もう一度保存できることがあるため（文の有無だけでは止められない。L-181）。
-  const editFailedAway = (op: AwayOperation, messageId: number, error: ApiError | null) =>
+  // here：その編集の欄が今この画面に出ている。「その会話を開くと」は付けない（もう開いている）。行が読み込みの範囲の外なら、出ていない。
+  const editFailedAway = (op: AwayOperation, messageId: number, error: ApiError | null, here: boolean) =>
     op.fail(
       `${awayPlace} のメッセージを編集できませんでした。`,
       error,
-      tailIfReachable(error, ' 書きかけは、その会話を開くと残っています。'),
+      here ? '' : tailIfReachable(error, ' 書きかけは、その会話を開くと残っています。'),
       () => readMessageDraft(user.id, place).edit?.messageId === messageId,
     )
 
-  async function saveEdit() {
+  // アップロードの結果でも、見本の下に理由が足される・帯が消える。人が押して変わった時（選んだ・外した・もう一度）は、押した所の近くを
+  // 保つ今までの動きのまま（ボタンの列を保つと、続けて押す「×」のほうが動く）。
+  const editSlotKey = edit === null ? null : slotKeyOf(user.id, editSlot(conversationId, edit.messageId))
+  const editSlotName = edit === null ? null : editSlot(conversationId, edit.messageId)
+  useEffect(() => {
+    if (editSlotKey === null || editSlotName === null) {
+      return
+    }
+    const sendingIds = () =>
+      readSlot(user.id, editSlotName)
+        .items.filter((i) => i.status === 'uploading')
+        .map((i) => i.localId)
+    let before = sendingIds()
+    return subscribeUploads(() => {
+      const now = sendingIds()
+      const left = before.filter((id) => !now.includes(id))
+      before = now
+      // 上げていた物が、まだ見本にある＝人が外したのではなく、終わった・失敗した。店の知らせは、画面を描き直す前に届く。
+      if (left.some((id) => readSlot(user.id, editSlotName).items.some((i) => i.localId === id))) {
+        holdEditButtons()
+      }
+    })
+  }, [user.id, editSlotKey, editSlotName, holdEditButtons])
+
+  // pressed：保存を決めた物（「保存」「置き換える」「送る」のボタンか、Enter を押した欄）。返事で欄が閉じた時、そこに出てきた物を、
+  // 続けて押した 2 回目が動かさないように、閉じた時から 0.5 秒を数え直す（Q-1061）。
+  async function saveEdit(pressed: Element | null) {
     const current = editRef.current
     if (current === null || isEditSaving(user.id, current.messageId)) {
       return
@@ -2536,7 +2581,7 @@ export function MessagePane({
     const awayOp = beginAway(editAwayKey(place, current.messageId))
     const save = beginEditSave({ from: paneId, userId: user.id, conversationId, parentId, messageId: current.messageId })
     setEdit(withoutEditError(current))
-    setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))
+    setEditUi((ui) => ({ ...ui, error: null, reason: null, busyNote: false }))
     // 返事が来たときに、この列がもうないか（作り直された・閉じた）。
     const gone = () => abortRef.current?.signal.aborted === true
     // 返事で、下書き・足した添付・編集の欄を変えてよいか（Q-541 の R3）。
@@ -2546,7 +2591,7 @@ export function MessagePane({
     // 待つ間に人が入力欄などへ移っていたら、取り上げない。
     const mayFocus = () => document.activeElement === null || document.activeElement === document.body || inEditor()
     // 失敗の理由を出す。理由は下書きと一緒に覚える：欄が今見えていなくても（行が範囲の外・列が作り直された・
-    // ログインし直した）、欄が次に出たときに理由が出る。この列がもうない・隠れているときは、共通の枠にも出す。
+    // ログインし直した）、欄が次に出たときに理由が出る。共通の枠にも、いつも出す（Q-1068。欄が画面の外にあっても気づけるように）。
     // 会話が読めない（見つからない・削除された）という理由は、今の画面に出すだけで、覚えない：
     // 次に欄が出るのは、また読めるようになったとき（招待し直された、など）で、もう当てはまらない。
     const showFailure = (text: string, error: ApiError | null) => {
@@ -2557,14 +2602,15 @@ export function MessagePane({
       const unreadable = error !== null && error.kind === 'http' && (error.code === 'not_found' || error.code === 'channel_deleted')
       const next = unreadable ? stored : { ...stored, error: text }
       writeEditDraft(user.id, place, next)
-      save.finish()
-      if (gone() || behindThreadRef.current) {
-        editFailedAway(awayOp, current.messageId, error)
+      if (!gone()) {
+        holdEditButtons()
       }
+      save.finish()
+      editFailedAway(awayOp, current.messageId, error, !gone() && !behindThreadRef.current && editInputRef.current !== null)
       if (!gone()) {
         editRef.current = next
         setEditState(next)
-        setEditUi((ui) => ({ ...ui, error: text }))
+        setEditUi((ui) => ({ ...ui, reason: text }))
       }
     }
     try {
@@ -2590,6 +2636,7 @@ export function MessagePane({
           if (mayFocus()) {
             pendingFocusRef.current = { kind: 'editButton', id: current.messageId }
           }
+          recountFrom(pressed)
           editRef.current = null
           setEditState(null)
           setEditUi(EDIT_UI_IDLE)
@@ -2612,19 +2659,22 @@ export function MessagePane({
           const next =
             stored === null ? null : rebaseKept({ ...stored, base: latest.changeSeq, conflict: latest.body }, latest.attachments)
           if (next !== null) {
+            if (!gone()) {
+              holdEditButtons()
+            }
             writeEditDraft(user.id, place, next)
           }
           save.finish()
           tellOtherPane([latest])
           if (next !== null && (gone() || behindThreadRef.current)) {
             // 列が作り直された・隠れている：書いた文は残してある。戻ると、ほかの画面の文と一緒に出る（Q-94）。そのことを枠に出す。
-            editFailedAway(awayOp, current.messageId, err)
+            editFailedAway(awayOp, current.messageId, err, false)
           }
           if (!gone()) {
             if (next !== null) {
               editRef.current = next
               setEditState(next)
-              setEditUi({ error: null, conflict: latest.body, busyNote: false })
+              setEditUi({ ...EDIT_UI_IDLE, conflict: latest.body })
             }
             applyKnownToList()
           }
@@ -4399,12 +4449,13 @@ export function MessagePane({
               inputRef={editInputRef}
               body={edit.body}
               saving={editSaving}
-              error={editError}
+              error={editUi.error}
+              reason={editFailure}
               conflictBody={editUi.conflict}
               attachmentsChanged={edit.attachmentsChanged === true}
               busyNote={editUi.busyNote}
               onChange={changeEdit}
-              onSave={() => void saveEdit()}
+              onSave={(pressed) => void saveEdit(pressed)}
               onCancel={cancelEdit}
               emojiOpen={picker !== null && picker.edit && picker.messageId === message.id}
               onOpenEmoji={(button) => openPicker(message.id, button, true)}
@@ -5082,7 +5133,7 @@ function DmGoneBox({
   )
 }
 
-// 書きかけを覚えられない間の知らせ（F-11「書きかけを覚えられないブラウザ」）。入力欄の下と、入力欄がない画面で編集の欄を開いている間の枠に出す。
+// 書きかけを覚えられない間の知らせ（F-11「書きかけを覚えられないブラウザ」）。入力欄の上と、入力欄がない画面で編集の欄を開いている間の枠に出す。
 function CannotRemember() {
   return (
     <p role="status" className="info-box">
@@ -5256,7 +5307,7 @@ function SendHeldNote() {
   )
 }
 
-// 止まっている間の理由（Q-956）。浮かべると、片づけるためのボタン（「入力欄に戻す」など）を隠すので、入力欄の下にいつも出ている文を目立たせる。
+// 止まっている間の理由（Q-956）。浮かべると、片づけるためのボタン（「入力欄に戻す」など）を隠すので、入力欄の上にいつも出ている文を目立たせる。
 // ここは、その文に重ねる枠と、目に見えない読み上げの箱。文は作り直さず、押すたびに、こちらを別の key で作り直す。
 // again：目立っている間に、また押した。枠を 0.1 秒消してから付け直し、押したことが目でも分かるようにする。
 function LeftHeldMark({ again }: { again: boolean }) {
@@ -5402,8 +5453,11 @@ function Composer({
     setHeld(null)
   }
 
-  // 止まった薄いメッセージがある間の、入力欄の下の文（K9）。
+  // 止まった薄いメッセージがある間の、入力欄の上の文（K9。Q-1047）。
   const leftRef = useRef<HTMLParagraphElement>(null)
+  // ボタンの列より上の箱（案内と添付）。低い画面で中を送れる間だけ、Tab で止まる。
+  const aboveRef = useRef<HTMLDivElement>(null)
+  const aboveStop = useScrollStop(aboveRef, '入力欄の知らせと添付')
 
   // @channel の確かめ（すぐ下）を開いているか。
   const [confirmChannel, setConfirmChannel] = useState(false)
@@ -5435,12 +5489,12 @@ function Composer({
       suggest.dismiss()
       setHeld((prev) => ({ key: (prev?.key ?? 0) + 1, why: thin }))
       focusNoScroll(inputRef.current)
-      // 低い窓で欄の下の文が切れていると、押しても何も出ないように見える。その時だけ、文が見える所まで動かす（Q-980）。あとからは動かさない（Q-981）。
+      // 低い窓で欄の上の文が切れていると、押しても何も出ないように見える。その時だけ、文が見える所まで動かす（Q-980）。あとからは動かさない（Q-981）。
       showWhole(leftRef.current)
       return
     }
     const channel = mention.channel
-    // 送れないとき（アップロードの途中・本文も添付も空など）は、確かめを開かない（送らないので。理由は欄の下に出ている）。
+    // 送れないとき（アップロードの途中・本文も添付も空など）は、確かめを開かない（送らないので。理由は欄の上に出ている）。
     if (!cannotSend && channel !== null && channel.memberCount >= channelConfirmMin && findMentions(body).channel) {
       suggest.dismiss()
       setConfirmChannel(true)
@@ -5511,7 +5565,38 @@ function Composer({
       onDragLeave={drop.onDragLeave}
       onDrop={drop.onDrop}
     >
-      <InterruptedNotice userId={userId} slot={attachSlot} state={uploads} />
+      {/* ボタンの列より上の物は、1 つの箱に入れる。会話の一覧を縮めても入りきらない低い画面では、この箱だけが縮んで中で送る
+          （「送信」を画面の外へ押し出さない）。箱は下の端から見せる（CSS の column-reverse）ので、上に物が足されても、見えている所は動かない。 */}
+      <div className="composer-above" ref={aboveRef} {...aboveStop}>
+        <div className="composer-above-in">
+          {/* 返事でひとりでに出る・消える案内は、全部ここ（欄の一番上）に置く。欄は下から積むので、ここが伸び縮みしても、
+              下の見本の「×」・「閉じる」・「送信」は動かない（L-203。Q-1047）。ボタンの列より下に足してよいのは、押した瞬間の断りだけ。 */}
+          <div className="composer-notes">
+            {thin === 'failed' && (
+              <div className="held-left">
+                <p ref={leftRef} id={failedId} role="status" className={held === null ? 'info-box' : 'info-box held-on'}>
+                  {FAILED_TEXT}
+                </p>
+                {held?.why === 'failed' && <LeftHeldMark key={held.key} again={held.key > 1} />}
+              </div>
+            )}
+            {loggingOut && (
+              <p id={loggingOutId} role="status" className="info-box">
+                ログアウトしています。この間は、メッセージを送れません。
+              </p>
+            )}
+            {!canRemember && <CannotRemember />}
+          </div>
+          <InterruptedNotice userId={userId} slot={attachSlot} state={uploads} />
+          <AttachmentPreviews
+            userId={userId}
+            slot={attachSlot}
+            state={uploads}
+            fieldRef={inputRef}
+            band={{ id: uploadingId, text: 'アップロードが終わると送信できます。', on: uploading }}
+          />
+        </div>
+      </div>
       {dragging && (
         <p className="composer-drop-note" aria-hidden="true">
           ここに落として添付
@@ -5609,12 +5694,6 @@ function Composer({
           送信
         </button>
       </div>
-      <AttachmentPreviews userId={userId} slot={attachSlot} state={uploads} fieldRef={inputRef} />
-      {uploading && (
-        <p id={uploadingId} role="status" className="attach-note">
-          アップロードが終わると送信できます。
-        </p>
-      )}
       {emojiAnchor !== null && (
         <EmojiPicker
           userId={userId}
@@ -5638,20 +5717,6 @@ function Composer({
           {SENDING_TEXT}
         </p>
       )}
-      {thin === 'failed' && (
-        <div className="held-left">
-          <p ref={leftRef} id={failedId} role="status" className={held === null ? 'info-box' : 'info-box held-on'}>
-            {FAILED_TEXT}
-          </p>
-          {held?.why === 'failed' && <LeftHeldMark key={held.key} again={held.key > 1} />}
-        </div>
-      )}
-      {loggingOut && (
-        <p id={loggingOutId} role="status" className="info-box">
-          ログアウトしています。この間は、メッセージを送れません。
-        </p>
-      )}
-      {!canRemember && <CannotRemember />}
     </form>
   )
 }

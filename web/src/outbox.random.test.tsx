@@ -438,7 +438,7 @@ async function run(seed: number) {
       }
       return
     }
-    const why = [...(composer(p)?.querySelectorAll('.field-error, .attach-note, .attach-error, .attach-preview-unavailable') ?? [])].map((el) => el.textContent).join('')
+    const why = [...(composer(p)?.querySelectorAll('.field-error, .attach-band, .attach-error, .attach-preview-unavailable') ?? [])].map((el) => el.textContent).join('')
     expect(Number(flights.length > count) + Number(confirmBox(p) !== null) + Number(why !== ''), `${where()}：I5 送れず、理由も出ない`).toBeGreaterThan(0)
   }
   const forEachPlace = <V,>(make: (p: Place) => V[]): V[] => PLACES.flatMap(make)

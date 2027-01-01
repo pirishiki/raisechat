@@ -410,7 +410,7 @@ export function editAwayKey(place: DraftPlace, messageId: number): string {
   return `edit:${typeof place === 'number' ? place : place.conversationId}:${messageId}`
 }
 
-// 覚えてある編集の文がなくなった、というページの中の知らせ。
+// 覚えてある編集の文がなくなった・その失敗の理由が消えた、というページの中の知らせ。
 // 共通の枠（AwayNoticeProvider）が受けて、その編集の失敗の知らせ（「書きかけは、その会話を開くと残っています。」）を消す。
 // 消す所を操作ごとに書くと漏れるので、書きかけを書く 1 か所から知らせる（Q-541 の R3）。
 export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
@@ -454,6 +454,9 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
     if (!dropping) {
       noteEditEnded(userId, typeof place === 'number' ? place : place.conversationId, editBefore)
     }
+  } else if (editBefore !== undefined && prev?.edit?.error !== undefined && draft.edit?.error === undefined) {
+    // 編集は続いているが、失敗の理由が消えた（打ち直した・添付を外した・保存し直した）。枠に出ている同じ失敗も、もう当てはまらない（Q-1062・Q-1068）。
+    window.dispatchEvent(new CustomEvent<EditGoneDetail>(EDIT_GONE_EVENT, { detail: { userId, key: editAwayKey(place, editBefore) } }))
   }
   // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
   // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。

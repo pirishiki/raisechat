@@ -1644,6 +1644,110 @@ describe('頼み（K4・K6）と自分の書き込みの印', () => {
   })
 })
 
+// 返事で、編集の欄の中身が伸び縮みする直前に、画面が呼ぶ（L-203 の K1。MessagePane の holdEditButtons）。
+// 上の端の行（8）ではなく、押そうとしている物（ここでは行 11。見えている）を動かさない。
+describe('holdPart：押す物の行を目印にする（状態の全部）', () => {
+  const HELD = 11
+  // 押す物の上（行 10。案内・理由が出る所）が 60px 伸びて、そのあと縮む。
+  const growNotice = (e: Env, h: number) => {
+    e.fake.setHeight(row(e, 10), h)
+    e.kv.settle()
+  }
+  const holdRow = (e: Env) => {
+    const top = e.fake.topOf(row(e, HELD))
+    e.kv.holdPart(row(e, HELD))
+    return top
+  }
+  it('覚えている：上が伸びても縮んでも、押す物は同じ所。呼ばなければ下がる（前の形）', () => {
+    const before = sMem()
+    const t0 = before.fake.topOf(row(before, HELD))
+    growNotice(before, 160)
+    expect(before.fake.topOf(row(before, HELD))).toBe(t0 + 60)
+
+    const e = sMem()
+    const top = holdRow(e)
+    expect(e.fake.writes, '覚えるだけで、動かさない').toEqual([])
+    growNotice(e, 160)
+    expect(e.fake.topOf(row(e, HELD))).toBe(top)
+    growNotice(e, 100)
+    expect(e.fake.topOf(row(e, HELD))).toBe(top)
+  })
+  it('移った先を保っている（kept）：押す物に替わる', () => {
+    const e = sKept()
+    const top = holdRow(e)
+    growNotice(e, 160)
+    expect(e.fake.topOf(row(e, HELD))).toBe(top)
+  })
+  it('一番下についている：何もしない（下の端が起点で、上が伸びても動かない）', () => {
+    const e = sFollow()
+    const top = e.fake.topOf(row(e, 19))
+    e.kv.holdPart(row(e, 19))
+    expect(e.kv.following()).toBe(true)
+    e.fake.setHeight(row(e, 18), 160)
+    e.kv.settle()
+    expect(e.fake.topOf(row(e, 19))).toBe(top)
+  })
+  it('人が動かしたすぐあと（待ちの間）：その間は書かず、待ちが終わったら押す物を元の所へ戻す', () => {
+    // 送ってすぐ「保存」を押し、0.4 秒の待ちの間に返事が来た形。覚えないと、待ちの終わりに枠の上の行が保たれ、ボタンが動く。
+    const e = sHold()
+    const top = holdRow(e)
+    growNotice(e, 160)
+    expect(e.fake.writes, '人の位置に割りこまない').toEqual([])
+    run(e, MOTION_IDLE_MS + 1)
+    expect(e.fake.topOf(row(e, HELD))).toBe(top)
+  })
+  it('待ちの間に覚えたあと、人がまだ動かし続けた：人が着いた所の行を保つ', () => {
+    const e = sHold()
+    holdRow(e)
+    human(e, 1030)
+    run(e, MOTION_IDLE_MS + 1)
+    const top = e.fake.topOf(row(e, 5))
+    growNotice(e, 160)
+    expect(e.fake.topOf(row(e, 5))).toBe(top)
+  })
+  it('頼みがある間：何もしない（頼みは残る）', () => {
+    for (const make of [sRowPend, sBotPend]) {
+      const e = make()
+      const p = e.kv.pending()
+      e.kv.holdPart(row(e, HELD))
+      expect(e.kv.pending()).toEqual(p)
+    }
+  })
+  it('隠れている間（覚えている・ついていく）・行がない・片づけたあと：何もせず、落ちない', () => {
+    const hid = sHidMem()
+    hid.kv.holdPart(row(hid, HELD))
+    hid.fake.show()
+    hid.kv.settle()
+    expect(hid.fake.topOf(hid.part as HTMLElement), '前に見ていた行のまま').toBe(hid.part0 === 0 ? hid.fake.topOf(hid.part as HTMLElement) : hid.part0)
+    const fol = sHidFol()
+    fol.kv.holdPart(row(fol, HELD))
+    fol.fake.show()
+    fol.kv.settle()
+    expect(fol.kv.following()).toBe(true)
+    sMemNone().kv.holdPart(null)
+    const gone = sMem()
+    gone.kv.dispose()
+    gone.kv.holdPart(row(gone, HELD))
+    expect(gone.fake.writes).toEqual([])
+  })
+  it('押す物が画面の外：何もしない（見ている行のほうを保つ）', () => {
+    const e = sMem()
+    e.kv.holdPart(row(e, 2))
+    e.fake.setHeight(row(e, 3), 160)
+    e.kv.settle()
+    expect(e.fake.topOf(e.part as HTMLElement)).toBe(e.part0)
+  })
+  it('そのあと人がスクロールしたら、見ている行に戻る', () => {
+    const e = sMem()
+    holdRow(e)
+    human(e, 1030)
+    run(e, MOTION_IDLE_MS + 1)
+    const top = e.fake.topOf(row(e, 5))
+    growNotice(e, 160)
+    expect(e.fake.topOf(row(e, 5))).toBe(top)
+  })
+})
+
 describe('入力の見分けと、頼みの newInput（Q-471・Q-480）', () => {
   it('頼みのあとに「新しい入力」に続く自分でない scroll が来たら、頼みを捨てる（押したあとに人が動かし始めた）', () => {
     const e = sRowPend()
