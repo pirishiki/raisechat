@@ -11,6 +11,7 @@ import {
   isInert,
   makeAttachWorld,
   previewNames,
+  queryPreview,
   queryTray,
   removeButton,
   selectFiles,
@@ -238,7 +239,9 @@ describe('編集の欄の添付（F-13「編集できるもの」・F-16）', ()
     expect((await screen.findAllByText(T.TOO_MANY)).length).toBeGreaterThan(0)
     await waitUploads(1)
     expect(aw.xhrs()).toHaveLength(1)
-    expect(previewNames(row())).toHaveLength(10)
+    // こえた 1 つは、断られた行になる（10 個には数えない）。
+    expect(previewNames(row())).toHaveLength(11)
+    expect(queryPreview('x2.png', row())).toHaveTextContent(T.TOO_MANY)
   })
 
   it('[K11] 編集の欄の「×」で外したら、次の見本の「×」へ。最後なら、前の見本の「×」へ。1 つも残らなければ、入力欄へ', async () => {
@@ -322,7 +325,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
 
     await deleteChannel(aw)
 
-    expect(await screen.findByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(await screen.findByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
     expect(await screen.findByText(T.files('one.png、two.png'))).toBeInTheDocument()
     expect(aw.deletes).toEqual([])
 
@@ -340,7 +343,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
     await deleteChannel(aw)
 
     expect(await screen.findByText(T.files('solo.png'))).toBeInTheDocument()
-    expect(screen.getByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(screen.getByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
   })
 
   it('[L3] 添付がないときは、「添付していたファイル：」は出さない', async () => {
@@ -350,7 +353,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
 
     await deleteChannel(aw)
 
-    expect(await screen.findByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(await screen.findByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
     expect(screen.queryByText(/添付していたファイル/)).not.toBeInTheDocument()
   })
 

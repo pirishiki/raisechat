@@ -18,16 +18,20 @@ import {
   composeSlot,
   discardConversationSlots,
   editSlot,
+  endSlot,
   hasUnsavedAttachments,
+  heldUploadReasons,
+  slotKeyOf,
   storeUnsavedAttachments,
   subscribeUploads,
   takeSlotFiles,
   threadParentsWithFiles,
+  type FileReason,
 } from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { draftsStorageKey as storageKey, storeDrafts } from './pendingFiles.ts'
-import { SENT_THEN_DELETED_MESSAGE } from './sendReasons.ts'
-import { isClosed, logoutCount } from './tabGuard.ts'
+import { SENT_THEN_DELETED_MESSAGE, uploadCodesOf } from './sendReasons.ts'
+import { hasUnknownLogout, isClosed, logoutCount } from './tabGuard.ts'
 
 // 「断られた」の印（断りの返事が来た時だけ、薄いメッセージに付ける）。
 // canResend：直さなくても、あとで送れるか（入っていない・相手がいない・ログインが切れていた、など）。
@@ -110,8 +114,9 @@ export function rebaseKept(edit: EditDraft, latest: Attachment[]): EditDraft {
 // 行き場のなくなった編集の文。
 // fileNames は、一緒に付けていた添付の名前（知らせに出す。F-16「もう送れない書きかけの添付」）。
 // attachmentIds は、そのうちサーバーに置けた添付の番号（「閉じる」でサーバーから消す。Q-189）。
+// reasons は、断られた添付の理由（名前の下に出す。当てはまらなくなったら、理由だけを消す。R13・Q-1022・Q-1025）。
 // 添付だけで文がないときは、body は空。
-export type LostEdit = { messageId: number; body: string; fileNames?: string[]; attachmentIds?: number[] }
+export type LostEdit = { messageId: number; body: string; fileNames?: string[]; attachmentIds?: number[]; reasons?: FileReason[] }
 
 // 何も覚えていないときに、読む側へ返す形。
 const NONE: MessageDraft = { body: '', pending: null }
@@ -204,6 +209,14 @@ function toLostEdits(v: unknown): LostEdit[] {
       ? item.fileNames.filter((n): n is string => typeof n === 'string' && n !== '')
       : []
     const attachmentIds = Array.isArray(item.attachmentIds) ? item.attachmentIds.filter(isPositiveInt) : []
+    // 理由の欄がない（前の版が覚えた）・形が違うときは、理由なしで読む。
+    const reasons = Array.isArray(item.reasons)
+      ? item.reasons.flatMap((r: unknown) =>
+          isRecord(r) && typeof r.name === 'string' && typeof r.code === 'string' && typeof r.reason === 'string' && r.reason !== ''
+            ? [{ name: r.name, code: r.code, reason: r.reason }]
+            : [],
+        )
+      : []
     // 文も添付もないものは、出すものがないので外す。
     if (item.body === '' && fileNames.length === 0) {
       return []
@@ -214,6 +227,7 @@ function toLostEdits(v: unknown): LostEdit[] {
         body: item.body,
         ...(fileNames.length > 0 ? { fileNames } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(reasons.length > 0 ? { reasons } : {}),
       },
     ]
   })
@@ -364,6 +378,23 @@ export function readMessageDraft(userId: number, place: DraftPlace): MessageDraf
   return readAll(userId).get(placeKey(place)) ?? NONE
 }
 
+// その人の書きかけの全部を、1 回読んだもの。会話・場所をいくつも見る処理は、これを 1 回読んで下の draftsIn に渡す：
+// 場所ごとに readMessageDraft を呼ぶと、そのたびに全部を読み直すので、返信の書きかけが 200 件で 1 回 0.1 秒かかった。
+export type DraftTable = ReadonlyMap<string, MessageDraft>
+export function readDraftTable(userId: number): DraftTable {
+  return readAll(userId)
+}
+
+// その会話の書きかけの全部。本流が先頭（なければ空の書きかけ）で、そのあとにスレッドが、親の番号の順（threadPlacesOf と同じ）。
+export function draftsIn(table: DraftTable, conversationId: number): { place: DraftPlace; draft: MessageDraft }[] {
+  const prefix = `${conversationId}/`
+  const threads = [...table]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, draft]) => ({ place: { conversationId, parentId: Number(key.slice(prefix.length)) }, draft }))
+    .sort((a, b) => a.place.parentId - b.place.parentId)
+  return [{ place: conversationId, draft: table.get(placeKey(conversationId)) ?? NONE }, ...threads]
+}
+
 // その会話のスレッドのうち、何か覚えてある場所を、親の番号の順で返す。
 export function threadPlacesOf(userId: number, conversationId: number): { conversationId: number; parentId: number }[] {
   const prefix = `${conversationId}/`
@@ -385,8 +416,28 @@ export function editAwayKey(place: DraftPlace, messageId: number): string {
 export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
 export type EditGoneDetail = { userId: number; key: string }
 
+// 編集が終わった回数（人・編集の欄の入れ物ごと。ページの中だけ）。ファイルを選ぶ窓を開いた時と、答えが届いた時でくらべ、
+// 同じ編集がまだ続いているかを見る（R16・Q-1026）。
+//   - 「その編集が今あるか」で見ないのは、やめてすぐ編集し直すと、前の窓のファイルが新しい編集に入るため。
+//   - 編集の始まりには何も付けない（読み込み直して覚えから戻った編集に付け忘れると、続いている編集のファイルまで断る）。
+// 増やすのは 2 か所だけ：覚えを書く口（writeMessageDraft）と、ログアウトの片づけ（forgetMessageDrafts。書く口を通らない）。
+// 行き場のなくなった文へ移した時も増えるが、窓の答えは、終わった入れ物の印（endSlot）を先に見るので、効かない。
+const editEnds = new Map<string, number>()
+
+export function editEndCount(userId: number, slot: string): number {
+  return editEnds.get(slotKeyOf(userId, slot)) ?? 0
+}
+
+function noteEditEnded(userId: number, conversationId: number, messageId: number): void {
+  const key = slotKeyOf(userId, editSlot(conversationId, messageId))
+  editEnds.set(key, (editEnds.get(key) ?? 0) + 1)
+}
+
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す（画面の知らせは、isAllRemembered を見て出る）。
-export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft): boolean {
+// keepCount は、このタブの知らないログアウトがある間、書いたときの回数を前のままにする（前からある文を、新しく書いた物にしない。R21）。
+// dropping は、もう送れない会話の知らせの「閉じる」（clearMessageDraft）。編集がなくなっても「終わった」に数えない：
+// あとから選んだファイルは入れ物に入れ、断られた名前を、その知らせにもう一度出すため（入れずに断ると、行き先がない）。
+export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft, keepCount = false, dropping = false): boolean {
   const key = placeKey(place)
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
@@ -400,16 +451,20 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
   if (editBefore !== undefined && draft.edit?.messageId !== editBefore) {
     // 覚えてある編集の文がなくなる（保存できた・やめた・知らせの枠へ移した・捨てた）。どの道でも、必ずここを通る。
     window.dispatchEvent(new CustomEvent<EditGoneDetail>(EDIT_GONE_EVENT, { detail: { userId, key: editAwayKey(place, editBefore) } }))
+    if (!dropping) {
+      noteEditEnded(userId, typeof place === 'number' ? place : place.conversationId, editBefore)
+    }
   }
   // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
   // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
   const all = readEntries(userId)
+  const n = (keepCount && hasUnknownLogout(userId) ? all.get(key)?.n : undefined) ?? logoutCount(userId)
   if (isEmpty(draft)) {
     // 何も残っていない会話の分は、持たない。
     all.delete(key)
   } else {
     // 書いた会話の分にだけ、今の回数を付ける（ほかの会話の分は、書いたときの回数のまま）。
-    all.set(key, { draft, n: logoutCount(userId) })
+    all.set(key, { draft, n })
   }
   if (storeEntries(userId, all)) {
     memory.delete(userId)
@@ -430,7 +485,7 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
       ...((draft.edit ?? null) !== null ? { edit: draft.edit } : {}),
       ...((draft.lostEdits ?? []).length > 0 ? { lostEdits: draft.lostEdits } : {}),
     }),
-    n: logoutCount(userId),
+    n,
   })
   notifyChanged(userId)
   return false
@@ -446,9 +501,9 @@ function notifyChanged(userId: number): void {
 
 // 入力欄の文だけを書く（打った・絵文字を入れた）。覚えられたら true。
 // 薄いメッセージは、覚えてあるものをそのまま残す。画面の写しから書かないのは、待つ間に片づいた送信を、打っただけで生き返らせないため。
-export function writeDraftBody(userId: number, place: DraftPlace, body: string): boolean {
+export function writeDraftBody(userId: number, place: DraftPlace, body: string, keepCount = false): boolean {
   const draft = readMessageDraft(userId, place)
-  return writeMessageDraft(userId, place, makeDraft(body, draft.pending, keptReason(draft)))
+  return writeMessageDraft(userId, place, makeDraft(body, draft.pending, keptReason(draft)), keepCount)
 }
 
 // 断られた印を、薄いメッセージに付ける。覚えてある合言葉が違うときは、何もしない（もう別の送信になっている）。
@@ -473,20 +528,41 @@ export function unmarkRefused(userId: number, place: DraftPlace, clientKey: stri
   return writeMessageDraft(userId, place, { ...draft, pending })
 }
 
-// reasons のどれかの理由を覚えているか（薄いメッセージの印・入力欄の理由の、どちらでも）。
-export function hasReason(userId: number, place: DraftPlace, reasons: readonly string[]): boolean {
-  const draft = readMessageDraft(userId, place)
-  return reasons.includes(draft.returnedError ?? '') || reasons.includes(draft.pending?.refused?.reason ?? '')
+// 行き場のなくなった文から、断りの番号が codes の添付の理由を外す（文と名前は残す）。外す物がなければ、同じ物を返す。
+function withoutFileReasons(lost: LostEdit, codes: readonly string[]): LostEdit {
+  const left = lost.reasons?.filter((r) => !codes.includes(r.code)) ?? []
+  if (left.length === (lost.reasons?.length ?? 0)) {
+    return lost
+  }
+  const { reasons: _reasons, ...rest } = lost
+  return left.length > 0 ? { ...rest, reasons: left } : rest
 }
 
-// 当てはまらなくなった理由を、両方から消す（入り直した・相手が戻った・ログインし直した）。
-// 消すのは理由の文だけ。薄いメッセージの印（ボタンの種類）と、書いた文は残す。画面には、覚えが変わった知らせで伝わる。
+// reasons のどれかの理由を覚えているか（薄いメッセージの印・入力欄の理由・行き場のなくなった文の添付の理由の、どれでも）。
+export function hasReason(userId: number, place: DraftPlace, reasons: readonly string[]): boolean {
+  const draft = readMessageDraft(userId, place)
+  const codes = uploadCodesOf(reasons)
+  return (
+    reasons.includes(draft.returnedError ?? '') ||
+    reasons.includes(draft.pending?.refused?.reason ?? '') ||
+    (draft.lostEdits ?? []).some((l) => withoutFileReasons(l, codes) !== l)
+  )
+}
+
+// 当てはまらなくなった理由を、その場所の覚えから消す（入り直した・相手が戻った・ログインし直した）。
+// 消すのは、薄いメッセージの印・入力欄の理由・行き場のなくなった文の添付の理由の、理由の文だけ。
+// 薄いメッセージの印（ボタンの種類）・書いた文・添付の名前は残す。画面には、覚えが変わった知らせで伝わる。
 export function forgetReasons(userId: number, place: DraftPlace, reasons: readonly string[]): void {
-  if (!hasReason(userId, place, reasons)) {
-    return
-  }
   const draft = readMessageDraft(userId, place)
   const { pending } = draft
+  const lost = draft.lostEdits ?? []
+  // 添付の理由は、このタブの知らないログアウトがある間は消さない（消すために書くと、古い文が今書いた物になる。R21 (b)）。
+  const codes = hasUnknownLogout(userId) ? [] : uploadCodesOf(reasons)
+  const nextLost = lost.map((l) => withoutFileReasons(l, codes))
+  const lostChanged = nextLost.some((l, i) => l !== lost[i])
+  if (!reasons.includes(draft.returnedError ?? '') && !reasons.includes(pending?.refused?.reason ?? '') && !lostChanged) {
+    return
+  }
   let next = pending
   if (pending?.refused !== undefined && reasons.includes(pending.refused.reason ?? '')) {
     const { reason: _reason, ...refused } = pending.refused
@@ -496,10 +572,30 @@ export function forgetReasons(userId: number, place: DraftPlace, reasons: readon
     ...draft,
     pending: next,
     returnedError: reasons.includes(draft.returnedError ?? '') ? undefined : draft.returnedError,
+    ...(lostChanged ? { lostEdits: nextLost } : {}),
   })
 }
 
-// その人の、全部の場所から消す。
+// その会話（本流・スレッドの全部・添付の入れ物の全部）に今ある理由を集め、あとで消す関数を返す。
+// サーバーに聞いてから消す時は、聞く前に集める（聞いている間に断られた、新しい理由は消さない）。
+// 添付は、書きかけの場所からたどらず、入れ物の側から集める（添付だけの書きかけは、書きかけの覚えに何も残らないため）。
+export function heldReasons(userId: number, conversationId: number, reasons: readonly string[]): () => void {
+  const places = [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) => hasReason(userId, place, reasons))
+  const forgetUploads = heldUploadReasons(userId, conversationId, uploadCodesOf(reasons))
+  return () => {
+    for (const place of places) {
+      forgetReasons(userId, place, reasons)
+    }
+    forgetUploads()
+  }
+}
+
+// その会話に今ある理由を、すぐ消す。
+export function forgetConversationReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
+  heldReasons(userId, conversationId, reasons)()
+}
+
+// その人の、全部の場所から消す（ログインの理由だけに使う。添付の行は、ログインの理由を持たないので回らない）。
 export function forgetReasonsEverywhere(userId: number, reasons: readonly string[]): void {
   for (const key of readAll(userId).keys()) {
     const [conversationId, parentId] = key.split('/').map(Number)
@@ -557,7 +653,7 @@ export function clearMessageDraft(userId: number, conversationId: number): void 
   const places: DraftPlace[] = [...threadPlacesOf(userId, conversationId), conversationId]
   for (const place of places) {
     removeDraftAttachments(userId, readMessageDraft(userId, place))
-    writeMessageDraft(userId, place, EMPTY)
+    writeMessageDraft(userId, place, EMPTY, false, true)
   }
   discardConversationSlots(userId, conversationId)
 }
@@ -574,8 +670,8 @@ function removeDraftAttachments(userId: number, draft: MessageDraft): void {
   }
 }
 
-// 添付の名前と番号を、行き場のなくなった文に足す。
-function withFiles(item: LostEdit, files: { names: string[]; ids: number[] }): LostEdit {
+// 添付の名前・番号・断られた理由を、行き場のなくなった文に足す。
+function withFiles(item: LostEdit, files: { names: string[]; ids: number[]; reasons: FileReason[] }): LostEdit {
   if (files.names.length === 0) {
     return item
   }
@@ -583,12 +679,23 @@ function withFiles(item: LostEdit, files: { names: string[]; ids: number[] }): L
     ...item,
     fileNames: [...(item.fileNames ?? []), ...files.names],
     attachmentIds: [...(item.attachmentIds ?? []), ...files.ids],
+    ...(files.reasons.length > 0 ? { reasons: [...(item.reasons ?? []), ...files.reasons] } : {}),
   }
+}
+
+// その入れ物の欄は、もう二度と出ない（R4）。あとから入るファイル（開いたままだった窓で選んだ物）は、行き場のなくなった文に、
+// 新しい 1 件として足す。今ある 1 件には足さない：枠の key は中身から作るので、枠が作り直され、「閉じる」のフォーカスが落ちる。
+// 移す物が 0 件の時も呼ぶ（窓を開いただけで、まだ何も選んでいないことがある）。
+function endSlotAt(userId: number, place: DraftPlace, slot: string, messageId: number): void {
+  endSlot(userId, slot, (files) => {
+    const draft = readMessageDraft(userId, place)
+    writeMessageDraft(userId, place, { ...draft, lostEdits: [...(draft.lostEdits ?? []), withFiles({ messageId, body: '' }, files)] })
+  })
 }
 
 // スレッドの親が消えた・見つからなくなったとき（F-14「親が消えたあとの返信」）、そのスレッドに残っている文
 // （送って「送れた」と分かっていない文・入力欄の書きかけ・編集中の文）を、「行き場のなくなった文」に移す。
-// 知らせの枠（「このメッセージは削除されました。書いていた文がありました。…」）に出し、「閉じる」まで覚える。
+// 知らせの枠（「このメッセージは削除されました。書きかけがありました。…」）に出し、「閉じる」まで覚える。
 // messageId は、枠の印に使う番号（親の番号）。移した文があれば true。
 // keepPendingKey：この合言葉の送信は、まだ返事を待っている。動かさずに残し、送信の結果に任せる
 // （親が消えていたらサーバーが断り、そのとき移す。送れていたら、その返信は残る。先に移すと、送れたのに知らせの枠にも残り、
@@ -611,10 +718,15 @@ export function moveThreadDraftToLost(
   const pendingIds = new Set(fromPending.map((a) => a.id))
   const fromSlot = takeSlotFiles(userId, composeSlot(place), pendingIds)
   const conversationId = typeof place === 'number' ? place : place.conversationId
-  const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [] }
+  endSlotAt(userId, place, composeSlot(place), messageId)
+  if (draft.edit != null) {
+    endSlotAt(userId, place, editSlot(conversationId, draft.edit.messageId), messageId)
+  }
+  const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [], reasons: [] }
   const files = {
     names: [...fromPending.map((a) => a.fileName), ...fromSlot.names, ...fromEdit.names],
     ids: [...fromPending.map((a) => a.id), ...fromSlot.ids, ...fromEdit.ids],
+    reasons: [...fromSlot.reasons, ...fromEdit.reasons],
   }
   let moved = false
   let filesPlaced = false
@@ -662,14 +774,13 @@ export function threadLostEditsOf(
 }
 
 // 閉じたスレッドのうち、まだ行き場のある文（入力欄の書きかけ・送った文・編集中の文）か添付が残っている親の番号。
-// 本流の列が、開いたときに、その親がまだあるかを確かめるのに使う（離れている間に消されていたら、知らせの枠へ移す）。
+// 本流の列が、開いたとき・この集まりが増えたときに、その親がまだあるかを確かめるのに使う（消されていたら、知らせの枠へ移す）。
 export function threadParentsWithText(userId: number, conversationId: number): number[] {
-  const withText = threadPlacesOf(userId, conversationId)
-    .filter((place) => {
-      const draft = readMessageDraft(userId, place)
-      return draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null
-    })
-    .map((place) => place.parentId)
+  // 覚えと添付が変わるたびに呼ばれるので、覚える場所は 1 回だけ読む。
+  const prefix = `${conversationId}/`
+  const withText = [...readAll(userId)]
+    .filter(([key, draft]) => key.startsWith(prefix) && (draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null))
+    .map(([key]) => Number(key.slice(prefix.length)))
   // 添付だけの書きかけは、上の覚えに出ないので、添付の入れ物の側の親を足す。
   return [...new Set([...withText, ...threadParentsWithFiles(userId, conversationId)])].sort((a, b) => a - b)
 }
@@ -681,9 +792,9 @@ export function withoutEditError(edit: EditDraft): EditDraft {
 }
 
 // 編集中の文を覚える・消す（null）。入力欄の書きかけと送っている文は、そのまま残す。覚えられたら true。
-export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null): boolean {
+export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraft | null, keepCount = false): boolean {
   const draft = readMessageDraft(userId, place)
-  return writeMessageDraft(userId, place, { ...draft, edit })
+  return writeMessageDraft(userId, place, { ...draft, edit }, keepCount)
 }
 
 // 編集中のメッセージが消されたとき、編集中の文を「行き場のなくなった文」に移す（F-13）。
@@ -695,6 +806,9 @@ export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraf
 // （保存の返事を待つ間は書き足せないので、1 回の保存から 2 つになることはない。Q-541）
 // まったく同じ文（同じメッセージ・同じ本文）が 2 度来たときだけ、1 つにまとめる。
 export function moveEditToLost(userId: number, place: DraftPlace, messageId: number): boolean {
+  const conversationId = typeof place === 'number' ? place : place.conversationId
+  // 下で早く戻る時（移す文がない）も、メッセージは消えている。先に印を付ける。
+  endSlotAt(userId, place, editSlot(conversationId, messageId), messageId)
   const draft = readMessageDraft(userId, place)
   const edit = draft.edit ?? null
   if (edit === null || edit.messageId !== messageId) {
@@ -702,7 +816,6 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
   }
   const lost = draft.lostEdits ?? []
   // 編集の欄で足しかけていた添付も、知らせへ移す（F-16「もう送れない書きかけの添付」）。
-  const conversationId = typeof place === 'number' ? place : place.conversationId
   const files = takeSlotFiles(userId, editSlot(conversationId, messageId))
   const keepText = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
   const keep = keepText || files.names.length > 0
@@ -716,6 +829,7 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
 
 // 行き場のなくなった文の、中身の印（メッセージの番号・本文・添付の名前・添付の番号）。見分けるのも、画面の枠の key も、これ 1 つから作る（Q-846）。
 // ただつなげると、本文と名前の境目がわからなくなるので、JSON にする。
+// 断られた理由（reasons）は入れない：理由だけが消えた時に枠が作り直され、押そうとした「閉じる」が替わってしまう（R13）。
 function lostContent(l: LostEdit): string {
   return JSON.stringify([l.messageId, l.body, l.fileNames ?? [], l.attachmentIds ?? []])
 }
@@ -815,6 +929,12 @@ export function forgetMessageDrafts(userId: number, olderThan?: number): boolean
   }
   if (!removed) {
     return false
+  }
+  // 片づけで本当に消えた編集だけを「終わった」に数える（残った編集は続いているので、その窓のファイルは入れる）。
+  for (const [key, { draft }] of before) {
+    if (draft.edit != null && kept.get(key)?.draft.edit == null) {
+      noteEditEnded(userId, Number(key.split('/')[0]), draft.edit.messageId)
+    }
   }
   memory.delete(userId)
   if (!storeEntries(userId, kept)) {

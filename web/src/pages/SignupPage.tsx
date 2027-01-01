@@ -4,6 +4,7 @@ import { useLocation, useSearchParams } from 'react-router'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { signup } from '../api/auth.ts'
 import { useAuth } from '../auth/context.ts'
+import { ExpiredPickNotice } from '../components/ExpiredPickNotice.tsx'
 import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
@@ -143,6 +144,8 @@ export function SignupPage() {
 
       {/* 招待リンクから来た人には、招待の知らせを出す（S-01）。 */}
       {inviteToken !== null && <InviteNotice key={inviteToken} token={inviteToken} action="登録" hint={location.state} />}
+
+      <ExpiredPickNotice />
 
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">

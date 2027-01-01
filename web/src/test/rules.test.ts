@@ -2268,7 +2268,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'channels/MembersDialog.tsx': 1,
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
-    'messages/AttachmentTray.tsx': 1, // 添付の断り（見本の中。K24 の対象外）
+    'messages/AttachmentTray.tsx': 3, // 添付の断り（見本の中と、断られたファイルの行。K24 の対象外）・まとめての読み上げ（見えない文）
     'messages/MessagePane.tsx': 13, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,

@@ -249,14 +249,14 @@ describe('種類・大きさ・縦横・個数（F-16）', () => {
   it('[A10] 画像の縦横が 10,000 ピクセルをこえるとサーバーが断る。「〇〇 は縦か横が大きすぎます（10,000 ピクセルまで）。」を出し、「もう一度」は出さない（Q-190）', async () => {
     const aw = await open()
     const x = await pickImage(aw, 'huge.png')
-    x.respond(422, { code: 'image_too_large', message: T.tooLarge('huge.png') })
+    x.respond(422, { code: 'attachment_too_many_pixels', message: T.tooLarge('huge.png') })
 
     expect((await screen.findAllByText(T.tooLarge('huge.png'))).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: /をもう一度アップロード/ })).not.toBeInTheDocument()
     expect(aw.deletes).toEqual([])
   })
 
-  it('[A11] 11 個目から付けない：10 個付いているところへもう 1 つ選ぶと「添付は 1 つのメッセージに 10 個までです。」。10 個は残り、アップロードは始まらない', async () => {
+  it('[A11] 11 個目から付けない：10 個付いているところへもう 1 つ選ぶと「添付は 1 つのメッセージに 10 個までです。」。10 個は残り、こえた分は断られた行（名前・理由・「×」）になり、アップロードは始まらない', async () => {
     const aw = await open()
     const first = Array.from({ length: 10 }, (_, i) => file(`p${i}.png`, 'image/png'))
     selectFiles(first)
@@ -270,47 +270,56 @@ describe('種類・大きさ・縦横・個数（F-16）', () => {
     selectFiles([file('eleven.png', 'image/png')])
 
     expect((await screen.findAllByText(T.TOO_MANY)).length).toBeGreaterThan(0)
-    expect(previewNames()).toHaveLength(10)
-    expect(queryPreview('eleven.png')).toBeNull()
+    expect(previewNames()).toHaveLength(11)
+    expect(queryPreview('eleven.png')).toHaveTextContent(`eleven.png：${T.TOO_MANY}`)
     expect(aw.xhrs()).toHaveLength(10)
   })
 
-  it('[A12] 一度に 12 個選ぶと、10 個までを付け、こえた分は付けない（10 個までは残し、こえた分は付けない）', async () => {
+  it('[A12] 一度に 12 個選ぶと、10 個までを付け、こえた分は 1 つにつき 1 つの断られた行にする（10 個までは残し、こえた分は付けない）', async () => {
     const aw = await open()
     selectFiles(Array.from({ length: 12 }, (_, i) => file(`q${i}.png`, 'image/png')))
 
-    expect((await screen.findAllByText(T.TOO_MANY)).length).toBeGreaterThan(0)
-    expect(previewNames()).toEqual(Array.from({ length: 10 }, (_, i) => `q${i}.png`))
+    expect(await screen.findAllByText(T.TOO_MANY)).toHaveLength(2)
+    expect(previewNames()).toEqual(Array.from({ length: 12 }, (_, i) => `q${i}.png`))
+    for (const name of ['q10.png', 'q11.png']) {
+      expect(queryPreview(name)).toHaveTextContent(T.TOO_MANY)
+    }
+    // 読み上げは、行ごとではなく 1 回。
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual(['添付できなかったファイルが 2 個あります。'])
     expect(aw.xhrs().length).toBeLessThanOrEqual(3)
   })
 
-  it('[A13] 断りの文は、次に選んだときに消える（S-05「添付の見本」）', async () => {
+  it('[A13] 断られた行は、次に選んでも消えず、「×」で消える（Q-1023。前は次に選ぶと消えた）', async () => {
     const aw = await open()
     selectFiles([file('big.png', 'image/png', 10 * MB + 1)])
     expect((await screen.findAllByText(T.tooBig('big.png'))).length).toBeGreaterThan(0)
 
     await pickImage(aw, 'fine.png')
 
+    expect(screen.getByText(T.tooBig('big.png'))).toBeInTheDocument()
+    await userEvent.setup().click(removeButton('big.png'))
     expect(screen.queryByText(T.tooBig('big.png'))).not.toBeInTheDocument()
+    expect(removeButton('fine.png')).toHaveFocus()
   })
 
   it('[A14] 送っていない添付が 30 個をこえているときは、サーバーの断りの文「送っていない添付が多すぎます（30 個まで）。…」を出す。「もう一度」は出さない（Q-182）', async () => {
     const aw = await open()
     const x = await pickImage(aw, 'many.png')
-    x.respond(409, { code: 'too_many_unsent', message: T.TOO_MANY_UNSENT })
+    x.respond(409, { code: 'too_many_unsent_attachments', message: T.TOO_MANY_UNSENT })
 
     expect((await screen.findAllByText(T.TOO_MANY_UNSENT)).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: /をもう一度アップロード/ })).not.toBeInTheDocument()
-    // 断られたファイルの見本を残すか（「×」で外す）、消して文だけにするかは、設計書があいまい（報告の質問 1）。
+    expect(queryPreview('many.png')).toHaveTextContent('many.png')
   })
 
-  it('[A15] その会話に書けない（サーバーが断った）ときは、送信と同じ文を出す（F-16「断りの文」「会話に書けない」・F-11）', async () => {
+  it('[A15] その会話に書けない（サーバーが断った）ときは、送信と同じ文を出し、見本は外さない（F-16「断りの文」「会話に書けない」・F-11・L-11 の R5）', async () => {
     const aw = await open()
     const x = await pickImage(aw, 'c.png')
     x.respond(404, { code: 'not_found', message: 'この会話は見つかりません。送れませんでした。' })
 
     expect((await screen.findAllByText('この会話は見つかりません。送れませんでした。')).length).toBeGreaterThan(0)
-    expect(screen.queryByRole('button', { name: /をもう一度アップロード/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'c.png をもう一度アップロード' })).toBeInTheDocument()
+    expect(queryPreview('c.png')).not.toBeNull()
   })
 })
 

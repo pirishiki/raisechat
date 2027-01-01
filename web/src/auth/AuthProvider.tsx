@@ -3,11 +3,13 @@ import { fetchMe, type User } from '../api/auth.ts'
 import { isAbortError, setExpectedUser, UNAUTHENTICATED_EVENT } from '../api/client.ts'
 import { setMovePerson } from '../lib/moveOrder.ts'
 import { setEmojiUser } from '../lib/emojiMemory.ts'
+import { storeUnsavedAttachments } from '../lib/attachmentUploads.ts'
 import { clearInviteExpired } from '../lib/invite.ts'
 import { clearOtherProfileDrafts } from '../lib/profileDraft.ts'
 import { profileSave } from '../lib/profileSave.ts'
 import { forgetReasonsEverywhere } from '../lib/messageDrafts.ts'
 import { LOGIN_REASONS } from '../lib/sendReasons.ts'
+import { noteSignedIn, setSignState } from '../lib/signState.ts'
 import { markLoggingOut, reopenUser } from '../lib/tabGuard.ts'
 import { consumeLogoutMark, receiveLogout, sweepLogoutMarks, userIdFromLogoutMark } from '../lib/tabMemory.ts'
 import { AuthContext, type AuthContextValue, type AuthState, type RecheckResult } from './context.ts'
@@ -20,13 +22,15 @@ function sameUser(a: User, b: User): boolean {
 //   ① ほかのタブで、この人が自分でログアウトしていた（このタブが知らないうちに）なら、
 //      このタブで、そのログアウトより前に書いた分を消す（あとに書いた分は残す。Q-73）。
 //   ② このページで、この人の分を書かせない印（ログアウトで付けた）を外す。画面の最初の計算で書けるように、
-//      画面を出す前（setState の前）に外す。
+//      画面を出す前（setState の前）に外す。印の間に変わった添付の書きかけは、ここで覚えに書く（画面と覚えをそろえる）。
 //   ③ 「ログインが切れていたため…」「別の人がログインしていたため…」の、送れなかった理由を消す（もう当てはまらない。文とボタンは残す。
 //      Q-884）。書かせない印を外したあとでないと、書けない。
 // ① で消したら true（出ている画面は、消す前の中身を手元に持っているので、作り直しが要る）。
 function acceptUser(userId: number): boolean {
   const wiped = consumeLogoutMark(userId)
   reopenUser(userId)
+  storeUnsavedAttachments(userId)
+  noteSignedIn(userId)
   forgetReasonsEverywhere(userId, LOGIN_REASONS)
   return wiped
 }
@@ -106,6 +110,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     profileSave.setPerson(loggedOut ? 'out' : currentUserId)
   }, [currentUserId, loggedOut])
+
+  // ログインの状態を、React の外（ファイルを選ぶ窓の答え）からも読めるようにする（lib/signState.ts）。
+  const signState =
+    state.status === 'authenticated' ? 'signedIn' : state.status !== 'anonymous' ? 'unknown' : loggedOut ? 'loggedOut' : 'signedOut'
+  useLayoutEffect(() => {
+    setSignState(signState)
+    return () => setSignState('unknown')
+  }, [signState])
 
   // 最初に開いたとき・「もう一度試す」のとき：サーバーに聞いて、状態を決める。
   // 聞いている間は「読み込んでいます」を出す（中の画面は消える）。

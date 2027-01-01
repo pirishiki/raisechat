@@ -352,8 +352,8 @@ describe('入力欄がなくなる・また出る', () => {
     await rereadList()
     expect(queryField()).toBeNull()
     expect(stored().body).toBe(f.text)
-    // 「参加すると入力欄に戻ります」は、入力欄に文がある時だけ（K14）。
-    expect(document.querySelector('.join-box')?.textContent?.includes('書きかけの文は、参加すると入力欄に戻ります。')).toBe(f.text !== '')
+    // 「参加すると元の欄に戻ります」は、入力欄に文か添付（F10 の「途中だったファイル」もふくむ）がある時だけ（K14。添付を数えるのは L-11 の R7）。
+    expect(document.querySelector('.join-box')?.textContent?.includes('書きかけは、参加すると元の欄に戻ります。')).toBe(f.text !== '' || f.files.length > 0 || f.id === 'F10')
     setJoined(x, true)
     await rereadList()
     expect([field().value, previews()]).toEqual([f.text, f.files])

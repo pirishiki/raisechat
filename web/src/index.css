@@ -2194,6 +2194,12 @@ html,
   margin: 16px 16px 0;
 }
 
+/* 添付の名前は、区切りのない長いものがある。はみ出さずに折り返す。 */
+.leftover .leftover-files,
+.leftover .leftover-reason {
+  overflow-wrap: anywhere;
+}
+
 /* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、
    背景を知らせの枠の色のまま（透明）にし、枠を点線にする。すぐ下に書ける欄が並ぶ編集のぶつかり（Q-94）で迷わないため。 */
 .leftover textarea {
@@ -2674,9 +2680,36 @@ button.danger-text {
   overflow-wrap: anywhere;
 }
 
-/* DM の相手がいないときの、入力欄の場所（Q-128）。 */
+/* DM の相手がいないときの、入力欄の場所（Q-128）。文・途中だった知らせ・見本が全部並ぶと縦に長いので、
+   高さを決めて中で送る（会話を画面の外へ押し出さず、どの「×」にも届く）。 */
+.dm-gone {
+  position: relative;
+  flex: none;
+  max-height: 60vh;
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
 .dm-gone > p {
   margin: 0;
+}
+
+/* 枠の中では、箱を縮めずに送る（縮むと、文や行が重なる）。 */
+.dm-gone > * {
+  flex: none;
+}
+
+/* スマホの幅では、この枠の見本の「×」も 44px（V1）。入力欄の見本の「×」は変えない。 */
+@media (max-width: 767px) {
+  .dm-gone .attach-remove {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.dm-gone .attach-interrupted p {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* リアクションの並び（F-17・S-05「メッセージ 1 つの形」）。 */
@@ -3044,6 +3077,43 @@ button.danger-text {
   color: var(--text);
   font-size: 14px;
   line-height: 1;
+}
+
+/* 断られた行の並び：見本の並びのすぐ下。行の数に上限がないので、高さを決めて中で送る（入力欄と「送信」を画面の外へ押し出さない）。 */
+.attach-refusals {
+  position: relative;
+  max-height: 30vh;
+  max-height: 30dvh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+/* 「×」は、右端ではなく文のすぐ後ろに置く（どのファイルの「×」か分かるように。Q-1088）。 */
+.attach-refused {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.attach-refused .attach-error {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attach-refused .attach-remove {
+  position: relative;
+  top: 0;
+  right: 0;
+  flex: none;
+}
+
+@media (max-width: 767px) {
+  .attach-refused .attach-remove {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .attach-progress {

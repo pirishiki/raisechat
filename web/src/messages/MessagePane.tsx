@@ -3,7 +3,7 @@ import { useCopyNote } from '../lib/copyNote.ts'
 import { UNCOVER_MS, useCovered } from '../lib/cover.ts'
 import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { LeftoverItems } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import type { ChangeEvent, FormEvent, KeyboardEvent, Ref, RefObject } from 'react'
@@ -59,6 +59,7 @@ import {
   dismissLostEdit,
   DRAFTS_CHANGED_EVENT,
   forgetSentMessage,
+  forgetConversationReasons,
   forgetReasons,
   isAllRemembered,
   moveEditToLost,
@@ -95,7 +96,7 @@ import {
 import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
-import { isLoggingOut } from '../lib/tabGuard.ts'
+import { hasUnknownLogout, isLoggingOut } from '../lib/tabGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
@@ -103,6 +104,8 @@ import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
 import { ActionLabel } from './ActionLabel.tsx'
 import { MessageBody } from './MessageBody.tsx'
+import { hasReturnable } from '../lib/channelNotices.ts'
+import { subscribeLeftovers, useLeftover } from '../lib/leftDrafts.ts'
 import { EditBox } from './MessageEditParts.tsx'
 import { NewNotice } from './NewNotice.tsx'
 import {
@@ -125,7 +128,8 @@ import {
   discardSlot,
   doneAttachments,
   editSlot,
-  slotFileNames,
+  slotContents,
+  slotFiles,
   hasUnfinished,
   restoreAttachments,
   slotKeyOf,
@@ -136,7 +140,8 @@ import {
 } from '../lib/attachmentUploads.ts'
 import { MessageAttachments } from './MessageAttachments.tsx'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
-import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useMarkEditOpen, useOpenEdits } from './openEdits.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
@@ -1224,7 +1229,7 @@ export function MessagePane({
         if (changed.length > 0) {
           rememberChanges(knownRef.current, changed)
           // 届いていたのに消された、自分の送信を片づける（L-100）。下の、消えた親の片づけより先にする
-          // （あとだと、親も一緒に消えたときに、消した返信が「書いていた文がありました」の枠へ移る）。
+          // （あとだと、親も一緒に消えたときに、消した返信が「書きかけがありました」の枠へ移る）。
           settleGoneSends(user.id, conversationId, changed)
           changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
           // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
@@ -1466,6 +1471,18 @@ export function MessagePane({
   const [initialDraft] = useState(() => readMessageDraft(user.id, place))
   // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
   const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
+  // この列の操作のほかでも覚えが変わるので（入り直した・相手が戻った時に、外側が断られた理由を消す。Q-1025）、覚えに合わせ直す（R1）。
+  useEffect(() => {
+    const sync = () => {
+      const now = readMessageDraft(user.id, place).lostEdits ?? []
+      setLostEdits((shown) => (JSON.stringify(shown) === JSON.stringify(now) ? shown : now))
+    }
+    // ほかの列を描いている途中に書かれることもあるので、描き終わってから見る。
+    const stop = subscribeDrafts(() => queueMicrotask(sync))
+    // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
+    sync()
+    return stop
+  }, [user.id, place])
   const [body, setBody] = useState(() => initialDraft.body)
   // 覚えてある理由（returnedError）は 1 つで、文によって出す場所が違う。
   // 「届いたあとに削除されました」は、入力欄の文の話ではないので、薄いメッセージの場所に「閉じる」つきで出す（sentDeleted）。
@@ -1545,8 +1562,8 @@ export function MessagePane({
     if (!was || dmPartnerGone) {
       return
     }
-    forgetReasons(user.id, place, [DM_PARTNER_GONE_MESSAGE])
-  }, [dmPartnerGone, user.id, place])
+    forgetConversationReasons(user.id, conversationId, [DM_PARTNER_GONE_MESSAGE])
+  }, [dmPartnerGone, user.id, conversationId])
 
   // DM を開いた直後（窓・札の「メッセージを送る」）は、入力欄へフォーカスを置く（画面設計書の S-05）。
   // 入力欄が出たときに 1 回だけ。相手がいなくて入力欄が出ないときは、「この人はワークスペースにいません」の文へ置いて、頼みを捨てる
@@ -1624,8 +1641,8 @@ export function MessagePane({
     if (was || !joined) {
       return
     }
-    forgetReasons(user.id, place, [NOT_JOINED_MESSAGE])
-  }, [joined, user.id, place])
+    forgetConversationReasons(user.id, conversationId, [NOT_JOINED_MESSAGE])
+  }, [joined, user.id, conversationId])
 
   // ---- 送れたとき ----
   // message が null なのは、断られたが届いていたとき（delivered。L-139）。行の中身はないので、読み直しで出す。
@@ -2025,10 +2042,10 @@ export function MessagePane({
 
   // 編集中の文を変えて、覚える（null は、編集をやめる）。
   const setEdit = useCallback(
-    (next: EditDraft | null) => {
+    (next: EditDraft | null, keepCount = false) => {
       editRef.current = next
       setEditState(next)
-      writeEditDraft(user.id, place, next)
+      writeEditDraft(user.id, place, next, keepCount)
     },
     [user.id, place],
   )
@@ -2036,10 +2053,10 @@ export function MessagePane({
   // 人が「×」で添付を外したら、前に送れなかった・保存できなかった理由を消す（文を書き換えたときと同じ）。
   useEffect(
     () =>
-      subscribeRemoved((slotKey) => {
+      subscribeRemoved((slotKey, keepCount) => {
         if (slotKey === slotKeyOf(user.id, attachSlot)) {
           setError(null)
-          writeDraftBody(user.id, place, readMessageDraft(user.id, place).body)
+          writeDraftBody(user.id, place, readMessageDraft(user.id, place).body, keepCount)
           return
         }
         const current = editRef.current
@@ -2048,7 +2065,7 @@ export function MessagePane({
           slotKey === slotKeyOf(user.id, editSlot(conversationId, current.messageId)) &&
           !isEditSaving(user.id, current.messageId)
         ) {
-          setEdit(withoutEditError(current))
+          setEdit(withoutEditError(current), keepCount)
           setEditUi((ui) => ({ ...ui, error: null }))
         }
       }),
@@ -2218,10 +2235,13 @@ export function MessagePane({
   //   - この会話を開いていない間に消された（会話を開いたときに確かめる）
   //   - スレッドを開いている間に消された（開いている間は、本流は動かさず列に任せる。列が読み込めずにいたら、列も知らない。閉じたときに確かめる）
   //   - 閉じたスレッドへの送信が、届かずに終わった（送れなかった文が残る。そのときに確かめる）
+  //   - 閉じたスレッドに、あとからファイルが入った（窓を開いたままスレッドを閉じた。残りのある親が増えたときに確かめる。R11）
   // 親は本流の一覧にも出ないので、確かめないと文が取り出せないまま残る。聞けなかったときは、間を空けてもう一度聞く。
   // いつ聞くか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-657）。
   // まだ答えを聞けていない親。答えが分かった親から外す。残っていれば、間を空けて残りだけ聞き直す。
   const askingThreadsRef = useRef(new Set<number>())
+  // そのうち、残りのある親が増えたことだけをきっかけに聞いている親（下の R21 の見分け）。
+  const grownThreadsRef = useRef(new Set<number>())
   // 「会話が見つからない」と断られたあと、一覧がまだこの会話を載せていたら、残っている親を 1 回聞き直す（L-194・Q-830）。
   // 断られた親は、次の一覧が出るまで聞かない（ほかの親の聞き直しに混ぜると、断りが続く間ずっと聞き続ける）。
   const refusedThreadsRef = useRef(new Set<number>())
@@ -2266,10 +2286,17 @@ export function MessagePane({
             refusedParents.add(id)
           }
           const missing = lost?.status === 'messageGone'
+          const parentGone = missing || (result.ok && isGoneParent(result.data.parent))
+          if (parentGone && grownThreadsRef.current.has(id) && hasUnknownLogout(user.id)) {
+            // このタブの知らないログアウトがある間は移さない（移すために書くと、前からある文が、今書いた物になる。R21 (b)）。
+            // 知ったあとに移せるように、間を空けてもう一度聞く。
+            again = true
+            return
+          }
           if (result.ok || missing) {
             asking.delete(id)
           }
-          if (missing || (result.ok && isGoneParent(result.data.parent))) {
+          if (parentGone) {
             moveClosedThreadRef.current([id])
           }
         }),
@@ -2296,7 +2323,7 @@ export function MessagePane({
     }
   }, [closedReader])
   const checkClosedThreads = useCallback(
-    (parentIds: number[]) => {
+    (parentIds: number[], grown = false) => {
       if (threadMode) {
         return
       }
@@ -2306,6 +2333,11 @@ export function MessagePane({
         return
       }
       for (const id of wanted) {
+        if (!grown) {
+          grownThreadsRef.current.delete(id)
+        } else if (!askingThreadsRef.current.has(id)) {
+          grownThreadsRef.current.add(id)
+        }
         askingThreadsRef.current.add(id)
       }
       refusedThreadsRef.current.clear()
@@ -2335,6 +2367,35 @@ export function MessagePane({
     }
     checkClosedThreads(threadParentsWithText(user.id, conversationId))
   }, [threadMode, state.status, user.id, conversationId, checkClosedThreads])
+  // 残りのある親が増えたら、増えた分だけを確かめる（R11）。打つたびではなく、番号の集まりが増えた時だけ動く。
+  // 開いているスレッドも集まりに入れておく：除くと、閉じた時にも「増えた」になり、下の確かめと 2 回聞く。
+  // 出す物ではないので、描き直しには使わない（描き直すと、続けて届いた 2 つの返事の間に描くことになり、
+  // 「返信先は消えた」と「会話が見つからない」を一緒に見て決める上の効果が効かない。L-194）。
+  useEffect(() => {
+    if (threadMode) {
+      return
+    }
+    let before = new Set(threadParentsWithText(user.id, conversationId))
+    let live = true
+    const look = () => {
+      if (!live) {
+        return
+      }
+      const now = threadParentsWithText(user.id, conversationId)
+      const added = now.filter((id) => !before.has(id))
+      before = new Set(now)
+      // 一覧が出ていない間に増えた分は、出た時に、上の確かめが全部を見る。
+      if (added.length > 0 && stateRef.current.status === 'ready') {
+        checkClosedThreads(added, true)
+      }
+    }
+    // 書いている途中（文と添付は片方ずつ書く）・ほかの列を描いている途中にも呼ばれるので、終わってから見る。
+    const stop = subscribeLeftovers(() => queueMicrotask(look))
+    return () => {
+      live = false
+      stop()
+    }
+  }, [threadMode, user.id, conversationId, stateRef, checkClosedThreads])
   // スレッドを閉じた（または別のスレッドへ移った）ら、それまで開いていたスレッドを確かめる。
   const prevOpenThreadRef = useRef(openThreadId)
   useEffect(() => {
@@ -2650,12 +2711,15 @@ export function MessagePane({
   const editTargetShown = edit !== null && messages !== null && messages.some((m) => m.id === edit.messageId)
   // 行はあるが「このメッセージは削除されました」の形（返信が残っている親）。編集の欄は出ないので、文は知らせの枠へ移す（Q-541）。
   const editTargetDeleted = edit !== null && messages !== null && messages.some((m) => m.id === edit.messageId && m.deleted)
+  // 編集の欄が画面に出ている間は、「参加する」の枠の手がかりに数えない（R7）。
+  useMarkEditOpen(edit !== null && editTargetShown && !editTargetDeleted ? editSlot(conversationId, edit.messageId) : null)
   const myLookup = edit !== null && lookup !== null && lookup.messageId === edit.messageId ? lookup.status : null
-  // 聞けなかった・一番古いところまで読んでも出てこない（本流にないメッセージ、など）。文を黙って隠さず、知らせの枠に出す。
+  // 聞けなかった・一番古いところまで読んでも出てこない（本流にないメッセージ、など）・古い分を読めなくて探すのが止まった（R12）。
+  // 文を黙って隠さず、知らせの枠に出す。
   const lookupFailed =
     edit !== null &&
     !editTargetShown &&
-    (myLookup === 'error' || (myLookup === 'found' && state.status === 'ready' && !state.hasOlder))
+    (myLookup === 'error' || (myLookup === 'found' && state.status === 'ready' && (!state.hasOlder || state.older === 'error')))
   // 編集の欄を出せない間（読めない列）に、読むだけの文と一緒に出す、保存できなかった理由。知らせの枠が出ていれば、そちらに同じ理由がある。
   const editReason = edit !== null && !lookupFailed ? editError : null
   useEffect(() => {
@@ -2698,7 +2762,7 @@ export function MessagePane({
         })
       return
     }
-    // ある。出るまで、古い分を読む（失敗したときは、上の「もう一度試す」に任せる）。
+    // ある。出るまで、古い分を読む（失敗したら止まり、知らせの枠を出す。そこの「もう一度試す」で読み直す）。
     if (myLookup === 'found' && state.hasOlder && state.older === 'idle') {
       void loadOlder()
     }
@@ -4348,6 +4412,7 @@ export function MessagePane({
                 userId: user.id,
                 slot: editSlot(conversationId, message.id),
                 target: attachTarget,
+                placeName: awayPlace,
                 kept: edit.kept ?? message.attachments,
                 onRemoveKept: (id) => removeKept(message, id),
               }}
@@ -4422,15 +4487,11 @@ export function MessagePane({
         {state.status !== 'messageGone' && (
           <UnsentBox
             boxRef={unsentBoxRef}
-            texts={[
-              { label: '書いていた文', body },
-              // 編集の相手が見つからない時の枠（上の editNotices）が出ていれば、そちらに同じ文がある。
-              { label: '編集中の文', body: edit === null || lookupFailed ? '' : edit.body },
-            ]}
-            files={[
-              ...slotFileNames(user.id, attachSlot),
-              ...(edit === null ? [] : slotFileNames(user.id, editSlot(conversationId, edit.messageId))),
-            ]}
+            userId={user.id}
+            place={place}
+            withInput
+            // 編集の相手が見つからない時の枠（上の editNotices）が出ていれば、そちらに同じ文と添付がある。
+            withEdit={!lookupFailed}
           />
         )}
       </>
@@ -4447,13 +4508,7 @@ export function MessagePane({
             {editReason}
           </p>
         )}
-        {edit !== null && (
-          <UnsentBox
-            boxRef={errorUnsentRef}
-            texts={[{ label: '編集中の文', body: lookupFailed ? '' : edit.body }]}
-            files={slotFileNames(user.id, editSlot(conversationId, edit.messageId))}
-          />
-        )}
+        <UnsentBox boxRef={errorUnsentRef} userId={user.id} place={place} withInput={false} withEdit={!lookupFailed} />
         {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
         {outboxItem !== null && (
           <ol key="msg-list" aria-label={listLabel} className="msg-list">
@@ -4535,14 +4590,35 @@ export function MessagePane({
   })
   // 「読み込めませんでした」の枠にフォーカスがある間に、枠が消えた（保存の返事が来た・消されたと分かった・行が出てきた）ときの行き先：
   // 文が知らせの枠へ移ったらその枠、行が出てきたら編集の欄、どちらでもなければ会話の名前。
+  // 枠が消えても、古い分を読み直している間は、どちらになるかまだ決まらない。その間は会話の名前に置き（lookupParkedRef）、決まったら移す。
   const lookupFocusedRef = useRef<number | null>(null)
+  const lookupParkedRef = useRef<Element | null>(null)
   useLayoutEffect(() => {
     const id = lookupFocusedRef.current
-    if (id === null || (edit !== null && lookupFailed)) {
+    if (id === null) {
+      return
+    }
+    const parked = lookupParkedRef.current
+    if (edit !== null && lookupFailed) {
+      if (parked !== null) {
+        // また読めずに、枠が出直した。フォーカスはもう枠の外（会話の名前）にある。
+        lookupFocusedRef.current = null
+        lookupParkedRef.current = null
+      }
+      return
+    }
+    const active = document.activeElement
+    const free = active === document.body || active === null || active === parked
+    if (free && edit !== null && myLookup === 'found' && !editTargetShown && state.status === 'ready') {
+      if (parked === null) {
+        onFocusHeading()
+        lookupParkedRef.current = document.activeElement
+      }
       return
     }
     lookupFocusedRef.current = null
-    if (document.activeElement !== document.body && document.activeElement !== null) {
+    lookupParkedRef.current = null
+    if (!free) {
       return
     }
     const notes = document.querySelectorAll<HTMLElement>(`[data-pane="${paneId}"][data-lost-id="${id}"]`)
@@ -4583,19 +4659,9 @@ export function MessagePane({
           <div key={key} className="info-box channel-notice">
             {/* tabIndex -1：プログラムからフォーカスを移せる（編集中に消されて、欄が閉じたときの行き先）。 */}
             <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
-              このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
+              このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。
             </p>
-            <div className="leftover">
-              {lost.body !== '' && (
-                <textarea
-                  readOnly
-                  aria-label="書いていた文"
-                  value={lost.body}
-                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-                />
-              )}
-              <LeftoverFiles names={lost.fileNames ?? []} />
-            </div>
+            <LostItems lost={lost} />
             <button type="button" className="secondary" onClick={() => closeLost(lost, at)}>
               閉じる
             </button>
@@ -4606,19 +4672,9 @@ export function MessagePane({
           <div key={key} className="info-box channel-notice">
             {/* 上の枠の data-lost-id は付けない（本流の編集の、フォーカスの行き先ではない）。 */}
             <p role="status">
-              このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
+              このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。
             </p>
-            <div className="leftover">
-              {lost.body !== '' && (
-                <textarea
-                  readOnly
-                  aria-label="書いていた文"
-                  value={lost.body}
-                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-                />
-              )}
-              <LeftoverFiles names={lost.fileNames ?? []} />
-            </div>
+            <LostItems lost={lost} />
             <button
               type="button"
               className="secondary"
@@ -4652,14 +4708,7 @@ export function MessagePane({
                 {editError}
               </p>
             )}
-            <div className="leftover">
-              <textarea
-                readOnly
-                aria-label="編集中の文"
-                value={edit.body}
-                rows={Math.min(Math.max(edit.body.split('\n').length, 2), 6)}
-              />
-            </div>
+            <UnreadableEdit userId={user.id} place={place} />
             <div className="msg-failed">
               <button
                 type="button"
@@ -4667,6 +4716,10 @@ export function MessagePane({
                 onClick={() => {
                   // 聞き直す間、この枠は消える。フォーカスを、会話の名前へ移す。
                   retryLookup()
+                  // 古い分を読めなくて止まっていたなら、それも読み直す（失敗のままだと、相手が「ある」と分かっても先へ進まない。R12）。
+                  if (state.status === 'ready' && state.older === 'error') {
+                    void loadOlder()
+                  }
                   onFocusHeading()
                 }}
               >
@@ -4800,12 +4853,13 @@ export function MessagePane({
         <JoinBox
           boxRef={joinBoxRef}
           buttonRef={joinButtonRef}
+          userId={user.id}
           workspaceId={workspaceId}
           conversationId={conversationId}
           // 「入力欄に戻す」で戻した文の理由。断られた文そのもの（薄いメッセージ）は、参加しても入力欄に戻らないので、数えない。
           notice={error}
           hasFailed={outbox?.status === 'failed'}
-          hasDraft={body !== ''}
+          cannotRemember={!canRemember && editTargetShown}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
         />
@@ -4816,7 +4870,9 @@ export function MessagePane({
           textRef={goneTextRef}
           notice={error}
           hasFailed={outbox?.status === 'failed'}
-          text={body}
+          cannotRemember={!canRemember && editTargetShown}
+          userId={user.id}
+          place={place}
         />
       )}
       {canWrite && joined && !dmPartnerGone && (
@@ -4896,48 +4952,91 @@ function CoverWatch({ coveredRef, onChange }: { coveredRef: RefObject<boolean>; 
   return null
 }
 
-// 会話が見つからない・削除された・読み込めなかった列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前。L-194）。
+// 行き場のなくなった文の枠の中身（文・添付の名前・断られた理由）。
+function LostItems({ lost }: { lost: LostEdit }) {
+  return (
+    <div className="leftover">
+      <LeftoverItems
+        texts={lost.body === '' ? [] : [{ label: '書いていた文', body: lost.body }]}
+        files={{ names: lost.fileNames ?? [], reasons: lost.reasons ?? [] }}
+      />
+    </div>
+  )
+}
+
+// 入力欄・編集の欄を出せない列に出す、この場所の書きかけ（入力欄の分と、編集の欄の分）。覚えと入れ物の今の中身を読む（R1）。
+function useUnsent(userId: number, place: DraftPlace, withInput: boolean, withEdit: boolean) {
+  return useLeftover(
+    useCallback(() => {
+      const draft = readMessageDraft(userId, place)
+      const edit = withEdit ? (draft.edit ?? null) : null
+      const conversationId = typeof place === 'number' ? place : place.conversationId
+      const files = [
+        ...(withInput ? [slotFiles(userId, composeSlot(place))] : []),
+        ...(edit === null ? [] : [slotFiles(userId, editSlot(conversationId, edit.messageId))]),
+      ]
+      return {
+        texts: [
+          ...(withInput ? [{ label: '書いていた文', body: draft.body }] : []),
+          ...(edit === null ? [] : [{ label: '編集中の文', body: edit.body }]),
+        ],
+        files: { names: files.flatMap((f) => f.names), reasons: files.flatMap((f) => f.reasons) },
+      }
+    }, [userId, place, withInput, withEdit]),
+  )
+}
+
+// 会話が見つからない・削除された・読み込めなかった列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前と断られた理由。L-194）。
 // 書く欄を出せない間も、選んでコピーできるようにする。戻れたら、入力欄に戻る。
 function UnsentBox({
   boxRef,
-  texts,
-  files,
+  userId,
+  place,
+  withInput,
+  withEdit,
 }: {
   boxRef: Ref<HTMLDivElement>
-  texts: { label: string; body: string }[]
-  files: string[]
+  userId: number
+  place: DraftPlace
+  // 入力欄の分・編集の欄の分を出すか（ほかの所に出ている分は、2 度出さない）。
+  withInput: boolean
+  withEdit: boolean
 }) {
+  const { texts, files } = useUnsent(userId, place, withInput, withEdit)
   const shown = texts.filter((t) => t.body.trim() !== '')
   const hintId = useId()
-  if (shown.length === 0 && files.length === 0) {
+  if (shown.length === 0 && files.names.length === 0) {
     return null
   }
   return (
     <div className="leftover unsent-box" ref={boxRef}>
       <p id={hintId}>まだ送っていない書きかけです。要るときは、コピーしてください。</p>
-      {shown.map((t) => (
-        <textarea
-          key={t.label}
-          readOnly
-          aria-label={t.label}
-          aria-describedby={hintId}
-          value={t.body}
-          rows={Math.min(Math.max(t.body.split('\n').length, 2), 6)}
-        />
-      ))}
-      <LeftoverFiles names={files} />
+      <LeftoverItems texts={shown} files={files} hintId={hintId} />
+    </div>
+  )
+}
+
+// 編集の相手を読めなかった時の枠の中の、編集中の文と、編集の欄に足した添付（L-228）。
+function UnreadableEdit({ userId, place }: { userId: number; place: DraftPlace }) {
+  const { texts, files } = useUnsent(userId, place, false, true)
+  return (
+    <div className="leftover">
+      <LeftoverItems texts={texts} files={files} />
     </div>
   )
 }
 
 // DM の相手が、もうワークスペースにいないときに、入力欄の場所に出す枠（F-12・Q-128）。
-// 入力欄の書きかけは、消さずに、選んでコピーできる形で出す（送れなかった文は、薄いメッセージにある）。相手が戻ったら、入力欄に戻る。
+// 入力欄の書きかけは、消さずに出す：文は選んでコピーできる形、添付は入力欄と同じ見本と行（「×」だけ。「もう一度」は出さない。R6・Q-957）。
+// 送れなかった文は、薄いメッセージにある。相手が戻ったら、入力欄に戻る。
 function DmGoneBox({
   boxRef,
   textRef,
   notice,
   hasFailed,
-  text,
+  cannotRemember,
+  userId,
+  place,
 }: {
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
@@ -4946,9 +5045,18 @@ function DmGoneBox({
   notice: string | null
   // 送れなかったメッセージが残っているか（上を読んでいても、残っていると気づけるように。Q-891）。
   hasFailed: boolean
-  // 入力欄の書きかけ。なければ空。
-  text: string
+  // 開いている編集の欄の書きかけを、覚えられていないか（入力欄がないので、知らせをここに出す）。
+  cannotRemember: boolean
+  userId: number
+  // どこの入力欄の分か（本流・スレッド）。
+  place: DraftPlace
 }) {
+  // 出すのは、覚えと入れ物の今の中身（R1）。編集の欄は、相手がいなくても開いたままなので、ここには出さない。
+  const text = useLeftover(useCallback(() => readMessageDraft(userId, place).body, [userId, place]))
+  const slot = composeSlot(place)
+  const uploads = useUploadSlot(userId, slot)
+  // 本流とスレッドの列に 1 つずつ出るので、同じ id にしない。
+  const hintId = useId()
   return (
     <div className="composer join-box dm-gone" ref={boxRef}>
       {notice !== null && (
@@ -4961,21 +5069,26 @@ function DmGoneBox({
       <p className="sub" ref={textRef} tabIndex={-1}>
         この人はワークスペースにいません
       </p>
-      {text !== '' && (
+      {(text !== '' || slotContents(uploads).names.length > 0) && (
         <div className="leftover">
-          <p id="dm-gone-hint">書きかけの文は、この人がワークスペースに戻ると入力欄に戻ります。</p>
-          {/* 押すと全部を選ぶ（コピーしやすいように）。 */}
-          <textarea
-            readOnly
-            aria-label="書きかけの文"
-            aria-describedby="dm-gone-hint"
-            rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-            value={text}
-            onFocus={(e) => e.currentTarget.select()}
-          />
+          <p id={hintId}>書きかけは、この人がワークスペースに戻ると入力欄に戻ります。</p>
+          <LeftoverItems texts={text === '' ? [] : [{ label: '書きかけの文', body: text }]} hintId={hintId} selectAll />
         </div>
       )}
+      <InterruptedNotice userId={userId} slot={slot} state={uploads} goneRef={textRef} />
+      <AttachmentPreviews userId={userId} slot={slot} state={uploads} fieldRef={textRef} noField />
+      {cannotRemember && <CannotRemember />}
     </div>
+  )
+}
+
+// 書きかけを覚えられない間の知らせ（F-11「書きかけを覚えられないブラウザ」）。入力欄の下と、入力欄がない画面で編集の欄を開いている間の枠に出す。
+function CannotRemember() {
+  return (
+    <p role="status" className="info-box">
+      このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが
+      2 つできることがあります。
+    </p>
   )
 }
 
@@ -4993,30 +5106,35 @@ function FailedLeft() {
 function JoinBox({
   boxRef,
   buttonRef,
+  userId,
   workspaceId,
   conversationId,
   notice,
   hasFailed,
-  hasDraft,
+  cannotRemember,
   onChanged,
   awayPlace,
 }: {
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
   buttonRef: RefObject<HTMLButtonElement | null>
+  userId: number
   workspaceId: number
   conversationId: number
   // 「入力欄に戻す」で戻した文の、断られた理由（ないときは null）。
   notice: string | null
   // 送れなかったメッセージが残っているか（Q-891）。
   hasFailed: boolean
-  // 入力欄の書きかけがあるか。
-  hasDraft: boolean
+  // 開いている編集の欄の書きかけを、覚えられていないか（DmGoneBox と同じ）。
+  cannotRemember: boolean
   // 参加できた・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
   onChanged: () => void
   // 失敗の文に使う、このチャンネルの呼び名（「#〇〇」）。
   awayPlace: string
 }) {
+  // 参加すれば欄に戻る書きかけが、このチャンネルのどこかにあるか（本流・返信・編集。R7）。
+  const openEdits = useOpenEdits()
+  const hasDraft = useLeftover(useCallback(() => hasReturnable(userId, conversationId, openEdits), [userId, conversationId, openEdits]))
   const [joining, setJoining] = useState(false)
   // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
   const joiningRef = useRef(false)
@@ -5069,7 +5187,7 @@ function JoinBox({
       <div className="join-row">
         <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。
-          {hasDraft && '書きかけの文は、参加すると入力欄に戻ります。'}
+          {hasDraft && '書きかけは、参加すると元の欄に戻ります。'}
         </p>
         {/* 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button
@@ -5083,6 +5201,7 @@ function JoinBox({
           <SteadyText now={joining ? '参加しています…' : '参加する'} all={['参加する', '参加しています…']} />
         </button>
       </div>
+      {cannotRemember && <CannotRemember />}
     </div>
   )
 }
@@ -5203,7 +5322,7 @@ function Composer({
   attachTarget: UploadTarget | null
 }) {
   const uploads = useUploadSlot(userId, attachSlot)
-  const summary = slotSummary(uploads)
+  const summary = slotContents(uploads)
   // アップロードの途中・待っている見本があるか（「アップロードが終わると送信できます。」を出す）。
   const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
   // ファイルを運んで、入力欄の上にいる間（枠を青い点線にする）。
@@ -5271,8 +5390,8 @@ function Composer({
     input.setSelectionRange(caret, caret)
   })
 
-  // 本文も見本もない（F-11）。この間は、押しても何も出さない。
-  const empty = cleanBody(body) === '' && uploads.items.length === 0
+  // 本文も見本もない（F-11。断られた行は送る物ではないので、あっても「ない」に数える）。この間は、押しても何も出さない。
+  const empty = cleanBody(body) === '' && summary.counted === 0
   // 「送信」を押せないとき：空・ログアウトの途中・アップロードが終わっていない（F-16「送る前」）。
   // 前のメッセージが片づいていない間は、押せるままにして、押した時に理由を出す（押せなくすると、入口の見張り（lib/repeatPress.ts）が
   // 押しを止めた時にも、何も知らせられない）。理由は 1 つだけで、アップロードの理由より先（K8）。
@@ -5532,12 +5651,7 @@ function Composer({
           ログアウトしています。この間は、メッセージを送れません。
         </p>
       )}
-      {!canRemember && (
-        <p role="status" className="info-box">
-          このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが
-          2 つできることがあります。
-        </p>
-      )}
+      {!canRemember && <CannotRemember />}
     </form>
   )
 }

@@ -1,9 +1,11 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useAuth } from '../auth/context.ts'
+import { closeAttachTold, parseAttachTold, readAttachTold } from '../lib/attachTold.ts'
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { isPointerClick } from '../lib/pointerClick.ts'
 import { profileSave } from '../lib/profileSave.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
+import { subscribeTab } from '../lib/tabStore.ts'
 import { AwayNoticeContext } from './context.ts'
 import { FailureText } from './FailureText.tsx'
 import { noteFrameBox } from './frameBox.ts'
@@ -58,19 +60,34 @@ const EMPTY = new NoticeStore()
 // 枠そのもの。どの画面にも 1 つだけ置く（接続の帯の下に、画面の中身へ重ねる。枠の出入りで、下の物は動かない。Q-896）。
 // pinned：画面に固定する（ログイン前の画面。画面全体が縦に送れるため）。
 // 出すのは、画面の中に見えている場所がない失敗と、失敗でない知らせ。0 件なら何も出さない。
-export function AwayNoticeFrame({ pinned = false }: { pinned?: boolean }) {
+// userId は、ログインしている人の画面だけが渡す（その人の「添付していません」を出す。ログイン前の画面には出さない）。
+export function AwayNoticeFrame({ pinned = false, userId = null }: { pinned?: boolean; userId?: number | null }) {
   const store = useContext(AwayNoticeContext) ?? EMPTY
   const { notices: stored, stray } = useSyncExternalStore(store.subscribe, store.frame)
   // 離れたあとに分かったプロフィールの保存の結果。ここの置き場には移さず、持ち主（lib/profileSave.ts）の物を見て描く：
   // ここの置き場は、読み込み直しや「誰のためか」が替わると作り直されるので、渡すと結果が消える（L-245 の G8）。
   const saveNotice = useSyncExternalStore(profileSave.subscribe, profileSave.notice)
+  // 「添付していません」も、同じ理由でここの置き場に移さず、タブの覚え（lib/attachTold.ts）をそのまま映す。
+  const toldText = useSyncExternalStore(subscribeTab, () => readAttachTold(userId))
   const notices = useMemo((): readonly Notice[] => {
+    const rest = { place: '', tail: null, earlierDone: false }
+    const told = parseAttachTold(toldText).map(
+      ({ name, n, files, place }): Notice => ({
+        ...rest,
+        id: name,
+        // 鍵は 1 件ごとに分ける：「閉じる」の 0.5 秒の待ちは鍵で数えるので、同じだと、2 件並んだ時にいつまでも閉じられない。
+        op: { key: `attach-told:${name}`, want: '', start: n },
+        head: `選んだファイル（${files.join('、')}）は、${place} のメッセージの編集に間に合わなかったため、添付していません。`,
+        reason: '付けるときは、編集の欄で、もう一度選んでください。',
+        info: true,
+      }),
+    )
     if (saveNotice === null) {
-      return stored
+      return [...stored, ...told]
     }
     const { id, seq, head, reason, info } = saveNotice
-    return [...stored, { id, op: { key: 'profile-save', want: '', start: seq }, place: '', head, reason, tail: null, info, earlierDone: false }]
-  }, [stored, saveNotice])
+    return [...stored, { ...rest, id, op: { key: 'profile-save', want: '', start: seq }, head, reason, info }, ...told]
+  }, [stored, saveNotice, toldText])
   const frameRef = useRef<HTMLElement>(null)
   const shown = notices.length > 0
   const guard = useNoticeGuard(store, notices, frameRef)
@@ -93,16 +110,20 @@ export function AwayNoticeFrame({ pinned = false }: { pinned?: boolean }) {
       }
     }
   }, [stray])
-  // 新しい知らせが足されたら、枠の中だけをいちばん下まで動かす（フォーカスは動かさない）。
-  // 文の差しかえ・閉じるでは動かさない。
-  const countRef = useRef(notices.length)
+  // 新しい知らせが足されたら、枠の中だけを、その知らせまで動かす（フォーカスは動かさない）。文の差しかえ・閉じるでは動かさない。
+  // いつもいちばん下まで、にしないのは、「添付していません」が残っている間に届いた失敗は、その上に足されるため。
+  const idsRef = useRef(notices.map((n) => n.id))
   useLayoutEffect(() => {
     const frame = frameRef.current
-    if (frame !== null && notices.length > countRef.current) {
-      frame.scrollTop = frame.scrollHeight
+    const ids = notices.map((n) => n.id)
+    const at = ids.findLastIndex((id) => !idsRef.current.includes(id))
+    idsRef.current = ids
+    if (frame === null || at < 0) {
+      return
     }
-    countRef.current = notices.length
-  }, [notices.length])
+    const rows = frame.querySelectorAll<HTMLElement>(':scope > .away-notice')
+    frame.scrollTop = at === ids.length - 1 ? frame.scrollHeight : rows[at].offsetTop - rows[0].offsetTop
+  }, [notices])
   // 上で枠の中を送ったあとの場所をはかる（この順番で書く）。
   useFrameWatch(frameRef, shown, (moved) => {
     // キーで移った先・飛んだ先が枠の下にならないように、枠の高さを CSS へ渡す（index.css の scroll-padding-top）。
@@ -149,6 +170,8 @@ export function AwayNoticeFrame({ pinned = false }: { pinned?: boolean }) {
             onPress(notice)
             if (notice.id === saveNotice?.id) {
               profileSave.closeNotice()
+            } else if (notice.op.key.startsWith('attach-told:')) {
+              closeAttachTold(notice.id)
             } else {
               store.close(notice.id)
             }

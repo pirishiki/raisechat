@@ -3,14 +3,14 @@ import { focusNoScroll } from '../lib/focusFrame.ts'
 import { useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
 import type { Attachment } from '../api/attachments.ts'
-import type { UploadTarget } from '../lib/attachmentUploads.ts'
+import { slotContents, type UploadTarget } from '../lib/attachmentUploads.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { findMentions } from '../lib/mentions.ts'
 import { cleanBody } from '../lib/messageDrafts.ts'
 import { noteFieldFocused, noteFieldLeft, noteFieldPressed } from '../lib/insertRange.ts'
 import { isNarrowNow } from '../lib/narrow.ts'
 import { AttachButton, AttachmentPreviews, InterruptedNotice } from './AttachmentTray.tsx'
-import { slotSummary, useAttachDrop, useUploadSlot } from './attachHooks.ts'
+import { useAttachDrop, useUploadSlot } from './attachHooks.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 
 // 編集の欄の添付（F-13・F-16）。slot は足す添付の入れ物、kept は残す元の添付。
@@ -18,6 +18,8 @@ export type EditAttach = {
   userId: number
   slot: string
   target: UploadTarget | null
+  // 「添付していません」の知らせに使う、この会話の呼び名（「#〇〇」か「〇〇さんとの DM」）。
+  placeName: string
   kept: Attachment[]
   onRemoveKept: (id: number) => void
 }
@@ -84,12 +86,12 @@ export function EditBox({
   attach: EditAttach
 }) {
   const uploads = useUploadSlot(attach.userId, attach.slot)
-  const summary = slotSummary(uploads)
+  const summary = slotContents(uploads)
   const uploading = uploads.items.some((i) => i.status === 'waiting' || i.status === 'uploading')
   const [dragging, setDragging] = useState(false)
   const drop = useAttachDrop(attach.target, attach.slot, saving, setDragging, attach.kept.length)
   // 保存できないとき：返事を待っている・アップロードが終わっていない・本文も添付も空（F-13・F-16「本文」）。
-  const cannotSave = saving || summary.unfinished || (cleanBody(body) === '' && summary.done + attach.kept.length === 0)
+  const cannotSave = saving || summary.unfinished || (cleanBody(body) === '' && summary.done.length + attach.kept.length === 0)
 
   // @channel の確かめ（すぐ下）を開いているか。
   const [confirmChannel, setConfirmChannel] = useState(false)
@@ -305,7 +307,7 @@ export function EditBox({
         </p>
       )}
       <div className="msg-edit-buttons">
-        <AttachButton target={attach.target} slot={attach.slot} blocked={saving} reserved={attach.kept.length} />
+        <AttachButton target={attach.target} slot={attach.slot} placeName={attach.placeName} blocked={saving} reserved={attach.kept.length} />
         {/* 返事を待つ間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button
           type="button"

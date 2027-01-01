@@ -5,6 +5,7 @@ import type { User } from '../api/auth.ts'
 import { isAbortError } from '../api/client.ts'
 import { fetchInvitePreview, INVITE_TOKEN_PATTERN, joinInvite, type InvitePreview } from '../api/invites.ts'
 import { useAuth } from '../auth/context.ts'
+import { ExpiredPickNotice } from '../components/ExpiredPickNotice.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { Loading, Unreachable } from '../components/StatusPages.tsx'
 import {
@@ -74,6 +75,7 @@ function InviteUnusable({ loggedIn }: { loggedIn: boolean }) {
       <p role="alert" className="alert-box">
         {INVITE_UNUSABLE_MESSAGE}
       </p>
+      <ExpiredPickNotice />
       <p>{loggedIn ? <OnceLink to="/">最初の画面へ</OnceLink> : <OnceLink to="/login">ログイン</OnceLink>}</p>
     </main>
   )
@@ -102,6 +104,7 @@ function InviteExpired({ token }: { token: string }) {
       <p role="alert" className="alert-box">
         {LOGGED_OUT_MESSAGE}
       </p>
+      <ExpiredPickNotice />
       <p>
         <OnceLink to={to} state={relogin}>
           ログイン
@@ -262,7 +265,7 @@ function GuestInvite({ token }: { token: string }) {
       if (state.failure === 'loggedOut') {
         return <InviteExpired token={token} />
       }
-      return <Unreachable onRetry={retry} failure={state.failure} retrying={state.retrying === true} />
+      return <Unreachable onRetry={retry} failure={state.failure} retrying={state.retrying === true} notice={<ExpiredPickNotice />} />
     case 'unusable':
       // 登録・ログインをさせる前に、使えないことを出す。
       return <InviteUnusable loggedIn={false} />
@@ -272,6 +275,7 @@ function GuestInvite({ token }: { token: string }) {
           return (
             <Unreachable
               failure={recheckFailure}
+              notice={<ExpiredPickNotice />}
               onRetry={() => {
                 setRecheckFailure(null)
                 retry()

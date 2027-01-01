@@ -28,7 +28,7 @@ const SEND_FAILED = '通信を確かめて、もう一度試してください�
 const JOIN_NOTICE = 'このチャンネルに参加すると、書き込めます。'
 const LIMIT_NOTICE = 'チャンネルは 100 個までです。使わないチャンネルを削除すると、また作れます。'
 const NOT_JOINED_ALERT = 'このチャンネルに入っていません。送れませんでした。'
-const DRAFT_NOTICE = '書きかけの文がありました。要るときは、コピーしてください。'
+const DRAFT_NOTICE = '書きかけがありました。文が要るときは、コピーしてください。'
 const LEAVE_PRIVATE_CONFIRM = (name: string) => `#${name} から抜けますか？ また入るには、入っている人からの招待が要ります。`
 // 窓の見出し。人数が付いていてもよい（「入っている人（2 人）」など）。「招待できる人はいません。」とは区別する。
 const IN_HEADING = /^入っている人/

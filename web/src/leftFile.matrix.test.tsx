@@ -421,7 +421,8 @@ describe('問 63 レビューで足した入口', () => {
   async function secondRefused(w: W) {
     await settleFor(60)
     await choose(w.input, 'b.png')
-    expect(attached()).toEqual([])
+    // 先に選んだ a.png は「もう一度」のある失敗として名前が残る（PR 1-1 の決まり。黙って消さない）。あとの b.png は入らない（Q-968）。
+    expect(attached()).toEqual(['a.png'])
     expect(notices()).toEqual([lateText('b.png')])
   }
   it('アップロードの返事が「退出になりました」 /N12', async () => {
@@ -446,7 +447,7 @@ describe('問 63 レビューで足した入口', () => {
     resetGoneWorkspaces()
     kicked(w)
     await returnToTab()
-    await screen.findByText(/には、もう入っていないため、書きかけの文を送れません/)
+    await screen.findByText(/には、もう入っていないため、書きかけを送れません/)
     await choose(w.input, 'a.png')
     expect(attached()).toEqual([])
     expect(notices()).toEqual([lateText('a.png')])

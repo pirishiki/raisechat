@@ -465,7 +465,7 @@ describe('@ の候補の人', () => {
 })
 
 describe('抜けたワークスペースに残った書きかけの見回り', () => {
-  const FRAME = /には、もう入っていないため、書きかけの文を送れません。/
+  const FRAME = /には、もう入っていないため、書きかけを送れません。/
   async function open(first: Answer) {
     const w = appWorld()
     w.mode[OTHER] = first

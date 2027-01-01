@@ -1,6 +1,6 @@
 import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { LeftoverItems } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
@@ -29,7 +29,7 @@ import { NotFound } from '../components/StatusPages.tsx'
 import {
   hasChannelNotice,
   hasLeftover,
-  leftoverFileNames,
+  leftoverFiles,
   leftoverText,
   readChannelNotices,
   readKnownChannels,
@@ -43,12 +43,14 @@ import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.
 import {
   collectLeftovers,
   hasLeftovers,
+  useLeftover,
   knownWorkspaceName,
   rememberWorkspaceName,
   useOpenLeftovers,
   workspacesInTab,
 } from '../lib/leftDrafts.ts'
-import { clearMessageDraft, forgetReasons, hasReason, threadPlacesOf, type DraftPlace } from '../lib/messageDrafts.ts'
+import { subscribeUploadGone } from '../lib/attachmentUploads.ts'
+import { clearMessageDraft, forgetConversationReasons, heldReasons } from '../lib/messageDrafts.ts'
 import { loadFailureMessage, loadFailureOf, USER_CHANGED_MESSAGE, type LoadFailure } from '../lib/messages.ts'
 import { DM_PARTNER_GONE_MESSAGE, NOT_FOUND_MESSAGE, NOT_JOINED_MESSAGE } from '../lib/sendReasons.ts'
 import { MessagePane } from '../messages/MessagePane.tsx'
@@ -694,7 +696,7 @@ function WorkspaceView({
   // 一覧を読めたとき、画面に出す前に動かす（会話の列が、古い理由を読んで出す前に片づける）。
   // 「入っている」で届いたチャンネルは：
   //   - 「#〇〇 から抜けました」の枠を外す（もう抜けていない。書きかけは入力欄に戻るので、枠にも出すと二重になる）
-  //   - 覚えてある「このチャンネルに入っていません」「この会話は見つかりません」の理由を消す（文は残す。L-140）。
+  //   - 覚えてある「このチャンネルに入っていません」「この会話は見つかりません」の理由を消す（文は残す。L-140。添付の理由も。R5）。
   //     「入っていない」から変わった時だけにはしない：断られてから一覧を読むまでに入り直すと、一覧は一度も「入っていない」に
   //     ならず、理由が残り続ける。断られたときは、すぐに一覧を読み直し、途中の読みは捨てる。だから、断りのあとに読めた一覧は、
   //     断りより新しい（出したばかりの、当てはまる理由を消すことはない）
@@ -704,7 +706,7 @@ function WorkspaceView({
         if (!c.joined) {
           continue
         }
-        clearReturnReasons(user.id, c.id, [NOT_JOINED_MESSAGE, NOT_FOUND_MESSAGE])
+        forgetConversationReasons(user.id, c.id, [NOT_JOINED_MESSAGE, NOT_FOUND_MESSAGE])
         if (noticesRef.current.some((n) => n.kind === 'left' && n.conversationId === c.id)) {
           updateNotices((prev) => prev.filter((n) => !(n.kind === 'left' && n.conversationId === c.id)))
         }
@@ -712,7 +714,7 @@ function WorkspaceView({
       // DM も同じ：一覧にあれば、「見つかりません」の理由を消す。相手がいれば、「この人はワークスペースにいません。送れませんでした。」の
       // 理由も消す（F-12・L-100）。
       for (const d of next.dms) {
-        clearReturnReasons(user.id, d.id, d.partner.active ? [NOT_FOUND_MESSAGE, DM_PARTNER_GONE_MESSAGE] : [NOT_FOUND_MESSAGE])
+        forgetConversationReasons(user.id, d.id, d.partner.active ? [NOT_FOUND_MESSAGE, DM_PARTNER_GONE_MESSAGE] : [NOT_FOUND_MESSAGE])
       }
     }
   }, [user.id, updateNotices])
@@ -1593,6 +1595,16 @@ function WorkspaceView({
     window.addEventListener(OUTBOX_EVENT, onOutbox)
     return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
   }, [user.id, load])
+  // 添付のアップロードが「もう書けない」と断られた時も同じ（開いている会話の分も、ここで受ける）。
+  useEffect(
+    () =>
+      subscribeUploadGone((target) => {
+        if (target.userId === user.id && target.workspaceId === workspaceId) {
+          void load()
+        }
+      }),
+    [user.id, workspaceId, load],
+  )
 
   // ---- DM を始める（F-12・Q-126） ----
   const [startDmOpen, setStartDmOpen] = useState(false)
@@ -1669,7 +1681,7 @@ function WorkspaceView({
     }
     const controller = new AbortController()
     // 読めたら消す理由は、聞く前からあったものだけ（聞いている間に断られた、新しい理由は消さない）。
-    const reasonsBefore = placesWithReason(user.id, missingId, [NOT_FOUND_MESSAGE])
+    const forgetReasonsBefore = heldReasons(user.id, missingId, [NOT_FOUND_MESSAGE])
     fetchMessages(workspaceId, missingId, { kind: 'latest' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) {
@@ -1679,9 +1691,7 @@ function WorkspaceView({
           // 読める DM。一覧にまだないのは、相手が始めた空の DM（Q-127）か、一覧が古いだけ。
           // 届いた相手で、その場で開く（「見つかりません」にしない）。一覧が古いだけのときのために、1 回だけ読み直す。
           // 一覧に出ないので、「見つかりません」の理由は、一覧ではなくここで消す（L-140）。会話の列が出る前に消す。
-          for (const place of reasonsBefore) {
-            forgetReasons(user.id, place, [NOT_FOUND_MESSAGE])
-          }
+          forgetReasonsBefore()
           setProbe({ id: missingId, status: 'dm', partner: result.data.dmPartner })
           if (staleReloadedRef.current !== missingId) {
             staleReloadedRef.current = missingId
@@ -2453,54 +2463,21 @@ function WorkspaceView({
   return content
 }
 
-// その会話（本流と、そのスレッドの全部）のうち、断られた理由として reasons のどれかを覚えている場所。
-function placesWithReason(userId: number, conversationId: number, reasons: readonly string[]): DraftPlace[] {
-  return [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) => hasReason(userId, place, reasons))
-}
-
-function clearReturnReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
-  for (const place of placesWithReason(userId, conversationId, reasons)) {
-    forgetReasons(userId, place, reasons)
-  }
-}
-
-// 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
+// 会話に残っている文（書きかけ・送れていない文）と添付の名前・断られた理由を、選んでコピーできる形で出す（Q-65・F-16）。なければ、何も出さない。
+// 出している間に変わったら（送っていた文が送れなかったと分かった・添付が断られた・ファイルが足された）、出し方も変わる。
 function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
-  const [text, setText] = useState(() => leftoverText(userId, conversationId))
-  // 付けていた添付の名前（F-16）。送っていた添付も、断られると薄いメッセージと一緒に残るので、文と一緒に読み直す。
-  const [fileNames, setFileNames] = useState(() => leftoverFileNames(userId, conversationId))
-  // 送っている途中だった文は、あとから「送れなかった」と分かって、薄いメッセージとして残る。そのときに読み直す。
-  useEffect(() => {
-    const onOutbox = (event: Event) => {
-      const detail = (event as CustomEvent<OutboxDetail>).detail
-      if (detail.userId === userId && detail.conversationId === conversationId) {
-        setText(leftoverText(userId, conversationId))
-        setFileNames(leftoverFileNames(userId, conversationId))
-      }
-    }
-    window.addEventListener(OUTBOX_EVENT, onOutbox)
-    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [userId, conversationId])
+  const { text, files } = useLeftover(
+    useCallback(() => ({ text: leftoverText(userId, conversationId), files: leftoverFiles(userId, conversationId) }), [userId, conversationId]),
+  )
 
-  if (text === '' && fileNames.length === 0) {
+  if (text === '' && files.names.length === 0) {
     return null
   }
   const hintId = `leftover-hint-${conversationId}`
   return (
     <div className="leftover">
-      <p id={hintId}>書きかけの文がありました。要るときは、コピーしてください。</p>
-      {/* 書き換えられない入力に出す（選んでコピーできるように）。押すと、全部を選ぶ。 */}
-      {text !== '' && (
-        <textarea
-          readOnly
-          aria-label="書きかけの文"
-          aria-describedby={hintId}
-          rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-          value={text}
-          onFocus={(e) => e.currentTarget.select()}
-        />
-      )}
-      <LeftoverFiles names={fileNames} />
+      <p id={hintId}>書きかけがありました。文が要るときは、コピーしてください。</p>
+      <LeftoverItems texts={text === '' ? [] : [{ label: '書きかけの文', body: text }]} files={files} hintId={hintId} selectAll />
     </div>
   )
 }

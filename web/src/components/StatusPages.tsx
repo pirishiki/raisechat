@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { OnceLink } from './OnceLink.tsx'
 import { loadFailureMessage, type LoadFailure } from '../lib/messages.ts'
 import { SteadyText } from './SteadyText.tsx'
@@ -24,14 +25,17 @@ export function Loading() {
 // retrying は、「もう一度試す」で確かめている途中か。途中は、同じボタンのまま名前を「読み込んでいます…」に変え、
 // 押せない見た目にする（フォーカスはボタンに残す。2 回押しても 1 回だけ確かめる。S-03・Q-305）。
 // 渡さない画面は、今までどおり（押すと、使う側が「読み込んでいます」の画面に替える）。
+// notice は、理由の文の下に足す知らせ（ログインしていない人の S-03 だけが渡す）。
 export function Unreachable({
   onRetry,
   failure,
   retrying = false,
+  notice,
 }: {
   onRetry: () => void
   failure?: LoadFailure
   retrying?: boolean
+  notice?: ReactNode
 }) {
   return (
     <main className="auth-page" data-page="unreachable">
@@ -39,6 +43,7 @@ export function Unreachable({
       <p role="alert" className="alert-box">
         {loadFailureMessage(failure)}
       </p>
+      {notice}
       <button
         type="button"
         className="secondary"
