@@ -62,14 +62,15 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
   const current = useContext(AwayNoticeContext)
   const { state, recheck } = useAuth()
   // 部品が作られたときの置き場に結びつける（描き直しても、あとから新しい人の置き場を読みにいかない。Q-343 の 12）。
+  // 結果は、その置き場の live に入れる：同じ人がログインし直していたら、いまの画面の置き場になる（Q-1107）。
   const [store] = useState(current)
   // その置き場の人。ログインしていない画面では null。
   const [userId] = useState(state.status === 'authenticated' ? state.user.id : null)
   return useCallback(
     (key: string, want = '', keepOld = false) => {
-      const op = store?.begin(key, want, keepOld) ?? { key, want, start: 0 }
+      const op = store?.live.begin(key, want, keepOld) ?? { key, want, start: 0 }
       return {
-        done: () => store?.done(op),
+        done: () => store?.live.done(op),
         fail: (lead, error, tail = '', stillTrue = () => true) => {
           const text = { ...(typeof lead === 'string' ? { place: '', head: lead } : lead), tail }
           if (error !== null && error.kind === 'http' && (error.code === 'unauthenticated' || error.code === 'user_changed')) {
@@ -81,7 +82,7 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
                 await whenLogoutEnds(userId)
                 // ログアウトできた時は、置き場ごと替わっているので、ここで入れても、どこにも出ない。
                 if (result !== 'anonymous' && stillTrue()) {
-                  store?.fail(op, { ...text, reason: unknown })
+                  store?.live.fail(op, { ...text, reason: unknown })
                 }
               })
               return
@@ -90,22 +91,22 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
               void recheck()
               return
             }
-            store?.fail(op, { ...text, reason: expired ? LOGGED_OUT_MESSAGE : USER_CHANGED_MESSAGE })
+            store?.live.fail(op, { ...text, reason: expired ? LOGGED_OUT_MESSAGE : USER_CHANGED_MESSAGE })
             void recheck().then((result) => {
               if (!stillTrue()) {
-                store?.revise(op, null)
+                store?.live.revise(op, null)
               } else if (result !== 'anonymous') {
                 // 本当に切れていた（anonymous）時は、画面が替わる前の一瞬も、今の文のままにする。
-                store?.revise(op, unknown)
+                store?.live.revise(op, unknown)
               }
             })
             return
           }
-          store?.fail(op, { ...text, reason: awayReason(error) })
+          store?.live.fail(op, { ...text, reason: awayReason(error) })
         },
-        revise: (reason) => store?.revise(op, reason),
-        tell: (text, about) => store?.tell(op, text, about),
-        untell: () => store?.untell(op),
+        revise: (reason) => store?.live.revise(op, reason),
+        tell: (text, about) => store?.live.tell(op, text, about),
+        untell: () => store?.live.untell(op),
       }
     },
     [store, recheck, userId],

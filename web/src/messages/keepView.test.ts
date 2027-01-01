@@ -1748,6 +1748,118 @@ describe('holdPart：押す物の行を目印にする（状態の全部）', ()
   })
 })
 
+// 中身が枠より短い会話（枠 500px）。上に寄せて並べ、余りは下に置くので、ついていく・覚えている、のどちらでも、上に足された分だけ押す物が下がる（Q-1098）。
+describe('holdPart：短い会話では、下の余白を先に取って、押す物を動かさない（Q-1098）', () => {
+  const room = (e: Env) => parseFloat(e.fake.body.style.getPropertyValue('--edit-room')) || 0
+  const grow = (e: Env, id: number, h: number) => {
+    e.fake.setHeight(row(e, id), h)
+    e.kv.settle()
+  }
+  const short = (rows = 3) => makeEnv({ rows: uniformRows(rows, 100) })
+  const last = (e: Env) => row(e, 2)
+  const hold = (e: Env) => {
+    const top = e.fake.topOf(last(e))
+    e.kv.holdPart(last(e))
+    return top
+  }
+
+  it('上に足されても（余りより少ない・多い）、消えても、0px。呼ばなければ下がる（前の形）', () => {
+    const before = short()
+    const t0 = before.fake.topOf(last(before))
+    grow(before, 1, 160)
+    expect(before.fake.topOf(last(before))).toBe(t0 + 60)
+    for (const h of [160, 300, 420]) {
+      const e = short()
+      const top = hold(e)
+      expect(e.fake.topOf(last(e)), '覚えただけでは動かない').toBe(top)
+      grow(e, 1, h)
+      expect(e.fake.topOf(last(e)), `${h}px`).toBe(top)
+      expect(e.kv.following()).toBe(true)
+      grow(e, 1, 100)
+      expect(e.fake.topOf(last(e)), '消えても').toBe(top)
+      expect(e.fake.writes, '人の位置には書かない').toEqual([])
+    }
+  })
+  it('少しだけ短い会話（余り 20px に 60px 足される）も 0px', () => {
+    const e = makeEnv({ rows: uniformRows(3, 160) })
+    const top = hold(e)
+    grow(e, 1, 220)
+    expect(e.fake.topOf(last(e))).toBe(top)
+  })
+  it('足されたあと、下に新着・断りが増えたら、余白が先に減って 0px。余白がなくなったら、長い会話と同じ（一番下につく）', () => {
+    const e = makeEnv({ rows: uniformRows(4, 100) })
+    const top = hold(e)
+    grow(e, 1, 160)
+    grow(e, 3, 150)
+    expect(e.fake.topOf(last(e))).toBe(top)
+    grow(e, 3, 260)
+    expect(room(e)).toBe(0)
+    expect(e.fake.topOf(last(e))).toBe(500 - 100 - 260 - 100)
+  })
+  it('覚えている（ついていかない）短い会話でも 0px', () => {
+    const e = short()
+    e.kv.keepRow(2, 'nearest', 'press')
+    expect(e.kv.following()).toBe(false)
+    const top = hold(e)
+    grow(e, 1, 190)
+    expect(e.fake.topOf(last(e))).toBe(top)
+  })
+  it('もう一度覚え直しても（続けて 2 回失敗・案内が出る）、0px', () => {
+    const e = short()
+    const top = hold(e)
+    grow(e, 1, 160)
+    hold(e)
+    grow(e, 1, 250)
+    expect(e.fake.topOf(last(e))).toBe(top)
+  })
+  it('枠の高さが変わっても（キーボードが出る・しまう）、枠の上の端からの所は同じ', () => {
+    const e = short()
+    const top = hold(e)
+    grow(e, 1, 160)
+    for (const h of [420, 500, 560]) {
+      e.fake.setClientHeight(h)
+      e.kv.settle()
+      expect(e.fake.topOf(last(e)), `${h}px`).toBe(top)
+    }
+  })
+  it('押す物がなくなったら（保存できた・やめた）、余白をなくす。片づけた時も', () => {
+    const e = short()
+    hold(e)
+    grow(e, 1, 160)
+    expect(room(e)).toBeGreaterThan(0)
+    last(e).remove()
+    e.kv.settle()
+    expect(room(e)).toBe(0)
+    const d = short()
+    hold(d)
+    expect(room(d)).toBeGreaterThan(0)
+    d.kv.dispose()
+    expect(room(d)).toBe(0)
+  })
+  it('人が上へ送ったあとに余白がなくなっても、最初の行が上の端に戻る', () => {
+    const e = short()
+    hold(e)
+    grow(e, 1, 400)
+    human(e, 80)
+    run(e, MOTION_IDLE_MS + 1)
+    last(e).remove()
+    grow(e, 1, 100)
+    expect(room(e)).toBe(0)
+    expect(e.fake.topOf(row(e, 1))).toBe(0)
+  })
+  it('長い会話・隠れている間は、余白を付けない', () => {
+    for (const make of [sFollow, sMem, sHold, sKept]) {
+      const e = make()
+      e.kv.holdPart(row(e, 11))
+      expect(room(e)).toBe(0)
+    }
+    const h = short()
+    h.fake.hide()
+    h.kv.holdPart(last(h))
+    expect(room(h)).toBe(0)
+  })
+})
+
 describe('入力の見分けと、頼みの newInput（Q-471・Q-480）', () => {
   it('頼みのあとに「新しい入力」に続く自分でない scroll が来たら、頼みを捨てる（押したあとに人が動かし始めた）', () => {
     const e = sRowPend()

@@ -3,6 +3,7 @@
 // ほかの状態の行（読むだけの部品に関わる出来事）。1 マス 1 本。名前の終わりの「/E4/S8」などが表のマス。「×」は起きないマス。
 // 欄のない画面では、残っている添付の名前と理由を、今の中身を受けて出し（開いたままでも変わる）、「もう一度」「×」は出さない。
 // 同じ中身は 2 か所に重ねて出さない（I8。expectRead は、画面の全部の名前と理由を数える）。
+import { reasonRowOf } from './test/attachWorld.tsx'
 import { screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -374,7 +375,7 @@ async function brokenRefused(s: number, opts: Parameters<typeof enter>[1] = {}) 
 }
 // 欄のある画面の行に、理由が出ている。
 const rowHasReason = () => {
-  const row = screen.getByRole('button', { name: `${NAME} を外す` }).closest('li')
+  const row = reasonRowOf(NAME)
   expect(row?.textContent).toContain(tooLargeLine())
 }
 

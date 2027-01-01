@@ -139,7 +139,7 @@ describe('E1〜E5 添付が入る・終わる・失敗・断り', () => {
     await failUpload()
     expect(items()).toEqual([`${NAME}:failed`])
     expectSample()
-    expect(rowText(theGoneBox(), NAME)).toBe('×アップロードできませんでした。')
+    expect(rowText(theGoneBox(), NAME)).toBe(`${NAME}：アップロードできませんでした。`)
   })
   // Q-1086：「もう一度」のボタンがない枠では、やり直しを勧めない。相手が戻ってボタンが出ると、元の文に戻る。
   it.each([

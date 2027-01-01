@@ -15,6 +15,7 @@ import {
   makeAttachWorld,
   previewNames,
   previewOf,
+  reasonRowOf,
   queryPreview,
   queryTray,
   removeButton,
@@ -280,7 +281,8 @@ describe('種類・大きさ・縦横・個数（F-16）', () => {
     selectFiles(Array.from({ length: 12 }, (_, i) => file(`q${i}.png`, 'image/png')))
 
     expect(await screen.findAllByText(T.TOO_MANY)).toHaveLength(2)
-    expect(previewNames()).toEqual(Array.from({ length: 12 }, (_, i) => `q${i}.png`))
+    // 断られた行は、見本の並びの上（Q-1099）。
+    expect(previewNames()).toEqual(['q10.png', 'q11.png', ...Array.from({ length: 10 }, (_, i) => `q${i}.png`)])
     for (const name of ['q10.png', 'q11.png']) {
       expect(queryPreview(name)).toHaveTextContent(T.TOO_MANY)
     }
@@ -584,7 +586,10 @@ describe('アップロードの失敗と「もう一度」（F-16「アップロ
 
     x.networkError()
 
-    const item = await waitFor(() => previewOf('ng.png'))
+    const item = await waitFor(() => {
+      expect(reasonRowOf('ng.png')).not.toBeNull()
+      return reasonRowOf('ng.png') as HTMLElement
+    })
     expect(await within(item).findByText(T.NETWORK)).toBeInTheDocument()
     expect(within(item).getByRole('button', { name: 'ng.png をもう一度アップロード' })).toBeInTheDocument()
     expect(removeButton('ok.png')).toBeInTheDocument()
@@ -597,7 +602,10 @@ describe('アップロードの失敗と「もう一度」（F-16「アップロ
 
     x.respond(500, { code: 'internal', message: 'サーバーでエラーが起きました。' })
 
-    const item = await waitFor(() => previewOf('srv.png'))
+    const item = await waitFor(() => {
+      expect(reasonRowOf('srv.png')).not.toBeNull()
+      return reasonRowOf('srv.png') as HTMLElement
+    })
     expect(await within(item).findByText(T.SERVER)).toBeInTheDocument()
     expect(within(item).getByRole('button', { name: 'srv.png をもう一度アップロード' })).toBeInTheDocument()
   })
@@ -628,7 +636,7 @@ describe('アップロードの失敗と「もう一度」（F-16「アップロ
 
     expect(screen.getByRole('button', { name: 'stall.png をもう一度アップロード' })).toBeInTheDocument()
     clock.resume()
-    expect(within(previewOf('stall.png')).getByText(/アップロードできませんでした。/)).toBeInTheDocument()
+    expect(within(reasonRowOf('stall.png') as HTMLElement).getByText(/アップロードできませんでした。/)).toBeInTheDocument()
   })
 
   it('[E4] 「もう一度」を押すと、見本は進み具合の線に戻り、新しくアップロードが始まる。フォーカスはその見本の「×」へ', async () => {
@@ -856,8 +864,8 @@ describe('送っている間・送れなかったとき（F-16「送っている
     expect(screen.queryByRole('listitem', { name: /送信中のメッセージ|送れなかったメッセージ/ })).not.toBeInTheDocument()
     expect(await findBox()).toHaveValue('断られる文')
     expect(previewNames()).toEqual(['good.png', 'bad.png'])
-    expect(within(previewOf('bad.png')).getByText(T.GONE)).toBeInTheDocument()
-    expect(within(previewOf('good.png')).queryByText(T.GONE)).not.toBeInTheDocument()
+    expect(reasonRowOf('bad.png')).toHaveTextContent(T.GONE)
+    expect(reasonRowOf('good.png')).toBeNull()
     expect(aw.w.msgs).toHaveLength(0)
 
     // 印の付いた添付を外して、送り直せる。

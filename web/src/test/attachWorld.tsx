@@ -580,6 +580,12 @@ export function previewOf(name: string, scope: Scope = document): HTMLElement {
   return item as HTMLElement
 }
 
+// その添付の理由の行（見本の並びの上。うまくいっていれば null）。見本（か、断られた行）の「×」から、同じ印でたどる。
+export function reasonRowOf(name: string, scope: Scope = document): HTMLElement | null {
+  const id = previewOf(name, scope).dataset.upload
+  return [...document.querySelectorAll<HTMLElement>('.attach-reason')].find((r) => r.dataset.upload === id) ?? null
+}
+
 export function queryPreview(name: string, scope: Scope = document): HTMLElement | null {
   const remove = within(scope as HTMLElement).queryByRole('button', { name: `${name} を外す` })
   return remove === null ? null : (remove.closest('li, [role="listitem"]') as HTMLElement | null)

@@ -3,6 +3,7 @@
 // 出来事がチャンネルの削除（E8）・外される（E12）の行。1 マス 1 本。名前の終わりの「/E4/S6」などが表のマス。「×」は起きないマス。
 // 欄のない画面では、残っている添付の名前と理由を、今の中身を受けて出し（開いたままでも変わる）、「もう一度」「×」は出さない。
 // 同じ中身は 2 か所に重ねて出さない（I8。expectRead は、画面の全部の名前と理由を数える）。
+import { reasonRowOf } from './test/attachWorld.tsx'
 import { act, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MSG_UPLOAD_AGAIN } from './lib/attachmentUploads.ts'
@@ -308,7 +309,7 @@ describe('E9 抜ける・戻る', () => {
     await later(900)
     await until(() => expect(mainBox()).not.toBeNull())
     expect(listedNames()).toEqual([])
-    const row = screen.getByRole('button', { name: `${NAME} を外す` }).closest('li')
+    const row = reasonRowOf(NAME)
     expect(row?.textContent).toContain(MSG_UPLOAD_AGAIN)
     expect(row?.textContent).not.toContain(NOT_FOUND.message)
   })
@@ -744,7 +745,7 @@ describe('E24 理由が当てはまらなくなる', () => {
     await invited(x)
     await goTo('/w/3/c/7')
     await until(() => expect(mainBox()?.value).toBe(TEXT))
-    const row = screen.getByRole('button', { name: `${NAME} を外す` }).closest('li')
+    const row = reasonRowOf(NAME)
     expect(row?.textContent).not.toContain(NOT_JOINED.message)
     expect(stored()).not.toContain(NOT_JOINED.message)
   })

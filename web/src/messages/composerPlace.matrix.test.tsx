@@ -126,7 +126,7 @@ const ROWS: Row[] = [
   {
     name: '添付の断りの並び',
     make: () => addRefused(composer()),
-    shown: () => composer().querySelector('.attach-refusals'),
+    shown: () => composer().querySelector('.attach-reasons .attach-reason .attach-remove'),
     clear: () => click(screen.getByRole('button', { name: 'big.png を外す' })),
     sendable: true,
     afterMove: true,
@@ -241,6 +241,95 @@ describe('⑩見本なし', () => {
     expect(field().value).toBe(NEXT)
     await reload()
     expect(field().value).toBe(NEXT)
+  })
+})
+
+// 添付の理由の行（Q-1099）。返事で出る物なので、見本の並びより上に出す。見本は、うまくいっても失敗しても、絵と「×」だけ。
+describe('⑩添付の理由の行', () => {
+  const rows = () => [...composer().querySelectorAll<HTMLElement>('.attach-reason')].map((r) => r.textContent ?? '')
+  const names = () => rows().map((r) => r.slice(0, r.indexOf('：')))
+  const previews = () => composer().querySelector('.attach-previews') as HTMLElement
+  const pickTwo = async () => {
+    await answerPicker(await openPicker(composer()), 'a.png', 'b.png', 'c.png')
+    await until(() => expect(xhr(2)).toBeTruthy())
+  }
+  it('[出る] 名前・理由・「もう一度」が、見本の並びの上の 1 行に出る。見本は絵と「×」だけ', async () => {
+    world()
+    await start()
+    await pickTwo()
+    const before = [...previews().children]
+    await failUpload(1)
+    expect(names()).toEqual(['b.png'])
+    expect(rows()[0]).toContain('b.png：アップロードできませんでした。少ししてから、もう一度試してください。')
+    const again = screen.getByRole('button', { name: 'b.png をもう一度アップロード' })
+    expect(ahead(again, previews())).toBe(true)
+    expect([...previews().children], '見本の並びは同じ').toEqual(before)
+    for (const li of before) {
+      expect(li.querySelectorAll('button')).toHaveLength(1)
+      expect(li.querySelector('.attach-error')).toBeNull()
+    }
+    expect(before.map((li) => li.classList.contains('attach-preview-failed'))).toEqual([false, true, false])
+  })
+  it('[続けて失敗・断り] 新しい行は一番上。先の行の並びは変わらない', async () => {
+    world()
+    await start()
+    await pickTwo()
+    await failUpload(2)
+    await failUpload(0)
+    expect(names()).toEqual(['a.png', 'c.png'])
+    await addRefused(composer())
+    expect(rows()).toHaveLength(3)
+    expect(rows()[0]).toContain('big.png')
+    expect(names().slice(1)).toEqual(['a.png', 'c.png'])
+  })
+  it('[もう一度] 行が消え、フォーカスはその見本の「×」へ。また失敗したら、一番上に出る', async () => {
+    world()
+    await start()
+    await pickTwo()
+    await failUpload(1)
+    await failUpload(0)
+    expect(names()).toEqual(['a.png', 'b.png'])
+    await click(screen.getByRole('button', { name: 'b.png をもう一度アップロード' }))
+    expect(names()).toEqual(['a.png'])
+    expect(screen.getByRole('button', { name: 'b.png を外す' })).toHaveFocus()
+    await until(() => expect(xhr(3)).toBeTruthy())
+    await failUpload(3)
+    expect(names()).toEqual(['b.png', 'a.png'])
+    expect(screen.getByRole('button', { name: 'b.png を外す' })).toHaveFocus()
+  })
+  it('[外す] 見本の「×」で、行も消える', async () => {
+    world()
+    await start()
+    await pickTwo()
+    await failUpload(1)
+    await click(screen.getByRole('button', { name: 'b.png を外す' }))
+    expect(rows()).toEqual([])
+    expect(previews().children).toHaveLength(2)
+  })
+  it('[移る] 戻っても、行は見本の上', async () => {
+    world()
+    await start()
+    await pickTwo()
+    await failUpload(0)
+    await failUpload(1)
+    await go(8)
+    await go(7)
+    await later(300)
+    // 開いた時にもうあった行どうしは、見本の順。
+    expect(names()).toEqual(['a.png', 'b.png'])
+    expect(ahead(composer().querySelector('.attach-reason') as HTMLElement, previews())).toBe(true)
+  })
+  it('[途中だったファイルの知らせと重なる] 行は、知らせより上（返事で、知らせの「閉じる」を動かさない）', async () => {
+    world()
+    await start()
+    await type(field(), NEXT)
+    await addUploading()
+    await reload()
+    await later(300)
+    const note = composer().querySelector('.attach-interrupted') as HTMLElement
+    expect(note).not.toBeNull()
+    await addRefused(composer())
+    expect(ahead(composer().querySelector('.attach-reason') as HTMLElement, composer().querySelector('.attach-interrupted') as HTMLElement)).toBe(true)
   })
 })
 

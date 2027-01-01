@@ -113,11 +113,12 @@ describe.each(ROWS)('表⑭：$name', (row) => {
     expect(inScreen()).toEqual([])
   })
 
-  it('[成功] 頼み直しができたら、文は残らない', async () => {
+  it('[成功] 頼み直しができたら、失敗の文は残らない', async () => {
     const r = await failed(row)
     const p = await again(row, r)
     await reply(r, p, r.ok())
-    await frames([])
+    // リンクだけは、できたことも枠で知らせる（Q-1050）。
+    await frames(row.name === '招待リンクを作る' ? ['新しいリンクは一覧の下に足しました。'] : [])
     expect(inScreen()).toEqual([])
   })
 

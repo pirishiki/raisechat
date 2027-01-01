@@ -20,11 +20,11 @@ describe('重ねる知らせの枠の、重なりの順と余白', () => {
   const bodyOf = (selector: string) => rules.filter((r) => r.names.includes(selector)).map((r) => r.body).join(';')
   const zOf = (body: string) => Number(/(?:^|[;\s])z-index:\s*(-?\d+)/.exec(body)?.[1])
 
-  it('枠より下の番号は、新着の丸だけ。ほかの重なる物は、全部枠より上（⑦・残4）', () => {
+  it('枠より下の番号は、新着の丸と、添付の見本に重ねる帯だけ。ほかの重なる物は、全部枠より上（⑦・残4）', () => {
     const frame = zOf(bodyOf('.away-notices'))
     const numbered = rules.filter((r) => !Number.isNaN(zOf(r.body)))
     expect(numbered.length).toBeGreaterThan(10)
-    expect(numbered.filter((r) => zOf(r.body) <= frame && !r.names.includes('.away-notices')).flatMap((r) => r.names).sort()).toEqual(['.away-notices > .away-notice::before', '.msg-new-notice'])
+    expect(numbered.filter((r) => zOf(r.body) <= frame && !r.names.includes('.away-notices')).flatMap((r) => r.names).sort()).toEqual(['.attach-band', '.away-notices > .away-notice::before', '.msg-new-notice'])
   })
   it('流れの中の入れ物は高さ 0。ログイン前の画面では、枠を画面に固定する（K12）', () => {
     expect(bodyOf('.away-notices-spot')).toMatch(/(^|;)\s*height:\s*0\s*;/)

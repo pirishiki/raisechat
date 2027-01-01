@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import { focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { withPeriod } from './context.ts'
 import type { AwayOperation, FailureHead } from './useAwayFailure.ts'
@@ -13,21 +12,16 @@ import { reasonOnly } from './useReadOperation.ts'
 // 送る前に分かる断り（押した瞬間に出る物）には使わない。
 
 // 断りを枠に描き終えてから、直す欄へフォーカスを移し、枠に隠れない所まで送る：枠の高さが決まらないと、欄が枠の下に入ったままになる。
-// inCommit：React が画面を書き換えている途中（useLayoutEffect の中）から呼ばれたか。その中では flushSync が効かないので、書き換えが済んだすぐあとに移す。
-export function focusAfterRefusal(put: () => void, focus: HTMLElement | null | undefined, inCommit = false): void {
-  const move = () => {
+// 置き場の変化（useSyncExternalStore）は、React が次のマイクロタスクで描く（画面を書き換えている途中なら、その終わりに描く）。
+// put がその予約を済ませているので、あとから並べた move は、必ず描き終わったあとに動く。その場で描かせる flushSync は使わない（Q-459）。
+export function focusAfterRefusal(put: () => void, focus: HTMLElement | null | undefined): void {
+  put()
+  queueMicrotask(() => {
     if (focus !== undefined && focus !== null && focus.isConnected) {
       focusNoScroll(focus)
       showWhole(focus)
     }
-  }
-  if (inCommit) {
-    put()
-    queueMicrotask(move)
-  } else {
-    flushSync(put)
-    move()
-  }
+  })
 }
 
 // この間に打った分では消さない（ちょうど 0.5 秒からは消す）。
@@ -57,14 +51,13 @@ export function useFieldRefusals<F extends string>() {
     invalid: (field: F) => invalid.includes(field),
 
     // 断りを出す。refusals は、画面の上の欄から順に。focus は、フォーカスを移す欄（離れたあとの返事では渡さない）。
-    refuse(op: Operation, head: FailureHead, refusals: readonly FieldRefusal<F>[], focus?: HTMLElement | null, tail?: Parameters<AwayOperation['fail']>[2], inCommit = false) {
+    refuse(op: Operation, head: FailureHead, refusals: readonly FieldRefusal<F>[], focus?: HTMLElement | null, tail?: Parameters<AwayOperation['fail']>[2]) {
       focusAfterRefusal(
         () => {
           op.fail(head, reasonOnly(reasonOf(refusals)), tail)
           put({ op, left: refusals, at: performance.now() })
         },
         focus,
-        inCommit,
       )
     },
 

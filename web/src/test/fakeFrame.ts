@@ -168,7 +168,9 @@ function heightRaw(el: Element, st: State, kid: (el: Element, st: State) => numb
     const own = (el as HTMLElement).dataset?.h
     return pad + (own !== undefined ? Number(own) : st.defaultLeaf)
   }
-  let sum = pad
+  // 中身の下に足した余白（keepView の --edit-room。CSS では padding-bottom に足す）。
+  const room = parseFloat((el as HTMLElement).style?.getPropertyValue('--edit-room') ?? '') || 0
+  let sum = pad + room
   let tallest = 0
   for (const k of kids) {
     if (!isOutOfFlow(k)) {

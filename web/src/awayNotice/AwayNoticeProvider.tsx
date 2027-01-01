@@ -4,12 +4,13 @@ import { closeAttachTold, parseAttachTold, readAttachTold } from '../lib/attachT
 import { EDIT_GONE_EVENT, type EditGoneDetail } from '../lib/messageDrafts.ts'
 import { isPointerClick } from '../lib/pointerClick.ts'
 import { profileSave } from '../lib/profileSave.ts'
+import { generation, logoutCount } from '../lib/tabGuard.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { subscribeTab } from '../lib/tabStore.ts'
 import { AwayNoticeContext } from './context.ts'
 import { FailureText } from './FailureText.tsx'
 import { noteFrameBox } from './frameBox.ts'
-import { NoticeStore, type Notice } from './store.ts'
+import { NoticePast, NoticeStore, type Notice } from './store.ts'
 import { useFrameFocus } from './useFrameFocus.ts'
 import { useFrameWatch } from './useFrameWatch.ts'
 import { useFrameWheel } from './useFrameWheel.ts'
@@ -21,9 +22,19 @@ import { useNoticeGuard } from './useNoticeGuard.ts'
 //   - 自分でログアウト・ログイン切れ（→ ログインしていない）・別の人に替わった・ログインできた（ログイン前の枠）
 //   - 読み込みからやり直した（ほかのタブで一度ログアウトして、同じ人がまたログインしていた）
 // 自分のプロフィールを変えただけ（人の番号は同じ）では替わらない。
+// 出ていた文は戻さないが、ログインが切れて同じ人が入り直した時は、切れる前に頼んだ分の結果を、新しい置き場に出す（Q-1107）。
+// ログアウトを挟んだら（このタブ・ほかのタブ。ログアウトの印が変わる）、前に頼んだ分は出さない（Q-67）。
 export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   const { state } = useAuth()
   const [held, setHeld] = useState(() => ({ owner: 'loading', store: new NoticeStore() }))
+  // 人ごと・ログアウトの回数ごとの覚え。引けば同じ物が返るだけなので、描く途中で作ってもよい。
+  const [pasts] = useState(() => new Map<string, NoticePast>())
+  const pastOf = (userId: number): NoticePast => {
+    const key = `${userId}:${generation(userId)}:${logoutCount(userId)}`
+    const past = pasts.get(key) ?? new NoticePast()
+    pasts.set(key, past)
+    return past
+  }
   // サーバーに聞けなかった（error）ときは、誰の置き場かを変えない（中身も捨てない）。
   const owner =
     state.status === 'authenticated'
@@ -36,9 +47,12 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   // 描く途中で替わりに気づいたら、その場で直す（子が古い置き場のまま描かれないように。React の「前の描画の情報を持つ」形）。
   let current = held
   if (held.owner !== owner) {
-    current = { owner, store: new NoticeStore() }
+    current = { owner, store: new NoticeStore(state.status === 'authenticated' ? pastOf(state.user.id) : undefined) }
     setHeld(current)
   }
+  // 画面に出してから、結果の入れ先を替える（描きかけで捨てられた置き場へは入れない）。
+  const { store } = current
+  useLayoutEffect(() => store.goLive(), [store])
 
   // 覚えてある編集の文がなくなったら、その編集の失敗の知らせは、もう当てはまらない（どの道でなくなっても、ここで消す）。
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../test/seeded.ts'
-import { NoticeStore, type AwayOp } from './store.ts'
+import { NoticePast, NoticeStore, type AwayOp } from './store.ts'
 
 // 知らせの置き場に、出来事を混ぜた順で届ける（L-203 の段 5 の I）。毎回、手本（1 つの鍵の文はいつも 1 つ以下、の決まりをそのまま書いたもの）と比べる。
 // 守ること：新しい失敗は、閉じる・頼み直し・あとの成功・drop・もっと新しい結果のほかでは消えない（I1・I2）／同じ鍵の失敗と知らせは並ばない（I16・I17）／
@@ -43,7 +43,11 @@ class Model {
 
 function play(seed: number) {
   const r = seeded(seed)
-  const store = new NoticeStore()
+  // ログインが切れて同じ人が入り直すと、置き場は替わり、覚え（past）は続く（Q-1107）。前に頼んだ分も、いまの置き場に入る。
+  const past = new NoticePast()
+  let store = new NoticeStore(past)
+  store.goLive()
+  const first = store
   const model = new Model()
   const ops: AwayOp[] = []
   // 1 回の頼みの返事は、失敗か成功の 1 つだけ。
@@ -53,7 +57,7 @@ function play(seed: number) {
   let clock = 0
   for (let i = 0; i < 30; i++) {
     const op = ops.length > 0 ? r.pick(ops) : null
-    const what = r.pick(['begin', 'begin', 'begin', 'keep', 'fail', 'fail', 'fail', 'done', 'tell', 'tell', 'close', 'drop', 'dropInfo', 'revise', 'claim', 'unclaim'] as const)
+    const what = r.pick(['begin', 'begin', 'begin', 'keep', 'fail', 'fail', 'fail', 'done', 'tell', 'tell', 'close', 'drop', 'dropInfo', 'revise', 'claim', 'unclaim', 'relogin'] as const)
     const name = `${what}${op === null ? '' : ` ${op.key}#${op.start}`}`
     log.push(name)
     if (what === 'begin' || what === 'keep') {
@@ -62,6 +66,14 @@ function play(seed: number) {
       clock += 1
       model.remove((k, s) => k === key && (what === 'begin' || s.info))
       log[log.length - 1] = `${what} ${key}#${clock}`
+    } else if (what === 'relogin') {
+      store = new NoticeStore(past)
+      store.goLive()
+      expect(first.live).toBe(store)
+      model.shown.clear()
+      model.claims = []
+      unclaim.length = 0
+      log[log.length - 1] = '入り直す'
     } else if (what === 'claim') {
       const pattern = r.pick(PATTERNS)
       unclaim.push(store.claim([pattern]))

@@ -3,6 +3,7 @@
 // 行の決まり：404・410・403・409（DM の相手がいない）で断られた添付は、見本に失敗の形で残し、理由を持つ。理由は覚える。
 // 当てはまらなくなった理由は「アップロードできませんでした。もう一度試してください。」に替える。行き場のない記録へ移す時は理由も持つ。
 // テストが置いた形（一覧に文がないもの）：理由の文はサーバーの返事の文。行はその添付の「×」と同じ li、記録は同じ枠の中に、名前と理由が出る。
+import { reasonRowOf } from './test/attachWorld.tsx'
 import { act, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { MSG_NETWORK, MSG_SERVER, MSG_TOO_MANY } from './lib/attachmentUploads.ts'
@@ -115,9 +116,8 @@ const storedSlots = () => sessionStorage.getItem('raisechat:attachment-drafts:1'
 const removeButton = (name = NAME) => screen.queryByRole('button', { name: `${name} を外す` })
 const retryButton = (name = NAME) => screen.queryByRole('button', { name: `${name} をもう一度アップロード` })
 const rowText = (name = NAME) => {
-  const row = removeButton(name)?.closest('li')
-  expect(row, `${name} の行がない`).toBeTruthy()
-  return row?.textContent ?? ''
+  expect(removeButton(name), `${name} の見本がない`).toBeTruthy()
+  return reasonRowOf(name)?.textContent ?? ''
 }
 const sendDisabled = () => button(composer(), '送信').hasAttribute('disabled')
 const saveDisabled = () => button(editRow(), '保存').getAttribute('aria-disabled')
@@ -1253,13 +1253,13 @@ describe('表のほか（段 3 で足した見せ方）', () => {
     world()
     await start()
     await refuse(await pick(composer()), DELETED)
-    expect(alerts()).toEqual([DELETED.message])
+    expect(alerts()).toEqual([`only.png：${DELETED.message}`])
     const n = FakeXHR.instances.length
     await click(retryButton() as HTMLElement)
     await until(() => expect(FakeXHR.instances).toHaveLength(n + 1))
     expect(alerts()).toEqual([])
     await refuse(FakeXHR.instances[n] as FakeXHR, DELETED)
-    expect(alerts()).toEqual([DELETED.message])
+    expect(alerts()).toEqual([`only.png：${DELETED.message}`])
     await go(8)
     await go(7)
     expectReasonRow(DELETED)

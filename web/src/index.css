@@ -560,6 +560,8 @@ button.secondary {
 .msg-scroll-body {
   flex: none;
   padding: 16px;
+  /* --edit-room は、短い会話で、返事が届いても編集の「保存」を動かさないための余白（keepView.ts の holdSpot。Q-1098）。 */
+  padding-bottom: calc(16px + var(--edit-room, 0px));
   margin-bottom: auto;
 }
 
@@ -3130,7 +3132,8 @@ button.danger-text {
   justify-content: space-between;
 }
 
-/* 見本の並びと断られた行の包み。帯（.attach-band）を置く場所の元。見本の並び・帯・帯の見えない写し（data-band）を、同じマスに重ねる。 */
+/* 理由の行の並び（1 段目）・途中だったファイルの知らせ（2 段目）・見本の並び（3 段目）の包み。帯（.attach-band）を置く場所の元。
+   見本の並び・帯・帯の見えない写し（data-band）を、同じマスに重ねる。 */
 .attach-tray {
   position: relative;
   display: grid;
@@ -3140,7 +3143,16 @@ button.danger-text {
 .attach-tray > .attach-previews,
 .attach-tray > .attach-band,
 .attach-tray[data-band]:has(> .attach-previews)::before {
-  grid-area: 1 / 1;
+  grid-area: 3 / 1;
+}
+
+.attach-tray > .attach-interrupted {
+  grid-area: 2 / 1;
+  margin-bottom: 6px;
+}
+
+.attach-tray > .attach-interrupted:last-child {
+  margin-bottom: 0;
 }
 
 .attach-tray[data-band]:has(> .attach-previews)::before {
@@ -3171,8 +3183,11 @@ button.danger-text {
   background: var(--line);
 }
 
+/* うまくいかなかった見本の赤い枠（理由は、上の行）。線を太くすると中の「×」が動くので、外側に 1px 足して太く見せる。 */
+.attach-preview-failed .attach-thumb,
 .attach-preview-unavailable .attach-thumb {
-  border: 2px solid var(--danger);
+  border-color: var(--danger);
+  outline: 1px solid var(--danger);
 }
 
 .attach-thumb img {
@@ -3216,39 +3231,59 @@ button.danger-text {
   line-height: 1;
 }
 
-/* 断られた行の並び：見本の並びのすぐ下。行の数に上限がないので、高さを決めて中で送る（入力欄と「送信」を画面の外へ押し出さない）。 */
-.attach-refusals {
+/* 理由の行の並び：見本の並びの上（Q-1099）。断られた行の数に上限がないので、高さを決めて中で送る（入力欄と「送信」を画面の外へ押し出さない）。
+   新しい行は一番上に足す。column-reverse で下の端から見せるので、中で送る高さになっても、先に見えていた行は動かない。
+   フォーカスの線が切れないよう、まわりに余白を持つ。 */
+.attach-reasons {
   position: relative;
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column-reverse;
   max-height: 30vh;
   max-height: 30dvh;
+  margin: -4px -4px 2px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.attach-reasons > ul {
+  flex: none;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
   list-style: none;
 }
 
-/* 「×」は、右端ではなく文のすぐ後ろに置く（どのファイルの「×」か分かるように。Q-1088）。 */
-.attach-refused {
+/* 「×」「もう一度」は、右端ではなく文のすぐ後ろに置く（どのファイルの物か分かるように。Q-1088）。 */
+.attach-reason {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
-.attach-refused .attach-error {
+.attach-reason .attach-error {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.attach-refused .attach-remove {
+.attach-reason .attach-retry {
+  flex: none;
+}
+
+.attach-reason .attach-remove {
   position: relative;
   top: 0;
   right: 0;
   flex: none;
 }
 
+/* スマホの幅では、行が続けて並ぶので、どちらも指で押せる大きさにする。 */
 @media (max-width: 767px) {
-  .attach-refused .attach-remove {
+  .attach-reason .attach-remove {
     min-width: 44px;
+    min-height: 44px;
+  }
+
+  .attach-reason .attach-retry {
     min-height: 44px;
   }
 }

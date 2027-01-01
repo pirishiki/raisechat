@@ -1,5 +1,6 @@
 // L-11 の段 5「相手がいない DM の枠・参加の手がかり」（決まり R6・R7）のテストの手伝い。leftover.dmbox・leftover.joinhint の 2 つが使う。
 // 手がかりの文は、一覧（list-1-1.md の段 2 の 2 回目）にある文。途中の知らせの文は、一覧の b4（「ファイルは添付していません。」）。
+import { reasonRowOf } from './attachWorld.tsx'
 import { screen, within } from '@testing-library/react'
 import { expect } from 'vitest'
 import { FakeXHR } from './attachWorld.tsx'
@@ -39,9 +40,8 @@ export const hintShown = (hint: string, scope: ParentNode = document) =>
 export const remove = (scope: HTMLElement, name: string) => within(scope).queryByRole('button', { name: `${name} を外す` })
 export const retry = (scope: HTMLElement, name: string) => within(scope).queryByRole('button', { name: `${name} をもう一度アップロード` })
 export const rowText = (scope: HTMLElement, name: string) => {
-  const row = remove(scope, name)?.closest('li')
-  expect(row, `${name} の行がない`).toBeTruthy()
-  return row?.textContent ?? ''
+  expect(remove(scope, name), `${name} の見本がない`).toBeTruthy()
+  return reasonRowOf(name, scope)?.textContent ?? ''
 }
 export const goneText = () => screen.getByText(GONE)
 

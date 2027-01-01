@@ -54,19 +54,42 @@ const matches = (pattern: string, key: string) => (pattern.endsWith(':') ? key.s
 
 const sameItems = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
-// 誰のための置き場かが替わったら（ログアウト・ログイン切れ・別の人）、置き場ごと作り直す（AwayNoticeProvider）。
-// 前の人の部品は、前の置き場を持ったままなので、遅れて届いた結果は、どこにも出ない（Q-340）。
-export class NoticeStore {
-  private clock = 0
-  private successes = new Map<string, Success>()
+// 頼んだ順と、できたこと・出したことの覚え。1 人に 1 つで、その人が（ログアウトせずに）ログインし直しても続く（Q-1107）：
+// 切れる前に頼んだ分と、入り直したあとに頼んだ分の、どちらが新しいかを、同じ数え方で比べるため。
+export class NoticePast {
+  clock = 0
+  successes = new Map<string, Success>()
   // 鍵ごとの、出した結果（失敗と知らせ）のうち、いちばん新しい番号。「閉じる」で消したあとでも、それより古い結果は出さない（問 10）。
   // 知らせも同じ番号で比べる：新しい失敗の横に、先に頼んだ分の「保存しました。」が遅れて並ばないように（L-203）。
-  private latestShown = new Map<string, number>()
+  latestShown = new Map<string, number>()
+  // いま画面に出している置き場。ログインの画面や別の人の画面の間は、その人の最後の置き場のまま（入れても、どこにも出ない）。
+  live: NoticeStore | null = null
+}
+
+// 誰のための置き場かが替わったら（ログアウト・ログイン切れ・別の人）、置き場ごと作り直す（AwayNoticeProvider）。
+// 前の人の部品は、前の置き場を持ったままなので、遅れて届いた結果は、どこにも出ない（Q-340）。
+// ただし、ログインが切れて同じ人が入り直した時は、覚え（past）を引き継ぐ。結果は live に入れるので、いまの画面に出る（Q-1107）。
+export class NoticeStore {
+  private readonly past: NoticePast
   private notices: readonly Notice[] = []
   // 見えている場所が引き受けている鍵。同じ鍵が 2 か所に出ることがあるので、数で持つ（T10）。
   private claims = new Map<string, number>()
   private view: FrameView = { notices: [], stray: 0 }
   private listeners = new Set<() => void>()
+
+  constructor(past = new NoticePast()) {
+    this.past = past
+  }
+
+  // この置き場を画面に出した。
+  goLive(): void {
+    this.past.live = this
+  }
+
+  // 操作の結果を入れる先。頼んだ時の置き場が、同じ人の入り直しで替わっていたら、新しいほう。
+  get live(): NoticeStore {
+    return this.past.live ?? this
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -90,11 +113,11 @@ export class NoticeStore {
   // keepOld は、頼み直しではないもの（プロフィール画像が「使えなくなりました」と分かった時）だけ：前の失敗の文を残し、fail がその場で差しかえる。
   begin(key: string, want: string, keepOld: boolean): AwayOp {
     this.set(this.notices.filter((n) => n.op.key !== key || (keepOld && !n.info)))
-    return { key, want, start: ++this.clock }
+    return { key, want, start: ++this.past.clock }
   }
 
   fail(op: AwayOp, text: NoticeText): void {
-    const done = [...this.successes.values()]
+    const done = [...this.past.successes.values()]
     // 失敗が届く前に、あとから頼んだほうが成功していた・新しい失敗がもう届いていた。
     if (done.some((s) => isNewer(s, op)) || this.isStale(op)) {
       return
@@ -134,8 +157,8 @@ export class NoticeStore {
 
   done(op: AwayOp): void {
     const id = JSON.stringify([op.key, op.want])
-    const success = { ...op, start: Math.max(op.start, this.successes.get(id)?.start ?? 0), at: ++this.clock }
-    this.successes.set(id, success)
+    const success = { ...op, start: Math.max(op.start, this.past.successes.get(id)?.start ?? 0), at: ++this.past.clock }
+    this.past.successes.set(id, success)
     this.set(
       this.notices
         .filter((n) => !isNewer(success, n.op))
@@ -185,13 +208,13 @@ export class NoticeStore {
 
   // 同じ鍵の、もっと新しい結果をもう出したか。
   private isStale(op: AwayOp): boolean {
-    return op.start < (this.latestShown.get(op.key) ?? 0)
+    return op.start < (this.past.latestShown.get(op.key) ?? 0)
   }
 
   // 同じ鍵の文がまだ出ていたら、並びを変えずに差しかえる。なければ終わりに足す。
   // 失敗と知らせも並べない（どちらが今の結果か分からなくなるため）。だから、1 つの鍵の文は、いつも 1 つ以下。
   private put(notice: Notice): void {
-    this.latestShown.set(notice.op.key, notice.op.start)
+    this.past.latestShown.set(notice.op.key, notice.op.start)
     const same = (n: Notice) => n.op.key === notice.op.key
     this.set(this.notices.some(same) ? this.notices.map((n) => (same(n) ? notice : n)) : [...this.notices, notice])
   }
