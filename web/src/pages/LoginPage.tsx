@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useSearchParams } from 'react-router'
 import { OnceLink } from '../components/OnceLink.tsx'
@@ -8,6 +8,7 @@ import { useAuth } from '../auth/context.ts'
 import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
+import { readExpiredPick, subscribeExpiredPick } from '../lib/signState.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
@@ -55,6 +56,8 @@ export function LoginPage() {
   const aliveRef = useAliveRef()
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
+  // ログインが切れたあとに、開いたままだった窓でファイルが選ばれた（Q-1020）。この画面の外に持つ：登録の画面へ移って戻っても残す。
+  const expiredPick = useSyncExternalStore(subscribeExpiredPick, readExpiredPick)
 
   // 登録の画面へのリンクにも、戻り先を持ちこす。
   const next = searchParams.get('next')
@@ -151,6 +154,13 @@ export function LoginPage() {
         <InviteNotice key={inviteToken} token={inviteToken} action="ログイン" hint={location.state} />
       ) : (
         hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>
+      )}
+
+      {/* ファイル名は出さない（次に、別の人がこの画面を見るかもしれない）。 */}
+      {expiredPick && (
+        <p role="alert" className="info-box">
+          ログインが切れたため、選んだファイルは添付していません。
+        </p>
       )}
 
       {error !== null && (

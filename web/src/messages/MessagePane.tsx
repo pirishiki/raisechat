@@ -4447,6 +4447,7 @@ export function MessagePane({
                 userId: user.id,
                 slot: editSlot(conversationId, message.id),
                 target: attachTarget,
+                placeName: awayPlace,
                 kept: edit.kept ?? message.attachments,
                 onRemoveKept: (id) => removeKept(message, id),
               }}

@@ -34,6 +34,8 @@ export const USER_KEY_KINDS = [
   'known-workspaces',
   // もう入っていないワークスペースの書きかけを「閉じる」で隠した印（lib/leftDrafts.ts。L-192）。
   'closed-leftovers',
+  // 「添付していません」の知らせ（ファイルの名前と、選んだ場所の名前。1 件に名前 1 つ。lib/attachTold.ts・Q-1065）。
+  'attach-told',
   // 検索の結果の覚え（「戻る」で戻すため。プライベートチャンネルや DM の本文が入る。search/searchMemory.ts・S-06）。
   'search-results',
   // ログインが切れたときの、元の場所の印（lib/returnState.ts・Q-299）。

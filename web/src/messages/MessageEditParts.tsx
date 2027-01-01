@@ -18,6 +18,8 @@ export type EditAttach = {
   userId: number
   slot: string
   target: UploadTarget | null
+  // 「添付していません」の知らせに使う、この会話の呼び名（「#〇〇」か「〇〇さんとの DM」）。
+  placeName: string
   kept: Attachment[]
   onRemoveKept: (id: number) => void
 }
@@ -305,7 +307,7 @@ export function EditBox({
         </p>
       )}
       <div className="msg-edit-buttons">
-        <AttachButton target={attach.target} slot={attach.slot} blocked={saving} reserved={attach.kept.length} />
+        <AttachButton target={attach.target} slot={attach.slot} placeName={attach.placeName} blocked={saving} reserved={attach.kept.length} />
         {/* 返事を待つ間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
         <button
           type="button"

@@ -168,8 +168,8 @@ export type UploadTarget = { userId: number; workspaceId: number; conversationId
 const slots = new Map<string, SlotState>()
 // 選んだファイル（もう一度送るため。読み込み直すと消える）と、送っている途中の止め方。
 // n は、選んだ時のログアウトの回数（断られた時に、行へ移す）。
-// keepCount は、断られた行の「もう一度」で始めたアップロード（前は走らなかった物）。知らないログアウトがある間は、
-// その進み具合・返事で、入れ物の回数を変えない（R21 (d)）。
+// keepCount は、断られた行の「もう一度」で始めたアップロードと、画面の作り直し中に選ばれた物（どちらも、前は走らなかった物）。
+// 知らないログアウトがある間は、その進み具合・返事で、入れ物の回数を変えない（R21 (d)）。
 type PickedFile = {
   file: File
   target: UploadTarget
@@ -247,6 +247,10 @@ export function endSlot(userId: number, slot: string, keep: KeepLate): void {
   endedSlots.set(slotKeyOf(userId, slot), keep)
 }
 
+export function isSlotEnded(userId: number, slot: string): boolean {
+  return endedSlots.has(slotKeyOf(userId, slot))
+}
+
 // 入力欄の入れ物の名前（書きかけの場所と同じ分け方：本流は「7」、スレッドは「7/123」）。
 export function composeSlot(place: DraftPlace): string {
   return typeof place === 'number' ? String(place) : `${place.conversationId}/${place.parentId}`
@@ -255,6 +259,12 @@ export function composeSlot(place: DraftPlace): string {
 // 編集の欄の入れ物の名前（メッセージごと）。会話の番号も入れる（会話ごとに集める・消すため。下の conversationSlots）。
 export function editSlot(conversationId: number, messageId: number): string {
   return `edit:${conversationId}:${messageId}`
+}
+
+// 編集の欄の入れ物なら、そのメッセージの番号。ほかの入れ物なら null。
+export function editMessageOf(slot: string): number | null {
+  const match = /^edit:\d+:(\d+)$/.exec(slot)
+  return match === null ? null : Number(match[1])
 }
 
 // その会話の入れ物（本流・スレッド・編集の欄）の名前を、全部集める。
@@ -626,7 +636,8 @@ function lateFiles(picked: File[], reserved: number): { names: string[]; ids: nu
 // ファイルを選んだ（ボタン・落とす・貼りつける。F-16「付け方」）。数・種類・大きさを先に確かめ、通るものを並べて送り始める。
 // 断ったものは、1 つにつき 1 つの断られた行にする（名前・理由・「×」。次に選んでも消えない。R1b）。
 // reserved は、見本の外にもう付いている添付の数（編集の欄で残す元の添付）。10 個の上限に一緒に数える（F-13「編集できるもの」）。
-export function addFiles(target: UploadTarget, slot: string, picked: File[], reserved = 0): void {
+// keepCount は、上の PickedFile の keepCount（画面の作り直し中に選ばれた物）。
+export function addFiles(target: UploadTarget, slot: string, picked: File[], reserved = 0, keepCount = false): void {
   const slotKey = slotKeyOf(target.userId, slot)
   // 終わった入れ物（窓を開いている間に、親・編集の相手が消えた）：もう送れず、出す欄もない。送らずに、行き場のなくなった文へ足す。
   // このタブの知らないログアウトがある間は足さない（足すために書くと、前からある文が、今書いた物になる。R21 (b)）。
@@ -656,7 +667,7 @@ export function addFiles(target: UploadTarget, slot: string, picked: File[], res
       }
     }
     items.push({ localId, fileName: name, kind, status: 'waiting', progress: 0, attachment: null, error: null, previewUrl })
-    files.set(localId, { file, target, slotKey, size: null, n, keepCount: false })
+    files.set(localId, { file, target, slotKey, size: null, n, keepCount })
     queue.push(localId)
   }
   setSlot(slotKey, { ...state, items })
@@ -798,7 +809,7 @@ export function retryUpload(userId: number, slot: string, localId: string): void
   if (item === undefined || item.status !== 'failed' || entry === undefined) {
     return
   }
-  entry.keepCount = item.n !== undefined
+  entry.keepCount ||= item.n !== undefined
   updateItem(slotKey, localId, { status: 'waiting', progress: 0, error: null, code: undefined }, entry.keepCount)
   queue.push(localId)
   pump()

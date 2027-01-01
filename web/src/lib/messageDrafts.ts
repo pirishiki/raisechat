@@ -21,6 +21,7 @@ import {
   endSlot,
   hasUnsavedAttachments,
   heldUploadReasons,
+  slotKeyOf,
   storeUnsavedAttachments,
   subscribeUploads,
   takeSlotFiles,
@@ -398,9 +399,28 @@ export function editAwayKey(place: DraftPlace, messageId: number): string {
 export const EDIT_GONE_EVENT = 'raisechat:edit-gone'
 export type EditGoneDetail = { userId: number; key: string }
 
+// 編集が終わった回数（人・編集の欄の入れ物ごと。ページの中だけ）。ファイルを選ぶ窓を開いた時と、答えが届いた時でくらべ、
+// 同じ編集がまだ続いているかを見る（R16・Q-1026）。
+//   - 「その編集が今あるか」で見ないのは、やめてすぐ編集し直すと、前の窓のファイルが新しい編集に入るため。
+//   - 編集の始まりには何も付けない（読み込み直して覚えから戻った編集に付け忘れると、続いている編集のファイルまで断る）。
+// 増やすのは 2 か所だけ：覚えを書く口（writeMessageDraft）と、ログアウトの片づけ（forgetMessageDrafts。書く口を通らない）。
+// 行き場のなくなった文へ移した時も増えるが、窓の答えは、終わった入れ物の印（endSlot）を先に見るので、効かない。
+const editEnds = new Map<string, number>()
+
+export function editEndCount(userId: number, slot: string): number {
+  return editEnds.get(slotKeyOf(userId, slot)) ?? 0
+}
+
+function noteEditEnded(userId: number, conversationId: number, messageId: number): void {
+  const key = slotKeyOf(userId, editSlot(conversationId, messageId))
+  editEnds.set(key, (editEnds.get(key) ?? 0) + 1)
+}
+
 // 書きかけを覚える。覚えられたら true、覚えられなかったら false を返す（画面の知らせは、isAllRemembered を見て出る）。
 // keepCount は、このタブの知らないログアウトがある間、書いたときの回数を前のままにする（前からある文を、新しく書いた物にしない。R21）。
-export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft, keepCount = false): boolean {
+// dropping は、もう送れない会話の知らせの「閉じる」（clearMessageDraft）。編集がなくなっても「終わった」に数えない：
+// あとから選んだファイルは入れ物に入れ、断られた名前を、その知らせにもう一度出すため（入れずに断ると、行き先がない）。
+export function writeMessageDraft(userId: number, place: DraftPlace, given: MessageDraft, keepCount = false, dropping = false): boolean {
   const key = placeKey(place)
   // ログアウトして消した人の分は、書かない（遅れて届いた返事・片づけで、消したものを生き返らせない。Q-67）。
   // 画面はもう消えるところなので、「覚えられませんでした」の知らせは出さない（true を返す）。
@@ -414,6 +434,9 @@ export function writeMessageDraft(userId: number, place: DraftPlace, given: Mess
   if (editBefore !== undefined && draft.edit?.messageId !== editBefore) {
     // 覚えてある編集の文がなくなる（保存できた・やめた・知らせの枠へ移した・捨てた）。どの道でも、必ずここを通る。
     window.dispatchEvent(new CustomEvent<EditGoneDetail>(EDIT_GONE_EVENT, { detail: { userId, key: editAwayKey(place, editBefore) } }))
+    if (!dropping) {
+      noteEditEnded(userId, typeof place === 'number' ? place : place.conversationId, editBefore)
+    }
   }
   // ほかの会話の分（ほかの画面が書いた分も）を消さないように、書く直前に読み直して、そこへ足す。
   // 読んだ分には、ページの中に覚えた分も重なっている。書けたら、全部が sessionStorage に入る。
@@ -613,7 +636,7 @@ export function clearMessageDraft(userId: number, conversationId: number): void 
   const places: DraftPlace[] = [...threadPlacesOf(userId, conversationId), conversationId]
   for (const place of places) {
     removeDraftAttachments(userId, readMessageDraft(userId, place))
-    writeMessageDraft(userId, place, EMPTY)
+    writeMessageDraft(userId, place, EMPTY, false, true)
   }
   discardConversationSlots(userId, conversationId)
 }
@@ -889,6 +912,12 @@ export function forgetMessageDrafts(userId: number, olderThan?: number): boolean
   }
   if (!removed) {
     return false
+  }
+  // 片づけで本当に消えた編集だけを「終わった」に数える（残った編集は続いているので、その窓のファイルは入れる）。
+  for (const [key, { draft }] of before) {
+    if (draft.edit != null && kept.get(key)?.draft.edit == null) {
+      noteEditEnded(userId, Number(key.split('/')[0]), draft.edit.messageId)
+    }
   }
   memory.delete(userId)
   if (!storeEntries(userId, kept)) {

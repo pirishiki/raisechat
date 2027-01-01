@@ -8,11 +8,12 @@ import { WholeImage } from '../components/WholeImage.tsx'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { attachmentUrl, type Attachment } from '../api/attachments.ts'
-import { expectedUser } from '../api/client.ts'
 import {
   addFiles,
   dismissInterrupted,
+  editMessageOf,
   hasRefusalReason,
+  isSlotEnded,
   reasonHasName,
   removeUpload,
   retryUpload,
@@ -21,17 +22,30 @@ import {
   type UploadTarget,
 } from '../lib/attachmentUploads.ts'
 import { filesOf } from './attachHooks.ts'
+import { isEditSaving } from './editSaves.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { tellNotAttached } from '../lib/attachTold.ts'
 import { isWorkspaceGone } from '../lib/goneWorkspaces.ts'
 import { knownWorkspaceName, workspaceLabel } from '../lib/leftDrafts.ts'
-import { isClosed } from '../lib/tabGuard.ts'
+import { editEndCount } from '../lib/messageDrafts.ts'
+import { pickedFor, tellExpiredPick } from '../lib/signState.ts'
+import { hasUnknownLogout } from '../lib/tabGuard.ts'
 import { useFilePicker } from '../lib/useFilePicker.ts'
 
 // ファイルを選ぶ窓で選べる種類（F-16「種類」）。
 const ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm'
 
-// 「添付していません」と知らせた回数（知らせの鍵に使う）。
+// 退出になったため「添付していません」と知らせた回数（知らせの鍵に使う）。
 let goneNotices = 0
+
+// 窓を開いた時に覚える受け取り先。ends は、その時の「編集が終わった回数」（編集の欄でなければ、いつも 0）。
+type OpenedFor = { target: UploadTarget | null; slot: string; reserved: number; placeName: string; ends: number }
+
+// 窓を開いた編集が、もう続いていないか（保存の返事を待っている間もふくむ：もう送ってあるので、入れても効かない）。
+function isEditOver({ target, slot, ends }: OpenedFor): boolean {
+  const messageId = editMessageOf(slot)
+  return target !== null && messageId !== null && (isEditSaving(target.userId, messageId) || editEndCount(target.userId, slot) !== ends)
+}
 
 // クリップの印のボタンと、隠したファイルを選ぶ窓。
 // reserved は、見本の外にもう付いている添付の数（編集の欄の元の添付。10 個の上限に数える）。
@@ -40,29 +54,36 @@ export function AttachButton({
   slot,
   blocked = false,
   reserved = 0,
+  placeName = '',
 }: {
   target: UploadTarget | null
   slot: string
+  // 編集の欄だけが渡す、会話の呼び名（「添付していません」の知らせに出す）。
+  placeName?: string
   // 編集の保存の返事を待つ間（もう送ってあるので、足しても効かない）。
   blocked?: boolean
   reserved?: number
 }) {
   // ファイルを選ぶ窓。開いている間の 2 回目の押しは何もしない（U-05 ②・Q-316）。
   const picker = useFilePicker()
+  const openedNow = (): OpenedFor => ({ target, slot, reserved, placeName, ends: target === null ? 0 : editEndCount(target.userId, slot) })
   // 選ばれたファイルを受け取る先。窓を開いた会話のもの（今の値。画面から外れたら、外れたときの値のまま）。
-  const latestRef = useRef({ target, slot, reserved })
+  const latestRef = useRef<OpenedFor>({ target, slot, reserved, placeName, ends: 0 })
   useEffect(() => {
-    latestRef.current = { target, slot, reserved }
+    latestRef.current = openedNow()
   })
   // 選ばれたファイルの受け取り。React の onChange ではなく、input に直接付ける。
   // OS の窓が開いている間に通知などで画面が移ると、input は画面から外れ、React の onChange は届かない。
   // それでも、選ばれたものは捨てずに、窓を開いた会話の書きかけに入れる（U-02・Q-329）。
-  // ただし、その人がもうログインしていない・ログアウトした・人が変わった・そのワークスペースから外された
-  // （退出の画面）ときは、入れない（送れないものを書きかけに残さない。requirements L-19・Q-69）。
-  // 外されたせいの時だけは、選んだ本人がまだ使っているので、黙って捨てず、共通の枠で知らせる（L-192 の T22）。
+  // 入れない時と、その知らせ方（上から順に見る。1 つの答えは、どれか 1 つだけを通る）：
+  //   R14 自分でログアウトしたあと・別の人の画面：何も出さない（Q-69）。ログインが切れた：ログインの画面で知らせる（L-19・Q-1020）
+  //   ①   そのワークスペースから外された：共通の枠で知らせる（L-192 の T22）
+  //   ②   親・編集中のメッセージが消えた（終わった入れ物）：addFiles が、行き場のなくなった文に名前を足す。
+  //       保存の返事を待っている間でも、こちらが先（編集の文も、もうそこへ移っている）
+  //   ③④ 編集の保存の返事を待っている・編集が終わった：共通の枠で知らせる（Q-1026・Q-1044）
   const beginAway = useAwayOperation()
   // 窓を開いたときの受け取り先（開いている間に、同じ部品のまま別の会話へ替わっても、開いた会話へ入れる）。
-  const openedForRef = useRef<{ target: UploadTarget | null; slot: string; reserved: number } | null>(null)
+  const openedForRef = useRef<OpenedFor | null>(null)
   const attachedRef = useRef(new WeakSet<HTMLInputElement>())
   const pickerRef = picker.inputRef
   const inputRef = useCallback(
@@ -81,11 +102,17 @@ export function AttachButton({
         if (files.length === 0 || now.target === null) {
           return
         }
+        const t = now.target
+        // この部品が画面に残っているなら、窓を開いた人の画面のまま。
+        const where = input.isConnected ? 'here' : pickedFor(t.userId)
+        if (where === 'expired') {
+          tellExpiredPick()
+          return
+        }
+        if (where === 'gone') {
+          return
+        }
         if (!input.isConnected) {
-          const t = now.target
-          if (expectedUser() !== t.userId || isClosed(t.userId)) {
-            return
-          }
           if (isWorkspaceGone(t.userId, t.workspaceId)) {
             const from = workspaceLabel(knownWorkspaceName(t.userId, t.workspaceId))
             // 鍵は 1 回ごとに別にする：同じにすると、2 件目の知らせが 1 件目を消し、入っていないファイルに気づけない（問 62）。
@@ -96,7 +123,19 @@ export function AttachButton({
             return
           }
         }
-        addFiles(now.target, now.slot, files, now.reserved)
+        if (!isSlotEnded(t.userId, now.slot) && isEditOver(now)) {
+          tellNotAttached(
+            t.userId,
+            files.map((f) => f.name),
+            now.placeName,
+          )
+          return
+        }
+        // 画面の作り直し中に、このタブの知らないログアウトがまたあった：入れると、入れ物の古い物が、今書いた物になる（R21 (b)）。
+        if (where === 'waiting' && hasUnknownLogout(t.userId)) {
+          return
+        }
+        addFiles(t, now.slot, files, now.reserved, where === 'waiting')
       })
     },
     [pickerRef, beginAway],
@@ -114,7 +153,7 @@ export function AttachButton({
         aria-disabled={blocked || undefined}
         onClick={() => {
           if (!blocked) {
-            openedForRef.current = { target, slot, reserved }
+            openedForRef.current = openedNow()
             picker.open()
           }
         }}
