@@ -13,6 +13,30 @@ setTimeout(() => { console.log('時間の上限'); ng++; finish() }, 300_000).un
 export const test = async (what, run) => { try { await run() } catch (e) { judge(what, false, String(e).slice(0, 600)) } }
 export const browser = await pw[name].launch({ headless: true })
 
+// 止めた要求を残したまま画面を閉じると、WebKit だけは、その要求がサーバーへ届く（Chromium では届かない。2027-01-01 に数えて確かめた）。
+// すると、次の場面の前提（リアクションの数など）がくずれる。閉じる前に、まだ答えていない要求を全部切る。答えた要求への abort は断られるだけなので、受け流す。
+export function abortHeldOnClose(cx) {
+  const seen = new Set()
+  let closing = false
+  const watch = (on) => {
+    const route = on.route.bind(on)
+    on.route = (url, handler, ...rest) => route(url, (r, ...more) => {
+      if (closing) return r.abort().catch(() => {})
+      seen.add(r)
+      return handler(r, ...more)
+    }, ...rest)
+  }
+  watch(cx)
+  cx.on('page', watch)
+  const close = cx.close.bind(cx)
+  cx.close = async () => {
+    closing = true
+    await Promise.all([...seen].map((r) => r.abort().catch(() => {})))
+    await close()
+  }
+  return cx
+}
+
 let made = null
 // 人・ワークスペース・チャンネル・メッセージを 1 回だけ作る。
 async function make() {
@@ -49,7 +73,7 @@ async function make() {
 // 乙を開いた画面。fails の数だけ、甲で押したリアクションの返事が止まっている。release() で 1 つずつ失敗させる。
 export async function open({ fails = 1, size = { width: 1280, height: 800 } } = {}) {
   if (made === null) await make()
-  const cx = await browser.newContext({ viewport: size, colorScheme: 'dark', storageState: made.state })
+  const cx = abortHeldOnClose(await browser.newContext({ viewport: size, colorScheme: 'dark', storageState: made.state }))
   const held = []
   await cx.route('**/reactions/remove', (r) => void held.push(r))
   const p = await cx.newPage(); p.setDefaultTimeout(10_000)

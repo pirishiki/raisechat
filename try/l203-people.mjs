@@ -1,6 +1,6 @@
 // L-203 の段 5〜9 の台本（l203-read・dialog・size・invite・react）が使う、人が何人かいるワークスペース。本物のサーバーで作る。
 // 甲（非公開。自分だけ）・乙（公開。自分とほか 1 人）・丙（公開。自分は入っていない）・丁（公開。まだ 0 件）。
-import { BASE_URL, browser, sleep } from './l203-world.mjs'
+import { BASE_URL, abortHeldOnClose, browser, sleep } from './l203-world.mjs'
 
 const NAMES = ['鈴木 次郎', '佐藤 三郎', 'とても長い表示名を付けている高橋 四郎左衛門さん', '田中 五郎', '伊藤 六郎', '渡辺 七子', '山本 八重']
 export const NG = { status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'not_allowed', message: 'いまは操作できません。' }) }
@@ -68,7 +68,7 @@ export const SIZES = {
 
 // 画面を開く。hold に当てはまる頼みは止め、release(返事) で 1 つずつ返す（返事がなければ切る）。
 export async function screen(w, path, { size = SIZES['PC 1280×800'], hold = null, state = w.owner.state } = {}) {
-  const cx = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.zoom ?? 1, colorScheme: 'dark', storageState: state })
+  const cx = abortHeldOnClose(await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.zoom ?? 1, colorScheme: 'dark', storageState: state }))
   const held = []
   if (hold !== null) await cx.route(hold, (r) => (r.request().method() === 'POST' ? void held.push(r) : r.continue()))
   const p = await cx.newPage(); p.setDefaultTimeout(20_000)

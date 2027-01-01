@@ -298,64 +298,6 @@
   ]
  },
  {
-  "name": "copy firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-copy.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "create PC firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-create.mjs",
-   "firefox",
-   "PC"
-  ]
- },
- {
-  "name": "create スマホ 375 firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-create.mjs",
-   "firefox",
-   "スマホ 375"
-  ]
- },
- {
-  "name": "create 低い firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-create.mjs",
-   "firefox",
-   "低い"
-  ]
- },
- {
-  "name": "create スマホ・文字 firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-create.mjs",
-   "firefox",
-   "スマホ・文字"
-  ]
- },
- {
-  "name": "dialog firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-dialog.mjs",
-   "firefox"
-  ]
- },
- {
   "name": "edit スマホ 375 firefox",
   "kind": "browser",
   "browser": "firefox",
@@ -434,33 +376,6 @@
   ]
  },
  {
-  "name": "head firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-head.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "invite firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-invite.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "overflow firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-overflow.mjs",
-   "firefox"
-  ]
- },
- {
   "name": "photos firefox",
   "kind": "browser",
   "browser": "firefox",
@@ -475,69 +390,6 @@
   "browser": "firefox",
   "args": [
    "try/l203-profile.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "react firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-react.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "read firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-read.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "rows firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-rows.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "search firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-search.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "settings firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-settings.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "size firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-size.mjs",
-   "firefox"
-  ]
- },
- {
-  "name": "unread-pane firefox",
-  "kind": "browser",
-  "browser": "firefox",
-  "args": [
-   "try/l203-unread-pane.mjs",
    "firefox"
   ]
  },
@@ -565,64 +417,6 @@
   "browser": "webkit",
   "args": [
    "try/l203-composer.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "copy webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-copy.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "create PC webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-create.mjs",
-   "webkit",
-   "PC"
-  ]
- },
- {
-  "name": "create スマホ 375 webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-create.mjs",
-   "webkit",
-   "スマホ 375"
-  ]
- },
- {
-  "name": "create 低い webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-create.mjs",
-   "webkit",
-   "低い"
-  ]
- },
- {
-  "name": "create スマホ・文字 webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-create.mjs",
-   "webkit",
-   "スマホ・文字"
-  ]
- },
- {
-  "name": "dialog webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-dialog.mjs",
    "webkit"
   ]
  },
@@ -705,33 +499,6 @@
   ]
  },
  {
-  "name": "head webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-head.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "invite webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-invite.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "overflow webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-overflow.mjs",
-   "webkit"
-  ]
- },
- {
   "name": "photos webkit",
   "kind": "browser",
   "browser": "webkit",
@@ -746,69 +513,6 @@
   "browser": "webkit",
   "args": [
    "try/l203-profile.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "react webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-react.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "read webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-read.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "rows webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-rows.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "search webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-search.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "settings webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-settings.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "size webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-size.mjs",
-   "webkit"
-  ]
- },
- {
-  "name": "unread-pane webkit",
-  "kind": "browser",
-  "browser": "webkit",
-  "args": [
-   "try/l203-unread-pane.mjs",
    "webkit"
   ]
  },

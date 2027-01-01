@@ -26,7 +26,8 @@ async function open(size) {
   await s.cx.route(/\/messages$/, (r) => (r.request().method() === 'POST' ? void sends.push(r) : r.continue()))
   await s.cx.route('**/api/logout', (r) => void outs.push(r))
   const pick = async (...names) => { const n = ups.length; await s.p.locator('.composer input[type=file]').setInputFiles(files(names)); for (let i = 0; i < 50 && ups.length < Math.min(3, n + names.length); i++) await sleep(100); await sleep(150) }
-  const reply = async (answer) => { await ups.shift().fulfill(answer); await sleep(250) }
+  // 着く順は、選んだ順とは限らない（大きさを調べ終えた順）。どのファイルに答えるかを決めたい時は、名前で選ぶ。
+  const reply = async (answer, file = null) => { const i = file === null ? 0 : ups.findIndex((r) => new URL(r.request().url()).searchParams.get('name') === file); await ups.splice(i, 1)[0].fulfill(answer); await sleep(250) }
   const shot = (what) => s.p.screenshot({ path: `${OUT}/composer-${name}-${what}.png` })
   return { ...s, ups, sends, outs, pick, reply, shot, box: s.p.locator('.composer textarea') }
 }
@@ -63,15 +64,24 @@ for (const [label, size] of Object.entries(ALL)) {
     let n = await at(s.p)
     fixed(`${label}：「送れなかったメッセージがあります」が出ても、欄の押せる物は全部 0px`, b, n)
     await s.shot(`${tag}-送れなかった案内`)
-    b = n; await s.reply(NG); n = await at(s.p)
-    fixed(`${label}：1 段目の見本が失敗しても、ボタンの列は 0px`, b, n, ROW)
-    console.log('測り', label, '失敗で動いた物（1 段目の a が失敗）', moved(b, n).filter((x) => !ROW.test(x)).join(' ／ ') || 'なし')
+    b = n; await s.reply(NG, 'a.png'); n = await at(s.p)
+    fixed(`${label}：見本が失敗しても、見本の「×」も欄の押せる物も、全部 0px（Q-1099）`, b, n)
+    judge(`${label}：理由と「もう一度」は、見本の並びより上の行`, await s.p.evaluate(() => {
+      const row = document.querySelector('.attach-reason'), v = document.querySelector('.attach-previews').getBoundingClientRect()
+      return row.querySelector('.attach-retry') !== null && /a\.png/.test(row.textContent) && row.getBoundingClientRect().bottom <= v.top && document.querySelectorAll('.attach-preview .attach-error').length === 0
+    }))
+    const again = 'a.png をもう一度アップロード'
+    judge(`${label}：「もう一度」は ${size.width <= 767 ? 44 : 24}px 以上の高さ`, n[again]?.[3] >= (size.width <= 767 ? 44 : 24), n[again])
     await s.shot(`${tag}-失敗`)
-    b = n; await s.reply(BIG); n = await at(s.p)
+    b = n; await s.reply(BIG, 'c.png'); n = await at(s.p)
     fixed(`${label}：断られた行が返事で出ても、ボタンの列は 0px`, b, n, ROW)
+    // 断られた見本は並びから消えるので、右の「×」は左へ詰まり、段が減ると上の行も下がる（今の決まり。R1b。どうするかは、ユーザーに聞く分かれ道）。ここは測るだけ。
     console.log('測り', label, '断られた行で動いた物', moved(b, n).filter((x) => !ROW.test(x)).join(' ／ ') || 'なし')
     await s.shot(`${tag}-断られた行`)
     judge(`${label}：「送信」は画面の中`, n['送信'][1] >= 0 && n['送信'][1] + n['送信'][3] <= size.height, n['送信'])
+    b = n; await s.reply(NG); n = await at(s.p)
+    fixed(`${label}：続けて失敗しても、先の行の「もう一度」「×」も、見本の「×」も、全部 0px`, b, n)
+    await s.shot(`${tag}-続けて失敗`)
     while (s.ups.length > 0) { b = n; await s.reply(done('c.png')); n = await at(s.p); fixed(`${label}：残りが終わっても、全部 0px`, b, n) }
     b = n
     await s.p.getByRole('button', { name: '取り消す' }).first().evaluate((e) => e.click()); await sleep(300)

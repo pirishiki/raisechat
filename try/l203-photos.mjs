@@ -16,8 +16,16 @@ await test('2 DM できません', async () => {
   const open = p.getByRole('button', { name: 'DM を始める' })
   if (!(await open.isVisible())) { await p.getByRole('button', { name: /一覧/ }).first().click(); await sleep(300) }
   await open.click(); await p.locator('.dialog .person-pick').first().waitFor(); await sleep(600)
+  // 見たいのは「退出の知らせより先に押した」時。知らせで読み直すと、まだ押していない行は消える（画面設計書 S-07「残す行」）ので、押すまで候補の読み直しを止めておく。
+  // 止めないと、知らせと押しの速さ比べになる（2027-01-01 に WebKit で、知らせが先に着いて落ちた）。
+  const reads = []
+  let pressed = false
+  await p.route('**/people', (r) => (pressed ? r.continue() : void reads.push(r)))
   await w.others[4].post(`/api/workspaces/${w.ws}/leave`, { client_key: key() })
-  await p.locator('.dialog .person-pick', { hasText: '伊藤 六郎' }).click(); await sleep(900)
+  await p.locator('.dialog .person-pick', { hasText: '伊藤 六郎' }).click()
+  pressed = true
+  for (const r of reads) await r.continue().catch(() => {}) // 新しい読みに替わって、もう捨てられた分は断られる
+  await sleep(900)
   judge('2 行が「DM できません」で残る', await p.locator('.dialog').getByText('DM できません').first().isVisible())
   await shot(p, '2-DMできません')
   await cx.close()
