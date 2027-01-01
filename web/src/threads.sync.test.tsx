@@ -605,7 +605,7 @@ describe('SYN-6：編集中の返信の文（F-13「編集中の文」・F-14「
     expect(box).toHaveValue('自分の直し')
   })
 
-  it('編集中の返信が、ほかで消された：欄が閉じ、「このメッセージは削除されました。書いていた文がありました。…」と、その文と「閉じる」が出る', async () => {
+  it('編集中の返信が、ほかで消された：欄が閉じ、「このメッセージは削除されました。書きかけがありました。…」と、その文と「閉じる」が出る', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: mine() })
     await connect()
@@ -662,7 +662,7 @@ describe('SYN-7：ログアウトで、返信の書きかけ・編集中の文�
     expect(screen.queryByDisplayValue('ログアウトで消える直し')).not.toBeInTheDocument()
   })
 
-  it('「書いていた文がありました」の知らせの枠（返信の文つき）も、ログアウトで消える。ログインし直しても出ない', async () => {
+  it('「書きかけがありました」の知らせの枠（返信の文つき）も、ログアウトで消える。ログインし直しても出ない', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: trange(1, 3) })
     await openThread(user, mainRowWith('本文2'))

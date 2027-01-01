@@ -9,14 +9,6 @@ export function useUploadSlot(userId: number, slot: string): SlotState {
   return useSyncExternalStore(subscribeUploads, () => readSlot(userId, slot))
 }
 
-// 入れ物の、送れる添付があるか・終わっていない見本があるか。
-export function slotSummary(state: SlotState): { done: number; unfinished: boolean } {
-  return {
-    done: state.items.filter((i) => i.status === 'done').length,
-    unfinished: state.items.some((i) => i.status !== 'done'),
-  }
-}
-
 // 落とした・貼りつけたデータの中から、ファイルだけを取り出す。
 export function filesOf(list: FileList | null): File[] {
   return list === null ? [] : Array.from(list)

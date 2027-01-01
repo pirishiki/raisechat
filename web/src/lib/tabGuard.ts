@@ -73,6 +73,7 @@ export function resetTabGuard(): void {
   loggingOutUser = null
   logoutWaiters = []
   unsaved.clear()
+  clearedAt.clear()
 }
 
 // ---- ログアウトした回数と、書いたときの回数（Q-69・Q-73）----
@@ -94,6 +95,25 @@ export function logoutCount(userId: number): number {
   } catch {
     return 0
   }
+}
+
+// このタブが、ログアウトの回数がいくつの時まで片づけたか（人ごと。ページの中だけ）。書くのは tabMemory.ts の consumeLogoutMark。
+// tabMemory.ts に置かないのは、添付・書きかけの部品が下の hasUnknownLogout を読むため（あちらは、その 2 つを読みこんでいる）。
+const clearedAt = new Map<number, number>()
+
+// 回数 count までの片づけを始める時に呼ぶ。前に片づけた時より増えていたら true。
+export function noteLogoutCleared(userId: number, count: number): boolean {
+  if (count <= (clearedAt.get(userId) ?? 0)) {
+    return false
+  }
+  clearedAt.set(userId, count)
+  return true
+}
+
+// ほかのタブでログアウトしたのに、このタブがまだ片づけていない間か。
+// この間に「書いたときの回数」を今の回数に書き直すと、ログアウトより前の物が、片づけで消えずに残る（R21）。
+export function hasUnknownLogout(userId: number): boolean {
+  return logoutCount(userId) > (clearedAt.get(userId) ?? 0)
 }
 
 function writtenKey(userId: number): string {

@@ -314,7 +314,7 @@ describe('L-100 で直した', () => {
     expect(leftoverText(1, 7)).toBe('')
   })
 
-  it('スレッドを開いたまま、自分の返信も親も消えた：「書いていた文がありました」に移さない：/R2', async () => {
+  it('スレッドを開いたまま、自分の返信も親も消えた：「書きかけがありました」に移さない：/R2', async () => {
     const s = await reach('S2', 't')
     s.w.deleteExt(1001)
     s.remove()
@@ -324,7 +324,7 @@ describe('L-100 で直した', () => {
     expect(screen.queryByText(/送れませんでした/)).toBeNull()
   })
 
-  it('スレッドを閉じてから、自分の返信も親も消えた：「書いていた文がありました」に移さない：/R3', async () => {
+  it('スレッドを閉じてから、自分の返信も親も消えた：「書きかけがありました」に移さない：/R3', async () => {
     const s = await reach('S2', 't')
     await s.user.click(closeButton())
     await settle()

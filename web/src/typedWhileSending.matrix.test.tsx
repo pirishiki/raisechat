@@ -279,7 +279,7 @@ describe('入力欄がない画面（K14）', () => {
     expect(thinButtons()).toEqual([RESEND, COPY, CANCEL])
     expect(thinReasons()).toEqual([NOT_JOINED_MESSAGE])
     // 送れなかった文は、参加しても入力欄に戻らないので、「戻ります」とは書かない。
-    expect(document.querySelector('.join-box')?.textContent).not.toContain('参加すると入力欄に戻ります。')
+    expect(document.querySelector('.join-box')?.textContent).not.toContain('参加すると元の欄に戻ります。')
     await click(thinButton(COPY))
     expect(copied).toEqual([SENT])
     expect(box('本文をコピーしました。')).not.toBeNull()

@@ -30,7 +30,7 @@ const UNREACHABLE = 'サーバーに届きません。通信を確かめて、�
 const NOT_MEMBER = 'この人は、もうワークスペースにいません。'
 const NO_ONE_TO_GIVE = '譲れる人はいません。'
 const NOT_OWNER_ANY_MORE = 'オーナーではなくなったため、この画面は使えません。'
-const LEFT_DRAFT_HEADING = '書きかけの文がありました。もう送れないため、要るときは、コピーしてください。'
+const LEFT_DRAFT_HEADING = '書きかけがありました。もう送れないため、文が要るときは、コピーしてください。'
 const OWNER_CANNOT_LEAVE_ROW = 'オーナーをしているため、やめられません。先に、ワークスペースの設定でオーナーを譲ってください。'
 const OWNER_CANNOT_LEAVE_API = 'オーナーはやめられません。先にオーナーを譲ってください。'
 const NO_WORKSPACES = '入っているワークスペースはありません。'
@@ -809,7 +809,7 @@ describe('S-05 退出の画面の書きかけ（Q-81・場面 15）', () => {
 
 describe('S-05 もう入っていないワークスペースの書きかけ（Q-88・場面 16・17）', () => {
   const DRAFT = 'もう送れない書きかけ'
-  const FRAME_TAIL = 'には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。'
+  const FRAME_TAIL = 'には、もう入っていないため、書きかけを送れません。文が要るときは、コピーしてください。'
 
   // 前に、ワークスペース A（開発チーム）を開いて、A の名前を画面に見せておく。
   async function seeWorkspaceA(w: World) {
@@ -1149,7 +1149,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
 
 describe('レビューの直し：書きかけを、入り直したワークスペースで捨てない（Q-88・Q-81）', () => {
   const DRAFT = 'まだ使う書きかけ'
-  const FRAME = '「開発チーム」には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。'
+  const FRAME = '「開発チーム」には、もう入っていないため、書きかけを送れません。文が要るときは、コピーしてください。'
 
   // ワークスペース A（開発チーム）の名前を見せてから、A の書きかけを残し、B（デザイン）を開いて Q-88 の枠を出す。
   async function frameShown(w: World, over: Handlers = {}) {

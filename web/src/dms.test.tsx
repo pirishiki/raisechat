@@ -68,9 +68,9 @@ const NO_PEOPLE = 'DM を送れる人はいません。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const PARTNER_GONE_BOX = 'この人はワークスペースにいません'
 const PARTNER_GONE_SEND = 'この人はワークスペースにいません。送れませんでした。'
-const DRAFT_NOTE = '書きかけの文は、この人がワークスペースに戻ると入力欄に戻ります。'
-const LEFT_DRAFT_HEADING = '書きかけの文がありました。もう送れないため、要るときは、コピーしてください。'
-const FRAME_TAIL = 'には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。'
+const DRAFT_NOTE = '書きかけは、この人がワークスペースに戻ると入力欄に戻ります。'
+const LEFT_DRAFT_HEADING = '書きかけがありました。もう送れないため、文が要るときは、コピーしてください。'
+const FRAME_TAIL = 'には、もう入っていないため、書きかけを送れません。文が要るときは、コピーしてください。'
 
 // ---- 人・ワークスペース ----
 
@@ -1026,7 +1026,7 @@ describe('相手がいない DM（F-12・Q-128・Q-131・画面設計書「DM �
     expect(screen.queryByRole('textbox', { name: '書きかけの文' })).not.toBeInTheDocument()
   })
 
-  it('G2 書きかけがあれば、「書きかけの文は、この人がワークスペースに戻ると入力欄に戻ります。」と、書き換えられない「書きかけの文」を出す', async () => {
+  it('G2 書きかけがあれば、「書きかけは、この人がワークスペースに戻ると入力欄に戻ります。」と、書き換えられない「書きかけの文」を出す', async () => {
     writeMessageDraft(1, 20, { body: DRAFT, pending: null })
     const w = makeWorld({ dms: [dm(20, jiroP, false)] })
     await open(w, '/w/3/c/20')

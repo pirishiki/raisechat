@@ -107,7 +107,7 @@ async function draftThenClose(user: User, text: string, textOfParent = '本文2'
   await leaveFocus(user)
 }
 
-// 会話の列の上の知らせの枠（「このメッセージは削除されました。書いていた文がありました。…」）が、その文つきで出ている。
+// 会話の列の上の知らせの枠（「このメッセージは削除されました。書きかけがありました。…」）が、その文つきで出ている。
 async function expectNoticeWith(text: string) {
   expect(await screen.findByText(T.DELETED_NOTICE)).toBeInTheDocument()
   await waitFor(() => expect(readonlyBoxWith(text)).toBeDefined())

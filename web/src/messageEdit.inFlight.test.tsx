@@ -28,7 +28,7 @@ const GET_URL = 'GET /api/workspaces/3/conversations/7/messages/20'
 const AT = '/w/3/c/7?at=20'
 const MINE = '自分の直し'
 const EDIT_BOX = 'メッセージを編集'
-const LOST = 'このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。'
+const LOST = 'このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。'
 const CONFLICT = 'ほかの画面で、この文に直されています。このまま保存すると、置き換わります。'
 const AWAY = /のメッセージを編集できませんでした。/
 const SAVING = '保存しています…'

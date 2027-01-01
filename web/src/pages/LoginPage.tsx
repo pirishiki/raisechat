@@ -5,6 +5,7 @@ import { OnceLink } from '../components/OnceLink.tsx'
 import { login } from '../api/auth.ts'
 import type { ApiError } from '../api/client.ts'
 import { useAuth } from '../auth/context.ts'
+import { ExpiredPickNotice } from '../components/ExpiredPickNotice.tsx'
 import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
@@ -152,6 +153,8 @@ export function LoginPage() {
       ) : (
         hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>
       )}
+
+      <ExpiredPickNotice />
 
       {error !== null && (
         <p role="alert" className="alert-box">

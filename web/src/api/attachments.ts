@@ -178,7 +178,7 @@ export async function probeAttachment(id: number): Promise<void> {
 // そのときブラウザは返事を読めず「届かない」になるので、同じ宛先へ、中身が空の送信をして理由を聞く。
 // 空の送信は、断りの順（ログイン → 会話に書けるか → 送っていない数 → 中身）のとおりに答えが返り、行は作られない。
 //   - ログインしていない・人が変わった：errorFromResponse が、画面全体に知らせる（ログインの画面・確かめ直し）
-//   - 会話に書けない・30 個：その断りを返す（呼んだ側が、見本を外して理由を出す）
+//   - 会話に書けない・30 個：その断りを返す（呼んだ側が、見本か断られた行に理由を出す）
 //   - 中身の断り（空なので種類が分からない）・届かない：null（本当に通信のせいだった。「もう一度」のまま）
 export async function probeUpload(userId: number, workspaceId: number, conversationId: number): Promise<ApiError | null> {
   const path = `/api/workspaces/${workspaceId}/conversations/${conversationId}/attachments`

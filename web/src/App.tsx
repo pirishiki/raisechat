@@ -133,7 +133,7 @@ function SignedInShell({ user, children }: { user: User; children: ReactNode }) 
           {/* 線が切れている間だけ出る帯（C-06）。 */}
           <ConnectionBanner />
           {/* 返事を待つ間に画面ごと移ったあとに届いた失敗（画面設計書 4.8「離れたあとの知らせの枠」。Q-338）。 */}
-          <AwayNoticeFrame />
+          <AwayNoticeFrame userId={user.id} />
           {/* 本人宛てのメンション・DM のブラウザの通知（F-42）。画面には何も出さない。 */}
           <BrowserNotifier userId={user.id} />
           <div className="signed-in-body">{children}</div>

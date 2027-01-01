@@ -11,11 +11,11 @@
 // どれも sessionStorage（このタブだけ）。読めない・書けないときは、覚えていないものとして扱う
 // （閉じた印と「作る」の書きかけは、書けなくても、ページの中に控えがある。tabStore.ts）。
 
-import { useLayoutEffect } from 'react'
-import { subscribeUploads } from './attachmentUploads.ts'
-import { KNOWN_CHANNELS_PREFIX, leftoverFileNames, leftoverText, readKnownChannels, type KnownChannel } from './channelNotices.ts'
+import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { subscribeUploads, type LeftFiles } from './attachmentUploads.ts'
+import { KNOWN_CHANNELS_PREFIX, leftoverFiles, leftoverText, readKnownChannels, type KnownChannel } from './channelNotices.ts'
 import { closeWorkspaceGone, openWorkspaceGone } from './goneWorkspaces.ts'
-import { DRAFTS_CHANGED_EVENT } from './messageDrafts.ts'
+import { DRAFTS_CHANGED_EVENT, readDraftTable } from './messageDrafts.ts'
 import { CHANNEL_DRAFT_PREFIX, channelDraftText, readChannelDraft } from './newChannelDraft.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 import { readTab, removeTab, subscribeTab, tabNames, useTabValue, writeTab } from './tabStore.ts'
@@ -28,8 +28,8 @@ export type Leftover = {
   dm: boolean
   // 残っている文（送れたと分かっていない文と、入力欄の書きかけ）。
   text: string
-  // 付けていた添付の名前（F-16「もう送れない書きかけの添付」）。
-  fileNames: string[]
+  // 付けていた添付の名前と、断られた理由（F-16「もう送れない書きかけの添付」）。
+  files: LeftFiles
 }
 
 // そのワークスペースに残っている物の全部。channelText は「チャンネルを作る」に入れてあった文（なければ空の文字）。
@@ -157,6 +157,17 @@ export function subscribeLeftovers(listener: () => void): () => void {
   }
 }
 
+// 残っている物を読んで、変わるたびに描き直す（R1）。入力欄のない所は、どこもこれで読み、写しを持たない：
+// 開いたあとに届いた添付の断り・足されたファイル・消えた薄いメッセージも、開いたままの画面に出る。
+// read は、覚えと入れ物の今の中身を返す関数。毎回新しい物を作って返すので、文字にして比べ、同じなら描き直さない。
+export function useLeftover<T>(read: () => T): T {
+  const text = useSyncExternalStore(
+    subscribeLeftovers,
+    useCallback(() => JSON.stringify(read()), [read]),
+  )
+  return useMemo(() => JSON.parse(text) as T, [text])
+}
+
 // このタブに、残りがあるかもしれないワークスペースの番号（覚え書きの名前から拾う）。
 // 「見たことのあるチャンネル」がなくても、「チャンネルを作る」の書きかけがあれば拾う（T12）。
 export function workspacesInTab(userId: number): number[] {
@@ -188,12 +199,13 @@ export function collectLeftovers(
     known.set(id, channel)
   }
   const list: Leftover[] = []
+  const table = readDraftTable(userId)
   for (const [conversationId, channel] of known) {
-    const text = leftoverText(userId, conversationId)
-    const fileNames = leftoverFileNames(userId, conversationId)
+    const text = leftoverText(userId, conversationId, table)
+    const files = leftoverFiles(userId, conversationId, table)
     // 添付だけの書きかけも出す（F-16）。
-    if (text !== '' || fileNames.length > 0) {
-      list.push({ conversationId, name: channel.name, dm: channel.dm === true, text, fileNames })
+    if (text !== '' || files.names.length > 0) {
+      list.push({ conversationId, name: channel.name, dm: channel.dm === true, text, files })
     }
   }
   // チャンネルを先に、DM をあとに並べる。それぞれの中は、名前の順。

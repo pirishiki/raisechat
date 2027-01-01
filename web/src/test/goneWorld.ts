@@ -310,7 +310,7 @@ export async function attach(done = true, scope: HTMLElement = threadColumn()) {
 
 // ---- 画面に出ているもの ----
 
-// 「このメッセージは削除されました。書いていた文がありました。…」の枠（文と、添付の名前）。
+// 「このメッセージは削除されました。書きかけがありました。…」の枠（文と、添付の名前）。
 export const lost = () =>
   screen.queryAllByText(T.DELETED_NOTICE).map((p) => {
     const box = p.closest('.channel-notice') as HTMLElement

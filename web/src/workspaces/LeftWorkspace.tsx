@@ -1,8 +1,8 @@
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useLayoutEffect, useRef } from 'react'
 import { OnceLink } from '../components/OnceLink.tsx'
 import type { KnownChannel } from '../lib/channelNotices.ts'
-import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
-import { closeLeftovers, collectLeftovers, hasLeftovers, subscribeLeftovers, workspaceLabel, type Leftover, type Leftovers } from '../lib/leftDrafts.ts'
+import { LeftoverItems } from '../components/LeftoverFiles.tsx'
+import { closeLeftovers, collectLeftovers, hasLeftovers, useLeftover, workspaceLabel, type Leftover, type Leftovers } from '../lib/leftDrafts.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { useWorkspaces } from './context.ts'
 
@@ -12,20 +12,6 @@ import { useWorkspaces } from './context.ts'
 // 書きかけの名前の所。チャンネルは「#〇〇」、DM は「〇〇さんとの DM」（F-12）。
 function leftoverLabel(l: Leftover): string {
   return l.dm ? `${l.name}さんとの DM` : `#${l.name}`
-}
-
-// 選んでコピーできる、書き換えられない入力。押すと全部を選ぶ（コピーしやすいように）。
-function CopyText({ label, hintId, text }: { label: string; hintId: string; text: string }) {
-  return (
-    <textarea
-      readOnly
-      aria-label={label}
-      aria-describedby={hintId}
-      rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-      value={text}
-      onFocus={(e) => e.currentTarget.select()}
-    />
-  )
 }
 
 // 残っている書きかけの全部（会話ごとの分と「チャンネルを作る」の分）と「閉じる」。
@@ -56,8 +42,12 @@ function LeftoverFields({
           {talks.map((l) => (
             <div key={l.conversationId} className="leftover-item">
               <p className="leftover-name">{leftoverLabel(l)}</p>
-              {l.text !== '' && <CopyText label={`${leftoverLabel(l)} の書きかけの文`} hintId={hintId} text={l.text} />}
-              <LeftoverFiles names={l.fileNames} />
+              <LeftoverItems
+                texts={l.text === '' ? [] : [{ label: `${leftoverLabel(l)} の書きかけの文`, body: l.text }]}
+                files={l.files}
+                hintId={hintId}
+                selectAll
+              />
             </div>
           ))}
         </div>
@@ -66,7 +56,7 @@ function LeftoverFields({
         // 設定の画面の A-02 と同じ文と形（Q-311）。
         <div className="leftover">
           <p id={channelId}>「チャンネルを作る」に入れてあった文です。要るときは、コピーしてください。</p>
-          <CopyText label="チャンネルを作るの書きかけ" hintId={channelId} text={channelText} />
+          <LeftoverItems texts={[{ label: 'チャンネルを作るの書きかけ', body: channelText }]} hintId={channelId} selectAll />
         </div>
       )}
       {/* 消さずに隠すだけなので、サーバーに確かめない（T11）。隠れたあとのフォーカスは useLeftovers が見る。 */}
@@ -80,22 +70,21 @@ function LeftoverFields({
 // 残っている書きかけ。写しを持たず、いつも今の覚えと「閉じた印」から出す（T12・Z11）。
 // visible が false の間は、残っていても「出していない」と数える（左の一覧にまた出たワークスペースの知らせ）。
 function useLeftovers(userId: number, workspaceId: number, visible: boolean, extra?: ReadonlyMap<number, KnownChannel>): Leftovers | null {
-  // 中身が同じなら描き直さないように、文字にして比べる。
   const read = useCallback(() => {
     const now = visible ? collectLeftovers(userId, workspaceId, extra) : null
-    return now !== null && hasLeftovers(now) ? JSON.stringify(now) : null
+    return now !== null && hasLeftovers(now) ? now : null
   }, [userId, workspaceId, visible, extra])
-  const text = useSyncExternalStore(subscribeLeftovers, read)
+  const leftovers = useLeftover(read)
   // 出ていた欄が消えた（「閉じる」・空になった・一覧にまた出た）：書き直したあとに見て、行き場がなくなっていた時だけ、見出しへ移す。
   // 理由では分けない。入力欄などほかの所にいる人は、動かさない（T16 の①②・Z7）。
   const shownRef = useRef(false)
   useLayoutEffect(() => {
-    if (shownRef.current && text === null && focusIsNowhere()) {
+    if (shownRef.current && leftovers === null && focusIsNowhere()) {
       focusScreenTop()
     }
-    shownRef.current = text !== null
-  }, [text])
-  return useMemo(() => (text === null ? null : (JSON.parse(text) as Leftovers)), [text])
+    shownRef.current = leftovers !== null
+  }, [leftovers])
+  return leftovers
 }
 
 // 退出の画面。一覧の列と会話の列の代わりに出す（ワークスペースの列は、外側が出したままにする）。
@@ -164,7 +153,7 @@ export function LeftWorkspaceView({
               workspaceId={workspaceId}
               id="left-ws"
               leftovers={leftovers}
-              hint={leftovers.talks.length === 0 ? null : '書きかけの文がありました。もう送れないため、要るときは、コピーしてください。'}
+              hint={leftovers.talks.length === 0 ? null : '書きかけがありました。もう送れないため、文が要るときは、コピーしてください。'}
             />
           </div>
         )}
@@ -188,7 +177,7 @@ export function LeftDraftsNotice({ userId, workspaceId, name, visible }: { userI
         workspaceId={workspaceId}
         id="left-drafts"
         leftovers={leftovers}
-        hint={`${workspaceLabel(name)}には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。`}
+        hint={`${workspaceLabel(name)}には、もう入っていないため、書きかけを送れません。文が要るときは、コピーしてください。`}
       />
     </div>
   )
