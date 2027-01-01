@@ -1,9 +1,9 @@
 import { act, fireEvent } from '@testing-library/react'
-import { afterAll, describe, expect, it, vi } from 'vitest'
-import { composeSlot, editSlot, readSlot } from './lib/attachmentUploads.ts'
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { composeSlot, editSlot, readSlot, subscribeUploads } from './lib/attachmentUploads.ts'
 import { readMessageDraft, type DraftPlace } from './lib/messageDrafts.ts'
 import { consumeLogoutMark } from './lib/tabMemory.ts'
-import { hasUnknownLogout, resetTabGuard } from './lib/tabGuard.ts'
+import { hasUnknownLogout, logoutCount, resetTabGuard } from './lib/tabGuard.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeXHR, att, file, fileInput } from './test/attachWorld.tsx'
 import { flush } from './test/heldClock.ts'
@@ -59,9 +59,17 @@ const saw = (k: string) => void ((looked[k] as number) += 1)
 
 const USER = 1
 const THREADS = [2, 3] as const
-const EDITED = [5, 4] as const
-const PLACES: DraftPlace[] = [7, { conversationId: 7, parentId: 2 }, { conversationId: 7, parentId: 3 }, 8]
-const SLOTS = [...PLACES.map((p) => composeSlot(p)), ...EDITED.map((id) => editSlot(7, id))]
+// 乱数は、送って増えたメッセージの返信の欄・編集の欄も開く。番号を決め打ちにすると、そこに打った字と選んだ
+// ファイルを「どこにもない」と数えまちがえるので、出うる番号を全部読む。
+const IDS = Array.from({ length: 25 }, (_, i) => i + 1)
+const CONVS = [7, 8] as const
+const PLACES: DraftPlace[] = CONVS.flatMap((c) => [c, ...IDS.map((parentId) => ({ conversationId: c, parentId }))])
+const SLOTS = [...PLACES.map((p) => composeSlot(p)), ...CONVS.flatMap((c) => IDS.map((id) => editSlot(c, id)))]
+const isEditPlace = (place: string) => / edit:\d+:\d+/.test(place)
+// その置き場が、会話 7 の物か（会話 7 の知らせの「閉じる」で捨てる物だけを数える）。
+const inConv8 = (place: string) => / (edit:)?8[/:（]| 8$|"conversationId":8| 8）/.test(place)
+// 編集の欄の入れ物にある物（見本と「途中だった」）。本人の「キャンセル」「編集をやめる」と、保存できた時に一緒に消える。
+const inEdit = (place: string | undefined, slot: string) => place === `途中だった ${slot}` || (place?.startsWith(`入れ物 ${slot}（`) ?? false)
 const GONE_TEXT = 'このチャンネルに入っていません'
 
 const marksIn = (...texts: string[]) => new Set(texts.join('\n').match(/〔\d+〕/g) ?? [])
@@ -230,7 +238,7 @@ async function run(seed: number) {
     }
     // 数えたあとに選んで入った物は、残る（Q-73）。編集の欄の分は、片づけで編集が消えると出ないので、ここでは見ない。
     for (const name of afterCount) {
-      if (alive.has(name) && !before.kept.get(name)?.[0]?.includes(editSlot(7, 5)) && !before.kept.get(name)?.[0]?.includes(editSlot(7, 4))) {
+      if (alive.has(name) && !isEditPlace(before.kept.get(name)?.[0] ?? '')) {
         expect(stored.includes(`"${name}"`), where(`Q-73 ログアウトのあとに選んだ ${name} が消えた`)).toBe(true)
       }
     }
@@ -252,8 +260,25 @@ async function run(seed: number) {
     afterCount.clear()
     savingNames.clear()
     savingMarks.clear()
-    EDITED.forEach(endEdit)
+    IDS.forEach(endEdit)
   }
+
+  // ログアウトより前に選んだ行が、ログアウトのあとに断られると、行は選んだ時の回数を持ち、次の片づけで消える
+  // （R21 (a)。今の main は、断られた時に名前が消える）。そう消えてよいのは、行に古い回数が付いたのを見た物で、
+  // しかも、テストの側でも「知ったログアウトより前に選んだ」と数えている物だけ。
+  const oldRows = new Set<string>()
+  onTestFinished(
+    subscribeUploads(() => {
+      for (const slot of SLOTS) {
+        for (const i of readSlot(USER, slot).items) {
+          if (i.n !== undefined && i.n < logoutCount(USER)) {
+            oldRows.add(i.fileName)
+          }
+        }
+      }
+    }),
+  )
+  const oldGone = (name: string) => oldRows.has(name) && (alive.get(name) ?? logouts) < logouts
 
   // 1 つ起きたあとの確かめ。mayGo は、この出来事で本人が消してよい名前と字。
   function check(mayGo: Set<string>) {
@@ -273,7 +298,7 @@ async function run(seed: number) {
         continue
       }
       const sending = name.startsWith('f') && inFlight.has(idOf.get(name) ?? -1)
-      if (mayGo.has(name)) {
+      if (mayGo.has(name) || oldGone(name)) {
         alive.delete(name)
       } else if (!sending && !savingNames.has(name)) {
         expect.fail(where(`① ${name} がどこにもない`))
@@ -334,14 +359,16 @@ async function run(seed: number) {
   const threadComposer = () => all('.ws-thread .composer:not(.join-box)').find((c) => c.querySelector('textarea') !== null) ?? null
   const editBox = () => q<HTMLTextAreaElement>('.msg-edit textarea:not([readonly])')
   const editRowEl = () => editBox()?.closest<HTMLElement>('li') ?? null
-  const editIdNow = () => {
-    const text = editRowEl()
-    if (text === null) {
+  // 直している行は、覚えの編集で分かる。会話 8 の編集の欄もあるので、欄の字が同じ方の会話を選ぶ。
+  const editNow = () => {
+    const box = editBox()
+    if (box === null) {
       return null
     }
-    // 直している行は、覚えの編集の番号で分かる。
-    return readMessageDraft(USER, 7).edit?.messageId ?? null
+    const found = CONVS.map((conv) => ({ conv, edit: readMessageDraft(USER, conv).edit })).find((e) => e.edit?.body === box.value)
+    return found?.edit ? { conv: found.conv, id: found.edit.messageId } : null
   }
+  const editIdNow = () => editNow()?.id ?? null
 
   async function press(b: HTMLElement) {
     act(() => void fireEvent.click(b))
@@ -407,7 +434,8 @@ async function run(seed: number) {
         if (counted) {
           afterCount.add(name)
         }
-        alive.set(name, logouts)
+        // まだ知らないログアウトのあとに選んだ物は、そのログアウトより後の物。
+        alive.set(name, logouts + (counted ? 1 : 0))
         saw('窓の答えで入れた')
       } else if (!(counted && detached)) {
         // 作り直し中に知らないログアウトがある時（R21 (b)）のほかは、黙って消えない。
@@ -463,7 +491,7 @@ async function run(seed: number) {
   const conv7 = (now: Where) => {
     const set = new Set<string>()
     for (const [name, places] of now.kept) {
-      if (!places[0]?.includes('8')) {
+      if (!inConv8(places[0] ?? '')) {
         set.add(name)
       }
     }
@@ -519,7 +547,7 @@ async function run(seed: number) {
             endEdit(f.editId as number)
             taken.forEach((n) => gone.add(n))
             savedMarks.forEach((m) => gone.add(m))
-            before.kept.forEach((places, name) => places[0]?.startsWith(`入れ物 ${editSlot(7, f.editId as number)}`) && gone.add(name))
+            before.kept.forEach((places, name) => inEdit(places[0], editSlot(7, f.editId as number)) && gone.add(name))
             before.marks.forEach((m) => gone.add(m))
             log.push('保存できた')
           } else {
@@ -565,7 +593,7 @@ async function run(seed: number) {
     const er = editRowEl()
     const eid = editIdNow()
     if (er !== null && eid !== null) {
-      boxes.push(['編集', er, editSlot(7, eid), eid])
+      boxes.push(['編集', er, editSlot((editNow() as { conv: number }).conv, eid), eid])
     }
     for (const [label] of boxes) {
       if (label !== '本流') {
@@ -618,7 +646,7 @@ async function run(seed: number) {
           add('キャンセル', windows.some((w) => w.editId !== null) ? 10 : 2, async () => {
             const before = look()
             const gone = new Set<string>(marksIn(box.value))
-            before.kept.forEach((places, name) => places[0]?.startsWith(`入れ物 ${slot}`) && gone.add(name))
+            before.kept.forEach((places, name) => inEdit(places[0], slot) && gone.add(name))
             await press(cancel)
             await later(300)
             endEdit(editId as number)
@@ -676,11 +704,17 @@ async function run(seed: number) {
           const pending = b.closest('.msg-pending') as HTMLElement
           const gone = new Set<string>()
           if (label === '取り消す') {
-            const p = pending.closest('.ws-thread') === null ? [7] : THREADS.map((id) => ({ conversationId: 7, parentId: id }))
-            for (const place of p as DraftPlace[]) {
-              const d = readMessageDraft(USER, place)
-              ;(d.pending?.attachments ?? []).forEach((a) => gone.add(a.fileName))
-              marksIn(d.pending?.body ?? '').forEach((m) => gone.add(m))
+            // 会話 8 の画面でも押せるので、押した行に出ている字（字がなければ名前の全部）で、置き場を選ぶ。
+            for (const place of PLACES) {
+              const p = readMessageDraft(USER, place).pending
+              if (p === undefined || p === null) {
+                continue
+              }
+              const shown = pending.innerHTML
+              if (p.body !== '' ? shown.includes(p.body) : (p.attachments ?? []).every((a) => shown.includes(a.fileName))) {
+                ;(p.attachments ?? []).forEach((a) => gone.add(a.fileName))
+                marksIn(p.body).forEach((m) => gone.add(m))
+              }
             }
           }
           await press(b)
@@ -696,7 +730,7 @@ async function run(seed: number) {
         const before = look()
         const gone = new Set<string>(marksIn(readMessageDraft(USER, 7).edit?.body ?? ''))
         if (id !== undefined) {
-          before.kept.forEach((places, name) => places[0]?.startsWith(`入れ物 ${editSlot(7, id)}`) && gone.add(name))
+          before.kept.forEach((places, name) => inEdit(places[0], editSlot(7, id)) && gone.add(name))
         }
         await press(b)
         await later(300)
@@ -824,10 +858,13 @@ async function run(seed: number) {
       if (!msgDeleted(id) && !deleted && x.s.access === 'in') {
         // 返信の列・編集の欄を開いている時は、消える形（行き場の記録）が出やすいようにする。
         add(`ほかの人が ${id} を消す`, (id === 2 ? readSlot(USER, composeSlot({ conversationId: 7, parentId: 2 })).items.length > 0 : editIdNow() === 5) ? 6 : 0.4, async () => {
+          // 送って届いた字は、ほかの人がそのメッセージを消せば、なくなる（Q-687）。
+          const sent = marksIn(x.w.find(id)?.body ?? '')
           x.w.deleteExt(id)
           parentDeleted.add(id)
           await notify()
           log.push(`ほかの人が ${id} を消す`)
+          return sent
         })
       }
     }
@@ -956,10 +993,12 @@ async function run(seed: number) {
     await goTo('/w/3/c/7')
     await later(900)
     collect()
-    for (const id of THREADS) {
+    // 返信の欄に物が残っているスレッドは、全部開いて見る（送って増えたメッセージのスレッドもある）。
+    const parents = [...look().kept.values()].flatMap((p) => /(?:入れ物|途中だった) 7\/(\d+)|"conversationId":7,"parentId":(\d+)/.exec(p[0] ?? '')?.slice(1).filter(Boolean).map(Number) ?? [])
+    for (const id of new Set([...THREADS, ...parents])) {
       await goTo(`/w/3/c/7?thread=${id}`)
       await later(900)
-      const b = [...document.querySelectorAll<HTMLElement>('ol[aria-label="メッセージの一覧"] > li')].find((li) => (li.textContent ?? '').includes(`本文${id}`))
+      const b = [...document.querySelectorAll<HTMLElement>('ol[aria-label="メッセージの一覧"] > li')].find((li) => (x.w.find(id)?.body ?? '') !== '' && (li.textContent ?? '').includes(x.w.find(id)?.body ?? ''))
       const reply = b === undefined ? undefined : [...b.querySelectorAll<HTMLElement>('button')].find((e) => /返信/.test(e.getAttribute('aria-label') ?? e.textContent ?? ''))
       if (reply !== undefined && document.querySelector('.ws-thread') === null) {
         await press(reply)
@@ -978,7 +1017,7 @@ async function run(seed: number) {
       const lostSight = missing.filter((n) => {
         const place = at.kept.get(n)?.[0] ?? ''
         // 編集の欄は、その編集が続いている時だけ開く。別のメッセージの編集に替わった入れ物は、次に編集した時に出る。
-        return !place.includes(editSlot(7, 5)) && !place.includes(editSlot(7, 4))
+        return !isEditPlace(place)
       })
       expect(lostSight, where(`② 画面のどこにも出ない：${lostSight.map((n) => `${n}（${at.kept.get(n)?.join()}）`).join('、')}`)).toEqual([])
       if (found.size > 0) {
