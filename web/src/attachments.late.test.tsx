@@ -145,17 +145,18 @@ it('[L5] 届かなかったあと、聞き直しで「ログインしていな�
   expect(aw.probes.length).toBe(1)
 })
 
-it('[L6] 届かなかったあと、聞き直しで「このチャンネルに入っていません」なら、見本を残して、その理由と「もう一度」を出す（L-11 の R5。前は見本を外した）', async () => {
+it('[L6] 届かなかったあと、聞き直しで「このチャンネルは削除されました」なら、見本を残して、その理由と「もう一度」を出す（L-11 の R5。前は見本を外した）', async () => {
   const aw = await open()
   const me = aw.w.me?.id ?? 0
-  aw.onProbe = () => json(403, { code: 'not_joined', message: 'このチャンネルに入っていません' })
+  // 410 で確かめる：403（入っていません）は、断りのあとすぐ読み直した一覧で「参加している」と分かり、理由が替わる（leftover.reason の /E24/S1）。
+  aw.onProbe = () => json(410, { code: 'channel_deleted', message: 'このチャンネルは削除されました' })
   selectFiles([file('big.png', 'image/png', 9 * 1_048_576)])
   await waitUploads(1)
 
   ;(aw.xhrs()[0] as FakeXHR).networkError()
 
-  expect(await screen.findByText('このチャンネルに入っていません')).toBeInTheDocument()
-  expect(queryPreview('big.png')).toHaveTextContent('このチャンネルに入っていません')
+  expect(await screen.findByText('このチャンネルは削除されました')).toBeInTheDocument()
+  expect(queryPreview('big.png')).toHaveTextContent('このチャンネルは削除されました')
   expect(screen.getByRole('button', { name: 'big.png をもう一度アップロード' })).toBeInTheDocument()
   // 聞き直しにも、選んだ人の番号を付ける（C-11）。
   expect(aw.probes[0]?.user).toBe(String(me))

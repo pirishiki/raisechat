@@ -12,6 +12,7 @@ import { expectedUser } from '../api/client.ts'
 import {
   addFiles,
   dismissInterrupted,
+  hasRefusalReason,
   reasonHasName,
   removeUpload,
   retryUpload,
@@ -164,19 +165,21 @@ function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLTextAreaE
   focusNoScroll(fieldRef.current)
 }
 
-// 見本 1 つ。
+// 見本 1 つ。loud は、失敗の文を読み上げるか（「もう書けない」と断られた時だけ。AttachmentPreviews）。
 function Preview({
   userId,
   slot,
   item,
   fieldRef,
   locked,
+  loud,
 }: {
   userId: number
   slot: string
   item: UploadItem
   fieldRef: RefObject<HTMLTextAreaElement | null>
   locked: boolean
+  loud: boolean
 }) {
   const percent = Math.round(item.progress * 100)
   const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
@@ -222,7 +225,9 @@ function Preview({
       {item.status === 'waiting' && <p className="attach-note">待っています</p>}
       {item.status === 'failed' && (
         <>
-          <p className="attach-error">{item.error}</p>
+          <p className="attach-error" role={loud ? 'alert' : undefined}>
+            {item.error}
+          </p>
           <button
             type="button"
             className="secondary attach-retry"
@@ -350,12 +355,15 @@ export function AttachmentPreviews({
 }) {
   // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
   // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
+  // 「もう書けない」と断られた見本も一緒に数える。「もう一度」でまた断られたら、また読む（なくなった行は、覚えから外す）。
   const refused = state.items.filter((i) => i.status === 'refused')
-  const [heard, setHeard] = useState(() => ({ slot, ids: refused.map((i) => i.localId), fresh: [] as string[] }))
-  const fresh = refused.map((i) => i.localId).filter((id) => !heard.ids.includes(id))
-  if (heard.slot !== slot || fresh.length > 0) {
-    setHeard({ slot, ids: refused.map((i) => i.localId), fresh: heard.slot === slot ? fresh : [] })
+  const toldIds = state.items.filter(hasRefusalReason).map((i) => i.localId)
+  const [heard, setHeard] = useState(() => ({ slot, ids: toldIds, fresh: [] as string[] }))
+  const fresh = toldIds.filter((id) => !heard.ids.includes(id))
+  if (heard.slot !== slot || fresh.length > 0 || heard.ids.some((id) => !toldIds.includes(id))) {
+    setHeard({ slot, ids: toldIds, fresh: heard.slot !== slot ? [] : fresh.length > 0 ? fresh : heard.fresh })
   }
+  const loud = (item: UploadItem) => heard.fresh.length === 1 && heard.fresh[0] === item.localId && hasRefusalReason(item)
   if (state.items.length + kept.length === 0) {
     return null
   }
@@ -369,7 +377,7 @@ export function AttachmentPreviews({
           {state.items
             .filter((i) => i.status !== 'refused')
             .map((item) => (
-              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} />
+              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} loud={loud(item)} />
             ))}
         </ul>
       )}
@@ -383,12 +391,12 @@ export function AttachmentPreviews({
               item={item}
               fieldRef={fieldRef}
               locked={locked}
-              loud={heard.fresh.length === 1 && heard.fresh[0] === item.localId}
+              loud={loud(item)}
             />
           ))}
         </ul>
       )}
-      {heard.fresh.length > 1 && heard.fresh.every((id) => refused.some((i) => i.localId === id)) && (
+      {heard.fresh.length > 1 && heard.fresh.every((id) => toldIds.includes(id)) && (
         <p key={heard.fresh[0]} className="visually-hidden" role="alert">
           添付できなかったファイルが {heard.fresh.length} 個あります。
         </p>

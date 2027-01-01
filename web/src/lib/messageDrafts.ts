@@ -19,14 +19,16 @@ import {
   discardConversationSlots,
   editSlot,
   hasUnsavedAttachments,
+  heldUploadReasons,
   storeUnsavedAttachments,
   subscribeUploads,
   takeSlotFiles,
   threadParentsWithFiles,
+  type FileReason,
 } from './attachmentUploads.ts'
 import { CLIENT_KEY_PATTERN } from './newWorkspaceDraft.ts'
 import { draftsStorageKey as storageKey, storeDrafts } from './pendingFiles.ts'
-import { SENT_THEN_DELETED_MESSAGE } from './sendReasons.ts'
+import { SENT_THEN_DELETED_MESSAGE, uploadCodesOf } from './sendReasons.ts'
 import { hasUnknownLogout, isClosed, logoutCount } from './tabGuard.ts'
 
 // 「断られた」の印（断りの返事が来た時だけ、薄いメッセージに付ける）。
@@ -110,8 +112,9 @@ export function rebaseKept(edit: EditDraft, latest: Attachment[]): EditDraft {
 // 行き場のなくなった編集の文。
 // fileNames は、一緒に付けていた添付の名前（知らせに出す。F-16「もう送れない書きかけの添付」）。
 // attachmentIds は、そのうちサーバーに置けた添付の番号（「閉じる」でサーバーから消す。Q-189）。
+// reasons は、断られた添付の理由（名前の下に出す。当てはまらなくなったら、理由だけを消す。R13・Q-1022・Q-1025）。
 // 添付だけで文がないときは、body は空。
-export type LostEdit = { messageId: number; body: string; fileNames?: string[]; attachmentIds?: number[] }
+export type LostEdit = { messageId: number; body: string; fileNames?: string[]; attachmentIds?: number[]; reasons?: FileReason[] }
 
 // 何も覚えていないときに、読む側へ返す形。
 const NONE: MessageDraft = { body: '', pending: null }
@@ -204,6 +207,14 @@ function toLostEdits(v: unknown): LostEdit[] {
       ? item.fileNames.filter((n): n is string => typeof n === 'string' && n !== '')
       : []
     const attachmentIds = Array.isArray(item.attachmentIds) ? item.attachmentIds.filter(isPositiveInt) : []
+    // 理由の欄がない（前の版が覚えた）・形が違うときは、理由なしで読む。
+    const reasons = Array.isArray(item.reasons)
+      ? item.reasons.flatMap((r: unknown) =>
+          isRecord(r) && typeof r.name === 'string' && typeof r.code === 'string' && typeof r.reason === 'string' && r.reason !== ''
+            ? [{ name: r.name, code: r.code, reason: r.reason }]
+            : [],
+        )
+      : []
     // 文も添付もないものは、出すものがないので外す。
     if (item.body === '' && fileNames.length === 0) {
       return []
@@ -214,6 +225,7 @@ function toLostEdits(v: unknown): LostEdit[] {
         body: item.body,
         ...(fileNames.length > 0 ? { fileNames } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(reasons.length > 0 ? { reasons } : {}),
       },
     ]
   })
@@ -475,20 +487,41 @@ export function unmarkRefused(userId: number, place: DraftPlace, clientKey: stri
   return writeMessageDraft(userId, place, { ...draft, pending })
 }
 
-// reasons のどれかの理由を覚えているか（薄いメッセージの印・入力欄の理由の、どちらでも）。
-export function hasReason(userId: number, place: DraftPlace, reasons: readonly string[]): boolean {
-  const draft = readMessageDraft(userId, place)
-  return reasons.includes(draft.returnedError ?? '') || reasons.includes(draft.pending?.refused?.reason ?? '')
+// 行き場のなくなった文から、断りの番号が codes の添付の理由を外す（文と名前は残す）。外す物がなければ、同じ物を返す。
+function withoutFileReasons(lost: LostEdit, codes: readonly string[]): LostEdit {
+  const left = lost.reasons?.filter((r) => !codes.includes(r.code)) ?? []
+  if (left.length === (lost.reasons?.length ?? 0)) {
+    return lost
+  }
+  const { reasons: _reasons, ...rest } = lost
+  return left.length > 0 ? { ...rest, reasons: left } : rest
 }
 
-// 当てはまらなくなった理由を、両方から消す（入り直した・相手が戻った・ログインし直した）。
-// 消すのは理由の文だけ。薄いメッセージの印（ボタンの種類）と、書いた文は残す。画面には、覚えが変わった知らせで伝わる。
+// reasons のどれかの理由を覚えているか（薄いメッセージの印・入力欄の理由・行き場のなくなった文の添付の理由の、どれでも）。
+export function hasReason(userId: number, place: DraftPlace, reasons: readonly string[]): boolean {
+  const draft = readMessageDraft(userId, place)
+  const codes = uploadCodesOf(reasons)
+  return (
+    reasons.includes(draft.returnedError ?? '') ||
+    reasons.includes(draft.pending?.refused?.reason ?? '') ||
+    (draft.lostEdits ?? []).some((l) => withoutFileReasons(l, codes) !== l)
+  )
+}
+
+// 当てはまらなくなった理由を、その場所の覚えから消す（入り直した・相手が戻った・ログインし直した）。
+// 消すのは、薄いメッセージの印・入力欄の理由・行き場のなくなった文の添付の理由の、理由の文だけ。
+// 薄いメッセージの印（ボタンの種類）・書いた文・添付の名前は残す。画面には、覚えが変わった知らせで伝わる。
 export function forgetReasons(userId: number, place: DraftPlace, reasons: readonly string[]): void {
-  if (!hasReason(userId, place, reasons)) {
-    return
-  }
   const draft = readMessageDraft(userId, place)
   const { pending } = draft
+  const lost = draft.lostEdits ?? []
+  // 添付の理由は、このタブの知らないログアウトがある間は消さない（消すために書くと、古い文が今書いた物になる。R21 (b)）。
+  const codes = hasUnknownLogout(userId) ? [] : uploadCodesOf(reasons)
+  const nextLost = lost.map((l) => withoutFileReasons(l, codes))
+  const lostChanged = nextLost.some((l, i) => l !== lost[i])
+  if (!reasons.includes(draft.returnedError ?? '') && !reasons.includes(pending?.refused?.reason ?? '') && !lostChanged) {
+    return
+  }
   let next = pending
   if (pending?.refused !== undefined && reasons.includes(pending.refused.reason ?? '')) {
     const { reason: _reason, ...refused } = pending.refused
@@ -498,10 +531,30 @@ export function forgetReasons(userId: number, place: DraftPlace, reasons: readon
     ...draft,
     pending: next,
     returnedError: reasons.includes(draft.returnedError ?? '') ? undefined : draft.returnedError,
+    ...(lostChanged ? { lostEdits: nextLost } : {}),
   })
 }
 
-// その人の、全部の場所から消す。
+// その会話（本流・スレッドの全部・添付の入れ物の全部）に今ある理由を集め、あとで消す関数を返す。
+// サーバーに聞いてから消す時は、聞く前に集める（聞いている間に断られた、新しい理由は消さない）。
+// 添付は、書きかけの場所からたどらず、入れ物の側から集める（添付だけの書きかけは、書きかけの覚えに何も残らないため）。
+export function heldReasons(userId: number, conversationId: number, reasons: readonly string[]): () => void {
+  const places = [conversationId, ...threadPlacesOf(userId, conversationId)].filter((place) => hasReason(userId, place, reasons))
+  const forgetUploads = heldUploadReasons(userId, conversationId, uploadCodesOf(reasons))
+  return () => {
+    for (const place of places) {
+      forgetReasons(userId, place, reasons)
+    }
+    forgetUploads()
+  }
+}
+
+// その会話に今ある理由を、すぐ消す。
+export function forgetConversationReasons(userId: number, conversationId: number, reasons: readonly string[]): void {
+  heldReasons(userId, conversationId, reasons)()
+}
+
+// その人の、全部の場所から消す（ログインの理由だけに使う。添付の行は、ログインの理由を持たないので回らない）。
 export function forgetReasonsEverywhere(userId: number, reasons: readonly string[]): void {
   for (const key of readAll(userId).keys()) {
     const [conversationId, parentId] = key.split('/').map(Number)
@@ -576,8 +629,8 @@ function removeDraftAttachments(userId: number, draft: MessageDraft): void {
   }
 }
 
-// 添付の名前と番号を、行き場のなくなった文に足す。
-function withFiles(item: LostEdit, files: { names: string[]; ids: number[] }): LostEdit {
+// 添付の名前・番号・断られた理由を、行き場のなくなった文に足す。
+function withFiles(item: LostEdit, files: { names: string[]; ids: number[]; reasons: FileReason[] }): LostEdit {
   if (files.names.length === 0) {
     return item
   }
@@ -585,6 +638,7 @@ function withFiles(item: LostEdit, files: { names: string[]; ids: number[] }): L
     ...item,
     fileNames: [...(item.fileNames ?? []), ...files.names],
     attachmentIds: [...(item.attachmentIds ?? []), ...files.ids],
+    ...(files.reasons.length > 0 ? { reasons: [...(item.reasons ?? []), ...files.reasons] } : {}),
   }
 }
 
@@ -613,10 +667,11 @@ export function moveThreadDraftToLost(
   const pendingIds = new Set(fromPending.map((a) => a.id))
   const fromSlot = takeSlotFiles(userId, composeSlot(place), pendingIds)
   const conversationId = typeof place === 'number' ? place : place.conversationId
-  const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [] }
+  const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [], reasons: [] }
   const files = {
     names: [...fromPending.map((a) => a.fileName), ...fromSlot.names, ...fromEdit.names],
     ids: [...fromPending.map((a) => a.id), ...fromSlot.ids, ...fromEdit.ids],
+    reasons: [...fromSlot.reasons, ...fromEdit.reasons],
   }
   let moved = false
   let filesPlaced = false
@@ -718,6 +773,7 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
 
 // 行き場のなくなった文の、中身の印（メッセージの番号・本文・添付の名前・添付の番号）。見分けるのも、画面の枠の key も、これ 1 つから作る（Q-846）。
 // ただつなげると、本文と名前の境目がわからなくなるので、JSON にする。
+// 断られた理由（reasons）は入れない：理由だけが消えた時に枠が作り直され、押そうとした「閉じる」が替わってしまう（R13）。
 function lostContent(l: LostEdit): string {
   return JSON.stringify([l.messageId, l.body, l.fileNames ?? [], l.attachmentIds ?? []])
 }

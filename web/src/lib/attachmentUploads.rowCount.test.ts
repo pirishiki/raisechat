@@ -6,6 +6,8 @@ import { simulateLogoutWhileAway } from '../test/helpers.tsx'
 import {
   addFiles,
   composeSlot,
+  MSG_TOO_MANY,
+  MSG_UPLOAD_AGAIN,
   readSlot,
   removeUpload,
   resetAttachmentUploadsForTest,
@@ -13,8 +15,10 @@ import {
   retryUpload,
   slotFileNames,
   subscribeRemoved,
+  subscribeUploadGone,
 } from './attachmentUploads.ts'
-import { moveThreadDraftToLost, readMessageDraft, writeDraftBody } from './messageDrafts.ts'
+import { forgetConversationReasons, heldReasons, moveThreadDraftToLost, readMessageDraft, writeDraftBody } from './messageDrafts.ts'
+import { NOT_JOINED_MESSAGE } from './sendReasons.ts'
 import { resetTabGuard } from './tabGuard.ts'
 import { consumeLogoutMark } from './tabMemory.ts'
 
@@ -165,5 +169,71 @@ describe('(c)(d) 押した操作と、その続き', () => {
     await answer(1, 413, { code: 'attachment_too_large', message: 'x' })
     consumeLogoutMark(USER)
     expect(names()).toEqual([])
+  })
+})
+
+// 段 3：「もう書けない」と断られた行（R5・R13）と、(b) 自動の書き込み。
+describe('(b) 「もう書けない」行の理由と、知らないログアウト', () => {
+  const notJoined = (i: number) => answer(i, 403, { code: 'not_joined', message: 'このチャンネルに入っていません' })
+  const row = (i = 0) => readSlot(USER, SLOT).items[i]
+  const lostReasons = () => (readMessageDraft(USER, PLACE).lostEdits ?? []).flatMap((l) => l.reasons ?? [])
+  const gone = () => {
+    let n = 0
+    const off = subscribeUploadGone(() => (n += 1))
+    return { count: () => n, off }
+  }
+
+  it('断られたら一覧の読み直しを頼む。知らないログアウトがある間は頼まず、理由も替えない', async () => {
+    const g = gone()
+    await pick('a.png')
+    await notJoined(0)
+    expect(g.count()).toBe(1)
+    await pick('b.png')
+    simulateLogoutWhileAway(USER)
+    await notJoined(1)
+    expect(g.count()).toBe(1)
+    forgetConversationReasons(USER, 7, [NOT_JOINED_MESSAGE])
+    expect([row(0)?.error, row(1)?.error]).toEqual(['このチャンネルに入っていません', 'このチャンネルに入っていません'])
+    // 理由を替えていないので、入れ物の回数も変わらず、片づけで全部消える。
+    consumeLogoutMark(USER)
+    expect(names()).toEqual([])
+    g.off()
+  })
+  it('知らないログアウトがある間は、行き場のない文の理由も消さず、片づけで文ごと消える', async () => {
+    writeDraftBody(USER, PLACE, '前の文')
+    await pick('a.png')
+    await notJoined(0)
+    moveThreadDraftToLost(USER, PLACE, 30)
+    expect(lostReasons()).toHaveLength(1)
+    simulateLogoutWhileAway(USER)
+    forgetConversationReasons(USER, 7, [NOT_JOINED_MESSAGE])
+    expect(lostReasons()).toHaveLength(1)
+    consumeLogoutMark(USER)
+    expect(readMessageDraft(USER, PLACE).lostEdits ?? []).toEqual([])
+  })
+  it('サーバーに聞いている間にまた断られた行の理由は、替えない', async () => {
+    await pick('a.png')
+    await pick('b.png')
+    await notJoined(0)
+    await notJoined(1)
+    const forget = heldReasons(USER, 7, [NOT_JOINED_MESSAGE])
+    retryUpload(USER, SLOT, idOf('a.png'))
+    await settle()
+    await notJoined(2)
+    forget()
+    expect([row(0)?.error, row(1)?.error]).toEqual(['このチャンネルに入っていません', MSG_UPLOAD_AGAIN])
+  })
+  it('読み込み直した「もう書けない」行は 10 個に数えず、理由を替えても名前・理由・「×」の行のまま（Q-1078）', async () => {
+    await pick('a.png')
+    await notJoined(0)
+    forgetConversationReasons(USER, 7, [NOT_JOINED_MESSAGE])
+    reload()
+    expect(row()).toMatchObject({ fileName: 'a.png', status: 'refused', error: MSG_UPLOAD_AGAIN })
+    for (let i = 0; i < 10; i += 1) {
+      await pick(`d${i}.png`)
+    }
+    expect(readSlot(USER, SLOT).items.filter((i) => i.error === MSG_TOO_MANY)).toEqual([])
+    await pick('over.png')
+    expect(readSlot(USER, SLOT).items.at(-1)).toMatchObject({ fileName: 'over.png', status: 'refused', error: MSG_TOO_MANY })
   })
 })

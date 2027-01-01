@@ -54,6 +54,7 @@ import {
   dismissLostEdit,
   DRAFTS_CHANGED_EVENT,
   forgetSentMessage,
+  forgetConversationReasons,
   forgetReasons,
   isAllRemembered,
   moveEditToLost,
@@ -1463,6 +1464,22 @@ export function MessagePane({
   const [initialDraft] = useState(() => readMessageDraft(user.id, place))
   // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
   const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
+  // 枠の中の、断られた添付の理由は、入り直した・相手が戻った時に外側が覚えから消す（Q-1025）。理由を出している間だけ、覚えに合わせ直す。
+  const lostHasReason = lostEdits.some((l) => l.reasons !== undefined)
+  useEffect(() => {
+    if (!lostHasReason) {
+      return
+    }
+    const sync = () => {
+      const now = readMessageDraft(user.id, place).lostEdits ?? []
+      setLostEdits((shown) => (JSON.stringify(shown) === JSON.stringify(now) ? shown : now))
+    }
+    // ほかの列を描いている途中に書かれることもあるので、描き終わってから見る。
+    const stop = subscribeDrafts(() => queueMicrotask(sync))
+    // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
+    sync()
+    return stop
+  }, [lostHasReason, user.id, place])
   const [body, setBody] = useState(() => initialDraft.body)
   // 覚えてある理由（returnedError）は 1 つで、文によって出す場所が違う。
   // 「届いたあとに削除されました」は、入力欄の文の話ではないので、薄いメッセージの場所に「閉じる」つきで出す（sentDeleted）。
@@ -1542,8 +1559,8 @@ export function MessagePane({
     if (!was || dmPartnerGone) {
       return
     }
-    forgetReasons(user.id, place, [DM_PARTNER_GONE_MESSAGE])
-  }, [dmPartnerGone, user.id, place])
+    forgetConversationReasons(user.id, conversationId, [DM_PARTNER_GONE_MESSAGE])
+  }, [dmPartnerGone, user.id, conversationId])
 
   // DM を開いた直後（窓・札の「メッセージを送る」）は、入力欄へフォーカスを置く（画面設計書の S-05）。
   // 入力欄が出たときに 1 回だけ。相手がいなくて入力欄が出ないときは、「この人はワークスペースにいません」の文へ置いて、頼みを捨てる
@@ -1621,8 +1638,8 @@ export function MessagePane({
     if (was || !joined) {
       return
     }
-    forgetReasons(user.id, place, [NOT_JOINED_MESSAGE])
-  }, [joined, user.id, place])
+    forgetConversationReasons(user.id, conversationId, [NOT_JOINED_MESSAGE])
+  }, [joined, user.id, conversationId])
 
   // ---- 送れたとき ----
   // message が null なのは、断られたが届いていたとき（delivered。L-139）。行の中身はないので、読み直しで出す。
@@ -4639,7 +4656,7 @@ export function MessagePane({
                   rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
                 />
               )}
-              <LeftoverFiles names={lost.fileNames ?? []} />
+              <LeftoverFiles names={lost.fileNames ?? []} reasons={lost.reasons} />
             </div>
             <button type="button" className="secondary" onClick={() => closeLost(lost, at)}>
               閉じる
@@ -4662,7 +4679,7 @@ export function MessagePane({
                   rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
                 />
               )}
-              <LeftoverFiles names={lost.fileNames ?? []} />
+              <LeftoverFiles names={lost.fileNames ?? []} reasons={lost.reasons} />
             </div>
             <button
               type="button"
@@ -4847,6 +4864,7 @@ export function MessagePane({
           notice={error}
           hasFailed={outbox?.status === 'failed'}
           hasDraft={body !== ''}
+          cannotRemember={!canRemember && editTargetShown}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
           behindThread={concealed}
@@ -4858,6 +4876,7 @@ export function MessagePane({
           textRef={goneTextRef}
           notice={error}
           hasFailed={outbox?.status === 'failed'}
+          cannotRemember={!canRemember && editTargetShown}
           text={body}
         />
       )}
@@ -4982,6 +5001,7 @@ function DmGoneBox({
   textRef,
   notice,
   hasFailed,
+  cannotRemember,
   text,
 }: {
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
@@ -4991,6 +5011,8 @@ function DmGoneBox({
   notice: string | null
   // 送れなかったメッセージが残っているか（上を読んでいても、残っていると気づけるように。Q-891）。
   hasFailed: boolean
+  // 開いている編集の欄の書きかけを、覚えられていないか（入力欄がないので、知らせをここに出す）。
+  cannotRemember: boolean
   // 入力欄の書きかけ。なければ空。
   text: string
 }) {
@@ -5020,7 +5042,18 @@ function DmGoneBox({
           />
         </div>
       )}
+      {cannotRemember && <CannotRemember />}
     </div>
+  )
+}
+
+// 書きかけを覚えられない間の知らせ（F-11「書きかけを覚えられないブラウザ」）。入力欄の下と、入力欄がない画面で編集の欄を開いている間の枠に出す。
+function CannotRemember() {
+  return (
+    <p role="status" className="info-box">
+      このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが
+      2 つできることがあります。
+    </p>
   )
 }
 
@@ -5043,6 +5076,7 @@ function JoinBox({
   notice,
   hasFailed,
   hasDraft,
+  cannotRemember,
   onChanged,
   awayPlace,
   behindThread,
@@ -5060,6 +5094,8 @@ function JoinBox({
   hasFailed: boolean
   // 入力欄の書きかけがあるか。
   hasDraft: boolean
+  // 開いている編集の欄の書きかけを、覚えられていないか（DmGoneBox と同じ）。
+  cannotRemember: boolean
   // 参加できた・チャンネルの様子が違っていたときに呼ぶ（外側が、チャンネルの一覧を読み直す）。
   onChanged: () => void
   // 失敗の文に使う、このチャンネルの呼び名（「#〇〇」）。
@@ -5132,6 +5168,7 @@ function JoinBox({
           {joining ? '参加しています…' : '参加する'}
         </button>
       </div>
+      {cannotRemember && <CannotRemember />}
     </div>
   )
 }
@@ -5581,12 +5618,7 @@ function Composer({
           ログアウトしています。この間は、メッセージを送れません。
         </p>
       )}
-      {!canRemember && (
-        <p role="status" className="info-box">
-          このブラウザでは、書きかけを覚えておけません。送信のあと、返事が来ないうちに画面を読み込み直して送り直すと、同じメッセージが
-          2 つできることがあります。
-        </p>
-      )}
+      {!canRemember && <CannotRemember />}
     </form>
   )
 }

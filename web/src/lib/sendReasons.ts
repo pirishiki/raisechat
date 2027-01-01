@@ -29,6 +29,18 @@ export const LOGIN_REASONS: readonly string[] = [LOGIN_EXPIRED_MESSAGE, USER_CHA
 // あとで当てはまらなくなることがある理由の全部。画面は、これを出している間だけ、覚えが変わった知らせで消えていないかを見る。
 export const PASSING_REASONS: readonly string[] = [NOT_JOINED_MESSAGE, NOT_FOUND_MESSAGE, DM_PARTNER_GONE_MESSAGE, ...LOGIN_REASONS]
 
+// 上の理由が当てはまらなくなった時に、一緒に消す添付の断りの番号（R5）。添付の断りの文はサーバーが返し、ここの文と違うので、番号で見分ける。
+// 「削除されました」（channel_deleted）は、当てはまらなくなることがない。ログインの理由は、添付では断りの行にならない（通信の失敗の形）。
+const UPLOAD_CODES: ReadonlyMap<string, string> = new Map([
+  [NOT_JOINED_MESSAGE, 'not_joined'],
+  [NOT_FOUND_MESSAGE, 'not_found'],
+  [DM_PARTNER_GONE_MESSAGE, 'dm_partner_gone'],
+])
+
+export function uploadCodesOf(reasons: readonly string[]): string[] {
+  return reasons.flatMap((r) => UPLOAD_CODES.get(r) ?? [])
+}
+
 // 薄いメッセージのすぐ下では、出ているボタンだけを指す文に置きかえる（元の文は、入力欄の下に出す時の文）。
 // withField は、入力欄がある画面（「入力欄に戻す」が出ている）、without は、ない画面（「本文をコピー」が出ている）。null は、理由の行を出さない
 // （すぐ上に、いつも「送れませんでした」が出ているため）。

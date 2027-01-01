@@ -47,7 +47,7 @@ it('[I2] もう送れない書きかけの知らせに出す名前に、途中�
 
 it('[I3] 行き場のなくなった文へ移すとき、途中だったファイルの名前も移し、入れ物からは消える', () => {
   storeInflight(editSlot(7, 40), ['c.png'])
-  expect(takeSlotFiles(USER, editSlot(7, 40))).toEqual({ names: ['c.png'], ids: [] })
+  expect(takeSlotFiles(USER, editSlot(7, 40))).toEqual({ names: ['c.png'], ids: [], reasons: [] })
   expect(readSlot(USER, editSlot(7, 40)).interrupted).toEqual([])
 })
 

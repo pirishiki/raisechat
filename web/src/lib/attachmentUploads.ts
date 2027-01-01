@@ -41,6 +41,8 @@ export const MSG_TOO_MANY = '添付は 1 つのメッセージに 10 個まで�
 export const MSG_NETWORK = 'アップロードできませんでした。通信を確かめて、もう一度試してください。'
 export const MSG_SERVER = 'アップロードできませんでした。少ししてから、もう一度試してください。'
 export const MSG_UNAVAILABLE = '使えなくなりました'
+// 当てはまらなくなった断りの理由の代わりに出す文（入り直した・DM の相手が戻った。R5・Q-1021）。
+export const MSG_UPLOAD_AGAIN = 'アップロードできませんでした。もう一度試してください。'
 export function msgTooLarge(name: string): string {
   return `${name} は大きすぎます（画像は 10MB、動画は 100MB まで）。`
 }
@@ -75,9 +77,28 @@ function refusalReason(code: string, name: string, message = ''): string | null 
 }
 
 // 理由の文に、もうファイル名が入っている断りか（入っていなければ、画面が前に「〇〇：」を付ける）。
-export function reasonHasName(item: UploadItem): boolean {
-  return item.code === CODE_TOO_LARGE || item.code === CODE_TOO_MANY_PIXELS
+export function reasonHasName({ code }: { code?: string }): boolean {
+  return code === CODE_TOO_LARGE || code === CODE_TOO_MANY_PIXELS
 }
+
+// その会話には「もう書けない」断り（R5）。場所が戻れば同じファイルで通るので、「もう一度」のある失敗のまま、理由を持つ。
+const GONE_CODES: ReadonlySet<string> = new Set(['not_found', 'channel_deleted', 'not_joined', 'dm_partner_gone'])
+// その理由が当てはまらなくなった行の番号（文は MSG_UPLOAD_AGAIN）。番号をなくさないのは、読み込み直した時に
+// 「途中だったファイル」へ混ざらず、断られた行のまま残すため。
+const CODE_PASSED = 'reason_passed'
+
+// 断りの番号を持つ行か（断られた行・「もう書けない」行）。読み込み直すと、どちらも断られた行になる。
+function keepsReason(item: UploadItem): boolean {
+  return item.status === 'refused' || (item.status === 'failed' && item.code !== undefined)
+}
+
+// 今も当てはまる断りの理由を持つ行か。
+export function hasRefusalReason(item: UploadItem): boolean {
+  return keepsReason(item) && item.code !== CODE_PASSED
+}
+
+// 添付 1 つの、断られた理由（行き場のなくなった文へ移す時に持っていく。R13）。
+export type FileReason = { name: string; code: string; reason: string }
 
 // refused は、断られた行（名前・理由・「×」だけ。送信を止めない・10 個に数えない）。
 export type UploadStatus = 'waiting' | 'uploading' | 'done' | 'failed' | 'unavailable' | 'refused'
@@ -96,7 +117,7 @@ export type UploadItem = {
   attachment: Attachment | null
   // 失敗の文（failed・unavailable）・断られた理由（refused）。
   error: string | null
-  // 断りの番号（refused のとき）。
+  // 断りの番号（refused と、「もう書けない」断りの failed のとき）。
   code?: string
   // 見本の絵の URL（選んだファイルなら、手元のファイルの URL。覚えてあった添付なら、サーバーの URL は画面が作る）。
   previewUrl: string | null
@@ -203,6 +224,18 @@ export function subscribeRemoved(listener: RemovedListener): () => void {
   }
 }
 
+// アップロードが「もう書けない」と断られた合図（R5）。画面がワークスペースの一覧をすぐ読み直す（送信が断られたときと同じ）。
+// 読み直さないと、断りの前に聞いた古い一覧が届いて、出したばかりの当てはまる理由を消す。
+type GoneListener = (target: UploadTarget) => void
+const goneListeners = new Set<GoneListener>()
+
+export function subscribeUploadGone(listener: GoneListener): () => void {
+  goneListeners.add(listener)
+  return () => {
+    goneListeners.delete(listener)
+  }
+}
+
 // 入力欄の入れ物の名前（書きかけの場所と同じ分け方：本流は「7」、スレッドは「7/123」）。
 export function composeSlot(place: DraftPlace): string {
   return typeof place === 'number' ? String(place) : `${place.conversationId}/${place.parentId}`
@@ -247,7 +280,8 @@ function slotNameOf(slotKey: string): string {
 // ほかのタブでログアウトして回数が増えたら、増える前に書いた入れ物だけを消す（書きかけの文と同じ。Q-73）。
 // done は、サーバーに置けた添付（使えなくなったものも含む。並びの順）。unavailable は、そのうち「使えなくなりました」の印が
 // 付いた添付の番号（読み込み直しても印を残す。印だけ消えて、送れない理由の分からない見本にしない）。
-// rowN は、断られたことのある行が上がった添付の、選んだ時の回数（添付の番号から引く）。refused は断られた行。
+// rowN は、断られたことのある行が上がった添付の、選んだ時の回数（添付の番号から引く）。
+// refused は断られた行と「もう書けない」行（読み込み直すとファイルの中身がないので、どちらも名前・理由・「×」だけの行になる）。
 // どちらも、ない時は欄ごと書かない（前の版が書いた形と同じになる）。
 type StoredName = string | { name: string; n: number }
 type StoredRefused = { name: string; code: string; reason: string; n: number }
@@ -397,11 +431,11 @@ function storeSlot(slotKey: string): boolean {
     unavailable: state.items.flatMap((i) => (i.status === 'unavailable' && i.attachment !== null ? [i.attachment.id] : [])),
     rowN: Object.fromEntries(state.items.flatMap((i) => (i.attachment !== null && i.n !== undefined ? [[String(i.attachment.id), i.n]] : []))),
     inflight: state.items
-      .filter((i) => i.status === 'waiting' || i.status === 'uploading' || i.status === 'failed')
+      .filter((i) => i.status === 'waiting' || i.status === 'uploading' || (i.status === 'failed' && !keepsReason(i)))
       .map((i) => toStoredName(i.fileName, i.n)),
     interrupted: state.interrupted.map((f) => toStoredName(f.name, f.n)),
     refused: state.items.flatMap((i) =>
-      i.status === 'refused' ? [{ name: i.fileName, code: i.code ?? '', reason: i.error ?? '', n: i.n ?? 0 }] : [],
+      keepsReason(i) ? [{ name: i.fileName, code: i.code ?? '', reason: i.error ?? '', n: i.n ?? 0 }] : [],
     ),
     n: slotN.get(slotKey) ?? logoutCount(userId),
   })
@@ -676,7 +710,14 @@ async function start(localId: string): Promise<void> {
   const reason = refusalReason(err.code, item.fileName, err.message)
   if (reason === null) {
     // 選び直さなくても通るかもしれない断り（会話に書けない・理由の分からない断り）。サーバーの文と「もう一度」を出す。
-    update({ status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER, n: entry.n })
+    const gone = GONE_CODES.has(err.code)
+    update({ status: 'failed', error: err.message !== '' ? err.message : MSG_SERVER, n: entry.n, ...(gone ? { code: err.code } : {}) })
+    // このタブの知らないログアウトがある間は、読み直さない（読み直しの続きで、古い名前を新しく書いた物にしない。R21 (b)）。
+    if (gone && !hasUnknownLogout(target.userId)) {
+      for (const l of goneListeners) {
+        l(target)
+      }
+    }
     return
   }
   // 選び直さないと通らない断り。断られた行に変える（F-16「アップロードの失敗」）。手元のファイルは、もう使わない。
@@ -714,9 +755,31 @@ export function retryUpload(userId: number, slot: string, localId: string): void
     return
   }
   entry.keepCount = item.n !== undefined
-  updateItem(slotKey, localId, { status: 'waiting', progress: 0, error: null }, entry.keepCount)
+  updateItem(slotKey, localId, { status: 'waiting', progress: 0, error: null, code: undefined }, entry.keepCount)
   queue.push(localId)
   pump()
+}
+
+// その会話の全部の入れ物（本流・スレッド・編集の欄）で、断りの番号が codes の行を集め、あとで理由を替える関数を返す（R5）。
+// 集めるのと替えるのを分けるのは、サーバーに聞いている間に断られた、新しい理由を消さないため。
+export function heldUploadReasons(userId: number, conversationId: number, codes: readonly string[]): () => void {
+  const held = conversationSlots(userId, conversationId).flatMap((slot) =>
+    readSlot(userId, slot)
+      .items.filter((i) => keepsReason(i) && codes.includes(i.code ?? ''))
+      .map((item) => ({ slotKey: slotKeyOf(userId, slot), item })),
+  )
+  return () => {
+    // 知らないログアウトがある間は替えない（替えると、ログアウトより前の入れ物が、今書いた物になる。R21 (b)）。
+    if (hasUnknownLogout(userId)) {
+      return
+    }
+    for (const { slotKey, item } of held) {
+      // 行は変わるたびに作り直すので、同じ物なら、集めてから何も起きていない（「もう一度」でまた断られた行は替えない）。
+      if (getSlot(slotKey).items.includes(item)) {
+        updateItem(slotKey, item.localId, { error: MSG_UPLOAD_AGAIN, code: CODE_PASSED })
+      }
+    }
+  }
 }
 
 // 「×」（F-16「送る前」・Q-189）。途中なら送るのをやめ、終わっていればサーバーから消す。
@@ -843,7 +906,12 @@ export function discardConversationSlots(userId: number, conversationId: number)
 // skipIds の添付は、名前にも番号にも入れない（ほかから同じ添付をもう移しているとき。送っていた添付が、断られて入力欄にも
 // 戻っている場合など。同じ名前を 2 度出さない）。
 // 断られたことのある行は、選んだあとにログアウトがあれば移さない（このタブがまだ片づけていない間も。R21 (a)）。
-export function takeSlotFiles(userId: number, slot: string, skipIds: ReadonlySet<number> = new Set()): { names: string[]; ids: number[] } {
+// 断られた理由も、今も当てはまるものだけを移す（reasons。R13）。
+export function takeSlotFiles(
+  userId: number,
+  slot: string,
+  skipIds: ReadonlySet<number> = new Set(),
+): { names: string[]; ids: number[]; reasons: FileReason[] } {
   const state = readSlot(userId, slot)
   const count = logoutCount(userId)
   const fresh = ({ n }: { n?: number }) => n === undefined || n >= count
@@ -851,10 +919,11 @@ export function takeSlotFiles(userId: number, slot: string, skipIds: ReadonlySet
   // アップロードの途中だったファイルの名前も移す（入れ物を空にすると、知らせも消えるため）。
   const { names } = slotContents({ items, interrupted: state.interrupted.filter(fresh) })
   const ids = items.flatMap((i) => (i.attachment !== null ? [i.attachment.id] : []))
+  const reasons = items.filter(hasRefusalReason).map((i) => ({ name: i.fileName, code: i.code ?? '', reason: i.error ?? '' }))
   if (slotContents(state).names.length > 0) {
     discardSlot(userId, slot, false)
   }
-  return { names, ids }
+  return { names, ids, reasons }
 }
 
 // その人の添付の書きかけを忘れる（ログアウト。書きかけの文と一緒に消す。Q-67）。送っている途中のものも止める。

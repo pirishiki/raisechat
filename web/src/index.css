@@ -2066,6 +2066,10 @@ button.danger {
 
 /* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、
    背景を知らせの枠の色のまま（透明）にし、枠を点線にする。すぐ下に書ける欄が並ぶ編集のぶつかり（Q-94）で迷わないため。 */
+.leftover .leftover-reason {
+  overflow-wrap: anywhere;
+}
+
 .leftover textarea {
   padding: 8px 10px;
   background: transparent;
