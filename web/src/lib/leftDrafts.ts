@@ -15,7 +15,7 @@ import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from 'rea
 import { subscribeUploads, type LeftFiles } from './attachmentUploads.ts'
 import { KNOWN_CHANNELS_PREFIX, leftoverFiles, leftoverText, readKnownChannels, type KnownChannel } from './channelNotices.ts'
 import { closeWorkspaceGone, openWorkspaceGone } from './goneWorkspaces.ts'
-import { DRAFTS_CHANGED_EVENT } from './messageDrafts.ts'
+import { DRAFTS_CHANGED_EVENT, readDraftTable } from './messageDrafts.ts'
 import { CHANNEL_DRAFT_PREFIX, channelDraftText, readChannelDraft } from './newChannelDraft.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 import { readTab, removeTab, subscribeTab, tabNames, useTabValue, writeTab } from './tabStore.ts'
@@ -199,9 +199,10 @@ export function collectLeftovers(
     known.set(id, channel)
   }
   const list: Leftover[] = []
+  const table = readDraftTable(userId)
   for (const [conversationId, channel] of known) {
-    const text = leftoverText(userId, conversationId)
-    const files = leftoverFiles(userId, conversationId)
+    const text = leftoverText(userId, conversationId, table)
+    const files = leftoverFiles(userId, conversationId, table)
     // 添付だけの書きかけも出す（F-16）。
     if (text !== '' || files.names.length > 0) {
       list.push({ conversationId, name: channel.name, dm: channel.dm === true, text, files })

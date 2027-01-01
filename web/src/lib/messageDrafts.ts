@@ -378,6 +378,23 @@ export function readMessageDraft(userId: number, place: DraftPlace): MessageDraf
   return readAll(userId).get(placeKey(place)) ?? NONE
 }
 
+// その人の書きかけの全部を、1 回読んだもの。会話・場所をいくつも見る処理は、これを 1 回読んで下の draftsIn に渡す：
+// 場所ごとに readMessageDraft を呼ぶと、そのたびに全部を読み直すので、返信の書きかけが 200 件で 1 回 0.1 秒かかった。
+export type DraftTable = ReadonlyMap<string, MessageDraft>
+export function readDraftTable(userId: number): DraftTable {
+  return readAll(userId)
+}
+
+// その会話の書きかけの全部。本流が先頭（なければ空の書きかけ）で、そのあとにスレッドが、親の番号の順（threadPlacesOf と同じ）。
+export function draftsIn(table: DraftTable, conversationId: number): { place: DraftPlace; draft: MessageDraft }[] {
+  const prefix = `${conversationId}/`
+  const threads = [...table]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, draft]) => ({ place: { conversationId, parentId: Number(key.slice(prefix.length)) }, draft }))
+    .sort((a, b) => a.place.parentId - b.place.parentId)
+  return [{ place: conversationId, draft: table.get(placeKey(conversationId)) ?? NONE }, ...threads]
+}
+
 // その会話のスレッドのうち、何か覚えてある場所を、親の番号の順で返す。
 export function threadPlacesOf(userId: number, conversationId: number): { conversationId: number; parentId: number }[] {
   const prefix = `${conversationId}/`

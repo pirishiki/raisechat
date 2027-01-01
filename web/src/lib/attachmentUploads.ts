@@ -424,7 +424,9 @@ function storeUnsaved(userId: number): void {
   }
 }
 
-// 書けていない添付を書き直す。文の側が書けた時に呼ばれる（文が小さくなって、場所が空いたかもしれない。messageDrafts.ts）。
+// 書けていない添付を書き直す。呼ぶのは 2 か所：
+//   - 文の側が書けた時（文が小さくなって、場所が空いたかもしれない。messageDrafts.ts）
+//   - 同じ人が入り直して、書かせない印を外した時（AuthProvider の acceptUser）
 export function storeUnsavedAttachments(userId: number): void {
   const before = unsaved.size
   storeUnsaved(userId)
@@ -438,14 +440,17 @@ export function hasUnsavedAttachments(userId: number): boolean {
   return [...unsaved].some((slotKey) => userOf(slotKey) === userId)
 }
 
-// 入れ物 1 つの今の中身を、覚える形にして書く。書けたら（書かなくてよい時も）true。
+// 入れ物 1 つの今の中身を、覚える形にして書く。書けたら（書かなくてよい時も）true。書けない・今は書かせない時は false（まだ書けていない分として残る）。
 function storeSlot(slotKey: string): boolean {
   const userId = userOf(slotKey)
   const slot = slotNameOf(slotKey)
   const state = slots.get(slotKey) ?? EMPTY_SLOT
   // ログアウトして消した人の分は、書かない（遅れて終わったアップロードで、消したものを生き返らせない。Q-67）。
+  // 「書けた」とは答えず、まだ書けていない分に残す：ページの中に残っている入れ物（ログアウトのあとに書いた分）が、この間に
+  // 変わる・片づけで行が消えることがある。同じ人が入り直した時に書かないと（AuthProvider の acceptUser）、読み込み直した時に、
+  // 消えたはずの名前が戻る・上がった添付が「途中だった」に戻る。消した入れ物は、ここの分からも外してあるので、書かれない。
   if (isClosed(userId)) {
-    return true
+    return false
   }
   const entry = makeStored({
     done: state.items.flatMap((i) => ((i.status === 'done' || i.status === 'unavailable') && i.attachment !== null ? [i.attachment] : [])),
