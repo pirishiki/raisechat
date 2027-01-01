@@ -614,6 +614,9 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
     await waitFor(() => expect(box(mainRow(20))).not.toHaveAttribute('readonly'))
     expect(reasonIn(mainRow(20))).toHaveTextContent('保存できませんでした。')
     expect(box(mainRow(20))).toHaveValue(MINE)
+    // 欄の理由は読み上げないので、上の枠が、届いた時点で読み上げる（Q-1107）。
+    const frame = screen.getByRole('region', { name: '離れたあとの知らせ' })
+    expect(within(frame).getByRole('alert')).toHaveTextContent('#general のメッセージを編集できませんでした。')
   })
 
   it('返事が「ログインが切れている」：文は残り、入り直すと、切れていたため保存できなかった、と出る', async () => {

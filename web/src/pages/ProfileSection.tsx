@@ -794,8 +794,7 @@ export function ProfileSection({
   }
 
   // 置き場が変わった。様子を写し、出せる結果があれば欄に当てる。
-  // inCommit：React が画面を書き換えている途中から呼ばれたか（useFieldRefusals.ts の focusAfterRefusal）。
-  const onSaveChange = (inCommit: boolean) => {
+  const onSaveChange = () => {
     const now = profileSave.current()
     if (now.latest !== null) {
       mergeRead(now.latest)
@@ -807,7 +806,7 @@ export function ProfileSection({
       const { kind } = got.outcome
       applyValues(got.outcome, { sent: now.sent, own: mine, how: kind === 'refused' || kind === 'notSaved' ? 'kept' : kind })
       if (mine) {
-        showOutcome(got.outcome, got.cause, now.sent, inCommit)
+        showOutcome(got.outcome, got.cause, now.sent)
         profileSave.take(got.id)
       } else if (got.replacesWait) {
         // 開き直したこの画面で、「まだ確かめられません」が出ていた。その文を、答えに替える（G7 ①）。
@@ -834,8 +833,8 @@ export function ProfileSection({
   })
   const ready = load.status === 'ready'
   useLayoutEffect(() => {
-    const stop = profileSave.subscribe(() => onSaveChangeRef.current(false))
-    onSaveChangeRef.current(true)
+    const stop = profileSave.subscribe(() => onSaveChangeRef.current())
+    onSaveChangeRef.current()
     return stop
     // 読めた時・移るのをやめた時にも見る（待たせてある結果があるかもしれない）。
   }, [ready, leaveStage])
@@ -861,7 +860,7 @@ export function ProfileSection({
   }
 
   // この画面が送った保存の結果を、文と欄に出す。
-  function showOutcome(outcome: SaveOutcome, cause: 'network' | 'server', sent: ProfileChanges, inCommit: boolean) {
+  function showOutcome(outcome: SaveOutcome, cause: 'network' | 'server', sent: ProfileChanges) {
     if (savingRef.current) {
       saveFailedRef.current = outcome.kind !== 'saved'
     }
@@ -904,7 +903,7 @@ export function ProfileSection({
       }
       if (list.length > 0) {
         // 最初の断りの欄へフォーカス（上から：表示名 → 絵文字 → 文）。
-        refusals.refuse(saveNotice.current(), SAVE_FAILED_HEAD, list, mine[0]?.at.current, undefined, inCommit)
+        refusals.refuse(saveNotice.current(), SAVE_FAILED_HEAD, list, mine[0]?.at.current)
         return
       }
     }
@@ -920,7 +919,7 @@ export function ProfileSection({
       setPicked(false)
       setDraft((d) => (isSentAvatar(d.avatar, sent) ? { ...d, avatar: { kind: 'keep' } } : d))
       // 断られた欄（アバター）へフォーカス（S-08「断られた最初の欄」。アバターは一番上の欄）。
-      focusAfterRefusal(() => avatarFailures.unavailable(TEXT.unavailable), fileButtonRef.current, inCommit)
+      focusAfterRefusal(() => avatarFailures.unavailable(TEXT.unavailable), fileButtonRef.current)
       return
     }
     if (err.kind === 'network') {

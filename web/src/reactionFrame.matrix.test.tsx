@@ -218,7 +218,8 @@ describe('表③i：入っていない会話の断り', () => {
     s.on('POST /api/workspaces/3/conversations/10/join', () => failWith(REASON_A))
     await s.user.click(screen.getByRole('button', { name: '参加する' }))
     await settleFor(60)
-    await frames([NOT])
+    // 参加の失敗も、同じ枠に足される（L-203 の段 12）。
+    await frames([NOT, `#lounge に入れませんでした。${REASON_A}`])
   })
 
   it('[移る・参加] 会話を離れても断りは残り、離れている間にほかのタブで参加すると消える', async () => {

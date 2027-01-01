@@ -5587,11 +5587,11 @@ function Composer({
             )}
             {!canRemember && <CannotRemember />}
           </div>
-          <InterruptedNotice userId={userId} slot={attachSlot} state={uploads} />
           <AttachmentPreviews
             userId={userId}
             slot={attachSlot}
             state={uploads}
+            notice={<InterruptedNotice userId={userId} slot={attachSlot} state={uploads} />}
             fieldRef={inputRef}
             band={{ id: uploadingId, text: 'アップロードが終わると送信できます。', on: uploading }}
           />

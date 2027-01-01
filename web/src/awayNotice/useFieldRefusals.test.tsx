@@ -62,16 +62,16 @@ describe('消えるまでの時刻と、欄ごとの分', () => {
     expect(t.op.revise).not.toHaveBeenCalled()
   })
   // jsdom には scrollIntoView がないので、代わりを置いて、呼ばれた順だけを見る（実際に隠れないかは try/l203-auth.mjs）。
-  it('直す欄：枠に文を出したあとで、フォーカスを移し、その欄が見える所まで送る。欄を渡さなければ送らない', () => {
+  it('直す欄：枠に文を出したあとで、フォーカスを移し、その欄が見える所まで送る。欄を渡さなければ送らない', async () => {
     const t = make()
     const field = document.body.appendChild(document.createElement('input'))
     const shown = vi.fn(() => expect(t.op.fail).toHaveBeenCalledTimes(1))
     field.scrollIntoView = shown
-    act(() => t.result.current.refuse(t.op, '頭。', [{ fields: ['name'], text: '名前の理由' }], field))
+    await act(async () => t.result.current.refuse(t.op, '頭。', [{ fields: ['name'], text: '名前の理由' }], field))
     expect(document.activeElement).toBe(field)
     expect(shown).toHaveBeenCalledTimes(1)
     field.blur()
-    act(() => t.result.current.refuse(t.op, '頭。', [{ fields: ['name'], text: '名前の理由' }]))
+    await act(async () => t.result.current.refuse(t.op, '頭。', [{ fields: ['name'], text: '名前の理由' }]))
     expect(document.activeElement).not.toBe(field)
     expect(shown).toHaveBeenCalledTimes(1)
     field.remove()
@@ -118,6 +118,20 @@ describe.each(SCREENS)('$name', (row) => {
     await waitFor(() => expect(noticeTexts()).toEqual([row.text]))
     return s
   }
+  it('欄を見える所まで送る時には、もう枠に文が出ている（枠の高さが決まる前に送ると、欄が枠の下に入る）', async () => {
+    const seen: string[][] = []
+    // jsdom には scrollIntoView がないので、代わりを置いて、呼ばれた時に枠に出ている文を覚える。
+    const proto = Element.prototype as { scrollIntoView?: unknown }
+    const before = proto.scrollIntoView
+    proto.scrollIntoView = () => void seen.push(noticeTexts())
+    try {
+      await shown()
+      await waitFor(() => expect(row.first()).toHaveFocus())
+      expect(seen.at(-1)).toEqual([row.text])
+    } finally {
+      proto.scrollIntoView = before
+    }
+  })
   it('枠に 1 つの文で出て、欄の下には出さない。最初に直す欄へフォーカスし、間違いの印が付く', async () => {
     await shown()
     expect(row.first()).toHaveFocus()

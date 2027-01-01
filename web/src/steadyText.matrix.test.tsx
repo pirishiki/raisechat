@@ -41,7 +41,7 @@ const waitTexts = () => Array.from(document.querySelectorAll('body *')).filter((
 // 待つ間に替わる文。null は、文の替わる物がない操作（リアクションは押した絵文字が薄くなるだけ。「抜ける」は段 10、編集の欄は段 19 で直す）。
 const CHANGES: Record<string, string | null> = {
   チャンネルから抜ける: null,
-  メッセージの編集: null,
+  メッセージの編集: '保存中…',
   'リアクション（付ける）': null,
   'リアクション（外す）': null,
   メッセージの削除: '削除しています…',

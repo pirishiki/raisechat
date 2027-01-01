@@ -817,6 +817,118 @@ describe('共通の枠の表：前の人の返事が、別の人に替わった�
   })
 })
 
+// 返事を待つ間にログインが切れて、同じ人がログインし直す（Q-1107）。
+async function expireAndBack(s: S): Promise<void> {
+  s.mw.expireLogin()
+  await returnToTab()
+  await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+  await fillLogin(s)
+  await s.user.click(screen.getByRole('button', { name: 'ログイン' }))
+  await waitFor(() => expect(currentLocation()).not.toMatch(/^\/login/))
+}
+
+describe('共通の枠の表：切れる前に頼んだ分の返事が、同じ人がログインし直したあとに届く（Q-1107）', () => {
+  const noticeAlerts = () => within(mustFrame()).getAllByRole('alert').map((e) => e.textContent)
+
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、同じ人がログインし直したあとに届く（Q-1107。どの操作でも同じ） × 空：失敗は、届いた時に枠に出して読み上げる', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await expectNoFrame()
+    await resolveFail(p, REASON_A)
+    await expectTexts([leaveText(12, REASON_A)])
+    expect(noticeAlerts()).toHaveLength(1)
+  })
+
+  it('切れる前に 1 件出ていた：前の文は戻さず、いま届いた失敗だけを出す', async () => {
+    const s = open(E0)
+    await makeNotices(s, 1)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await resolveFail(p, REASON_B)
+    await expectTexts([leaveText(12, REASON_B)])
+  })
+
+  const lateAfterBack = async (n: number) => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    const texts = await makeNotices(s, n)
+    await resolveFail(p, REASON_B)
+    await expectTexts([...texts, leaveText(12, REASON_B)])
+  }
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、同じ人がログインし直したあとに届く（Q-1107。どの操作でも同じ） × 1 件：終わりに足す', () => lateAfterBack(1))
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、同じ人がログインし直したあとに届く（Q-1107。どの操作でも同じ） × 2 件以上：終わりに足す', () => lateAfterBack(2))
+
+  it('2 回切れて 2 回入り直しても、出す', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await expireAndBack(s)
+    await resolveFail(p, REASON_A)
+    await expectTexts([leaveText(12, REASON_A)])
+  })
+
+  it('成功：何も出さない', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await act(async () => p.resolve(noContent()))
+    await settleFor(60)
+    await expectNoFrame()
+  })
+
+  it('返事が「ログインが切れている」（切れていた間の返事が遅れた）：出して、確かめ直した理由に替わる', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await act(async () => p.resolve(json(401, { code: 'unauthenticated', message: 'ログインしてください' })))
+    await expectTexts([leaveText(12, LOGIN_LOST)])
+  })
+
+  const lateAfterLogout = async (n: number) => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    logoutLayer(s)
+    await pushTo('/me')
+    await s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+    await fillLogin(s)
+    await s.user.click(screen.getByRole('button', { name: 'ログイン' }))
+    // ログアウトのあとは最初の画面に入り、そこから前に見ていた会話へ移る。移り終わる前に次へ進むと、その移動に上書きされる。
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/\d+$/))
+    const texts = await makeNotices(s, n)
+    await resolveFail(p, REASON_A)
+    await settleFor(60)
+    if (n === 0) await expectNoFrame()
+    else await expectTexts(texts)
+  }
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、間に自分でログアウトして入り直したあとに届く × 空：出さない（Q-67）', () => lateAfterLogout(0))
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、間に自分でログアウトして入り直したあとに届く × 1 件：出さない（Q-67）', () => lateAfterLogout(1))
+  it('共通の枠の表：切れる前に頼んだ分の失敗が、間に自分でログアウトして入り直したあとに届く × 2 件以上：出さない（Q-67）', () => lateAfterLogout(2))
+
+  it('間に別の人が入っていた：その人には出さず、戻った同じ人には、あとから届いた分を出す（Q-340）', async () => {
+    const s = open(E0)
+    const [p, q] = [await startLeave(s, 12), await startLeave(s, 8)]
+    await pushTo(E0)
+    await switchPerson(s)
+    await resolveFail(p, REASON_A)
+    await expectNoFrame()
+    s.on('GET /api/me', () => json(200, { user: taro }))
+    await returnToTab()
+    await screen.findByRole('link', { name: '自分の設定（山田 太郎）' })
+    await expectNoFrame()
+    await resolveFail(q, REASON_B)
+    await expectTexts([leaveText(8, REASON_B)])
+  })
+})
+
 describe('共通の枠の表：ログイン前の画面の枠に知らせがあるまま、ログインできた', () => {
   // ログインの返事を待つ間に「登録」の画面へ移り、失敗が届く → 登録の返事を待つ間に「ログイン」の画面へ移り、失敗が届く。
   async function loggedOutWithNotices(n: number): Promise<S> {
@@ -1707,6 +1819,19 @@ describe('操作の表：離れたあとに失敗が届いたとき、枠に出�
         await expectTexts([r.text(REASON_A)])
       })
     }
+  }
+})
+
+// どの操作でも同じ：置き場の決まりなので、操作ごとの作りは要らない（Q-1107）。ログイン前の画面の操作は、入り直しと重ならない。
+describe('操作の表：離れたあとにログインが切れ、同じ人が入り直してから失敗が届くと、枠に出る（Q-1107）', () => {
+  for (const op of OPS.filter((o) => !['プロフィールの保存', 'ログイン', '登録'].includes(o.name))) {
+    it(op.name, async () => {
+      const r = await op.make(false)
+      await startAndLeave(r)
+      await expireAndBack(r.s)
+      await reply(r.p, failWith(REASON_A))
+      await expectTexts([r.text(REASON_A)])
+    })
   }
 })
 

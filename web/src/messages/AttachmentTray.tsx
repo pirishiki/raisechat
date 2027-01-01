@@ -5,7 +5,7 @@ import { WholeImage } from '../components/WholeImage.tsx'
 // 見本の中身（アップロードの進み具合など）は、lib/attachmentUploads.ts の見本の店が持つ。ここは、出すだけ。
 // 会話を移っても店のほうは残るので、戻ったときに同じ見本が出る（F-16「アップロード中にほかの会話へ移る」）。
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { attachmentUrl, type Attachment } from '../api/attachments.ts'
 import {
@@ -218,7 +218,7 @@ export function InterruptedNotice({
 // 見本は番号（key）で並べているので、残る見本のボタンは、外したあとも同じものが画面に残る。
 // そのため、外す前に行き先を決めて、先にフォーカスを移しておけばよい（押したボタンが消えても迷子にならない）。
 function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLElement | null>): void {
-  // 見本の並びと断られた行の並びを、続けて 1 つの並びとして数える。
+  // 断られた行の並びと見本の並びを、続けて 1 つの並びとして数える。
   const list = button.closest('.attach-tray')
   const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('.attach-remove') ?? [])
   const i = buttons.indexOf(button as HTMLButtonElement)
@@ -230,7 +230,7 @@ function focusAfterRemove(button: HTMLElement, fieldRef: RefObject<HTMLElement |
   focusNoScroll(fieldRef.current)
 }
 
-// 見本 1 つ。loud は、失敗の文を読み上げるか（「もう書けない」と断られた時だけ。AttachmentPreviews）。
+// 見本 1 つ。絵と「×」だけ。うまくいかなかった理由は、並びの上の行に出す（ReasonRow）。
 function Preview({
   userId,
   slot,
@@ -238,7 +238,6 @@ function Preview({
   fieldRef,
   locked,
   noField,
-  loud,
   banded,
 }: {
   userId: number
@@ -247,14 +246,14 @@ function Preview({
   fieldRef: RefObject<HTMLElement | null>
   locked: boolean
   noField: boolean
-  loud: boolean
   // 上に帯（band）を重ねているか。
   banded: boolean
 }) {
   const percent = Math.round(item.progress * 100)
   const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
+  const bad = item.status === 'unavailable' || item.status === 'failed' ? ` attach-preview-${item.status}` : ''
   return (
-    <li className={`attach-preview${item.status === 'unavailable' ? ' attach-preview-unavailable' : ''}`}>
+    <li className={`attach-preview${bad}`} data-upload={item.localId}>
       <div className="attach-thumb">
         {item.kind === 'image' && src !== null ? (
           <ThumbImage src={src} fileName={item.fileName} />
@@ -295,39 +294,15 @@ function Preview({
         {/* 帯と同じ場所なので、帯がある間は読み上げだけに残す。 */}
         {item.status === 'waiting' && <p className={banded ? 'visually-hidden' : 'attach-wait'}>待っています</p>}
       </div>
-      {item.status === 'failed' && (
-        <>
-          <p className="attach-error" role={loud ? 'alert' : undefined}>
-            {noField ? reasonWithoutRetry({ code: item.code, reason: item.error }, false) : item.error}
-          </p>
-          {!noField && (
-            <button
-              type="button"
-              className="secondary attach-retry"
-              aria-label={`${item.fileName} をもう一度アップロード`}
-              aria-disabled={locked || undefined}
-              onClick={(e) => {
-                if (locked) {
-                  return
-                }
-                // 「もう一度」は消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
-                focusNoScroll(e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('.attach-remove'))
-                retryUpload(userId, slot, item.localId)
-              }}
-            >
-              もう一度
-            </button>
-          )}
-        </>
-      )}
-      {item.status === 'unavailable' && <p className="attach-error">{item.error}</p>}
     </li>
   )
 }
 
-// 断られた行 1 つ（選び直さないと通らないファイル。名前・理由・「×」だけ。R1b）。
+// うまくいかなかった添付の理由の行 1 つ（見本の並びの上に出す。Q-1099）。
+//   失敗した・使えなくなった見本：名前・理由（失敗なら「もう一度」も）。外す「×」は、見本にある。
+//   断られた（選び直さないと通らない）ファイル：名前・理由・「×」。見本はない（R1b）。
 // 断られた時に読み上げるのは loud の行だけ（AttachmentPreviews）。
-function RefusedRow({
+function ReasonRow({
   userId,
   slot,
   item,
@@ -344,27 +319,52 @@ function RefusedRow({
   noField: boolean
   loud: boolean
 }) {
+  const refused = item.status === 'refused'
+  // 「もう一度」のない失敗（相手がいない DM の枠）と、断られた行は、やり直しを勧めない文にする。
+  const plain = refused || (item.status === 'failed' && noField)
   return (
-    <li className="attach-refused">
+    <li className="attach-reason" data-upload={item.localId}>
       <p className="attach-error" role={loud ? 'alert' : undefined}>
         {!reasonHasName(item) && <span>{item.fileName}：</span>}
-        {reasonWithoutRetry({ code: item.code, reason: item.error }, !noField)}
+        {plain ? reasonWithoutRetry({ code: item.code, reason: item.error }, refused && !noField) : item.error}
       </p>
-      <button
-        type="button"
-        className="attach-remove"
-        aria-label={`${item.fileName} を外す`}
-        aria-disabled={locked || undefined}
-        onClick={(e) => {
-          if (locked) {
-            return
-          }
-          focusAfterRemove(e.currentTarget, fieldRef)
-          removeUpload(userId, slot, item.localId, noField)
-        }}
-      >
-        <span aria-hidden="true">×</span>
-      </button>
+      {item.status === 'failed' && !noField && (
+        <button
+          type="button"
+          className="secondary attach-retry"
+          aria-label={`${item.fileName} をもう一度アップロード`}
+          aria-disabled={locked || undefined}
+          onClick={(e) => {
+            if (locked) {
+              return
+            }
+            // 「もう一度」は行ごと消えて、見本は進み具合に戻る。その見本の「×」へ（F-16「押したものが消えるとき」）。
+            focusNoScroll(
+              e.currentTarget.closest('.attach-tray')?.querySelector<HTMLButtonElement>(`.attach-preview[data-upload="${item.localId}"] .attach-remove`),
+            )
+            retryUpload(userId, slot, item.localId)
+          }}
+        >
+          もう一度
+        </button>
+      )}
+      {refused && (
+        <button
+          type="button"
+          className="attach-remove"
+          aria-label={`${item.fileName} を外す`}
+          aria-disabled={locked || undefined}
+          onClick={(e) => {
+            if (locked) {
+              return
+            }
+            focusAfterRemove(e.currentTarget, fieldRef)
+            removeUpload(userId, slot, item.localId, noField)
+          }}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      )}
     </li>
   )
 }
@@ -409,12 +409,14 @@ function KeptPreview({
   )
 }
 
-// 見本の並びと、そのあとの断られた行。kept は、編集の欄の残す元の添付（前に並べる）。
+// 理由の行の並びと、その下の見本の並び。kept は、編集の欄の残す元の添付（前に並べる）。
 // fieldRef は、文を書く欄（見本が全部なくなったときのフォーカスの行き先）。
 // locked は、外せない間（編集の保存の返事を待つ間。もう送ってあるので、外しても効かない）。
 // band は、見本の並びに重ねて出す 1 本の帯の文（アップロードが終わるまで送れない・保存できない理由。Q-1046）。見本の上に重ねるので、
 // 出ても消えても、まわりは動かない。押しは CSS で下へ通す。on は、上げている物がある間（見本が必ず 1 つある）。
 // 帯の高さの分は、on でない間も data-band の見えない写しが取っておく（文字を大きくして帯が折り返しても、終わった時に高さが変わらない）。
+// notice は、理由の行と見本の並びの間に置く知らせ（アップロードの途中だったファイル）。返事で足される理由の行は、いつも一番上に伸びるので、
+// 知らせの「閉じる」も、見本の「×」も、その下のボタンも動かない（欄は下から積む。Q-1099）。
 // noField は、入力欄のない枠（相手がいない DM）で出す時。「もう一度」を出さず（送る先がないので、押しても通らない。R3）、「×」だけにする。
 export function AttachmentPreviews({
   userId,
@@ -426,6 +428,7 @@ export function AttachmentPreviews({
   locked = false,
   noField = false,
   band = null,
+  notice = null,
 }: {
   userId: number
   slot: string
@@ -436,11 +439,12 @@ export function AttachmentPreviews({
   locked?: boolean
   noField?: boolean
   band?: { id: string; text: string; on: boolean } | null
+  notice?: ReactNode
 }) {
   // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
   // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
   // 「もう書けない」と断られた見本も一緒に数える。「もう一度」でまた断られたら、また読む（なくなった行は、覚えから外す）。
-  const refused = state.items.filter((i) => i.status === 'refused')
+  const shown = state.items.filter((i) => i.status !== 'refused')
   const toldIds = state.items.filter(hasRefusalReason).map((i) => i.localId)
   const [heard, setHeard] = useState(() => ({ slot, ids: toldIds, fresh: [] as string[] }))
   const fresh = toldIds.filter((id) => !heard.ids.includes(id))
@@ -448,43 +452,53 @@ export function AttachmentPreviews({
     setHeard({ slot, ids: toldIds, fresh: heard.slot !== slot ? [] : fresh.length > 0 ? fresh : heard.fresh })
   }
   const loud = (item: UploadItem) => heard.fresh.length === 1 && heard.fresh[0] === item.localId && hasRefusalReason(item)
+  // 理由の行の順：新しく出た物ほど上（下に足すと、先に出ていた行の「もう一度」「×」が上へ動くため）。「もう一度」がまた失敗したら、新しく出た物に数える。
+  // 一度に出た分（会話を開いた時にもうあった分もふくむ）どうしは、見本の順。
+  const badIds = state.items.filter((i) => i.status === 'failed' || i.status === 'unavailable' || i.status === 'refused').map((i) => i.localId)
+  const [order, setOrder] = useState(() => ({ slot, ids: badIds }))
+  const old = order.slot === slot ? order.ids.filter((id) => badIds.includes(id)) : []
+  const ids = [...badIds.filter((id) => !old.includes(id)), ...old]
+  if (order.slot !== slot || ids.join() !== order.ids.join()) {
+    setOrder({ slot, ids })
+  }
   if (state.items.length + kept.length === 0) {
-    return null
+    return notice
   }
   return (
     <div className="attach-tray" data-band={band?.text}>
-      {state.items.length - refused.length + kept.length > 0 && (
+      {ids.length > 0 && (
+        <div className="attach-reasons">
+          <ul aria-label="添付できなかった理由">
+            {ids.flatMap((id) => state.items.filter((i) => i.localId === id)).map((item) => (
+              <ReasonRow
+                key={item.localId}
+                userId={userId}
+                slot={slot}
+                item={item}
+                fieldRef={fieldRef}
+                locked={locked}
+                noField={noField}
+                loud={loud(item)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+      {notice}
+      {shown.length + kept.length > 0 && (
         <ul className="attach-previews" aria-label="添付">
           {kept.map((a) => (
             <KeptPreview key={`kept-${a.id}`} attachment={a} onRemove={() => onRemoveKept?.(a.id)} fieldRef={fieldRef} locked={locked} />
           ))}
-          {state.items
-            .filter((i) => i.status !== 'refused')
-            .map((item) => (
-              <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} noField={noField} loud={loud(item)} banded={band?.on === true} />
-            ))}
+          {shown.map((item) => (
+            <Preview key={item.localId} userId={userId} slot={slot} item={item} fieldRef={fieldRef} locked={locked} noField={noField} banded={band?.on === true} />
+          ))}
         </ul>
       )}
       {band?.on === true && (
         <p id={band.id} role="status" className="attach-band">
           {band.text}
         </p>
-      )}
-      {refused.length > 0 && (
-        <ul className="attach-refusals">
-          {refused.map((item) => (
-            <RefusedRow
-              key={item.localId}
-              userId={userId}
-              slot={slot}
-              item={item}
-              fieldRef={fieldRef}
-              locked={locked}
-              noField={noField}
-              loud={loud(item)}
-            />
-          ))}
-        </ul>
       )}
       {heard.fresh.length > 1 && heard.fresh.every((id) => toldIds.includes(id)) && (
         <p key={heard.fresh[0]} className="visually-hidden" role="alert">

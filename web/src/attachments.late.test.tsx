@@ -5,7 +5,7 @@ import { setExpectedUser } from './api/client.ts'
 import { UPLOAD_STALL_MS } from './api/attachments.ts'
 import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { freezeWhen } from './test/frozenOpen.ts'
-import { FakeXHR, file, makeAttachWorld, previewOf, queryPreview, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
+import { FakeXHR, file, makeAttachWorld, reasonRowOf, queryPreview, removeButton, selectFiles, waitUploads } from './test/attachWorld.tsx'
 import { findBox } from './test/editWorld.tsx'
 import { currentLocation, json, renderApp } from './test/helpers.tsx'
 
@@ -90,7 +90,7 @@ it('[L2] 送り終えたあと 30 秒返事がなく失敗にしたあとで成�
 
   await waitFor(() => expect(aw.deletes).toContain(a.id))
   // 失敗の見本に、あとから届いた添付をこっそり付けない（消したので）。
-  expect(within(previewOf('slow.png')).getByRole('button', { name: 'slow.png をもう一度アップロード' })).toBeInTheDocument()
+  expect(within(reasonRowOf('slow.png') as HTMLElement).getByRole('button', { name: 'slow.png をもう一度アップロード' })).toBeInTheDocument()
 })
 
 it('[L3] 送る前の「×」は、今までどおり送るのをやめる（サーバーには届いていない）', async () => {
@@ -156,7 +156,8 @@ it('[L6] 届かなかったあと、聞き直しで「このチャンネルは�
   ;(aw.xhrs()[0] as FakeXHR).networkError()
 
   expect(await screen.findByText('このチャンネルは削除されました')).toBeInTheDocument()
-  expect(queryPreview('big.png')).toHaveTextContent('このチャンネルは削除されました')
+  expect(queryPreview('big.png')).not.toBeNull()
+  expect(reasonRowOf('big.png')).toHaveTextContent('このチャンネルは削除されました')
   expect(screen.getByRole('button', { name: 'big.png をもう一度アップロード' })).toBeInTheDocument()
   // 聞き直しにも、選んだ人の番号を付ける（C-11）。
   expect(aw.probes[0]?.user).toBe(String(me))
@@ -170,7 +171,7 @@ it('[L7] 届かなかったあと、聞き直しも中身の断り（空なの�
   ;(aw.xhrs()[0] as FakeXHR).networkError()
 
   expect(await screen.findByRole('button', { name: 'net.png をもう一度アップロード' })).toBeInTheDocument()
-  expect(within(previewOf('net.png')).getByText(/通信を確かめて/)).toBeInTheDocument()
+  expect(reasonRowOf('net.png')).toHaveTextContent(/通信を確かめて/)
   expect(aw.probes.length).toBe(1)
 })
 

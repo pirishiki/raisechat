@@ -125,6 +125,11 @@ export function createKeepView(deps: KeepViewDeps) {
   let disposed = false
   // 枠が低くて知らせの丸が入らない間か（onLow で知らせたもの）。
   let lowFlag = false
+  // 中身が枠より短い会話で、押す物（編集の欄のボタンの列）を動かさないための余白（holdPart。Q-1098）。
+  // below：押す物の下の端から、中身の下の端（余白もふくむ）までの、保ちたい長さ。frameHeight：それを決めた時の枠の高さ。
+  let spot: { el: HTMLElement; below: number; frameHeight: number } | null = null
+  // 今付けている余白（CSS の --edit-room）。
+  let room = 0
 
   const bump = () => deps.onVersion()
   // 待ちが終わっているか。ここでは時計を見ない：期限が来たかを決めて待ちを終えるのは、settle の手順 0 と onTimer だけ（L-131）。
@@ -406,6 +411,54 @@ export function createKeepView(deps: KeepViewDeps) {
     return outOfRange(frame, rec.base) || nudged
   }
 
+  const heightOf = (el: Element) => el.getBoundingClientRect().height
+  // 押す物の下の端から、中身の下の端まで（余白は除く）。
+  const belowOf = (el: Element) => body.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom - room
+
+  function setRoom(px: number) {
+    // ブラウザーが長さを持つ細かさ（1/64px）に切り捨てる。切り上げると、中身が枠をわずかにこえて、スクロールバーが出る。
+    const next = Math.floor(px * 64) / 64
+    if (next === room) {
+      return
+    }
+    room = next
+    if (room === 0) {
+      body.style.removeProperty('--edit-room')
+    } else {
+      body.style.setProperty('--edit-room', `${room}px`)
+    }
+  }
+
+  // 短い会話は上に寄せて並べ、余りは下に置く。上に足されると余りが減るだけで、枠は送れないので、押す物が下がる（scrollTop では戻せない）。
+  // そこで、余りの分を先に中身の下の余白にしておく。すると中身がちょうど枠の高さになり、上に足された分だけあふれて、
+  // 下から積む枠（column-reverse）が、上を逃がす。長い会話（もうあふれている）では、もともと動かないので、何もしない。
+  function holdSpot(el: HTMLElement) {
+    const frameHeight = heightOf(frame)
+    const free = frameHeight - heightOf(body)
+    if (free <= 0 && room === 0) {
+      spot = null
+      return
+    }
+    spot = { el, below: belowOf(el) + room + Math.max(0, free), frameHeight }
+    fitRoom()
+  }
+
+  // 余白を、今の中身に合わせ直す。押す物の下に何か足されたら（新着・押した瞬間の断り）、その分だけ余白を減らす。
+  // 枠の高さが変わったら、差の分を直す（枠の上の端からの所を保つ）。押す物がなくなったら（欄が閉じた）、余白もなくす。
+  function fitRoom() {
+    if (spot === null) {
+      return
+    }
+    if (!isShown(spot.el)) {
+      spot = null
+      setRoom(0)
+      return
+    }
+    const frameHeight = heightOf(frame)
+    spot = { ...spot, below: spot.below + frameHeight - spot.frameHeight, frameHeight }
+    setRoom(Math.max(0, spot.below - belowOf(spot.el)))
+  }
+
   // どこから呼んでも同じ手順（N20）。opts.human は自分のでない scroll（クランプでない）から来た時。
   function settle(opts: { human?: boolean; clamp?: boolean } = {}) {
     if (disposed) {
@@ -447,6 +500,7 @@ export function createKeepView(deps: KeepViewDeps) {
         rec.base = readTop(frame)
       }
     }
+    fitRoom()
     placeAndRestore(opts, shown)
     // 出た時の既読の確かめは、頼み・戻すが済んで、本当の位置になってから（Q-518）。
     // 戻す前に確かめると、隠れている間に一番下になっていた位置を「見ている」と読み、見ていない行まで既読にする。
@@ -774,7 +828,12 @@ export function createKeepView(deps: KeepViewDeps) {
   // 待ちの終わりに枠の上の端の行が保たれ、ボタンが動くため。人がまだ動かし続けていれば、次の scroll で、見ている行を覚え直す。
   // 覚えたあとは、頼みで出した行（kept）と同じ：人がスクロールするまで、見えている間は同じ所に保つ。
   function holdPart(el: HTMLElement | null) {
-    if (disposed || el === null || following || pending !== null || frame.clientHeight === 0 || !isShown(el)) {
+    if (disposed || el === null || frame.clientHeight === 0 || !isShown(el)) {
+      return
+    }
+    // 短い会話の分。「ついていく」でも要る（一番下と一番上が同じ所なので、下の端が起点でも下がる）。
+    holdSpot(el)
+    if (following || pending !== null) {
       return
     }
     settle()
@@ -819,6 +878,7 @@ export function createKeepView(deps: KeepViewDeps) {
 
   function dispose() {
     disposed = true
+    setRoom(0)
     clearTimer()
     unregister()
   }

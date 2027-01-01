@@ -212,6 +212,14 @@ describe('⑪アップロード中', () => {
 })
 
 describe('⑪見本の失敗', () => {
+  it('[出る] 理由と「もう一度」は見本の並びの上。見本は絵と「×」だけ（Q-1099）', async () => {
+    await editing()
+    await addFailed(editRow())
+    const previews = box().querySelector('.attach-previews') as HTMLElement
+    expect(ahead(screen.getByRole('button', { name: 'failed.png をもう一度アップロード' }), previews)).toBe(true)
+    expect([...previews.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['failed.png を外す'])
+    expect(previews.querySelector('.attach-error')).toBeNull()
+  })
   it('[保存・もう一度] 押しても送らない。理由はボタンの列の上', async () => {
     const x = await editing()
     await addFailed(editRow())

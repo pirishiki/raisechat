@@ -6,7 +6,7 @@ import { resetAttachmentUploadsForTest } from './lib/attachmentUploads.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { setSpreadForTest } from './lib/spreadReader.ts'
 import { RECONNECT_STEPS_MS } from './realtime/connection.ts'
-import { FakeXHR, file, installBrowserStubs, makeAttachWorld, previewNames, previewOf, isInert, queryPreview, selectFiles, sendButton, waitUploads } from './test/attachWorld.tsx'
+import { FakeXHR, file, installBrowserStubs, makeAttachWorld, previewNames, reasonRowOf, isInert, queryPreview, selectFiles, sendButton, waitUploads } from './test/attachWorld.tsx'
 import { connect, findBox, findRowWith, messageList, mk, networkDown, settle, startEdit } from './test/editWorld.tsx'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
 import { browserPush, json, loggedIn, pending, renderApp, returnToTab, simulateLogoutInOtherTab, stubServer } from './test/helpers.tsx'
@@ -459,7 +459,7 @@ describe('添付（U1・U2・U3）', () => {
     selectFiles([file('a.png', 'image/png')])
     await waitUploads(1)
     ;(aw.xhrs()[0] as FakeXHR).respond(429, { code: 'rate_limited', message: LIMIT })
-    expect(await within(previewOf('a.png')).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png')).toHaveTextContent(LIMIT))
     return { aw, retry: () => screen.getByRole('button', { name: 'a.png をもう一度アップロード' }) }
   }
 
@@ -491,7 +491,7 @@ describe('添付（U1・U2・U3）', () => {
     selectFiles([file('a.png', 'image/png')], row)
     await waitUploads(1)
     ;(aw.xhrs()[0] as FakeXHR).respond(429, { code: 'rate_limited', message: LIMIT })
-    expect(await within(previewOf('a.png', row)).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png', row)).toHaveTextContent(LIMIT))
     await user.click(within(row).getByRole('button', { name: 'a.png をもう一度アップロード' }))
     await waitUploads(2)
     aw.finish(aw.xhrs()[1] as FakeXHR)
@@ -508,10 +508,10 @@ describe('添付（U1・U2・U3）', () => {
     selectFiles([file('a.png', 'image/png')], col)
     await waitFor(() => expect(FakeXHR.instances).toHaveLength(1))
     ;(FakeXHR.instances[0] as FakeXHR).respond(429, { code: 'rate_limited', message: LIMIT })
-    expect(await within(previewOf('a.png', col)).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png', col)).toHaveTextContent(LIMIT))
     await userEvent.setup().click(within(col).getByRole('button', { name: 'a.png をもう一度アップロード' }))
     await waitFor(() => expect(FakeXHR.instances).toHaveLength(2))
-    expect(within(previewOf('a.png', col)).queryByText(LIMIT)).toBeNull()
+    expect(reasonRowOf('a.png', col)).toBeNull()
   })
 
   it('P12：5 枚のうち、あとの 3 枚が断られると、2 枚は付き、3 枚に理由と「もう一度」', async () => {
@@ -541,7 +541,7 @@ describe('添付（U1・U2・U3）', () => {
     selectFiles([file('a.png', 'image/png')])
     await waitUploads(1)
     ;(aw.xhrs()[0] as FakeXHR).networkError()
-    expect(await within(previewOf('a.png')).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png')).toHaveTextContent(LIMIT))
     expect(screen.getByRole('button', { name: 'a.png をもう一度アップロード' })).toBeInTheDocument()
   })
 
@@ -557,7 +557,7 @@ describe('添付（U1・U2・U3）', () => {
     await browserPush('/w/3/c/8')
     await settle()
     await browserPush('/w/3/c/7')
-    expect(await within(await waitFor(() => previewOf('a.png'))).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png')).toHaveTextContent(LIMIT))
     fireEvent.click(retry())
     await waitUploads(2)
     aw.finish(aw.xhrs()[1] as FakeXHR)
@@ -594,14 +594,14 @@ describe('添付（U1・U2・U3）', () => {
     expect((aw.xhrs()[0] as FakeXHR).aborted).toBe(false)
     deny()
     await browserPush('/w/3/c/7')
-    expect(await within(await waitFor(() => previewOf('a.png'))).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png')).toHaveTextContent(LIMIT))
   })
 
   it('b4/U3・b3/U3：もう一度離れて戻っても残り、「×」で消える', async () => {
     await deniedUpload()
     await leaveAndBack()
     await leaveAndBack()
-    expect(await within(await waitFor(() => previewOf('a.png'))).findByText(LIMIT)).toBeInTheDocument()
+    await waitFor(() => expect(reasonRowOf('a.png')).toHaveTextContent(LIMIT))
     fireEvent.click(screen.getByRole('button', { name: 'a.png を外す' }))
     expect(queryPreview('a.png')).toBeNull()
   })
@@ -675,11 +675,13 @@ describe('アバター', () => {
     await waitLoaded()
     const x = await pick(s)
     s.failUpload(x, 429, 'rate_limited', LIMIT)
-    expect(await within(section()).findByText(LIMIT)).toBeInTheDocument()
+    // 理由は、いつも上の知らせの枠（画面の中に足すと、下の欄が動く。Q-1036）。
+    const frame = await screen.findByRole('region', { name: '離れたあとの知らせ' })
+    expect(frame).toHaveTextContent(LIMIT)
     fireEvent.click(within(section()).getByRole('button', { name: 'もう一度' }))
     await waitFor(() => expect(FakeXHR.instances).toHaveLength(2))
     expect((FakeXHR.instances[1] as FakeXHR).body).toBe(x.body)
-    expect(within(section()).queryByText(LIMIT)).toBeNull()
+    expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
     expect(pickButton()).toHaveAccessibleName('アップロードをやめる')
   })
 })
