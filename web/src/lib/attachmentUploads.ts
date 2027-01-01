@@ -876,12 +876,35 @@ export function dismissInterrupted(userId: number, slot: string): void {
 
 // その会話の入れ物（本流・スレッド・編集）にある、添付の名前（もう送れない書きかけの知らせに出す。F-16）。
 export function conversationFileNames(userId: number, conversationId: number): string[] {
-  return conversationSlots(userId, conversationId).flatMap((slot) => slotFileNames(userId, slot))
+  return conversationFiles(userId, conversationId).names
 }
 
 // 入れ物 1 つの、添付の名前。断られた行・アップロードの途中だったファイルの名前も入れる（黙って消さない）。
 export function slotFileNames(userId: number, slot: string): string[] {
   return slotContents(readSlot(userId, slot)).names
+}
+
+// 入力欄のない所に、読むだけで出す添付：残っている名前の全部と、断られた理由（components/LeftoverFiles.tsx が出す。R1・R2）。
+export type LeftFiles = { names: string[]; reasons: FileReason[] }
+
+function reasonsOf(items: UploadItem[]): FileReason[] {
+  return items.map((i) => ({ name: i.fileName, code: i.code ?? '', reason: i.error ?? '' }))
+}
+
+// 入れ物 1 つの分（会話の列の中に出す）。当てはまらなくなった理由は、欄の行と同じ「もう一度試してください。」の文で出す。
+export function slotFiles(userId: number, slot: string): LeftFiles {
+  const state = readSlot(userId, slot)
+  return { names: slotContents(state).names, reasons: reasonsOf(state.items.filter(keepsReason)) }
+}
+
+// その会話の入れ物の全部の分（知らせの枠・退出の画面に出す）。当てはまらなくなった理由は出さない
+// （もう開けない会話なので、「もう一度試してください。」と言っても、試す所がない）。
+export function conversationFiles(userId: number, conversationId: number): LeftFiles {
+  const states = conversationSlots(userId, conversationId).map((slot) => readSlot(userId, slot))
+  return {
+    names: states.flatMap((state) => slotContents(state).names),
+    reasons: states.flatMap((state) => reasonsOf(state.items.filter(hasRefusalReason))),
+  }
 }
 
 // その会話のスレッドのうち、入力欄の入れ物に添付が残っている親の番号（見本・断られた行・アップロードの途中だったファイル）。
@@ -919,7 +942,7 @@ export function takeSlotFiles(
   // アップロードの途中だったファイルの名前も移す（入れ物を空にすると、知らせも消えるため）。
   const { names } = slotContents({ items, interrupted: state.interrupted.filter(fresh) })
   const ids = items.flatMap((i) => (i.attachment !== null ? [i.attachment.id] : []))
-  const reasons = items.filter(hasRefusalReason).map((i) => ({ name: i.fileName, code: i.code ?? '', reason: i.error ?? '' }))
+  const reasons = reasonsOf(items.filter(hasRefusalReason))
   if (slotContents(state).names.length > 0) {
     discardSlot(userId, slot, false)
   }

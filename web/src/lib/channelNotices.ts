@@ -8,7 +8,7 @@
 //
 // 覚える場所は sessionStorage（このタブだけ）。書けないときは、画面が手元に持っている分だけで動く。
 
-import { conversationFileNames } from './attachmentUploads.ts'
+import { conversationFiles, type LeftFiles } from './attachmentUploads.ts'
 import { readMessageDraft, threadPlacesOf, type DraftPlace } from './messageDrafts.ts'
 import { isClosed, noteWritten } from './tabGuard.ts'
 
@@ -154,29 +154,33 @@ export function hasChannelNotice(notices: ChannelNotice[], notice: ChannelNotice
   return notices.some((n) => n.kind === notice.kind && n.conversationId === notice.conversationId)
 }
 
-// その会話に残っている文（送って、まだ「送れた」と分かっていない文・入力欄の書きかけ・編集中の文・
-// 編集中にメッセージが消されて行き場のなくなった文。F-13・Q-95）。なければ空の文字。
-// いくつもあるときは、その順に、改行でつなぐ（どれも捨てない）。
-// その会話のスレッドに残っている文も、本流の分のあとに、親の番号の順でつなぐ（F-14「会話が使えなくなったとき」）。
 // その会話の、もう送れない書きかけに付けていた添付の名前（F-16「もう送れない書きかけの添付」）。
-// 送っていた添付・行き場のなくなった文の添付・入力欄と編集の欄の見本。
-export function leftoverFileNames(userId: number, conversationId: number): string[] {
+// 送っていた添付・行き場のなくなった文の添付・入力欄と編集の欄の見本。断られた添付は、理由も一緒に返す。
+export function leftoverFiles(userId: number, conversationId: number): LeftFiles {
   const places: DraftPlace[] = [conversationId, ...threadPlacesOf(userId, conversationId)]
-  const fromDrafts = places.flatMap((place) => {
-    const draft = readMessageDraft(userId, place)
-    return [
-      ...(draft.pending?.attachments ?? []).map((a) => a.fileName),
-      ...(draft.lostEdits ?? []).flatMap((l) => l.fileNames ?? []),
-    ]
-  })
-  return [...fromDrafts, ...conversationFileNames(userId, conversationId)]
+  const drafts = places.map((place) => readMessageDraft(userId, place))
+  const inSlots = conversationFiles(userId, conversationId)
+  return {
+    names: [
+      ...drafts.flatMap((draft) => [
+        ...(draft.pending?.attachments ?? []).map((a) => a.fileName),
+        ...(draft.lostEdits ?? []).flatMap((l) => l.fileNames ?? []),
+      ]),
+      ...inSlots.names,
+    ],
+    reasons: [...drafts.flatMap((draft) => (draft.lostEdits ?? []).flatMap((l) => l.reasons ?? [])), ...inSlots.reasons],
+  }
 }
 
 // 文か添付の、どちらかが残っているか（添付だけの書きかけも、知らせを出す。F-16）。
 export function hasLeftover(userId: number, conversationId: number): boolean {
-  return leftoverText(userId, conversationId) !== '' || leftoverFileNames(userId, conversationId).length > 0
+  return leftoverText(userId, conversationId) !== '' || leftoverFiles(userId, conversationId).names.length > 0
 }
 
+// その会話に残っている文（送って、まだ「送れた」と分かっていない文・入力欄の書きかけ・編集中の文・
+// 編集中にメッセージが消されて行き場のなくなった文。F-13・Q-95）。なければ空の文字。
+// いくつもあるときは、その順に、改行でつなぐ（どれも捨てない）。
+// その会話のスレッドに残っている文も、本流の分のあとに、親の番号の順でつなぐ（F-14「会話が使えなくなったとき」）。
 export function leftoverText(userId: number, conversationId: number): string {
   const places: DraftPlace[] = [conversationId, ...threadPlacesOf(userId, conversationId)]
   return places

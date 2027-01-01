@@ -2064,12 +2064,14 @@ button.danger {
   margin: 16px 16px 0;
 }
 
-/* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、
-   背景を知らせの枠の色のまま（透明）にし、枠を点線にする。すぐ下に書ける欄が並ぶ編集のぶつかり（Q-94）で迷わないため。 */
+/* 添付の名前は、区切りのない長いものがある。はみ出さずに折り返す。 */
+.leftover .leftover-files,
 .leftover .leftover-reason {
   overflow-wrap: anywhere;
 }
 
+/* 書き換えられない箱は、書ける入力欄（暗い背景・実線の枠）と見分けられるように、
+   背景を知らせの枠の色のまま（透明）にし、枠を点線にする。すぐ下に書ける欄が並ぶ編集のぶつかり（Q-94）で迷わないため。 */
 .leftover textarea {
   padding: 8px 10px;
   background: transparent;

@@ -775,6 +775,9 @@ describe('E24 理由が当てはまらなくなる', () => {
     expect(storedSlots()).toContain(NOT_JOINED.message)
     await joinPublic(x0 as unknown as X)
     expect(storedSlots()).not.toContain(NOT_JOINED.message)
+    // 枠の中は読むだけなので、替えた文だけを出し、「もう一度」は出さない（段 4）。
+    expect([...document.querySelectorAll('.leftover-reason')].map((p) => p.textContent)).toEqual([`${NAME}：${RETRY_TEXT}`])
+    expect(retryButton()).toBeNull()
     await click(screen.getByRole('button', { name: 'もう一度試す' }))
     await showOldEdit()
     expectReplaced(NOT_JOINED)

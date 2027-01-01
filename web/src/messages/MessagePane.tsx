@@ -2,7 +2,7 @@ import { isComposingKey } from '../lib/composing.ts'
 import { useCovered } from '../lib/cover.ts'
 import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { LeftoverItems } from '../components/LeftoverFiles.tsx'
 import { ConfirmBox, type ConfirmCloseReason } from '../components/ConfirmBox.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
 import type { ChangeEvent, FormEvent, KeyboardEvent, Ref, RefObject } from 'react'
@@ -99,6 +99,7 @@ import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useUnread } from '../unread/context.ts'
 import { ActionLabel } from './ActionLabel.tsx'
 import { MessageBody } from './MessageBody.tsx'
+import { useLeftover } from '../lib/leftDrafts.ts'
 import { EditBox } from './MessageEditParts.tsx'
 import { NewNotice } from './NewNotice.tsx'
 import {
@@ -122,7 +123,7 @@ import {
   doneAttachments,
   editSlot,
   slotContents,
-  slotFileNames,
+  slotFiles,
   hasUnfinished,
   restoreAttachments,
   slotKeyOf,
@@ -1464,12 +1465,8 @@ export function MessagePane({
   const [initialDraft] = useState(() => readMessageDraft(user.id, place))
   // 編集中にメッセージが消されて・スレッドの親が消えて、行き場のなくなった文（「閉じる」まで出す）。
   const [lostEdits, setLostEdits] = useState<LostEdit[]>(() => initialDraft.lostEdits ?? [])
-  // 枠の中の、断られた添付の理由は、入り直した・相手が戻った時に外側が覚えから消す（Q-1025）。理由を出している間だけ、覚えに合わせ直す。
-  const lostHasReason = lostEdits.some((l) => l.reasons !== undefined)
+  // この列の操作のほかでも覚えが変わるので（入り直した・相手が戻った時に、外側が断られた理由を消す。Q-1025）、覚えに合わせ直す（R1）。
   useEffect(() => {
-    if (!lostHasReason) {
-      return
-    }
     const sync = () => {
       const now = readMessageDraft(user.id, place).lostEdits ?? []
       setLostEdits((shown) => (JSON.stringify(shown) === JSON.stringify(now) ? shown : now))
@@ -1479,7 +1476,7 @@ export function MessagePane({
     // 描いてから知らせを受け始めるまでの間に、もう消えていたかもしれない。
     sync()
     return stop
-  }, [lostHasReason, user.id, place])
+  }, [user.id, place])
   const [body, setBody] = useState(() => initialDraft.body)
   // 覚えてある理由（returnedError）は 1 つで、文によって出す場所が違う。
   // 「届いたあとに削除されました」は、入力欄の文の話ではないので、薄いメッセージの場所に「閉じる」つきで出す（sentDeleted）。
@@ -4476,15 +4473,11 @@ export function MessagePane({
         {state.status !== 'messageGone' && (
           <UnsentBox
             boxRef={unsentBoxRef}
-            texts={[
-              { label: '書いていた文', body },
-              // 編集の相手が見つからない時の枠（上の editNotices）が出ていれば、そちらに同じ文がある。
-              { label: '編集中の文', body: edit === null || lookupFailed ? '' : edit.body },
-            ]}
-            files={[
-              ...slotFileNames(user.id, attachSlot),
-              ...(edit === null ? [] : slotFileNames(user.id, editSlot(conversationId, edit.messageId))),
-            ]}
+            userId={user.id}
+            place={place}
+            withInput
+            // 編集の相手が見つからない時の枠（上の editNotices）が出ていれば、そちらに同じ文と添付がある。
+            withEdit={!lookupFailed}
           />
         )}
       </>
@@ -4509,13 +4502,7 @@ export function MessagePane({
             {editReason}
           </p>
         )}
-        {edit !== null && (
-          <UnsentBox
-            boxRef={errorUnsentRef}
-            texts={[{ label: '編集中の文', body: lookupFailed ? '' : edit.body }]}
-            files={slotFileNames(user.id, editSlot(conversationId, edit.messageId))}
-          />
-        )}
+        <UnsentBox boxRef={errorUnsentRef} userId={user.id} place={place} withInput={false} withEdit={!lookupFailed} />
         {/* 一覧を読めなかったときも、送っている・送れなかったメッセージは隠さない。 */}
         {outboxItem !== null && (
           <ol key="msg-list" aria-label={listLabel} className="msg-list">
@@ -4647,17 +4634,7 @@ export function MessagePane({
             <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
             </p>
-            <div className="leftover">
-              {lost.body !== '' && (
-                <textarea
-                  readOnly
-                  aria-label="書いていた文"
-                  value={lost.body}
-                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-                />
-              )}
-              <LeftoverFiles names={lost.fileNames ?? []} reasons={lost.reasons} />
-            </div>
+            <LostItems lost={lost} />
             <button type="button" className="secondary" onClick={() => closeLost(lost, at)}>
               閉じる
             </button>
@@ -4670,17 +4647,7 @@ export function MessagePane({
             <p role="status">
               このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
             </p>
-            <div className="leftover">
-              {lost.body !== '' && (
-                <textarea
-                  readOnly
-                  aria-label="書いていた文"
-                  value={lost.body}
-                  rows={Math.min(Math.max(lost.body.split('\n').length, 2), 6)}
-                />
-              )}
-              <LeftoverFiles names={lost.fileNames ?? []} reasons={lost.reasons} />
-            </div>
+            <LostItems lost={lost} />
             <button
               type="button"
               className="secondary"
@@ -4714,14 +4681,7 @@ export function MessagePane({
                 {editError}
               </p>
             )}
-            <div className="leftover">
-              <textarea
-                readOnly
-                aria-label="編集中の文"
-                value={edit.body}
-                rows={Math.min(Math.max(edit.body.split('\n').length, 2), 6)}
-              />
-            </div>
+            <UnreadableEdit userId={user.id} place={place} />
             <div className="msg-failed">
               <button
                 type="button"
@@ -4960,36 +4920,76 @@ function CoverWatch({ coveredRef, onChange }: { coveredRef: RefObject<boolean>; 
   return null
 }
 
-// 会話が見つからない・削除された・読み込めなかった列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前。L-194）。
+// 行き場のなくなった文の枠の中身（文・添付の名前・断られた理由）。
+function LostItems({ lost }: { lost: LostEdit }) {
+  return (
+    <div className="leftover">
+      <LeftoverItems
+        texts={lost.body === '' ? [] : [{ label: '書いていた文', body: lost.body }]}
+        files={{ names: lost.fileNames ?? [], reasons: lost.reasons ?? [] }}
+      />
+    </div>
+  )
+}
+
+// 入力欄・編集の欄を出せない列に出す、この場所の書きかけ（入力欄の分と、編集の欄の分）。覚えと入れ物の今の中身を読む（R1）。
+function useUnsent(userId: number, place: DraftPlace, withInput: boolean, withEdit: boolean) {
+  return useLeftover(
+    useCallback(() => {
+      const draft = readMessageDraft(userId, place)
+      const edit = withEdit ? (draft.edit ?? null) : null
+      const conversationId = typeof place === 'number' ? place : place.conversationId
+      const files = [
+        ...(withInput ? [slotFiles(userId, composeSlot(place))] : []),
+        ...(edit === null ? [] : [slotFiles(userId, editSlot(conversationId, edit.messageId))]),
+      ]
+      return {
+        texts: [
+          ...(withInput ? [{ label: '書いていた文', body: draft.body }] : []),
+          ...(edit === null ? [] : [{ label: '編集中の文', body: edit.body }]),
+        ],
+        files: { names: files.flatMap((f) => f.names), reasons: files.flatMap((f) => f.reasons) },
+      }
+    }, [userId, place, withInput, withEdit]),
+  )
+}
+
+// 会話が見つからない・削除された・読み込めなかった列に出す、まだ送っていない書きかけ（書いていた文・編集中の文・添付の名前と断られた理由。L-194）。
 // 書く欄を出せない間も、選んでコピーできるようにする。戻れたら、入力欄に戻る。
 function UnsentBox({
   boxRef,
-  texts,
-  files,
+  userId,
+  place,
+  withInput,
+  withEdit,
 }: {
   boxRef: Ref<HTMLDivElement>
-  texts: { label: string; body: string }[]
-  files: string[]
+  userId: number
+  place: DraftPlace
+  // 入力欄の分・編集の欄の分を出すか（ほかの所に出ている分は、2 度出さない）。
+  withInput: boolean
+  withEdit: boolean
 }) {
+  const { texts, files } = useUnsent(userId, place, withInput, withEdit)
   const shown = texts.filter((t) => t.body.trim() !== '')
   const hintId = useId()
-  if (shown.length === 0 && files.length === 0) {
+  if (shown.length === 0 && files.names.length === 0) {
     return null
   }
   return (
     <div className="leftover unsent-box" ref={boxRef}>
       <p id={hintId}>まだ送っていない書きかけです。要るときは、コピーしてください。</p>
-      {shown.map((t) => (
-        <textarea
-          key={t.label}
-          readOnly
-          aria-label={t.label}
-          aria-describedby={hintId}
-          value={t.body}
-          rows={Math.min(Math.max(t.body.split('\n').length, 2), 6)}
-        />
-      ))}
-      <LeftoverFiles names={files} />
+      <LeftoverItems texts={shown} files={files} hintId={hintId} />
+    </div>
+  )
+}
+
+// 編集の相手を読めなかった時の枠の中の、編集中の文と、編集の欄に足した添付（L-228）。
+function UnreadableEdit({ userId, place }: { userId: number; place: DraftPlace }) {
+  const { texts, files } = useUnsent(userId, place, false, true)
+  return (
+    <div className="leftover">
+      <LeftoverItems texts={texts} files={files} />
     </div>
   )
 }

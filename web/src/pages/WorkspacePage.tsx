@@ -1,6 +1,6 @@
 import { focusAndReveal, focusNoScroll } from '../lib/focusFrame.ts'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
+import { LeftoverItems } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
@@ -29,7 +29,7 @@ import { NotFound } from '../components/StatusPages.tsx'
 import {
   hasChannelNotice,
   hasLeftover,
-  leftoverFileNames,
+  leftoverFiles,
   leftoverText,
   readChannelNotices,
   readKnownChannels,
@@ -43,6 +43,7 @@ import { forgetWorkspace, readLastPlace, rememberPlace } from '../lib/lastPlace.
 import {
   collectLeftovers,
   hasLeftovers,
+  useLeftover,
   knownWorkspaceName,
   rememberWorkspaceName,
   useOpenLeftovers,
@@ -2457,43 +2458,21 @@ function WorkspaceView({
   return content
 }
 
-// 会話に残っている文（書きかけ・送れていない文）を、選んでコピーできる形で出す（Q-65）。なければ、何も出さない。
+// 会話に残っている文（書きかけ・送れていない文）と添付の名前・断られた理由を、選んでコピーできる形で出す（Q-65・F-16）。なければ、何も出さない。
+// 出している間に変わったら（送っていた文が送れなかったと分かった・添付が断られた・ファイルが足された）、出し方も変わる。
 function Leftover({ userId, conversationId }: { userId: number; conversationId: number }) {
-  const [text, setText] = useState(() => leftoverText(userId, conversationId))
-  // 付けていた添付の名前（F-16）。送っていた添付も、断られると薄いメッセージと一緒に残るので、文と一緒に読み直す。
-  const [fileNames, setFileNames] = useState(() => leftoverFileNames(userId, conversationId))
-  // 送っている途中だった文は、あとから「送れなかった」と分かって、薄いメッセージとして残る。そのときに読み直す。
-  useEffect(() => {
-    const onOutbox = (event: Event) => {
-      const detail = (event as CustomEvent<OutboxDetail>).detail
-      if (detail.userId === userId && detail.conversationId === conversationId) {
-        setText(leftoverText(userId, conversationId))
-        setFileNames(leftoverFileNames(userId, conversationId))
-      }
-    }
-    window.addEventListener(OUTBOX_EVENT, onOutbox)
-    return () => window.removeEventListener(OUTBOX_EVENT, onOutbox)
-  }, [userId, conversationId])
+  const { text, files } = useLeftover(
+    useCallback(() => ({ text: leftoverText(userId, conversationId), files: leftoverFiles(userId, conversationId) }), [userId, conversationId]),
+  )
 
-  if (text === '' && fileNames.length === 0) {
+  if (text === '' && files.names.length === 0) {
     return null
   }
   const hintId = `leftover-hint-${conversationId}`
   return (
     <div className="leftover">
       <p id={hintId}>書きかけの文がありました。要るときは、コピーしてください。</p>
-      {/* 書き換えられない入力に出す（選んでコピーできるように）。押すと、全部を選ぶ。 */}
-      {text !== '' && (
-        <textarea
-          readOnly
-          aria-label="書きかけの文"
-          aria-describedby={hintId}
-          rows={Math.min(Math.max(text.split('\n').length, 2), 6)}
-          value={text}
-          onFocus={(e) => e.currentTarget.select()}
-        />
-      )}
-      <LeftoverFiles names={fileNames} />
+      <LeftoverItems texts={text === '' ? [] : [{ label: '書きかけの文', body: text }]} files={files} hintId={hintId} selectAll />
     </div>
   )
 }
