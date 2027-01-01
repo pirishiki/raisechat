@@ -1985,24 +1985,85 @@ button.danger {
   outline: none;
 }
 
-/* 離れたあとの知らせの枠（画面設計書 4.8。Q-338）。接続の帯の下、画面の中身の上。
-   たくさん届いても画面を押しのけすぎないよう、見えている高さの 30% までにして、中を縦に動かす。 */
-.away-notices {
+/* 離れたあとの知らせの枠（画面設計書 4.8。Q-338・Q-896）。接続の帯の下に、画面の中身へ重ねる。
+   枠が出ても消えても下の物が動かないように、流れの中には高さ 0 の入れ物（.away-notices-spot）だけを置く。 */
+.away-notices-spot {
   flex-shrink: 0;
+  position: relative;
+  height: 0;
+}
+
+/* 重なりの番号：新着の丸（2）より上、送っている間の知らせ（8）・メニューと候補（9）・窓（10）より下。
+   たくさん届いても画面を隠しすぎないよう、見えている高さの 30% までにして、中を縦に動かす。 */
+.away-notices {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.35);
   display: flex;
   flex-direction: column;
   gap: 8px;
   max-height: calc(var(--app-height, 100vh) * 0.3);
-  position: relative;
   overflow-y: auto;
   padding: 8px 16px;
 }
 
+/* ログイン前の画面は、画面全体が縦に送れるので、送っても見えるように画面に固定する。 */
+.away-notices-pinned .away-notices {
+  position: fixed;
+}
+
+/* 出て 0.5 秒の知らせがある間は、入れ物は押しを受けない（入れ物が受けると、素通しの知らせの下まで届かない。Q-939）。
+   押しを止めるのは、素通しでない知らせの箱と、そのまわりの余白（下の ::before）だけになる。 */
+.away-notices-passing {
+  pointer-events: none;
+}
+
 .away-notice {
+  /* 横に縮めず、縦の並びでも潰さない（高さの上限を越えたら、枠の中を送る）。 */
+  flex-shrink: 0;
+  position: relative;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+}
+
+/* まわりの余白も、その知らせの分として押しを止める（入れ物の余白と、知らせの間のすき間と同じ大きさ）。 */
+.away-notices > .away-notice::before {
+  content: '';
+  position: absolute;
+  inset: -9px -17px;
+  z-index: -1;
+}
+
+/* 出て 0.5 秒：押しは下の物へ届ける（押す直前に出た知らせを、読む前に閉じないように。Q-939）。キーは効く。 */
+.away-notice-fresh {
+  pointer-events: none;
+}
+
+/* 押しを受けない間（出て 0.5 秒・場所が動いて 0.5 秒・フォーカスを移して 0.5 秒）は、「閉じる」を薄くする。 */
+.away-notice-fresh > button,
+.away-notice-held > button,
+.away-notice-keys > button {
+  opacity: 0.5;
+}
+
+/* キーで移った先・飛んだ先が、重ねた枠の下に隠れないように、送る枠の上に枠の高さだけ余白を取る
+   （--notice-cover は、枠が出ている間だけ awayNotice/AwayNoticeProvider.tsx が入れる。画面の中身は動かない）。 */
+html,
+.signed-in-body,
+.ws-rail,
+.ws-channels,
+.ws-messages,
+.ws-list,
+.search-results {
+  scroll-padding-top: var(--notice-cover, 0px);
 }
 
 .away-notice p {

@@ -265,7 +265,7 @@ describe('置き場と、出す部品の決まり', () => {
     failing(store, starting(store, 'k9'), '文')
     expect([inPlace(), inFrame()]).toEqual([[], ['場所の頭。文']])
   })
-  it('頼み直しの失敗は終わりに足す。keepOld は、前の文を残し、並びを変えずに差しかえる（T3・決 13）', () => {
+  it('頼み直しの失敗は終わりに足す。keepOld（画像が「使えなくなりました」だけ）は、前の文を残し、並びを変えずに差しかえる（T3・Q-1082）', () => {
     const store = start()
     failing(store, starting(store, 'list:1'), '一')
     failing(store, starting(store, 'list:2'), '二')
@@ -284,13 +284,16 @@ describe('置き場と、出す部品の決まり', () => {
     failing(store, old, '古い')
     expect(reads(document)).toEqual([])
   })
-  it('同じ鍵の「失敗」と「知らせ」は別の 1 つ。知らせは枠に、失敗は場所に出る（T3）', () => {
+  it('同じ鍵の「失敗」と「知らせ」は並ばない。あとの結果に差しかわり、頼み直すと知らせも消える（T3・Q-1082・L-203 の A15）', () => {
     const store = start()
     failing(store, starting(store), '失敗')
     act(() => store.tell(starting(store, 'k', '', true), '知らせ'))
-    expect([inPlace(), inFrame()]).toEqual([['頭。失敗'], ['知らせ']])
-    starting(store)
     expect([inPlace(), inFrame()]).toEqual([[], ['知らせ']])
+    failing(store, starting(store, 'k', '', true), '失敗 2')
+    expect([inPlace(), inFrame()]).toEqual([['頭。失敗 2'], []])
+    act(() => store.tell(starting(store), '知らせ 2'))
+    starting(store)
+    expect([inPlace(), inFrame()]).toEqual([[], []])
   })
   it('中身が反対の頼み（付ける・外す）の成功では「先に押した分は」を足さない。あとの成功なら消える', () => {
     const store = start()

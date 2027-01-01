@@ -58,7 +58,7 @@ docs/requirements.md（d289042）の「決めたこと」の Q の表を、「44
 | K11 | 絵文字の窓は、フォーカスが「窓でも開いたボタンでもない物」に入った時に閉じる（document の focusin 1 つ。今の handleBlur とボタンの focusout の代わり）。フォーカスがどこにもない間（body・ブラウザーの枠）は閉じない。呼ぶ側が窓を消した時（ref が null になったあと）は知らせない（Q-972） | 根本（「出た時」を見ると、行き先のない出方を取りこぼす。「入った時」を見れば、出方に関係しない） |
 | K12 | 広い形の絵文字の窓は、見えている範囲（キーボードを除いた範囲。--app-height と同じ値を lib/viewportHeight.ts の 1 か所で作る）の中に置く。window の resize に加えて、visualViewport の resize・scroll でも置き直す。スマホの幅の、下に出す形も、見えている範囲の下の端がページの高さ（document.documentElement.clientHeight。window.innerHeight は、キーボードで変わるかがブラウザーしだいなので使わない）より上なら、その分だけ上へ上げ、高さも見える範囲に入れる（差が 1px 以下は、丸めのちがいなので bottom 0 のまま。残40）（Q-973） | 根本（置き場所を window.innerHeight だけで決めていたのが原因） |
 
-K2 で position: relative を足す決まり（11）：`.ws-rail`・`.ws-channels`・`.ws-messages`・`.signed-in-body`・`.away-notices`・`.dialog`・`.ws-list`（767px 以下の決まりの中）・`.emoji-grid`・`.search-results`・`.row-menu`・`.float-box`。`.ws-switcher-menu` はもう absolute。横だけに送る `.msg-body pre`・`.policy-table` には足さない（足すと、上下のリンクの広げた押し先を取る。前の測りで 216 のうち 55 がちがった）。
+K2 で position: relative を足す決まり（11）：`.ws-rail`・`.ws-channels`・`.ws-messages`・`.signed-in-body`・`.away-notices`（L-203 で、重ねて出す `absolute`・`fixed` に変えた。中の物の基準になるのは同じ）・`.dialog`・`.ws-list`（767px 以下の決まりの中）・`.emoji-grid`・`.search-results`・`.row-menu`・`.float-box`。`.ws-switcher-menu` はもう absolute。横だけに送る `.msg-body pre`・`.policy-table` には足さない（足すと、上下のリンクの広げた押し先を取る。前の測りで 216 のうち 55 がちがった）。
 
 ### 直し方を比べた結果
 | 案 | 中身（どれも K3 を入れる） | 結果 |

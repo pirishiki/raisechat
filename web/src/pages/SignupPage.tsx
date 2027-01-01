@@ -68,7 +68,7 @@ export function SignupPage() {
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 枠の文にパスワードは入れない（サーバーの理由だけ）。
-    const awayOp = beginAway('signup', '', true)
+    const awayOp = beginAway('signup')
     const failedAway = (error: Parameters<typeof awayOp.fail>[1]) => awayOp.fail('登録できませんでした。', error)
     try {
       const result = await signup({ loginId, displayName, password })

@@ -2467,7 +2467,7 @@ export function MessagePane({
       setEditUi((ui) => ({ ...ui, error: 'メッセージに、使えない文字が入っています' }))
       return
     }
-    const awayOp = beginAway(editAwayKey(place, current.messageId), '', true)
+    const awayOp = beginAway(editAwayKey(place, current.messageId))
     const save = beginEditSave({ from: paneId, userId: user.id, conversationId, parentId, messageId: current.messageId })
     setEdit(withoutEditError(current))
     setEditUi((ui) => ({ ...ui, error: null, busyNote: false }))

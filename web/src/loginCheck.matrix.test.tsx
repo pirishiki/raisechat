@@ -84,7 +84,7 @@ const RESULTS: Record<Col, [string, (w: World) => Promise<void>]> = {
 // during：起きたこと。mid：その直後に出ているはずの文。kept：人が替わらない結果（R2・R4）のあとに出ているはずの文。
 
 type Ops = { op: AwayOperation; before: AwayOperation; again?: AwayOperation; editing: boolean }
-// keepOld：頼み直しても前の文を消さない操作（編集・プロフィール・ログイン・登録。決 13）。文は枠だけに出る。
+// keepOld：始めても前の文を消さない操作（プロフィール画像が「使えなくなりました」だけ。Q-1082）。ここでは文を枠に出す。
 type Row = { id: string; name: string; keepOld?: true; during: (w: World, o: Ops) => void; mid: ReturnType<typeof shown>; kept: ReturnType<typeof shown> }
 // NOW は、すぐ出る文。LOST は、結果のあとの文（別の人〔409〕の時は、どちらも同じ文）。
 const rowsOf = (NOW: string, LOST: string): Row[] => [

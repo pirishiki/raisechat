@@ -163,7 +163,7 @@ function SignedInLayout() {
 function SignedOutShell({ children }: { children: ReactNode }) {
   return (
     <>
-      <AwayNoticeFrame />
+      <AwayNoticeFrame pinned />
       {children}
     </>
   )

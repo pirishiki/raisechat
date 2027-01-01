@@ -83,7 +83,7 @@ export function LoginPage() {
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 枠の文にパスワードは入れない（サーバーの理由だけ）。
-    const awayOp = beginAway('login', '', true)
+    const awayOp = beginAway('login')
     const failedAway = (error: Parameters<typeof awayOp.fail>[1]) => awayOp.fail('ログインできませんでした。', error)
     try {
       const result = await login(loginId, password)

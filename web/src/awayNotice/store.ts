@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 // 頼んだことの失敗を入れる、アプリに 1 つの置き場（画面設計書 4.8・docs/matrix-failure-list.md の段 0）。
 // 失敗は、画面の部品では持たない。部品が消える道（移る・窓を閉じる・列が隠れる・行が消える…）の数だけ、
-// 失敗が黙って消える穴ができるため（T1）。消えるのは、頼み直した・「閉じる」・あとに頼んだ同じことができた、の 3 つだけ（T2）。
+// 失敗が黙って消える穴ができるため（T1）。消えるのは、頼み直した・「閉じる」・あとに頼んだ同じことができた・もう当てはまらなくなった（drop）の時だけ（T2・Q-1082）。
 // どこに出すか（画面の中か、枠か）は、いま見えている場所（FailureList の引き受け）から毎回計算する（T7・T9）。
 //
 // React の外に置くのは、置き場が変わった時に、出している部品だけを描き直すため（T10。全部を描き直すと、打った字が落ちる形が増える）。
@@ -21,7 +21,7 @@ export type AwayOp = {
 export type NoticeText = { place: string; head: string; reason: string; tail: ReactNode }
 
 export type Notice = NoticeText & {
-  // 並びの中で 1 つに決まる名前。同じ鍵の「失敗」と「知らせ」は、別の 1 つ（T3）。
+  // 並びの中で 1 つに決まる名前。
   id: string
   op: AwayOp
   // 失敗ではない知らせ（赤くしない。いつも枠に出す）。
@@ -57,8 +57,9 @@ const sameItems = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.lengt
 export class NoticeStore {
   private clock = 0
   private successes = new Map<string, Success>()
-  // 鍵ごとの、いちばん新しい失敗の番号。「閉じる」で消したあとでも、それより古い失敗は出さない（問 10）。
-  private latestFail = new Map<string, number>()
+  // 鍵ごとの、出した結果（失敗と知らせ）のうち、いちばん新しい番号。「閉じる」で消したあとでも、それより古い結果は出さない（問 10）。
+  // 知らせも同じ番号で比べる：新しい失敗の横に、先に頼んだ分の「保存しました。」が遅れて並ばないように（L-203）。
+  private latestShown = new Map<string, number>()
   private notices: readonly Notice[] = []
   // 見えている場所が引き受けている鍵。同じ鍵が 2 か所に出ることがあるので、数で持つ（T10）。
   private claims = new Map<string, number>()
@@ -82,27 +83,25 @@ export class NoticeStore {
     return this.notices.some((n) => n.id === id)
   }
 
-  // 頼み始めた。keepOld でなければ、前の失敗の文を消す（今やり直していると分かるように。T3）。
+  // 頼み始めた。同じ鍵の前の文を、失敗も知らせも消す（今やり直していると分かるように。前の「保存しました。」も、もう今の結果ではない。T3・Q-1082）。
+  // ほかの鍵の知らせ（「添付していません」など）は消さない。
+  // keepOld は、頼み直しではないもの（プロフィール画像が「使えなくなりました」と分かった時）だけ：前の失敗の文を残し、fail がその場で差しかえる。
   begin(key: string, want: string, keepOld: boolean): AwayOp {
-    if (!keepOld) {
-      this.set(this.notices.filter((n) => n.info || n.op.key !== key))
-    }
+    this.set(this.notices.filter((n) => n.op.key !== key || (keepOld && !n.info)))
     return { key, want, start: ++this.clock }
   }
 
   fail(op: AwayOp, text: NoticeText): void {
     const done = [...this.successes.values()]
     // 失敗が届く前に、あとから頼んだほうが成功していた・新しい失敗がもう届いていた。
-    if (done.some((s) => isNewer(s, op)) || op.start < (this.latestFail.get(op.key) ?? 0)) {
+    if (done.some((s) => isNewer(s, op)) || this.isStale(op)) {
       return
     }
-    this.latestFail.set(op.key, op.start)
     this.put({ ...text, id: `fail ${op.key}`, op, info: false, earlierDone: done.some((s) => isEarlierTwin(s, op)) })
   }
 
   // その頼みの失敗の理由を、あとから分かったものに差しかえる（ログインの確かめ直しが終わった。問 61）。null なら、もう当てはまらないので消す。
   // まだ出ている、その頼みの文だけが相手：閉じた・頼み直して消えた・あとの頼みの文に替わった時は、何もしない（消えた文を戻さない）。
-  // 頼み直しても前の文を消さない操作（keepOld。決 13）では、文が残っているので、返事を待つ間も差しかえる。
   // 同じ頼みの文なので、並び・フォーカス・足した文（earlierDone）は変わらない。
   revise(op: AwayOp, reason: string | null): void {
     const mine = (n: Notice) => !n.info && n.op.key === op.key && n.op.start === op.start
@@ -113,8 +112,11 @@ export class NoticeStore {
     )
   }
 
-  // 失敗でない知らせ。成功のあとでも、そのまま出す。
+  // 失敗でない知らせ。成功のあとでも、そのまま出す。もっと新しい結果が出たあとに遅れて届いた分は、出さない。
   tell(op: AwayOp, text: string): void {
+    if (this.isStale(op)) {
+      return
+    }
     this.put({ place: '', head: text, reason: '', tail: null, id: `info ${op.key}`, op, info: true, earlierDone: false })
   }
 
@@ -133,9 +135,14 @@ export class NoticeStore {
     this.set(this.notices.filter((n) => n.id !== id))
   }
 
-  // その鍵の知らせを、もう当てはまらないので消す（編集の書きかけがなくなった時だけ）。
-  drop(key: string): void {
-    this.set(this.notices.filter((n) => n.op.key !== key))
+  // その鍵の文（失敗も知らせも）を、もう当てはまらないので消す（編集の書きかけがなくなった、など）。「:」で終わる物は、それで始まる鍵の全部。
+  drop(pattern: string): void {
+    this.set(this.notices.filter((n) => !matches(pattern, n.op.key)))
+  }
+
+  // その鍵の、失敗でない知らせだけを消す（「保存しました。」のあとで中身が変わった、など。失敗の文は残す）。
+  dropInfo(pattern: string): void {
+    this.set(this.notices.filter((n) => !n.info || !matches(pattern, n.op.key)))
   }
 
   // 見えている場所が、その鍵を引き受ける。返すのは、やめる関数。
@@ -164,9 +171,17 @@ export class NoticeStore {
     this.notify()
   }
 
-  // 同じ物がまだ出ていたら、並びを変えずに差しかえる（その行の「閉じる」にあるフォーカスを動かさない）。なければ終わりに足す。
+  // 同じ鍵の、もっと新しい結果をもう出したか。
+  private isStale(op: AwayOp): boolean {
+    return op.start < (this.latestShown.get(op.key) ?? 0)
+  }
+
+  // 同じ鍵の文がまだ出ていたら、並びを変えずに差しかえる。なければ終わりに足す。
+  // 失敗と知らせも並べない（どちらが今の結果か分からなくなるため）。だから、1 つの鍵の文は、いつも 1 つ以下。
   private put(notice: Notice): void {
-    this.set(this.has(notice.id) ? this.notices.map((n) => (n.id === notice.id ? notice : n)) : [...this.notices, notice])
+    this.latestShown.set(notice.op.key, notice.op.start)
+    const same = (n: Notice) => n.op.key === notice.op.key
+    this.set(this.notices.some(same) ? this.notices.map((n) => (same(n) ? notice : n)) : [...this.notices, notice])
   }
 
   private set(next: readonly Notice[]): void {

@@ -740,24 +740,25 @@ function WorkspaceView({
   // 今出ている画面の見出し（押したボタンが消えたときの行き先）。
   // PC の幅・スマホの幅の会話の画面：会話の名前（会話を開いていないときは会話の列）。
   // スレッドだけを出している時（1100px より狭い窓）：スレッドの見出し。スマホの幅の一覧の画面：ワークスペースの名前の見出し。
-  function focusScreenTop() {
+  // keepScroll：画面を送らない（共通の知らせの枠の「閉じる」）。
+  function focusScreenTop(keepScroll = false) {
     const main = mainRef.current
     if (main !== null && main.isConnected && !main.hidden) {
-      focusNoScroll(mainHeadingRef.current ?? main)
+      focusNoScroll(mainHeadingRef.current ?? main, keepScroll)
       return
     }
     const threadHeading = document.querySelector<HTMLElement>('.ws-thread h2')
     if (threadHeading !== null) {
-      focusNoScroll(threadHeading)
+      focusNoScroll(threadHeading, keepScroll)
       return
     }
     const wsHeading = workspaceHeadingRef.current
     if (wsHeading !== null && wsHeading.isConnected) {
-      focusNoScroll(wsHeading)
+      focusNoScroll(wsHeading, keepScroll)
       return
     }
     // 3 つともない（ワークスペースの中の「見つかりません」・退出の画面・読み込み中）：ふつうの決め方（見えている h1、なければ main）。
-    focusDefaultScreenTop()
+    focusDefaultScreenTop(keepScroll)
   }
   // 共通の知らせの枠の「閉じる」も、この画面ではここへ移す（見出しは幅・開いている列で変わるため。lib/screenTop.ts）。
   useScreenTopFocus(focusScreenTop)

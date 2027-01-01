@@ -23,11 +23,12 @@ function frameOf(el: HTMLElement): Element | null {
   return el.closest('.ws-messages')
 }
 
-export function focusNoScroll(el: HTMLElement | null | undefined): void {
+// keepScroll：枠の外の要素でも、まわりの箱を動かさない（知らせの枠の「閉じる」。L-203 の K14）。
+export function focusNoScroll(el: HTMLElement | null | undefined, keepScroll = false): void {
   if (el === null || el === undefined) {
     return
   }
-  if (frameOf(el) !== null) {
+  if (keepScroll || frameOf(el) !== null) {
     el.focus({ preventScroll: true })
   } else {
     el.focus()

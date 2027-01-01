@@ -2210,7 +2210,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   })
   const files = Object.entries(appSources).map(([path, text]) => [path.replace(/^(\.\.\/)+/, ''), codeOnly(text)] as const)
   // 画面の中の文を、自分の文で出してよい操作（ファイル:操作）と、その理由（docs/matrix-failure-list.md の決 13）。
-  // 置き場は枠だけが使うので、頼み直しても枠の前の文を消さない（beginAway の 3 つめの keepOld が true）。
+  // 頼み直しは、どの操作でも枠の前の文を消す（beginAway の 3 つめの keepOld を渡さない。Q-1082）。
   const OWN_TEXT: Record<string, string> = {
     'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）',
     'pages/LoginPage.tsx:login': 'できたら画面が替わる',
@@ -2257,9 +2257,10 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   // その操作が、決まりに合わないところ。
   const wrong = (path: string, code: string) =>
     operations(code).flatMap((op) => {
-      if (OWN_TEXT[`${path}:${op.name}`] !== undefined) return op.keepOld ? [] : [`${op.name}：自分の文で出すのに、keepOld がない`]
+      const keeps = op.keepOld ? [`${op.name}：keepOld で前の文を残している`] : []
+      if (OWN_TEXT[`${path}:${op.name}`] !== undefined) return keeps
       return [
-        ...(op.keepOld ? [`${op.name}：FailureList で描くのに、keepOld で前の文を残している`] : []),
+        ...keeps,
         // サーバーの断りと、思わぬ失敗（catch）の 2 つの道。
         ...(op.fails < 2 ? [`${op.name}：失敗を置き場に入れない道がある`] : []),
         ...(op.texts > 0 ? [`${op.name}：失敗の文を文字のまま state に入れている`] : []),
@@ -2308,9 +2309,10 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     expect(wrong('a.tsx', good + op('kickMember', "awayOp.fail(lead, null)\nawayOp.fail(lead, null)\nsetError('退出させられませんでした。')"))).toEqual(['kickMember：失敗の文を文字のまま state に入れている'])
     expect(wrong('a.tsx', good.replace("'k:1'", "'k:1', '', true"))).toHaveLength(1)
     // 自分の文でよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
-    const login = op('login', "setError('ログインできませんでした。')", ", '', true")
-    expect([wrong('pages/LoginPage.tsx', login).length, wrong('a.tsx', login).length]).toEqual([0, 3])
-    expect(wrong('pages/LoginPage.tsx', login.replace(", '', true", ''))).toHaveLength(1)
+    const login = op('login', "setError('ログインできませんでした。')")
+    expect([wrong('pages/LoginPage.tsx', login).length, wrong('a.tsx', login).length]).toEqual([0, 2])
+    // 頼み直しで前の文を残す形（keepOld）は、どこでも拾う（Q-1082）。
+    expect(wrong('pages/LoginPage.tsx', login.replace("'k:1'", "'k:1', '', true"))).toEqual(['login：keepOld で前の文を残している'])
     expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureList match="k:" focusAfter={f} />')).toBe(2)
     expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
     expect(textStates("setError(actionErrorMessage(e, X))\nsetError('無効にできませんでした。')\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)

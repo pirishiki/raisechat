@@ -143,7 +143,9 @@ export function createKeepView(deps: KeepViewDeps) {
     return read
   }
 
-  const tallerThanFrame = (el: Element) => el.getBoundingClientRect().height > frame.clientHeight
+  // 行を見せられる高さ。上に知らせの枠が重なっている間は、その分（scroll-padding-top。index.css の --notice-cover）を除く。
+  const roomOf = () => frame.clientHeight - (parseFloat(getComputedStyle(frame).getPropertyValue('scroll-padding-top')) || 0)
+  const tallerThanFrame = (el: Element) => el.getBoundingClientRect().height > roomOf()
 
   // 行を見える所へ出す。枠より背の高い行は全部は見せられないので、どこを見せるかを決める：
   //   center（移った先）：上の端に合わせる。真ん中に合わせると、名前と文の始まりが上に隠れるため（L-106）。
@@ -174,7 +176,7 @@ export function createKeepView(deps: KeepViewDeps) {
       }
     } else if (how === 'center') {
       const margin = parseFloat(getComputedStyle(el).getPropertyValue('scroll-margin-top')) || 0
-      if (el.getBoundingClientRect().height + margin > frame.clientHeight) {
+      if (el.getBoundingClientRect().height + margin > roomOf()) {
         block = 'end'
       }
     }

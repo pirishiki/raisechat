@@ -5,17 +5,18 @@ import { useEffect, useRef } from 'react'
 // 画面が自分で行き先を持っているとき（ワークスペースの画面は、幅・開いている列で見出しが変わる）は、その画面が登録する。
 // 登録がない画面では、見えている h1、なければ画面の中身（main）へ。
 
-let registered: (() => void) | null = null
+// keepScroll：画面を送らずに、フォーカスだけを移す（知らせの枠の「閉じる」。読んでいる所を動かさない。L-203 の K14）。
+let registered: ((keepScroll: boolean) => void) | null = null
 
 // 画面が、自分の見出しへの移し方を登録する。画面が消えたら外す（あとから出た画面の登録を消さない）。
 // focus は描くたびに作り直されてよい（いつも最後に描いたものを使う）。
-export function useScreenTopFocus(focus: () => void): void {
+export function useScreenTopFocus(focus: (keepScroll: boolean) => void): void {
   const latest = useRef(focus)
   useEffect(() => {
     latest.current = focus
   })
   useEffect(() => {
-    const entry = () => latest.current()
+    const entry = (keepScroll: boolean) => latest.current(keepScroll)
     registered = entry
     return () => {
       if (registered === entry) {
@@ -108,17 +109,17 @@ export function cancelScreenTopRescueForTest(): void {
   stopRescue?.()
 }
 
-export function focusScreenTop(): void {
+export function focusScreenTop(keepScroll = false): void {
   if (registered !== null) {
-    registered()
+    registered(keepScroll)
     return
   }
-  focusDefaultScreenTop()
+  focusDefaultScreenTop(keepScroll)
 }
 
 // 登録がない画面の決め方（見えている h1、なければ main）。登録した画面が、自分の行き先を持たない状態
 // （ワークスペースの中の「見つかりません」・退出の画面など）のときにも使う（フォーカスを body に落とさない）。
-export function focusDefaultScreenTop(): void {
+export function focusDefaultScreenTop(keepScroll = false): void {
   const heading = Array.from(document.querySelectorAll<HTMLElement>('h1')).find(shown)
   const target = heading ?? Array.from(document.querySelectorAll<HTMLElement>('main')).find(shown)
   if (target === undefined) {
@@ -128,5 +129,5 @@ export function focusDefaultScreenTop(): void {
   if (!target.hasAttribute('tabindex')) {
     target.setAttribute('tabindex', '-1')
   }
-  target.focus()
+  target.focus({ preventScroll: keepScroll })
 }
