@@ -15,6 +15,7 @@ import {
   hasRefusalReason,
   isSlotEnded,
   reasonHasName,
+  reasonWithoutRetry,
   removeUpload,
   retryUpload,
   type SlotState,
@@ -292,7 +293,7 @@ function Preview({
       {item.status === 'failed' && (
         <>
           <p className="attach-error" role={loud ? 'alert' : undefined}>
-            {item.error}
+            {noField ? reasonWithoutRetry({ code: item.code, reason: item.error }, false) : item.error}
           </p>
           {!noField && (
             <button
@@ -342,7 +343,7 @@ function RefusedRow({
     <li className="attach-refused">
       <p className="attach-error" role={loud ? 'alert' : undefined}>
         {!reasonHasName(item) && <span>{item.fileName}：</span>}
-        {item.error}
+        {reasonWithoutRetry({ code: item.code, reason: item.error }, !noField)}
       </p>
       <button
         type="button"

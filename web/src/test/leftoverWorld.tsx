@@ -373,7 +373,7 @@ export async function enter(s: StateId, opts: Opts = {}): Promise<Entered> {
     await until(() => expect(screen.getByRole('heading', { name: '「開発チーム」から退出になりました' })).toBeTruthy())
     if (s === 17) {
       await click(screen.getByRole('button', { name: '閉じる' }))
-      await until(() => expect(screen.queryByText(/書きかけの文がありました/)).toBeNull())
+      await until(() => expect(screen.queryByText(/書きかけがありました/)).toBeNull())
     }
   } else if (s === 14) {
     otherWorkspace(x)

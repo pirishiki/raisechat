@@ -7,7 +7,7 @@ import { screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { MSG_UPLOAD_AGAIN } from './lib/attachmentUploads.ts'
+import { MSG_UPLOAD_FAILED } from './lib/attachmentUploads.ts'
 import { FakeXHR, att } from './test/attachWorld.tsx'
 import { push } from './test/editWorld.tsx'
 import { breakStorage } from './test/fullStorage.ts'
@@ -499,11 +499,11 @@ describe('E22 薄の操作（読み込み失敗の列）', () => {
 })
 
 describe('E24 理由が当てはまらなくなる', () => {
-  it('読み込み失敗の列：相手が戻ると、理由を「もう一度試してください。」の文に替える。「もう一度」は出さない /E24/S8', async () => {
+  it('読み込み失敗の列：相手が戻ると、理由を「アップロードできませんでした。」だけに替える。「もう一度」は出さない /E24/S8', async () => {
     const { partner } = await dmEditFailed()
     expectRead([NAME], [`${NAME}：${PARTNER.message}`])
     await partner(true)
-    expectRead([NAME], [`${NAME}：${MSG_UPLOAD_AGAIN}`])
+    expectRead([NAME], [`${NAME}：${MSG_UPLOAD_FAILED}`])
   })
 })
 

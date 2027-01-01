@@ -1,9 +1,10 @@
-import { screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { editSlot, readSlot } from './lib/attachmentUploads.ts'
 import { moveEditToLost, readMessageDraft } from './lib/messageDrafts.ts'
 import { until } from './test/heldClock.ts'
-import { att } from './test/attachWorld.tsx'
+import { FakeXHR, att } from './test/attachWorld.tsx'
+import { returnToTab } from './test/helpers.tsx'
 import { NAME, click, later, start, type X } from './test/goneWorld.ts'
 import {
   TEXT,
@@ -15,8 +16,11 @@ import {
   editRow,
   installLeftoverHooks,
   items,
+  loginAgain,
   loginScreen,
+  mainBox,
   reload,
+  removeButtons,
   startEditing,
   tellLogout,
   world,
@@ -121,5 +125,25 @@ describe('R21（前半の残りの行）', () => {
     expect(toldKeys()).toHaveLength(1)
     expect(stored()).toContain('told.png')
     expect(screen.queryByText(/told\.png/)).toBeNull()
+  })
+
+  // Q-1090：知った時に生き延びた見本は、そのあと断られても、窓を見て戻っただけでは消えない・欄も作り直さない。
+  it('アップロード中→別のタブでログアウト→進み具合が先に届く→入り直す→断られる→タブに戻る：行が残る /Q-1090', async () => {
+    const x = world()
+    await start()
+    const up = await pickUpload(composer(), 'live.png')
+    countLogout()
+    act(() => up.progress(1, 2))
+    await learn(x)
+    await loginAgain()
+    act(() => (FakeXHR.instances[0] as FakeXHR).respond(413, { code: 'attachment_too_large', message: 'x' }))
+    await later(600)
+    expect(items()).toEqual(['live.png:refused'])
+    const box = mainBox()
+    await act(async () => void (await returnToTab()))
+    await later(900)
+    expect(items()).toEqual(['live.png:refused'])
+    expect(removeButtons()).toHaveLength(1)
+    expect(mainBox()).toBe(box)
   })
 })

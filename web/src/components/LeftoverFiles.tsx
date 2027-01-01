@@ -1,8 +1,8 @@
-import { reasonHasName, type LeftFiles } from '../lib/attachmentUploads.ts'
+import { reasonHasName, reasonWithoutRetry, type LeftFiles } from '../lib/attachmentUploads.ts'
 
 // 入力欄のない所で、残っている書きかけを読むだけで出す部品（文・添付の名前・断られた理由）。
 // 見つからない・削除された・読み込めない列、編集の相手を読めない枠、行き場のなくなった文の枠、知らせの枠、退出の画面が、どれもこれを使う。
-// ここには「もう一度」も「×」も出さない：送る先がないので、押しても送れない（R3）。欄のある画面に戻れば、欄の行に出る。
+// ここには「もう一度」も「×」も出さない：送る先がないので、押しても送れない（R3）。理由の文でも、やり直しを勧めない（Q-1086）。欄のある画面に戻れば、欄の行に出る。
 
 // 付けていた添付の名前（機能定義書の F-16「もう送れない書きかけの添付」）。
 // ファイルは本人の手元にあるので、名前で分かるように出す。チャンネルの知らせの「閉じる」を押すと、その添付はサーバーから消える
@@ -18,7 +18,7 @@ function LeftoverFiles({ files: { names, reasons } }: { files: LeftFiles }) {
       {reasons.map((r, i) => (
         <p key={i} className="attach-error leftover-reason">
           {!reasonHasName(r) && <span>{r.name}：</span>}
-          {r.reason}
+          {reasonWithoutRetry(r, false)}
         </p>
       ))}
     </>

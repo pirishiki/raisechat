@@ -43,6 +43,8 @@ export const MSG_SERVER = 'アップロードできませんでした。少し�
 export const MSG_UNAVAILABLE = '使えなくなりました'
 // 当てはまらなくなった断りの理由の代わりに出す文（入り直した・DM の相手が戻った。R5・Q-1021）。
 export const MSG_UPLOAD_AGAIN = 'アップロードできませんでした。もう一度試してください。'
+// 「もう一度」のボタンがない所に出す、失敗の文（Q-1086。押す所がないのに、やり直しを勧めない）。
+export const MSG_UPLOAD_FAILED = 'アップロードできませんでした。'
 export function msgTooLarge(name: string): string {
   return `${name} は大きすぎます（画像は 10MB、動画は 100MB まで）。`
 }
@@ -70,7 +72,7 @@ function refusalReason(code: string, name: string, message = ''): string | null 
     case CODE_TOO_MANY:
       return MSG_TOO_MANY
     case CODE_TOO_MANY_UNSENT:
-      return message !== '' ? message : MSG_SERVER
+      return message !== '' ? message : MSG_UPLOAD_FAILED
     default:
       return null
   }
@@ -95,6 +97,17 @@ function keepsReason(item: UploadItem): boolean {
 // 今も当てはまる断りの理由を持つ行か。
 export function hasRefusalReason(item: UploadItem): boolean {
   return keepsReason(item) && item.code !== CODE_PASSED
+}
+
+// 「もう一度」のボタンがない所（断られた行・相手がいない DM の枠・読むだけの部品）に出す理由の文（Q-1086）。
+// 今も当てはまる断りの理由は、そのまま出す。ほかは、覚えてある文がやり直しを勧めているので（通信・混雑・当てはまらなくなった理由）、
+// 失敗したことだけを出す。文の中身ではなく番号で決める：サーバーの文（「少し待ってから…」など）は、いくつもあるため。
+// canPick は、そこにファイルを選ぶ所（📎）があるか。「送るか外してから、もう一度選んでください。」は、ある所にだけ出す。
+export function reasonWithoutRetry({ code, reason }: { code?: string; reason: string | null }, canPick: boolean): string {
+  if (reason === null || code === undefined || code === CODE_PASSED || (code === CODE_TOO_MANY_UNSENT && !canPick)) {
+    return MSG_UPLOAD_FAILED
+  }
+  return reason
 }
 
 // 添付 1 つの、断られた理由（行き場のなくなった文へ移す時に持っていく。R13）。
@@ -167,7 +180,8 @@ export type UploadTarget = { userId: number; workspaceId: number; conversationId
 // ページの中の、入れ物ごとの中身。鍵は「人の番号|入れ物」。
 const slots = new Map<string, SlotState>()
 // 選んだファイル（もう一度送るため。読み込み直すと消える）と、送っている途中の止め方。
-// n は、選んだ時のログアウトの回数（断られた時に、行へ移す）。
+// n は、選んだ時のログアウトの回数（断られた時に、行へ移す）。このタブがログアウトを知った時に生き延びた物は、
+// その時の回数に付け直す（forgetAttachmentDrafts。Q-1090）。
 // keepCount は、断られた行の「もう一度」で始めたアップロードと、画面の作り直し中に選ばれた物（どちらも、前は走らなかった物）。
 // 知らないログアウトがある間は、その進み具合・返事で、入れ物の回数を変えない（R21 (d)）。
 type PickedFile = {
@@ -618,7 +632,7 @@ function checkFile(file: File, counted: number): Checked {
 }
 
 function localReason(code: string, name: string): string {
-  return refusalReason(code, name) ?? MSG_SERVER
+  return refusalReason(code, name) ?? MSG_UPLOAD_FAILED
 }
 
 // 終わった入れ物に入ったファイルの、名前と手元の断りの理由（数え方は addFiles と同じ。送らないので、番号はない）。
@@ -953,14 +967,14 @@ function reasonsOf(items: UploadItem[]): FileReason[] {
   return items.map((i) => ({ name: i.fileName, code: i.code ?? '', reason: i.error ?? '' }))
 }
 
-// 入れ物 1 つの分（会話の列の中に出す）。当てはまらなくなった理由は、欄の行と同じ「もう一度試してください。」の文で出す。
+// 入れ物 1 つの分（会話の列の中に出す）。当てはまらなくなった理由の行は、失敗したことだけを出す（reasonWithoutRetry）。
 export function slotFiles(userId: number, slot: string): LeftFiles {
   const state = readSlot(userId, slot)
   return { names: slotContents(state).names, reasons: reasonsOf(state.items.filter(keepsReason)) }
 }
 
 // その会話の入れ物の全部の分（知らせの枠・退出の画面に出す）。当てはまらなくなった理由は出さない
-// （もう開けない会話なので、「もう一度試してください。」と言っても、試す所がない）。
+// （もう開けない会話なので、名前だけで足りる）。
 export function conversationFiles(userId: number, conversationId: number): LeftFiles {
   const states = conversationSlots(userId, conversationId).map((slot) => readSlot(userId, slot))
   return {
@@ -1055,11 +1069,22 @@ export function forgetAttachmentDrafts(userId: number, olderThan?: number): bool
     slotN.delete(key)
     unsaved.delete(key)
   }
+  // 生き延びた見本（知る前に届いた進み具合で、入れ物が新しくなっていた）は、選んだ時の回数を、今の回数に付け直す（Q-1090）。
+  // 付け直さないと、このあと断られた時に、行が古い回数を持ち、次にタブへ戻った時に、画面に出ている行が黙って消える。
+  // この人の分だけを付け直す。次のログアウトでは回数が増えるので、今までどおり消える。
+  if (olderThan !== undefined) {
+    for (const entry of files.values()) {
+      if (entry.target.userId === userId) {
+        entry.n = Math.max(entry.n, olderThan)
+      }
+    }
+  }
+  // 覚えの分も消す。画面に出ているのは上の入れ物だけなので、「消した」（画面の作り直しが要る）には数えない：
+  // 覚えに書けない間は、消したつもりの分が残り、タブに戻るたびに「消した」になる。
   const all = readStored(userId)
   for (const [slot, entry] of all) {
     if (old(entry.n)) {
       all.delete(slot)
-      removed = true
     }
   }
   // 消せないときは、ページの中の分だけ。

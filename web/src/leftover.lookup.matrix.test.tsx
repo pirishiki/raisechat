@@ -4,7 +4,7 @@
 // S21（相手を探し中）は、相手の 1 件の読みは返り、古い分の読み込みを待っている形で作る。
 import { act, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { MSG_UPLOAD_AGAIN } from './lib/attachmentUploads.ts'
+import { MSG_UPLOAD_FAILED } from './lib/attachmentUploads.ts'
 import { writeDraftBody } from './lib/messageDrafts.ts'
 import { FakeXHR, att } from './test/attachWorld.tsx'
 import { ch, push } from './test/editWorld.tsx'
@@ -219,7 +219,7 @@ describe('E7〜E12 探している間の、枠の操作と、ほかの人の操�
     dm.partnerActive = true
     push({ type: 'members', workspace_id: 3 })
     await later(600)
-    expectFrame([NAME], [`${NAME}：${MSG_UPLOAD_AGAIN}`])
+    expectFrame([NAME], [`${NAME}：${MSG_UPLOAD_FAILED}`])
   })
   it('外される：退出の画面に、文・名前・理由が出る /E12/S21', async () => {
     const { x } = await searchingRefused()
@@ -328,7 +328,7 @@ describe('E19〜E25 探している間の、送信・覚え・ほかの操作', 
     await failOlder()
     expectFrame([NAME])
   })
-  it('理由が当てはまらなくなる：枠の理由が「もう一度試してください。」の文に替わる /E24/S21', async () => {
+  it('理由が当てはまらなくなる：枠の理由が「アップロードできませんでした。」だけに替わる /E24/S21', async () => {
     const { x, failOlder } = await searching({ done: false })
     const list = x.hold(WS)
     await respond(403, NOT_JOINED)
@@ -337,7 +337,7 @@ describe('E19〜E25 探している間の、送信・覚え・ほかの操作', 
     expect(list.hit).toBe(true)
     await release(() => list.go())
     await later(600)
-    expectFrame([NAME], [`${NAME}：${MSG_UPLOAD_AGAIN}`])
+    expectFrame([NAME], [`${NAME}：${MSG_UPLOAD_FAILED}`])
   })
   it('古い分の読み込みが失敗する：文と名前の読めない枠が出る /E25/S21', async () => {
     const { failOlder } = await searching()

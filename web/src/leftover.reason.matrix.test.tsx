@@ -77,6 +77,8 @@ const DELETED: Refusal = { status: 410, code: 'channel_deleted', message: 'こ�
 const NOT_JOINED: Refusal = { status: 403, code: 'not_joined', message: 'このチャンネルに入っていません' }
 const PARTNER: Refusal = { status: 409, code: 'dm_partner_gone', message: 'この人はワークスペースにいません。送れませんでした。' }
 const RETRY_TEXT = 'アップロードできませんでした。もう一度試してください。'
+// 「もう一度」のボタンがない行・枠に出す文（Q-1086）。
+const FAILED_ONLY = 'アップロードできませんでした。'
 
 // ---- 手伝い ----
 
@@ -776,7 +778,7 @@ describe('E24 理由が当てはまらなくなる', () => {
     await joinPublic(x0 as unknown as X)
     expect(storedSlots()).not.toContain(NOT_JOINED.message)
     // 枠の中は読むだけなので、替えた文だけを出し、「もう一度」は出さない（段 4）。
-    expect([...document.querySelectorAll('.leftover-reason')].map((p) => p.textContent)).toEqual([`${NAME}：${RETRY_TEXT}`])
+    expect([...document.querySelectorAll('.leftover-reason')].map((p) => p.textContent)).toEqual([`${NAME}：${FAILED_ONLY}`])
     expect(retryButton()).toBeNull()
     await click(screen.getByRole('button', { name: 'もう一度試す' }))
     await showOldEdit()
@@ -1199,7 +1201,7 @@ describe('時系列（段 5）', () => {
     await refuse(next, NOT_JOINED)
     expectReasonRow(NOT_JOINED, 'b.png')
   })
-  it('もう書けない行→読み込み直し→名前・理由・「×」→入り直すと「もう一度試してください。」→「×」 /T12', async () => {
+  it('もう書けない行→読み込み直し→名前・理由・「×」→入り直すと「アップロードできませんでした。」だけ→「×」 /T12', async () => {
     const x = world()
     await start()
     const up = await pick(composer())
@@ -1209,9 +1211,7 @@ describe('時系列（段 5）', () => {
     expect(storedSlots()).toContain(NOT_JOINED.message)
     await joinPublic(x)
     await until(() => expect(mainBox()).not.toBeNull())
-    expect(rowText()).toContain(NAME)
-    expect(rowText()).toContain(RETRY_TEXT)
-    expect(rowText()).not.toContain(NOT_JOINED.message)
+    expect(rowText()).toBe(`${NAME}：${FAILED_ONLY}×`)
     expect(retryButton()).toBeNull()
     await click(removeButton() as HTMLElement)
     expect(removeButton()).toBeNull()

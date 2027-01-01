@@ -2917,11 +2917,11 @@ button.danger-text {
   list-style: none;
 }
 
+/* 「×」は、右端ではなく文のすぐ後ろに置く（どのファイルの「×」か分かるように。Q-1088）。 */
 .attach-refused {
   display: flex;
   gap: 8px;
   align-items: center;
-  justify-content: space-between;
 }
 
 .attach-refused .attach-error {

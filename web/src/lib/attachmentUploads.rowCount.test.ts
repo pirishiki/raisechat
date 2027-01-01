@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Attachment } from '../api/attachments.ts'
 import { setExpectedUser } from '../api/client.ts'
 import { att, FakeXHR, file, installBrowserStubs, MB } from '../test/attachWorld.tsx'
+import { breakStorage } from '../test/fullStorage.ts'
 import { simulateLogoutWhileAway } from '../test/helpers.tsx'
 import {
   addFiles,
@@ -209,6 +210,86 @@ describe('(c)(d) 押した操作と、その続き', () => {
     await answer(1, 413, { code: 'attachment_too_large', message: 'x' })
     consumeLogoutMark(USER)
     expect(names()).toEqual([])
+  })
+})
+
+// Q-1090（A に決定）：このタブがログアウトを知った時に生き延びた見本は、そのあと断られても・上がっても・記録へ移っても、消さない。
+describe('ログアウトを知ったあとの、生き延びた見本', () => {
+  const lostNames = () => (readMessageDraft(USER, PLACE).lostEdits ?? []).flatMap((l) => l.fileNames ?? [])
+  // ① アップロード中 ② 別のタブでログアウト ③ 知らせより先に進み具合が届く（入れ物が、今書いた物になる） ④ 知る。
+  async function survived(name = 'a.png') {
+    await pick(name)
+    simulateLogoutWhileAway(USER)
+    ;(FakeXHR.instances[0] as FakeXHR).progress(1, 2)
+    consumeLogoutMark(USER)
+    expect(names()).toEqual([name])
+  }
+
+  it('⑤ 断られた行が、⑥ タブに戻った時の確かめで消えず、画面も作り直させない', async () => {
+    await survived()
+    await answer(0, 413, { code: 'attachment_too_large', message: 'x' })
+    expect(readSlot(USER, SLOT).items[0]).toMatchObject({ status: 'refused', n: 1 })
+    expect(consumeLogoutMark(USER)).toBe(false)
+    expect(names()).toEqual(['a.png'])
+    expect(stored()).toContain('a.png')
+    // 読み込み直したページの、最初の片づけでも残る。
+    reload()
+    consumeLogoutMark(USER)
+    expect(names()).toEqual(['a.png'])
+  })
+  it('⑤ 「もう一度」で上がった添付も、消えない', async () => {
+    await survived()
+    await unknownRefusal(0)
+    retryUpload(USER, SLOT, idOf('a.png'))
+    await settle()
+    await answer(1, 201, { attachment: att(500, 'a.png') })
+    expect(consumeLogoutMark(USER)).toBe(false)
+    expect(readSlot(USER, SLOT).items.map((i) => [i.fileName, i.status])).toEqual([['a.png', 'done']])
+  })
+  it('⑤ 断られた行の名前と理由が、行き場のなくなった文へ移る', async () => {
+    await survived()
+    await answer(0, 413, { code: 'attachment_too_large', message: 'x' })
+    moveThreadDraftToLost(USER, PLACE, PLACE.parentId)
+    expect(lostNames()).toEqual(['a.png'])
+    expect(consumeLogoutMark(USER)).toBe(false)
+    expect(lostNames()).toEqual(['a.png'])
+  })
+  it('そのあとの、次のログアウトでは消える（残すのは、知った分のログアウトまで）', async () => {
+    await survived()
+    simulateLogoutWhileAway(USER)
+    await answer(0, 413, { code: 'attachment_too_large', message: 'x' })
+    expect(consumeLogoutMark(USER)).toBe(true)
+    expect(names()).toEqual([])
+    expect(stored()).toBe('')
+  })
+  it('付け直すのは、片づけた人の分だけ：ほかの人の見本は、その人のログアウトより前の物のまま', async () => {
+    const OTHER = 6
+    await pick('a.png')
+    setExpectedUser(OTHER)
+    addFiles({ ...TARGET, userId: OTHER }, SLOT, [file('b.png', 'image/png')])
+    await settle()
+    for (const user of [USER, OTHER]) {
+      simulateLogoutWhileAway(user)
+    }
+    for (const up of FakeXHR.instances) {
+      up.progress(1, 2)
+    }
+    consumeLogoutMark(USER)
+    await answer(1, 413, { code: 'attachment_too_large', message: 'x' })
+    expect(slotFileNames(OTHER, SLOT)).toEqual(['b.png'])
+    consumeLogoutMark(OTHER)
+    expect(slotFileNames(OTHER, SLOT)).toEqual([])
+    expect(names()).toEqual(['a.png'])
+  })
+  it('覚えに書けず、古い分を消せない間も、2 回目の片づけは「消した」と言わない（タブに戻るたびに作り直さない）', async () => {
+    restoreAttachments(USER, SLOT, [old])
+    restoreAttachments(USER, '8', [{ ...old, id: 101 }])
+    simulateLogoutWhileAway(USER)
+    await pickTooBig('after.png')
+    const fix = breakStorage('attachment-drafts')
+    expect(consumeLogoutMark(USER)).toBe(true)
+    expect(consumeLogoutMark(USER)).toBe(false)
+    fix()
   })
 })
 

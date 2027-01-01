@@ -153,7 +153,7 @@ export function LeftWorkspaceView({
               workspaceId={workspaceId}
               id="left-ws"
               leftovers={leftovers}
-              hint={leftovers.talks.length === 0 ? null : '書きかけの文がありました。もう送れないため、要るときは、コピーしてください。'}
+              hint={leftovers.talks.length === 0 ? null : '書きかけがありました。もう送れないため、文が要るときは、コピーしてください。'}
             />
           </div>
         )}

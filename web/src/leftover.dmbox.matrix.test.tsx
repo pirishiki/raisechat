@@ -139,7 +139,22 @@ describe('E1〜E5 添付が入る・終わる・失敗・断り', () => {
     await failUpload()
     expect(items()).toEqual([`${NAME}:failed`])
     expectSample()
-    expect(theGoneBox().textContent).toContain('アップロードできませんでした。')
+    expect(rowText(theGoneBox(), NAME)).toBe('×アップロードできませんでした。')
+  })
+  // Q-1086：「もう一度」のボタンがない枠では、やり直しを勧めない。相手が戻ってボタンが出ると、元の文に戻る。
+  it.each([
+    ['短い時間に選びすぎた', 429, { code: 'rate_limited', message: '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。' }],
+    ['サーバーの中の失敗', 500, { code: 'internal', message: 'x' }],
+    ['理由の分からない断り', 400, { code: 'bad_request', message: '送られた内容を読めません' }],
+    ['送っていない添付が多すぎる', 409, { code: 'too_many_unsent_attachments', message: '送っていない添付が多すぎます（30 個まで）。送るか外してから、もう一度選んでください。' }],
+  ])('%s：「アップロードできませんでした。」だけを出す', async (_, status, body) => {
+    const { dm } = await withFile(false)
+    await respond(status, body)
+    expect(rowText(theGoneBox(), NAME)).toContain('アップロードできませんでした。')
+    expect(theGoneBox().textContent).not.toMatch(/もう一度|してから|読めません/)
+    await partnerSays(dm, true)
+    await until(() => expect(mainBox()).not.toBeNull())
+    expect(rowText(composer(), NAME)).toMatch(status === 500 ? /少ししてから、もう一度試してください。/ : new RegExp(body.message.slice(0, 8)))
   })
   it('もう書けない断り：理由つきの行と「×」。「もう一度」はない /E4/S4', async () => {
     await withFile(false)

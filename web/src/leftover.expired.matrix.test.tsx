@@ -3,11 +3,11 @@
 // 決まり：自分のログアウトでないログインの画面で選んだファイルは預からず、ファイル名を出さずに「ログインが切れたため、選んだファイルは添付していません。」。
 // 自分のログアウトのあと・別の人の画面では何も出さない。作り直しの読み込み中に届いた物は入れ物へ。
 import { cleanup, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { flush, until } from './test/heldClock.ts'
-import { currentLocation, renderApp, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
-import { POST, button, click, later, start, type, type X } from './test/goneWorld.ts'
+import { currentLocation, json, renderApp, returnToTab, simulateLogoutInOtherTab } from './test/helpers.tsx'
+import { POST, button, click, later, release, start, type, type X } from './test/goneWorld.ts'
 import { respond } from './test/leftoverRead.tsx'
 import {
   addFailed,
@@ -226,6 +226,79 @@ describe('P13 ログインの知らせ（R14）', () => {
     expect(x.count(POST)).toBe(1)
     await pick(input, LATE)
     expectExpired(LATE)
+  })
+})
+
+// Q-1091：ログインの画面のほかの、ログイン前の画面（新規登録・招待）でも、同じ知らせを出す。
+describe('ログイン前の、ほかの画面で選ぶ（Q-1091）', () => {
+  const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE'
+  type Answer = () => Response | Promise<Response>
+  const heading = (name: string) => screen.queryByRole('heading', { name })
+  // 切れてログインの画面になってから、その画面へ移り、そこで窓に答える。
+  async function pickAt(path: string, answer: Answer = () => json(200, { workspace_name: 'その他', status: 'joinable' })) {
+    const w = await mainWindow()
+    // 偽のサーバーは、ログインしていない間はどの頼みにも 401 を返す。本物の招待の確かめは、ログインがなくても答える。
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith(`/api/invites/${TOKEN}`) ? Promise.resolve().then(answer) : inner(input, init),
+    )
+    await expire(w.x)
+    await goTo(path)
+    await later(600)
+    return w
+  }
+
+  it('新規登録の画面：知らせが出て、ログインの画面へ移って戻っても残り、ログインできたら消える', async () => {
+    const { input } = await pickAt('/signup')
+    await until(() => expect(heading('新規登録')).not.toBeNull())
+    expect(expiredCount()).toBe(0)
+    await pick(input, LATE)
+    expectExpired(LATE)
+    await goTo('/login')
+    expectExpired(LATE)
+    await goTo('/signup')
+    expectExpired(LATE)
+    await goTo('/login')
+    await loginAgain()
+    expect(expiredCount()).toBe(0)
+    expect(main()).toEqual([])
+  })
+  it('使えない招待リンクの画面', async () => {
+    const { input } = await pickAt('/invite/zz')
+    expect(screen.getByText(/この招待リンクは使えません/)).toBeTruthy()
+    await pick(input, LATE)
+    expectExpired(LATE)
+  })
+  it('招待リンクを確かめられなかった画面', async () => {
+    const { input } = await pickAt(`/invite/${TOKEN}`, () => Promise.reject(new TypeError('Failed to fetch')))
+    expect(screen.getByRole('button', { name: 'もう一度試す' })).toBeTruthy()
+    await pick(input, LATE)
+    expectExpired(LATE)
+  })
+  it('招待の画面の「ログインが切れています。」', async () => {
+    const { input } = await pickAt(`/invite/${TOKEN}`, () => json(401, { code: 'unauthenticated', message: 'ログインしてください' }))
+    expect(screen.getByText('ログインが切れています。ログインし直してください。')).toBeTruthy()
+    await pick(input, LATE)
+    expectExpired(LATE)
+  })
+  it('招待リンクを確かめている間に選ぶ：移った先の新規登録の画面に出る', async () => {
+    let answer: () => void = () => {}
+    const { input } = await pickAt(`/invite/${TOKEN}`, () => new Promise<Response>((r) => (answer = () => r(json(200, { workspace_name: 'その他', status: 'joinable' })))))
+    await pick(input, LATE)
+    await release(() => answer())
+    await later(600)
+    await until(() => expect(heading('新規登録')).not.toBeNull())
+    expectExpired(LATE)
+  })
+  it('自分でログアウトしたあとは、新規登録・招待の画面でも何も出さない', async () => {
+    const { input } = await mainWindow()
+    await logoutHere()
+    await goTo('/signup')
+    await pick(input, LATE)
+    expectSilent()
+    await goTo('/invite/zz')
+    await pick(input, LATE)
+    expectSilent()
   })
 })
 

@@ -1,9 +1,9 @@
 import { act, fireEvent } from '@testing-library/react'
-import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { composeSlot, editSlot, readSlot, subscribeUploads } from './lib/attachmentUploads.ts'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { composeSlot, editSlot, readSlot } from './lib/attachmentUploads.ts'
 import { readMessageDraft, type DraftPlace } from './lib/messageDrafts.ts'
 import { consumeLogoutMark } from './lib/tabMemory.ts'
-import { hasUnknownLogout, logoutCount, resetTabGuard } from './lib/tabGuard.ts'
+import { hasUnknownLogout, resetTabGuard } from './lib/tabGuard.ts'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { FakeXHR, att, file, fileInput } from './test/attachWorld.tsx'
 import { flush } from './test/heldClock.ts'
@@ -53,7 +53,7 @@ function random(seed: number) {
 
 // ---- 見たい状態に入った回数（0 なら、その見方は何も確かめていない） ----
 const looked: Record<string, number> = Object.fromEntries(
-  ['返信の欄', '編集の欄', '窓の答えで入れた', '欄が消えたあとの窓の答え', '添付していません', '終わった編集の窓', '保存中の窓', 'ログインの画面で選んだ', '断られた行', 'もう書けない行', '行き場の記録に名前', '途中だった', '知らないログアウト', 'ログアウトを知った', '入れない所で名前が残る', '送信の返事待ち', '保存の返事待ち', '読み込み直し', '最後に名前が画面に出た'].map((k) => [k, 0]),
+  ['返信の欄', '編集の欄', '窓の答えで入れた', '欄が消えたあとの窓の答え', '添付していません', '終わった編集の窓', '保存中の窓', 'ログインの画面で選んだ', '断られた行', 'もう書けない行', '行き場の記録に名前', '途中だった', '知らないログアウト', 'ログアウトを知った', '知ったあとに、タブに戻った', '入れない所で名前が残る', '送信の返事待ち', '保存の返事待ち', '読み込み直し', '最後に名前が画面に出た'].map((k) => [k, 0]),
 )
 const saw = (k: string) => void ((looked[k] as number) += 1)
 
@@ -199,8 +199,8 @@ async function run(seed: number) {
   // ---- 表 ----
   let nName = 0
   let nMark = 0
-  // まだ残っているはずの名前（値：選んだ時の、ログアウトの回数）と、字の目印。
-  const alive = new Map<string, number>()
+  // まだ残っているはずの名前と、字の目印。
+  const alive = new Set<string>()
   const marks = new Set<string>()
   const told = new Set<string>()
   const uploadedNames = new Set<string>()
@@ -263,22 +263,22 @@ async function run(seed: number) {
     IDS.forEach(endEdit)
   }
 
-  // ログアウトより前に選んだ行が、ログアウトのあとに断られると、行は選んだ時の回数を持ち、次の片づけで消える
-  // （R21 (a)。今の main は、断られた時に名前が消える）。そう消えてよいのは、行に古い回数が付いたのを見た物で、
-  // しかも、テストの側でも「知ったログアウトより前に選んだ」と数えている物だけ。
-  const oldRows = new Set<string>()
-  onTestFinished(
-    subscribeUploads(() => {
-      for (const slot of SLOTS) {
-        for (const i of readSlot(USER, slot).items) {
-          if (i.n !== undefined && i.n < logoutCount(USER)) {
-            oldRows.add(i.fileName)
-          }
-        }
+  // ログアウトより前の行が片づいてよいのは、このタブがログアウトを知った出来事の時だけ（上の learned が、表から外す）。
+  // 知った時に生き延びた物は、そのあと断られても、上がっても、消えない（Q-1090）。だから check には、ほかの逃げ道を置かない。
+
+  // タブに戻る。このタブの知らないログアウトがないのに、画面が作り直されたら落とす（Q-1090 の ⑥）。
+  async function backToTab() {
+    const shell = document.querySelector('.signed-in')
+    const known = !hasUnknownLogout(USER) && x.w.me !== null
+    await act(async () => void (await returnToTab()))
+    await later(900)
+    if (shell !== null && known) {
+      expect(shell.isConnected, where('Q-1090 ログアウトの回数が増えていないのに、タブに戻ると画面が作り直された')).toBe(true)
+      if (logouts > 0) {
+        saw('知ったあとに、タブに戻った')
       }
-    }),
-  )
-  const oldGone = (name: string) => oldRows.has(name) && (alive.get(name) ?? logouts) < logouts
+    }
+  }
 
   // 1 つ起きたあとの確かめ。mayGo は、この出来事で本人が消してよい名前と字。
   function check(mayGo: Set<string>) {
@@ -298,7 +298,7 @@ async function run(seed: number) {
         continue
       }
       const sending = name.startsWith('f') && inFlight.has(idOf.get(name) ?? -1)
-      if (mayGo.has(name) || oldGone(name)) {
+      if (mayGo.has(name)) {
         alive.delete(name)
       } else if (!sending && !savingNames.has(name)) {
         expect.fail(where(`① ${name} がどこにもない`))
@@ -434,8 +434,7 @@ async function run(seed: number) {
         if (counted) {
           afterCount.add(name)
         }
-        // まだ知らないログアウトのあとに選んだ物は、そのログアウトより後の物。
-        alive.set(name, logouts + (counted ? 1 : 0))
+        alive.add(name)
         saw('窓の答えで入れた')
       } else if (!(counted && detached)) {
         // 作り直し中に知らないログアウトがある時（R21 (b)）のほかは、黙って消えない。
@@ -869,8 +868,7 @@ async function run(seed: number) {
       }
     }
     add('一覧を読み直す', 2, async () => {
-      await act(async () => void (await returnToTab()))
-      await later(900)
+      await backToTab()
       log.push('タブに戻る')
     })
     add('読み込み直し', 0.8, async () => {
@@ -971,8 +969,8 @@ async function run(seed: number) {
   }
   lineBack()
   await later(1200)
-  await act(async () => void (await returnToTab()))
-  await later(1200)
+  await backToTab()
+  await later(300)
   log.push('最後の届け')
   check(none)
   // ⑤ 書ける会話に、「入っていません」の理由が残っていない。
