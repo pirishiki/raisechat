@@ -147,7 +147,8 @@ describe('ログアウトしている間に変わった添付の書きかけ', (
     resetTabGuard()
   })
 
-  it('断りが届いて、入り直した時の片づけで消えた行は、読み込み直しても戻らない', async () => {
+  // Q-1090：このタブがログアウトを知ったあとに生き延びた行は消さない。覚えにも書くので、読み込み直しても「途中だった」に戻らない。
+  it('生き延びたファイルが断られたら、入り直しても断られた行のまま残り、読み込み直しても同じ', async () => {
     await start()
     await pick()
     simulateLogoutWhileAway(taro.id)
@@ -158,9 +159,9 @@ describe('ログアウトしている間に変わった添付の書きかけ', (
     act(() => xhr().respond(413, { code: 'attachment_too_large', message: 'x' }))
     await settle()
     await signInAgain()
-    expect(shown()).toEqual([])
+    expect(shown()).toEqual(['a.png：refused'])
     resetAttachmentUploadsForTest()
-    expect(shown()).toEqual([])
+    expect(shown()).toEqual(['a.png：refused'])
   })
 
   it('ログアウトのあとに選んだファイルが、その間に上がったら、読み込み直しても上がったまま残る', async () => {
