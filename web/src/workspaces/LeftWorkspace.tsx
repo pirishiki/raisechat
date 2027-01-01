@@ -177,7 +177,7 @@ export function LeftDraftsNotice({ userId, workspaceId, name, visible }: { userI
         workspaceId={workspaceId}
         id="left-drafts"
         leftovers={leftovers}
-        hint={`${workspaceLabel(name)}には、もう入っていないため、書きかけの文を送れません。要るときは、コピーしてください。`}
+        hint={`${workspaceLabel(name)}には、もう入っていないため、書きかけを送れません。文が要るときは、コピーしてください。`}
       />
     </div>
   )

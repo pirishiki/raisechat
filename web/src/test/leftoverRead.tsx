@@ -119,7 +119,7 @@ export async function kickAway(x: X) {
   x.w.on('GET /api/workspaces/3', () => json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' }))
   await act(async () => void (await returnToTab()))
   await later(600)
-  await until(() => expect(screen.getByText(/には、もう入っていないため、書きかけの文を送れません/)).toBeTruthy())
+  await until(() => expect(screen.getByText(/には、もう入っていないため、書きかけを送れません/)).toBeTruthy())
 }
 // 招待されて入り直す（S14 で足した差し替えも戻す）。
 export async function invited(x: X) {

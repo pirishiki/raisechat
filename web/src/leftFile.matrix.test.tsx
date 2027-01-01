@@ -446,7 +446,7 @@ describe('問 63 レビューで足した入口', () => {
     resetGoneWorkspaces()
     kicked(w)
     await returnToTab()
-    await screen.findByText(/には、もう入っていないため、書きかけの文を送れません/)
+    await screen.findByText(/には、もう入っていないため、書きかけを送れません/)
     await choose(w.input, 'a.png')
     expect(attached()).toEqual([])
     expect(notices()).toEqual([lateText('a.png')])

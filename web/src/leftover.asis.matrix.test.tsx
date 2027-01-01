@@ -468,7 +468,7 @@ describe('E11 親・相手が消える', () => {
   })
   it('起きない：同じ親の削除が 2 回来ても、枠は 1 つ × /E11/S7', async () => {
     await enter(7)
-    const frames = () => screen.queryAllByText(/このメッセージは削除されました。書いていた文がありました/)
+    const frames = () => screen.queryAllByText(/このメッセージは削除されました。書きかけがありました/)
     expect(frames()).toHaveLength(1)
     lineBack()
     await later(600)

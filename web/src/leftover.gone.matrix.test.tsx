@@ -181,7 +181,7 @@ describe('E7 枠の「閉じる」', () => {
     x.w.deleteExt(5)
     lineBack()
     await later(600)
-    await until(() => expect(screen.getByText(/このメッセージは削除されました。書いていた文がありました/)).toBeTruthy())
+    await until(() => expect(screen.getByText(/このメッセージは削除されました。書きかけがありました/)).toBeTruthy())
     await writeMain()
     x.leave()
     x.slow(WS)
@@ -189,7 +189,7 @@ describe('E7 枠の「閉じる」', () => {
     await later(600)
     await until(() => expect(screen.getByText('この会話は見つかりません。')).toBeTruthy())
     expectRead(['lost.png', NAME], [tooLargeLine('lost.png')])
-    await closeNotice(noticeBox('このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。'))
+    await closeNotice(noticeBox('このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。'))
     expectRead([NAME])
   })
   it('削除の列を後から開く：上の知らせの「閉じる」で、この列の書きかけも消える /E7/S6', async () => {

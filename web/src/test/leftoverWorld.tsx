@@ -344,7 +344,7 @@ export async function enter(s: StateId, opts: Opts = {}): Promise<Entered> {
     x.w.deleteExt(2)
     lineBack()
     await later(600)
-    await until(() => expect(screen.getByText(/このメッセージは削除されました。書いていた文がありました/)).toBeTruthy())
+    await until(() => expect(screen.getByText(/このメッセージは削除されました。書きかけがありました/)).toBeTruthy())
   } else if (s === 8) {
     await startEditing()
     await before()
@@ -359,7 +359,7 @@ export async function enter(s: StateId, opts: Opts = {}): Promise<Entered> {
     x.w.deleteExt(5)
     lineBack()
     await later(600)
-    await until(() => expect(screen.getByText(/このメッセージは削除されました。書いていた文がありました/)).toBeTruthy())
+    await until(() => expect(screen.getByText(/このメッセージは削除されました。書きかけがありました/)).toBeTruthy())
   } else if (s === 12) {
     await writeMain(done)
     await before()
@@ -384,7 +384,7 @@ export async function enter(s: StateId, opts: Opts = {}): Promise<Entered> {
     x.w.on('GET /api/workspaces/3', () => json(404, { code: 'kicked', message: 'このワークスペースから退出になりました' }))
     await act(async () => void (await returnToTab()))
     await later(600)
-    await until(() => expect(screen.getByText(/には、もう入っていないため、書きかけの文を送れません/)).toBeTruthy())
+    await until(() => expect(screen.getByText(/には、もう入っていないため、書きかけを送れません/)).toBeTruthy())
   } else if (s === 15) {
     await writeMain(done)
     await before()

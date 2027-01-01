@@ -81,7 +81,7 @@ import { tmk } from './test/threadWorld.tsx'
 installLeftoverHooks()
 
 const LOOKUP = '編集中の文がありますが、メッセージを読み込めませんでした。'
-const LOST = 'このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。'
+const LOST = 'このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。'
 const NF = { code: 'internal', message: 'x' }
 const stored = () => Object.keys(sessionStorage).map((k) => sessionStorage.getItem(k) ?? '').join('\n')
 const editNumbers = [8, 9] as const

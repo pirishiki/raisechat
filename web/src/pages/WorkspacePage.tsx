@@ -2471,7 +2471,7 @@ function Leftover({ userId, conversationId }: { userId: number; conversationId: 
   const hintId = `leftover-hint-${conversationId}`
   return (
     <div className="leftover">
-      <p id={hintId}>書きかけの文がありました。要るときは、コピーしてください。</p>
+      <p id={hintId}>書きかけがありました。文が要るときは、コピーしてください。</p>
       <LeftoverItems texts={text === '' ? [] : [{ label: '書きかけの文', body: text }]} files={files} hintId={hintId} selectAll />
     </div>
   )

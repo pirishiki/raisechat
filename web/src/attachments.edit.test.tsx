@@ -325,7 +325,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
 
     await deleteChannel(aw)
 
-    expect(await screen.findByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(await screen.findByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
     expect(await screen.findByText(T.files('one.png、two.png'))).toBeInTheDocument()
     expect(aw.deletes).toEqual([])
 
@@ -343,7 +343,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
     await deleteChannel(aw)
 
     expect(await screen.findByText(T.files('solo.png'))).toBeInTheDocument()
-    expect(screen.getByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(screen.getByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
   })
 
   it('[L3] 添付がないときは、「添付していたファイル：」は出さない', async () => {
@@ -353,7 +353,7 @@ describe('もう送れない書きかけの知らせ：「添付していたフ�
 
     await deleteChannel(aw)
 
-    expect(await screen.findByText('書きかけの文がありました。要るときは、コピーしてください。')).toBeInTheDocument()
+    expect(await screen.findByText('書きかけがありました。文が要るときは、コピーしてください。')).toBeInTheDocument()
     expect(screen.queryByText(/添付していたファイル/)).not.toBeInTheDocument()
   })
 

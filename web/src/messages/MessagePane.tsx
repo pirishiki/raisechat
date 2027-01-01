@@ -1227,7 +1227,7 @@ export function MessagePane({
         if (changed.length > 0) {
           rememberChanges(knownRef.current, changed)
           // 届いていたのに消された、自分の送信を片づける（L-100）。下の、消えた親の片づけより先にする
-          // （あとだと、親も一緒に消えたときに、消した返信が「書いていた文がありました」の枠へ移る）。
+          // （あとだと、親も一緒に消えたときに、消した返信が「書きかけがありました」の枠へ移る）。
           settleGoneSends(user.id, conversationId, changed)
           changeCursorRef.current = Math.max(changeCursorRef.current ?? cursor, ...changed.map((m) => m.changeSeq))
           // 本流：消えて返信も 0 件になった親の、閉じたスレッドに残っている文を、知らせの枠へ移す（Q-125）。
@@ -4703,7 +4703,7 @@ export function MessagePane({
           <div key={key} className="info-box channel-notice">
             {/* tabIndex -1：プログラムからフォーカスを移せる（編集中に消されて、欄が閉じたときの行き先）。 */}
             <p role="status" tabIndex={-1} data-pane={paneId} data-lost-id={lost.messageId}>
-              このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
+              このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。
             </p>
             <LostItems lost={lost} />
             <button type="button" className="secondary" onClick={() => closeLost(lost, at)}>
@@ -4716,7 +4716,7 @@ export function MessagePane({
           <div key={key} className="info-box channel-notice">
             {/* 上の枠の data-lost-id は付けない（本流の編集の、フォーカスの行き先ではない）。 */}
             <p role="status">
-              このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。
+              このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。
             </p>
             <LostItems lost={lost} />
             <button

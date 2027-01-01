@@ -65,7 +65,7 @@ import { threadColumn } from './test/threadWorld.tsx'
 
 installLeftoverHooks()
 
-const LOST = 'このメッセージは削除されました。書いていた文がありました。要るときは、コピーしてください。'
+const LOST = 'このメッセージは削除されました。書きかけがありました。文が要るときは、コピーしてください。'
 const LATE = 'late.png'
 const BIG = 'big.png'
 const SENT = '送る返信'
