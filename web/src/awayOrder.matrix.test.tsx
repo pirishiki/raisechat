@@ -1,3 +1,4 @@
+import { chooseLeave, openChannelMenu } from './test/channelMenu.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { LOGGED_OUT_MESSAGE } from './lib/messages.ts'
@@ -29,10 +30,12 @@ describe('返事を待つ間は、離れて戻っても、2 回目を頼めな�
         await r.leave()
         await pushTo(home)
         await settleFor(60)
-        await r.s.user.click(await screen.findByRole('button', { name: busy }))
+        // 抜けるは、見出しの「…」の中の行（Q-1069）。
+        if (op.name === 'チャンネルから抜ける') await openChannelMenu(r.s.user)
+        await r.s.user.click(await screen.findByRole(op.name === 'チャンネルから抜ける' ? 'menuitem' : 'button', { name: busy }))
         await settleFor(60)
       }
-      expect(screen.getByRole('button', { name: busy })).toBeTruthy()
+      expect(screen.getByRole(op.name === 'チャンネルから抜ける' ? 'menuitem' : 'button', { name: busy })).toBeTruthy()
       expect(r.s.count(r.key)).toBe(1)
     }, 15000)
   })
@@ -152,7 +155,7 @@ describe('そのほかの場面', () => {
     const other = pending()
     r.s.on(LEAVE_8, other.handler)
     await pushTo('/w/3/c/8')
-    await r.s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(r.s.user)
     await waitFor(() => expect(r.s.count(LEAVE_8)).toBe(1))
     await r.leave()
     await settle(other, r, 'ng', REASON_B)
@@ -180,7 +183,8 @@ describe('そのほかの場面', () => {
     await expectTexts([r.text(REASON_B)])
   }, 15000)
   // 入る・抜けるを交互に。サーバーではすぐに反映され、最初の「抜ける」の返事だけが遅い。
-  async function reversal(): Promise<{ r: Run; p2: Pending }> {
+  // 返事を待つ間は、入り直しても 2 回目の「抜ける」を頼めないので、返事が前後する順番は起きない（Q-1069）。
+  it('抜ける → 入る → 抜ける：最初の返事を待つ間は、入り直しても「抜けています…」で送らない /B2 /B3', async () => {
     const r = await opOf('チャンネルから抜ける').make()
     await startAndLeave(r)
     const ch = r.s.mw.w.channels.find((c) => c.id === 8) as { joined: boolean }
@@ -189,24 +193,10 @@ describe('そのほかの場面', () => {
     await returnToTab()
     await pushTo('/w/3/c/8')
     await r.s.user.click(await screen.findByRole('button', { name: '参加する' }))
-    const p2 = pending()
-    r.s.on(r.key, p2.handler)
-    await r.start()
-    await waitFor(() => expect(r.s.count(r.key)).toBe(2))
-    await r.leave()
-    return { r, p2 }
-  }
-  it('抜ける → 入る → 抜ける：最初の「抜ける」の成功が遅れて届いても、最後の失敗は出る /B2', async () => {
-    const { r, p2 } = await reversal()
-    await settle(r.p, r, 'ok', '')
-    await settle(p2, r, 'ng', REASON_B)
-    await expectTexts([r.text(REASON_B) + DONE])
-  }, 15000)
-  it('抜ける → 入る → 抜ける：最後の「抜ける」が成功したら、最初の失敗は出ない /B3', async () => {
-    const { r, p2 } = await reversal()
-    await settle(p2, r, 'ok', '')
-    await settle(r.p, r, 'ng', REASON_A)
-    await expectNoFrame()
+    await openChannelMenu(r.s.user)
+    await r.s.user.click(await screen.findByRole('menuitem', { name: '抜けています…' }))
+    await settleFor(60)
+    expect(r.s.count(r.key)).toBe(1)
   }, 15000)
   // 外す → 付ける。
   async function removeThenAdd(): Promise<{ remove: Run; p2: Pending; addOk: () => Response }> {

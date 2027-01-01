@@ -3,7 +3,6 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
 import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useDropNotJoinedNotices } from '../awayNotice/useNotJoinedNotice.ts'
 import { focusDefaultScreenTop, focusIsNowhere, useScreenTopFocus } from '../lib/screenTop.ts'
@@ -71,6 +70,8 @@ import { WorkspaceSwitcher } from '../workspaces/WorkspaceSwitcher.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { LeftDraftsNotice, LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { beginLeaving, isLeaving, useLeaving } from '../lib/leaving.ts'
+import { ChannelMenu } from './ChannelMenu.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { isPlainLeftClick, useOncePerPlace } from '../lib/useOncePerPlace.ts'
@@ -2171,6 +2172,7 @@ function WorkspaceView({
           {/* key に会話の番号を渡して、会話を切り替えたら、確かめ・エラーの表示を作り直す。 */}
           <ConversationHeader
             key={`header-${conversation.id}`}
+            userId={user.id}
             workspaceId={workspaceId}
             conversation={conversation}
             headingRef={mainHeadingRef}
@@ -2544,7 +2546,6 @@ function SelfLink({ user }: { user: User }) {
   )
 }
 
-// 会話の列の上：名前・説明・メンバーの数・「チャンネルから抜ける」（画面設計書の S-05）。
 // DM の見出し（画面設計書の S-05「DM を開いているとき」）。相手の表示名と「@〇〇」。人数・抜けるは出さない。
 function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<HTMLHeadingElement | null>; back: ReactNode }) {
   return (
@@ -2562,7 +2563,19 @@ function DmHeader({ dm, headingRef, back }: { dm: DmItem; headingRef: RefObject<
   )
 }
 
+// メンバーの数の前に置く人の印（画面設計書の S-05）。読み上げは「メンバー 〇 人」の文の方で伝える。
+function PeopleMark() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="5" r="3" fill="currentColor" />
+      <path d="M2 15c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5z" fill="currentColor" />
+    </svg>
+  )
+}
+
+// 会話の列の上：名前・説明・メンバー（人の印と数）・「…」（中に「チャンネルから抜ける」。画面設計書の S-05）。
 function ConversationHeader({
+  userId,
   workspaceId,
   conversation,
   headingRef,
@@ -2572,6 +2585,7 @@ function ConversationHeader({
   onMoveFocusLost,
   back,
 }: {
+  userId: number
   workspaceId: number
   conversation: Conversation
   headingRef: RefObject<HTMLHeadingElement | null>
@@ -2587,9 +2601,8 @@ function ConversationHeader({
   back: ReactNode
 }) {
   const [confirming, setConfirming] = useState(false)
-  const [leaving, setLeaving] = useState(false)
-  // 押した瞬間に読むための写し（2 回押しで、2 回送らないように）。
-  const leavingRef = useRef(false)
+  // 抜ける返事を待っているか。見出しの外に覚える（会話を移って戻っても分かるように。Q-1069。lib/leaving.ts）。
+  const leaving = useLeaving(userId, conversation.id)
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [membersOpen, setMembersOpen] = useState(false)
@@ -2599,12 +2612,12 @@ function ConversationHeader({
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
 
-  const leaveButtonRef = useRef<HTMLButtonElement>(null)
+  const dotsRef = useRef<HTMLButtonElement>(null)
   const membersButtonRef = useRef<HTMLButtonElement>(null)
   // 画面を書き直したあとに、フォーカスを移す先（ボタンを画面から消す前に、移す先を決めておく）。
   // 確かめを開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
-  const focusAfterRef = useRef<'leave' | 'members' | null>(null)
-  // フォーカスが、この見出しの行（人数・「抜ける」・確かめ）の中にあるか。
+  const focusAfterRef = useRef<'members' | null>(null)
+  // フォーカスが、この見出しの行（人数・「…」とそのメニュー・確かめ）の中にあるか。
   // ボタンが画面から消えたとき、ブラウザは「フォーカスが外れた」という合図を出さないことがあるので、
   // 「中にあった」ことは残る。それを、下で「消えたボタンにフォーカスがあった」印に使う。
   const focusInsideRef = useRef(false)
@@ -2614,9 +2627,7 @@ function ConversationHeader({
   useLayoutEffect(() => {
     const target = focusAfterRef.current
     focusAfterRef.current = null
-    if (target === 'leave') {
-      focusNoScroll(leaveButtonRef.current)
-    } else if (target === 'members') {
+    if (target === 'members') {
       focusNoScroll(membersButtonRef.current)
     } else if (
       target === null &&
@@ -2633,17 +2644,17 @@ function ConversationHeader({
   })
 
   const canLeave = conversation.joined && !conversation.isGeneral
-  // 「抜ける」が画面から消える（入っていないと分かった）ときに、確かめが開いたままなら、閉じる。
+  // 「…」が画面から消える（入っていないと分かった）ときに、確かめが開いたままなら、閉じる。
   if (!canLeave && confirming) {
     setConfirming(false)
   }
 
   async function handleLeave() {
-    if (leavingRef.current) {
+    // 覚えを、その場で読む（2 回押し・作り直した見出しからの 2 回目を送らない）。
+    if (isLeaving(userId, conversation.id)) {
       return
     }
-    leavingRef.current = true
-    setLeaving(true)
+    const finishLeaving = beginLeaving(userId, conversation.id)
     setNotice('')
     // 押した時の場所の札。返事を待つ間に、人が自分でほかへ移ったかを、返事のあとに見る。
     const stillHere = takeTicket()
@@ -2683,10 +2694,7 @@ function ConversationHeader({
     } catch {
       awayOp.fail(lead, null)
     } finally {
-      leavingRef.current = false
-      if (aliveRef.current) {
-        setLeaving(false)
-      }
+      finishLeaving()
     }
   }
 
@@ -2702,7 +2710,7 @@ function ConversationHeader({
   }
 
   // 確かめを閉じる（やめる・Esc・画面ごと移った）。返事待ちの間のやめる・Esc は、ConfirmBox が止める。
-  // やめる・Esc のあとに「チャンネルから抜ける」へ戻すのは、ConfirmBox（閉じた書き直しの直後。この見出しの効果より先に動くので、
+  // やめる・Esc のあとに「…」へ戻すのは、ConfirmBox（閉じた書き直しの直後。この見出しの効果より先に動くので、
   // 下の「フォーカスのあったボタンが消えた」の見張りは、フォーカスがもうボタンにあるのを見て、何もしない）。
   function closeConfirm() {
     setConfirming(false)
@@ -2740,26 +2748,29 @@ function ConversationHeader({
       </div>
       <div className="ws-main-actions">
         {conversation.isPrivate && conversation.joined ? (
-          <button type="button" className="secondary" ref={membersButtonRef} onClick={() => setMembersOpen(true)}>
-            {memberLabel}
-          </button>
-        ) : (
-          <span className="sub">{memberLabel}</span>
-        )}
-        {canLeave && !confirming && (
-          // 送っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
           <button
             type="button"
-            className="secondary"
-            ref={leaveButtonRef}
-            aria-disabled={leaving}
-            onClick={pressLeave}
+            className="secondary ws-members-count"
+            ref={membersButtonRef}
+            aria-label={memberLabel}
+            title={memberLabel}
+            onClick={() => setMembersOpen(true)}
           >
-            {leaving ? '抜けています…' : 'チャンネルから抜ける'}
+            <PeopleMark />
+            {conversation.memberCount}
           </button>
+        ) : (
+          <span className="sub ws-members-count" title={memberLabel}>
+            <span className="visually-hidden">{memberLabel}</span>
+            <PeopleMark />
+            <span aria-hidden="true">{conversation.memberCount}</span>
+          </span>
+        )}
+        {canLeave && (
+          <ChannelMenu name={conversation.name} visible={visible} leaving={leaving} onLeave={pressLeave} dotsRef={dotsRef} />
         )}
       </div>
-      {/* 確かめは、出さない間も置いておく（閉じたあとに「チャンネルから抜ける」へフォーカスを戻すため。ConfirmBox）。 */}
+      {/* 確かめは、出さない間も置いておく（閉じたあとに「…」へフォーカスを戻すため。ConfirmBox）。 */}
       <ConfirmBox
           open={canLeave && confirming}
           className="ws-main-confirm"
@@ -2769,16 +2780,16 @@ function ConversationHeader({
           busy={leaving}
           onAct={() => void handleLeave()}
           onClose={closeConfirm}
-          returnFocus={() => leaveButtonRef.current}
+          returnFocus={() => dotsRef.current}
           // 同じ会話のまま移って閉じ、行き場がなくなったら、会話の画面の順（メッセージの枠 → 入力欄 → 会話の名前。Q-335）。
           onMoveFocusLost={onMoveFocusLost}
         />
-      <FailureList match={`leave:${conversation.id}`} visible={visible} focusAfter={() => focusNoScroll(headingRef.current)} className="ws-main-alert" />
       {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。
           role="status" ではなく aria-live にする（読まれ方は同じ）。会話の列の「読み込んでいます…」（role="status"）と、
-          空の入れ物を取り違えないようにするため。 */}
-      <p aria-live="polite" className="sub status-line">
-        {notice}
+          空の入れ物を取り違えないようにするため。
+          待つ間と、できた時の文は、読み上げだけ（画面に足すと、下の物が動く。Q-1033・Q-1037）。抜けられなかった文は、上の知らせの枠（Q-1036）。 */}
+      <p aria-live="polite" className="visually-hidden">
+        {leaving ? '抜けています…' : notice}
       </p>
       {membersOpen && conversation.isPrivate && conversation.joined && (
         <MembersDialog

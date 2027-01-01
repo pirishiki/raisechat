@@ -1,3 +1,4 @@
+import { chooseLeave, openChannelMenu, findChannelDots, queryChannelDots } from './test/channelMenu.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
@@ -246,6 +247,8 @@ type Ov = {
   cancel?: () => HTMLElement
   // 開くボタンを押す（2 回押しで使う）。
   openButton?: () => HTMLElement
+  // 開くボタンがメニューの中にある時（抜ける）：2 回押しの前に、メニューを開く。
+  beforeOpen?: (s: ReturnType<typeof begin>) => Promise<void>
   // 返事を待つ間の確かめ（Esc が効かない）。
   asyncConfirm?: boolean
   api?: boolean
@@ -299,7 +302,7 @@ const membersWin: Ov = {
 }
 
 const LEAVE_TEXT = /から抜けますか/
-const leaveBtn = () => screen.findByRole('button', { name: 'チャンネルから抜ける' })
+const leaveBtn = () => findChannelDots()
 const leaveCh: Ov = {
   row: '「チャンネルから抜ける」の確かめ',
   path: '/w/3/c/11',
@@ -308,15 +311,16 @@ const leaveCh: Ov = {
   api: true,
   ready: leaveBtn,
   open: async (s) => {
-    await s.user.click(await leaveBtn())
+    await chooseLeave(s.user)
     await screen.findByText(LEAVE_TEXT)
   },
   isOpen: () => screen.queryByText(LEAVE_TEXT) !== null,
-  trigger: () => screen.queryByRole('button', { name: 'チャンネルから抜ける' }),
+  trigger: () => queryChannelDots(),
   act: () => screen.getByRole('button', { name: '抜ける' }),
   cancel: () => screen.getByRole('button', { name: 'やめる' }),
   sent: /conversations\/11\/leave$/,
-  openButton: () => screen.getByRole('button', { name: 'チャンネルから抜ける' }),
+  beforeOpen: (s) => openChannelMenu(s.user),
+  openButton: () => screen.getByRole('menuitem', { name: 'チャンネルから抜ける' }),
   asyncConfirm: true,
 }
 
@@ -650,6 +654,7 @@ for (const ov of ALL) {
       it(`${ov.row} × 2 回押し（開くボタン）：開くのは 1 回だけ（Q-316）`, async () => {
         const s = begin(ov.path, { prepare: prepareWith(ov), world: { owner: ov.path === '/w/3/settings' } })
         await ov.ready()
+        await ov.beforeOpen?.(s)
         const button = ov.openButton!()
         act(() => {
           fireEvent.click(button)

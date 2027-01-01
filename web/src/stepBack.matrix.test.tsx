@@ -1,3 +1,4 @@
+import { findChannelDots } from './test/channelMenu.ts'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lastSocket } from './test/fakeWebSocket.ts'
@@ -347,7 +348,8 @@ async function privateThread(owner = true): Promise<Page & { start: number }> {
 const SECRET = { id: 8, kind: 'channel' as const, name: 'random', is_private: true, is_general: false, joined: true, member_count: 3 }
 const MESSAGES_D = 'GET /api/workspaces/3/conversations/8/messages'
 async function pressLeave() {
-  await press('チャンネルから抜ける')
+  fireEvent.click(await findChannelDots())
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'チャンネルから抜ける' }))
   await wait()
   await press('抜ける')
 }

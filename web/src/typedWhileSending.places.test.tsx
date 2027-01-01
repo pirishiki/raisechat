@@ -512,7 +512,9 @@ describe('一覧を読み込んでいる・読めない間も、入力欄は使�
     x.failOnce(MAIN)
     await reload()
     expect([deletedNote() !== null, thin() !== null]).toEqual([top, !top])
-    const list = screen.getByRole('button', { name: 'もう一度試す' }).closest('.ws-messages') as HTMLElement
+    const retry = screen.getByRole('button', { name: 'もう一度試す' })
+    expect(retry.closest('.ws-messages')).toBeNull()
+    const list = retry.closest('.load-failed')?.parentElement?.querySelector('.ws-messages') as HTMLElement
     expect(list.classList.contains('from-top')).toBe(top)
   })
 })

@@ -589,6 +589,17 @@ button.secondary {
   align-items: flex-start;
 }
 
+/* 読めない間の理由と「もう一度試す」。スクロールする枠の外（すぐ上）に置くので、枠の中と同じ左右の余白を付ける（L-244）。
+   低い画面でも縮めない（縮むのは下の枠の方）。 */
+.msg-notice.load-failed {
+  flex: none;
+  padding: 12px 16px 0;
+}
+
+.msg-notice.load-failed p {
+  margin: 0;
+}
+
 /* 一番上の「さらに古いメッセージを読み込む」。 */
 .msg-older {
   display: flex;
@@ -1965,7 +1976,7 @@ button.danger {
   color: var(--text-sub);
 }
 
-/* 会話の列の上：左に名前と説明、右に人数と「抜ける」。狭いときは折り返す。 */
+/* 会話の列の上：左に名前と説明、右にメンバー（人の印と数）と「…」。確かめは次の行へ出す。 */
 .ws-main-header {
   display: flex;
   flex-wrap: wrap;
@@ -1989,9 +2000,35 @@ button.danger {
 
 .ws-main-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
   gap: 8px;
+}
+
+/* メンバーの印と数。数は省かない。 */
+.ws-members-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.channel-dots {
+  min-width: 32px;
+  padding: 4px 8px;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  line-height: 1.2;
+}
+
+/* 抜ける返事を待つ間は薄くする（押せば開く。中が押せない）。 */
+.channel-dots.is-leaving {
+  opacity: 0.5;
+}
+
+.channel-dots[data-popup-open] {
+  background: var(--jump-bg);
 }
 
 .ws-main-actions button {
@@ -2000,8 +2037,7 @@ button.danger {
 }
 
 /* 確かめ・エラーは、上の行の下に、幅いっぱいで出す。 */
-.ws-main-confirm,
-.ws-main-alert {
+.ws-main-confirm {
   flex-basis: 100%;
 }
 
@@ -2438,19 +2474,10 @@ button.danger-text {
     padding: 11px 14px;
   }
 
-  /* 会話の上の行のボタン（「メンバー 〇〇 人」「チャンネルから抜ける」）。並びきらないときは、次の行へ送る（上の .ws-main-header の折り返し）。
-     それでも 1 つが入らないほど細いときは、ボタンの中で折り返す（列の幅を超えない）。 */
-  .ws-main-actions {
-    min-width: 0;
-    max-width: 100%;
-  }
-
+  /* 会話の上の行のボタン（メンバーの印と「…」）。名前と 1 行に並べる。 */
   .ws-main-actions button {
+    min-width: 44px;
     padding: 8px 10px;
-    max-width: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: left;
   }
 
   /* 会話の名前は 1 行にし、入らない分は「…」で省く（「←」と並べるため。画面設計書 4.1）。 */
@@ -3663,7 +3690,8 @@ mark.search-hit {
   opacity: 0.6;
 }
 
-.row-menu-item[data-menu='delete']:not([data-disabled]) {
+.row-menu-item[data-menu='delete']:not([data-disabled]),
+.row-menu-item[data-menu='leave']:not([data-disabled]) {
   color: var(--danger);
 }
 

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import { useCover } from '../lib/cover.ts'
-import { RELEASE_WAIT_MS } from '../lib/outsidePress.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
+import { useMenuShield } from '../lib/useMenuShield.ts'
 import { useOpenerHiddenRescue } from '../lib/useOpenerHiddenRescue.ts'
 import type { RowMenuHandle } from './rowMenuHandle.ts'
 
@@ -15,9 +15,6 @@ export type RowAction = {
   key: 'react' | 'who' | 'thread' | 'copy' | 'edit' | 'delete'
   label: string
 }
-
-// 開いてすぐの押し（「…」を続けて押した 2 回目）では閉じない（U-05 ②）。
-const ARM_MS = 500
 
 export function RowDots({ handle, messageId, name }: { handle: RowMenuHandle; messageId: number; name: string }) {
   return (
@@ -83,75 +80,13 @@ export function RowMenu({
     doneRef.current ??= 'moved'
     setOpen(false)
   })
-  // 画面の大きさが変わった（回した・キーボードが出た・引っこんだ）時だけは、「…」の今の場所へ付け直す。
-  // 前の場所のままだと、メニューが画面の外へ出る。一覧も見ている所を合わせ直すので、それが済んだ次の描画で測る。
-  // 動いた時刻を覚え、そのあと 0.5 秒は項目の押しを受けない：打っている途中に「…」を押すと、キーボードが引っこんで
-  // メニューが動くので、ねらった物と別の項目が指の下に来る。
-  const movedAtRef = useRef(-ARM_MS)
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    let frame = 0
-    const onResize = () => {
-      movedAtRef.current = Date.now()
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
-          movedAtRef.current = Date.now()
-          setOpened((now) => (now === null || !now.dots.isConnected ? now : { ...now, place: placeOf(now.dots) }))
-        })
-      })
-    }
-    window.addEventListener('resize', onResize)
-    // iPhone のキーボードは画面の上に重なり、見えている高さだけが変わる（lib/viewportHeight.ts）。
-    window.visualViewport?.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      window.visualViewport?.removeEventListener('resize', onResize)
-      cancelAnimationFrame(frame)
-    }
-  }, [open])
-  // 読み上げの道具は、幕を通らずに後ろの物を押せる。その時は、押した物を動かしたうえで、メニューを閉じる
-  // （もう一方の列の「…」を押した時に、メニューが 2 つ残らないように）。指・ペン・マウスの押しは幕が受けるので、
-  // 幕より後ろの物に「押した」が届いたら、道具かキーが押したもの（道具ごとの合図の形のちがいには頼らない）。
-  // 項目と幕をまたいで押して離した時も、両方をふくむ箱に届いて、ここで閉じる（何も選ばない）。
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    const onClick = (e: MouseEvent) => {
-      const target = e.target
-      if (!(target instanceof Element) || target.closest('.row-menu, .row-menu-back') !== null) {
-        return
-      }
-      // 開いた「…」と、それをふくむ物：開いた押しの続き（押した所と離した所がちがうと、両方をふくむ物に届く）。
-      if (opened === null || target.contains(opened.dots) || opened.dots.contains(target)) {
-        return
-      }
-      setOpen(false)
-    }
-    // 外を押して閉じる処理ではない：指・ペン・マウスの外の押しは幕が受ける。ここは、読み上げの道具・キーの「押した」だけ。
-    document.addEventListener('click', onClick, true)
-    return () => document.removeEventListener('click', onClick, true)
-  }, [open, opened])
-  const justOpened = () => opened !== null && Date.now() - opened.at < ARM_MS
-  // 幕への押し。閉じるのは押し終わりで、次の 3 つのどれか：「押した」（click）が来た・スクロールになった（pointercancel）・
-  // 離して 0.5 秒たっても click が来ない（右クリック・長く押した）。続けて次を押したら、待つのをやめて、次の押しに任せる
-  // （押している途中で幕が消えると、離した時の click が下の物に当たる）。2 本目の指は数えない。
-  // 幕の上で押し始めたものだけを数える：マウスでは「…」を押した瞬間に幕が出て、その押しの「離した」が幕に届く。
-  // early＝開いてすぐに押し始めたもの。続けて押した 2 回目とみなして、閉じない。
-  const pressRef = useRef<'early' | 'late' | null>(null)
-  const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(releaseTimerRef.current), [open])
-  const endPress = () => {
-    clearTimeout(releaseTimerRef.current)
-    const early = pressRef.current === 'early' || justOpened()
-    pressRef.current = null
-    if (!early) {
-      setOpen(false)
-    }
-  }
+  // 開いている間の守り（幕・付け直し・道具の押し）は、会話の見出しの「…」と共通（lib/useMenuShield.ts）。
+  const shield = useMenuShield({
+    open,
+    opened,
+    close: () => setOpen(false),
+    replace: () => setOpened((now) => (now === null || !now.dots.isConnected ? now : { ...now, place: placeOf(now.dots) })),
+  })
   return (
     <Menu.Root
       handle={handle}
@@ -162,7 +97,7 @@ export function RowMenu({
       onOpenChange={(next, details) => {
         if (!next) {
           // 外の押しは、下の幕が受ける：部品は押した瞬間に閉じるので、幕が先に消えて、続きの合図（離した・click）が下の物に届く。
-          if (details.reason === 'outside-press' || (details.reason === 'trigger-press' && justOpened())) {
+          if (details.reason === 'outside-press' || (details.reason === 'trigger-press' && shield.justOpened())) {
             details.cancel()
             return
           }
@@ -176,35 +111,20 @@ export function RowMenu({
         const messageId = Number(dots.dataset.menuFor)
         const place = placeOf(dots)
         doneRef.current = null
-        pressRef.current = null
+        shield.forgetPress()
         setOpened({ messageId, dots, at: Date.now(), place, items: actionsOf(messageId) })
         setOpen(true)
       }}
     >
       <Menu.Portal>
+        {/* 処理は 1 つずつ渡す（まとめて広げると、押しの検査が幕を見落とす）。 */}
         <Menu.Backdrop
           className="row-menu-back"
-          onPointerDown={(e) => {
-            if (e.isPrimary) {
-              clearTimeout(releaseTimerRef.current)
-              pressRef.current = justOpened() ? 'early' : 'late'
-            }
-          }}
-          onPointerUp={(e) => {
-            if (e.isPrimary && pressRef.current !== null) {
-              clearTimeout(releaseTimerRef.current)
-              releaseTimerRef.current = setTimeout(endPress, RELEASE_WAIT_MS)
-            }
-          }}
-          onPointerCancel={(e) => {
-            if (e.isPrimary && pressRef.current !== null) {
-              endPress()
-            }
-          }}
-          // フォーカスを、どこにもない所へ落とさない。
-          onMouseDown={(e) => e.preventDefault()}
-          // 離し終わってから閉じる。下の物には何も届かない。
-          onClick={endPress}
+          onPointerDown={shield.backdrop.onPointerDown}
+          onPointerUp={shield.backdrop.onPointerUp}
+          onPointerCancel={shield.backdrop.onPointerCancel}
+          onMouseDown={shield.backdrop.onMouseDown}
+          onClick={shield.backdrop.onClick}
         />
         <Menu.Positioner className="row-menu-place" anchor={opened?.place} align="end" sideOffset={2} collisionPadding={8}>
           <Menu.Popup
@@ -243,7 +163,7 @@ export function RowMenu({
                   if (!open || doneRef.current !== null || !can(item.key)) {
                     return
                   }
-                  if (event.detail !== 0 && Date.now() - movedAtRef.current < ARM_MS) {
+                  if (event.detail !== 0 && shield.justMoved()) {
                     return
                   }
                   doneRef.current = item.key === 'copy' ? 'copied' : 'chosen'

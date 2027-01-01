@@ -1,3 +1,4 @@
+import { chooseLeave } from './test/channelMenu.ts'
 import { act, configure, fireEvent, getConfig, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { isCovered } from './lib/cover.ts'
@@ -229,7 +230,7 @@ describe('表 3：外からの理由で消える（docs/matrix-cover.md）', () 
 
 describe('表 2：重なりの部品と、境目（docs/matrix-cover.md）', () => {
   it('「チャンネルから抜ける」の確かめ（行の中の形）は重ならない：開いていても、見えている新着は既読になる：/B1', async () => {
-    const s = await start(none); await s.user.click(screen.getByRole('button', { name: 'チャンネルから抜ける' })); await screen.findByText(/から抜けますか/)
+    const s = await start(none); await chooseLeave(s.user); await screen.findByText(/から抜けますか/)
     arrive(s, 6); await waitFor(() => expect(reads(s)).toEqual([5, 6]))
   })
   it('@ の候補は重ねて出す：開いている間は既読にしない。閉じると既読になる：/B2', async () => {

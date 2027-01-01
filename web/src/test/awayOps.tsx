@@ -1,5 +1,6 @@
 /* oxlint-disable react/only-export-components */
 // 「離れたあとの知らせ」の組み合わせのテスト（awayOrder.matrix・inlineFailure.matrix）が使う、21 の操作を起こす手順と、枠の見方。
+import { chooseLeave } from './channelMenu.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, vi } from 'vitest'
 import { currentLocation, json, pending, returnToTab, taro, type Handler } from './helpers.tsx'
@@ -241,7 +242,7 @@ export const OPS: Op[] = [
         LEAVE_8,
         pending(),
         async () => {
-          await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+          await chooseLeave(s.user)
         },
         () => json(200, {}),
         (r) => leaveText(8, r),
@@ -657,7 +658,7 @@ export const ORDERS: [string, string, [1 | 2, 'ok' | 'ng'][], string | null][] =
   ['O6', '2 が失敗 → 1 が失敗', [[2, 'ng'], [1, 'ng']], REASON_B],
 ]
 // 返事を待つ間は、もう一度は頼めないものと、その間のボタンの名前。
-export const ONCE: Record<string, string> = { 'チャンネルを作る': '作っています…', 'メッセージの編集': '保存しています…', 'ワークスペースを作る': '作っています…', '招待リンクを作る': '作っています…', 'プロフィールの保存': '保存しています…' }
+export const ONCE: Record<string, string> = { 'チャンネルを作る': '作っています…', 'メッセージの編集': '保存しています…', 'ワークスペースを作る': '作っています…', '招待リンクを作る': '作っています…', 'プロフィールの保存': '保存しています…', 'チャンネルから抜ける': '抜けています…' }
 // 成功すると、枠の持ち主が替わるもの。
 export const OUT = ['ログアウト', 'ログイン', '登録']
 export const settle = (p: Pending, r: Run, what: 'ok' | 'ng', reason: string) => act(async () => { p.resolve(what === 'ok' ? r.ok() : failWith(reason)) })

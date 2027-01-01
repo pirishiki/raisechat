@@ -50,6 +50,7 @@ describe('押しで動くものは、どれも「押せるもの」の一覧（P
     'messages/MessageAttachments.tsx div.lightbox': '画像を大きく見る幕。止めても知らせない（K6）',
     'messages/MessageAttachments.tsx div.lightbox-stage': '同じ幕の、画像のまわり',
     'messages/RowMenu.tsx Menu.Backdrop.row-menu-back': '「…」のメニューの幕。止めても知らせない（K6）',
+    'pages/ChannelMenu.tsx Menu.Backdrop.row-menu-back': '会話の見出しの「…」の幕。同上',
     'messages/MentionSuggest.tsx ul.': '候補の入れ物。フォーカスを欄から動かさないだけ。押せるのは中の role="option"',
     'messages/NewNotice.tsx span.msg-new-notice msg-new-pressed': '薄い間の丸。フォーカスを動かさないだけで、押しは何も起こさない',
     'pages/WorkspacePage.tsx {…}.': '一覧の行の listLinkProps。広げる先は 2 か所ともリンク（<a href>）',

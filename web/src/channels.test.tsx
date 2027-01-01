@@ -1,3 +1,4 @@
+import { chooseLeave, findChannelDots, queryChannelDots } from './test/channelMenu.ts'
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -443,7 +444,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const world = makeWorld([general(), random({ member_count: 2 })])
     const server = open('/w/3/c/8', world)
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
 
     expect(await screen.findByRole('button', { name: '参加する' })).toBeInTheDocument()
     expect(server.count(LEAVE(8))).toBe(1)
@@ -460,7 +461,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const reply = pending()
     const server = open('/w/3/c/8', world, { [LEAVE(8)]: reply.handler })
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await waitFor(() => expect(server.count(LEAVE(8))).toBe(1))
     // 返事の前に、一覧から全員のチャンネルへ移る。
     const generalLink = await findSideLink('general')
@@ -489,7 +490,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const reply = pending()
     const server = open('/w/3/c/8', world, { [LEAVE(8)]: reply.handler })
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await waitFor(() => expect(server.count(LEAVE(8))).toBe(1))
     await user.click(await findSideLink('general'))
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
@@ -510,7 +511,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const world = makeWorld([general(), design()])
     const server = open('/w/3/c/9', world)
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     expect(await screen.findByText(LEAVE_PRIVATE_CONFIRM('design'))).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '抜ける' })).toBeInTheDocument()
 
@@ -526,7 +527,7 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const world = makeWorld([general(), design()])
     const server = open('/w/3/c/9', world)
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await screen.findByText(LEAVE_PRIVATE_CONFIRM('design'))
     await user.click(screen.getByRole('button', { name: '抜ける' }))
 
@@ -543,19 +544,19 @@ describe('「チャンネルから抜ける」（A-06・場面 7〜9）', () => 
     const world = makeWorld([general(), random(), lounge()])
     open('/w/3/c/7', world)
     await messageBox()
-    expect(screen.queryByRole('button', { name: 'チャンネルから抜ける' })).not.toBeInTheDocument()
+    expect(queryChannelDots()).not.toBeInTheDocument()
     cleanup()
 
     const world2 = makeWorld([general(), random(), lounge()])
     open('/w/3/c/10', world2)
     await screen.findByText(JOIN_NOTICE)
-    expect(screen.queryByRole('button', { name: 'チャンネルから抜ける' })).not.toBeInTheDocument()
+    expect(queryChannelDots()).not.toBeInTheDocument()
   })
 
   it('入っているふつうのチャンネルには「チャンネルから抜ける」が出る（場面 9 の裏）', async () => {
     const world = makeWorld([general(), random()])
     open('/w/3/c/8', world)
-    expect(await screen.findByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
+    expect(await findChannelDots()).toBeInTheDocument()
   })
 })
 
@@ -1293,7 +1294,7 @@ describe('開いていないチャンネルの書きかけ（C-05・Q-65。レ�
     open('/w/3/c/9', world)
     await user.type(await messageBox(), '抜ける前の文')
 
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await user.click(await screen.findByRole('button', { name: '抜ける' }))
 
     expect(await screen.findByText('#design から抜けました')).toBeInTheDocument()
@@ -1307,7 +1308,7 @@ describe('フォーカスの行き先（レビューで足した）', () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), design()])
     open('/w/3/c/9', world)
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await user.click(await screen.findByRole('button', { name: '抜ける' }))
 
     const notice = await screen.findByText('#design から抜けました')
@@ -1332,10 +1333,10 @@ describe('フォーカスの行き先（レビューで足した）', () => {
     await waitFor(() => expect(notice).toHaveFocus())
   })
 
-  it('フォーカスのある「チャンネルから抜ける」が、押していないのに消えたら（ほかのタブで抜けた）、会話の名前へ移す', async () => {
+  it('フォーカスのある「…」が、押していないのに消えたら（ほかのタブで抜けた）、会話の名前へ移す', async () => {
     const world = makeWorld([general(), random()])
     open('/w/3/c/8', world)
-    const leave = await screen.findByRole('button', { name: 'チャンネルから抜ける' })
+    const leave = await findChannelDots()
     await connect()
     await settle()
     act(() => leave.focus())
@@ -1462,7 +1463,7 @@ describe('直しの再レビューで足した', () => {
     const world = makeWorld([general(), design()])
     open('/w/3/c/9', world)
     await user.type(await messageBox(), '抜ける前の文')
-    await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(user)
     await user.click(await screen.findByRole('button', { name: '抜ける' }))
     expect(await screen.findByText('#design から抜けました')).toBeInTheDocument()
     await connect()

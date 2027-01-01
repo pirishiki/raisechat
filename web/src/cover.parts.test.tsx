@@ -41,7 +41,7 @@ describe('表 2：数え方（lib/cover.ts）', () => {
     // 'press-note'（続けて押した時の知らせ。lib/pressNotice.ts）は、押しを下へ通し、フォーカスも取らないので、「重なっている」には数えない。
     expect(css).toMatch(/^\.press-note \{[^}]*pointer-events: none;/m)
     const users = Object.entries(files).filter(([, t]) => fixed.filter((c) => c !== 'away-notices-pinned').some((c) => new RegExp(`className=.*['"\\s]${c}['"\\s]`).test(t)))
-    expect(users.map(([f]) => f).sort()).toEqual(['./channels/MembersDialog.tsx', './components/ConfirmBox.tsx', './dms/StartDmDialog.tsx', './emoji/EmojiPicker.tsx', './messages/MessageAttachments.tsx', './messages/ReactorsDialog.tsx', './messages/RowMenu.tsx'])
+    expect(users.map(([f]) => f).sort()).toEqual(['./channels/MembersDialog.tsx', './components/ConfirmBox.tsx', './dms/StartDmDialog.tsx', './emoji/EmojiPicker.tsx', './messages/MessageAttachments.tsx', './messages/ReactorsDialog.tsx', './messages/RowMenu.tsx', './pages/ChannelMenu.tsx'])
     expect(users.filter(([, t]) => !/^\s*(useInertOutside|useCover)\(/m.test(t)).map(([f]) => f)).toEqual([])
     // CSS に出ない重なり方：body の直下に出す（createPortal）・後ろを止める窓（aria-modal）・動画の全画面（<video）。
     const uses = (re: RegExp) => Object.entries(files).filter(([, t]) => re.test(t)).map(([f]) => f)

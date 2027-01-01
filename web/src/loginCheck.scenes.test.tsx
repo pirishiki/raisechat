@@ -1,3 +1,4 @@
+import { chooseLeave } from './test/channelMenu.ts'
 import { act, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
@@ -40,7 +41,9 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await expectTexts([r.text(AWAY_AUTH_UNKNOWN)])
   }, 30000)
-  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && !o.name.startsWith('リアクション'))) it(`その場所にいる時の 401：${op.name}：画面の中にすぐ出て、確かめられなければ差しかわる`, async () => {
+  // 失敗を、いつも枠に出すもの：リアクション（L-203 の Q-938）と、抜ける（Q-1036）。
+  const framed = (name: string) => name.startsWith('リアクション') || name === 'チャンネルから抜ける'
+  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && !framed(o.name))) it(`その場所にいる時の 401：${op.name}：画面の中にすぐ出て、確かめられなければ差しかわる`, async () => {
     const r = await op.make()
     const me = pending()
     await r.start()
@@ -52,8 +55,7 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(AWAY_AUTH_UNKNOWN))]))
   }, 30000)
-  // リアクションの失敗は、その場所にいても枠に出す（L-203 の Q-938）。
-  for (const op of AWAY.filter((o) => o.name.startsWith('リアクション'))) it(`その場所にいる時の 401：${op.name}：枠にすぐ出て、確かめられなければ差しかわる`, async () => {
+  for (const op of AWAY.filter((o) => framed(o.name))) it(`その場所にいる時の 401：${op.name}：枠にすぐ出て、確かめられなければ差しかわる`, async () => {
     const r = await op.make()
     const me = pending()
     await r.start()
@@ -72,7 +74,7 @@ async function checking() {
   const p = pending()
   const me = pending()
   s.on(LEAVE_8, p.handler)
-  await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+  await chooseLeave(s.user)
   await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
   await pushTo(E0)
   s.on('GET /api/me', me.handler)
@@ -111,19 +113,19 @@ describe('本物の確かめ直し', () => {
   it('届かなかった：「確かめられませんでした」に差しかわる', async () => {
     const s = open('/w/3/c/8')
     s.on(LEAVE_8, () => { s.on('GET /api/me', networkDown); return expired() })
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
-    await waitFor(() => expect(reds()).toEqual([leaveText(8, AWAY_AUTH_UNKNOWN)]))
+    await chooseLeave(s.user)
+    await expectTexts([leaveText(8, AWAY_AUTH_UNKNOWN)])
   })
   it('20 秒返事がない：その間は「切れています」、20 秒たったら差しかわる', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = open('/w/3/c/8')
     s.on(LEAVE_8, () => { s.on('GET /api/me', hangUntilAbort); return expired() })
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
-    await waitFor(() => expect(reds()).toEqual([leaveText(8, LOGGED_OUT_MESSAGE)]))
+    await chooseLeave(s.user)
+    await expectTexts([leaveText(8, LOGGED_OUT_MESSAGE)])
     await act(async () => { await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 5000) })
-    expect(reds()).toEqual([leaveText(8, LOGGED_OUT_MESSAGE)])
+    expect(noticeTexts()).toEqual([leaveText(8, LOGGED_OUT_MESSAGE)])
     await act(async () => { await vi.advanceTimersByTimeAsync(5001) })
-    await waitFor(() => expect(reds()).toEqual([leaveText(8, AWAY_AUTH_UNKNOWN)]))
+    await expectTexts([leaveText(8, AWAY_AUTH_UNKNOWN)])
   })
   it('確かめの途中に「閉じる」：結果が出ても戻らない', async () => {
     const { s, me } = await checking()
@@ -176,7 +178,7 @@ describe('自分のログアウトを送っている途中に断られた（K8�
       const s = open('/w/3/c/8')
       const p = pending()
       s.on(LEAVE_8, p.handler)
-      await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+      await chooseLeave(s.user)
       await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
       await pushTo('/me')
       const out = pending()
@@ -214,7 +216,7 @@ describe('自分のログアウトを送っている途中に断られた（K8�
     const s = open('/w/3/c/8')
     const p = pending()
     s.on(LEAVE_8, p.handler)
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(s.user)
     await pushTo('/me')
     const out = pending()
     s.on('POST /api/logout', out.handler)
@@ -252,9 +254,9 @@ describe('自分のログアウトを送っている途中に断られた（K8�
     const b = pending()
     s.on(LEAVE_8, a.handler)
     s.on(LEAVE_8.replace('/8/', '/11/'), b.handler)
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(s.user)
     await pushTo('/w/3/c/11')
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(s.user)
     await pushTo('/me')
     const out = pending()
     s.on('POST /api/logout', out.handler)

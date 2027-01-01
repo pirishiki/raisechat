@@ -1,3 +1,4 @@
+import { chooseLeave, findChannelDots, queryChannelDots } from './test/channelMenu.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -244,7 +245,7 @@ async function startLeave(s: S, conv: number): Promise<Pending> {
   const p = pending()
   s.on(key, p.handler)
   const { user } = s
-  await user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+  await chooseLeave(user)
   await waitFor(() => expect(s.count(key)).toBe(before + 1))
   return p
 }
@@ -950,7 +951,7 @@ async function pressLeave8(opts: OpenOpts = {}): Promise<Stage> {
   const s = open('/w/3/c/8', opts)
   const p = pending()
   s.on(LEAVE_8, p.handler)
-  await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+  await chooseLeave(s.user)
   await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
   return { s, p }
 }
@@ -986,11 +987,10 @@ describe('返事の結果ごとの決まり：成功', () => {
 })
 
 describe('返事の結果ごとの決まり：失敗（サーバーの理由あり）', () => {
-  it('返事の結果ごとの決まり：失敗（サーバーの理由あり） × 画面がまだその場所にある：今までどおり、その画面の中に出す（枠には出さない）', async () => {
+  it('返事の結果ごとの決まり：失敗（サーバーの理由あり） × 画面がまだその場所にある：抜けるの失敗は、いつも枠に出す（Q-1036）', async () => {
     const { p } = await pressLeave8()
     await reply(p, failWith(REASON_A))
-    expect(await screen.findByText(new RegExp(REASON_A))).toBeInTheDocument()
-    expect(frameOf()).toBeNull()
+    await expectTexts([leaveText(8, REASON_A)])
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
   })
 
@@ -1008,16 +1008,14 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     ['サーバーの中の失敗', () => server500(), GENERIC],
   ]
 
-  it.each(cases)('返事の結果ごとの決まり：%s × 画面がまだその場所にある：今までどおり（枠には出さない）', async (_name, handler) => {
+  it.each(cases)('返事の結果ごとの決まり：%s × 画面がまだその場所にある：枠に出す（Q-1036）', async (_name, handler, reason) => {
     const s = open('/w/3/c/8')
     s.on(LEAVE_8, handler)
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(s.user)
     await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
-    // その画面の中の文は、今までどおり（文は設計書の本文にないので、枠が出ないことと、画面が動かないことだけ見る）。
-    await settleFor(80)
-    expect(frameOf()).toBeNull()
+    await expectTexts([leaveText(8, reason)])
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
-    expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
+    expect(queryChannelDots()).toBeInTheDocument()
   })
 
   it.each(cases)('返事の結果ごとの決まり：%s × 画面ごと移ったあと：共通の枠に出す。後ろは理由ごとの文（L-191 の T6。自動では送り直さない）', async (_name, handler, reason) => {
@@ -1031,7 +1029,7 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
       await gateOpen
       return handler(body, signal)
     })
-    await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+    await chooseLeave(s.user)
     await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
     await pushTo(E0)
     await act(async () => {
@@ -1042,33 +1040,31 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     expect(s.count(LEAVE_8)).toBe(1)
   })
 
-  it('返事の結果ごとの決まり：20 秒返事がない × 画面がまだその場所にある：今までどおり（枠には出さない）', async () => {
+  it('返事の結果ごとの決まり：20 秒返事がない × 画面がまだその場所にある：枠に出す（Q-1036）', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const s = open('/w/3/c/8')
     // 抜ける頼みを受けた瞬間（＝製品が 20 秒の待ちを置いた瞬間）に印をつけ、20 秒のちょうど前後で見る
     // （画面設計書 5・L-73・Q-563。20 秒の待ちはどの頼みも置くので、長さでは見分けず、この頼みで見分ける）。
     s.on(LEAVE_8, freezing(hangUntilAbort))
-    const leave = await screen.findByRole('button', { name: 'チャンネルから抜ける' })
+    await findChannelDots()
     const clock = await freezeWhen(async () => {
-      await s.user.click(leave)
+      await chooseLeave(s.user)
       await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
     })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(clock.left(REQUEST_TIMEOUT_MS) - 1)
     })
     // 20 秒の 1ms 前は、まだ返事待ち（「抜けています…」）のまま（20 秒より早く切れる作りを見逃さない）。
-    expect(screen.getByRole('button', { name: '抜けています…' })).toBeInTheDocument()
+    expect(queryChannelDots()).toHaveClass('is-leaving')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
-    // 20 秒ちょうどで切れて、ボタンが元に戻る（時計を戻す前に見る）。
-    expect(screen.queryByRole('button', { name: '抜けています…' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
+    // 20 秒ちょうどで切れて、「…」が元に戻る（時計を戻す前に見る）。
+    expect(queryChannelDots()).not.toHaveClass('is-leaving')
     clock.resume()
-    await settleFor(80)
-    expect(frameOf()).toBeNull()
+    await expectTexts([leaveText(8, NETWORK)])
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
-    expect(screen.getByRole('button', { name: 'チャンネルから抜ける' })).toBeInTheDocument()
+    expect(queryChannelDots()).toBeInTheDocument()
   })
 
   it('返事の結果ごとの決まり：20 秒返事がない × 画面ごと移ったあと：共通の枠に出す。後ろは「通信を確かめて、もう一度試してください。」（L-191 の T6）', async () => {
@@ -1076,9 +1072,9 @@ describe('返事の結果ごとの決まり：届かない・20 秒返事がな�
     const s = open('/w/3/c/8')
     // 上と同じ形で、頼みを受けた瞬間に印をつける。
     s.on(LEAVE_8, freezing(hangUntilAbort))
-    const leave = await screen.findByRole('button', { name: 'チャンネルから抜ける' })
+    await findChannelDots()
     const clock = await freezeWhen(async () => {
-      await s.user.click(leave)
+      await chooseLeave(s.user)
       await waitFor(() => expect(s.count(LEAVE_8)).toBe(1))
       await pushTo(E0)
     })
@@ -1128,14 +1124,13 @@ describe('返事の結果ごとの決まり：ログイン切れ・別の人（�
   const changed = { name: '別の人', make: () => json(409, { code: 'user_changed', message: 'ログインしている人が変わっています。' }), reason: USER_CHANGED }
 
   for (const c of [lost, changed]) {
-    it(`返事の結果ごとの決まり：ログイン切れ・別の人（変わらず）（${c.name}） × 画面がまだその場所にある：今までどおりの文をその画面に（枠には出さない）`, async () => {
+    it(`返事の結果ごとの決まり：ログイン切れ・別の人（変わらず）（${c.name}） × 画面がまだその場所にある：決めた文を枠に出す（Q-1036）`, async () => {
       const { s, p } = await pressLeave8()
       if (c.name === 'ログイン切れ') {
         s.on('GET /api/me', networkDown)
       }
       await reply(p, c.make())
-      await settleFor(80)
-      expect(frameOf()).toBeNull()
+      await expectTexts([leaveText(8, c.reason)])
       await waitFor(() => expect(currentLocation()).toBe('/w/3/c/8'))
     })
 
@@ -1280,7 +1275,7 @@ const OPS: Op[] = [
         LEAVE_8,
         pending(),
         async () => {
-          await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
+          await chooseLeave(s.user)
         },
         () => json(200, {}),
         (r) => leaveText(8, r),
@@ -2721,12 +2716,23 @@ describe('共通の枠の表：あとに頼んだ同じ鍵の操作が成功し�
   it('共通の枠の表：あとに頼んだ同じ鍵の操作が成功した × 1 件：その知らせを消す。フォーカスがその知らせの「閉じる」にあったら、見出しへ', async () => {
     const s = open(E0)
     // 頼み直すと前の文は消える（L-191 の T3）ので、2 つ頼んでから、先のほうの失敗を届ける。
-    const first = await startLeave(s, 8)
+    // 抜けるは、返事を待つ間は 2 回目を送れない（Q-1069）ので、同じ鍵を 2 つ送れる「参加する」で見る。
+    const JOIN = 'POST /api/workspaces/3/conversations/10/join'
+    const startJoin = async (): Promise<Pending> => {
+      const p = pending()
+      s.on(JOIN, p.handler)
+      const before = s.count(JOIN)
+      await pushTo('/w/3/c/10')
+      await userEvent.click(await screen.findByRole('button', { name: '参加する' }))
+      await waitFor(() => expect(s.count(JOIN)).toBe(before + 1))
+      return p
+    }
+    const first = await startJoin()
     await pushTo(E0)
-    const p = await startLeave(s, 8)
+    const p = await startJoin()
     await pushTo(E0)
     await resolveFail(first, REASON_A)
-    await expectTexts([leaveText(8, REASON_A)])
+    await expectTexts([`#lounge に入れませんでした。${REASON_A}`])
     // 返事を待つ間に、枠の「閉じる」へフォーカスを移しておく（押してはいない）。
     act(() => {
       ;(closeButtons()[0] as HTMLElement).focus()
@@ -3202,8 +3208,8 @@ describe('操作の表：回数の断り（429）', () => {
       })
       await r.start()
       expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
-      // リアクションの失敗だけは、画面にいても枠に出す（Q-938）。
-      if (op.name.startsWith('リアクション')) await expectTexts([r.text(LIMIT)])
+      // リアクション（Q-938）と抜ける（Q-1036）の失敗は、画面にいても枠に出す。
+      if (op.name.startsWith('リアクション') || op.name === 'チャンネルから抜ける') await expectTexts([r.text(LIMIT)])
       else expect(frameOf()).toBeNull()
       for (const text of KEPT[op.name] ?? []) {
         expect(screen.getByDisplayValue(text)).toBeInTheDocument()

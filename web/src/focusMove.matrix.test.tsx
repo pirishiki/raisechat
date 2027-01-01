@@ -1,3 +1,4 @@
+import { chooseLeave } from './test/channelMenu.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -254,7 +255,7 @@ describe('表 4', () => {
   for (const [h, what, here, to] of cases)
     it(`「チャンネルから抜ける」の確かめ：${what} /${h}`, async () => {
       await open({ here, private: true })
-      await user.click(screen.getByRole('button', { name: 'チャンネルから抜ける' }))
+      await chooseLeave(user)
       expect(screen.getByRole('button', { name: 'やめる' })).toBeInTheDocument()
       await browserPush('/w/3/c/7')
       await settle(80)

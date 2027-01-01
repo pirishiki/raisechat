@@ -737,8 +737,9 @@ describe('「もう一度試す」の画面 × 編集中の書きかけ（段 6�
   it.each(['本流', 'スレッド'] as const)('編集中の文：読むだけの形で読め、押して読めたら編集の欄に戻る（%s）', async (where) => {
     const { column, retry } = await failed(where, typeEdit)
     expect([readonly(column())?.value, readonly(column())?.readOnly]).toEqual([EDIT, true])
-    // 「もう一度試す」の下に出る。低い画面で理由の文が上に隠れないように、枠は上の端から見せる（見え方は本物のブラウザーで測った）。
-    expect(retry().closest('.ws-messages')?.classList.contains('from-top')).toBe(true)
+    // 「もう一度試す」は枠の外（上。L-244）。編集中の文は枠の中で、上の端から見せる（見え方は本物のブラウザーで測った）。
+    expect(retry().closest('.ws-messages')).toBeNull()
+    expect(readonly(column())?.closest('.ws-messages')?.classList.contains('from-top')).toBe(true)
     expect(retry().compareDocumentPosition(readonly(column()) as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await click(retry())
     await later(300)

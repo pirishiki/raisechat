@@ -14,6 +14,7 @@ import { resetTabGuard } from '../lib/tabGuard.ts'
 import { resetOutboxInFlight } from '../messages/outbox.ts'
 import { setSpreadForTest } from '../lib/spreadReader.ts'
 import { resetEditSaves } from '../messages/editSaves.ts'
+import { resetLeaving } from '../lib/leaving.ts'
 import { startNewPageForTest } from '../search/searchMemory.ts'
 import { installClickPointerType } from './clickPointerType.ts'
 import { FakeWebSocket } from './fakeWebSocket.ts'
@@ -103,6 +104,7 @@ afterEach(() => {
   // 返事が来ないまま終わったテストの「返事を待っている送信」も、持ちこさない。
   resetOutboxInFlight()
   resetEditSaves()
+  resetLeaving()
   // 「作る」の応答待ちと、sessionStorage に書けなかった作りかけの控えも、持ちこさない。
   resetSending()
   // 結果を確かめているプロフィールの保存（時計・鍵・ページの中の 1 件）も、持ちこさない（L-245）。

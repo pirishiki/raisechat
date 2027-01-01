@@ -1,3 +1,4 @@
+import { chooseLeave, findChannelDots } from './test/channelMenu.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { currentLocation, json, pending, returnToTab, taro } from './test/helpers.tsx'
@@ -182,7 +183,7 @@ const members: Spec = {
 }
 
 const LEAVE_TEXT = /から抜けますか/
-const leaveButton = () => screen.findByRole('button', { name: 'チャンネルから抜ける' })
+const leaveButton = () => findChannelDots()
 
 const leave: Spec = {
   row: '「チャンネルから抜ける」の確かめ',
@@ -191,7 +192,7 @@ const leave: Spec = {
   prepare: withSecret,
   ready: leaveButton,
   open: async (s) => {
-    await s.user.click(await leaveButton())
+    await chooseLeave(s.user)
     await screen.findByText(LEAVE_TEXT)
   },
   isOpen: () => screen.queryByText(LEAVE_TEXT) !== null,

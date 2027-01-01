@@ -60,8 +60,8 @@ type Spot = {
 type How = (x: Spot) => Promise<void>
 // 「場所に残る」マス。
 const STAYS = 'stays'
-// 失敗を、いつも上の枠に出す場所（リアクション。L-203 の K23）。画面の中には出さないので、場所がなくなっても枠のまま。
-const FRAME_IDS = ['L6']
+// 失敗を、いつも上の枠に出す場所（リアクションは L-203 の K23、抜けるは Q-1036）。画面の中には出さないので、場所がなくなっても枠のまま。
+const FRAME_IDS = ['L6', 'L8']
 const op = (name: string, place: string, text: string) => async (): Promise<Spot> => {
   const r = await opOf(name).make()
   connect()
@@ -507,16 +507,16 @@ describe('画面での決めごと', () => {
     ['サーバーの中の失敗', () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。少ししてから、もう一度試してください' }), '少ししてから、もう一度試してください。'],
     ['理由の文が空の失敗', () => json(500, { code: 'other', message: '' }), '少ししてから、もう一度試してください。'],
   ] as const)
-    it(`理由の文：${name}（画面の中と枠で同じ。T6・Z8）`, async () => {
+    it(`理由の文：${name}（抜けるは、いつも枠。T6・Z8）`, async () => {
       const r = await opOf('チャンネルから抜ける').make()
       r.s.on(r.key, res as never)
       await r.start()
-      await shows([`#random から抜けられませんでした。${reason}`], [])
+      await shows([], [`#random から抜けられませんでした。${reason}`])
+      // 画面を移っても、戻っても、枠のまま（Q-1036）。
       await pushTo(E0)
       await shows([], [`#random から抜けられませんでした。${reason}`])
-      // 場所がまた見えたら、枠から元の場所へ戻る（表 1 の A4/V5）。
       await pushTo('/w/3/c/8')
-      await shows([`#random から抜けられませんでした。${reason}`], [])
+      await shows([], [`#random から抜けられませんでした。${reason}`])
     }, 20000)
   it('招待リンクの行にも「…（終わりの 4 文字）」を出す（問 1 イ・Q-843）', async () => {
     settingsWorld({ 'GET /api/workspaces/3/invites': () => json(200, { invites: [inviteRow] }) })
@@ -607,7 +607,6 @@ const CLOSES: CloseRow[] = [
   ['pages/MePage.tsx:"leave-workspace:"', 'ワークスペースをやめる', op('ワークスペースをやめる', '', ''), () => screen.getByRole('heading', { name: 'ワークスペースをやめる' }), '「ワークスペースをやめる」の見出し'],
   ['pages/NewWorkspacePage.tsx:"create-workspace:"', 'ワークスペースを作る', op('ワークスペースを作る', '', ''), button('作る'), '「作る」'],
   ['pages/ProfileSection.tsx:{AVATAR_FAILURE_KEYS}', 'プロフィール画像', avatarSpot, button('画像を選ぶ'), '「画像を選ぶ」'],
-  ['pages/WorkspacePage.tsx:{`leave:${conversation.id}`}', 'チャンネルから抜ける', op('チャンネルから抜ける', '', ''), () => screen.getByRole('heading', { level: 2, name: /random/ }), '会話の見出し'],
   ['pages/WorkspaceSettingsPage.tsx:{`invite-revoke:${workspaceId}:`}', 'リンクを無効に', op('招待リンクを無効にする', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
   ['pages/WorkspaceSettingsPage.tsx:{`invite-create:${workspaceId}`}', 'リンクを作る', op('招待リンクを作る', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
 ]

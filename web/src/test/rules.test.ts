@@ -239,6 +239,10 @@ describe('押せない間のボタンは、disabled ではなく aria-disabled �
       count: 1,
       why: '部品（Base UI）の項目の印。本物の disabled 属性ではなく aria-disabled が付くので、フォーカスは消えない（画面設計書 4.10）',
     },
+    '../pages/ChannelMenu.tsx': {
+      count: 1,
+      why: '部品（Base UI）の項目の印。行の「…」と同じく、本物の disabled 属性ではなく aria-disabled が付く（画面設計書 S-05）',
+    },
     '../messages/MessagePane.tsx': {
       count: 1,
       why: '「送信」は、文が空の間も押せない。送ったあとのフォーカスは、入力欄へ移している（機能定義書 F-11）',
@@ -2229,7 +2233,6 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'pages/MePage.tsx': 1,
     'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
     'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（相手が 1 つ。結果は lib/profileSave.ts が持つ）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
-    'pages/WorkspacePage.tsx': 5,
     'pages/WorkspaceSettingsPage.tsx': 1,
   }
 
@@ -2268,6 +2271,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   // 画面の中に描く場所を持たず、いつも上の知らせの枠に出す鍵と、その理由。
   const FRAME_ONLY: Record<string, string> = {
     react: '行の中に出すと、下の行がずれて、押そうとしていた物が動く（L-203・Q-938）',
+    leave: '見出しに出すと、下の会話が下がって、押そうとしていた物が動く（L-203・Q-1036）',
   }
   // FailureList・FailureTray が描く鍵の頭。
   const drawnKeys = (code: string) =>
@@ -2456,6 +2460,7 @@ describe('外を押したら閉じる部品は、共通の部品 useClosesOnOuts
   const NOT_PARTS: Record<string, string> = {
     '../messages/ReactionTip.tsx': 'リアクションの説明（role="tooltip"）は、マウスかキーで出す。閉じるのは札の見張り（lib/tipInput.ts）',
     '../messages/RowMenu.tsx': '行の「…」のメニュー。画面全体をおおう幕（.row-menu-back）が外の押しを受けて閉じるので、下の物には届かない（画面設計書 4.10）',
+    '../pages/ChannelMenu.tsx': '会話の見出しの「…」のメニュー。行の「…」と同じ幕（.row-menu-back）と守り（lib/useMenuShield.ts）で閉じる（画面設計書 S-05）',
   }
 
   it('浮かぶ部品は、共通の部品で閉じる。1 つのファイルに 2 つあれば 2 回呼ぶ（窓の形・理由を書いたものを除く）', () => {

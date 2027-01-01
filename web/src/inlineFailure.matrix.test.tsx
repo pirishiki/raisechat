@@ -1,3 +1,4 @@
+import { chooseLeave, openChannelMenu } from './test/channelMenu.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { markAutoJoin } from './lib/invite.ts'
@@ -309,36 +310,23 @@ describe('そのほかの場面', () => {
     expect(reds()).toEqual([])
     await expectNoFrame()
   }, 15000)
-  for (const col of ['O2', 'O4'])
-    it(`プライベートチャンネルから抜ける：${col} /N16`, async () => {
-      const s = open('/w/3/c/13')
-      const key = 'POST /api/workspaces/3/conversations/13/leave'
-      const start = async () => {
-        await s.user.click(await screen.findByRole('button', { name: 'チャンネルから抜ける' }))
-        await settleFor(600)
-        await pressConfirmOk(s, /#secret から抜けますか/)
-      }
-      const [p1, p2] = [pending(), pending()]
-      s.on(key, p1.handler)
-      await start()
-      await waitFor(() => expect(s.count(key)).toBe(1))
-      await pushTo(E0)
-      s.on(key, p2.handler)
-      await pushTo('/w/3/c/13')
-      await start()
-      await waitFor(() => expect(s.count(key)).toBe(2))
-      const one = async () => {
-        s.mw.w.channels = s.mw.w.channels.filter((c) => c.id !== 13)
-        await act(async () => { p1.resolve(json(200, {})) })
-        await settleFor(300)
-      }
-      const two = async () => { await act(async () => { p2.resolve(failWith(REASON_B)) }); await settleFor(60) }
-      if (col === 'O2') { await one(); await two() } else { await two(); expect(reds()).toEqual([`#secret から抜けられませんでした。${REASON_B}`]); await one() }
-      expect(screen.queryByRole('button', { name: 'チャンネルから抜ける' })).toBeNull()
-      expect(reds()).toEqual([])
-      // 出ていた文も、場所がなくなったら枠へ移る（L-191 の T7。前は、O4 では場所と一緒に消えた）。
-      await expectTexts([`#secret から抜けられませんでした。${REASON_B}${DONE}`])
-    }, 15000)
+  // 返事を待つ間は、離れて戻っても 2 回目を頼めない（Q-1069。前は 2 つ送れて、O2・O4 の順があった）。
+  it('プライベートチャンネルから抜ける：返事を待つ間は、離れて戻っても送らない /N16', async () => {
+    const s = open('/w/3/c/13')
+    const key = 'POST /api/workspaces/3/conversations/13/leave'
+    s.on(key, pending().handler)
+    await chooseLeave(s.user)
+    await settleFor(600)
+    await pressConfirmOk(s, /#secret から抜けますか/)
+    await waitFor(() => expect(s.count(key)).toBe(1))
+    await pushTo(E0)
+    await pushTo('/w/3/c/13')
+    await openChannelMenu(s.user)
+    await s.user.click(await screen.findByRole('menuitem', { name: '抜けています…' }))
+    await settleFor(60)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(s.count(key)).toBe(1)
+  }, 15000)
   it('招待リンクを無効にする：部品が残ったまま、同じ設定の画面の別の履歴へ移ったあとに、できた：一覧から消える /N17', async () => {
     const r = await opOf('招待リンクを無効にする').make()
     await r.start()

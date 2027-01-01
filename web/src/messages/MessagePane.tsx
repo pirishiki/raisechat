@@ -4179,6 +4179,20 @@ export function MessagePane({
             : 'このチャンネルは削除されました。'}
       </p>
     ) : null
+  // 会話を読めない間の理由と「もう一度試す」。スクロールする枠の外（すぐ上）に置く
+  // （枠の中だと、低い画面で、薄いメッセージや編集中の文に押し出されて隠れる。L-244・Q-1034）。
+  const loadFailedNotice =
+    state.status === 'error' ? (
+      <div className="msg-notice load-failed" ref={errorNoticeRef}>
+        <p role="alert" className="alert-box">
+          {/* スレッドが届かなかったときは、スレッドのことだと分かる文にする（F-14）。人が変わった・ログインが切れたは、本流と同じ文。 */}
+          {threadMode && state.failure === 'network' ? 'スレッドを読み込めませんでした。' : loadFailureMessage(state.failure)}
+        </p>
+        <button type="button" className="secondary" onClick={() => retry('user')}>
+          もう一度試す
+        </button>
+      </div>
+    ) : null
   // 移った先が返事に入っていなかった（消された・番号を書き換えた）ときの文と「閉じる」（F-19・Q-241）。
   // 読み上げは、フォーカスを移して 1 回だけ読ませる（role="alert" にすると、フォーカスと合わせて 2 回読む）。
   const missingNotice =
@@ -4470,15 +4484,7 @@ export function MessagePane({
   } else if (state.status === 'error') {
     content = (
       <>
-        <div className="msg-notice" ref={errorNoticeRef}>
-          <p role="alert" className="alert-box">
-            {/* スレッドが届かなかったときは、スレッドのことだと分かる文にする（F-14）。人が変わった・ログインが切れたは、本流と同じ文。 */}
-            {threadMode && state.failure === 'network' ? 'スレッドを読み込めませんでした。' : loadFailureMessage(state.failure)}
-          </p>
-          <button type="button" className="secondary" onClick={() => retry('user')}>
-            もう一度試す
-          </button>
-        </div>
+        {/* 理由の文と「もう一度試す」は、この枠の外（すぐ上。下の loadFailedNotice）。 */}
         {/* 編集の欄は一覧の中にあるので、読めない間は出せない。文と添付の名前を、読むだけの形で出す（Q-841）。
             入力欄は下に出たままなので、書いていた文と、その添付は、ここには出さない。
             送っている・送れなかったメッセージより上に置く（一番下から見せる時に、送った結果が隠れないように）。 */}
@@ -4765,14 +4771,15 @@ export function MessagePane({
         // 「閉じる」のあとは「削除する」へ（頼んだボタン。決 3）。
         below={<FailureTray match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(deleteActRef.current)} />}
       />
-      {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
-          （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
-      {missingNotice}
-      {goneNotice}
       {/* 入れ物はいつも置いておき、中の文だけを変える（上の newReactionsWaiting）。 */}
       <p role="status" className="visually-hidden" data-new-reactions="">
         {newReactionsWaiting.length > 0 && `${newReactionsWaiting.join('、')} のリアクションの返事を待っています…`}
       </p>
+      {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
+          （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
+      {missingNotice}
+      {goneNotice}
+      {loadFailedNotice}
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
@@ -4781,7 +4788,7 @@ export function MessagePane({
         読み進めるものがないので、何もできない Tab の止まり場所を作らない。
       */}
       <div
-        // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、理由の文と「もう一度試す」が上に隠れる。Q-841）。
+        // 読めなかった時は、上の端から見せる（下の端からだと、低い画面で、枠の中の編集の理由・編集中の文の頭が上に隠れる。Q-841）。
         // 送っている・送れなかったメッセージがある時は、いつもどおり下の端から（送った結果が見えるように。F-11「送っている間」）。
         // 「送った文は、届いたあとに削除されました。」だけの時は、上の端から。
         className={state.status === 'error' && shownOutbox === null ? 'ws-messages from-top' : 'ws-messages'}
