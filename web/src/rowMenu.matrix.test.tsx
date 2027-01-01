@@ -661,7 +661,7 @@ describe('境目', () => {
     writeText.mockImplementation(() => Promise.reject(new Error('x')))
     await enter('S1')
     await choose('本文をコピー')
-    expect(screen.getByText('コピーできませんでした。')).toBeTruthy()
+    expect(screen.getByText(/^本文をコピーできませんでした。/)).toBeTruthy()
   })
   it('コピーの返事を待つ間にほかを押したら、あとから知らせを出さない /B16', async () => {
     let ok = () => {}

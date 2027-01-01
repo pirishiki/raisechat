@@ -10,6 +10,7 @@ import { FakeXHR, file, makeAttachWorld, removeButton, selectFiles, waitUploads 
 import { findBox } from './test/editWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
 import { FakeWebSocket, lastSocket } from './test/fakeWebSocket.ts'
+import { IN_DIALOG, OWN_TEXT } from './test/awayOps.tsx'
 import {
   browserPush,
   currentLocation,
@@ -217,13 +218,6 @@ async function expectTexts(expected: string[]): Promise<void> {
   // 失敗したとき、出ている文が読めるように、改行でつないだ文字で比べる。
   await waitFor(() => expect(noticeTexts().join('\n')).toBe(expected.join('\n')))
   expect(closeButtons()).toHaveLength(expected.length)
-}
-
-// 枠ではなく、画面の中の、頼んだ場所の近くに出る（見えている場所があるとき。L-191 の T9）。
-async function expectInPlace(text: string): Promise<void> {
-  const inPlace = () => screen.queryAllByRole('alert').filter((a) => a.closest('.away-notices') === null).map((a) => a.textContent)
-  await waitFor(() => expect(inPlace()).toEqual([text]))
-  await expectNoFrame()
 }
 
 async function expectNoFrame(): Promise<void> {
@@ -1440,7 +1434,7 @@ const OPS: Op[] = [
           await s.user.click(screen.getByRole('button', { name: '作る' }))
         },
         () => json(201, { conversation: { ...extraChannel(20, 'planning'), description: '', member_count: 1 } }),
-        (r) => `#planning を作れませんでした。${r} 入力は、作る画面を開くと残っています。`,
+        (r) => `『開発チーム』に #planning を作れませんでした。${r} 入力は、作る画面を開くと残っています。`,
       )
     },
   },
@@ -1459,7 +1453,7 @@ const OPS: Op[] = [
           await pressConfirmOk(s, /を削除しますか？/)
         },
         noContent,
-        (r) => `#random を削除できませんでした。${r}`,
+        (r) => `『開発チーム』の #random を削除できませんでした。${r}`,
       )
     },
   },
@@ -1705,8 +1699,7 @@ describe('操作の表：離れたあとに失敗が届いたとき、枠に出�
       const r = await op.make(false)
       await startAndLeave(r)
       await reply(r.p, failWith(REASON_A))
-      // 「ログアウト」だけは、移った先の画面にもボタンがあるので、枠ではなくそのそばに出る（L-191 の T9）。
-      await (op.name === 'ログアウト' ? expectInPlace(r.text(REASON_A)) : expectTexts([r.text(REASON_A)]))
+      await expectTexts([r.text(REASON_A)])
     })
 
     if (op.hasDm === true) {
@@ -1793,11 +1786,11 @@ describe('操作の表：共通とちがうこと（行ごとの決まり）', (
     expect(frameOf()).toBeNull()
   })
 
-  it('操作の表：ログアウト：失敗ならログインしたままなので、移った先の画面の「ログアウト」のそばに出る（L-191 の T9。前は枠）', async () => {
+  it('操作の表：ログアウト：失敗ならログインしたままなので、移った先の画面の枠に出る（L-203。ボタンのそばには出さない）', async () => {
     const r = await (OPS.find((o) => o.name === 'ログアウト') as Op).make(false)
     await startAndLeave(r)
     await reply(r.p, failWith(REASON_A))
-    await expectInPlace(r.text(REASON_A))
+    await expectTexts([r.text(REASON_A)])
     await waitFor(() => expect(currentLocation()).toBe(E0))
   })
 
@@ -2503,7 +2496,7 @@ describe('列だけ作り直されたときの表', () => {
   it('列だけ作り直されたときの表：リアクション（外す） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', false))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × スレッドの列を閉じた：「外す」の返事のあとに送り、失敗は共通の枠に出す', () => rebuiltUnreact('thread', true))
   it('列だけ作り直されたときの表：リアクション（「外す」の返事を待つ間に選び、あとに回した「付ける」） × 検索の結果で同じ会話の途中へ移った：同左', () => rebuiltUnreact('search', true))
-  it('列だけ作り直されたときの表：チャンネルに入る × スレッドの列を閉じた：本流の「参加する」が見えていれば、その下に出す。見えなければ共通の枠', async () => {
+  it('列だけ作り直されたときの表：チャンネルに入る × スレッドの列を閉じた：共通の枠に出す（本流の「参加する」が見えていても。L-203）', async () => {
     const JOIN = 'POST /api/workspaces/3/conversations/10/join'
     const s = open(
       { pathname: '/w/3/c/10', search: '?thread=2' },
@@ -2522,21 +2515,20 @@ describe('列だけ作り直されたときの表', () => {
     await settleFor(40)
     await reply(p, failWith(REASON_A))
     const text = `#lounge に入れませんでした。${REASON_A}`
-    // 見えている：本流の「参加する」の下。
-    await expectInPlace(text)
-    // 見えない（狭い幅で一覧へ戻った）：共通の枠。
+    await expectTexts([text])
+    // 狭い幅で一覧へ戻っても、枠のまま。
     await s.vp.setNarrow(true)
     await pushTo('/w/3')
     await expectTexts([text])
   })
-  it('列だけ作り直されたときの表：チャンネルに入る × 検索の結果で同じ会話の途中へ移った：「参加する」がまた見えているので、そのそばに出る（L-191 の T9。前は枠）', async () => {
+  it('列だけ作り直されたときの表：チャンネルに入る × 検索の結果で同じ会話の途中へ移った：同左', async () => {
     const r = await (OPS.find((o) => o.name === 'チャンネルに入る') as Op).make(false)
     await r.start()
     await waitFor(() => expect(r.s.count(r.key)).toBe(1))
     await pushTo('/w/3/c/10?at=1')
     await settleFor(40)
     await reply(r.p, failWith(REASON_A))
-    await expectInPlace(r.text(REASON_A))
+    await expectTexts([r.text(REASON_A)])
   })
 })
 
@@ -2788,7 +2780,7 @@ describe('操作の表：理由ごとの文の続き・鍵・無効にする（Q
     const r = await (OPS.find((o) => o.name === 'チャンネルを作る') as Op).make(false)
     await startAndLeave(r)
     await reply(r.p, json(404, { code: 'not_found', message: '見つかりません。' }))
-    await expectTexts(['#planning を作れませんでした。見つかりません。'])
+    await expectTexts(['『開発チーム』に #planning を作れませんでした。見つかりません。'])
   })
 
   it('操作の表：チャンネルを作る：鍵は名前ごと（別の名前の失敗で、前の名前の知らせを差しかえない）', async () => {
@@ -2808,7 +2800,7 @@ describe('操作の表：理由ごとの文の続き・鍵・無効にする（Q
     await waitFor(() => expect(r.s.count('POST /api/workspaces/3/channels')).toBe(2))
     await pushTo(E0)
     await reply(q, failWith(REASON_B))
-    await expectTexts([r.text(REASON_A), `#design を作れませんでした。${REASON_B} 入力は、作る画面を開くと残っています。`])
+    await expectTexts([r.text(REASON_A), `『開発チーム』に #design を作れませんでした。${REASON_B} 入力は、作る画面を開くと残っています。`])
   })
 
   it('操作の表：招待リンクを無効にする：離れたあとの「見つかりません」も枠に出す（黙らない）', async () => {
@@ -3208,8 +3200,8 @@ describe('操作の表：回数の断り（429）', () => {
       })
       await r.start()
       expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
-      // リアクション（Q-938）と抜ける（Q-1036）の失敗は、画面にいても枠に出す。
-      if (op.name.startsWith('リアクション') || op.name === 'チャンネルから抜ける') await expectTexts([r.text(LIMIT)])
+      // 画面にいても枠に出す（L-203 の K24）。窓の中の操作と、自分で文を持つ編集・プロフィールの保存だけは、画面の中。
+      if (![...IN_DIALOG, ...OWN_TEXT].includes(op.name)) await expectTexts([r.text(LIMIT)])
       else expect(frameOf()).toBeNull()
       for (const text of KEPT[op.name] ?? []) {
         expect(screen.getByDisplayValue(text)).toBeInTheDocument()

@@ -306,15 +306,16 @@ describe('古い一覧の答えが、操作のあとに届いたとき（C-05）
     await user.click(screen.getByRole('button', { name: '無効にする' }))
     await screen.findByText(CONFIRM_TEXT)
     await user.click(screen.getByRole('button', { name: '無効にする' }))
-    await screen.findByText(EMPTY)
+    await screen.findByRole('button', { name: '無効にしました' })
 
     await act(async () => {
       staleList.resolve(json(200, { invites: [first] }))
     })
     await settle()
 
-    expect(linkValues()).toEqual([])
-    expect(screen.getByText(EMPTY)).toBeInTheDocument()
+    // 行は、押せない形で残る。「使えるリンクはありません。」は、残した行がある間は出さない（L-203 の段 14）。
+    expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText(EMPTY)).toBeNull()
   })
 
   it('一覧を読めていない間（「届きません」の間）に作っても、作ったリンクが出る', async () => {
@@ -364,7 +365,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
     await waitFor(() => expect(screen.getAllByRole('button', { name: '無効にする' })[1]).toHaveFocus())
   })
 
-  it('無効にして行が消えたら、フォーカスは見出し「招待リンク」へ移り、結果を知らせる', async () => {
+  it('無効にしたら、行は「無効にしました」で残り、フォーカスは同じ行のボタン。結果を読み上げる', async () => {
     const user = userEvent.setup()
     stubServer(ownerBase({ [LIST]: listOf(inviteOf(1, TOKEN_1)), [REVOKE_1]: noContent }))
     await openSettings()
@@ -373,8 +374,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
     await screen.findByText(CONFIRM_TEXT)
     await user.click(screen.getByRole('button', { name: '無効にする' }))
 
-    await screen.findByText(EMPTY)
-    expect(screen.getByRole('heading', { name: '招待リンク' })).toHaveFocus()
+    expect(await screen.findByRole('button', { name: '無効にしました' })).toHaveFocus()
     expect(screen.getByText('リンクを無効にしました。')).toHaveAttribute('role', 'status')
   })
 
@@ -401,7 +401,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
     await act(async () => {
       slow.resolve(new Response(null, { status: 204 }))
     })
-    await screen.findByText(EMPTY)
+    await screen.findByRole('button', { name: '無効にしました' })
   })
 
   it('「作る」の返事を待っている間、ボタンはフォーカスを持ったまま（disabled にしない）。作れたら、結果を知らせる', async () => {

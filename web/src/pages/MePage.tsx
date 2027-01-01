@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { canNameEntry, hasPreviousInApp } from '../lib/stepBack.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
@@ -8,6 +8,7 @@ import type { WorkspaceListItem } from '../api/workspaces.ts'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { LogoutButton } from '../components/LogoutButton.tsx'
 import { PersonName } from '../components/PersonName.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 import { ProfileSection } from './ProfileSection.tsx'
 import { forgetWorkspace } from '../lib/lastPlace.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
@@ -15,8 +16,8 @@ import { loadFailureMessage } from '../lib/messages.ts'
 import { NotifySettings } from '../notify/NotifySettings.tsx'
 import { useWorkspaces } from '../workspaces/context.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFocusLockedRow, useKeptRows } from '../lib/useKeptRows.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 
@@ -61,9 +62,6 @@ export function MePage({ user }: { user: User }) {
 // 待っている行の「キャンセル」にも結び付ける（返事を待つ間は、取り消しも効かないため）。
 const LEAVE_BUSY_HINT = '返事を待っている間は、ほかの操作はできません。'
 
-// フォーカスの行き先（ボタンを画面から消す前に決めておく）。
-type FocusTarget = { kind: 'heading' } | { kind: 'leave'; id: number }
-
 // 入っているワークスペースごとの「やめる」（A-05）。
 function LeaveList({ userId }: { userId: number }) {
   const { state, reload, refresh } = useWorkspaces()
@@ -73,21 +71,18 @@ function LeaveList({ userId }: { userId: number }) {
   // 返事を待っているワークスペースの番号（表示用と、2 回押しを止める用）。
   const [busyId, setBusyId] = useState<number | null>(null)
   const busyRef = useRef<number | null>(null)
-  // この画面でやめたワークスペース。一覧を読み直せるまで、出さない（読み直せなかったときも、やめたものを出し続けない）。
-  const [leftIds, setLeftIds] = useState<number[]>([])
-  // やめたあとに始めた読み込みの番号（refresh の返す番号）。その番号以上の読み込みの一覧が届いたら、leftIds を空にする。
-  // その一覧は、やめたあとの今の様子なので、やめたものは入っていない（入っていれば、ほかのタブで入り直した）。
-  // 空にしないと、ほかのタブで入り直しても、この画面に出ず、もう一度やめられない。
-  // 番号で見るのは、やめる前に始めた読み込みの答えが、同じころに届いたとき、やめたものを一瞬また出さないため。
-  // 読み直しに失敗したときは、番号の進んだ一覧が届かないので、やめたものは出さないまま。
-  const clearLeftAfterRef = useRef<number | null>(null)
-  useEffect(() => {
-    const after = clearLeftAfterRef.current
-    if (after !== null && state.status === 'ready' && state.loadId >= after) {
-      clearLeftAfterRef.current = null
-      setLeftIds([])
+  // 行。「やめる」を押した行は、この画面を開いている間、同じ場所に残す（L-203）。
+  // 一覧は外側（WorkspacesProvider）が読むので、替わったら、残す行を重ねる（描画の途中で状態を直す、React の決まった書き方）。
+  // 読み込みの番号（loadId）を渡す：やめたあとに始めた読み込みの一覧にまたいれば（ほかのタブで入り直した）、押せるふつうの行に戻す。
+  // やめる前に始めた読み込みの答えが、同じころに届いても、戻さない。
+  const keep = useKeptRows<WorkspaceListItem>()
+  const [seen, setSeen] = useState<typeof state | null>(null)
+  if (seen !== state) {
+    setSeen(state)
+    if (state.status === 'ready') {
+      keep.read(state.workspaces, state.loadId)
     }
-  }, [state])
+  }
   // 確かめを開いたときに作る合言葉（Q-90）。届かなかったときの押し直しでは、同じものを送る。
   const leaveKeyRef = useRef<string>('')
 
@@ -96,43 +91,35 @@ function LeaveList({ userId }: { userId: number }) {
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
 
-  const workspaces: WorkspaceListItem[] =
-    state.status === 'ready' ? state.workspaces.filter((w) => !leftIds.includes(w.id)) : []
+  const workspaces = keep.rows
 
   // 確かめを出している行が、一覧から消えた・オーナーになった（ほかのタブでやめた・キックされた・譲られた）ら、確かめも閉じる。
-  const confirmVisible = confirmId !== null && workspaces.some((w) => w.id === confirmId && !w.isOwner)
-  if (confirmId !== null && !confirmVisible && state.status === 'ready') {
+  const confirmVisible = confirmId !== null && workspaces.some((w) => w.id === confirmId && !w.isOwner) && keep.shapeOf(confirmId) !== 'locked'
+  // 届いた一覧を、まだ重ねていない描画では見ない（行がないと見まちがえる）。
+  if (confirmId !== null && !confirmVisible && state.status === 'ready' && seen === state) {
     setConfirmId(null)
   }
 
-  // ---- フォーカス（S-07 のメンバーのまとまりと同じ決まり。行が消えたら、小見出しへ） ----
+  // ---- フォーカス（S-07 のメンバーのまとまりと同じ決まり。押していない行が消えたら、小見出しへ） ----
   const sectionRef = useRef<HTMLDivElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const focusTargetRef = useRef<FocusTarget | null>(null)
+  // 「もう一度試す」を押したあと、フォーカスを小見出しへ移す印。
+  const toHeadingRef = useRef(false)
   const focusRowRef = useRef<number | null>(null)
+  useFocusLockedRow(confirmId, keep.shapeOf, (id) => sectionRef.current?.querySelector<HTMLElement>(`button[data-leave-id="${id}"]`))
   // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
   // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
   useLayoutEffect(() => {
-    let target = focusTargetRef.current
-    focusTargetRef.current = null
+    let toHeading = toHeadingRef.current
+    toHeadingRef.current = false
     const focusRow = focusRowRef.current
     if (focusRow !== null && sectionRef.current?.querySelector(`li[data-workspace-id="${focusRow}"]`) == null) {
       focusRowRef.current = null
-      if (target === null && (document.activeElement === null || document.activeElement === document.body)) {
-        target = { kind: 'heading' }
-      }
+      toHeading ||= document.activeElement === null || document.activeElement === document.body
     }
-    if (target === null) {
-      return
+    if (toHeading) {
+      headingRef.current?.focus()
     }
-    if (target.kind === 'leave') {
-      const button = sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-leave-id="${target.id}"]`)
-      if (button) {
-        button.focus()
-        return
-      }
-    }
-    headingRef.current?.focus()
   })
   function openConfirm(id: number) {
     if (busyRef.current !== null) {
@@ -155,6 +142,8 @@ function LeaveList({ userId }: { userId: number }) {
     }
     busyRef.current = workspace.id
     setBusyId(workspace.id)
+    // 押した時から、行を同じ場所に残す（返事より先に、読み直しで一覧から消えることがある。Q-1075）。
+    keep.press(workspace.id)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
@@ -165,19 +154,15 @@ function LeaveList({ userId }: { userId: number }) {
       if (result.ok) {
         // 覚えた場所から消す（次にログインしたとき、やめたワークスペースへ送らない）。
         forgetWorkspace(userId, workspace.id)
-        clearLeftAfterRef.current = refresh()
+        // 行は同じ場所のまま「やめました」に替わる（フォーカスは useFocusLockedRow が、その行のボタンへ置く）。
+        // 番号は、今始めた読み込みの 1 つ前（今始めた読み込みからは「やめたあと」の様子）。
+        keep.settle(workspace.id, 'done', refresh() - 1)
+        setConfirmId(null)
         awayOp.done()
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（一覧は上で読み直した。U-02）。
           return
         }
-        const active = document.activeElement
-        const row = sectionRef.current?.querySelector(`li[data-workspace-id="${workspace.id}"]`)
-        if (active === null || active === document.body || (row != null && row.contains(active))) {
-          focusTargetRef.current = { kind: 'heading' }
-        }
-        setConfirmId(null)
-        setLeftIds((prev) => [...prev, workspace.id])
         setNotice(`${workspace.name} をやめました。`)
         return
       }
@@ -194,8 +179,10 @@ function LeaveList({ userId }: { userId: number }) {
         refresh()
       }
       awayOp.fail(lead, err)
+      keep.settle(workspace.id, 'failed', 0)
     } catch {
       awayOp.fail(lead, null)
+      keep.settle(workspace.id, 'failed', 0)
     } finally {
       busyRef.current = null
       if (aliveRef.current) {
@@ -216,8 +203,8 @@ function LeaveList({ userId }: { userId: number }) {
       <h3 ref={headingRef} tabIndex={-1}>
         ワークスペースをやめる
       </h3>
-      <FailureList match="leave-workspace:" focusAfter={() => headingRef.current?.focus()} />
-      <p role="status" className="sub status-line">
+      {/* やめられたことは、行の「やめました」で見えるので、読み上げだけ（下の行を動かさない。Q-1037）。 */}
+      <p role="status" className="visually-hidden">
         {notice}
       </p>
       {state.status === 'loading' && <p className="sub">読み込んでいます…</p>}
@@ -230,7 +217,7 @@ function LeaveList({ userId }: { userId: number }) {
             type="button"
             className="secondary"
             onClick={() => {
-              focusTargetRef.current = { kind: 'heading' }
+              toHeadingRef.current = true
               reload()
             }}
           >
@@ -245,6 +232,7 @@ function LeaveList({ userId }: { userId: number }) {
             const nameId = `me-ws-name-${w.id}`
             const busy = busyId === w.id
             const othersBusy = busyId !== null && busyId !== w.id
+            const locked = keep.shapeOf(w.id) === 'locked'
             return (
               <li key={w.id} className="invite-row" data-workspace-id={w.id}>
                 <div className="channel-main">
@@ -289,11 +277,15 @@ function LeaveList({ userId }: { userId: number }) {
                       type="button"
                       className="secondary danger-text"
                       aria-describedby={othersBusy ? `${nameId} me-busy-hint` : nameId}
-                      aria-disabled={othersBusy}
+                      aria-disabled={othersBusy || locked}
                       data-leave-id={w.id}
-                      onClick={() => openConfirm(w.id)}
+                      onClick={() => {
+                        if (!locked) {
+                          openConfirm(w.id)
+                        }
+                      }}
                     >
-                      やめる
+                      <SteadyText now={locked ? 'やめました' : 'やめる'} all={['やめる', 'やめました']} />
                     </button>
                   </div>
                   )}

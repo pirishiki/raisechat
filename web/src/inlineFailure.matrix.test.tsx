@@ -2,7 +2,7 @@ import { chooseLeave, openChannelMenu } from './test/channelMenu.ts'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { markAutoJoin } from './lib/invite.ts'
-import { DONE, E0, expectNoFrame, expectTexts, failWith, fullMsg, innermostRow, inPlaceText, memberList, noContent, noticeTexts, ONCE, open, OPS, ORDERS, OUT, OWN_TEXT, OWNER, pressConfirmOk, REASON_A, REASON_B, SETTINGS_HANDLERS, settle, startAndLeave, TOKEN, type Pending, type Run, type S } from './test/awayOps.tsx'
+import { DONE, E0, expectNoFrame, expectTexts, failWith, fullMsg, IN_DIALOG, innermostRow, inPlaceText, memberList, noContent, noticeTexts, ONCE, open, OPS, ORDERS, OUT, OWN_TEXT, OWNER, pressConfirmOk, REASON_A, REASON_B, SETTINGS_HANDLERS, settle, startAndLeave, TOKEN, type Pending, type Run, type S } from './test/awayOps.tsx'
 import { currentLocation, json, pending } from './test/helpers.tsx'
 import { connect, jiro, mk, openDmDialog, push, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
@@ -34,9 +34,6 @@ const EFFECT: Record<string, (s: S) => void | Promise<void>> = {
   招待リンクを無効にする: (s) => s.on('GET /api/workspaces/3/invites', () => json(200, { invites: [] })),
   ワークスペースをやめる: (s) => void s.mw.w.workspaces.splice(0, 9, { id: 3, name: '開発チーム', is_owner: false }),
 }
-// 1 が成功すると、赤い文の場所ごと消えるもの。文は消えず、枠へ移る（L-191 の T2・T7。前は、先に出ていた文は場所と一緒に消えた）。
-// 「招待リンクを無効にする」は、行が消えても文は行の外にあるので残る（L-191 の問 3。前は、行と一緒に消していた）。
-const VANISHES = ['チャンネルに入る', 'オーナーを譲る']
 
 async function answer(r: Run, p: Pending, name: string, what: 'ok' | 'ng', reason: string): Promise<void> {
   if (what === 'ok') await EFFECT[name]?.(r.s)
@@ -64,17 +61,15 @@ describe('1 を頼んで離れ、戻って 2 を頼み、画面にいる間に�
         await waitFor(() => expect(r.s.count(r.key)).toBe(2))
         for (const [who, what] of order) await answer(r, who === 1 ? r.p : p2, op.name, what, who === 1 ? REASON_A : REASON_B)
         const success = away === null || away.endsWith(DONE)
-        // 成功すると画面が替わるもの（ログアウトなど）と、赤い文の場所ごと消えるものは、1 が成功したら、画面の中には何も出ない。
-        const moved = away !== null && away.endsWith(DONE) && VANISHES.includes(op.name)
-        const none = away === null || moved || (away.endsWith(DONE) && OUT.includes(op.name))
+        // 成功すると画面が替わるもの（ログアウトなど）は、1 が成功したら、何も出ない。
+        const none = away === null || (away.endsWith(DONE) && OUT.includes(op.name))
         const own = OWN_TEXT.includes(op.name)
-        // リアクションの失敗は、画面にいても枠だけに出す（L-203 の Q-938）。
-        const framed = op.name.startsWith('リアクション')
+        // 窓の中の操作のほかは、画面にいても枠だけに出す（L-203 の Q-938・Q-1036）。
+        const framed = !own && !IN_DIALOG.includes(op.name)
         await waitFor(() => expect(reds()).toEqual(none || framed ? [] : [own ? away : inPlaceText(r.text(away))]))
         // 2 とも失敗したら、あとに頼んだ 2 の文だけ（L-191 の T1・T3。1 つの頼みに文は 1 つ。前は、1 の文が枠にも出た）。
         // 自分の文で出すもの（決 13）は、今までどおり、1 の失敗が枠に出る。
-        if (moved) await expectTexts([r.text(REASON_B + DONE)])
-        else if (framed && away !== null) await expectTexts([r.text(away)])
+        if (framed && away !== null && !(success && OUT.includes(op.name))) await expectTexts([r.text(away)])
         else if (own && !success) await expectTexts([r.text(REASON_A)])
         else await expectNoFrame()
         // ログアウト・ログイン・登録は、できたら画面が替わる。
@@ -86,7 +81,7 @@ describe('1 を頼んで離れ、戻って 2 を頼み、画面にいる間に�
 
 // ---- 同じ画面の 2 つの場所（離れなくても、2 回頼める） ----
 
-type Two = { s: S; key: string; press1: () => Promise<void>; press2: () => Promise<void>; ok: () => Response; effect?: () => void; at1: () => ParentNode; at2: () => ParentNode }
+type Two = { s: S; key: string; press1: () => Promise<void>; press2: () => Promise<void>; ok: () => Response; effect?: () => void }
 const THREAD = { pathname: '/w/3/c/8', search: '?thread=2' }
 const mainColumn = () => screen.getByRole('region', { name: '会話のメッセージ' })
 const PARENT = { ...mk(2, jiro), reply_count: 2, last_reply_at: new Date().toISOString(), body: '親の文' }
@@ -111,8 +106,6 @@ async function twoReactions(mine: boolean, narrow = false): Promise<Two> {
     press1: () => press(s, mainColumn()),
     press2: () => press(s, thread),
     ok: () => json(200, { message: fullMsg({ ...PARENT, change_seq: 5, reactions: mine ? [] : [{ emoji: '👍', count: 2, mine: true, users: [{ id: 2, display_name: '鈴木 次郎' }, { id: 1, display_name: '山田 太郎' }] }] }), changed: true }),
-    at1: mainColumn,
-    at2: () => thread,
   }
 }
 const TWO: [string, string, () => Promise<Two>][] = [
@@ -128,7 +121,7 @@ const TWO: [string, string, () => Promise<Two>][] = [
       const box2 = within(thread).getByRole('button', { name: '参加する' }).closest('.join-box') as HTMLElement
       const box1 = screen.getAllByRole('button', { name: '参加する' }).map((b) => b.closest('.join-box') as HTMLElement).find((b) => b !== box2) as HTMLElement
       const click = (box: HTMLElement) => s.user.click(within(box).getByRole('button', { name: '参加する' }))
-      return { s, key: 'POST /api/workspaces/3/conversations/10/join', press1: () => click(box1), press2: () => click(box2), ok: noContent, effect: () => EFFECT['チャンネルに入る']?.(s), at1: () => box1, at2: () => box2 }
+      return { s, key: 'POST /api/workspaces/3/conversations/10/join', press1: () => click(box1), press2: () => click(box2), ok: noContent, effect: () => EFFECT['チャンネルに入る']?.(s) }
     },
   ],
 ]
@@ -155,20 +148,10 @@ describe('同じ画面の 2 つの場所で、続けて頼む', () => {
         const t = await make()
         const ps = await pressBoth(t)
         for (const [who, what] of order) await reply(t, ps[who - 1] as Pending, what, who === 1 ? REASON_A : REASON_B)
-        // 同じ頼みの場所が 2 つ見えているので、両方に同じ文が出る（L-191 の T9。前は、押した場所ごとに別の文だった）。
         const head = { T1: '👍 を付けられませんでした。', T2: '👍 を外せませんでした。', T3: '#lounge に入れませんでした。' }[row] ?? ''
-        // リアクションは、画面の中には出さず、枠に 1 つ（L-203 の Q-938）。
-        const framed = away !== null && row !== 'T3'
-        const gone = away !== null && away.endsWith(DONE) && row === 'T3'
-        if (away === null || gone || framed) {
-          await waitFor(() => expect(reds()).toEqual([]))
-        } else {
-          await waitFor(() => expect(reds(t.at2())).toEqual([head + away]))
-          expect(reds(t.at1())).toEqual([head + away])
-        }
-        // 入れて「参加する」ごと消えたら、文は枠へ（T7）。
-        if (framed) await expectTexts([`#random の ${head}${away}`])
-        else if (gone) await expectTexts([head + (away ?? '')])
+        // 同じ頼みの場所が 2 つ見えていても、画面の中には出さず、枠に 1 つ（L-203 の Q-938・Q-1036）。
+        await waitFor(() => expect(reds()).toEqual([]))
+        if (away !== null) await expectTexts([`${row === 'T3' ? '' : '#random の '}${head}${away}`])
         else await expectNoFrame()
       }, 15000)
 })
@@ -220,7 +203,7 @@ describe('そのほかの場面', () => {
     await t.s.vp.setNarrow(false)
     await waitFor(() => expect(reds()).toEqual([]))
   }, 15000)
-  it('DM を始める：窓で頼んで閉じ、名前の札で頼む。札で失敗したあと、窓の分ができた：札の文に足す /N4', async () => {
+  it('DM を始める：窓で頼んで閉じ、名前の札で頼む。札で失敗したあと、窓の分ができた：枠の文に足す /N4', async () => {
     const s = open(E0)
     const key = 'POST /api/workspaces/3/dms'
     const p1 = pending()
@@ -237,10 +220,10 @@ describe('そのほかの場面', () => {
     await waitFor(() => expect(s.count(key)).toBe(2))
     await act(async () => { p2.resolve(failWith(REASON_B)) })
     const text = `鈴木 次郎（@jiro）さんとの DM を始められませんでした。${REASON_B}`
-    await waitFor(() => expect(reds()).toEqual([text]))
+    await expectTexts([text])
     await act(async () => { p1.resolve(json(200, { conversation_id: 21 })) })
-    await waitFor(() => expect(reds()).toEqual([text + DONE]))
-    await expectNoFrame()
+    await expectTexts([text + DONE])
+    expect(reds()).toEqual([])
   }, 15000)
   it('招待リンクを無効にする：頼んで離れ、戻っただけの画面でも、できたら一覧から消える /N5', async () => {
     const r = await opOf('招待リンクを無効にする').make()
@@ -266,12 +249,12 @@ describe('そのほかの場面', () => {
     await pushTo('/w/3/settings')
     s.on('POST /api/workspaces/3/members/2/kick', () => failWith(REASON_B))
     await kick('鈴木 次郎')
-    const text = `鈴木 次郎（@jiro）さん を退出させられませんでした。${REASON_B}`
-    await waitFor(() => expect(reds()).toEqual([text]))
+    const text = `『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${REASON_B}`
+    await expectTexts([text])
     await act(async () => { p1.resolve(json(200, {})) })
     await settleFor(60)
-    expect(reds()).toEqual([text])
-    expect(noticeTexts()).toEqual([])
+    expect(reds()).toEqual([])
+    expect(noticeTexts()).toEqual([text])
   }, 15000)
   it('招待から参加：1 を待つ間に戻ると、押さなくても 2 が送られる。2 が失敗 → 1 が成功：文を足す /N7', async () => {
     const r = await opOf('招待から参加').make()
@@ -283,9 +266,9 @@ describe('そのほかの場面', () => {
     await pushTo(home)
     await waitFor(() => expect(r.s.count(r.key)).toBe(2))
     await settle(p2, r, 'ng', REASON_B)
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B))]))
+    await expectTexts([r.text(REASON_B)])
     await settle(r.p, r, 'ok', '')
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B + DONE))]))
+    await expectTexts([r.text(REASON_B + DONE)])
   }, 15000)
   it('メッセージの削除：文が足されたあとも、窓は「やめる」で閉じられ、もう一度押せばできる /N8', async () => {
     const r = await opOf('メッセージの削除').make()
@@ -349,9 +332,9 @@ describe('そのほかの場面', () => {
     await r.start()
     await waitFor(() => expect(r.s.count(r.key)).toBe(2))
     await settle(p2, r, 'ng', REASON_B)
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B))]))
+    await expectTexts([r.text(REASON_B)])
     await settle(r.p, r, 'ok', '')
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B + DONE))]))
+    await expectTexts([r.text(REASON_B + DONE)])
   }, 15000)
   it('メッセージの削除：文が足されたあと、窓を開いたまま、もう一度押せばできる /N8', async () => {
     const r = await opOf('メッセージの削除').make()
@@ -370,14 +353,14 @@ describe('そのほかの場面', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(reds()).toEqual([])
   }, 15000)
-  it('チャンネルに入る：本流で失敗 → スレッドの列でできたが、一覧の読み直しは届かない：箱は残っても、本流の赤い文は消える /N9', async () => {
+  it('チャンネルに入る：本流で失敗 → スレッドの列でできたが、一覧の読み直しは届かない：箱は残っても、枠の文は消える /N9', async () => {
     const t = await (TWO[2] as (typeof TWO)[number])[2]()
     const [p1, p2] = await pressBoth(t)
     await reply(t, p1, 'ng', REASON_A)
-    expect(reds(t.at1())).toEqual([`#lounge に入れませんでした。${REASON_A}`])
+    await expectTexts([`#lounge に入れませんでした。${REASON_A}`])
     t.s.on('GET /api/workspaces/3', () => json(500, { code: 'internal', message: '' }))
     await act(async () => { p2.resolve(noContent()) })
-    await waitFor(() => expect(reds(t.at1())).toEqual([]))
+    await expectNoFrame()
     expect(screen.getAllByRole('button', { name: '参加する' })).toHaveLength(2)
   }, 15000)
   it('招待リンクを無効にする：2 が失敗 → 1 が成功したが、一覧の読み直しは届かない：行は残り、文を足す /N10', async () => {
@@ -390,9 +373,9 @@ describe('そのほかの場面', () => {
     await r.start()
     await waitFor(() => expect(r.s.count(r.key)).toBe(2))
     await settle(p2, r, 'ng', REASON_B)
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B))]))
+    await expectTexts([r.text(REASON_B)])
     r.s.on('GET /api/workspaces/3/invites', () => json(500, { code: 'internal', message: '' }))
     await settle(r.p, r, 'ok', '')
-    await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(REASON_B + DONE))]))
+    await expectTexts([r.text(REASON_B + DONE)])
   }, 15000)
 })

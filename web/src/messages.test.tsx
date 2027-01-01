@@ -36,7 +36,7 @@ const FAILED = '送れませんでした'
 // 薄いメッセージの名前。送っている間と、送れなかったあとで、名前が変わる。
 const THIN_NAME = /^(送信中のメッセージ|送れなかったメッセージ)$/
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
-const OLDER_FAILED = '古いメッセージを読み込めませんでした。'
+const OLDER_FAILED = /^#\S+ の古いメッセージを読み込めませんでした。/
 const EMPTY_TEXT = 'まだメッセージがありません。最初のメッセージを送りましょう'
 const NOT_FOUND_ALERT = 'この会話は見つかりません。送れませんでした。'
 const MISMATCH_ALERT = '送れませんでした。もう一度送ってください。'

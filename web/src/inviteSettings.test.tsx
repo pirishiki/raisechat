@@ -33,13 +33,13 @@ const TOKEN_2 = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210-_ZyXwV'
 const TOKEN_3 = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V'
 
 const CONFIRM_TEXT = 'このリンクを無効にしますか？ 渡した相手は入れなくなります。'
-const SEND_FAILED = '招待リンク（…bCdE）を無効にできませんでした。通信を確かめて、もう一度試してください。'
+const SEND_FAILED = '『開発チーム』の招待リンク（…bCdE）を無効にできませんでした。通信を確かめて、もう一度試してください。'
 // 「新しいリンクを作る」だけは、近くの「無効にする」と取りちがえないように、押すボタンの名前を入れる（L-105）。
-const CREATE_SEND_FAILED = '招待リンクを作れませんでした。通信を確かめて、もう一度試してください。'
+const CREATE_SEND_FAILED = '『開発チーム』の招待リンクを作れませんでした。通信を確かめて、もう一度試してください。'
 const UNREACHABLE = 'サーバーに届きません。通信を確かめて、もう一度試してください。'
 const USER_CHANGED_ALERT = 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。'
 const LIMIT_MESSAGE = '使えるリンクは 10 個までです。古いものを無効にしてください'
-const COPY_FAILED = 'コピーできませんでした。リンクを選んで、コピーしてください。'
+const COPY_FAILED = '『開発チーム』の招待リンク（…bCdE）をコピーできませんでした。リンクを選んで、コピーしてください。'
 
 const team = { id: 3, name: '開発チーム' }
 const generalChannel = { id: 7, kind: 'channel', name: 'general', is_private: false, is_general: true, joined: true, member_count: 1 }
@@ -374,7 +374,7 @@ describe('残りの長さ（F-24）', () => {
 // ---- 場面 1：作る ----
 
 describe('新しいリンクを作る（F-24）', () => {
-  it.each([201, 200])('作れたら（%d）、一覧の先頭に出る。合言葉（client_key）を付けて送る（場面 1）', async (status) => {
+  it.each([201, 200])('作れたら（%d）、一覧の一番下に出る。合言葉（client_key）を付けて送る（場面 1）', async (status) => {
     const user = userEvent.setup()
     const { table, handlers } = inviteServer([stored(1, TOKEN_1)])
     const server = stubServer(
@@ -392,7 +392,7 @@ describe('新しいリンクを作る（F-24）', () => {
 
     await user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
 
-    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2), urlOf(TOKEN_1)]))
+    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1), urlOf(TOKEN_2)]))
     expect(server.count(CREATE)).toBe(1)
     const body = server.calls.find((c) => c.key === CREATE)?.body as { client_key: string }
     expect(typeof body.client_key).toBe('string')
@@ -567,7 +567,7 @@ describe('リンクを無効にする（Q-44）', () => {
     expect(server.count(revokeKey(1))).toBe(0)
   })
 
-  it('確かめの「無効にする」で POST を 1 回送り（本文なし）、そのリンクが一覧から消える（場面 17）', async () => {
+  it('確かめの「無効にする」で POST を 1 回送り（本文なし）、そのリンクが「無効にしました」になる（場面 17）', async () => {
     const user = userEvent.setup()
     const { handlers } = inviteServer([stored(2, TOKEN_2), stored(1, TOKEN_1)])
     const server = stubServer(ownerBase(handlers))
@@ -576,7 +576,8 @@ describe('リンクを無効にする（Q-44）', () => {
 
     await pressRevoke(user, 0)
 
-    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1)]))
+    await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
+    expect(linkValues()).toEqual([urlOf(TOKEN_2), urlOf(TOKEN_1)])
     expect(server.count(revokeKey(2))).toBe(1)
     expect(server.calls.find((c) => c.key === revokeKey(2))?.body).toBeUndefined()
     expect(screen.queryByText(CONFIRM_TEXT)).not.toBeInTheDocument()
@@ -596,7 +597,7 @@ describe('リンクを無効にする（Q-44）', () => {
     expect(server.count(revokeKey(1))).toBe(1)
 
     slow.resolve(new Response(null, { status: 204 }))
-    await waitFor(() => expect(linkInputs()).toHaveLength(0))
+    await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
     expect(server.count(revokeKey(1))).toBe(1)
   })
 })
@@ -640,7 +641,7 @@ describe('タブに戻ったときと、古い一覧（C-05）', () => {
   // もう無効・期限切れのリンクには、サーバーは 204 を返す（server/internal/invite/service.go の Revoke）。
   // 「見つかりません」はオーナーでなくなった時だけなので、inviteGone.matrix.test.tsx で見る（Q-823）。
   it(
-    '古い一覧のリンクを無効にして 204（もう無効）が返っても、エラーの画面にならず、そのリンクは一覧から消える（場面 23）',
+    '古い一覧のリンクを無効にして 204（もう無効）が返っても、エラーの画面にならず、そのリンクは「無効にしました」で残る（場面 23）',
     async () => {
       const user = userEvent.setup()
       const { table, handlers } = inviteServer([stored(1, TOKEN_1)])
@@ -659,7 +660,7 @@ describe('タブに戻ったときと、古い一覧（C-05）', () => {
 
       await pressRevoke(user, 0)
 
-      await waitFor(() => expect(linkInputs()).toHaveLength(0))
+      await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
       expect(screen.getByRole('heading', { name: '招待リンク' })).toBeInTheDocument()
       expect(screen.getByRole('heading', { name: '開発チーム の設定' })).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -708,8 +709,8 @@ describe('ほかのタブで別の人がログインしていたとき（C-11）
   })
 
   it.each([
-    ['作る', async (user: User) => user.click(screen.getByRole('button', { name: '新しいリンクを作る' })), '招待リンクを作れませんでした。'],
-    ['無効にする', async (user: User) => pressRevoke(user, 0), '招待リンク（…bCdE）を無効にできませんでした。'],
+    ['作る', async (user: User) => user.click(screen.getByRole('button', { name: '新しいリンクを作る' })), '『開発チーム』の招待リンクを作れませんでした。'],
+    ['無効にする', async (user: User) => pressRevoke(user, 0), '『開発チーム』の招待リンク（…bCdE）を無効にできませんでした。'],
   ])('「%s」が断られたあと、誰がログインしているかを確かめられなかったときは、設計書の文を出す（場面 24）', async (_name, press, head) => {
     const user = userEvent.setup()
     let meCalls = 0
@@ -753,7 +754,7 @@ describe('通信が届かないとき（C-07）', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(CREATE_SEND_FAILED)
     expect(linkValues()).toEqual([urlOf(TOKEN_1)])
     await user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
-    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2), urlOf(TOKEN_1)]))
+    await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_1), urlOf(TOKEN_2)]))
     expect(server.count(CREATE)).toBe(2)
   })
 
@@ -776,7 +777,7 @@ describe('通信が届かないとき（C-07）', () => {
     expect(linkValues()).toEqual([urlOf(TOKEN_1)])
 
     await pressRevoke(user, 0)
-    await waitFor(() => expect(linkInputs()).toHaveLength(0))
+    await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
     expect(server.count(revokeKey(1))).toBe(2)
   })
 })

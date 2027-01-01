@@ -8,34 +8,36 @@ import { useAuth } from '../auth/context.ts'
 import { InviteNotice } from '../components/InviteNotice.tsx'
 import { PasswordInput } from '../components/PasswordInput.tsx'
 import { invitePath, inviteTokenFromNext, isInviteRelogin, markAutoJoin } from '../lib/invite.ts'
+import { useScreenTopFocus } from '../lib/screenTop.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
 import { SteadyText } from '../components/SteadyText.tsx'
 
-// 失敗を、画面に出す文に直す。
-function errorMessage(error: ApiError): string {
+// 頭（「ログインできませんでした。」）の後ろに付ける理由を、この画面の言い方に直す。ほかの失敗は、共通の決まりのまま（awayReason）。
+function withReason(error: ApiError): ApiError {
   if (error.kind === 'network') {
-    return '送れませんでした。通信を確かめて、もう一度「ログイン」を押してください。'
+    return error
   }
   switch (error.code) {
-    case 'invalid_credentials':
-      return 'ユーザー ID かパスワードが違います。'
     case 'locked': {
       // 残りは分に直して切り上げる（30 秒残っているのに「0 分」と言わない）。
       const minutes = Math.max(1, Math.ceil((error.retryAfterSeconds ?? 0) / 60))
-      return `間違いが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。`
+      return { ...error, message: `間違いが続いたため、ログインを止めています。あと約 ${minutes} 分で、また試せます。` }
     }
     case 'login_unavailable':
       // サーバーが、間違いの数を確かめられない（Redis に届かない）ので、ログインを止めている（F-02）。
       // パスワードが合っているかは、まだ確かめられていない。入力は残して、もう一度押してもらう。
-      return '今はログインできません。少ししてから、もう一度「ログイン」を押してください。'
+      return { ...error, message: '今はログインできません。少ししてから、もう一度「ログイン」を押してください。' }
     default:
-      return error.message !== '' ? error.message : 'ログインできませんでした。少ししてから、もう一度試してください。'
+      return error
   }
 }
+
+const LEAD = 'ログインできませんでした。'
 
 // S-02 ログイン（F-02）。
 export function LoginPage() {
@@ -45,14 +47,18 @@ export function LoginPage() {
   const [loginId, setLoginId] = useState('')
   const [password, setPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う。
   // submitting（画面の表示用）は、書き換えが画面に出るまで少し間があるので、すぐ変わるこちらで確かめる。
   const submittingRef = useRef(false)
+  const loginIdRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
-  // 返事を待つ間に、ほかの画面（登録の画面など）へ移ったかを見る札と、そのときの失敗の出し先
-  // （ログイン前の画面の共通の枠。画面設計書 4.8「離れたあとの知らせの枠」・Q-341）。
+  // 知らせの「閉じる」のあとの行き先：最後にいた欄（見出しではなく。すぐ打ち直せるように。表⑭「ログイン」）。
+  const lastFieldRef = useRef<HTMLInputElement | null>(null)
+  useScreenTopFocus((keepScroll) => (lastFieldRef.current ?? loginIdRef.current)?.focus({ preventScroll: keepScroll }))
+  // 失敗は、いつも上の知らせの枠に出す（画面の中に文を足すと、下の欄とボタンが動く。L-203 の K24・Q-1036）。
+  const refusals = useFieldRefusals<'loginId' | 'password'>()
+  // 返事を待つ間に、ほかの画面（登録の画面など）へ移ったかを見る札（離れたあとの返事で、フォーカスと入力を動かさない・参加の印を置かない）。
   const aliveRef = useAliveRef()
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
@@ -80,12 +86,11 @@ export function LoginPage() {
     // flushSync は「いますぐ画面に反映する」。普通の書き換えは少しあとになり、送るのに間に合わないため。
     flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
-    setError(null)
+    refusals.forget()
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 枠の文にパスワードは入れない（サーバーの理由だけ）。
     const awayOp = beginAway('login')
-    const failedAway = (error: Parameters<typeof awayOp.fail>[1]) => awayOp.fail('ログインできませんでした。', error)
     try {
       const result = await login(loginId, password)
       if (result.ok) {
@@ -110,31 +115,26 @@ export function LoginPage() {
         // 確かめている間に状態がまた変わった（ログアウトされた）・確かめられなかったときは、
         // 入力を残したまま、もう一度押してもらう。
         if ((await recheck()) !== 'authenticated') {
-          if (away()) {
-            failedAway(null)
-          } else {
-            setError('ログインの状態を確かめられませんでした。もう一度「ログイン」を押してください。')
-          }
+          awayOp.fail(LEAD, { ...result.error, message: 'ログインの状態を確かめられませんでした。もう一度「ログイン」を押してください。' })
         }
         return
       }
-      if (away()) {
-        failedAway(result.error)
+      if (result.error.kind === 'http' && result.error.code === 'invalid_credentials') {
+        // どちらが違うかは言わない（F-02）ので、どちらの欄を打ち直しても消す。
+        const wrong = [{ fields: ['loginId', 'password'] as const, text: 'ユーザー ID かパスワードが違います。' }]
+        if (away()) {
+          refusals.refuse(awayOp, LEAD, wrong)
+        } else {
+          // パスワードが違ったときは、入れ直せるように空にして、そこへ移す。
+          // ほかの失敗では、入力をそのまま残す（もう一度押すだけですむように）。
+          setPassword('')
+          refusals.refuse(awayOp, LEAD, wrong, passwordRef.current)
+        }
         return
       }
-      setError(errorMessage(result.error))
-      // パスワードが違ったときは、入れ直せるように空にして、そこへ移す。
-      // 送れなかったときは、入力をそのまま残す（もう一度押すだけですむように）。
-      if (result.error.kind === 'http' && result.error.code === 'invalid_credentials') {
-        setPassword('')
-        passwordRef.current?.focus()
-      }
+      awayOp.fail(LEAD, withReason(result.error))
     } catch {
-      if (away()) {
-        failedAway(null)
-      } else {
-        setError('ログインできませんでした。少ししてから、もう一度試してください。')
-      }
+      awayOp.fail(LEAD, null)
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -154,12 +154,6 @@ export function LoginPage() {
         hasNext && <p className="info-box">ログインが必要です。ログインすると、元の画面に戻ります。</p>
       )}
 
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
-
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">
           <label htmlFor="login-id">ユーザー ID</label>
@@ -167,8 +161,16 @@ export function LoginPage() {
             id="login-id"
             name="username"
             type="text"
+            ref={loginIdRef}
+            onFocus={(e) => void (lastFieldRef.current = e.target)}
             value={loginId}
-            onChange={(e) => submittingRef.current || setLoginId(e.target.value)}
+            onChange={(e) => {
+              if (!submittingRef.current) {
+                refusals.typed('loginId')
+                setLoginId(e.target.value)
+              }
+            }}
+            aria-invalid={refusals.invalid('loginId')}
             // 応答を待つ間は、書き換えられない（待つ間に直した分が、前の送信の応答で消えないように。Q-548）。
             readOnly={submitting}
             autoComplete="username"
@@ -186,8 +188,15 @@ export function LoginPage() {
             visible={passwordVisible}
             onVisibleChange={setPasswordVisible}
             ref={passwordRef}
+            onFocus={(e) => void (lastFieldRef.current = e.target)}
             value={password}
-            onChange={(e) => submittingRef.current || setPassword(e.target.value)}
+            onChange={(e) => {
+              if (!submittingRef.current) {
+                refusals.typed('password')
+                setPassword(e.target.value)
+              }
+            }}
+            aria-invalid={refusals.invalid('password')}
             readOnly={submitting}
             autoComplete="current-password"
           />

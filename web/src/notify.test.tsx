@@ -570,7 +570,8 @@ describe('設定の画面「ブラウザの通知」（S-08・F-42「許可」�
     on: '通知はオンです。このアプリを見ていないときに、自分宛てのメンションと DM を知らせます。',
     denied: 'ブラウザで、このサイトの通知が止められています。オンにするには、ブラウザのサイトの設定で通知を許可してください。',
     dismissed: '許可されませんでした。もう一度押すと、もう一度聞きます。',
-    unsaved: 'この設定を覚えられませんでした。ブラウザの設定で、このサイトのデータの保存を許可してください。',
+    // 上の枠に出る。
+    unsaved: 'ブラウザの通知の設定を覚えられませんでした。ブラウザの設定で、このサイトのデータの保存を許可してください。',
   }
 
   async function openSettings() {
@@ -750,7 +751,7 @@ describe('設定の画面「ブラウザの通知」（S-08・F-42「許可」�
     await waitFor(() => expect(within(section()).getByText(T.on)).toBeInTheDocument())
   })
 
-  it('P10 場面 20：オン・オフを覚えられないとき（サイトのデータの保存が止められている）は、「この設定を覚えられませんでした。…」を足す', async () => {
+  it('P10 場面 20：オン・オフを覚えられないとき（サイトのデータの保存が止められている）は、上の枠に「ブラウザの通知の設定を覚えられませんでした。…」を出す', async () => {
     installNotification('default', 'granted')
     const original = Storage.prototype.setItem
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
@@ -762,7 +763,8 @@ describe('設定の画面「ブラウザの通知」（S-08・F-42「許可」�
     const user = userEvent.setup()
     await openSettings()
     await user.click(within(section()).getByRole('button', { name: '通知をオンにする' }))
-    await waitFor(() => expect(section()).toHaveTextContent(T.unsaved))
+    expect(await screen.findByText(T.unsaved)).toBeInTheDocument()
+    expect(section()).not.toHaveTextContent('覚えられませんでした')
     // 状態の文は変えない（まだオフ）。
     expect(section()).toHaveTextContent(T.off)
   })

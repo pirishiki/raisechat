@@ -37,6 +37,8 @@ export type AwayOperation = {
   // tail は、理由のさらに後ろに付ける文（「 書きかけは、その会話を開くと残っています。」など。操作の表）。
   // stillTrue は、ログイン切れの時に、まだ当てはまるかを、出す時と確かめ直しのあとに見る関数（待つ間に編集をやめた、など。渡さなければ、いつも出す）。
   fail: (head: FailureHead, error: ApiError | null, tail?: ReactNode, stillTrue?: () => boolean) => void
+  // 出した失敗の理由を差しかえる。null なら消す（欄を打ち直した。useFieldRefusals.ts）。閉じた・頼み直したあとなら何もしない。
+  revise: (reason: string | null) => void
   // 失敗ではない知らせ（赤い枠にしない。Q-601）。
   tell: (text: string) => void
 }
@@ -99,6 +101,7 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
           }
           store?.fail(op, { ...text, reason: awayReason(error) })
         },
+        revise: (reason) => store?.revise(op, reason),
         tell: (text) => store?.tell(op, text),
       }
     },

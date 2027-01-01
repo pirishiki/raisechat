@@ -147,8 +147,10 @@ export type Run = {
 // 枠の文から、画面の中に出る文を作る（画面の中では、前の「どこの」を付けない。docs/matrix-failure-list.md の Z8）。
 export const inPlaceText = (frameText: string) =>
   frameText.replace(/^(?:#\S+ に (?=佐藤)|#\S+ の (?=\S+ を)|#\S+ の(?=メッセージ)|『[^』]+』(?:から |の)(?=鈴木|招待リンク|オーナー))/, '')
+// 失敗を、窓の下の置き場に出す操作（窓が開いている間だけ。L-203 の K25）。ほかは、いつも上の枠だけ（K24・Q-1036）。
+export const IN_DIALOG = ['メッセージの削除', 'チャンネルに招待', 'DM を始める']
 // 画面の中の赤い文を、今までどおり自分の文で出す操作（失敗の置き場は、枠だけが使う。同じ表の決 13）。
-export const OWN_TEXT = ['メッセージの編集', 'プロフィールの保存', 'ログイン', '登録']
+export const OWN_TEXT = ['メッセージの編集', 'プロフィールの保存']
 export const LEAVE_8 = 'POST /api/workspaces/3/conversations/8/leave'
 export async function fillLogin(s: S, id = 'taro'): Promise<void> {
   await s.user.type(await screen.findByLabelText('ユーザー ID'), id)
@@ -404,7 +406,7 @@ export const OPS: Op[] = [
           await s.user.click(screen.getByRole('button', { name: '作る' }))
         },
         () => json(201, { conversation: { ...extraChannel(20, 'planning'), description: '', member_count: 1 } }),
-        (r) => `#planning を作れませんでした。${r} 入力は、作る画面を開くと残っています。`,
+        (r) => `『開発チーム』に #planning を作れませんでした。${r} 入力は、作る画面を開くと残っています。`,
       )
     },
   },
@@ -423,7 +425,7 @@ export const OPS: Op[] = [
           await pressConfirmOk(s, /を削除しますか？/)
         },
         noContent,
-        (r) => `#random を削除できませんでした。${r}`,
+        (r) => `『開発チーム』の #random を削除できませんでした。${r}`,
       )
     },
   },

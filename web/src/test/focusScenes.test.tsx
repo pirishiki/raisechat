@@ -70,12 +70,12 @@ export const scenes: Scene[] = [
   { scene: '招待の窓を「閉じる」で閉じた', to: '「メンバー 〇 人」', rule: '画面設計書 S-05', file: 'channels.test.tsx', test: '「閉じる」で閉じ、フォーカスは「メンバー 〇 人」へ戻る' },
   { scene: '招待の窓を Esc で閉じた', to: '「メンバー 〇 人」', rule: '画面設計書 S-05', file: 'channels.test.tsx', test: 'Esc で閉じ、フォーカスは「メンバー 〇 人」へ戻る' },
   { scene: 'チャンネルの「削除」で確かめを開いた・「やめる」で閉じた', to: '確かめの文 → その行の「削除」', rule: '画面設計書 S-07', file: 'channels.test.tsx', test: '「削除」で確かめ。「やめる」で閉じ' },
-  { scene: 'チャンネルを削除して行が消えた', to: '見出し「チャンネル」', rule: '画面設計書 S-07', file: 'channels.test.tsx', test: '「削除する」で delete が呼ばれ、行が消え' },
+  { scene: 'チャンネルを削除した（行は押せない形で残る）', to: '同じ行の「削除しました」', rule: '画面設計書 S-07', file: 'channels.test.tsx', test: '「削除する」で delete が呼ばれ、行は「削除しました」で残り' },
 
   // ---- 招待リンク（画面設計書の S-07）----
   { scene: '「無効にする」で確かめを開いた', to: '確かめの文', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: '「無効にする」で確かめを開くと' },
   { scene: '確かめを「やめる」で閉じた', to: 'その行の「無効にする」', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: '「やめる」で閉じると、フォーカスは、その行の「無効にする」へ戻る' },
-  { scene: '無効にして行が消えた', to: '見出し「招待リンク」', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: '無効にして行が消えたら' },
+  { scene: '無効にした（行は押せない形で残る）', to: '同じ行の「無効にしました」', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: '無効にしたら、行は「無効にしました」で残り、フォーカスは同じ行のボタン' },
   { scene: 'フォーカスのある行が、押していないのに消えた', to: '見出し「招待リンク」', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: 'フォーカスのある行が、読み直しで一覧から消えたら' },
   { scene: '一覧を読めなかったときの「もう一度試す」', to: '見出し「招待リンク」', rule: '画面設計書 S-07', file: 'inviteSettings.review.test.tsx', test: '一覧を読めなかったときの「もう一度試す」を押すと、フォーカスは見出しへ移る' },
 
@@ -88,7 +88,7 @@ export const scenes: Scene[] = [
   { scene: '「DM を始める」の窓を「閉じる」で閉じた', to: '「+」（DM を始める）', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'D7 「閉じる」で閉じ、フォーカスは「+」へ戻る' },
   { scene: '「DM を始める」の窓を Esc で閉じた', to: '「+」（DM を始める）', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'D7 Esc で閉じ、フォーカスは「+」へ戻る' },
   { scene: '窓で相手を押して DM が開き、窓が消えた', to: '入力欄', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'D3 相手を押すと、DM を開き、窓が閉じ' },
-  { scene: '窓で押した相手のボタンが、相手がいなくなって消えた', to: '窓の見出し', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'D5 相手が、もういない（窓を開いている間にやめた）' },
+  { scene: '窓で押した相手が、もういなかった（行は「DM できません」で残る）', to: '押したボタンのまま', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'D5 相手が、もういない（窓を開いている間にやめた）' },
   { scene: '窓の「もう一度試す」を押した（読めたらボタンが消える）', to: '窓の見出し', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: '読めなかったら「サーバーに届きません。…」と「もう一度試す」。押すと読み直し' },
   { scene: '札を Esc で閉じた', to: '表示名のボタン', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'C3 Esc で札が閉じ、フォーカスは表示名のボタンへ戻る' },
   { scene: '札の外を押して札が閉じた', to: '表示名のボタン', rule: '画面設計書 S-05', file: 'dms.test.tsx', test: 'C3 札の外を押すと札が閉じ' },

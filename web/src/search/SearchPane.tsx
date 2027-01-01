@@ -5,13 +5,14 @@ import { fetchPeople, type Person } from '../api/dms.ts'
 import type { Message } from '../api/messages.ts'
 import { REFRESH_MAX_IDS, refreshSearchHits, searchMessages, searchQuery, type SearchConditions, type SearchHit } from '../api/search.ts'
 import type { Conversation, DmItem } from '../api/workspaces.ts'
+import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
+import { useReadOperation, type ReadOperation } from '../awayNotice/useReadOperation.ts'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { isComposingKey } from '../lib/composing.ts'
 import { mentionsMe } from '../lib/mentions.ts'
 import { carryFromList } from '../lib/narrow.ts'
 import { nextOpenOrder } from '../lib/sentJumps.ts'
 import { formatDateLine, formatTime } from '../lib/messageRows.ts'
-import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { useNameOf } from '../lib/roster.tsx'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
@@ -40,14 +41,23 @@ type ResultState =
   | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ready'; hits: SearchHit[]; hasMore: boolean; cursor: string; words: string[] }
-  // field：入力の下に出す断り（422・400）。convNotFound：絞り込みの会話が「見つかりません」。
+  // 理由の文は、上の知らせの枠に出す（画面の中に足すと、下の欄とボタンが動く。L-203 の K24・？8）。ここでは種類だけを持つ。
+  // field：探す言葉の断り（422・400）。convNotFound：絞り込みの会話が「見つかりません」。
   // timeout：打ち切り（サーバーの文）。failed：届かない・サーバーの中の失敗・ログインが切れた・人が変わった。
-  | { status: 'field'; message: string }
-  | { status: 'convNotFound' }
-  | { status: 'timeout'; message: string }
-  | { status: 'failed'; failure: LoadFailure }
+  | { status: 'field' | 'convNotFound' | 'timeout' | 'failed' }
 
-type MoreState = { status: 'idle' } | { status: 'loading' } | { status: 'error'; message: string }
+type MoreState = { status: 'idle' | 'loading' | 'error' }
+
+const CONV_GONE = 'この会話では探せません。削除されたか、読めなくなった可能性があります。'
+
+// 失敗の文に入れる、探した言葉。長い言葉で枠が画面をふさがないよう、初めの 30 文字までにする（絵文字を途中で切らない）。
+const HEAD_MAX = 30
+const quoted = (q: string) => {
+  const chars = [...q.trim()]
+  return chars.length === 0 ? '' : `「${chars.length > HEAD_MAX ? `${chars.slice(0, HEAD_MAX).join('')}…` : chars.join('')}」`
+}
+const searchLead = (q: string) => (quoted(q) === '' ? '検索できませんでした。' : `${quoted(q)}を検索できませんでした。`)
+const moreLead = (q: string) => (quoted(q) === '' ? '検索の続きを読み込めませんでした。' : `${quoted(q)}の続きを読み込めませんでした。`)
 
 // 場所の番号の、選ぶ箱での見え方。
 // value：今選んでいる値。extras：一覧にない（まだ読んでいる）番号を、選択肢として足すもの。
@@ -77,8 +87,8 @@ function isRetryableFailure(error: ApiError): boolean {
   return error.kind === 'network' || error.status >= 500
 }
 
-function timeoutMessage(error: ApiError): string | null {
-  return error.kind === 'http' && error.code === 'search_timeout' ? error.message : null
+function isTimeout(error: ApiError): boolean {
+  return error.kind === 'http' && error.code === 'search_timeout'
 }
 
 // 日時（日付の線がないので、日付も出す。S-06）。
@@ -141,6 +151,10 @@ export function SearchPane({
       moreLoadingRef.current = false
     }
   }, [more.status])
+  // 探すことの失敗を、上の知らせの枠に入れる。鍵は 1 つ：別の言葉で探したら、前の文は消える。
+  const beginRead = useReadOperation()
+  const searchOpRef = useRef<ReadOperation | null>(null)
+  const refusals = useFieldRefusals<'q' | 'conversation'>()
   const [qInput, setQInput] = useState(conditions.q)
   const [convInput, setConvInput] = useState(conditions.conversation === null ? '' : String(conditions.conversation))
   const [userInput, setUserInput] = useState(conditions.user === null ? '' : String(conditions.user))
@@ -167,11 +181,16 @@ export function SearchPane({
   const ids = {
     q: useId(),
     qHint: useId(),
-    qError: useId(),
     conv: useId(),
-    convError: useId(),
     user: useId(),
     heading: useId(),
+  }
+
+  // 絞り込みの会話で探せない、と枠に出す（会話を選び直したら消える）。探した時だけでなく、結果の読み直し・続きで分かった時も同じ文。
+  const refuseConversation = () => {
+    const op = beginRead(`search:${workspaceId}`)
+    searchOpRef.current = op
+    refusals.refuse(op, searchLead(conditionsRef.current.q), [{ fields: ['conversation'], text: CONV_GONE }])
   }
 
   // ---- 読み直し（S-06「結果を出したあとの変化」・Q-252） ----
@@ -283,6 +302,14 @@ export function SearchPane({
       }
       return { ...prev, hits }
     })
+    // 上と同じ見分け方（読んだ札が全部外れて、ほかの札もない）。理由の文は、描き直しの外で枠へ入れる。
+    const now = resultRef.current
+    if (
+      now.status === 'ready' && now.hits.length > 0 && conditionsRef.current.conversation !== null &&
+      now.hits.every((h) => res.asked.has(h.message.id) && !res.found.has(h.message.id))
+    ) {
+      refuseConversation()
+    }
     // 待つ間に来た頼みは、部品がもう 1 回だけ読む。
     return 'ok'
   }
@@ -335,6 +362,10 @@ export function SearchPane({
     searchAbortRef.current?.abort()
     moreAbortRef.current?.abort()
     stopRefresh()
+    // 前の検索と続きの失敗の文を消す（今やり直している・別の検索になった）。
+    searchOpRef.current = beginRead(`search:${workspaceId}`)
+    beginRead(`search-more:${workspaceId}`)
+    refusals.forget()
     dirtyWhileWaitingRef.current = false
     // 前の回の「続きのあとのフォーカス」の頼みも捨てる（残すと、次に結果が出たときにフォーカスを取ってしまう）。
     moreFocusRef.current = null
@@ -342,7 +373,9 @@ export function SearchPane({
     // 外れた札を「消えた」と見て、body にいる人のフォーカスを見出しへ取ってしまう）。
     focusedInListRef.current = null
     return runRef.current
-  }, [stopRefresh])
+    // refusals は、描くたびに作り直すが、中で触るのは同じ覚えだけ。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopRefresh, beginRead, workspaceId])
 
   // 探す（通信だけ。状態を「探している」にするのは、呼ぶ側）。
   // go の afterStale：ワークスペースを読み直したあとの、探し直し（もう一度「見つかりません」なら、そこで止める）。
@@ -359,6 +392,7 @@ export function SearchPane({
           }
           searchAbortRef.current = null
           if (res.ok) {
+            searchOpRef.current?.ok()
             setResult({
               status: 'ready',
               hits: res.data.results,
@@ -372,14 +406,20 @@ export function SearchPane({
             return
           }
           const err = res.error
+          const lead = searchLead(cond.q)
           if (err.kind === 'http' && (err.code === 'validation' || err.code === 'bad_request')) {
-            setResult({ status: 'field', message: err.fields?.q ?? err.message })
+            setResult({ status: 'field' })
+            if (searchOpRef.current !== null) {
+              refusals.refuse(searchOpRef.current, lead, [{ fields: ['q'], text: err.fields?.q ?? err.message }])
+            }
           } else if (err.kind === 'http' && err.code === 'not_found') {
             if (cond.conversation !== null) {
               setResult({ status: 'convNotFound' })
+              refuseConversation()
             } else if (afterStale) {
               // 読み直してもメンバーのままなのに、また「見つかりません」：探し直しを続けず、失敗として「もう一度試す」を出す。
-              setResult({ status: 'failed', failure: 'network' })
+              setResult({ status: 'failed' })
+              searchOpRef.current?.fail(lead, null)
             } else {
               // ワークスペースをやめた・キックされた：S-05 と同じ出し方（外側が読み直す）。
               // 読み直す間は「探しています」のまま（「探せませんでした」を一瞬でも出さない）。やめていれば、外側が画面ごと替える。
@@ -391,15 +431,16 @@ export function SearchPane({
                 }
               })
             }
-          } else if (timeoutMessage(err) !== null) {
-            setResult({ status: 'timeout', message: timeoutMessage(err)! })
           } else {
-            setResult({ status: 'failed', failure: loadFailureOf(err.kind === 'http' ? err.code : undefined) })
+            setResult({ status: isTimeout(err) ? 'timeout' : 'failed' })
+            searchOpRef.current?.fail(lead, err)
           }
         })
       }
       go(false)
     },
+    // refusals・refuseConversation は、描くたびに作り直すが、中で触るのは同じ覚え（ref）だけ。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [workspaceId, nextRun, onWorkspaceStale],
   )
 
@@ -692,6 +733,7 @@ export function SearchPane({
     const controller = new AbortController()
     moreAbortRef.current = controller
     setMore({ status: 'loading' })
+    const op = beginRead(`search-more:${workspaceId}`)
     void searchMessages(workspaceId, conditions, result.cursor, controller.signal).then((res) => {
       if (controller.signal.aborted || run !== runRef.current) {
         return
@@ -709,19 +751,14 @@ export function SearchPane({
         if (err.kind === 'http' && err.code === 'not_found') {
           setResult({ status: 'convNotFound' })
           setMore({ status: 'idle' })
+          refuseConversation()
           return
         }
-        const t = timeoutMessage(err)
-        setMore({
-          status: 'error',
-          message:
-            t ??
-            (err.kind === 'http' && (err.code === 'unauthenticated' || err.code === 'user_changed')
-              ? loadFailureMessage(loadFailureOf(err.code))
-              : '続きを読み込めませんでした。'),
-        })
+        setMore({ status: 'error' })
+        op.fail(moreLead(conditions.q), err)
         return
       }
+      op.ok()
       setMore({ status: 'idle' })
       const known = new Set(result.hits.map((h) => h.message.id))
       const added = res.data.results.filter((h) => !known.has(h.message.id))
@@ -804,8 +841,6 @@ export function SearchPane({
   }
 
   // ---- 出すもの ----
-  const fieldError = result.status === 'field' ? result.message : null
-  const convError = result.status === 'convNotFound'
   const shownCount = result.status === 'ready' ? result.hits.length : 0
   let statusText = ''
   if (result.status === 'loading') statusText = '探しています…'
@@ -817,10 +852,8 @@ export function SearchPane({
           ? `${shownCount} 件を表示しています。続きがあります。`
           : `${shownCount} 件見つかりました。`
   else if (result.status === 'field') statusText = '入力を確かめてください'
-  else if (result.status === 'convNotFound') statusText = 'この会話では探せません。削除されたか、読めなくなった可能性があります。'
-  else if (result.status === 'timeout') statusText = result.message
-  else if (result.status === 'failed')
-    statusText = result.failure === 'network' ? '探せませんでした。通信を確かめて、もう一度試してください。' : loadFailureMessage(result.failure)
+  // 理由は上の枠にある。ここは短い 1 行だけにし、枠を「閉じる」で消したあとも残す（？8）。
+  else if (result.status !== 'idle') statusText = '検索できませんでした'
 
   // 「もう一度試す」は、失敗している間と、押して聞き直している間に出す。
   const showRetry = result.status === 'failed' || (retrying && result.status === 'loading')
@@ -941,27 +974,28 @@ export function SearchPane({
             ref={qRef}
             type="text"
             value={qInput}
-            onChange={(e) => setQInput(e.target.value)}
+            onChange={(e) => {
+              refusals.typed('q')
+              setQInput(e.target.value)
+            }}
             onKeyDown={onQKeyDown}
-            aria-describedby={fieldError !== null ? `${ids.qHint} ${ids.qError}` : ids.qHint}
-            aria-invalid={fieldError !== null ? true : undefined}
+            aria-describedby={ids.qHint}
+            aria-invalid={refusals.invalid('q') ? true : undefined}
           />
           <p id={ids.qHint} className="sub">
             {'空白で区切ると、全部の言葉を含むものを探します。"…" で囲むと、その並びのとおりに探します。'}
           </p>
-          {fieldError !== null && (
-            <p id={ids.qError} className="field-error">
-              {fieldError}
-            </p>
-          )}
         </div>
         <div className="field">
           <label htmlFor={ids.conv}>チャンネル</label>
           <select
             id={ids.conv}
             value={convPick.value}
-            onChange={(e) => setConvInput(e.target.value)}
-            aria-describedby={convError ? ids.convError : undefined}
+            onChange={(e) => {
+              refusals.typed('conversation')
+              setConvInput(e.target.value)
+            }}
+            aria-invalid={refusals.invalid('conversation') ? true : undefined}
           >
             <option value="">すべての会話</option>
             {convPick.extras.map((e) => (
@@ -1000,11 +1034,6 @@ export function SearchPane({
               </optgroup>
             )}
           </select>
-          {convError && (
-            <p id={ids.convError} className="field-error">
-              この会話では探せません。削除されたか、読めなくなった可能性があります。
-            </p>
-          )}
         </div>
         <div className="field">
           <label htmlFor={ids.user}>発言した人</label>
@@ -1031,18 +1060,8 @@ export function SearchPane({
         <h2 id={ids.heading} ref={headingRef} tabIndex={-1}>
           検索の結果
         </h2>
-        {/* 状態の 1 行（読み上げで伝える）。打ち切り・失敗のときは、この行を赤い枠で出す（同じ文を 2 か所に出さない）。
-            絞り込みの会話の断りは、選ぶ箱の下に見えているので、この行は読み上げだけにする。 */}
-        <p
-          role="status"
-          className={
-            result.status === 'timeout' || result.status === 'failed'
-              ? 'alert-box search-status'
-              : result.status === 'convNotFound'
-                ? 'visually-hidden'
-                : 'sub search-status'
-          }
-        >
+        {/* 状態の 1 行（読み上げで伝える）。失敗した時も同じ見た目・同じ高さのまま、短い文にする（理由は上の知らせの枠。？8）。 */}
+        <p role="status" className="sub search-status">
           {statusText}
         </p>
         {showRetry && (
@@ -1058,7 +1077,6 @@ export function SearchPane({
           )}
           {result.status === 'ready' && result.hasMore && (
             <div className="search-more">
-              {more.status === 'error' && <p className="alert-box">{more.message}</p>}
               <button
                 type="button"
                 className="secondary"

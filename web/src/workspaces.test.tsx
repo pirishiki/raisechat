@@ -422,7 +422,7 @@ describe('印は名前の最初の 1 文字（C-09）', () => {
 // ---- ⑥ 名前が決まりに合わない ----
 
 describe('名前が決まりに合わないとき（F-21）', () => {
-  it('入力のすぐ下に理由を出し、入力は残る。入力が aria-invalid になり、フォーカスが移る（場面 ⑥）', async () => {
+  it('上の枠に理由を出し、入力は残る。入力が aria-invalid になり、フォーカスが移る（場面 ⑥）', async () => {
     const user = userEvent.setup()
     const server = stubServer({
       'GET /api/me': loggedIn,
@@ -446,7 +446,6 @@ describe('名前が決まりに合わないとき（F-21）', () => {
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(input).toHaveValue('   ')
     expect(input).toHaveFocus()
-    expect(input).toHaveAccessibleDescription(/ワークスペースの名前を入れてください/)
     expect(screen.getByRole('button', { name: '作る' })).toBeEnabled()
     await waitFor(() => expect(currentLocation()).toBe('/workspaces/new'))
   })

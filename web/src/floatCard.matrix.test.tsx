@@ -109,15 +109,21 @@ const ALL: C[] = ['C1', 'C2', 'C3', 'C4', 'C5']
 const row = (c: C) => (c === 'C2' ? mainRowWith('本文2') : c === 'C5' ? replyRowWith('返信1101') : mainRowWith('本文3'))
 const idOf = (c: C) => (c === 'C2' ? 2 : c === 'C5' ? 1101 : 3)
 const other = (c: C) => (c === 'C5' ? replyRowWith('返信1102') : mainRowWith('本文4'))
-// 失敗の文の「閉じる」も札の中のボタンなので、「メッセージを送る」を見た目の種類で選ぶ（L-191 の T8）。
 const send = () => (card() as HTMLElement).querySelector('button.primary') as HTMLElement
+// 失敗の文は、札の中ではなく、上の知らせの枠に出る（L-203 の段 13）。札は開いたまま、高さも中身も変わらない。
+async function shownInFrame() {
+  const frame = await screen.findByRole('region', { name: '離れたあとの知らせ' })
+  expect(frame.textContent).toContain('DM を始められませんでした')
+  expect(within(card() as HTMLElement).queryByRole('alert')).toBeNull()
+  expect(cards()).toBe(1)
+}
 async function enter(c: C, d: Device = {}) {
   await open(true, d)
   await user.click(nameIn(row(c)))
   await settle()
   expect(cards()).toBe(1)
   if (c === 'C3' || c === 'C4') { await user.click(send()); await settle(); expect(card()?.textContent).toContain('開いています…') }
-  if (c === 'C4') { await act(async () => release(json(500, {}))); await settle(); expect(within(card() as HTMLElement).getByRole('alert')).toBeTruthy() }
+  if (c === 'C4') { await act(async () => release(json(500, {}))); await settle(); await shownInFrame() }
   await new Promise((r) => setTimeout(r, 520)) // 続けて押した 2 回目と見なされる間を過ごす
   expect(isCovered()).toBe(true)
 }

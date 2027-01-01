@@ -11,16 +11,19 @@ import { carryNext, destinationAfterLogin } from '../lib/next.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
 import { PolicyConsent } from '../components/PolicyLinks.tsx'
 import { SteadyText } from '../components/SteadyText.tsx'
 
-// サーバーが返す、入力の名前。
-type FieldName = 'login_id' | 'display_name' | 'password'
-type FieldErrors = Partial<Record<FieldName, string>>
+// サーバーが返す、入力の名前（画面の上から順）。
+const FIELDS = ['login_id', 'display_name', 'password'] as const
+type FieldName = (typeof FIELDS)[number]
+
+const LEAD = '登録できませんでした。'
 
 // S-01 新規登録（F-01）。
 // 入力の決まりは、サーバーだけが確かめる（決まりを 2 か所に書くと、片方だけ直し忘れて食い違うため）。
-// 画面は、決まりを入力の下に小さく出し、サーバーが返した理由をその入力の下に出す。
+// 画面は、決まりを入力の下に小さく出し、サーバーが返した理由は上の知らせの枠に出す（欄の名前は、理由の文に入っている。L-203 の K24）。
 export function SignupPage() {
   const { setUser, recheck } = useAuth()
   const [searchParams] = useSearchParams()
@@ -29,8 +32,7 @@ export function SignupPage() {
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
-  const [error, setError] = useState<string | null>(null)
+  const refusals = useFieldRefusals<FieldName>()
   const [submitting, setSubmitting] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const submittingRef = useRef(false)
@@ -48,8 +50,7 @@ export function SignupPage() {
   const nextToken = inviteTokenFromNext(searchParams.get('next'))
   const inviteToken = isInviteRelogin(location.state, nextToken) ? null : nextToken
 
-  // 返事を待つ間に、ほかの画面（ログインの画面など）へ移ったかを見る札と、そのときの失敗の出し先
-  // （ログイン前の画面の共通の枠。画面設計書 4.8「離れたあとの知らせの枠」・Q-341）。
+  // 返事を待つ間に、ほかの画面（ログインの画面など）へ移ったかを見る札（離れたあとの返事で、フォーカスと入力を動かさない・参加の印を置かない）。
   const aliveRef = useAliveRef()
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
@@ -64,13 +65,11 @@ export function SignupPage() {
     // 見せたまま送ると、ブラウザがパスワードの入力だと分からず、保存の案内が出ないなどの恐れがある）。
     flushSync(() => setPasswordVisible(false))
     setSubmitting(true)
-    setError(null)
-    setFieldErrors({})
+    refusals.forget()
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 枠の文にパスワードは入れない（サーバーの理由だけ）。
     const awayOp = beginAway('signup')
-    const failedAway = (error: Parameters<typeof awayOp.fail>[1]) => awayOp.fail('登録できませんでした。', error)
     try {
       const result = await signup({ loginId, displayName, password })
       if (result.ok) {
@@ -93,53 +92,47 @@ export function SignupPage() {
       }
 
       const err = result.error
-      if (away() && !(err.kind === 'http' && err.code === 'already_logged_in')) {
-        // 入力の断りも、サーバーの理由で出す（どの欄かは、登録の画面を開き直すと分かる）。
-        failedAway(err)
-        return
-      }
-      if (err.kind === 'network') {
-        // 送れなかっただけなので、入力はパスワードも含めて残す。
-        setError('送れませんでした。通信を確かめて、もう一度「登録する」を押してください。')
-        return
-      }
-      if (err.code === 'already_logged_in') {
+      if (err.kind === 'http' && err.code === 'already_logged_in') {
         // 別のタブでログインしていた。画面はそのままで確かめ直す。ログインした状態になれば、外側が中の画面に移す。
         // 確かめている間に状態がまた変わった（ログアウトされた）・確かめられなかったときは、
         // 入力を残したまま、もう一度押してもらう。
         if ((await recheck()) !== 'authenticated') {
-          if (away()) {
-            failedAway(null)
-          } else {
-            setError('ログインの状態を確かめられませんでした。もう一度「登録する」を押してください。')
-          }
+          awayOp.fail(LEAD, { ...err, message: 'ログインの状態を確かめられませんでした。もう一度「登録する」を押してください。' })
         }
         return
       }
-      if (err.code === 'validation' && err.fields !== undefined) {
-        const fields: FieldErrors = {
-          login_id: err.fields.login_id,
-          display_name: err.fields.display_name,
-          password: err.fields.password,
+      if (err.kind === 'http' && err.code === 'validation') {
+        const wrong = FIELDS.flatMap((name) => {
+          const text = err.fields?.[name]
+          return text === undefined ? [] : [{ fields: [name], text }]
+        })
+        if (!away()) {
+          // パスワードは入れ直してもらう（F-01）。ほかの入力は残す。
+          setPassword('')
         }
-        setFieldErrors(fields)
-        // パスワードは入れ直してもらう（F-01）。ほかの入力は残す。
-        setPassword('')
-        // 上から見て、最初に間違っている入力へ移す。パスワードは空にしたので、ほかに間違いがなければそこへ。
-        const first = (['login_id', 'display_name', 'password'] as const).find((name) => fields[name] !== undefined)
-        inputRefs[first ?? 'password'].current?.focus()
-        return
+        if (wrong.length > 0) {
+          // 上から見て、最初に間違っている入力へ移す。離れたあとなら、どこへも移さない。
+          refusals.refuse(awayOp, LEAD, wrong, away() ? null : inputRefs[wrong[0].fields[0]].current)
+          return
+        }
+        if (!away()) {
+          inputRefs.password.current?.focus()
+        }
       }
-      setError(err.message !== '' ? err.message : '登録できませんでした。少ししてから、もう一度試してください。')
+      // 送れなかっただけの時は、入力はパスワードも含めて残る。
+      awayOp.fail(LEAD, err)
     } catch {
-      if (away()) {
-        failedAway(null)
-      } else {
-        setError('登録できませんでした。少ししてから、もう一度試してください。')
-      }
+      awayOp.fail(LEAD, null)
     } finally {
       submittingRef.current = false
       setSubmitting(false)
+    }
+  }
+
+  function change(field: FieldName, set: (value: string) => void, value: string) {
+    if (!submittingRef.current) {
+      refusals.typed(field)
+      set(value)
     }
   }
 
@@ -151,12 +144,6 @@ export function SignupPage() {
       {/* 招待リンクから来た人には、招待の知らせを出す（S-01）。 */}
       {inviteToken !== null && <InviteNotice key={inviteToken} token={inviteToken} action="登録" hint={location.state} />}
 
-      {error !== null && (
-        <p role="alert" className="alert-box">
-          {error}
-        </p>
-      )}
-
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">
           <label htmlFor="signup-login-id">ユーザー ID</label>
@@ -166,24 +153,19 @@ export function SignupPage() {
             type="text"
             ref={inputRefs.login_id}
             value={loginId}
-            onChange={(e) => submittingRef.current || setLoginId(e.target.value)}
+            onChange={(e) => change('login_id', setLoginId, e.target.value)}
             // 応答を待つ間は、書き換えられない（待つ間に直した分が、前の送信の応答で消えないように。Q-548）。
             readOnly={submitting}
             autoComplete="username"
             autoCapitalize="none"
             spellCheck={false}
             autoFocus
-            aria-describedby="signup-login-id-hint signup-login-id-error"
-            aria-invalid={fieldErrors.login_id !== undefined}
+            aria-describedby="signup-login-id-hint"
+            aria-invalid={refusals.invalid('login_id')}
           />
           <p id="signup-login-id-hint" className="hint">
             半角の英小文字・数字・_ で 3〜20 文字。ログインに使います。あとから変えられません。
           </p>
-          {fieldErrors.login_id !== undefined && (
-            <p id="signup-login-id-error" className="field-error" role="alert">
-              {fieldErrors.login_id}
-            </p>
-          )}
         </div>
 
         <div className="field">
@@ -194,20 +176,15 @@ export function SignupPage() {
             type="text"
             ref={inputRefs.display_name}
             value={displayName}
-            onChange={(e) => submittingRef.current || setDisplayName(e.target.value)}
+            onChange={(e) => change('display_name', setDisplayName, e.target.value)}
             readOnly={submitting}
             autoComplete="nickname"
-            aria-describedby="signup-display-name-hint signup-display-name-error"
-            aria-invalid={fieldErrors.display_name !== undefined}
+            aria-describedby="signup-display-name-hint"
+            aria-invalid={refusals.invalid('display_name')}
           />
           <p id="signup-display-name-hint" className="hint">
             1〜30 文字。ほかの人に見える名前です。あとから変えられます。
           </p>
-          {fieldErrors.display_name !== undefined && (
-            <p id="signup-display-name-error" className="field-error" role="alert">
-              {fieldErrors.display_name}
-            </p>
-          )}
         </div>
 
         <div className="field">
@@ -219,20 +196,15 @@ export function SignupPage() {
             onVisibleChange={setPasswordVisible}
             ref={inputRefs.password}
             value={password}
-            onChange={(e) => submittingRef.current || setPassword(e.target.value)}
+            onChange={(e) => change('password', setPassword, e.target.value)}
             readOnly={submitting}
             autoComplete="new-password"
-            aria-describedby="signup-password-hint signup-password-error signup-password-warning"
-            aria-invalid={fieldErrors.password !== undefined}
+            aria-describedby="signup-password-hint signup-password-warning"
+            aria-invalid={refusals.invalid('password')}
           />
           <p id="signup-password-hint" className="hint">
             8〜72 文字。文字の種類は問いません。
           </p>
-          {fieldErrors.password !== undefined && (
-            <p id="signup-password-error" className="field-error" role="alert">
-              {fieldErrors.password}
-            </p>
-          )}
           <p id="signup-password-warning" className="warning-box">
             パスワードを忘れると、自分で直す方法はありません。
           </p>

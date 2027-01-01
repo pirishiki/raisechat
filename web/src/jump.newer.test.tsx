@@ -300,18 +300,17 @@ describe('C 最新のメッセージへ', () => {
     expect(isBelow(lines[0] as HTMLElement, 270)).toBe(true)
   })
 
-  it('J31 通信で失敗：途中のまま、ボタンのすぐ上に「最新のメッセージを読み込めませんでした。」。フォーカスはボタン', async () => {
+  it('J31 通信で失敗：途中のまま、上の枠に「#〇〇 の最新のメッセージを読み込めませんでした。」。フォーカスはボタン', async () => {
     const w = makeJumpWorld({ count: 300 })
     w.when(LATEST_URL, down, 1)
     const user = userEvent.setup()
     await openAt('/w/3/c/7?at=150')
     await waitMainRow(150)
     await user.click(mainButton(J.LATEST))
-    const text = await screen.findByText(J.LATEST_FAILED)
+    await screen.findByText(J.LATEST_FAILED)
     await expectIds(span(125, 174))
     const button = mainButton(J.LATEST)
     expect(button).toHaveFocus()
-    expect(text.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7?at=150'))
     // ボタンはそのまま押せる。
     await user.click(button)

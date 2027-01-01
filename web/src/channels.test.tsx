@@ -961,7 +961,7 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     expect(server.count(DELETE(8))).toBe(0)
   })
 
-  it('「削除する」で delete が呼ばれ、行が消え、数が減り、「チャンネルを削除しました。」が出る。2 回押しても delete は 1 回（場面 18）', async () => {
+  it('「削除する」で delete が呼ばれ、行は「削除しました」で残り、数が減り、「チャンネルを削除しました。」が出る。2 回押しても delete は 1 回（場面 18）', async () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), random(), design()], { extra: 9 })
     const slow = pending()
@@ -978,11 +978,12 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
 
     slow.resolve(world.remove(8))
     expect(await screen.findByText('チャンネルを削除しました。')).toBeInTheDocument()
-    await waitFor(() => expect(queryRow('random')).toBeNull())
+    const done = within(rowOf('random')).getByRole('button', { name: '削除しました' })
+    expect(done).toHaveAttribute('aria-disabled', 'true')
     expect(await screen.findByText('11 / 100 個')).toBeInTheDocument()
     expect(server.count(DELETE(8))).toBe(1)
-    // 行が消えたので、フォーカスは見出し「チャンネル」へ（画面設計書。focusScenes.test.tsx の表）。
-    expect(screen.getByRole('heading', { name: 'チャンネル' })).toHaveFocus()
+    // 行は読み直しのあとも同じ場所に残り、フォーカスは同じ行のボタン（画面設計書 S-07「残す行」）。
+    expect(within(rowOf('random')).getByRole('button', { name: '削除しました' })).toHaveFocus()
   })
 
   it('削除が届かなかったら「#random を削除できませんでした。通信を確かめて、もう一度試してください。」が出て、行は残る（場面 19）', async () => {
@@ -994,7 +995,7 @@ describe('チャンネルの削除（F-33・場面 18・19）', () => {
     await screen.findByText(DELETE_CONFIRM('random'))
     await user.click(screen.getByRole('button', { name: '削除する' }))
 
-    expect(await screen.findByText(`#random を削除できませんでした。${SEND_FAILED}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』の #random を削除できませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(queryRow('random')).not.toBeNull()
   })
 })
@@ -1082,7 +1083,7 @@ describe('チャンネルを作る（F-22・F-23・場面 20・22〜27）', () =
     expect(isStopped(makeButton())).toBe(true)
   })
 
-  it('422 で fields.name「同じ名前のチャンネルがあります」→ 名前の入力のすぐ下に出て、入力は消えない（場面 24）', async () => {
+  it('422 で fields.name「同じ名前のチャンネルがあります」→ 上の枠に出て、名前の入力が赤い形になり、入力は消えない（場面 24）', async () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), random()])
     await openSettings(world, {
@@ -1092,14 +1093,14 @@ describe('チャンネルを作る（F-22・F-23・場面 20・22〜27）', () =
 
     await fillAndMake(user, 'random', '説明です')
 
-    const error = await screen.findByText('同じ名前のチャンネルがあります')
-    expect(isAfter(nameBox(), error)).toBe(true)
-    expect(isAfter(error, descBox())).toBe(true)
+    expect((await screen.findByText(/同じ名前のチャンネルがあります/)).closest('.away-notices')).not.toBeNull()
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
+    expect(descBox()).toHaveAttribute('aria-invalid', 'false')
     expect((nameBox() as HTMLInputElement).value).toBe('random')
     expect((descBox() as HTMLTextAreaElement).value).toBe('説明です')
   })
 
-  it('422 で fields.description「説明は 200 文字までにしてください」→ 説明の入力のすぐ下に出て、入力は消えない（場面 24）', async () => {
+  it('422 で fields.description「説明は 200 文字までにしてください」→ 上の枠に出て、説明の入力が赤い形になり、入力は消えない（場面 24）', async () => {
     const user = userEvent.setup()
     const world = makeWorld([general(), random()])
     await openSettings(world, {
@@ -1109,9 +1110,9 @@ describe('チャンネルを作る（F-22・F-23・場面 20・22〜27）', () =
 
     await fillAndMake(user, 'planning', '長い説明')
 
-    const error = await screen.findByText('説明は 200 文字までにしてください')
-    expect(isAfter(descBox(), error)).toBe(true)
-    expect(isAfter(nameBox(), error)).toBe(true)
+    expect((await screen.findByText(/説明は 200 文字までにしてください/)).closest('.away-notices')).not.toBeNull()
+    expect(descBox()).toHaveAttribute('aria-invalid', 'true')
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'false')
     expect((nameBox() as HTMLInputElement).value).toBe('planning')
     expect((descBox() as HTMLTextAreaElement).value).toBe('長い説明')
   })
@@ -1122,7 +1123,7 @@ describe('チャンネルを作る（F-22・F-23・場面 20・22〜27）', () =
     const server = await openSettings(world, { [CREATE]: networkDown })
 
     await fillAndMake(user, 'planning', '計画')
-    const failed = `#planning を作れませんでした。${SEND_FAILED} 入力は、作る画面を開くと残っています。`
+    const failed = `『開発チーム』に #planning を作れませんでした。${SEND_FAILED} 入力は、作る画面を開くと残っています。`
     expect(await screen.findByText(failed)).toBeInTheDocument()
 
     await user.click(makeButton())

@@ -2418,7 +2418,7 @@ function WorkspaceView({
               ログアウトは、ここにも残す（S-08 にもある）。 */}
           <div key="me" className="ws-me">
             <SelfLink user={user} />
-            <LogoutButton visible={!(narrow && !listScreen)} />
+            <LogoutButton />
           </div>
         </aside>
         {/* 「DM を始める」の窓は、一覧の列の外に置く。スマホの幅に狭めて一覧の列が隠れても、窓は見えたまま

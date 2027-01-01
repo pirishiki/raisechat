@@ -1041,7 +1041,7 @@ describe('LD：スレッドの読み込みに失敗（F-14・F-11「読み込め
 
     await user.click(within(col).getByRole('button', { name: T.OLDER }))
 
-    expect(await within(col).findByText('古いメッセージを読み込めませんでした。')).toBeInTheDocument()
+    expect(await screen.findByText(/^#\S+ の古いメッセージを読み込めませんでした。/)).toBeInTheDocument()
     expect(replyBodies()).toHaveLength(50)
     await user.click(within(col).getByRole('button', { name: T.RETRY }))
     await waitFor(() => expect(replyBodies()).toHaveLength(60))

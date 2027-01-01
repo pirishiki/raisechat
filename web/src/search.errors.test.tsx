@@ -49,20 +49,19 @@ function describedTexts(el: HTMLElement): string[] {
   })
 }
 
-describe('A11・A12・G4 入力の断り（入力の下に赤い文・入力がその文を指す）', () => {
-  it('S06-A11 言葉も絞り込みもないまま「検索」：サーバーに送り、「探す言葉か、絞り込みを入れてください」を入力の下に出す', async () => {
+describe('A11・A12・G4 入力の断り（上の枠に赤い文・入力は赤い形）', () => {
+  it('S06-A11 言葉も絞り込みもないまま「検索」：サーバーに送り、「探す言葉か、絞り込みを入れてください」を上の枠に出す', async () => {
     const user = userEvent.setup()
     const w = makeSearchWorld()
     addMeetings(w, 2)
     await openSearch(searchPath())
     await user.click(searchButton())
     const text = await screen.findByText(S.EMPTY_WORDS)
+    expect(text.closest('.away-notices')).not.toBeNull()
+    expect(wordsBox()).toHaveAttribute('aria-invalid', 'true')
     // 画面で決めずに、サーバーに送って断られる（決まりを 2 か所に持たない）。
     expect(w.searchCount()).toBe(1)
     expect(w.searches()[0]).toMatchObject({ q: null, conversation: null, user: null })
-    expect(describedTexts(wordsBox())).toContain(S.EMPTY_WORDS)
-    // 入力の下（入力より後ろ）にある。
-    expect(wordsBox().compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await expectStatus(S.CHECK_INPUT)
     expect(cards()).toHaveLength(0)
   })
@@ -70,13 +69,12 @@ describe('A11・A12・G4 入力の断り（入力の下に赤い文・入力が�
   it.each([
     ['100 文字をこえる', 'あ'.repeat(101), '探す言葉は 100 文字までにしてください'],
     ['言葉が 11 個以上', Array.from({ length: 11 }, (_, i) => `w${i}`).join(' '), '探す言葉は 10 個までにしてください'],
-  ])('S06-A12 422（%s）：サーバーの理由を入力の下に出す。入力がその文を指す。状態の 1 行は「入力を確かめてください」', async (_name, q, reason) => {
+  ])('S06-A12 422（%s）：サーバーの理由を上の枠に出す。入力は赤い形。状態の 1 行は「入力を確かめてください」', async (_name, q, reason) => {
     const w = makeSearchWorld()
     addMeetings(w, 2)
     await openSearch(searchPath({ q }))
-    const text = await screen.findByText(reason)
-    expect(describedTexts(wordsBox())).toContain(reason)
-    expect(wordsBox().compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect((await screen.findByText(new RegExp(reason))).closest('.away-notices')).not.toBeNull()
+    expect(wordsBox()).toHaveAttribute('aria-invalid', 'true')
     await expectStatus(S.CHECK_INPUT)
     expect(cards()).toHaveLength(0)
     expect(queryResultsList()?.children.length ?? 0).toBe(0)
@@ -88,17 +86,16 @@ describe('A11・A12・G4 入力の断り（入力の下に赤い文・入力が�
       json(422, { code: 'validation', message: '入力を確かめてください', fields: { q: '探す言葉のデータが大きすぎます。絵文字や記号を減らしてください' } }),
     )
     await openSearch(searchPath({ q: '😀'.repeat(60) }))
-    expect(await screen.findByText('探す言葉のデータが大きすぎます。絵文字や記号を減らしてください')).toBeInTheDocument()
+    expect(await screen.findByText(/探す言葉のデータが大きすぎます。絵文字や記号を減らしてください/)).toBeInTheDocument()
   })
 
-  it('S06-G4 400（NUL など）：入力の下に「送られた内容に、読めない文字が入っています」。入力がその文を指す。状態の 1 行は「入力を確かめてください」', async () => {
+  it('S06-G4 400（NUL など）：上の枠に「送られた内容に、読めない文字が入っています」。入力は赤い形。状態の 1 行は「入力を確かめてください」', async () => {
     const w = makeSearchWorld()
     addMeetings(w, 2)
     await openSearch('/w/3/search?q=a%00b')
-    const text = await screen.findByText(S.BAD_CHARS)
+    expect((await screen.findByText(S.BAD_CHARS)).closest('.away-notices')).not.toBeNull()
     expect(w.searches()[0]?.q).toBe('a\u0000b')
-    expect(describedTexts(wordsBox())).toContain(S.BAD_CHARS)
-    expect(wordsBox().compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wordsBox()).toHaveAttribute('aria-invalid', 'true')
     await expectStatus(S.CHECK_INPUT)
     expect(cards()).toHaveLength(0)
   })
@@ -108,10 +105,10 @@ describe('A11・A12・G4 入力の断り（入力の下に赤い文・入力が�
     const w = makeSearchWorld()
     addMeetings(w, 2)
     await openSearch(searchPath({ q: 'あ'.repeat(101) }))
-    await screen.findByText('探す言葉は 100 文字までにしてください')
+    await screen.findByText(/探す言葉は 100 文字までにしてください/)
     await searchHere(user, '会議')
     await waitCards(2)
-    expect(screen.queryByText('探す言葉は 100 文字までにしてください')).toBeNull()
+    expect(screen.queryByText(/探す言葉は 100 文字までにしてください/)).toBeNull()
     // 指している先が、全部、画面にある（ない文を指さない）。
     describedTexts(wordsBox())
     noStatus(S.CHECK_INPUT)
@@ -132,17 +129,15 @@ describe('A11・A12・G4 入力の断り（入力の下に赤い文・入力が�
 })
 
 describe('A13 絞り込みの会話が見つからない', () => {
-  it('S06-A13 絞り込みの会話が 404：選ぶ箱の下に「この会話では探せません。…」。結果なし', async () => {
+  it('S06-A13 絞り込みの会話が 404：上の枠に「この会話では探せません。…」。結果なし', async () => {
     const w = makeSearchWorld()
     addMeetings(w, 2)
     w.deleteChannel(RANDOM)
     await openSearch(searchPath({ q: '会議', conversation: RANDOM }))
-    // 状態の 1 行（読み上げ）にも同じ文が出るので、選ぶ箱の下の文だけを取る。
-    const found = await screen.findAllByText(S.CONV_GONE)
-    const text = found.find((el) => el.closest('[role="status"]') === null) ?? (found[0] as HTMLElement)
-    expect(convSelect().compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // 絞り込みの箱の下であって、発言した人の箱の下ではない（箱と文が並ぶ順）。
-    expect(userSelect().compareDocumentPosition(text) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    expect((await screen.findByText(S.CONV_GONE)).closest('.away-notices')).not.toBeNull()
+    // 赤い形になるのは、絞り込みの箱だけ。
+    expect(convSelect()).toHaveAttribute('aria-invalid', 'true')
+    expect(userSelect()).not.toHaveAttribute('aria-invalid', 'true')
     expect(cards()).toHaveLength(0)
     await waitFor(() => expect(selectedLabel(convSelect())).toBe(S.NO_LIST_CONV))
   })
@@ -161,7 +156,7 @@ describe('A13 絞り込みの会話が見つからない', () => {
     expect(screen.queryByText(S.CONV_GONE)).toBeNull()
   })
 
-  it('S06-A13 絞り込みなしで「見つかりません」でも、読み直したらまだメンバーだった：探し直して結果を出す。その間に「探せませんでした。…」を出さない', async () => {
+  it('S06-A13 絞り込みなしで「見つかりません」でも、読み直したらまだメンバーだった：探し直して結果を出す。その間に「検索できませんでした。…」を出さない', async () => {
     // レビューで見つけた：失敗の文を一瞬出し、まだメンバーだったときは、そのまま残っていた。
     const user = userEvent.setup()
     const w = makeSearchWorld()
@@ -181,10 +176,10 @@ describe('A13 絞り込みの会話が見つからない', () => {
     await waitFor(() => expect(w.count(DETAIL_URL)).toBeGreaterThan(detailsBefore))
     await waitCards(3)
     observer.disconnect()
-    expect(seen.some((t) => t.includes(S.FAILED))).toBe(false)
+    expect(seen.some((t) => S.FAILED.test(t))).toBe(false)
   })
 
-  it('S06-A13 探し直しも「見つかりません」：探し直しは 1 回だけで止め、「探せませんでした。…」と「もう一度試す」を出す', async () => {
+  it('S06-A13 探し直しも「見つかりません」：探し直しは 1 回だけで止め、上の枠の「検索できませんでした。…」と「もう一度試す」を出す', async () => {
     const user = userEvent.setup()
     const w = makeSearchWorld()
     addMeetings(w, 2)
@@ -202,14 +197,14 @@ describe('A13 絞り込みの会話が見つからない', () => {
 })
 
 describe('A14・A15 打ち切り・届かない', () => {
-  it('S06-A14 503 search_timeout：結果の場所に、サーバーの文を赤い枠で。状態の 1 行で読み上げる。自分では聞き直さない', async () => {
+  it('S06-A14 503 search_timeout：上の枠に、サーバーの文。状態の 1 行は「検索できませんでした」。自分では聞き直さない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const w = makeSearchWorld()
     addMeetings(w, 2)
     w.when(SEARCH_URL, timeout503)
     await openSearch(searchPath({ q: '会議' }))
-    const text = await screen.findByText(S.TIMEOUT)
-    expect(text.closest('[role="alert"]') ?? text).toBeTruthy()
+    expect((await screen.findByText(S.TIMEOUT_SHOWN)).closest('.away-notices')).not.toBeNull()
+    await expectStatus(S.STATUS_FAILED)
     expect(cards()).toHaveLength(0)
     // 「もう一度試す」は出さない（「検索」を押せば、同じ条件で探し直す）。
     expect(screen.queryByRole('button', { name: S.RETRY })).toBeNull()
@@ -223,17 +218,17 @@ describe('A14・A15 打ち切り・届かない', () => {
     addMeetings(w, 2)
     w.when(SEARCH_URL, timeout503, 1)
     await openSearch(searchPath({ q: '会議' }))
-    await screen.findByText(S.TIMEOUT)
+    await screen.findByText(S.TIMEOUT_SHOWN)
     await user.click(searchButton())
     await waitCards(2)
     expect(w.searchCount()).toBe(2)
-    expect(screen.queryByText(S.TIMEOUT)).toBeNull()
+    expect(screen.queryByText(S.TIMEOUT_SHOWN)).toBeNull()
   })
 
   it.each([
     ['届かない', down],
     ['サーバーの中の失敗（500）', server500],
-  ])('S06-A15 %s：「探せませんでした。…」と「もう一度試す」。自分では聞き直さない。押すと探し直す', async (_name, handler) => {
+  ])('S06-A15 %s：上の枠に「検索できませんでした。…」、画面に「もう一度試す」。自分では聞き直さない。押すと探し直す', async (_name, handler) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const w = makeSearchWorld()
@@ -241,7 +236,7 @@ describe('A14・A15 打ち切り・届かない', () => {
     w.when(SEARCH_URL, handler, 1)
     await openSearch(searchPath({ q: '会議' }))
     expect(await screen.findByText(S.FAILED)).toBeInTheDocument()
-    await expectStatus(S.FAILED)
+    await expectStatus(S.STATUS_FAILED)
     expect(cards()).toHaveLength(0)
     await advance(120_000)
     expect(w.searchCount()).toBe(1)
@@ -276,7 +271,7 @@ describe('A16 ログインが切れた・人が変わった', () => {
     w.when(SEARCH_URL, userChanged409, 1)
     await searchHere(user, '資料')
     await waitFor(() => expect(w.count(/^GET \/api\/me$/)).toBeGreaterThan(before))
-    expect(screen.queryByText(S.FAILED)).toBeNull()
+    expect(screen.queryByText(/通信を確かめて/)).toBeNull()
   })
 })
 

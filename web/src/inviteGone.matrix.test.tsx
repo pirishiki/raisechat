@@ -25,11 +25,11 @@ describe('招待リンクを無効にする：「見つかりません」が返�
     await act(async () => { r.p.resolve(notFound()) }); await settleFor(60)
     // 読み直しの答えを待つ間も、うその「無効にしました」を出さない。
     expect(screen.queryByText(DONE)).toBeNull()
-    expect(screen.getByText(`${HERE}見つかりません`)).toBeInTheDocument()
+    expect(noticeTexts()).toEqual([`${NG}見つかりません`])
     await act(async () => { list.resolve(notFound()) }); await settleFor(60)
     expect(screen.getByText(LOST)).toBeInTheDocument()
     expect(screen.queryByText(DONE)).toBeNull()
-    // 文の場所（招待リンクのまとまり）がなくなったので、枠へ移る（L-191 の T9）。
+    // 画面が替わっても、枠の文はそのまま残る。
     await expectTexts([`${NG}見つかりません`])
   }, 15000)
   for (const [id, order] of [['N22', '1 が失敗 → 2 が「見つかりません」'], ['N23', '2 が「見つかりません」 → 1 が失敗']] as const)
@@ -47,7 +47,7 @@ describe('招待リンクを無効にする：「見つかりません」が返�
       expect(screen.getByText(LOST)).toBeInTheDocument()
     }, 15000)
   for (const [id, left] of [['N24', false], ['N25', true]] as const)
-    it(`${left ? '画面を離れて戻った' : '部品が残ったまま別の履歴へ移った'}あとに届いた：画面の中に出し（L-191 の T9。前は枠）、一覧からは消さない /${id}`, async () => {
+    it(`${left ? '画面を離れて戻った' : '部品が残ったまま別の履歴へ移った'}あとに届いた：枠に出し（L-203 の K24）、一覧からは消さない /${id}`, async () => {
       const r = await op.make(); const home = currentLocation()
       await r.start(); await waitFor(() => expect(r.s.count(r.key)).toBe(1))
       if (left) await pushTo('/w/3/c/7')
@@ -55,8 +55,7 @@ describe('招待リンクを無効にする：「見つかりません」が返�
       await act(async () => { r.p.resolve(notFound()) }); await settleFor(100)
       expect(rows()).toBe(1)
       expect(screen.queryByText(DONE)).toBeNull()
-      expect(screen.getByText(`${HERE}見つかりません`)).toBeInTheDocument()
-      expect(noticeTexts()).toEqual([])
+      expect(noticeTexts()).toEqual([`${NG}見つかりません`])
     }, 15000)
   it('ちがうワークスペースのリンクが変わった知らせでは、読み直さない /N26', async () => {
     const r = await op.make(); await settleFor(60)

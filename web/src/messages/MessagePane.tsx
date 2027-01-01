@@ -27,7 +27,6 @@ import { noteEmojiUsed, takeEmojiStamp, type EmojiStamp } from '../lib/emojiMemo
 import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/pickerClose.ts'
 import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { FailureTray } from '../awayNotice/FailureTray.tsx'
 import { frameBox } from '../awayNotice/frameBox.ts'
 import { tailIfReachable, useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
@@ -38,6 +37,7 @@ import { findMentions, mentionsMe } from '../lib/mentions.ts'
 import { isNarrowNow, useDotsScreen } from '../lib/narrow.ts'
 import { insertRange, noteFieldFocused, noteFieldLeft, noteFieldPressed } from '../lib/insertRange.ts'
 import { useTipInput } from '../lib/tipInput.ts'
+import { useBodyCopyFailure } from '../awayNotice/useReadOperation.ts'
 import { ReactorsDialog } from './ReactorsDialog.tsx'
 import { RowDots, RowMenu, type RowAction } from './RowMenu.tsx'
 import { useRowMenuHandle } from './rowMenuHandle.ts'
@@ -1437,6 +1437,8 @@ export function MessagePane({
     mergeKnown,
     noteSeen,
     parentId,
+    place: awayPlace,
+    failureKey: `${conversationId}:${parentId ?? ''}`,
     userId: user.id,
     syncedSeqRef,
     changeCursorRef,
@@ -2016,7 +2018,10 @@ export function MessagePane({
   const [whoLost, setWhoLost] = useState<{ id: number; dots: HTMLElement } | null>(null)
   // 「本文をコピー」の知らせ（出せるのは 1 つだけ。A-11・Q-408）。
   // n は知らせを出した回数。同じ行で 2 回コピーしても、知らせを作り直して、読み上げの道具に読み直させる（key に使う）。
-  const [copyNote, setCopyNote] = useState<{ target: CopyTarget; ok: boolean; n: number } | null>(null)
+  // コピーできなかった時は、上の知らせの枠に出す（L-203 の ？7）。
+  const [copyNote, setCopyNote] = useState<{ target: CopyTarget; n: number } | null>(null)
+  const beginCopy = useBodyCopyFailure(`copy-body:${conversationId}:${parentId ?? ''}`)
+  const aliveRef = useAliveRef()
   // コピーの返事を待つ間に、別の押しがあったら、古い返事の知らせを出さないための番号。
   const copyTokenRef = useRef(0)
 
@@ -3344,6 +3349,7 @@ export function MessagePane({
   async function copyBody(target: CopyTarget, text: string) {
     copyTokenRef.current += 1
     const token = copyTokenRef.current
+    const op = beginCopy()
     // クリップボードの仕組みがないブラウザ（http の画面など）も、断られたときと同じ扱い。
     let ok = false
     if (navigator.clipboard !== undefined) {
@@ -3354,13 +3360,21 @@ export function MessagePane({
         ok = false
       }
     }
+    if (!ok) {
+      // 別の会話へ移ったあとなら出さない（どの文のことか分からないため）。ほかの所を押しただけなら、失敗なので知らせる。
+      if (aliveRef.current) {
+        op.fail()
+      }
+      return
+    }
+    op.ok()
     // 待つ間に、もう一度押した（新しい番号）ときは、新しいほうの知らせだけを出す（知らせは 1 つ）。
     // 行が消えた・別の会話へ移った（部品が外れた）ときは、上の「捨てる」見張りと React が、知らせを出さない。
     if (token !== copyTokenRef.current) {
       return
     }
     // 待つ間に、その行が一覧から消えた（ほかの人が消した）ときは、上の「描く間に合わせる」所が、知らせを捨てる。
-    setCopyNote((prev) => ({ target, ok, n: (prev?.n ?? 0) + 1 }))
+    setCopyNote((prev) => ({ target, n: (prev?.n ?? 0) + 1 }))
   }
   // 一覧の外を押した（何もない所を押してフォーカスが body に落ちた、もふくむ）ら、覚えを捨てる。
   // 捨てないと、そのあとで行が消えたときに、人が一覧を離れたのに、フォーカスを一覧へ取り戻してしまう。
@@ -3789,13 +3803,9 @@ export function MessagePane({
   // 「本文をコピー」の知らせ（A-11・Q-408）。ほかの所を押す・行が消える・別の会話へ移ると消す。
   // 本文の左の端（アバターの右）にそろえる（CSS の .msg-copy-note）。
   const copyNoteOf = (target: CopyTarget) =>
-    copyNote === null || copyNote.target !== target ? null : copyNote.ok ? (
+    copyNote === null || copyNote.target !== target ? null : (
       <p key={copyNote.n} role="status" className="msg-copy-note">
         本文をコピーしました。
-      </p>
-    ) : (
-      <p key={copyNote.n} role="alert" className="field-error msg-copy-note">
-        コピーできませんでした。
       </p>
     )
 
@@ -4072,11 +4082,6 @@ export function MessagePane({
   const olderBox =
     state.status === 'ready' && state.hasOlder ? (
       <div className="msg-older" ref={olderBoxRef}>
-        {state.older === 'error' && (
-          <p role="alert" className="field-error">
-            古いメッセージを読み込めませんでした。
-          </p>
-        )}
         <button
           type="button"
           className="secondary"
@@ -4096,11 +4101,6 @@ export function MessagePane({
   const newerBox =
     state.status === 'ready' && state.hasNewer ? (
       <li className="msg-newer" ref={newerBoxRef}>
-        {state.newer === 'error' && (
-          <p role="alert" className="field-error">
-            新しいメッセージを読み込めませんでした。
-          </p>
-        )}
         <button
           type="button"
           className="secondary"
@@ -4151,11 +4151,6 @@ export function MessagePane({
   const latestBox =
     state.status === 'ready' && state.hasNewer ? (
       <div className="msg-latest" ref={latestBoxRef}>
-        {latestLoad === 'error' && (
-          <p role="alert" className="field-error">
-            最新のメッセージを読み込めませんでした。
-          </p>
-        )}
         <button
           type="button"
           className="secondary"
@@ -4370,7 +4365,6 @@ export function MessagePane({
                   onStartedDm(id, person)
                 }}
                 onWorkspaceStale={onChannelsStale}
-                visible={!concealed}
               />
             </div>
           )}
@@ -4854,7 +4848,6 @@ export function MessagePane({
           hasDraft={body !== ''}
           onChanged={onChannelsStale}
           awayPlace={awayPlace}
-          behindThread={concealed}
         />
       )}
       {canWrite && joined && dmPartnerGone && (
@@ -5047,10 +5040,7 @@ function JoinBox({
   hasDraft,
   onChanged,
   awayPlace,
-  behindThread,
 }: {
-  // この列が、スレッドの列の後ろに隠れているか（隠れている間の失敗は、枠かスレッドの列に出す。T13）。
-  behindThread: boolean
   // この枠が消えるときに、フォーカスが中にあったかを見るための ref（外側の useVanishWatch）。
   boxRef: (node: HTMLElement | null) => void
   buttonRef: RefObject<HTMLButtonElement | null>
@@ -5095,7 +5085,7 @@ function JoinBox({
       awayOp.fail(lead, err)
       if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_deleted')) {
         // もう参加できない（削除された・プライベートになることはないが、ワークスペースから外れた、など）。
-        // 外側が一覧を読み直して、今の様子に合わせる（この枠が消えたら、失敗の文は共通の枠へ移る。問 8）。
+        // 外側が一覧を読み直して、今の様子に合わせる（失敗の文は上の知らせの枠にあるので、この枠が消えても残る）。
         onChanged()
       }
     } catch {
@@ -5116,7 +5106,6 @@ function JoinBox({
         </p>
       )}
       {hasFailed && <FailedLeft />}
-      <FailureList match={`join-channel:${conversationId}`} visible={!behindThread} focusAfter={() => focusNoScroll(buttonRef.current)} />
       <div className="join-row">
         <p id={hintId} className="sub">
           このチャンネルに参加すると、書き込めます。

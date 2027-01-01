@@ -208,7 +208,7 @@ describe('招待リンクの一覧', () => {
     await screen.findByText('オーナーではなくなったため、この画面は使えません。')
   })
 
-  it('無効にする返事を待つ間につなぎ直して、無効にする前の一覧が届いても、無効にした行は戻らない/I8', async () => {
+  it('無効にする返事を待つ間につなぎ直して、無効にする前の一覧が届いても、無効にした行は押せる形に戻らない/I8', async () => {
     const w = await open()
     let done = () => {}
     w.mode['POST /api/workspaces/3/invites/1/revoke'] = () => new Promise<Response>((resolve) => { done = () => resolve(new Response(null, { status: 204 })) })
@@ -222,12 +222,12 @@ describe('招待リンクの一覧', () => {
     expect(linkBoxes()).toHaveLength(1)
     w.invites = []
     act(() => done())
-    await waitFor(() => expect(linkBoxes()).toHaveLength(0))
+    await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
     await settle()
-    expect(linkBoxes()).toHaveLength(0)
+    expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('無効にできたあとに、無効にする前の一覧が遅れて届いても、行は戻らない/I10', async () => {
+  it('無効にできたあとに、無効にする前の一覧が遅れて届いても、行は押せる形に戻らない/I10', async () => {
     const w = await open()
     let late = () => {}
     const old = json(200, { invites: w.invites })
@@ -240,10 +240,10 @@ describe('招待リンクの一覧', () => {
     await userEvent.click(screen.getByRole('button', { name: /無効にする/ }))
     await settle(600)
     await userEvent.click(within(screen.getByText(/このリンクを無効にしますか？/).closest('li') as HTMLElement).getByRole('button', { name: '無効にする' }))
-    await waitFor(() => expect(linkBoxes()).toHaveLength(0))
+    await waitFor(() => expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true'))
     act(() => late())
     await settle()
-    expect(linkBoxes()).toHaveLength(0)
+    expect(screen.getByRole('button', { name: '無効にしました' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('作る返事を待つ間につなぎ直して、作る前の一覧が届いても、作ったリンクは 1 つだけ出る/I9', async () => {
@@ -688,7 +688,7 @@ describe('ログアウトを送っている途中の、ログインの確かめ�
 
 describe('最新のメッセージへ', () => {
   const press = () => fireEvent.click(screen.getByRole('button', { name: '最新のメッセージへ' }))
-  const FAILED = '最新のメッセージを読み込めませんでした。'
+  const FAILED = /最新のメッセージを読み込めませんでした。/
   const held = (_body: unknown, signal?: AbortSignal | null) =>
     new Promise<Response>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(new DOMException('やめた', 'AbortError')))

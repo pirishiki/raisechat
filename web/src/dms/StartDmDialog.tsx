@@ -8,6 +8,8 @@ import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useKeptRows } from '../lib/useKeptRows.ts'
+import { useNameOf } from '../lib/roster.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { FailureTray } from '../awayNotice/FailureTray.tsx'
 import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
@@ -20,10 +22,14 @@ import { useInertOutside } from '../lib/useInertOutside.ts'
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
 // 今のメンバーのうち自分でない人を、1 人 1 つのボタンで並べる。押すと DM を開く。
 
+// 行そのものは、useKeptRows が持つ。
 type ListState =
   | { status: 'loading' }
-  | { status: 'ready'; people: Person[] }
+  | { status: 'ready' }
   | { status: 'error'; failure: LoadFailure }
+
+// 相手がもうワークスペースにいないと分かった行に、名前の横に足す文。
+const CANNOT_DM = 'DM できません'
 
 export function StartDmDialog({
   workspaceId,
@@ -49,7 +55,10 @@ export function StartDmDialog({
   // 開いた「+」（一覧の列の中）。閉じたとき、その列が隠れていたら、フォーカスは今出ている画面の見出しへ（4.12）。
   opener: () => Element | null
 }) {
+  const nameOf = useNameOf()
   const [state, setState] = useState<ListState>({ status: 'loading' })
+  // 行。押した人の行は、窓を閉じるまで同じ場所に残す（L-203）。
+  const keep = useKeptRows<Person>()
   // 返事を待っている相手の番号。待っている間は、ほかのボタンも押せない（2 つ開かないように）。
   const [startingId, setStartingId] = useState<number | null>(null)
   const startingRef = useRef(false)
@@ -66,15 +75,17 @@ export function StartDmDialog({
   useInertOutside(dialogRef)
   useCloseOnMove(onMoved)
 
-  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
-    fetchPeople(workspaceId, signal)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> => {
+    const startedAt = keep.tick()
+    return fetchPeople(workspaceId, signal)
       .then((result): ReadOutcome => {
         if (signal.aborted) {
           return 'stop'
         }
         if (result.ok) {
           loadedRef.current = true
-          setState({ status: 'ready', people: result.data.filter((p) => p.id !== selfId) })
+          setState({ status: 'ready' })
+          keep.read(result.data.filter((p) => p.id !== selfId), startedAt)
           return 'ok'
         }
         const err = result.error
@@ -98,6 +109,7 @@ export function StartDmDialog({
         setState((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
         return loadedRef.current ? 'retry' : 'stop'
       })
+  }
   const reader = useSpreadReader({ part: 'startDm', read })
   // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
   const load = useCallback(() => {
@@ -139,6 +151,8 @@ export function StartDmDialog({
     }
     startingRef.current = true
     setStartingId(person.id)
+    // 押した時から、行を同じ場所に残す（返事より先に、読み直しで候補から外れることがある。Q-1075）。
+    keep.press(person.id)
     const stillHere = takeTicket()
     // 窓が閉じた・画面ごと移ったか（どちらも、窓の中には出せない）。
     const away = () => !aliveRef.current || !stillHere()
@@ -158,6 +172,8 @@ export function StartDmDialog({
       }
       const err = result.error
       awayOp.fail(lead, err)
+      const gone = err.kind === 'http' && err.code === 'target_not_member'
+      keep.settle(person.id, gone ? 'gone' : 'failed', keep.tick())
       // not_found：自分が、このワークスペースのメンバーでない（相手がいないときは、どの場合も target_not_member。Q-136）。
       // 読み直し（後始末）は、離れたあとでも必ず動かす（4.8「返事の結果ごとの決まり」）。
       if (err.kind === 'http' && (err.code === 'kicked' || err.code === 'left' || err.code === 'not_found')) {
@@ -167,13 +183,13 @@ export function StartDmDialog({
         }
         return
       }
-      if (!away() && err.kind === 'http' && err.code === 'target_not_member') {
-        // 相手が、もうワークスペースにいない。押したボタンは読み直しで消えるので、フォーカスを見出しへ移してから読み直す。
-        headingRef.current?.focus()
+      if (gone && !away()) {
+        // 相手が、もうワークスペースにいない。行は「DM できません」にして残し（フォーカスも、押したボタンに残る。Q-1080）、一覧を読み直す。
         load()
       }
     } catch {
       awayOp.fail(lead, null)
+      keep.settle(person.id, 'failed', keep.tick())
     } finally {
       startingRef.current = false
       if (aliveRef.current) {
@@ -247,7 +263,7 @@ export function StartDmDialog({
             </>
           )}
           {state.status === 'ready' &&
-            (state.people.length === 0 ? (
+            (keep.rows.length === 0 ? (
               <p className="sub">DM を送れる人はいません。</p>
             ) : (
               <>
@@ -259,23 +275,30 @@ export function StartDmDialog({
                   </p>
                 )}
                 <ul className="person-list" aria-labelledby="start-dm-heading">
-                  {state.people.map((p) => {
+                  {keep.rows.map((p) => {
                     const mine = startingId === p.id
+                    const locked = keep.shapeOf(p.id) === 'locked'
                     return (
                       <li key={p.id} className="person-row">
                         {/* 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
                         <button
                           type="button"
                           className="person-pick"
-                          aria-disabled={waiting}
-                          aria-describedby={waiting && !mine ? 'start-dm-waiting' : undefined}
-                          onClick={() => void handleStart(p)}
+                          aria-disabled={waiting || locked}
+                          aria-describedby={waiting && !mine && !locked ? 'start-dm-waiting' : undefined}
+                          onClick={() => {
+                            if (!locked) {
+                              void handleStart(p)
+                            }
+                          }}
                         >
-                          {/* 名前と「開いています…」の両方の場所を、いつも取る（どちらに替わっても、行の高さが変わらないように。K9）。 */}
+                          {/* 名前・「開いています…」・名前と「DM できません」の場所を、いつも取る（どれに替わっても、行の高さが変わらないように。K9）。 */}
                           <span className="steady steady-block">
                             <span className={mine ? 'steady-other' : undefined} aria-hidden={mine || undefined}>
                               <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
+                              {locked && <span className="sub"> {CANNOT_DM}</span>}
                             </span>
+                            <span className="steady-other" data-text={`${nameOf(p.id, p.displayName)} @${p.loginId} ${CANNOT_DM}`} aria-hidden="true" />
                             {mine ? <span>開いています…</span> : <span className="steady-other" data-text="開いています…" aria-hidden="true" />}
                           </span>
                         </button>

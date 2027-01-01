@@ -68,7 +68,7 @@ type Move = 'at' | 'back' | 'conv'
 const P = 100
 const MSG_POST = 'POST /api/workspaces/3/conversations/7/messages'
 const POST_RE = /^POST \/api\/workspaces\/3\/conversations\/7\/messages$/
-const OLDER_FAILED = '古いメッセージを読み込めませんでした。'
+const OLDER_FAILED = /古いメッセージを読み込めませんでした。/
 const THREAD_LOAD_FAILED = 'スレッドを読み込めませんでした。'
 const ERR_TEXTS = [J.NEWER_FAILED, J.LATEST_FAILED, OLDER_FAILED, J.UNREACHABLE, THREAD_LOAD_FAILED]
 const EDITED = '待つ間の直し'
@@ -193,7 +193,8 @@ async function makeBase(m: Mode, N: number) {
     waitRow: async (seq: number): Promise<HTMLElement> => (isMain ? waitMainRow(seq) : waitReplyRow(idOf(seq))),
     btn: (name: string): HTMLElement => (isMain ? mainButton(name) : threadButton(name)),
     qbtn: (name: string): HTMLElement | null => (isMain ? queryMainButton(name) : queryThreadButton(name)),
-    findText: async (text: string): Promise<HTMLElement> => (isMain ? screen.findByText(text) : within(threadColumn()).findByText(text)),
+    // 正規表現で渡す文（読み足しの失敗）は、上の枠に出る。
+    findText: async (text: string | RegExp): Promise<HTMLElement> => (isMain || text instanceof RegExp ? screen.findByText(text) : within(threadColumn()).findByText(text)),
     retryButton: (): HTMLElement => (isMain ? screen.getByRole('button', { name: J.RETRY }) : within(threadColumn()).getByRole('button', { name: J.RETRY })),
     queryRetry: (): HTMLElement | null => (isMain ? screen.queryByRole('button', { name: J.RETRY }) : within(threadColumn()).queryByRole('button', { name: J.RETRY })),
     // 開いたときの読み込みが失敗したときの文

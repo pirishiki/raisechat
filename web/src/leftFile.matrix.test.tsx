@@ -138,7 +138,8 @@ describe('問 63 外されたと分かる入口：どこで分かっても、フ
     await settleFor(80)
     await choose(w.input, 'a.png')
     expect(attached()).toEqual([])
-    expect(notices()).toEqual([lateText('a.png')])
+    // 作れなかった文も、枠に並ぶ（L-203 の K24）。
+    expect(notices()).toEqual(['『開発チーム』の招待リンクを作れませんでした。このワークスペースから退出になりました', lateText('a.png')])
   })
   it('自分の画面：自分で「やめる」（一覧の読み直しの返事はまだ） /N11', async () => {
     const w = await world('/w/4/c/30')

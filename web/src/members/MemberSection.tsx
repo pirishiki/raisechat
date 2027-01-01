@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { PersonAvatar } from '../components/PersonAvatar.tsx'
 import { PersonName } from '../components/PersonName.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 import { useNameOf } from '../lib/roster.tsx'
 import { isAbortError, type ApiError } from '../api/client.ts'
 import { fetchMembers, kickMember, transferOwner, type WorkspaceMember } from '../api/members.ts'
@@ -13,8 +14,8 @@ import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFocusLockedRow, useKeptRows } from '../lib/useKeptRows.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
 
@@ -31,12 +32,10 @@ type Confirm = { id: number; kind: 'kick' | 'transfer'; key: string }
 // 待っている行の「やめる」にも結び付ける（返事を待つ間は、取り消しも効かないため）。
 const MEMBER_BUSY_HINT = '返事を待っている間は、ほかの操作はできません。'
 
-// フォーカスの行き先（ボタンを画面から消す前に決めておく）。
-type FocusTarget = { kind: 'heading' } | { kind: 'button'; id: number; action: 'kick' | 'transfer' }
-
+// 行そのものは、useKeptRows が持つ。
 type ListState =
   | { status: 'loading' }
-  | { status: 'ready'; members: WorkspaceMember[] }
+  | { status: 'ready' }
   | { status: 'error'; failure?: LoadFailure }
 
 // 自分がオーナーでない・メンバーでないことを表す答え（外側が、画面を読み直す）。
@@ -61,11 +60,15 @@ export function MemberSection({
   // 確かめ・知らせの文の名前も、名簿の今の表示名にする（F-03「反映」）。
   const nameOf = useNameOf()
   const [list, setList] = useState<ListState>({ status: 'loading' })
+  // 行。「退出させる」「譲る」を押した行は、この画面を開いている間、同じ場所に残す（L-203）。
+  const keep = useKeptRows<WorkspaceMember>()
   // うまくいった操作の知らせ（読み上げる道具に伝える）。
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   // 最後に開いた確かめの種類（閉じたあとに、どちらのボタンへフォーカスを戻すかに使う）。
   const lastKindRef = useRef<Confirm['kind']>('kick')
+  // 譲ろうとした人。その人がいなくなっていても「退出させました」とは出さない（退出させたのではないため）。
+  const [transferIds, setTransferIds] = useState<readonly number[]>([])
   // 返事を待っている行の番号（表示用と、2 回押しを止める用。待っている間は、ほかの行の操作もしない）。
   const [busyId, setBusyId] = useState<number | null>(null)
   const busyRef = useRef<number | null>(null)
@@ -80,22 +83,25 @@ export function MemberSection({
   // フォーカスの行き先に使う部品と印。
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const focusTargetRef = useRef<FocusTarget | null>(null)
+  // 「もう一度試す」を押したあと、フォーカスを見出しへ移す印。
+  const toHeadingRef = useRef(false)
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
 
   // ---- 一覧の読み込み ----
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
-  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
-    fetchMembers(workspaceId, signal)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> => {
+    const startedAt = keep.tick()
+    return fetchMembers(workspaceId, signal)
       .then((result): ReadOutcome => {
         if (signal.aborted) {
           return 'stop'
         }
         if (result.ok) {
           loadedRef.current = true
-          setList({ status: 'ready', members: result.data })
+          setList({ status: 'ready' })
+          keep.read(result.data, startedAt)
           return 'ok'
         }
         const err = result.error
@@ -117,6 +123,7 @@ export function MemberSection({
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
         return loadedRef.current ? 'retry' : 'stop'
       })
+  }
   const reader = useSpreadReader({ part: 'members', read })
   // 待たずに今読む（最初の 1 回・自分の操作のあと・もう一度試す）。前の読みは捨てる（古い答えで、新しい答えを上書きしない）。
   const load = useCallback(() => {
@@ -130,7 +137,7 @@ export function MemberSection({
 
   const retry = useCallback(() => {
     // 「もう一度試す」は押すと消える。フォーカスを見出しへ移す。
-    focusTargetRef.current = { kind: 'heading' }
+    toHeadingRef.current = true
     setList({ status: 'loading' })
     load()
   }, [load])
@@ -148,43 +155,33 @@ export function MemberSection({
     })
   }, [subscribe, workspaceId, reader])
 
-  const members = list.status === 'ready' ? list.members : []
+  const members = keep.rows
 
   // 確かめを出している行が、一覧から消えたら（ほかのタブで退出させた・相手がやめた）、確かめも閉じる。
-  const confirmVisible = confirm !== null && members.some((m) => m.id === confirm.id && !m.isOwner)
+  const confirmVisible = confirm !== null && members.some((m) => m.id === confirm.id && !m.isOwner) && keep.shapeOf(confirm.id) !== 'locked'
   if (confirm !== null && !confirmVisible && list.status === 'ready') {
     setConfirm(null)
   }
 
   // ---- フォーカス ----
-  // 画面を書き直すたびに動かし、移す先が決まっているときだけ移す（チャンネルのまとまりと同じ決まり）。
+  // 押した行が押せない形になったら、同じ行の押したボタンへ（チャンネルのまとまりと同じ決まり）。
+  useFocusLockedRow(confirm?.id ?? null, keep.shapeOf, (id) =>
+    sectionRef.current?.querySelector<HTMLElement>(`button[data-member-action="${lastKindRef.current}:${id}"]`),
+  )
   // 書き直した直後（useLayoutEffect）に移す。あとで移すと、行が消えてからの短い間、フォーカスが行き場をなくす
   // （全部のテストを同時に動かして重いと、その間を見て落ちることがあった。読み上げの人にも、その間は場所が分からない）。
   useLayoutEffect(() => {
-    let target = focusTargetRef.current
-    focusTargetRef.current = null
+    let toHeading = toHeadingRef.current
+    toHeadingRef.current = false
     // フォーカスがあった行が、押していないのに消えた。フォーカスがどこにもなくなっていたら、見出しへ移す。
     const focusRow = focusRowRef.current
     if (focusRow !== null && sectionRef.current?.querySelector(`li[data-member-id="${focusRow}"]`) == null) {
       focusRowRef.current = null
-      if (target === null && (document.activeElement === null || document.activeElement === document.body)) {
-        target = { kind: 'heading' }
-      }
+      toHeading ||= document.activeElement === null || document.activeElement === document.body
     }
-    if (target === null) {
-      return
+    if (toHeading) {
+      headingRef.current?.focus()
     }
-    if (target.kind === 'button') {
-      const button = sectionRef.current?.querySelector<HTMLButtonElement>(
-        `button[data-member-action="${target.action}:${target.id}"]`,
-      )
-      if (button) {
-        button.focus()
-        return
-      }
-      // その行が、もうない。見出しへ移す。
-    }
-    headingRef.current?.focus()
   })
 
   function openConfirm(next: Omit<Confirm, 'key'>) {
@@ -221,6 +218,9 @@ export function MemberSection({
     }
     busyRef.current = member.id
     setBusyId(member.id)
+    // 押した時から、行を同じ場所に残す（返事より先に、読み直しで一覧から消えることがある。Q-1075）。
+    keep.press(member.id)
+    setTransferIds((prev) => (kind === 'transfer' ? [...prev, member.id] : prev.filter((id) => id !== member.id)))
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
@@ -238,6 +238,9 @@ export function MemberSection({
           : await transferOwner(workspaceId, member.id, key)
       if (!result.ok) {
         awayOp.fail(lead, result.error)
+        // 相手がもういない：行は押せない形で残す。
+        const gone = result.error.kind === 'http' && result.error.code === 'target_not_member'
+        keep.settle(member.id, gone ? 'gone' : 'failed', keep.tick())
         afterFailure(result.error)
         return
       }
@@ -252,24 +255,18 @@ export function MemberSection({
         onTransferred(nameOf(member.id, member.displayName))
         return
       }
+      // 行は同じ場所のまま「退出させました」に替わる（フォーカスは useFocusLockedRow が、その行のボタンへ置く）。
+      keep.settle(member.id, 'done', keep.tick())
+      setConfirm((prev) => (prev?.id === member.id ? null : prev))
       if (away()) {
         // 離れたあとに退出させられた：画面もフォーカスも動かさない（一覧は、次に開いたときに読む）。
         return
       }
-      // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所へ自分で移っていた人のフォーカスは、動かさない。
-      const active = document.activeElement
-      const row = sectionRef.current?.querySelector(`li[data-member-id="${member.id}"]`)
-      if (active === null || active === document.body || (row != null && row.contains(active))) {
-        focusTargetRef.current = { kind: 'heading' }
-      }
-      setConfirm(null)
-      setList((prev) =>
-        prev.status === 'ready' ? { status: 'ready', members: prev.members.filter((m) => m.id !== member.id) } : prev,
-      )
       setNotice(`${nameOf(member.id, member.displayName)}さんを退出させました。`)
       load()
     } catch {
       awayOp.fail(lead, null)
+      keep.settle(member.id, 'failed', keep.tick())
     } finally {
       busyRef.current = null
       if (aliveRef.current) {
@@ -294,12 +291,12 @@ export function MemberSection({
         <h2 id="members-heading" ref={headingRef} tabIndex={-1}>
           メンバー
         </h2>
-        {list.status === 'ready' && <p className="limit-count sub">（{members.length} 人）</p>}
+        {list.status === 'ready' && <p className="limit-count sub">（{keep.count} 人）</p>}
       </div>
 
-      <FailureList match={[`kick:${workspaceId}:`, `transfer:${workspaceId}:`]} focusAfter={() => headingRef.current?.focus()} />
-      {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
-      <p role="status" className="sub status-line">
+      {/* 退出させたことは、行の「退出させました」で見えるので、読み上げだけ（下の行を動かさない。Q-1037）。
+          入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
+      <p role="status" className="visually-hidden">
         {notice}
       </p>
 
@@ -324,6 +321,8 @@ export function MemberSection({
               const confirmKey = confirm !== null && confirm.id === m.id ? confirm.key : ''
               // ほかの行の返事を待っている（この行のボタンは、押しても何も起きない。理由を結び付ける）。
               const othersBusy = busyId !== null && busyId !== m.id
+              const locked = keep.shapeOf(m.id) === 'locked'
+              const kicked = locked && !transferIds.includes(m.id)
               return (
                 <li key={m.id} className="invite-row" data-member-id={m.id}>
                   <div className="channel-main">
@@ -378,9 +377,13 @@ export function MemberSection({
                         type="button"
                         className="secondary"
                         aria-describedby={othersBusy ? `${nameId} member-busy-hint` : nameId}
-                        aria-disabled={othersBusy}
+                        aria-disabled={othersBusy || locked}
                         data-member-action={`transfer:${m.id}`}
-                        onClick={() => openConfirm({ id: m.id, kind: 'transfer' })}
+                        onClick={() => {
+                          if (!locked) {
+                            openConfirm({ id: m.id, kind: 'transfer' })
+                          }
+                        }}
                       >
                         オーナーを譲る
                       </button>
@@ -388,11 +391,15 @@ export function MemberSection({
                         type="button"
                         className="secondary danger-text"
                         aria-describedby={othersBusy ? `${nameId} member-busy-hint` : nameId}
-                        aria-disabled={othersBusy}
+                        aria-disabled={othersBusy || locked}
                         data-member-action={`kick:${m.id}`}
-                        onClick={() => openConfirm({ id: m.id, kind: 'kick' })}
+                        onClick={() => {
+                          if (!locked) {
+                            openConfirm({ id: m.id, kind: 'kick' })
+                          }
+                        }}
                       >
-                        退出させる
+                        <SteadyText now={kicked ? '退出させました' : '退出させる'} all={['退出させる', '退出させました']} />
                       </button>
                     </div>
                     )}

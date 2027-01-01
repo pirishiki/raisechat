@@ -604,9 +604,9 @@ describe('表 4 「閉じる」の前後に起きたこと × 閉じた場所', 
       expect(shown()).toEqual({})
       expect(makeDraft() === null).toBe(answer === 'できた')
       if (answer === '断られた') {
-        const head = '#planning を作れませんでした。退出になっています。'
+        const head = '『開発チーム』に #planning を作れませんでした。退出になっています。'
         expect(noticeTexts()).toEqual([head])
-        // 印が外れたら（オーナーとして開き直した）、画面の中で「残っています」がまた付く。
+        // 印が外れたら（オーナーとして開き直した）、枠の文に「残っています」がまた付く。
         w.rejoin()
         await pushTo('/w/4')
         await pushTo('/w/3/settings')

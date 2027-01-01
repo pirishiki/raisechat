@@ -23,7 +23,7 @@ import { browserPush, currentLocation, inertLeft, json, pending, reachableOutsid
 //   D2 読み込み中「読み込んでいます…」／読めない「もう一度試す」／0 人「DM を送れる人はいません。」
 //   D3 押す → DM を開き、窓が閉じ、入力欄にフォーカス
 //   D4 返事を待つ間 → 「開いています…」・ほかのボタンは押せない見た目と理由の文・2 回押しでも 1 回だけ
-//   D5 相手がいない（開くとき）→ 理由の文・一覧を読み直す・フォーカスは見出し
+//   D5 相手がいない（開くとき）→ 理由の文・一覧を読み直す・行は「DM できません」で残る
 //   D6 そのほかの失敗 → 決まった文。もう一度押せる
 //   D7 Esc・「閉じる」→ フォーカスは「+」。Tab が窓の外へ出ない
 //   D8 自分がもういない → 窓を閉じて、ワークスペースを読み直す（退出の画面）
@@ -549,7 +549,7 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 
-  it('D5 相手が、もういない（窓を開いている間にやめた）→ 理由を出し、相手の一覧を読み直す。押したボタンは消え、フォーカスは見出しへ', async () => {
+  it('D5 相手が、もういない（窓を開いている間にやめた）→ 理由を出し、相手の一覧を読み直す。行は「DM できません」で残り、フォーカスは押したボタン', async () => {
     const user = userEvent.setup()
     const w = makeWorld()
     // 返事を返す前に、次郎がやめて、一覧から消えた。
@@ -563,12 +563,13 @@ describe('「DM を始める」の窓（S-05・F-12・Q-126・Q-133）', () => {
     await user.click(await within(dialog).findByRole('button', { name: /鈴木 次郎/ }))
 
     expect(await within(dialog).findByText(`鈴木 次郎（@jiro）さんとの DM を始められませんでした。${TARGET_GONE}`)).toBeInTheDocument()
-    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /鈴木 次郎/ })).not.toBeInTheDocument())
+    const gone = within(dialog).getByRole('button', { name: /鈴木 次郎.*DM できません/ })
+    expect(gone).toHaveAttribute('aria-disabled', 'true')
     expect(within(dialog).getByRole('button', { name: /佐藤 三郎/ })).toBeInTheDocument()
-    expect(w.count(PEOPLE)).toBe(2)
-    // 窓は開いたまま。押したボタンが消えたので、フォーカスは窓の見出しへ移る。
+    await waitFor(() => expect(w.count(PEOPLE)).toBe(2))
+    // 窓は開いたまま。フォーカスは、押したボタンに残る（Q-1080）。
     expect(screen.getByRole('dialog', { name: 'DM を始める' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('heading', { name: 'DM を始める' })).toHaveFocus()
+    expect(gone).toHaveFocus()
     // DM は開いていない。
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
@@ -856,7 +857,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'メッセージ' })).toHaveFocus())
   })
 
-  it('C5 相手が、もういない → 札の中に理由（赤い文）。札は開いたまま、DM は開かない', async () => {
+  it('C5 相手が、もういない → 上の枠に理由。札は開いたまま、DM は開かない', async () => {
     const user = userEvent.setup()
     const w = worldWithMessages()
     w.on('POST /api/workspaces/3/dms', () => json(409, { code: 'target_not_member', message: TARGET_GONE }))
@@ -865,12 +866,12 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
 
     await user.click(within(card).getByRole('button', { name: 'メッセージを送る' }))
 
-    expect(await within(card).findByText(`鈴木 次郎（@jiro）さんとの DM を始められませんでした。${TARGET_GONE}`)).toBeInTheDocument()
+    expect(await screen.findByText(`鈴木 次郎（@jiro）さんとの DM を始められませんでした。${TARGET_GONE}`)).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'メッセージを送る' })).toBeInTheDocument()
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
   })
 
-  it('C5 そのほかの失敗（届かない）→ 札の中に赤い文（文面は設計書で決まっていない）。もう一度押せる', async () => {
+  it('C5 そのほかの失敗（届かない）→ 上の枠に赤い文。札は開いたまま。もう一度押せる', async () => {
     const user = userEvent.setup()
     const w = worldWithMessages()
     let n = 0
@@ -883,7 +884,7 @@ describe('札（メンバーの名前を押したとき。S-05・Q-126）', () =
 
     await user.click(within(card).getByRole('button', { name: 'メッセージを送る' }))
 
-    expect(await within(card).findByRole('alert')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(isInert(within(card).getByRole('button', { name: 'メッセージを送る' }))).toBe(false)
 
     await user.click(within(card).getByRole('button', { name: 'メッセージを送る' }))

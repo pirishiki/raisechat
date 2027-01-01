@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { isAbortError, type ApiError, type ApiResult } from '../api/client.ts'
 import type { Message, MessagePage, MessageRange } from '../api/messages.ts'
+import { useReadOperation, type ReadOperation } from '../awayNotice/useReadOperation.ts'
 import { applyKnownChanges, type KnownChanges } from '../lib/messageChanges.ts'
 import { loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
@@ -358,6 +359,8 @@ export function useMiddleLoads({
   mergeKnown,
   noteSeen,
   parentId,
+  place,
+  failureKey,
   userId,
   syncedSeqRef,
   changeCursorRef,
@@ -386,6 +389,9 @@ export function useMiddleLoads({
   mergeKnown: (current: Message[], incoming: Message[]) => Message[]
   noteSeen: (which: 'after' | 'changes' | 'both', lastSeq: number | null) => void
   parentId: number | null
+  // 失敗の文の「どこの」（#〇〇・〇〇さんとの DM）と、置き場の鍵の終わり（会話と、スレッドの親。2 つの列の文を混ぜない）。
+  place: string
+  failureKey: string
   userId: number
   syncedSeqRef: { current: number }
   changeCursorRef: { current: number | null }
@@ -410,6 +416,8 @@ export function useMiddleLoads({
   mayTakeFocus: () => boolean
   focusListOrNext: () => void
 }) {
+  // 読めなかったことは、上の知らせの枠に出す（一覧の中に文を足すと、読んでいる所とボタンが動く。L-203 の K24・Q-1036）。
+  const beginRead = useReadOperation()
   const loadOlder = useCallback(async () => {
     const current = stateRef.current
     // 最新を読み直している間は、始めない（返事が最新の一覧に混ざって、間が空くため。F-19）。
@@ -422,6 +430,8 @@ export function useMiddleLoads({
       return
     }
     const gen = flags.beginPage('older')
+    const op = beginRead(`older:${failureKey}`)
+    const failed = (error: ApiError | null) => op.fail({ place: `${place} の`, head: '古いメッセージを読み込めませんでした。' }, error)
     const signal = abortRef.current?.signal
     try {
       // どこより古い分を読むか。ふつうは出ている一番古い行より前。
@@ -438,6 +448,7 @@ export function useMiddleLoads({
         return
       }
       if (result.ok) {
+        op.ok()
         // 古い分は上に足される。会話の枠は column-reverse（起点が一番下）なので、見ている所は動かない（K0）。
         const { messages, hasOlder, parent } = result.data
         if (parent !== undefined) {
@@ -445,17 +456,21 @@ export function useMiddleLoads({
         }
         flags.endPage('older', gen, 'idle', { messages: (prev) => mergeKnown(prev, messages), hasOlder })
       } else {
-        // 読めなかった。出ている分は消さず、上に「もう一度試す」を出す。
+        // 読めなかった。出ている分は消さず、ボタンを「もう一度試す」にする。
         flags.endPage('older', gen, 'error')
+        failed(result.error)
       }
     } catch (err) {
       if (err instanceof FlagsMisuseError) {
         throw err
       }
       // 画面が消えてやめたときは、見た目を変えない。待つ間に最新を読み直していたら、endPage が何もしない。
+      if (!isAbortError(err) && flags.generation === gen) {
+        failed(null)
+      }
       flags.endPage('older', gen, isAbortError(err) ? null : 'error')
     }
-  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown, syncedSeqRef])
+  }, [stateRef, flags, abortRef, loadPage, takeParent, mergeKnown, syncedSeqRef, beginRead, failureKey, place])
 
   // 読み足し・最新の読み直しが、通信ではなく、会話が読めなくなった理由で断られた。
   // 開いている会話のほかの読み込みと同じ出し方にする（F-11「読み込めなかったとき」。F-19）。
@@ -484,6 +499,8 @@ export function useMiddleLoads({
       return
     }
     const gen = flags.beginPage('newer')
+    const op = beginRead(`newer:${failureKey}`)
+    const failed = (error: ApiError | null) => op.fail({ place: `${place} の`, head: '新しいメッセージを読み込めませんでした。' }, error)
     const signal = abortRef.current?.signal
     // 読み込みが実際に始まった時だけ、押した頼みを立てる（待ちを解き、見ている物を覚え直す）。
     const newerPress = newerPressRef.current
@@ -515,9 +532,11 @@ export function useMiddleLoads({
           flags.endPage('newer', gen, null)
         } else {
           flags.endPage('newer', gen, 'error')
+          failed(result.error)
         }
         return
       }
+      op.ok()
       const { messages, hasNewer, parent, lastSeq } = result.data
       // 押す前からの慣性だけが続いている：押した操作の結果なので、待ちを解いて入れる（Q-471）。
       newerPress.beforeInsert()
@@ -546,6 +565,9 @@ export function useMiddleLoads({
       if (err instanceof FlagsMisuseError) {
         throw err
       }
+      if (!isAbortError(err) && flags.generation === gen) {
+        failed(null)
+      }
       flags.endPage('newer', gen, isAbortError(err) ? null : 'error')
     } finally {
       // どの出口（入れた・捨てた・失敗・世代が進んだ・画面が消えた）でも、自分の世代の頼みを消す（N26）。
@@ -567,6 +589,9 @@ export function useMiddleLoads({
     noteSeen,
     settleJump,
     refreshNew,
+    beginRead,
+    failureKey,
+    place,
   ])
 
   // ---- 最新のメッセージへ（途中を出している間。F-19「最新のメッセージへ」・Q-240） ----
@@ -583,6 +608,9 @@ export function useMiddleLoads({
   const pressedRef = useRef(false)
   // 押したあとの、最初の読みか（「頼んだときのフォーカス」を覚えるのは、そのときだけ）。
   const pressStartRef = useRef(false)
+  // 今の頼みの、失敗の知らせ（押した・送った 1 回ごとに 1 つ）。told：もう出した。
+  // 送ったあとの聞き直しは何度も続くので、同じ頼みの失敗は 1 回だけ出す（出したり消したりしない・閉じた文を戻さない）。
+  const latestOpRef = useRef<{ op: ReadOperation; told: boolean } | null>(null)
   // 最新を 1 回読む。いつ読むか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-658）。
   const readLatest = async (signal: AbortSignal): Promise<ReadOutcome> => {
     if (!flags.middle) {
@@ -597,12 +625,20 @@ export function useMiddleLoads({
     const start = pressStartRef.current
     pressStartRef.current = false
     flags.setLatest('loading')
+    if (start || latestOpRef.current === null) {
+      latestOpRef.current = { op: beginRead(`latest:${failureKey}`), told: false }
+    }
+    const asked = latestOpRef.current
     // これより前に頼んだ読み足し・古い分の返事は、もう使わない（番号で捨てる）。待っている印も下ろし、
     // 読めたらすぐ読みにいけるようにする（捨てる返事が遅いと、押しても何もしない、が長く続くため）。
     // 読み直しの最中は、古い分・読み足しは始まらない（上の latestLoading）。
     flags.newGeneration(pressedRef.current && !start)
-    const fail = (retryable: boolean): ReadOutcome => {
+    const fail = (retryable: boolean, error: ApiError | null): ReadOutcome => {
       flags.setLatest('error')
+      if (!asked.told) {
+        asked.told = true
+        asked.op.fail({ place: `${place} の`, head: '最新のメッセージを読み込めませんでした。' }, error)
+      }
       // 待つ間に捨てた読み足し・古い分のボタンを、押せる見た目に戻す。
       flags.releasePageButtons()
       pressedRef.current = false
@@ -621,8 +657,15 @@ export function useMiddleLoads({
           // 印と見た目は、画面が替わったあとで戻す（下の「出す一覧がなくなった」）。
           return 'stop'
         }
-        return fail(result.error.kind === 'network' || result.error.status >= 500)
+        return fail(result.error.kind === 'network' || result.error.status >= 500, result.error)
       }
+      asked.op.ok()
+      // 自分で読み直して読めた時は、同じ頼みの失敗がもう出ている。ok は前の頼みの分しか消さないので、自分の分はここで消す。
+      asked.op.revise(null)
+      latestOpRef.current = null
+      // 読み足しに失敗した文も、一覧ごと置きかわったので、もう当てはまらない。
+      beginRead(`older:${failureKey}`)
+      beginRead(`newer:${failureKey}`)
       const { messages, hasOlder, lastChange, parent, lastSeq, readSeq } = result.data
       const pressed = pressedRef.current
       pressedRef.current = false
@@ -675,7 +718,7 @@ export function useMiddleLoads({
       if (signal.aborted || isAbortError(err)) {
         return 'stop'
       }
-      return fail(true)
+      return fail(true, null)
     }
   }
   const latestReader = useSpreadReader({ part: 'latest', max: PANE_SPREAD_MAX_MS, read: readLatest })
@@ -683,6 +726,10 @@ export function useMiddleLoads({
   const goLatest = useCallback(
     async (focusList: boolean) => {
       if (!focusList) {
+        if (!ownSendPendingRef.current) {
+          // 新しい頼み（前に押して読めなかった分とは別に、失敗を知らせる）。
+          latestOpRef.current = null
+        }
         ownSendPendingRef.current = true
         // 次の読み込みは最新。離れて「戻る」・読み込み直した時も、途中に戻さない（Q-661）。
         flags.endJump()

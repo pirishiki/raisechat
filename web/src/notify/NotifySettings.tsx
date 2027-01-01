@@ -1,5 +1,6 @@
 // S-08 自分の設定の「ブラウザの通知」のまとまり（F-42「許可」「オフにする」。Q-174）。
 import { useEffect, useId, useRef, useState } from 'react'
+import { reasonOnly, useReadOperation } from '../awayNotice/useReadOperation.ts'
 import { SteadyText } from '../components/SteadyText.tsx'
 import { readNotifyState, turnNotifyOn, writeNotifyPref, type NotifyState } from './browserNotify.ts'
 
@@ -13,23 +14,22 @@ const stateText: Record<NotifyState, string> = {
 }
 
 const dismissedText = '許可されませんでした。もう一度押すと、もう一度聞きます。'
-const unsavedText = 'この設定を覚えられませんでした。ブラウザの設定で、このサイトのデータの保存を許可してください。'
+// 覚えられなかった時は、上の知らせの枠に出す（状態の文に足さない。L-203 の K24・残22）。
+const UNSAVED = ['ブラウザの通知の設定を覚えられませんでした。', reasonOnly('ブラウザの設定で、このサイトのデータの保存を許可してください。')] as const
 
 // 一言は、押せる状態の時だけ足す（止められている時に「もう一度押すと」と書かない）。
 const textOf = (state: NotifyState, note: string | null) => (note === null || (state !== 'on' && state !== 'off') ? stateText[state] : `${stateText[state]} ${note}`)
 // この画面で出うる文の全部（一言は、オフ・オンのどちらにも足されることがある）。
-const ALL_TEXTS = [
-  ...Object.values(stateText),
-  ...(['off', 'on'] as const).flatMap((state) => [dismissedText, unsavedText].map((note) => textOf(state, note))),
-]
+const ALL_TEXTS = [...Object.values(stateText), ...(['off', 'on'] as const).map((state) => textOf(state, dismissedText))]
 
 export function NotifySettings({ userId }: { userId: number }) {
   const [state, setState] = useState<NotifyState>(() => readNotifyState(userId))
-  // 状態の文に足す一言（聞く窓を閉じた・覚えられなかった）。
+  // 状態の文に足す一言（聞く窓を閉じた）。
   const [note, setNote] = useState<string | null>(null)
   // 許可を聞いている間（2 回押しで、2 回聞かない）。
   const askingRef = useRef(false)
   const statusId = useId()
+  const beginRead = useReadOperation()
 
   // この画面を開いたとき・タブに戻ったとき・ほかのタブで変えたときに、今の状態を読み直す
   // （ブラウザの設定で変えて戻ってきたとき、古い文のままにしない）。
@@ -61,9 +61,15 @@ export function NotifySettings({ userId }: { userId: number }) {
     }
     askingRef.current = true
     setNote(null)
+    const op = beginRead('notify-pref')
     try {
       const result = await turnNotifyOn(userId)
-      setNote(result === 'dismissed' ? dismissedText : result === 'unsaved' ? unsavedText : null)
+      setNote(result === 'dismissed' ? dismissedText : null)
+      if (result === 'unsaved') {
+        op.fail(...UNSAVED)
+      } else {
+        op.ok()
+      }
       setState(readNotifyState(userId))
     } finally {
       askingRef.current = false
@@ -71,7 +77,13 @@ export function NotifySettings({ userId }: { userId: number }) {
   }
 
   function handleOff() {
-    setNote(writeNotifyPref(userId, false) ? null : unsavedText)
+    setNote(null)
+    const op = beginRead('notify-pref')
+    if (writeNotifyPref(userId, false)) {
+      op.ok()
+    } else {
+      op.fail(...UNSAVED)
+    }
     setState(readNotifyState(userId))
   }
 

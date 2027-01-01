@@ -78,8 +78,8 @@ describe('C 続き', () => {
   it.each([
     ['届かない', down, S.MORE_FAILED],
     ['サーバーの中の失敗（500）', server500, S.MORE_FAILED],
-    ['打ち切り（search_timeout）', timeout503, S.TIMEOUT],
-  ])('S06-C3 失敗（%s）：ボタンの上に文を出し、ボタンの名前は「もう一度試す」（フォーカスはボタン）。自分では聞き直さない。押すと続きを読む', async (_name, handler, text) => {
+    ['打ち切り（search_timeout）', timeout503, S.TIMEOUT_SHOWN],
+  ])('S06-C3 失敗（%s）：上の枠に文を出し、ボタンの名前は「もう一度試す」（フォーカスはボタン）。自分では聞き直さない。押すと続きを読む', async (_name, handler, text) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const w = makeSearchWorld()
@@ -90,8 +90,8 @@ describe('C 続き', () => {
     await user.click(moreButton())
     const message = await screen.findByText(text)
     const retry = screen.getByRole('button', { name: S.RETRY })
-    // 文はボタンの上。フォーカスはボタンに残る。
-    expect(message.compareDocumentPosition(retry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // フォーカスはボタンに残る。
+    expect(message.closest('.away-notices')).not.toBeNull()
     expect(retry).toHaveFocus()
     // 出ている 20 件はそのまま。
     expect(cards()).toHaveLength(20)

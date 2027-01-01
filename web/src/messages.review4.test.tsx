@@ -208,7 +208,7 @@ describe('押したボタンが消える・押せなくなるとき、フォー�
     const button = await screen.findByRole('button', { name: 'さらに古いメッセージを読み込む' })
     await user.click(button)
 
-    await screen.findByText('古いメッセージを読み込めませんでした。')
+    await screen.findByText(/古いメッセージを読み込めませんでした。/)
     expect(button).toHaveTextContent('もう一度試す')
     expect(button).toHaveFocus()
   })

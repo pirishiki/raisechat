@@ -60,8 +60,9 @@ type Spot = {
 type How = (x: Spot) => Promise<void>
 // 「場所に残る」マス。
 const STAYS = 'stays'
-// 失敗を、いつも上の枠に出す場所（リアクションは L-203 の K23、抜けるは Q-1036）。画面の中には出さないので、場所がなくなっても枠のまま。
-const FRAME_IDS = ['L6', 'L8']
+// 失敗を、窓の下の置き場に出す場所（招待・DM・削除の窓。L-203 の K25）。ほかは、画面の中には出さず、いつも上の枠（K24・Q-1036）なので、場所がなくなっても枠のまま。
+const DIALOG_IDS = ['L5', 'L7', 'L13']
+const inFrame = (id: string) => !DIALOG_IDS.includes(id)
 const op = (name: string, place: string, text: string) => async (): Promise<Spot> => {
   const r = await opOf(name).make()
   connect()
@@ -117,7 +118,7 @@ async function avatarSpot(): Promise<Spot> {
 type Row = [id: string, name: string, make: () => Promise<Spot>, how: Partial<Record<'H1' | 'H2' | 'H3' | 'H4', [How, (typeof STAYS)?, (() => Promise<Spot>)?]>>]
 const HOW_NAME = { H1: '人が離れる', H2: '列が隠れる', H3: 'アプリが画面・窓を替える', H4: '相手の行だけが消える' }
 const PLACES: Row[] = [
-  ['L1', 'チャンネルの削除', op('チャンネルの削除', '', '#random を削除できませんでした。'), {
+  ['L1', 'チャンネルの削除', op('チャンネルの削除', '『開発チーム』の ', '#random を削除できませんでした。'), {
     H1: [away()], H3: [lose],
     H4: [async ({ s }) => {
       s.mw.w.channels = s.mw.w.channels.filter((c) => c.id !== 8)
@@ -184,7 +185,6 @@ const PLACES: Row[] = [
     H1: [away()], H2: [narrow, undefined, withThread('チャンネルから抜ける', '', '#random から抜けられませんでした。')], H3: [gone8],
   }],
   ['L9', 'ログアウト', logoutSpot, {
-    // 「ログアウト」のある画面へ移ると、そこの「ログアウト」の上に出る（同じ鍵の場所。T9）。ない画面へ移ると枠。
     H1: [away('/w/3/settings')], H2: [narrow],
     H3: [async ({ s }) => { act(() => s.mw.kickAndNotify(3)); await screen.findByRole('heading', { name: /退出になりました/ }) }],
   }],
@@ -210,7 +210,7 @@ const PLACES: Row[] = [
   }],
   ['L14', '招待から参加', op('招待から参加', '', '『開発チーム』に参加できませんでした。'), { H1: [away()] }],
   ['L15', 'チャンネルを作る', async () => {
-    const x = await op('チャンネルを作る', '', '#planning を作れませんでした。')()
+    const x = await op('チャンネルを作る', '『開発チーム』に ', '#planning を作れませんでした。')()
     return { ...x, text: `${x.text} 入力は、作る画面を開くと残っています。` }
   }, { H1: [away()] }],
   ['L16', 'ワークスペースを作る', op('ワークスペースを作る', '', '『テスト工房』を作れませんでした。'), {
@@ -232,47 +232,47 @@ describe('表 2：文が出ている場所がなくなる', () => {
       const cell = hows[h]
       if (cell === undefined) continue
       const [how, stays, special] = cell
-      it(`${name}：${HOW_NAME[h]} → ${FRAME_IDS.includes(id) ? '枠のまま' : stays === undefined ? '枠に移る' : '場所に残る'} /${id}/${h}`, async () => {
+      it(`${name}：${HOW_NAME[h]} → ${inFrame(id) ? '枠のまま' : stays === undefined ? '枠に移る' : '場所に残る'} /${id}/${h}`, async () => {
         const x = await (special ?? make)()
         await x.fail()
-        await (FRAME_IDS.includes(id) ? shows([], [x.place + x.text]) : shows([x.text], []))
+        await (inFrame(id) ? shows([], [x.place + x.text]) : shows([x.text], []))
         await how(x)
         await wait()
-        if (stays === undefined) await shows([], [x.place + x.text])
+        if (stays === undefined || inFrame(id)) await shows([], [x.place + x.text])
         else await shows([x.text], [])
       }, 20000)
     }
 
-  it('参加する：本流の列が隠れても、スレッドの列の「参加する」が見えていれば、そこに出る（枠には出さない。T9） /L12/H2', async () => {
+  it('参加する：「参加する」が 2 つの列に見えていても、枠に 1 つだけ。本流の列が隠れても、そのまま（T9・L-203 の K24） /L12/H2', async () => {
     const s = open({ pathname: '/w/3/c/10', search: '?thread=2' }, { prepare: (mw) => { mw.w.msgs[10] = [{ ...(mw.w.msgs[8] ?? [])[1], id: 2, seq: 2 } as never] } })
     await waitFor(() => expect(screen.getAllByRole('button', { name: '参加する' })).toHaveLength(2))
     s.on('POST /api/workspaces/3/conversations/10/join', () => failWith(REASON_A))
     await s.user.click(screen.getAllByRole('button', { name: '参加する' })[0] as HTMLElement)
     const text = `#lounge に入れませんでした。${REASON_A}`
-    await shows([text, text], [])
+    await shows([], [text])
     await s.vp.setNarrow(true)
-    await shows([text], [])
+    await shows([], [text])
     await s.vp.setNarrow(false)
-    await shows([text, text], [])
+    await shows([], [text])
   }, 20000)
   it('招待から参加：もう一度押したら、リンクが使えなくなっていた → 枠に、今の理由だけ /L14/H3', async () => {
     const r = await opOf('招待から参加').make()
     r.s.on(r.key, () => failWith(REASON_A))
     await r.start()
-    await shows([`『開発チーム』に参加できませんでした。${REASON_A}`], [])
+    await shows([], [`『開発チーム』に参加できませんでした。${REASON_A}`])
     r.s.on(r.key, () => json(404, { code: 'invite_unusable', message: 'このリンクは使えません。' }))
     await r.start()
     await waitFor(() => expect(screen.queryByRole('button', { name: '参加する' })).toBeNull())
     await expectTexts(['『開発チーム』に参加できませんでした。このリンクは使えません。'])
   }, 20000)
-  it('チャンネルを作る：オーナーでなくなった → 枠に移る。作る画面を開けないので、続きは付けない（T18） /L15/H3', async () => {
-    const x = await op('チャンネルを作る', '', '#planning を作れませんでした。')()
+  it('チャンネルを作る：オーナーでなくなった → 枠のまま。作る画面を開けないので、続きは付けない（T18） /L15/H3', async () => {
+    const x = await op('チャンネルを作る', '『開発チーム』に ', '#planning を作れませんでした。')()
     await x.fail()
-    await shows([`${x.text} 入力は、作る画面を開くと残っています。`], [])
+    await shows([], [`${x.place}${x.text} 入力は、作る画面を開くと残っています。`])
     await loseOwner(x.s)
     // 左の一覧が「オーナーでない」と分かるまでは、読み直しを待つ。
     await returnToTab()
-    await shows([], [x.text])
+    await shows([], [x.place + x.text])
   }, 20000)
 })
 
@@ -314,7 +314,7 @@ const TWOS: Record<string, [string, () => Promise<Two>]> = {
     return {
       s, key: { X: 'POST /api/workspaces/3/conversations/8/delete', Y: 'POST /api/workspaces/3/conversations/9/delete' },
       ask: (w) => askRow(s, sel[w], '削除', '削除する'), peek: () => peekRow(s, sel.Y, '削除', 'やめる'),
-      text: { X: '#random を削除できませんでした。', Y: '#dev を削除できませんでした。' }, place: { X: '', Y: '' }, ok: noContent,
+      text: { X: '#random を削除できませんでした。', Y: '#dev を削除できませんでした。' }, place: { X: '『開発チーム』の ', Y: '『開発チーム』の ' }, ok: noContent,
     }
   }],
   L2: ['リンクを無効に', async () => {
@@ -406,8 +406,8 @@ describe('表 3：2 つの相手を続けて頼む', () => {
       const cell = (o: string, label: string, body: (t: Two) => Promise<void>) => it(`${name}：${label} /${o}/${r} (${id})`, async () => body(await make()), 25000)
       const X = (t: Two) => t.text.X + x1
       const Y = (t: Two) => t.text.Y + y1
-      // 場所に出る文（texts）が、画面の中にあるか。リアクションだけは、いつも枠（L-203 の K23）。
-      const at = (t: Two, texts: string[]) => (FRAME_IDS.includes(id) ? shows([], texts.map((m) => t.place.X + m)) : shows(texts, []))
+      // 出る文（texts）が、決まりの場所にあるか（窓の中の操作だけ、窓の下の置き場。ほかは枠）。
+      const at = (t: Two, texts: string[]) => (inFrame(id) ? shows([], texts.map((m) => t.place.X + m)) : shows(texts, []))
       cell('O1', 'X 失敗 → Y 失敗：X・Y の順に 2 つ', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await (await send(t, 'Y'))(ng(y1))
@@ -438,7 +438,7 @@ describe('表 3：2 つの相手を続けて頼む', () => {
         cell('O5', 'X 失敗 → Y の確かめを開いて「やめる」：X が残る', async (t) => {
           await (await send(t, 'X'))(ng(x1))
           await t.peek?.()
-          await shows([X(t)], [])
+          await at(t, [X(t)])
         })
       cell('O6', 'X 失敗 → Y を頼む（返事の前）：X が残る', async (t) => {
         await (await send(t, 'X'))(ng(x1))
@@ -463,7 +463,7 @@ describe('表 3：2 つの相手を続けて頼む', () => {
       })
     }
 
-  it('退出させるに失敗 → 別の人に譲れて、画面が替わる：X は枠に移る /O9/R2 (L3)', async () => {
+  it('退出させるに失敗 → 別の人に譲れて、画面が替わる：X は枠に残る /O9/R2 (L3)', async () => {
     const t = await (TWOS.L3 as [string, () => Promise<Two>])[1]()
     await (await send(t, 'X'))(ng(x1))
     t.s.on('POST /api/workspaces/3/owner', () => { t.s.mw.owner = false; return json(200, {}) })
@@ -481,13 +481,13 @@ describe('表 3：2 つの相手を続けて頼む', () => {
     ['L7', 'R2', async (t) => { t.s.mw.kick(3); return json(404, { code: 'kicked', message: 'このワークスペースから退出になりました。' }) }, 'このワークスペースから退出になりました。'],
   ]
   for (const [id, r, res, reason, stays] of O10)
-    it(`${TWOS[id]?.[0]}：X 失敗 → Y の断りで窓・画面が替わる：${stays === true ? '替わらず、場所に 2 つ' : '2 つが枠に出る'} /O10/${r} (${id})`, async () => {
+    it(`${TWOS[id]?.[0]}：X 失敗 → Y の断りで窓・画面が替わる：${stays === true ? '替わらず、枠に 2 つ' : '2 つが枠に出る'} /O10/${r} (${id})`, async () => {
       const t = await (TWOS[id] as [string, () => Promise<Two>])[1]()
       await (await send(t, 'X'))(ng(x1))
       const y = await send(t, 'Y')
       await y(await res(t))
       const both = [t.text.X + x1, t.text.Y + reason]
-      await (stays === true ? shows(both, []) : shows([], [t.place.X + both[0], t.place.Y + both[1]]))
+      await shows([], [t.place.X + both[0], t.place.Y + both[1]])
     }, 25000)
 })
 
@@ -527,10 +527,10 @@ describe('画面での決めごと', () => {
     await rowsOf('li[data-invite-id="1"]')
     s.on('POST /api/workspaces/3/invites', () => failWith(REASON_A))
     await s.user.click(screen.getByRole('button', { name: '新しいリンクを作る' }))
-    const text = `招待リンクを作れませんでした。${REASON_A}`
-    await shows([text], [])
+    const text = `『開発チーム』の招待リンクを作れませんでした。${REASON_A}`
+    await shows([], [text])
     await s.user.click(within(await rowsOf('li[data-invite-id="1"]')).getByRole('button', { name: '無効にする' }))
-    await shows([text], [])
+    await shows([], [text])
   }, 20000)
   it('リアクション：親の並びが本流とスレッドの両方に見えていても、枠に 1 つだけ出し、「閉じる」で消える（T9・M11・L-203 の K23）', async () => {
     const parent = { ...extraMsg(), reactions: [{ emoji: '👍', count: 1, mine: true, users: [{ id: 1, display_name: '山田 太郎' }] }] } as never
@@ -583,7 +583,7 @@ describe('画面での決めごと', () => {
 })
 const extraMsg = () => ({ id: 2, seq: 2, user: { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }, body: '親の文', created_at: new Date(2026, 11, 9).toISOString(), edited_at: null, change_seq: 0, deleted: false, reply_count: 2, last_reply_at: new Date().toISOString() })
 
-// ---- 「閉じる」のあとのフォーカス：FailureList を使う場所ごとに 1 本（決 3・表 6 の F1） ----
+// ---- 「閉じる」のあとのフォーカス：画面・窓の中に出す場所ごとに 1 本（決 3・表 6 の F1）。枠だけに出す操作の分は framePlace.matrix.test.tsx ----
 
 const found = (el: Element | null | undefined): HTMLElement => {
   if (!(el instanceof HTMLElement)) throw new Error('行き先がない')
@@ -594,21 +594,10 @@ const button = (name: string) => () => screen.getByRole('button', { name })
 // id は「ファイル:match の書き方」。下の機械の検査が、ソースの <FailureList・<FailureTray と突き合わせる。
 type CloseRow = [site: string, name: string, make: () => Promise<Spot>, to: () => HTMLElement, toName: string]
 const CLOSES: CloseRow[] = [
-  ['channels/ChannelSettings.tsx:{`delete-channel:${workspaceId}:`}', 'チャンネルの削除', op('チャンネルの削除', '', ''), byId('channels-heading'), '「チャンネル」の見出し'],
-  ['channels/ChannelSettings.tsx:{`create-channel:${workspaceId}:`}', 'チャンネルを作る', op('チャンネルを作る', '', ''), button('作る'), '「作る」'],
   ['channels/MembersDialog.tsx:{`invite-channel:${conversationId}:`}', 'チャンネルに招待', op('チャンネルに招待', '', ''), byId('members-dialog-heading'), '窓の見出し'],
-  ['components/LogoutButton.tsx:"logout"', 'ログアウト', logoutSpot, button('ログアウト'), '「ログアウト」'],
-  ['dms/MemberCard.tsx:{`start-dm:${workspaceId}:${person.id}`}', '名前の札', cardSpot, button('メッセージを送る'), '「メッセージを送る」'],
   ['dms/StartDmDialog.tsx:{`start-dm:${workspaceId}:`}', 'DM の窓', op('DM を始める', '', ''), byId('start-dm-heading'), '窓の見出し'],
-  ['members/MemberSection.tsx:{[`kick:${workspaceId}:`, `transfer:${workspaceId}:`]}', '退出させる', op('退出させる', '', ''), byId('members-heading'), '「メンバー」の見出し'],
   ['messages/MessagePane.tsx:{`delete:${conversationId}:${deleteTarget}`}', 'メッセージの削除', op('メッセージの削除', '', ''), () => within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }), '窓の「削除する」'],
-  ['messages/MessagePane.tsx:{`join-channel:${conversationId}`}', 'チャンネルに入る', op('チャンネルに入る', '', ''), button('参加する'), '「参加する」'],
-  ['pages/InvitePage.tsx:{`join:${token}`}', '招待から参加', op('招待から参加', '', ''), button('参加する'), '「参加する」'],
-  ['pages/MePage.tsx:"leave-workspace:"', 'ワークスペースをやめる', op('ワークスペースをやめる', '', ''), () => screen.getByRole('heading', { name: 'ワークスペースをやめる' }), '「ワークスペースをやめる」の見出し'],
-  ['pages/NewWorkspacePage.tsx:"create-workspace:"', 'ワークスペースを作る', op('ワークスペースを作る', '', ''), button('作る'), '「作る」'],
   ['pages/ProfileSection.tsx:{AVATAR_FAILURE_KEYS}', 'プロフィール画像', avatarSpot, button('画像を選ぶ'), '「画像を選ぶ」'],
-  ['pages/WorkspaceSettingsPage.tsx:{`invite-revoke:${workspaceId}:`}', 'リンクを無効に', op('招待リンクを無効にする', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
-  ['pages/WorkspaceSettingsPage.tsx:{`invite-create:${workspaceId}`}', 'リンクを作る', op('招待リンクを作る', '', ''), byId('invite-heading'), '「招待リンク」の見出し'],
 ]
 
 describe('「閉じる」のあとのフォーカスは、決まりの行き先（body に落ちない）', () => {

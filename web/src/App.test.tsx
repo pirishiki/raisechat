@@ -166,13 +166,12 @@ describe('新規登録（S-01・F-01）', () => {
     await user.click(screen.getByRole('button', { name: 'パスワードを表示する' }))
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
-    expect(await screen.findByText('パスワードの理由')).toBeInTheDocument()
+    expect(await screen.findByText('登録できませんでした。パスワードの理由')).toBeInTheDocument()
     expect(typeWhenSent).toBe('password')
     const password = screen.getByLabelText('パスワード')
     expect(password).toHaveValue('')
     expect(password).toHaveAttribute('type', 'password')
     expect(password).toHaveAttribute('aria-invalid', 'true')
-    expect(password).toHaveAccessibleDescription(/パスワードの理由/)
     expect(password).toHaveFocus()
     expect(screen.getByRole('button', { name: 'パスワードを表示する' })).toBeInTheDocument()
   })
@@ -211,15 +210,15 @@ describe('新規登録（S-01・F-01）', () => {
     await fillSignup(user, 'a', 'なまえ', 'short')
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
-    expect(await screen.findByText('ID の理由')).toBeInTheDocument()
-    expect(screen.getByText('表示名の理由')).toBeInTheDocument()
-    expect(screen.getByText('パスワードの理由')).toBeInTheDocument()
+    // 理由は全部、上の枠の 1 つの文に入る（欄の下には足さない。Q-1051・Q-1062）。
+    const alert = await screen.findByRole('alert')
+    for (const reason of ['ID の理由', '表示名の理由', 'パスワードの理由']) {
+      expect(alert).toHaveTextContent(reason)
+    }
 
     const id = screen.getByLabelText('ユーザー ID')
     expect(id).toHaveValue('a')
     expect(id).toHaveAttribute('aria-invalid', 'true')
-    // 理由が、その入力の説明として読み上げられる。
-    expect(id).toHaveAccessibleDescription(/ID の理由/)
     expect(screen.getByLabelText('表示名')).toHaveValue('なまえ')
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
     // 最初に間違っている入力に移る。
@@ -239,7 +238,7 @@ describe('新規登録（S-01・F-01）', () => {
     await fillSignup(user, 'taro', 'なまえ', 'nagai-aikotoba-1')
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
-    expect(await screen.findByText('この ID はもう使われています。')).toBeInTheDocument()
+    expect(await screen.findByText('登録できませんでした。この ID はもう使われています。')).toBeInTheDocument()
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     expect(screen.getByLabelText('表示名')).toHaveAttribute('aria-invalid', 'false')
   })
@@ -261,7 +260,7 @@ describe('新規登録（S-01・F-01）', () => {
 
     await fillSignup(user, 'taro', 'なまえ', 'short')
     await user.click(screen.getByRole('button', { name: '登録する' }))
-    expect(await screen.findByText('パスワードの理由')).toBeInTheDocument()
+    expect(await screen.findByText('登録できませんでした。パスワードの理由')).toBeInTheDocument()
 
     await user.type(screen.getByLabelText('パスワード'), 'nagai-aikotoba-1')
     await user.click(screen.getByRole('button', { name: '登録する' }))
@@ -276,14 +275,14 @@ describe('新規登録（S-01・F-01）', () => {
     await fillSignup(user, 'taro', 'なまえ', 'nagai-aikotoba-1')
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(await screen.findByRole('alert')).toHaveTextContent('登録できませんでした。通信を確かめて、もう一度試してください。')
     expect(screen.getByLabelText('ユーザー ID')).toHaveValue('taro')
     expect(screen.getByLabelText('表示名')).toHaveValue('なまえ')
     expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
     expect(screen.getByRole('button', { name: '登録する' })).toBeEnabled()
   })
 
-  it('サーバーの中の失敗（500）のときは、その文を出し、入力を残す', async () => {
+  it('サーバーの中の失敗（500）のときは、枠に「登録できませんでした。少ししてから…」と出し、入力を残す', async () => {
     const user = userEvent.setup()
     stubServer({ 'GET /api/me': notLoggedIn, 'POST /api/signup': () => json(500, { code: 'internal', message: 'サーバーでエラーが起きました。' }) })
     renderApp('/signup')
@@ -291,7 +290,7 @@ describe('新規登録（S-01・F-01）', () => {
     await fillSignup(user, 'taro', 'なまえ', 'nagai-aikotoba-1')
     await user.click(screen.getByRole('button', { name: '登録する' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('サーバーでエラーが起きました。')
+    expect(await screen.findByRole('alert')).toHaveTextContent('登録できませんでした。少ししてから、もう一度試してください。')
     expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
   })
 
@@ -374,7 +373,7 @@ describe('ログイン（S-02・F-02）', () => {
 
     // 送れなかったときは、入力は残る。見せ方は、送る前に隠した状態に戻っている。
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(await screen.findByRole('alert')).toHaveTextContent('ログインできませんでした。通信を確かめて、もう一度試してください。')
     expect(password).toHaveValue('nagai-aikotoba-1')
     expect(password).toHaveAttribute('type', 'password')
 
@@ -439,7 +438,7 @@ describe('ログイン（S-02・F-02）', () => {
     await fillLogin(user, 'taro', 'nagai-aikotoba-1')
     await user.click(screen.getByRole('button', { name: 'ログイン' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('送れませんでした')
+    expect(await screen.findByRole('alert')).toHaveTextContent('ログインできませんでした。通信を確かめて、もう一度試してください。')
     expect(screen.getByLabelText('パスワード')).toHaveValue('nagai-aikotoba-1')
     expect(screen.getByRole('button', { name: 'ログイン' })).toBeEnabled()
   })

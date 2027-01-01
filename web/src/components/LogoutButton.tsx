@@ -4,14 +4,12 @@ import { ConfirmBox } from './ConfirmBox.tsx'
 import { useAuth } from '../auth/context.ts'
 import { DRAFTS_CHANGED_EVENT, hasUnsentMessages } from '../lib/messageDrafts.ts'
 import { announceLogout, forgetUserInTab } from '../lib/tabMemory.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { SteadyText } from './SteadyText.tsx'
 
-// 「ログアウト」のボタン（F-02）。失敗したときの文も、このボタンのそばに出す。
+// 「ログアウト」のボタン（F-02）。失敗したときの文は、上の知らせの枠に出す（L-203・Q-1036）。
 // 送れていないメッセージがあるときは、送る前に確かめる（Q-68。見た目は画面設計書「ログアウトの確かめ」）。
-// visible は、このボタンのある列が見えているか（隠れている間の失敗は、枠に出す）。
-export function LogoutButton({ visible = true }: { visible?: boolean }) {
+export function LogoutButton() {
   const { state, setLoggedOut, setLoggingOut } = useAuth()
   const [submitting, setSubmitting] = useState(false)
   // 確かめの枠を出しているか。
@@ -22,7 +20,7 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
   const logoutButtonRef = useRef<HTMLButtonElement>(null)
   // 確かめを閉じたあと、フォーカスを「ログアウト」へ戻すかどうか（閉じた結果が画面に出てから移す）。
   const returnFocusRef = useRef(false)
-  // 失敗の出し先（失敗ならログインしたままなので、離れていたら、移った先の画面の共通の枠に出る。画面設計書 4.8）。
+  // 失敗の出し先（失敗ならログインしたままなので、移った先の画面でも枠に出る。画面設計書 4.8）。
   const beginAway = useAwayOperation()
 
   // 開いたときの問いの文へのフォーカスは、ConfirmBox が移す。
@@ -58,7 +56,7 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
   }, [confirming, state])
 
   // 確かめを閉じる（キャンセル・Esc・画面ごと移った）。
-  // 送っている間のキャンセル・Esc は、ConfirmBox が止める（押したボタンが消えて、フォーカスの行き場がなくなる。結果もそこに出す）。
+  // 送っている間のキャンセル・Esc は、ConfirmBox が止める（押したボタンが消えて、フォーカスの行き場がなくなる）。
   // フォーカスを「ログアウト」へ戻すのは、ConfirmBox の returnFocus。
   function closeConfirm() {
     setConfirming(false)
@@ -131,12 +129,8 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
     }
   }
 
-  // 確かめを出している間は、確かめの中に出す（押したボタンのそば）。
-  const failures = <FailureList match="logout" visible={visible} focusAfter={() => logoutButtonRef.current?.focus()} />
-
   return (
     <>
-      {!confirming && failures}
       {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
           フォーカスが、ボタンから外れてどこにもなくなる）。押されても、handlePress の入り口で止める。 */}
       <button
@@ -163,9 +157,7 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
           returnFocus={() => logoutButtonRef.current}
           // 同じ画面のまま移って閉じ、行き場がなくなったら「ログアウト」へ（開いたボタン。Q-335）。
           onMoveFocusLost={() => logoutButtonRef.current?.focus()}
-        >
-          {failures}
-        </ConfirmBox>
+        />
     </>
   )
 }

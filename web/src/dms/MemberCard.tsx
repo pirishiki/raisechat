@@ -9,7 +9,6 @@ import { Avatar } from '../components/Avatar.tsx'
 import { usePerson } from '../lib/roster.tsx'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { SteadyText } from '../components/SteadyText.tsx'
 
@@ -32,7 +31,6 @@ export function MemberCard({
   onMoved,
   onStarted,
   onWorkspaceStale,
-  visible,
 }: {
   workspaceId: number
   selfId: number
@@ -48,8 +46,6 @@ export function MemberCard({
   onStarted: (conversationId: number, person: CardPerson) => void
   // 自分がワークスペースにいないと分かった。呼ぶ側が、ワークスペースを読み直す（退出の画面になる）。
   onWorkspaceStale: () => void
-  // 札のある列が、見えているか（隠れている間の失敗は、枠に出す）。
-  visible: boolean
 }) {
   const self = person.id === selfId
   const [starting, setStarting] = useState(false)
@@ -229,7 +225,6 @@ export function MemberCard({
           {shown.statusText !== '' && <span>{shown.statusText}</span>}
         </p>
       )}
-      <FailureList match={`start-dm:${workspaceId}:${person.id}`} visible={visible} focusAfter={() => (sendRef.current ?? cardRef.current)?.focus({ preventScroll: true })} />
       {!self && (
         // 待っている間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
         <button

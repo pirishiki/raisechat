@@ -2260,22 +2260,20 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   // 頼み直しは、どの操作でも枠の前の文を消す（beginAway の 3 つめの keepOld を渡さない。Q-1082）。
   const OWN_TEXT: Record<string, string> = {
     'messages/MessagePane.tsx:editMessage': '理由は、下書きと一緒に覚える（読み込み直しても、欄と一緒に出る）',
-    'pages/LoginPage.tsx:login': 'できたら画面が替わる',
-    'pages/SignupPage.tsx:signup': '同上',
   }
-  // FailureList を置くファイルの中で、直に描いてよい赤い文（role="alert"）の数。
+  // 失敗を置き場に入れるファイルの中で、直に描いてよい赤い文（role="alert"）の数。
   // どこに文を持っても、描く時はここを通るので、1 つの道だけ書き忘れた形も拾える。
   // 数を変える時は、足した文が「頼みの失敗」でないこと（読み込めない・入力の断り・上の OWN_TEXT）を確かめる。
   const DIRECT_ALERTS: Record<string, number> = {
-    'channels/ChannelSettings.tsx': 2, // 名前・説明の欄の断り
     'channels/MembersDialog.tsx': 1,
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
-    'messages/MessagePane.tsx': 17, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
+    'messages/AttachmentTray.tsx': 1, // 添付の断り（見本の中。K24 の対象外）
+    'messages/MessagePane.tsx': 13, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
-    'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
     'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（相手が 1 つ。結果は lib/profileSave.ts が持つ）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
+    'pages/WorkspacePage.tsx': 5, // 読み込めなかった画面・一覧の理由と、退出の画面
     'pages/WorkspaceSettingsPage.tsx': 1,
   }
 
@@ -2315,6 +2313,20 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
   const FRAME_ONLY: Record<string, string> = {
     react: '行の中に出すと、下の行がずれて、押そうとしていた物が動く（L-203・Q-938）',
     leave: '見出しに出すと、下の会話が下がって、押そうとしていた物が動く（L-203・Q-1036）',
+    // ここから下も同じ理由：画面の中に文を足すと、文より下の行・欄・ボタンが動く（L-203 の K24・Q-1036。docs/matrix-failure-list.md）。
+    'delete-channel': '設定の行が動く',
+    'create-channel': '作る欄とボタンが動く',
+    kick: 'メンバーの行が動く',
+    transfer: 'メンバーの行が動く',
+    'leave-workspace': '自分の設定の行が動く',
+    'invite-revoke': '招待リンクの行が動く',
+    'invite-create': '招待リンクの行が動く',
+    'create-workspace': '作る欄とボタンが動く',
+    logout: 'ボタンが動く',
+    join: '招待の画面の「参加する」が動く',
+    'join-channel': '「参加する」が動く',
+    login: '欄と「ログイン」が動く',
+    signup: '欄と「登録する」が動く',
   }
   // FailureList・FailureTray が描く鍵の頭。
   const drawnKeys = (code: string) =>
@@ -2339,14 +2351,20 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     expect(keys.filter((key) => key === '')).toHaveLength(1)
     expect([...keys.filter((key) => key !== ''), 'kick', 'transfer'].filter((key) => !drawn.has(key) && FRAME_ONLY[key] === undefined)).toEqual([])
     // 枠だけの鍵は、今も頼まれていて、画面の中には描かない（両方に出す形に戻さない）。
-    expect(Object.keys(FRAME_ONLY).filter((key) => !keys.includes(key) || drawn.has(key))).toEqual([])
+    expect(Object.keys(FRAME_ONLY).filter((key) => ![...keys, 'kick', 'transfer'].includes(key) || drawn.has(key))).toEqual([])
   })
 
-  it('FailureList を置くファイルで、直に描く赤い文は、決まった数だけ', () => {
+  it('頼みの失敗を置き場に入れるファイルで、直に描く赤い文は、決まった数だけ', () => {
     const found = Object.fromEntries(
-      files.filter(([, code]) => /<Failure(?:List|Tray)\b/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
+      files.filter(([, code]) => /<Failure(?:List|Tray)\b|\bbegin(?:Away|Read)\(/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
     )
     expect(found, '頼みの失敗なら、awayOp.fail(頭, 断り) で置き場に入れて FailureList で描く').toEqual(DIRECT_ALERTS)
+  })
+
+  it('読む操作（beginRead）は、できた時と失敗した時の両方を知らせる', () => {
+    const reads = files.filter(([, code]) => /\bbeginRead\(/.test(code)).map(([path, code]) => [path, /\bok\(\)/.test(code), /\bfail\(/.test(code)])
+    expect(reads.map(([path]) => path).toSorted()).toEqual(['messages/useMiddleView.ts', 'notify/NotifySettings.tsx', 'pages/WorkspaceSettingsPage.tsx', 'search/SearchPane.tsx'])
+    expect(reads.filter(([, ok, fail]) => !ok || !fail)).toEqual([])
   })
 
   it('置き場の中身をさわる道具は、awayNotice/ の外で使わない', () => {
@@ -2361,10 +2379,10 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     expect(wrong('a.tsx', good + op('kickMember', "awayOp.fail(lead, null)\nawayOp.fail(lead, null)\nsetError('退出させられませんでした。')"))).toEqual(['kickMember：失敗の文を文字のまま state に入れている'])
     expect(wrong('a.tsx', good.replace("'k:1'", "'k:1', '', true"))).toHaveLength(1)
     // 自分の文でよいのは、決まったファイルの操作だけ（同じ操作を、ほかの画面から呼んだら拾う）。
-    const login = op('login', "setError('ログインできませんでした。')")
-    expect([wrong('pages/LoginPage.tsx', login).length, wrong('a.tsx', login).length]).toEqual([0, 2])
+    const edit = op('editMessage', "setError('編集できませんでした。')")
+    expect([wrong('messages/MessagePane.tsx', edit).length, wrong('a.tsx', edit).length]).toEqual([0, 2])
     // 頼み直しで前の文を残す形（keepOld）は、どこでも拾う（Q-1082）。
-    expect(wrong('pages/LoginPage.tsx', login.replace("'k:1'", "'k:1', '', true"))).toEqual(['login：keepOld で前の文を残している'])
+    expect(wrong('messages/MessagePane.tsx', edit.replace("'k:1'", "'k:1', '', true"))).toEqual(['editMessage：keepOld で前の文を残している'])
     expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureList match="k:" focusAfter={f} />')).toBe(2)
     expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
     expect(textStates("setError(actionErrorMessage(e, X))\nsetError('無効にできませんでした。')\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)

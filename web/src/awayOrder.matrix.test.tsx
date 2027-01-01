@@ -61,11 +61,7 @@ describe('同じことを 2 回頼んだ', () => {
           await settleFor(40)
         }
         if (reason === null || (OUT.includes(op.name) && reason.endsWith(DONE))) await expectNoFrame()
-        else if (op.name === 'ログアウト') {
-          // 移った先（会話の画面）にも「ログアウト」があるので、枠ではなく、そのボタンのそばに出る（L-191 の T9）。
-          await waitFor(() => expect([...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent)).toEqual([r.text(reason)]))
-          await expectNoFrame()
-        } else await expectTexts([r.text(reason)])
+        else await expectTexts([r.text(reason)])
       }, 15000)
     }
   })

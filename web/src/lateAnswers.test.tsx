@@ -1259,11 +1259,11 @@ describe('行ごとの場面', () => {
     expect(screen.getByText('送れませんでした。送られた内容を読めません。続くときは、「取り消す」を押して、添付を付け直してください。')).toBeInTheDocument()
   })
 
-  it('「本文をコピー」がブラウザに断られる：「コピーできませんでした。」と出し、薄い文は残す：/O51', async () => {
+  it('「本文をコピー」がブラウザに断られる：上の枠に「本文をコピーできませんでした。…」と出し、薄い文は残す：/O51', async () => {
     const { s } = await unreadable('m', { deny: true })
     await s.user.click(thinRow('m').getByRole('button', { name: COPY }))
     await settle(100)
-    expect(thinRow('m').getByText('コピーできませんでした。')).toBeInTheDocument()
+    expect(screen.getByText('本文をコピーできませんでした。本文の文字を選んで、コピーしてください。')).toBeInTheDocument()
     expect(thinRow('m').getByText(TEXT)).toBeInTheDocument()
     expect(await resendButton('m')).toBeInTheDocument()
   })

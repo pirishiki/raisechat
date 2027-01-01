@@ -575,7 +575,7 @@ describe('同じ形のほかの画面（Q-548）', () => {
       expect(box).toHaveValue(value)
     }
     slow.resolve(json(422, { code: 'validation', message: '入力を確かめてください', fields: { login_id: 'このユーザー ID は使われています' } }))
-    await screen.findByText('このユーザー ID は使われています')
+    await screen.findByText(/このユーザー ID は使われています/)
     await user.type(id, '2')
     expect(id).toHaveValue('taro2')
   })

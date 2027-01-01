@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from './api/client.ts'
 import { AWAY_AUTH_UNKNOWN } from './awayNotice/useAwayFailure.ts'
 import { loadFailureMessage, LOGGED_OUT_MESSAGE, USER_CHANGED_MESSAGE } from './lib/messages.ts'
-import { E0, expectNoFrame, expectTexts, fillLogin, frameOf, inPlaceText, leaveText, LEAVE_8, noticeTexts, open, OPS, OUT, OWN_TEXT, startAndLeave } from './test/awayOps.tsx'
+import { E0, expectNoFrame, expectTexts, fillLogin, frameOf, IN_DIALOG, inPlaceText, leaveText, LEAVE_8, noticeTexts, open, OPS, OUT, OWN_TEXT, startAndLeave } from './test/awayOps.tsx'
 import { currentLocation, json, pending, returnToTab } from './test/helpers.tsx'
 import { jiro, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
 
@@ -41,9 +41,9 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await expectTexts([r.text(AWAY_AUTH_UNKNOWN)])
   }, 30000)
-  // 失敗を、いつも枠に出すもの：リアクション（L-203 の Q-938）と、抜ける（Q-1036）。
-  const framed = (name: string) => name.startsWith('リアクション') || name === 'チャンネルから抜ける'
-  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && !framed(o.name))) it(`その場所にいる時の 401：${op.name}：画面の中にすぐ出て、確かめられなければ差しかわる`, async () => {
+  // 窓の下の置き場に出すもの（窓が開いている間だけ。K25）のほかは、いつも枠に出す（K24・Q-1036）。
+  const framed = (name: string) => !IN_DIALOG.includes(name)
+  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && !framed(o.name))) it(`その場所にいる時の 401：${op.name}：窓の下にすぐ出て、確かめられなければ差しかわる`, async () => {
     const r = await op.make()
     const me = pending()
     await r.start()
@@ -55,7 +55,7 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(AWAY_AUTH_UNKNOWN))]))
   }, 30000)
-  for (const op of AWAY.filter((o) => framed(o.name))) it(`その場所にいる時の 401：${op.name}：枠にすぐ出て、確かめられなければ差しかわる`, async () => {
+  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && framed(o.name))) it(`その場所にいる時の 401：${op.name}：枠にすぐ出て、確かめられなければ差しかわる`, async () => {
     const r = await op.make()
     const me = pending()
     await r.start()
@@ -205,7 +205,10 @@ describe('自分のログアウトを送っている途中に断られた（K8�
         await answer()
       }
       if (!done && (col === 'R2' || col === 'R4')) {
-        await expectTexts([leaveText(8, reason)])
+        // ログアウトの失敗も、同じ枠に出る（L-203 の段 12）。並びは、届いた順。
+        await waitFor(() => expect(noticeTexts()).toHaveLength(2))
+        expect(noticeTexts()).toContain(leaveText(8, reason))
+        expect(noticeTexts().filter((t) => t.startsWith('ログアウトできませんでした。'))).toHaveLength(1)
       } else {
         await expectNoFrame()
         expect(seen()).toBe(false)
@@ -244,9 +247,10 @@ describe('自分のログアウトを送っている途中に断られた（K8�
     s.on('GET /api/me', me.handler)
     await s.user.click(press)
     const text = `ログアウトできませんでした。${USER_CHANGED_MESSAGE}`
-    await waitFor(() => expect(reds()).toEqual([text]))
+    await expectTexts([text])
     await settle(me, json(500, { code: 'internal', message: 'x' }))
-    expect(reds()).toEqual([text])
+    await expectTexts([text])
+    expect(reds()).toEqual([])
   })
   it('2 つの頼みが続けて断られ、先の確かめが打ち切られても、一瞬も出ない /K8/2', async () => {
     const s = open('/w/3/c/8')

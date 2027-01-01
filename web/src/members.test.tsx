@@ -234,6 +234,11 @@ function memberRow(name: string): HTMLElement {
   return rows[0] as HTMLElement
 }
 
+// 押して済んだ行は、同じ場所に押せない形で残る（L-203 の段 14。画面設計書 S-07「残す行」）。
+function expectLocked(row: HTMLElement | null, label: string): void {
+  expect(within(row as HTMLElement).getByRole('button', { name: label })).toHaveAttribute('aria-disabled', 'true')
+}
+
 function queryMemberRow(name: string): HTMLElement | null {
   try {
     return memberRow(name)
@@ -318,7 +323,7 @@ describe('S-07 メンバー：一覧（F-32・A-02・場面 1・8）', () => {
 })
 
 describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', () => {
-  it('場面 2：「退出させる」→ 確かめの文にフォーカス → 「退出させる」で POST 1 回 → 行が消え、結果を知らせ、フォーカスは見出し「メンバー」', async () => {
+  it('場面 2：「退出させる」→ 確かめの文にフォーカス → 「退出させる」で POST 1 回 → 行は「退出させました」で残り、結果を知らせ、フォーカスは同じ行のボタン', async () => {
     const user = userEvent.setup()
     const server = await openSettings(makeWorld())
 
@@ -328,7 +333,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
 
     await user.click(confirm.ok)
 
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     expect(server.count(KICK_2)).toBe(1)
     // 本文は合言葉だけ（Q-90）。
     const kickBody = server.calls.find((c) => c.key === KICK_2)?.body
@@ -336,7 +341,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     expect(Object.keys(kickBody as object)).toEqual(['client_key'])
     expect(screen.getByText(`${jiro.display_name}さんを退出させました。`)).toBeInTheDocument()
     expect(screen.getByText(/（\s*2 人\s*）/)).toBeInTheDocument()
-    expect(membersHeading()).toHaveFocus()
+    expect(within(memberRow(jiro.display_name)).getByRole('button', { name: '退出させました' })).toHaveFocus()
     expect(screen.queryByText(kickConfirm(jiro.display_name))).not.toBeInTheDocument()
     expectUserHeaderOnPosts(server)
   })
@@ -383,11 +388,11 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     await act(async () => {
       slow.resolve(json(200, {}))
     })
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     expect(server.count(KICK_2)).toBe(1)
   })
 
-  it('場面 5：409 target_not_member → 理由を出し、一覧を読み直す（もういない人が一覧から消える）', async () => {
+  it('場面 5：409 target_not_member → 理由を出し、一覧を読み直す（もういない人の行は、押せない形で残る。数には入れない）', async () => {
     const user = userEvent.setup()
     const w = makeWorld()
     const server = await openSettings(w, {
@@ -402,9 +407,9 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${NOT_MEMBER}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${NOT_MEMBER}`)).toBeInTheDocument()
     await waitFor(() => expect(server.count(MEMBERS)).toBe(before + 1))
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     expect(screen.getByText(/（\s*2 人\s*）/)).toBeInTheDocument()
   })
 
@@ -420,7 +425,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     expect(queryMemberRow(jiro.display_name)).not.toBeNull()
     expect(server.count(KICK_2)).toBe(1)
 
@@ -430,7 +435,7 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
     }
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     expect(server.count(KICK_2)).toBe(2)
     // 確かめは開いたまま、押し直しは同じ合言葉で送る（Q-90）。
     const keys = server.calls.filter((c) => c.key === KICK_2).map((c) => clientKeyOf(c.body))
@@ -450,12 +455,12 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
 
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
-    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').cancel)
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     const keys = server.calls.filter((c) => c.key === KICK_2).map((c) => clientKeyOf(c.body))
     expect(keys).toHaveLength(2)
     expect(keys[1]).not.toBe(keys[0])
@@ -582,7 +587,7 @@ describe('S-07 メンバー：オーナーを譲る（A-02・場面 9・10）', 
     await openGiveConfirm(user, jiro.display_name)
     await user.click(confirmOf(giveConfirm(jiro.display_name), 'やめる').ok)
 
-    expect(await screen.findByText(`オーナーを 鈴木 次郎（@jiro）さん に譲れませんでした。${SEND_FAILED}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』のオーナーを 鈴木 次郎（@jiro）さん に譲れませんでした。${SEND_FAILED}`)).toBeInTheDocument()
     await settle()
     expect(server.count(OWNER)).toBe(1)
     expect(screen.queryByText(/さんに譲りました。/)).not.toBeInTheDocument()
@@ -985,7 +990,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     }
   })
 
-  it('場面 19：「やめる」→ 確かめに「やめる」と「キャンセル」→「やめる」で POST 1 回 → 行が消え「デザイン をやめました。」、フォーカスは小見出し', async () => {
+  it('場面 19：「やめる」→ 確かめに「やめる」と「キャンセル」→「やめる」で POST 1 回 → 行は「やめました」で残り「デザイン をやめました。」を読み上げ、フォーカスは同じ行のボタン', async () => {
     const user = userEvent.setup()
     const server = await openMe(rowsOfThree())
 
@@ -995,13 +1000,13 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     expect(confirm.ok).toHaveTextContent('やめる')
     await user.click(confirm.ok)
 
-    await waitFor(() => expect(queryWorkspaceRow('デザイン')).toBeNull())
+    await waitFor(() => expectLocked(queryWorkspaceRow('デザイン'), 'やめました'))
     expect(server.count(LEAVE_4)).toBe(1)
     const leaveBody = server.calls.find((c) => c.key === LEAVE_4)?.body
     clientKeyOf(leaveBody)
     expect(Object.keys(leaveBody as object)).toEqual(['client_key'])
     expect(screen.getByText('デザイン をやめました。')).toBeInTheDocument()
-    expect(leaveHeading()).toHaveFocus()
+    expect(within(queryWorkspaceRow('デザイン') as HTMLElement).getByRole('button', { name: 'やめました' })).toHaveFocus()
     expect(screen.queryByText(leaveConfirm('デザイン'))).not.toBeInTheDocument()
     expectUserHeaderOnPosts(server)
   })
@@ -1033,7 +1038,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     await act(async () => {
       slow.resolve(json(200, {}))
     })
-    await waitFor(() => expect(queryWorkspaceRow('デザイン')).toBeNull())
+    await waitFor(() => expectLocked(queryWorkspaceRow('デザイン'), 'やめました'))
   })
 
   it('場面 20：「キャンセル」→ 閉じて、フォーカスはその行の「やめる」へ。POST は出ない', async () => {
@@ -1089,7 +1094,7 @@ describe('S-08 自分の設定（Q-80・A-05・場面 18〜24）', () => {
     }
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
 
-    await waitFor(() => expect(queryWorkspaceRow('デザイン')).toBeNull())
+    await waitFor(() => expectLocked(queryWorkspaceRow('デザイン'), 'やめました'))
     expect(server.count(LEAVE_4)).toBe(2)
     // 押し直しは、同じ合言葉で送る（Q-90。1 回目が実は届いていたら、サーバーが「済んでいる」と分かる）。
     const keys = server.calls.filter((c) => c.key === LEAVE_4).map((c) => clientKeyOf(c.body))
@@ -1355,13 +1360,13 @@ describe('レビューの直し：設定の画面（Q-87）', () => {
 
     await openKickConfirm(user, jiro.display_name)
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
-    expect(await screen.findByText(`鈴木 次郎（@jiro）さん を退出させられませんでした。${ACTION_KEY_MISMATCH}`)).toBeInTheDocument()
+    expect(await screen.findByText(`『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${ACTION_KEY_MISMATCH}`)).toBeInTheDocument()
     if (screen.queryByText(kickConfirm(jiro.display_name)) === null) {
       await openKickConfirm(user, jiro.display_name)
     }
     await user.click(confirmOf(kickConfirm(jiro.display_name), 'やめる').ok)
 
-    await waitFor(() => expect(queryMemberRow(jiro.display_name)).toBeNull())
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
     const keys = server.calls.filter((c) => c.key === KICK_2).map((c) => clientKeyOf(c.body))
     expect(keys).toHaveLength(2)
     expect(keys[1]).not.toBe(keys[0])
@@ -1421,7 +1426,7 @@ describe('レビューの直し：自分の設定（S-08）', () => {
     )
   }
 
-  it('この画面でやめたあと、ほかのタブで入り直したら、また出て、もう一度やめられる', async () => {
+  it('この画面でやめたあと、ほかのタブで入り直したら、押せる行に戻り、もう一度やめられる', async () => {
     const user = userEvent.setup()
     const w = makeWorld({ workspaces: [wsDesign, wsA] })
     await openMe(w)
@@ -1429,14 +1434,13 @@ describe('レビューの直し：自分の設定（S-08）', () => {
 
     await user.click(within(rowOf('デザイン') as HTMLElement).getByRole('button', { name: 'やめる' }))
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
-    await waitFor(() => expect(rowOf('デザイン')).toBeNull())
+    await waitFor(() => expectLocked(rowOf('デザイン'), 'やめました'))
 
     // ほかのタブで、新しいリンクで入り直した。
     w.workspaces = [wsA, wsDesign]
     push(membersNotice(4))
 
-    await waitFor(() => expect(rowOf('デザイン')).not.toBeNull())
-    expect(within(rowOf('デザイン') as HTMLElement).getByRole('button', { name: 'やめる' })).toBeInTheDocument()
+    expect(await within(rowOf('デザイン') as HTMLElement).findByRole('button', { name: 'やめる' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   it('返事を待っている間、ほかの行の「やめる」は押せない印と理由を持つ', async () => {
@@ -1484,13 +1488,13 @@ describe('レビューの直し：自分の設定（S-08）', () => {
     }
     await user.click(confirmOf(leaveConfirm('デザイン'), 'キャンセル').ok)
 
-    await waitFor(() => expect(rowOf('デザイン')).toBeNull())
+    await waitFor(() => expectLocked(rowOf('デザイン'), 'やめました'))
     const keys = server.calls.filter((c) => c.key === LEAVE_4).map((c) => clientKeyOf(c.body))
     expect(keys).toHaveLength(2)
     expect(keys[1]).not.toBe(keys[0])
   })
 
-  it('やめる前に始めた一覧の読み込みが、やめたのと同じころに届いても、やめたものを出さない（読み直しの答えが届く前も）', async () => {
+  it('やめる前に始めた一覧の読み込みが、やめたのと同じころに届いても、やめたものを押せる形に戻さない（読み直しの答えが届く前も）', async () => {
     const user = userEvent.setup()
     const stale = pending()
     const fresh = pending()
@@ -1529,13 +1533,13 @@ describe('レビューの直し：自分の設定（S-08）', () => {
       leave.resolve(noBody())
     })
     await settle()
-    expect(rowOf('デザイン')).toBeNull()
+    expectLocked(rowOf('デザイン'), 'やめました')
 
-    // 読み直しの答え（今の一覧）が届いても、出ない。
+    // 読み直しの答え（今の一覧）が届いても、押せる形にならない。
     await act(async () => {
       fresh.resolve(json(200, { workspaces: [wsA] }))
     })
     await settle()
-    expect(rowOf('デザイン')).toBeNull()
+    expectLocked(rowOf('デザイン'), 'やめました')
   })
 })

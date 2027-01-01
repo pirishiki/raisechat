@@ -17,7 +17,7 @@ afterEach(() => void vi.useRealTimers())
 type Answer = 'ok' | 'down' | 'gone' | 'refused' | 'changed'
 type Read = { signal: AbortSignal; done: boolean; answer: (a: Answer) => void }
 const BUTTON = '最新のメッセージへ'
-const FAILED = '最新のメッセージを読み込めませんでした。'
+const FAILED = /最新のメッセージを読み込めませんでした。/
 
 // true なら、最新の読みにすぐ答える。
 let latestAnswers = false

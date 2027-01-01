@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { DONE, E0, expectNoFrame, expectTexts, failWith, fillLogin, fullMsg, inPlaceText, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
+import { DONE, E0, expectNoFrame, expectTexts, failWith, fillLogin, fullMsg, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
 import { currentLocation, json, pending, returnToTab } from './test/helpers.tsx'
 import { jiro, mk, openDmDialog, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
@@ -78,7 +78,8 @@ const CASES: [string, string, () => Promise<Case>][] = [
   }],
 ]
 
-// 画面の中に出る。N15（リアクション）だけは、いつも上の枠に、どの会話かを付けて出す（L-203 の K23・Q-938）。
+// 窓の中で頼んだ分は、窓の下の置き場に出る。N11（名前の札）と N15（リアクション）は、いつも上の枠（L-203 の K23・K24）。
+const FRAMED: Record<string, string> = { N11: '', N15: '#random の ' }
 const shows = (text: string) => waitFor(() => expect([...new Set(reds())]).toEqual([text]))
 describe('画面は離れず、部品だけ閉じて開き直し、もう一度頼む', () => {
   for (const [id, name, make] of CASES)
@@ -95,10 +96,11 @@ describe('画面は離れず、部品だけ閉じて開き直し、もう一度�
         await waitFor(() => expect(c.s.count(c.key)).toBe(2))
         const one = async () => { await act(async () => { p1.resolve(c.ok()) }); await settleFor(60) }
         const two = async () => { await act(async () => { p2.resolve(failWith(REASON_B)) }); await settleFor(60) }
-        const shown = id === 'N15' ? (text: string) => expectTexts([`#random の ${text}`]) : shows
+        const place = FRAMED[id]
+        const shown = place !== undefined ? (text: string) => expectTexts([place + text]) : shows
         if (order.startsWith('1')) { await one(); await two() } else { await two(); await shown(c.text + REASON_B); await one() }
         await shown(c.text + REASON_B + DONE)
-        if (id === 'N15') expect(reds()).toEqual([])
+        if (place !== undefined) expect(reds()).toEqual([])
         else await expectNoFrame()
       }, 15000)
 })
@@ -127,12 +129,11 @@ describe('1 の返事を待つ間にログアウトし、同じ人がログイ�
       await r.start()
       await waitFor(() => expect(r.s.count(r.key)).toBe(2))
       await act(async () => { p2.resolve(failWith(REASON_B)) })
-      const text = inPlaceText(r.text(REASON_B))
-      await waitFor(() => expect(reds()).toEqual([text]))
+      await expectTexts([r.text(REASON_B)])
       await act(async () => { r.p.resolve(r.ok()) })
       await settleFor(100)
-      expect(reds()).toEqual([text])
-      await expectNoFrame()
+      await expectTexts([r.text(REASON_B)])
+      expect(reds()).toEqual([])
     }, 25000)
   }
 

@@ -26,13 +26,14 @@ import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
+import { useFocusLockedRow, useKeptRows, type RowShape } from '../lib/useKeptRows.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { reasonOnly, useReadOperation } from '../awayNotice/useReadOperation.ts'
 import {
   clearSettingsDemoted,
   keepDemotedMark,
@@ -332,6 +333,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           />
           <ChannelSection
             workspaceId={workspaceId}
+            workspaceName={detail.workspace.name}
             channels={channels}
             count={count}
             limit={limit}
@@ -341,6 +343,7 @@ function SettingsView({ user, workspaceId }: { user: User; workspaceId: number }
           <NewChannelSection
             userId={user.id}
             workspaceId={workspaceId}
+            workspaceName={detail.workspace.name}
             count={count}
             limit={limit}
             stamp={stamp}
@@ -425,7 +428,9 @@ function readClock(): Clock {
 const CLOCK_DRIFT_MS = 5_000
 
 // 一覧に出すリンク 1 つ。received は、サーバーから受け取ったときの時計。
-type Row = { invite: Invite; received: Clock }
+type Row = { id: number; invite: Invite; received: Clock }
+
+const rowOf = (invite: Invite, received: Clock): Row => ({ id: invite.id, invite, received })
 
 // 残りの長さ（ミリ秒）。
 function remainingMs(row: Row, now: Clock): number {
@@ -437,7 +442,7 @@ function drifted(row: Row, now: Clock): boolean {
   return Math.abs(now.perf - row.received.perf - (now.date - row.received.date)) > CLOCK_DRIFT_MS
 }
 
-// 一覧に出すか。期限が切れたリンクは出さない。
+// 一覧に出すか。期限が切れたリンクは出さない（この画面で「無効にする」を押した行だけは、期限が来ても残す。Q-1081）。
 // ただし、2 つの時計が食いちがっている行は、短くたったほうの時計でまだ残りがあれば、出し続ける
 // （PC の時計を進めただけで、使えるリンクを黙って消さない。本当の残りは、読み直しで分かる）。
 function visible(row: Row, now: Clock): boolean {
@@ -454,15 +459,15 @@ function visible(row: Row, now: Clock): boolean {
 // 時計が食いちがっていて、残りの長さが分からない間に出す文。
 const REMAINING_UNKNOWN = '残りを確かめ直しています…'
 
-type ListState = { status: 'loading' } | { status: 'ready'; rows: Row[] } | { status: 'error'; failure: LoadFailure }
+// 行そのものは、useKeptRows が持つ。
+type ListState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; failure: LoadFailure }
 
 // 残りの長さを直す間隔（S-07：1 分ごと）。
 const TICK_MS = 60_000
 
 // 操作のあとに、フォーカス（キーボードで今いる場所）を移す先。
-//   - revoke：その行の「無効にする」ボタン（確かめを「やめる」で閉じたとき）
-//   - heading：見出し「招待リンク」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
-type FocusTarget = { kind: 'revoke'; id: number } | { kind: 'heading' }
+//   - heading：見出し「招待リンク」（押していない行が一覧から消えたとき。消えた行のボタンには、戻れない）
+type FocusTarget = { kind: 'heading' }
 
 // リンクの終わりの 4 文字。どのリンクを無効にできなかったかを、文と行で見分けるため（問 1 のイ）。
 const tokenTail = (invite: Invite) => `…${invite.token.slice(-4)}`
@@ -481,6 +486,8 @@ function InviteSection({
   onNotFound: () => void
 }) {
   const [list, setList] = useState<ListState>({ status: 'loading' })
+  // 行。「無効にする」を押した行は、この画面を開いている間、同じ場所に残す（L-203）。
+  const keep = useKeptRows<Row>()
   // 今の時計。1 分ごと・一番近い期限のときに進めて、残りの長さを直し、期限が切れたリンクを一覧から消す。
   const [now, setNow] = useState<Clock>(readClock)
   // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
@@ -498,7 +505,8 @@ function InviteSection({
   const [revokingIds, setRevokingIds] = useState<number[]>([])
   const revokingRef = useRef(new Set<number>())
   // コピーの結果（どのリンクで、できたか）。
-  const [copied, setCopied] = useState<{ id: number; ok: boolean } | null>(null)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
+  const beginRead = useReadOperation()
 
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
@@ -513,8 +521,9 @@ function InviteSection({
   const focusTargetRef = useRef<FocusTarget | null>(null)
 
   // 一覧をサーバーに聞く。画面はそのままで、答えが来たときにだけ状態を書き換える。
-  const read = (signal: AbortSignal): Promise<ReadOutcome> =>
-    fetchInvites(workspaceId, signal)
+  const read = (signal: AbortSignal): Promise<ReadOutcome> => {
+    const startedAt = keep.tick()
+    return fetchInvites(workspaceId, signal)
       .then((result): ReadOutcome => {
         if (signal.aborted) {
           return 'stop'
@@ -523,7 +532,8 @@ function InviteSection({
           const received = readClock()
           loadedRef.current = true
           setNow(received)
-          setList({ status: 'ready', rows: result.data.map((invite) => ({ invite, received })) })
+          setList({ status: 'ready' })
+          keep.read(result.data.map((invite) => rowOf(invite, received)), startedAt)
           return 'ok'
         }
         if (result.error.kind === 'http' && result.error.code === 'not_found') {
@@ -546,6 +556,7 @@ function InviteSection({
         setList((prev) => (prev.status === 'ready' ? prev : { status: 'error', failure: 'network' }))
         return loadedRef.current ? 'retry' : 'stop'
       })
+  }
   // いつ読むか（つなぎ直しではずらす・1 本ずつ・聞き直し・片づけ）は、共通の部品が持つ（L-93）。
   const reader = useSpreadReader({ part: 'invites', read })
   // 待たずに今読む。前の読みは捨てる（遅い古い答えが、あとから届いて、新しい答えを上書きしないように）。
@@ -606,31 +617,37 @@ function InviteSection({
   }, [])
 
   // 一番近い期限のときにも、時計を進める（1 分ごとだけだと、切れたリンクが、最長 1 分、一覧に残る）。
+  const allRows = keep.rows
   useEffect(() => {
-    if (list.status !== 'ready') {
-      return
-    }
-    const waits = list.rows.map((row) => remainingMs(row, now)).filter((ms) => ms > 0)
+    const waits = allRows.map((row) => remainingMs(row, now)).filter((ms) => ms > 0)
     if (waits.length === 0) {
       return
     }
     // 少しだけ遅らせて、期限をちょうど過ぎてから進める。
     const timer = window.setTimeout(() => setNow(readClock()), Math.min(...waits) + 50)
     return () => window.clearTimeout(timer)
-  }, [list, now])
+  }, [allRows, now])
 
   // 2 つの時計が食いちがったら（PC が眠っていた・時計を直した）、一覧を読み直して、残りの長さを合わせ直す。
   // 読み直せなかったときは、次に時計を進めたとき（1 分後）に、また試す。
+  // 押せない形で残した行は、残りを出さず、読み直しても新しくならないので、見ない（見ると、読み直しを繰り返す）。
+  const hasDrifted = allRows.some((row) => keep.shapeOf(row.id) === 'ready' && drifted(row, now))
   useEffect(() => {
-    if (list.status === 'ready' && list.rows.some((row) => drifted(row, now))) {
+    if (hasDrifted) {
       load()
     }
-  }, [list, now, load])
+  }, [hasDrifted, allRows, now, load])
 
-  // 期限が切れていないリンクだけを出す。
-  const rows = list.status === 'ready' ? list.rows.filter((row) => visible(row, now)) : []
-  // 確かめを出している行が、今も一覧にあるか。
-  const confirmVisible = confirmId !== null && rows.some((row) => row.invite.id === confirmId)
+  // 期限が切れていないリンクと、この画面で「無効にする」を押した行を出す。
+  const rows = allRows.filter((row) => keep.isKept(row.id) || visible(row, now))
+  // 期限が切れた行は、もう使えないので、押せる形にしない（押して失敗した行が、期限を過ぎた時）。
+  const shapeOf = (id: number): RowShape => {
+    const row = allRows.find((r) => r.id === id)
+    const shape = keep.shapeOf(id)
+    return shape === 'ready' && row !== undefined && !visible(row, now) ? 'locked' : shape
+  }
+  // 確かめを出している行が、今も一覧にあって、押せる（または返事を待っている）か。
+  const confirmVisible = confirmId !== null && rows.some((row) => row.id === confirmId) && shapeOf(confirmId) !== 'locked'
   // 確かめを出していた行が一覧から消えたら、確かめも閉じる。開いたままにすると、同じ行があとで
   // 一覧に戻ったとき（時計のずれを直した読み直し、など）に、押していないのに確かめが開く。
   // （描画の途中で状態を直す、React の決まった書き方。直したら、すぐ描画し直される。）
@@ -639,6 +656,7 @@ function InviteSection({
   }
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
+  useFocusLockedRow(confirmId, shapeOf, (id) => sectionRef.current?.querySelector<HTMLElement>(`button[data-revoke-id="${id}"]`))
 
   // フォーカスを移す。画面を書き直すたびに動かし、移す先が決まっているときだけ移す
   // （ボタンを画面から消すと、キーボードのフォーカスがどこにもなくなる。消す前に、移す先を決めておく）。
@@ -656,18 +674,9 @@ function InviteSection({
         target = { kind: 'heading' }
       }
     }
-    if (target === null) {
-      return
+    if (target !== null) {
+      headingRef.current?.focus()
     }
-    if (target.kind === 'revoke') {
-      const button = sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-revoke-id="${target.id}"]`)
-      if (button) {
-        button.focus()
-        return
-      }
-      // その行が、もうない。見出しへ移す。
-    }
-    headingRef.current?.focus()
   })
 
   // 自分の操作（作った・無効にした）の結果を、一覧に当てはめたあとで呼ぶ。
@@ -726,18 +735,14 @@ function InviteSection({
           // 離れたあと：画面もフォーカスも動かさない（作れたリンクは、次に開いたときの一覧に出る。U-02）。
           if (aliveRef.current) {
             // 同じ画面が残ったまま、場所だけが変わった。一覧は、自分で読み直す。
+            keep.addBelow(invite.id)
             load()
           }
           return
         }
         ask.close(true)
-        const row: Row = { invite, received: readClock() }
-        // 一覧の先頭に足す（新しい順）。もうあれば（同じ送信が 2 回届いたときなど）、入れ替えるだけ。
-        setList((prev) =>
-          prev.status === 'ready'
-            ? { status: 'ready', rows: [row, ...prev.rows.filter((r) => r.invite.id !== row.invite.id)] }
-            : prev,
-        )
+        // 一覧の一番下に足す（上に足すと、前からある行が押し下がって、次に押す所がずれる。Q-1050）。画面は送らない。
+        keep.add(rowOf(invite, readClock()))
         // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
         // この知らせは、あとから届いた「無効にする」の結果で消えないように、「作る」の結果の所に出す。
         if (replayed) {
@@ -755,6 +760,8 @@ function InviteSection({
         // 合言葉は捨てない：遅れている前の送信があとから届いても、「もう 1 つ作る」と合わせて 1 つしかできないように。
         // 一覧を読み直して、前に作ったリンクを出す。
         if (aliveRef.current) {
+          // 一覧にまだない行なら、一番下に足す（押したあとに、上から行が下りてこないように）。
+          keep.addBelow(existing.id)
           load()
         } else {
           announceInvitesChanged(workspaceId)
@@ -825,6 +832,8 @@ function InviteSection({
     }
     revokingRef.current.add(inviteId)
     setRevokingIds((prev) => [...prev, inviteId])
+    // 押した時から、行を同じ場所に残す（返事より先に、読み直しで一覧から消えることがある。Q-1075）。
+    keep.press(inviteId)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
@@ -834,32 +843,23 @@ function InviteSection({
       const result = await revokeInvite(workspaceId, inviteId)
       if (result.ok) {
         awayOp.done()
+        // 行は同じ場所のまま「無効にしました」に替わる（フォーカスは useFocusLockedRow が、その行のボタンへ置く）。
+        keep.settle(inviteId, 'done', keep.tick())
+        // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
+        setConfirmId((prev) => (prev === inviteId ? null : prev))
         if (away()) {
           // 離れたあと（この部品が片づけられた・残ったまま別の履歴へ移った）。今出ている一覧から消してもらう（L-184）。
           announceInvitesChanged(workspaceId)
           // 離れたあと：画面もフォーカスも動かさない。
           return
         }
-        setList((prev) =>
-          prev.status === 'ready'
-            ? { status: 'ready', rows: prev.rows.filter((r) => r.invite.id !== inviteId) }
-            : prev,
-        )
-        // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所（別の行のボタンなど）へ
-        // 自分で移っていた人のフォーカスは、動かさない。
-        const active = document.activeElement
-        const row = sectionRef.current?.querySelector(`li[data-invite-id="${inviteId}"]`)
-        if (active === null || active === document.body || (row !== null && row !== undefined && row.contains(active))) {
-          focusTargetRef.current = { kind: 'heading' }
-        }
-        // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
-        setConfirmId((prev) => (prev === inviteId ? null : prev))
         setNotice('リンクを無効にしました。')
         reloadIfLoading()
         return
       }
       // 確かめの行は開いたままにして、もう一度押せるようにする。
       awayOp.fail(lead, result.error)
+      keep.settle(inviteId, 'failed', keep.tick())
       if (!away() && result.error.kind === 'http' && result.error.code === 'not_found') {
         // オーナーでなくなっていた（もう無効・期限切れのリンクなら、サーバーは「できた」と返す）。リンクはまだ使えるので、
         // 無効にできたとは言わない。読み直して、今の様子に合わせる（「オーナーではなくなった」の画面に替わる。Q-87）。
@@ -867,6 +867,7 @@ function InviteSection({
       }
     } catch {
       awayOp.fail(lead, null)
+      keep.settle(inviteId, 'failed', keep.tick())
     } finally {
       revokingRef.current.delete(inviteId)
       if (aliveRef.current) {
@@ -876,6 +877,9 @@ function InviteSection({
   }
 
   async function handleCopy(invite: Invite) {
+    setCopiedId(null)
+    // 鍵は 1 つ：次のコピーで、前の失敗の文も差しかわる。どのリンクかは、文に入れる（残15）。
+    const op = beginRead(`copy-invite:${workspaceId}`)
     let ok = false
     try {
       // clipboard は、HTTPS か localhost でだけ使える。ないブラウザでは、ここで例外になる。
@@ -884,8 +888,13 @@ function InviteSection({
     } catch {
       ok = false
     }
+    if (!ok) {
+      op.fail({ place: `『${workspaceName}』の`, head: `招待リンク（${tokenTail(invite)}）をコピーできませんでした。` }, reasonOnly('リンクを選んで、コピーしてください。'))
+      return
+    }
+    op.ok()
     if (aliveRef.current) {
-      setCopied({ id: invite.id, ok })
+      setCopiedId(invite.id)
     }
   }
 
@@ -909,15 +918,13 @@ function InviteSection({
         個までです。
       </p>
 
-      <FailureList match={`invite-revoke:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
-      {/* うまくいった操作の知らせ。入れ物は、いつも画面に置いておく
-          （知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
-      <p role="status" className="sub status-line">
+      {/* 無効にできたことは、行の「無効にしました」で見えるので、読み上げだけ（下の行を動かさない。Q-1037）。
+          入れ物は、いつも画面に置いておく（知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
+      <p role="status" className="visually-hidden">
         {notice}
       </p>
 
-      {/* 「作る」の結果（作れなかった理由と、確かめを出せないときの断りの文）。上の、ほかの操作の知らせとは分ける。 */}
-      <FailureList match={`invite-create:${workspaceId}`} focusAfter={() => headingRef.current?.focus()} />
+      {/* 「作る」の結果（作れた・確かめを出せないときの断り）。作れなかった理由は、上の枠に出る。 */}
       <p role="status" className="sub status-line">
         {ask.notice}
       </p>
@@ -969,7 +976,12 @@ function InviteSection({
             // この行の「残り」の文の名前。入力とボタンに結び付けて、読み上げる道具が
             // 「どのリンクのボタンか」を、残りの長さで言い分けられるようにする。
             const remainingId = `invite-remaining-${invite.id}`
+            const tailId = `invite-tail-${invite.id}`
             const revoking = revokingIds.includes(invite.id)
+            // 無効にしたリンク：コピーも無効も押せない形で残す（使えないリンクを渡させない）。残りの長さは出さない。
+            // ボタンには、残りのかわりに、リンクの終わりの 4 文字を結び付ける。
+            const locked = shapeOf(invite.id) === 'locked'
+            const describedBy = locked ? tailId : remainingId
             return (
               <li key={invite.id} className="invite-row" data-invite-id={invite.id}>
                 <div className="invite-main">
@@ -978,13 +990,14 @@ function InviteSection({
                     type="text"
                     readOnly
                     aria-label="招待リンク"
-                    aria-describedby={remainingId}
+                    aria-describedby={describedBy}
                     value={inviteUrl(invite.token)}
                     onFocus={(e) => e.currentTarget.select()}
                   />
-                  <span className="invite-tail">{tokenTail(invite)}</span>
-                  <span id={remainingId} className="invite-remaining">
-                    {drifted(row, now) ? REMAINING_UNKNOWN : remainingLabel(Math.floor(remainingMs(row, now) / 1000))}
+                  <span id={tailId} className="invite-tail">{tokenTail(invite)}</span>
+                  {/* 無効にしたあとは見せないが、場所は空けておく（文がなくなると、狭い幅で行が低くなり、下の行が上がるため。K27）。 */}
+                  <span id={remainingId} className="invite-remaining" style={locked ? { visibility: 'hidden' } : undefined}>
+                    {!locked && drifted(row, now) ? REMAINING_UNKNOWN : remainingLabel(Math.max(Math.floor(remainingMs(row, now) / 1000), 0))}
                   </span>
                 </div>
                 {/* 確かめは、出さない間も置いておく（閉じたあとに「無効にする」へフォーカスを戻すため。ConfirmBox）。 */}
@@ -1015,29 +1028,35 @@ function InviteSection({
                     <button
                       type="button"
                       className="secondary"
-                      aria-describedby={remainingId}
-                      onClick={() => void handleCopy(invite)}
+                      aria-describedby={describedBy}
+                      aria-disabled={locked}
+                      onClick={() => {
+                        if (!locked) {
+                          void handleCopy(invite)
+                        }
+                      }}
                     >
                       コピー
                     </button>
                     <button
                       type="button"
                       className="secondary"
-                      aria-describedby={remainingId}
+                      aria-describedby={describedBy}
+                      aria-disabled={locked}
                       data-revoke-id={invite.id}
-                      onClick={() => openConfirm(invite.id)}
+                      onClick={() => {
+                        if (!locked) {
+                          openConfirm(invite.id)
+                        }
+                      }}
                     >
-                      無効にする
+                      <SteadyText now={locked ? '無効にしました' : '無効にする'} all={['無効にする', '無効にしました']} />
                     </button>
                   </div>
                 )}
                 {/* コピーの結果。入れ物は、いつも置いておく（上の知らせと同じ理由）。 */}
-                <span role="status" className={`status-line ${copied?.id === invite.id && !copied.ok ? 'field-error' : 'sub'}`}>
-                  {copied?.id === invite.id
-                    ? copied.ok
-                      ? 'コピーしました'
-                      : 'コピーできませんでした。リンクを選んで、コピーしてください。'
-                    : ''}
+                <span role="status" className="status-line sub">
+                  {copiedId === invite.id ? 'コピーしました' : ''}
                 </span>
               </li>
             )

@@ -21,7 +21,6 @@ import {
 import { loginPathWithNext } from '../lib/next.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { isReconnect } from '../realtime/connection.ts'
@@ -315,7 +314,6 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       clearAutoJoin(token, user.id)
     }
   }, [settledWithoutJoin, token, user.id])
-  const joinRef = useRef<HTMLButtonElement>(null)
   const [joining, setJoining] = useState(false)
   // 送っている最中かどうか。2 回押しを止めるのに使う（LoginPage と同じ理由）。
   const joiningRef = useRef(false)
@@ -454,11 +452,9 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       <h1>RaiseChat</h1>
       <h2>『{preview.workspaceName}』に参加しますか？</h2>
 
-      <FailureList match={`join:${token}`} focusAfter={() => joinRef.current?.focus()} />
-
       {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
           フォーカス（今どこにいるか）が、ボタンから外れてどこにもなくなる。押されても、handleClick が何もしない。 */}
-      <button ref={joinRef} type="button" className="primary" onClick={handleClick} aria-disabled={joining}>
+      <button type="button" className="primary" onClick={handleClick} aria-disabled={joining}>
         <SteadyText now={joining ? '参加しています…' : '参加する'} all={['参加する', '参加しています…']} />
       </button>
 

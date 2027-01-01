@@ -197,12 +197,12 @@ describe('再レビュー 1 回目', () => {
     await user.click(screen.getByRole('button', { name: '送信' }))
     // 1 回目の読み直しは失敗した。
     await waitFor(() => expect(w.latestCount()).toBe(1))
-    await screen.findByText('最新のメッセージを読み込めませんでした。')
+    await screen.findByText(J.LATEST_FAILED)
     // 押さずに待つ（取り直しと同じ、最初は 2 秒）。
     await waitFor(() => expect(w.latestCount()).toBe(2), { timeout: 4000 })
     await waitFor(() => expect(mainRow(301).textContent).toContain('途中から送る'))
     await waitNoParam('at')
-    expect(screen.queryByText('最新のメッセージを読み込めませんでした。')).toBeNull()
+    expect(screen.queryByText(J.LATEST_FAILED)).toBeNull()
   }, 10000)
 
   it('RV-L2 人が押した「最新のメッセージへ」の読み込み中に送れて、その読み込みが通信の失敗：自動でもう一度読み、送った文が出る', async () => {
@@ -229,7 +229,7 @@ describe('再レビュー 1 回目', () => {
     await waitFor(() => expect(w.base.posts().length).toBe(1))
     await settleFor(40)
     release()
-    await screen.findByText('最新のメッセージを読み込めませんでした。')
+    await screen.findByText(J.LATEST_FAILED)
     await waitFor(() => expect(w.latestCount()).toBe(2), { timeout: 4000 })
     await waitFor(() => expect(mainRow(301).textContent).toContain('押した間に送る'))
   }, 10000)

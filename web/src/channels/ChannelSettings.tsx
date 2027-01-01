@@ -14,9 +14,10 @@ import { createKeysPrefix, takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useCanRemember } from '../lib/tabStore.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
+import { useFocusLockedRow, useKeptRows } from '../lib/useKeptRows.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
 import { ChannelInputTail } from './ChannelInputTail.tsx'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
 import { SteadyText } from '../components/SteadyText.tsx'
@@ -30,14 +31,10 @@ const NEAR_LIMIT = 10
 // 「メインの画面の『+』から来た」ことを表す、URL の印（/w/3/settings#new-channel）。
 export const NEW_CHANNEL_HASH = '#new-channel'
 
-// 操作のあとに、フォーカス（キーボードで今いる場所）を移す先。
-//   - delete：その行の「削除」ボタン（確かめを「やめる」で閉じたとき）
-//   - heading：見出し「チャンネル」（行が一覧から消えたとき。消えた行のボタンには、戻れない）
-type FocusTarget = { kind: 'delete'; id: number } | { kind: 'heading' }
-
 // 「チャンネル」のまとまり：一覧と、削除（F-33）。
 export function ChannelSection({
   workspaceId,
+  workspaceName,
   channels,
   count,
   limit,
@@ -45,6 +42,8 @@ export function ChannelSection({
   onReload,
 }: {
   workspaceId: number
+  // 失敗の文の「どこの」に使う名前（画面設計書 4.8 操作の表）。
+  workspaceName: string
   // 全員のチャンネルを先頭に、あとは名前の順（サーバーが並べたまま）。
   channels: Conversation[]
   // 今あるチャンネルの数と、上限（Q-59）。
@@ -62,6 +61,15 @@ export function ChannelSection({
   // 削除の返事を待っているチャンネルの番号（表示用と、2 回押しを止める用）。
   const [deletingIds, setDeletingIds] = useState<number[]>([])
   const deletingRef = useRef(new Set<number>())
+  // 行。「削除する」を押した行は、この画面を開いている間、同じ場所に残す（L-203）。
+  // 一覧は外側が読むので、渡された一覧が替わったら、残す行を重ねる（描画の途中で状態を直す、React の決まった書き方）。
+  const keep = useKeptRows<Conversation>()
+  const [seen, setSeen] = useState<Conversation[] | null>(null)
+  if (seen !== channels) {
+    setSeen(channels)
+    // 削除したチャンネルは、外側が一覧から外していて、戻ることもない。番号は使わない。
+    keep.read(channels, 0)
+  }
 
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
@@ -70,44 +78,30 @@ export function ChannelSection({
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement | null>(null)
-  const focusTargetRef = useRef<FocusTarget | null>(null)
   // フォーカスが最後にあった行の番号（行の外・どこにもないときは null）。
   const focusRowRef = useRef<number | null>(null)
 
   // 確かめを出している行が、今も一覧にあるか。なくなったら（ほかの人が削除した、など）、確かめも閉じる。
-  const confirmVisible = confirmId !== null && channels.some((c) => c.id === confirmId)
-  if (confirmId !== null && !confirmVisible) {
+  // 渡された一覧を、まだ重ねていない描画では見ない（行がないと見まちがえる）。
+  const confirmVisible = confirmId !== null && keep.rows.some((c) => c.id === confirmId) && keep.shapeOf(confirmId) !== 'locked'
+  if (confirmId !== null && !confirmVisible && seen === channels) {
     setConfirmId(null)
   }
 
-  // フォーカスを移す。画面を書き直すたびに動かし、移す先が決まっているときだけ移す
-  // （ボタンを画面から消すと、キーボードのフォーカスがどこにもなくなる。消す前に、移す先を決めておく）。
+  useFocusLockedRow(confirmId, keep.shapeOf, (id) => sectionRef.current?.querySelector<HTMLElement>(`button[data-delete-id="${id}"]`))
+
   // 書き直した直後（useLayoutEffect）に動かす。あとで動かすと、行が消えてからの短い間、フォーカスが行き場をなくす
   // （読み上げの人には、その間は場所が分からない。メンバーの画面のテストが、全部を同時に動かして重いときに落ちて見つかった）。
   useLayoutEffect(() => {
-    let target = focusTargetRef.current
-    focusTargetRef.current = null
     // フォーカスがあった行が、押していないのに消えた（ほかの人が削除した）。
     // フォーカスがどこにもなくなっていたら、見出しへ移す。
     const focusRow = focusRowRef.current
     if (focusRow !== null && sectionRef.current?.querySelector(`li[data-channel-id="${focusRow}"]`) == null) {
       focusRowRef.current = null
-      if (target === null && document.activeElement === document.body) {
-        target = { kind: 'heading' }
+      if (document.activeElement === document.body) {
+        headingRef.current?.focus()
       }
     }
-    if (target === null) {
-      return
-    }
-    if (target.kind === 'delete') {
-      const button = sectionRef.current?.querySelector<HTMLButtonElement>(`button[data-delete-id="${target.id}"]`)
-      if (button) {
-        button.focus()
-        return
-      }
-      // その行が、もうない。見出しへ移す。
-    }
-    headingRef.current?.focus()
   })
 
   function openConfirm(id: number) {
@@ -126,13 +120,15 @@ export function ChannelSection({
     }
     deletingRef.current.add(id)
     setDeletingIds((prev) => [...prev, id])
+    // 押した時から、行を同じ場所に残す（返事より先に、読み直しで一覧から消えることがある。Q-1075）。
+    keep.press(id)
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
     // 文の名前は、押したときの一覧の名前。
     const channelName = channels.find((c) => c.id === id)?.name ?? ''
     const awayOp = beginAway(`delete-channel:${workspaceId}:${id}`)
-    const lead = `#${channelName} を削除できませんでした。`
+    const lead = { place: `『${workspaceName}』の `, head: `#${channelName} を削除できませんでした。` }
     try {
       const result = await deleteChannel(workspaceId, id)
       if (result.ok) {
@@ -140,18 +136,13 @@ export function ChannelSection({
         // この部品がもう片づけられていても、外側には伝える（一覧に、消えたチャンネルを残さない）。
         onDeleted(id)
         awayOp.done()
+        // 行は同じ場所のまま「削除しました」に替わる（フォーカスは useFocusLockedRow が、その行のボタンへ置く）。
+        keep.settle(id, 'done', keep.tick())
+        setConfirmId((prev) => (prev === id ? null : prev))
         if (away()) {
           // 離れたあと：画面もフォーカスも動かさない（一覧は上で直した。U-02）。
           return
         }
-        // 行が消えるので、フォーカスを見出しへ移す。ただし、待っている間に、ほかの場所へ
-        // 自分で移っていた人のフォーカスは、動かさない。
-        const active = document.activeElement
-        const row = sectionRef.current?.querySelector(`li[data-channel-id="${id}"]`)
-        if (active === null || active === document.body || (row != null && row.contains(active))) {
-          focusTargetRef.current = { kind: 'heading' }
-        }
-        setConfirmId((prev) => (prev === id ? null : prev))
         setNotice('チャンネルを削除しました。')
         return
       }
@@ -162,8 +153,10 @@ export function ChannelSection({
         onReload()
       }
       awayOp.fail(lead, err)
+      keep.settle(id, 'failed', keep.tick())
     } catch {
       awayOp.fail(lead, null)
+      keep.settle(id, 'failed', keep.tick())
     } finally {
       deletingRef.current.delete(id)
       if (aliveRef.current) {
@@ -196,16 +189,17 @@ export function ChannelSection({
         </p>
       </div>
 
-      <FailureList match={`delete-channel:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
-      {/* 入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
-      <p role="status" className="sub status-line">
+      {/* 削除できたことは、行の「削除しました」で見えるので、読み上げだけ（下の行を動かさない。Q-1037）。
+          入れ物は、いつも画面に置いておく（知らせと一緒に足すと、読み上げる道具が読まないことがある）。 */}
+      <p role="status" className="visually-hidden">
         {notice}
       </p>
 
       <ul className="invite-list">
-        {channels.map((c) => {
+        {keep.rows.map((c) => {
           const nameId = `channel-name-${c.id}`
           const deleting = deletingIds.includes(c.id)
+          const locked = keep.shapeOf(c.id) === 'locked'
           return (
             <li key={c.id} className="invite-row" data-channel-id={c.id}>
               <div className="channel-main">
@@ -234,10 +228,15 @@ export function ChannelSection({
                         type="button"
                         className="secondary"
                         aria-describedby={nameId}
+                        aria-disabled={locked}
                         data-delete-id={c.id}
-                        onClick={() => openConfirm(c.id)}
+                        onClick={() => {
+                          if (!locked) {
+                            openConfirm(c.id)
+                          }
+                        }}
                       >
-                        削除
+                        <SteadyText now={locked ? '削除しました' : '削除'} all={['削除', '削除しました']} />
                       </button>
                     </div>
                   )}
@@ -275,6 +274,7 @@ export function ChannelSection({
 export function NewChannelSection({
   userId,
   workspaceId,
+  workspaceName,
   count,
   limit,
   stamp,
@@ -283,6 +283,8 @@ export function NewChannelSection({
 }: {
   userId: number
   workspaceId: number
+  // 失敗の文の「どこの」に使う名前（画面設計書 4.8 操作の表）。
+  workspaceName: string
   count: number
   limit: number
   // 外側が、一覧と数を読めた回数。読めるたびに増える（下の「上限と言われた」を、新しい数で見直すため）。
@@ -297,8 +299,7 @@ export function NewChannelSection({
   // だから、離れて戻っても・ログインし直しても・オーナーでなくなって戻っても（Q-87）、同じ中身が出る。
   // 合言葉：同じ内容で送り直すときは、同じ合言葉を使う（C-04）。内容を変えたときは、別の送信として、別の合言葉にする。
   const { name, description, isPrivate } = useChannelDraft(userId, workspaceId)
-  const [nameError, setNameError] = useState<string | null>(null)
-  const [descriptionError, setDescriptionError] = useState<string | null>(null)
+  const refusals = useFieldRefusals<'name' | 'description'>()
   // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
   // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
   const sendingName = `create-channel:${workspaceId}`
@@ -314,7 +315,6 @@ export function NewChannelSection({
   const sectionRef = useRef<HTMLElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const descriptionRef = useRef<HTMLInputElement>(null)
-  const createRef = useRef<HTMLButtonElement>(null)
 
   // メインの画面の「+」から来たとき（#new-channel）は、このまとまりが見えるところまで送り、名前の入力にフォーカスを置く。
   const fromPlus = location.hash === NEW_CHANNEL_HASH
@@ -341,21 +341,23 @@ export function NewChannelSection({
   // 入力を止めているか：上限に届いた・応答を待っている。
   const locked = atLimit || submitting
 
-  function saveDraft(next: ChannelDraft) {
+  function saveDraft(next: ChannelDraft, edited?: 'name' | 'description') {
     if (atLimit || isSending(userId, sendingName)) {
       return
+    }
+    // 直した欄の断りだけを消す（Q-1062・Q-1073。ほかの欄の分と、欄の断りでない失敗は残す）。
+    if (edited !== undefined) {
+      refusals.typed(edited)
     }
     writeChannelDraft(userId, workspaceId, next)
   }
 
   function changeName(value: string) {
-    setNameError(null)
-    saveDraft({ name: value, description, isPrivate })
+    saveDraft({ name: value, description, isPrivate }, 'name')
   }
 
   function changeDescription(value: string) {
-    setDescriptionError(null)
-    saveDraft({ name, description: value, isPrivate })
+    saveDraft({ name, description: value, isPrivate }, 'description')
   }
 
   function changeKind(value: boolean) {
@@ -368,8 +370,7 @@ export function NewChannelSection({
       // 上限のときは、送らない（理由は、上の枠に出ている）。
       return
     }
-    setNameError(null)
-    setDescriptionError(null)
+    refusals.forget()
 
     // この内容の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const { clientKey, settled } = takeCreateKey(userId, sendingName, draftSignature(name, description, isPrivate))
@@ -388,12 +389,10 @@ export function NewChannelSection({
     const awayOp = beginAway(`create-channel:${workspaceId}:${name}`)
     // 文の続き（入力は、作りかけとしてタブに残っている。4.8 操作の表）は、描く時に決める（ChannelInputTail）。
     // ワークスペースが見つからないときは、作る画面をもう開けないので、続きを付けない（Q-345 の 1）。
+    const lead = { place: `『${workspaceName}』に `, head: `#${name} を作れませんでした。` }
+    const inputTail = <ChannelInputTail userId={userId} workspaceId={workspaceId} />
     const fail = (err: Parameters<typeof awayOp.fail>[1]) =>
-      awayOp.fail(
-        `#${name} を作れませんでした。`,
-        err,
-        err?.kind === 'http' && err.code === 'not_found' ? '' : <ChannelInputTail userId={userId} workspaceId={workspaceId} />,
-      )
+      awayOp.fail(lead, err, err?.kind === 'http' && err.code === 'not_found' ? '' : inputTail)
     try {
       const result = await createChannel(workspaceId, { name, description, isPrivate }, clientKey)
       if (result.ok) {
@@ -422,6 +421,18 @@ export function NewChannelSection({
           settle(false)
         }
       }
+      if (err.kind === 'http' && err.code === 'validation') {
+        // 欄の断り。画面にいれば、最初の、直すところへフォーカスを移す。
+        const wrong = (['name', 'description'] as const).flatMap((field) => {
+          const text = err.fields?.[field]
+          return text === undefined ? [] : [{ fields: [field], text }]
+        })
+        if (wrong.length > 0) {
+          const first = wrong[0].fields[0] === 'name' ? nameRef : descriptionRef
+          refusals.refuse(awayOp, lead, wrong, away() ? null : first.current, inputTail)
+          return
+        }
+      }
       if (away()) {
         // 後始末（読み直し）は、離れたあとでも動かす。
         if (err.kind === 'http' && (err.code === 'not_found' || err.code === 'channel_limit')) {
@@ -442,21 +453,6 @@ export function NewChannelSection({
         onReload()
         return
       }
-      if (err.kind === 'http' && err.code === 'validation' && err.fields !== undefined) {
-        const nameMessage = err.fields.name
-        const descriptionMessage = err.fields.description
-        if (nameMessage !== undefined || descriptionMessage !== undefined) {
-          setNameError(nameMessage ?? null)
-          setDescriptionError(descriptionMessage ?? null)
-          // 最初の、直すところへフォーカスを移す。
-          if (nameMessage !== undefined) {
-            nameRef.current?.focus()
-          } else {
-            descriptionRef.current?.focus()
-          }
-          return
-        }
-      }
       fail(err)
     } catch {
       fail(null)
@@ -475,7 +471,6 @@ export function NewChannelSection({
           チャンネルは {limit} 個までです。使わないチャンネルを削除すると、また作れます。
         </p>
       )}
-      <FailureList match={`create-channel:${workspaceId}:`} focusAfter={() => createRef.current?.focus()} />
       {!canRemember && (
         <p role="status" className="info-box">
           このブラウザでは、送信の控えを覚えておけません。「作る」を押したあと、返事が来ないまま画面を読み込み直してもう一度押すと、チャンネルが
@@ -497,16 +492,9 @@ export function NewChannelSection({
             autoComplete="off"
             readOnly={locked}
             aria-disabled={locked}
-            aria-describedby={[atLimit ? 'channel-limit-notice' : null, nameError !== null ? 'channel-name-error' : null]
-              .filter((id) => id !== null)
-              .join(' ') || undefined}
-            aria-invalid={nameError !== null}
+            aria-describedby={atLimit ? 'channel-limit-notice' : undefined}
+            aria-invalid={refusals.invalid('name')}
           />
-          {nameError !== null && (
-            <p id="channel-name-error" className="field-error" role="alert">
-              {nameError}
-            </p>
-          )}
         </div>
 
         <div className="field">
@@ -521,14 +509,8 @@ export function NewChannelSection({
             autoComplete="off"
             readOnly={locked}
             aria-disabled={locked}
-            aria-describedby={descriptionError !== null ? 'channel-description-error' : undefined}
-            aria-invalid={descriptionError !== null}
+            aria-invalid={refusals.invalid('description')}
           />
-          {descriptionError !== null && (
-            <p id="channel-description-error" className="field-error" role="alert">
-              {descriptionError}
-            </p>
-          )}
         </div>
 
         {/* ラジオは React が click で受けるので、keepInput（input を守る）が届かない。押しの途中の描き直しで選びが戻らないよう、
@@ -567,7 +549,7 @@ export function NewChannelSection({
           )}
           {/* 送っている間・上限の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
               押されても、送る処理の入り口で止める。 */}
-          <button ref={createRef} type="submit" className="primary" aria-disabled={submitting || atLimit}>
+          <button type="submit" className="primary" aria-disabled={submitting || atLimit}>
             <SteadyText now={submitting ? '作っています…' : '作る'} all={['作る', '作っています…']} />
           </button>
         </div>

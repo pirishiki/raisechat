@@ -2,8 +2,8 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace, recentWorkspaceOf, type RecentWorkspace } from '../api/workspaces.ts'
 import { AskAgainBox } from '../components/AskAgainBox.tsx'
@@ -30,7 +30,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
   // 合言葉：同じ名前で送り直すときは、同じ合言葉を使う。「送ったのに応答が届かなかった」あとのやり直しで、
   // サーバーが 2 つ目を作らない（C-04）。名前を変えたときは、別の送信として、別の合言葉にする。
   const name = useDraft(user.id)
-  const [fieldError, setFieldError] = useState<string | null>(null)
+  const refusals = useFieldRefusals<'name'>()
   // サーバーの応答を待っているか。離れて戻った画面でも分かるように、ページの中に 1 つだけ覚える。
   // 待つ間は、打てず、押せない（応答で片づけるものが、送ったものと食いちがわないように。Q-547）。
   const submitting = useSending(user.id, SENDING)
@@ -48,10 +48,10 @@ export function NewWorkspacePage({ user }: { user: User }) {
       return
     }
     // 前の名前についての確かめ・知らせは、もう当てはまらない。空白を足しただけでも閉じる（押せば、また聞く）。
-    // 作れなかった文は、どの名前かを言っているので残す（消えるのは「閉じる」など。T2）。
+    // 作れなかった文は、どの名前かを言っているので残す（消えるのは「閉じる」など。T2）。名前の決まりの断りだけは、打ち直したら消す（Q-1062）。
     ask.close(false)
     ask.clearResult()
-    setFieldError(null)
+    refusals.typed('name')
     writeDraft(user.id, event.target.value)
   }
 
@@ -73,7 +73,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     }
     const more = afterId !== undefined
     ask.begin(more)
-    setFieldError(null)
+    refusals.forget()
 
     // この名前の合言葉。なければ作って、送る前に覚える（送ったあとで読み込み直しても、同じものを使えるように）。
     const keyName = draftKeyName(name)
@@ -148,19 +148,19 @@ export function NewWorkspacePage({ user }: { user: User }) {
       if (err.kind === 'http' && (err.code === 'client_key_used' || err.code === 'bad_request' || err.code === 'validation')) {
         settle(false)
       }
-      // 名前の決まりで断られた理由。画面にいれば、名前の欄の下に出して、フォーカスも欄へ。
+      // 名前の決まりで断られた理由。画面にいれば、フォーカスを名前の欄へ。
       const fieldReason = err.kind === 'http' && err.code === 'validation' ? err.fields?.name : undefined
-      if (stillHere()) {
+      const here = stillHere()
+      if (here) {
         // ほかは、閉じた確かめの中にフォーカスがあったら「作る」へ。
         ask.close(fieldReason === undefined)
-        if (fieldReason !== undefined) {
-          setFieldError(fieldReason)
-          inputRef.current?.focus()
-          return
-        }
+      }
+      if (fieldReason !== undefined) {
+        refusals.refuse(awayOp, lead, [{ fields: ['name'], text: fieldReason }], here ? inputRef.current : null)
+        return
       }
       // 届かなかった・ログインが切れていた時も、名前と合言葉は残っている（もう一度押しても 2 つできない）。
-      awayOp.fail(lead, fieldReason !== undefined && err.kind === 'http' ? { ...err, message: fieldReason } : err)
+      awayOp.fail(lead, err)
     } catch {
       if (stillHere()) {
         ask.close(true)
@@ -177,8 +177,6 @@ export function NewWorkspacePage({ user }: { user: User }) {
       <h1>RaiseChat</h1>
       <h2>ワークスペースを作る</h2>
 
-      {/* 「もう 1 つ作りますか？」の間は「作る」がないので、名前の欄へ。 */}
-      <FailureList match="create-workspace:" focusAfter={() => (mainRef.current ?? inputRef.current)?.focus()} />
       {/* 確かめを出せないときの、断りの文。入れ物は、いつも画面に置いておく（読み上げる道具が、入れた文を読むように）。 */}
       <p role="status" className="sub status-line">
         {ask.notice}
@@ -199,17 +197,12 @@ export function NewWorkspacePage({ user }: { user: User }) {
             // 応答を待つ間は、書き換えられない。disabled にしないのは、入力からフォーカスが外れないようにするため。
             readOnly={submitting}
             aria-disabled={submitting}
-            aria-describedby="workspace-name-hint workspace-name-error"
-            aria-invalid={fieldError !== null}
+            aria-describedby="workspace-name-hint"
+            aria-invalid={refusals.invalid('name')}
           />
           <p id="workspace-name-hint" className="hint">
             1〜50 文字。あとから変えられません。
           </p>
-          {fieldError !== null && (
-            <p id="workspace-name-error" className="field-error" role="alert">
-              {fieldError}
-            </p>
-          )}
         </div>
 
         {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
