@@ -1221,6 +1221,19 @@ describe('時系列（段 5）', () => {
 
 // マスの数には入れない。上の表の本では、片方の画面（公開）・見た目だけを見ているので、残りを足す。
 describe('表のほか（段 3 で足した見せ方）', () => {
+  // /E4/S20 は参加中に「編集」を押してから抜ける順。こちらは、参加していないまま「編集」を押す順。
+  it('参加していない公開で「編集」を押して📎：欄の見本に断りの理由が出る', async () => {
+    const x = world()
+    x.w.channels = PUB_OUT
+    await start()
+    await until(() => expect(screen.getByRole('button', { name: '参加する' })).toBeTruthy())
+    expect(mainBox()).toBeNull()
+    await startEditing(5)
+    await refuse(await pick(editRow(), 'e.png'), NOT_JOINED)
+    expect(editItems(5)).toEqual(['e.png:failed'])
+    expectReasonRow(NOT_JOINED, 'e.png')
+    expect(saveDisabled()).toBe('true')
+  })
   it('相手がいない DM で開いた編集の欄も、覚えに書けないと知らせが 1 つ出る。編集をやめると消える', async () => {
     const dm = { partnerActive: true }
     world({ dm })

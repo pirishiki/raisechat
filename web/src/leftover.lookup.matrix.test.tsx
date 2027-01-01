@@ -12,6 +12,7 @@ import { breakStorage } from './test/fullStorage.ts'
 import { until } from './test/heldClock.ts'
 import { json } from './test/helpers.tsx'
 import {
+  C7,
   EDIT,
   NAME,
   WS,
@@ -55,6 +56,7 @@ import {
   enter,
   expire,
   failedThin,
+  goTo,
   installLeftoverHooks,
   items,
   loginAgain,
@@ -480,5 +482,34 @@ describe('P12 読めない枠の条件（R12）', () => {
     expect(shown()).not.toContain(EDIT)
     expect(shown()).not.toContain(NAME)
     expect(stored()).toContain(NAME)
+  })
+})
+
+// マスの数には入れない。
+describe('表のほか', () => {
+  it('途中を開いた形で相手が窓の外：古い分を端まで読んでから、読めない枠が出る（R12・P12）', async () => {
+    const x = world({ messages: trange(1, 120) })
+    // 偽のサーバーは around= を知らないので、足す：40 番のまわり（15〜64）。古い側にも新しい側にも続きがある。
+    x.w.on(`GET ${C7}?around=40`, async () => {
+      const page = (await (await fetch(`${C7}?after=14`)).json()) as object
+      return json(200, { ...page, has_older: true, has_newer: true })
+    })
+    await start()
+    await attach(true, await startEditing(100))
+    await go(8)
+    const older = x.hold(OLDER)
+    await goTo('/w/3/c/7?at=40')
+    await until(() => expect(older.hit).toBe(true))
+    // 途中を開いている：窓の中の行はあり、編集の相手（100 番）はない。読んでいる間は枠を出さない。
+    expect(mainRowWith('本文40')).toBeTruthy()
+    expect(screen.queryByText('本文100')).toBeNull()
+    expect(frameBox()).toBeNull()
+    await release(() => older.go())
+    await later(900)
+    expect(x.count(one(100))).toBe(1)
+    expect(x.count(OLDER)).toBe(1)
+    expect(screen.getByText('本文1')).toBeTruthy()
+    expect(screen.queryByText('本文100')).toBeNull()
+    expectFrame([NAME])
   })
 })
