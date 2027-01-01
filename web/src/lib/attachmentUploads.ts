@@ -236,6 +236,17 @@ export function subscribeUploadGone(listener: GoneListener): () => void {
   }
 }
 
+// 終わった入れ物（R4）：欄が二度と出ない入れ物（親が消えたスレッド・消されたメッセージの編集）と、あとから入ったファイルの受け口。
+// 印を付けるのは、残っている物を「行き場のなくなった文」へ移す関数（messageDrafts.ts）。受け口も、その時に一緒に渡してもらう
+// （messageDrafts.ts はこのファイルを読みこんでいるので、ここから読み返すと、読み込みが輪になる）。
+// 印は外さない（メッセージの番号は使い回されない）。覚えはページの中だけ（ファイルを選ぶ窓は、読み込み直しをまたがない）。
+type KeepLate = (files: { names: string[]; ids: number[]; reasons: FileReason[] }) => void
+const endedSlots = new Map<string, KeepLate>()
+
+export function endSlot(userId: number, slot: string, keep: KeepLate): void {
+  endedSlots.set(slotKeyOf(userId, slot), keep)
+}
+
 // 入力欄の入れ物の名前（書きかけの場所と同じ分け方：本流は「7」、スレッドは「7/123」）。
 export function composeSlot(place: DraftPlace): string {
   return typeof place === 'number' ? String(place) : `${place.conversationId}/${place.parentId}`
@@ -576,29 +587,62 @@ function measureVideo(file: File): Promise<{ width: number; height: number } | n
   })
 }
 
+// 選んだファイル 1 つを、送る前に画面で確かめる。counted は、もう付いている数。code は断りの番号（通るなら null）。
+type Checked = { name: string; kind: 'image' | 'video' | null; code: string | null }
+
+function checkFile(file: File, counted: number): Checked {
+  const name = file.name !== '' ? file.name : 'file'
+  const kind = kindOf(file)
+  if (kind === null) {
+    return { name, kind, code: CODE_UNSUPPORTED }
+  }
+  if (file.size > (kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES)) {
+    return { name, kind, code: CODE_TOO_LARGE }
+  }
+  return { name, kind, code: counted >= MAX_ATTACHMENTS ? CODE_TOO_MANY : null }
+}
+
+function localReason(code: string, name: string): string {
+  return refusalReason(code, name) ?? MSG_SERVER
+}
+
+// 終わった入れ物に入ったファイルの、名前と手元の断りの理由（数え方は addFiles と同じ。送らないので、番号はない）。
+function lateFiles(picked: File[], reserved: number): { names: string[]; ids: number[]; reasons: FileReason[] } {
+  const names: string[] = []
+  const reasons: FileReason[] = []
+  let counted = reserved
+  for (const file of picked) {
+    const { name, code } = checkFile(file, counted)
+    names.push(name)
+    if (code === null) {
+      counted += 1
+    } else {
+      reasons.push({ name, code, reason: localReason(code, name) })
+    }
+  }
+  return { names, ids: [], reasons }
+}
+
 // ファイルを選んだ（ボタン・落とす・貼りつける。F-16「付け方」）。数・種類・大きさを先に確かめ、通るものを並べて送り始める。
 // 断ったものは、1 つにつき 1 つの断られた行にする（名前・理由・「×」。次に選んでも消えない。R1b）。
 // reserved は、見本の外にもう付いている添付の数（編集の欄で残す元の添付）。10 個の上限に一緒に数える（F-13「編集できるもの」）。
 export function addFiles(target: UploadTarget, slot: string, picked: File[], reserved = 0): void {
   const slotKey = slotKeyOf(target.userId, slot)
+  // 終わった入れ物（窓を開いている間に、親・編集の相手が消えた）：もう送れず、出す欄もない。送らずに、行き場のなくなった文へ足す。
+  // このタブの知らないログアウトがある間は足さない（足すために書くと、前からある文が、今書いた物になる。R21 (b)）。
+  const keepLate = endedSlots.get(slotKey)
+  if (keepLate !== undefined && !hasUnknownLogout(target.userId)) {
+    keepLate(lateFiles(picked, reserved))
+    return
+  }
   const state = getSlot(slotKey)
   const n = logoutCount(target.userId)
   const items = [...state.items]
   let counted = slotContents(state).counted + reserved
   for (const file of picked) {
-    const name = file.name !== '' ? file.name : 'file'
-    const refuse = (code: string) => items.push(refusedItem(name, code, refusalReason(code, name) ?? MSG_SERVER, n))
-    const kind = kindOf(file)
-    if (kind === null) {
-      refuse(CODE_UNSUPPORTED)
-      continue
-    }
-    if (file.size > (kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES)) {
-      refuse(CODE_TOO_LARGE)
-      continue
-    }
-    if (counted >= MAX_ATTACHMENTS) {
-      refuse(CODE_TOO_MANY)
+    const { name, kind, code } = checkFile(file, counted)
+    if (code !== null) {
+      items.push(refusedItem(name, code, localReason(code, name), n))
       continue
     }
     counted += 1
@@ -1026,5 +1070,6 @@ export function resetAttachmentUploadsForTest(): void {
   loadedUsers.clear()
   slotN.clear()
   unsaved.clear()
+  endedSlots.clear()
   emit()
 }

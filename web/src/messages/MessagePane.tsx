@@ -91,7 +91,7 @@ import {
 import { formatLastReply, formatTime, toRows } from '../lib/messageRows.ts'
 import { loadFailureMessage, loadFailureOf } from '../lib/messages.ts'
 import { newClientKey } from '../lib/newWorkspaceDraft.ts'
-import { isLoggingOut } from '../lib/tabGuard.ts'
+import { hasUnknownLogout, isLoggingOut } from '../lib/tabGuard.ts'
 import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
@@ -100,7 +100,7 @@ import { useUnread } from '../unread/context.ts'
 import { ActionLabel } from './ActionLabel.tsx'
 import { MessageBody } from './MessageBody.tsx'
 import { hasReturnable } from '../lib/channelNotices.ts'
-import { useLeftover } from '../lib/leftDrafts.ts'
+import { subscribeLeftovers, useLeftover } from '../lib/leftDrafts.ts'
 import { EditBox } from './MessageEditParts.tsx'
 import { NewNotice } from './NewNotice.tsx'
 import {
@@ -2230,10 +2230,13 @@ export function MessagePane({
   //   - この会話を開いていない間に消された（会話を開いたときに確かめる）
   //   - スレッドを開いている間に消された（開いている間は、本流は動かさず列に任せる。列が読み込めずにいたら、列も知らない。閉じたときに確かめる）
   //   - 閉じたスレッドへの送信が、届かずに終わった（送れなかった文が残る。そのときに確かめる）
+  //   - 閉じたスレッドに、あとからファイルが入った（窓を開いたままスレッドを閉じた。残りのある親が増えたときに確かめる。R11）
   // 親は本流の一覧にも出ないので、確かめないと文が取り出せないまま残る。聞けなかったときは、間を空けてもう一度聞く。
   // いつ聞くか（つなぎ直しで捨てる・聞き直し・片づけ）は、共通の部品が持つ（L-93・Q-657）。
   // まだ答えを聞けていない親。答えが分かった親から外す。残っていれば、間を空けて残りだけ聞き直す。
   const askingThreadsRef = useRef(new Set<number>())
+  // そのうち、残りのある親が増えたことだけをきっかけに聞いている親（下の R21 の見分け）。
+  const grownThreadsRef = useRef(new Set<number>())
   // 「会話が見つからない」と断られたあと、一覧がまだこの会話を載せていたら、残っている親を 1 回聞き直す（L-194・Q-830）。
   // 断られた親は、次の一覧が出るまで聞かない（ほかの親の聞き直しに混ぜると、断りが続く間ずっと聞き続ける）。
   const refusedThreadsRef = useRef(new Set<number>())
@@ -2278,10 +2281,17 @@ export function MessagePane({
             refusedParents.add(id)
           }
           const missing = lost?.status === 'messageGone'
+          const parentGone = missing || (result.ok && isGoneParent(result.data.parent))
+          if (parentGone && grownThreadsRef.current.has(id) && hasUnknownLogout(user.id)) {
+            // このタブの知らないログアウトがある間は移さない（移すために書くと、前からある文が、今書いた物になる。R21 (b)）。
+            // 知ったあとに移せるように、間を空けてもう一度聞く。
+            again = true
+            return
+          }
           if (result.ok || missing) {
             asking.delete(id)
           }
-          if (missing || (result.ok && isGoneParent(result.data.parent))) {
+          if (parentGone) {
             moveClosedThreadRef.current([id])
           }
         }),
@@ -2308,7 +2318,7 @@ export function MessagePane({
     }
   }, [closedReader])
   const checkClosedThreads = useCallback(
-    (parentIds: number[]) => {
+    (parentIds: number[], grown = false) => {
       if (threadMode) {
         return
       }
@@ -2318,6 +2328,11 @@ export function MessagePane({
         return
       }
       for (const id of wanted) {
+        if (!grown) {
+          grownThreadsRef.current.delete(id)
+        } else if (!askingThreadsRef.current.has(id)) {
+          grownThreadsRef.current.add(id)
+        }
         askingThreadsRef.current.add(id)
       }
       refusedThreadsRef.current.clear()
@@ -2347,6 +2362,35 @@ export function MessagePane({
     }
     checkClosedThreads(threadParentsWithText(user.id, conversationId))
   }, [threadMode, state.status, user.id, conversationId, checkClosedThreads])
+  // 残りのある親が増えたら、増えた分だけを確かめる（R11）。打つたびではなく、番号の集まりが増えた時だけ動く。
+  // 開いているスレッドも集まりに入れておく：除くと、閉じた時にも「増えた」になり、下の確かめと 2 回聞く。
+  // 出す物ではないので、描き直しには使わない（描き直すと、続けて届いた 2 つの返事の間に描くことになり、
+  // 「返信先は消えた」と「会話が見つからない」を一緒に見て決める上の効果が効かない。L-194）。
+  useEffect(() => {
+    if (threadMode) {
+      return
+    }
+    let before = new Set(threadParentsWithText(user.id, conversationId))
+    let live = true
+    const look = () => {
+      if (!live) {
+        return
+      }
+      const now = threadParentsWithText(user.id, conversationId)
+      const added = now.filter((id) => !before.has(id))
+      before = new Set(now)
+      // 一覧が出ていない間に増えた分は、出た時に、上の確かめが全部を見る。
+      if (added.length > 0 && stateRef.current.status === 'ready') {
+        checkClosedThreads(added, true)
+      }
+    }
+    // 書いている途中（文と添付は片方ずつ書く）・ほかの列を描いている途中にも呼ばれるので、終わってから見る。
+    const stop = subscribeLeftovers(() => queueMicrotask(look))
+    return () => {
+      live = false
+      stop()
+    }
+  }, [threadMode, user.id, conversationId, stateRef, checkClosedThreads])
   // スレッドを閉じた（または別のスレッドへ移った）ら、それまで開いていたスレッドを確かめる。
   const prevOpenThreadRef = useRef(openThreadId)
   useEffect(() => {
@@ -2665,11 +2709,12 @@ export function MessagePane({
   // 編集の欄が画面に出ている間は、「参加する」の枠の手がかりに数えない（R7）。
   useMarkEditOpen(edit !== null && editTargetShown && !editTargetDeleted ? editSlot(conversationId, edit.messageId) : null)
   const myLookup = edit !== null && lookup !== null && lookup.messageId === edit.messageId ? lookup.status : null
-  // 聞けなかった・一番古いところまで読んでも出てこない（本流にないメッセージ、など）。文を黙って隠さず、知らせの枠に出す。
+  // 聞けなかった・一番古いところまで読んでも出てこない（本流にないメッセージ、など）・古い分を読めなくて探すのが止まった（R12）。
+  // 文を黙って隠さず、知らせの枠に出す。
   const lookupFailed =
     edit !== null &&
     !editTargetShown &&
-    (myLookup === 'error' || (myLookup === 'found' && state.status === 'ready' && !state.hasOlder))
+    (myLookup === 'error' || (myLookup === 'found' && state.status === 'ready' && (!state.hasOlder || state.older === 'error')))
   // 編集の欄を出せない間（読めない列）に、読むだけの文と一緒に出す、保存できなかった理由。知らせの枠が出ていれば、そちらに同じ理由がある。
   const editReason = edit !== null && !lookupFailed ? editError : null
   useEffect(() => {
@@ -2712,7 +2757,7 @@ export function MessagePane({
         })
       return
     }
-    // ある。出るまで、古い分を読む（失敗したときは、上の「もう一度試す」に任せる）。
+    // ある。出るまで、古い分を読む（失敗したら止まり、知らせの枠を出す。そこの「もう一度試す」で読み直す）。
     if (myLookup === 'found' && state.hasOlder && state.older === 'idle') {
       void loadOlder()
     }
@@ -4588,14 +4633,35 @@ export function MessagePane({
   })
   // 「読み込めませんでした」の枠にフォーカスがある間に、枠が消えた（保存の返事が来た・消されたと分かった・行が出てきた）ときの行き先：
   // 文が知らせの枠へ移ったらその枠、行が出てきたら編集の欄、どちらでもなければ会話の名前。
+  // 枠が消えても、古い分を読み直している間は、どちらになるかまだ決まらない。その間は会話の名前に置き（lookupParkedRef）、決まったら移す。
   const lookupFocusedRef = useRef<number | null>(null)
+  const lookupParkedRef = useRef<Element | null>(null)
   useLayoutEffect(() => {
     const id = lookupFocusedRef.current
-    if (id === null || (edit !== null && lookupFailed)) {
+    if (id === null) {
+      return
+    }
+    const parked = lookupParkedRef.current
+    if (edit !== null && lookupFailed) {
+      if (parked !== null) {
+        // また読めずに、枠が出直した。フォーカスはもう枠の外（会話の名前）にある。
+        lookupFocusedRef.current = null
+        lookupParkedRef.current = null
+      }
+      return
+    }
+    const active = document.activeElement
+    const free = active === document.body || active === null || active === parked
+    if (free && edit !== null && myLookup === 'found' && !editTargetShown && state.status === 'ready') {
+      if (parked === null) {
+        onFocusHeading()
+        lookupParkedRef.current = document.activeElement
+      }
       return
     }
     lookupFocusedRef.current = null
-    if (document.activeElement !== document.body && document.activeElement !== null) {
+    lookupParkedRef.current = null
+    if (!free) {
       return
     }
     const notes = document.querySelectorAll<HTMLElement>(`[data-pane="${paneId}"][data-lost-id="${id}"]`)
@@ -4693,6 +4759,10 @@ export function MessagePane({
                 onClick={() => {
                   // 聞き直す間、この枠は消える。フォーカスを、会話の名前へ移す。
                   retryLookup()
+                  // 古い分を読めなくて止まっていたなら、それも読み直す（失敗のままだと、相手が「ある」と分かっても先へ進まない。R12）。
+                  if (state.status === 'ready' && state.older === 'error') {
+                    void loadOlder()
+                  }
                   onFocusHeading()
                 }}
               >

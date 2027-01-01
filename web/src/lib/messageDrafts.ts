@@ -18,6 +18,7 @@ import {
   composeSlot,
   discardConversationSlots,
   editSlot,
+  endSlot,
   hasUnsavedAttachments,
   heldUploadReasons,
   storeUnsavedAttachments,
@@ -642,6 +643,16 @@ function withFiles(item: LostEdit, files: { names: string[]; ids: number[]; reas
   }
 }
 
+// その入れ物の欄は、もう二度と出ない（R4）。あとから入るファイル（開いたままだった窓で選んだ物）は、行き場のなくなった文に、
+// 新しい 1 件として足す。今ある 1 件には足さない：枠の key は中身から作るので、枠が作り直され、「閉じる」のフォーカスが落ちる。
+// 移す物が 0 件の時も呼ぶ（窓を開いただけで、まだ何も選んでいないことがある）。
+function endSlotAt(userId: number, place: DraftPlace, slot: string, messageId: number): void {
+  endSlot(userId, slot, (files) => {
+    const draft = readMessageDraft(userId, place)
+    writeMessageDraft(userId, place, { ...draft, lostEdits: [...(draft.lostEdits ?? []), withFiles({ messageId, body: '' }, files)] })
+  })
+}
+
 // スレッドの親が消えた・見つからなくなったとき（F-14「親が消えたあとの返信」）、そのスレッドに残っている文
 // （送って「送れた」と分かっていない文・入力欄の書きかけ・編集中の文）を、「行き場のなくなった文」に移す。
 // 知らせの枠（「このメッセージは削除されました。書いていた文がありました。…」）に出し、「閉じる」まで覚える。
@@ -667,6 +678,10 @@ export function moveThreadDraftToLost(
   const pendingIds = new Set(fromPending.map((a) => a.id))
   const fromSlot = takeSlotFiles(userId, composeSlot(place), pendingIds)
   const conversationId = typeof place === 'number' ? place : place.conversationId
+  endSlotAt(userId, place, composeSlot(place), messageId)
+  if (draft.edit != null) {
+    endSlotAt(userId, place, editSlot(conversationId, draft.edit.messageId), messageId)
+  }
   const fromEdit = draft.edit != null ? takeSlotFiles(userId, editSlot(conversationId, draft.edit.messageId), pendingIds) : { names: [], ids: [], reasons: [] }
   const files = {
     names: [...fromPending.map((a) => a.fileName), ...fromSlot.names, ...fromEdit.names],
@@ -719,14 +734,13 @@ export function threadLostEditsOf(
 }
 
 // 閉じたスレッドのうち、まだ行き場のある文（入力欄の書きかけ・送った文・編集中の文）か添付が残っている親の番号。
-// 本流の列が、開いたときに、その親がまだあるかを確かめるのに使う（離れている間に消されていたら、知らせの枠へ移す）。
+// 本流の列が、開いたとき・この集まりが増えたときに、その親がまだあるかを確かめるのに使う（消されていたら、知らせの枠へ移す）。
 export function threadParentsWithText(userId: number, conversationId: number): number[] {
-  const withText = threadPlacesOf(userId, conversationId)
-    .filter((place) => {
-      const draft = readMessageDraft(userId, place)
-      return draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null
-    })
-    .map((place) => place.parentId)
+  // 覚えと添付が変わるたびに呼ばれるので、覚える場所は 1 回だけ読む。
+  const prefix = `${conversationId}/`
+  const withText = [...readAll(userId)]
+    .filter(([key, draft]) => key.startsWith(prefix) && (draft.body.trim() !== '' || draft.pending !== null || (draft.edit ?? null) !== null))
+    .map(([key]) => Number(key.slice(prefix.length)))
   // 添付だけの書きかけは、上の覚えに出ないので、添付の入れ物の側の親を足す。
   return [...new Set([...withText, ...threadParentsWithFiles(userId, conversationId)])].sort((a, b) => a - b)
 }
@@ -752,6 +766,9 @@ export function writeEditDraft(userId: number, place: DraftPlace, edit: EditDraf
 // （保存の返事を待つ間は書き足せないので、1 回の保存から 2 つになることはない。Q-541）
 // まったく同じ文（同じメッセージ・同じ本文）が 2 度来たときだけ、1 つにまとめる。
 export function moveEditToLost(userId: number, place: DraftPlace, messageId: number): boolean {
+  const conversationId = typeof place === 'number' ? place : place.conversationId
+  // 下で早く戻る時（移す文がない）も、メッセージは消えている。先に印を付ける。
+  endSlotAt(userId, place, editSlot(conversationId, messageId), messageId)
   const draft = readMessageDraft(userId, place)
   const edit = draft.edit ?? null
   if (edit === null || edit.messageId !== messageId) {
@@ -759,7 +776,6 @@ export function moveEditToLost(userId: number, place: DraftPlace, messageId: num
   }
   const lost = draft.lostEdits ?? []
   // 編集の欄で足しかけていた添付も、知らせへ移す（F-16「もう送れない書きかけの添付」）。
-  const conversationId = typeof place === 'number' ? place : place.conversationId
   const files = takeSlotFiles(userId, editSlot(conversationId, messageId))
   const keepText = edit.body.trim() !== '' && !lost.some((l) => sameLost(l, { messageId, body: edit.body }))
   const keep = keepText || files.names.length > 0

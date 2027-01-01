@@ -62,6 +62,23 @@ beforeEach(() => {
 })
 afterEach(() => setExpectedUser(null))
 
+describe('(b) 終わった入れ物（R4）', () => {
+  it('知らないログアウトがある間に入ったファイルは、記録へ足さない（前からある記録が、片づけのあとに残らない）', async () => {
+    const lost = () => (readMessageDraft(USER, PLACE).lostEdits ?? []).map((l) => [l.body, l.fileNames ?? []])
+    writeDraftBody(USER, PLACE, '古い文')
+    moveThreadDraftToLost(USER, PLACE, PLACE.parentId)
+    simulateLogoutWhileAway(USER)
+    await pick('late.png')
+    expect(names()).toEqual(['late.png'])
+    expect(lost()).toEqual([['古い文', []]])
+    consumeLogoutMark(USER)
+    expect(lost()).toEqual([])
+    // 知ったあとは、記録へ足す。
+    await pick('after.png')
+    expect(lost()).toEqual([['', ['after.png']]])
+  })
+})
+
 describe('(a) 行の回数', () => {
   it('ログアウトより前に選んだファイルが、知る前に断られても、片づけで名前が消える', async () => {
     await pick('a.png')
