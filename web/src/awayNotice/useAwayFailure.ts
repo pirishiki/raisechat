@@ -91,7 +91,8 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
               void recheck()
               return
             }
-            store?.live.fail(op, { ...text, reason: expired ? LOGGED_OUT_MESSAGE : USER_CHANGED_MESSAGE })
+            // ログインの画面にいる間に届いた：読むのは入り直したあとなので、「ログインし直してください」とは言わない（Q-1110・Q-1111）。
+            store?.live.fail(op, { ...text, reason: expired && !store.live.isAway ? LOGGED_OUT_MESSAGE : unknown })
             void recheck().then((result) => {
               if (!stillTrue()) {
                 store?.live.revise(op, null)

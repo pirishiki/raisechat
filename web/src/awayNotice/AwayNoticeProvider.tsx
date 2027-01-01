@@ -22,11 +22,12 @@ import { useNoticeGuard } from './useNoticeGuard.ts'
 //   - 自分でログアウト・ログイン切れ（→ ログインしていない）・別の人に替わった・ログインできた（ログイン前の枠）
 //   - 読み込みからやり直した（ほかのタブで一度ログアウトして、同じ人がまたログインしていた）
 // 自分のプロフィールを変えただけ（人の番号は同じ）では替わらない。
-// 出ていた文は戻さないが、ログインが切れて同じ人が入り直した時は、切れる前に頼んだ分の結果を、新しい置き場に出す（Q-1107）。
+// 出ていた文は戻さないが、ログインが切れて同じ人が入り直した時は、切れる前に頼んだ分の結果を、新しい置き場に出す。
+// 入り直したあとに届いた分も（Q-1107）、ログインの画面にいる間に届いた分も（Q-1110）。間に別の人が入ったら、その人が出るまでに届いた分は出さない。
 // ログアウトを挟んだら（このタブ・ほかのタブ。ログアウトの印が変わる）、前に頼んだ分は出さない（Q-67）。
 export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   const { state } = useAuth()
-  const [held, setHeld] = useState(() => ({ owner: 'loading', store: new NoticeStore() }))
+  const [held, setHeld] = useState<{ owner: string; store: NoticeStore; past: NoticePast | null }>(() => ({ owner: 'loading', store: new NoticeStore(), past: null }))
   // 人ごと・ログアウトの回数ごとの覚え。引けば同じ物が返るだけなので、描く途中で作ってもよい。
   const [pasts] = useState(() => new Map<string, NoticePast>())
   const pastOf = (userId: number): NoticePast => {
@@ -47,24 +48,36 @@ export function AwayNoticeProvider({ children }: { children: ReactNode }) {
   // 描く途中で替わりに気づいたら、その場で直す（子が古い置き場のまま描かれないように。React の「前の描画の情報を持つ」形）。
   let current = held
   if (held.owner !== owner) {
-    current = { owner, store: new NoticeStore(state.status === 'authenticated' ? pastOf(state.user.id) : undefined) }
+    const past = state.status === 'authenticated' ? pastOf(state.user.id) : null
+    current = { owner, store: new NoticeStore(past ?? undefined), past }
     setHeld(current)
   }
   // 画面に出してから、結果の入れ先を替える（描きかけで捨てられた置き場へは入れない）。
-  const { store } = current
-  useLayoutEffect(() => store.goLive(), [store])
+  // 最後に画面を使っていた人の覚え（lastPast）と同じなら、同じ人が続けて入り直した（ログアウトを挟むと、覚えは別になる）。
+  const { store, past } = current
+  const lastPast = useRef<NoticePast | null>(null)
+  useLayoutEffect(() => {
+    store.goLive(past !== null && past === lastPast.current)
+    if (past !== null) {
+      lastPast.current = past
+    }
+    return () => store.leave()
+  }, [store, past])
 
   // 覚えてある編集の文がなくなったら、その編集の失敗の知らせは、もう当てはまらない（どの道でなくなっても、ここで消す）。
   useEffect(() => {
     const onEditGone = (event: Event) => {
       const { userId, key } = (event as CustomEvent<EditGoneDetail>).detail
-      if (current.owner === `user:${userId}`) {
-        current.store.drop(key)
+      // ログインの画面にいる間になくなった時も、たまっている分から消す（入り直した時に、もうない編集の失敗を出さない）。
+      for (const [of, { live }] of pasts) {
+        if (of.startsWith(`${userId}:`)) {
+          live?.drop(key)
+        }
       }
     }
     window.addEventListener(EDIT_GONE_EVENT, onEditGone)
     return () => window.removeEventListener(EDIT_GONE_EVENT, onEditGone)
-  }, [current])
+  }, [pasts])
 
   return <AwayNoticeContext.Provider value={current.store}>{children}</AwayNoticeContext.Provider>
 }

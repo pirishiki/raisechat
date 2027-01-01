@@ -929,6 +929,143 @@ describe('共通の枠の表：切れる前に頼んだ分の返事が、同じ�
   })
 })
 
+describe('共通の枠の表：ログインの画面にいる間に、切れる前に頼んだ分の返事が届く（Q-1110）', () => {
+  const noticeAlerts = () => within(mustFrame()).getAllByRole('alert').map((e) => e.textContent)
+  // ログインが切れて、ログインの画面にいる。
+  const expireNow = async (s: S) => {
+    s.mw.expireLogin()
+    await returnToTab()
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+  }
+  const comeBack = async (s: S, id = 'taro') => {
+    await fillLogin(s, id)
+    await s.user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await waitFor(() => expect(currentLocation()).not.toMatch(/^\/login/))
+  }
+  const failAtLogin = async (n: number) => {
+    const s = open(E0)
+    await makeNotices(s, n)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await resolveFail(p, REASON_B)
+    // ログインの画面には出さない。
+    await expectNoFrame()
+    await comeBack(s)
+    await expectTexts([leaveText(12, REASON_B)])
+    expect(noticeAlerts()).toHaveLength(1)
+  }
+  it('共通の枠の表：ログインの画面にいる間に、切れる前に頼んだ分の失敗が届き、同じ人がログインし直した（Q-1110。どの操作でも同じ） × 空：入り直した時に枠に出して読み上げる', () => failAtLogin(0))
+  it('共通の枠の表：ログインの画面にいる間に、切れる前に頼んだ分の失敗が届き、同じ人がログインし直した（Q-1110。どの操作でも同じ） × 1 件：前の文は戻さず、届いた分だけを出す', () => failAtLogin(1))
+  it('共通の枠の表：ログインの画面にいる間に、切れる前に頼んだ分の失敗が届き、同じ人がログインし直した（Q-1110。どの操作でも同じ） × 2 件以上：前の文は戻さず、届いた分だけを出す', () => failAtLogin(2))
+
+  it('2 件届いたら、届いた順に並ぶ。入り直したあとに届いた分は、その下に足す', async () => {
+    const s = open(E0)
+    const ps = [await startLeave(s, 12), await startLeave(s, 8), await startLeave(s, 9)]
+    await pushTo(E0)
+    await expireNow(s)
+    await resolveFail(ps[1] as Pending, REASON_A)
+    await resolveFail(ps[0] as Pending, REASON_B)
+    await comeBack(s)
+    await expectTexts([leaveText(8, REASON_A), leaveText(12, REASON_B)])
+    await resolveFail(ps[2] as Pending, REASON_A)
+    await expectTexts([leaveText(8, REASON_A), leaveText(12, REASON_B), leaveText(9, REASON_A)])
+  })
+
+  it('出した文は「閉じる」で消え、もう一度切れて入り直しても戻らない', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await resolveFail(p, REASON_A)
+    await comeBack(s)
+    await expectTexts([leaveText(12, REASON_A)])
+    await settleFor(600)
+    await s.user.click(closeButtons()[0] as HTMLElement)
+    await expectNoFrame()
+    await expireNow(s)
+    await comeBack(s)
+    await expectNoFrame()
+  })
+
+  it('2 回目に切れたログインの画面で届いても、出す', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireAndBack(s)
+    await expireNow(s)
+    await resolveFail(p, REASON_A)
+    await comeBack(s)
+    await expectTexts([leaveText(12, REASON_A)])
+  })
+
+  it('成功が届いた：何も出さない', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await act(async () => p.resolve(noContent()))
+    await comeBack(s)
+    await expectNoFrame()
+  })
+
+  it('返事が「ログインが切れている」：入り直した人に「ログインし直してください」とは言わず、確かめられなかった、と出す（Q-1111 と同じ文）', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await act(async () => p.resolve(json(401, { code: 'unauthenticated', message: 'ログインしてください' })))
+    await settleFor(60)
+    await comeBack(s)
+    await expectTexts([leaveText(12, LOGIN_LOST)])
+  })
+
+  it('自分でログアウトした画面にいる間に届いた：入り直しても出さない（Q-67）', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    logoutLayer(s)
+    await pushTo('/me')
+    await s.user.click(await screen.findByRole('button', { name: 'ログアウト' }))
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/login/))
+    await resolveFail(p, REASON_A)
+    await comeBack(s)
+    await waitFor(() => expect(currentLocation()).toMatch(/^\/w\/3\/c\/\d+$/))
+    await expectNoFrame()
+  })
+
+  it('ログインの画面にいる間に、ほかのタブでログアウトした：入り直しても出さない（Q-67）', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await resolveFail(p, REASON_A)
+    simulateLogoutInOtherTab(1)
+    await comeBack(s)
+    await settleFor(60)
+    await expectNoFrame()
+  })
+
+  it('別の人が入った：その人にも、あとで戻った元の人にも出さない（Q-340）', async () => {
+    const s = open(E0)
+    const p = await startLeave(s, 12)
+    await pushTo(E0)
+    await expireNow(s)
+    await resolveFail(p, REASON_A)
+    s.on('POST /api/login', () => {
+      s.mw.loggedIn = true
+      return json(200, { user: jiro })
+    })
+    s.on('GET /api/me', () => json(200, { user: jiro }))
+    await comeBack(s, 'jiro')
+    await screen.findByRole('link', { name: '自分の設定（鈴木 次郎）' })
+    await expectNoFrame()
+    s.on('GET /api/me', () => json(200, { user: taro }))
+    await returnToTab()
+    await screen.findByRole('link', { name: '自分の設定（山田 太郎）' })
+    await expectNoFrame()
+  })
+})
+
 describe('共通の枠の表：ログイン前の画面の枠に知らせがあるまま、ログインできた', () => {
   // ログインの返事を待つ間に「登録」の画面へ移り、失敗が届く → 登録の返事を待つ間に「ログイン」の画面へ移り、失敗が届く。
   async function loggedOutWithNotices(n: number): Promise<S> {

@@ -12,6 +12,7 @@ import {
   addFiles,
   dismissInterrupted,
   editMessageOf,
+  hasPreview,
   hasRefusalReason,
   isSlotEnded,
   reasonHasName,
@@ -251,7 +252,7 @@ function Preview({
 }) {
   const percent = Math.round(item.progress * 100)
   const src = item.previewUrl ?? (item.kind === 'image' && item.attachment !== null ? attachmentUrl(item.attachment.id) : null)
-  const bad = item.status === 'unavailable' || item.status === 'failed' ? ` attach-preview-${item.status}` : ''
+  const bad = item.status === 'unavailable' || item.status === 'failed' || item.status === 'refused' ? ` attach-preview-${item.status}` : ''
   return (
     <li className={`attach-preview${bad}`} data-upload={item.localId}>
       <div className="attach-thumb">
@@ -300,7 +301,8 @@ function Preview({
 
 // うまくいかなかった添付の理由の行 1 つ（見本の並びの上に出す。Q-1099）。
 //   失敗した・使えなくなった見本：名前・理由（失敗なら「もう一度」も）。外す「×」は、見本にある。
-//   断られた（選び直さないと通らない）ファイル：名前・理由・「×」。見本はない（R1b）。
+//   断られた（選び直さないと通らない）ファイル：名前・理由。返事で断られた物は見本が残るので、「×」も見本にある（Q-1109）。
+//   選んだ瞬間に断られた物と、読み込み直したあとの物は、見本がないので、行に「×」を出す（R1b）。
 // 断られた時に読み上げるのは loud の行だけ（AttachmentPreviews）。
 function ReasonRow({
   userId,
@@ -348,7 +350,7 @@ function ReasonRow({
           もう一度
         </button>
       )}
-      {refused && (
+      {!hasPreview(item) && (
         <button
           type="button"
           className="attach-remove"
@@ -444,7 +446,7 @@ export function AttachmentPreviews({
   // 新しく断られた行を、1 回だけ読み上げる。行ごとに読み上げると、90 個断られた時に 90 回続くので、
   // 1 つならその行の文を、2 つ以上なら数だけを読む。会話を開いた時にもうあった行は、読み上げない。
   // 「もう書けない」と断られた見本も一緒に数える。「もう一度」でまた断られたら、また読む（なくなった行は、覚えから外す）。
-  const shown = state.items.filter((i) => i.status !== 'refused')
+  const shown = state.items.filter(hasPreview)
   const toldIds = state.items.filter(hasRefusalReason).map((i) => i.localId)
   const [heard, setHeard] = useState(() => ({ slot, ids: toldIds, fresh: [] as string[] }))
   const fresh = toldIds.filter((id) => !heard.ids.includes(id))

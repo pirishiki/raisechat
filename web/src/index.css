@@ -3185,6 +3185,7 @@ button.danger-text {
 
 /* うまくいかなかった見本の赤い枠（理由は、上の行）。線を太くすると中の「×」が動くので、外側に 1px 足して太く見せる。 */
 .attach-preview-failed .attach-thumb,
+.attach-preview-refused .attach-thumb,
 .attach-preview-unavailable .attach-thumb {
   border-color: var(--danger);
   outline: 1px solid var(--danger);

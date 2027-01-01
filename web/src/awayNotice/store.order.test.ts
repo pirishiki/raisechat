@@ -55,9 +55,10 @@ function play(seed: number) {
   const log: string[] = []
   const unclaim: (() => void)[] = []
   let clock = 0
+  let away = false
   for (let i = 0; i < 30; i++) {
     const op = ops.length > 0 ? r.pick(ops) : null
-    const what = r.pick(['begin', 'begin', 'begin', 'keep', 'fail', 'fail', 'fail', 'done', 'tell', 'tell', 'close', 'drop', 'dropInfo', 'revise', 'claim', 'unclaim', 'relogin'] as const)
+    const what = r.pick(['begin', 'begin', 'begin', 'keep', 'fail', 'fail', 'fail', 'done', 'tell', 'tell', 'close', 'drop', 'dropInfo', 'revise', 'claim', 'unclaim', 'relogin', 'expire'] as const)
     const name = `${what}${op === null ? '' : ` ${op.key}#${op.start}`}`
     log.push(name)
     if (what === 'begin' || what === 'keep') {
@@ -66,14 +67,26 @@ function play(seed: number) {
       clock += 1
       model.remove((k, s) => k === key && (what === 'begin' || s.info))
       log[log.length - 1] = `${what} ${key}#${clock}`
-    } else if (what === 'relogin') {
-      store = new NoticeStore(past)
-      store.goLive()
-      expect(first.live).toBe(store)
+    } else if (what === 'expire') {
+      // ログインの画面になる。出ていた文は捨て、このあと届いた分をためる（Q-1110）。画面の場所も、全部なくなる。
+      store.leave()
+      away = true
+      while (unclaim.length > 0) unclaim.pop()?.()
+      model.claims = []
       model.shown.clear()
+      log[log.length - 1] = '切れる'
+    } else if (what === 'relogin') {
+      // 切れてから入り直したなら、切れていた間に届いた分だけを引き取る。間に別の人が入っていたら捨てる。
+      const returned = r.pick([true, true, false])
+      if (!away) store.leave()
+      store = new NoticeStore(past)
+      store.goLive(returned)
+      expect(first.live).toBe(store)
+      if (!away || !returned) model.shown.clear()
+      away = false
       model.claims = []
       unclaim.length = 0
-      log[log.length - 1] = '入り直す'
+      log[log.length - 1] = returned ? '入り直す' : '別の人のあとに入り直す'
     } else if (what === 'claim') {
       const pattern = r.pick(PATTERNS)
       unclaim.push(store.claim([pattern]))

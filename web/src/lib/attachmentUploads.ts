@@ -94,6 +94,11 @@ function keepsReason(item: UploadItem): boolean {
   return item.status === 'refused' || (item.status === 'failed' && item.code !== undefined)
 }
 
+// 見本を出す物か。断られた物のうち、種類（kind）が残っているのは、返事で断られた物だけ（Q-1109）。
+export function hasPreview(item: UploadItem): boolean {
+  return item.status !== 'refused' || item.kind !== null
+}
+
 // 今も当てはまる断りの理由を持つ行か。
 export function hasRefusalReason(item: UploadItem): boolean {
   return keepsReason(item) && item.code !== CODE_PASSED
@@ -113,7 +118,8 @@ export function reasonWithoutRetry({ code, reason }: { code?: string; reason: st
 // 添付 1 つの、断られた理由（行き場のなくなった文へ移す時に持っていく。R13）。
 export type FileReason = { name: string; code: string; reason: string }
 
-// refused は、断られた行（名前・理由・「×」だけ。送信を止めない・10 個に数えない）。
+// refused は、断られた物（送信を止めない・10 個に数えない）。返事で断られた物は見本が残る。選んだ瞬間に断られた物と、
+// 読み込み直したあとの物は、絵がないので行だけ（どちらかは hasPreview で分ける。Q-1109）。
 export type UploadStatus = 'waiting' | 'uploading' | 'done' | 'failed' | 'unavailable' | 'refused'
 
 // 見本 1 つ。
@@ -794,11 +800,10 @@ async function start(localId: string): Promise<void> {
     }
     return
   }
-  // 選び直さないと通らない断り。断られた行に変える（F-16「アップロードの失敗」）。手元のファイルは、もう使わない。
-  if (files.delete(localId) && item.previewUrl !== null) {
-    URL.revokeObjectURL(item.previewUrl)
-  }
-  update({ kind: null, status: 'refused', progress: 0, previewUrl: null, error: reason, code: err.code, n: entry.n })
+  // 選び直さないと通らない断り。「断られた」に変える（F-16「アップロードの失敗」）。手元のファイルは、もう送らない。
+  // 種類と手元の絵は残し、見本を同じ場所に出したままにする（Q-1109。絵は、外した・送った・ログアウトした時に放す）。
+  files.delete(localId)
+  update({ status: 'refused', progress: 0, error: reason, code: err.code, n: entry.n })
 }
 
 // 見本を並びから外す（サーバーには何もしない）。

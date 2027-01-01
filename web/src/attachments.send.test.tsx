@@ -311,7 +311,8 @@ describe('種類・大きさ・縦横・個数（F-16）', () => {
 
     expect((await screen.findAllByText(T.TOO_MANY_UNSENT)).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: /をもう一度アップロード/ })).not.toBeInTheDocument()
-    expect(queryPreview('many.png')).toHaveTextContent('many.png')
+    // 見本は残り、名前と理由は行に出る（Q-1109）。
+    expect(reasonRowOf('many.png')).toHaveTextContent('many.png')
   })
 
   it('[A15] その会話に書けない（サーバーが断った）ときは、送信と同じ文を出し、見本は外さない（F-16「断りの文」「会話に書けない」・F-11・L-11 の R5）', async () => {
