@@ -43,6 +43,7 @@ import {
 import { knownWorkspaceName, useOpenLeftovers } from '../lib/leftDrafts.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { LeftWorkspaceView } from '../workspaces/LeftWorkspace.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // S-07 ワークスペースの設定（オーナーだけ）。場所は /w/（ワークスペースの番号）/settings。
 // 「招待リンク」「メンバー」「チャンネル」「チャンネルを作る」の 4 つのまとまり。
@@ -925,7 +926,7 @@ function InviteSection({
           フォーカスが、ボタンから外れてどこにもなくなる。押されても、handleCreate が何もしない。 */}
       {ask.asked === null && (
         <button ref={mainRef} type="button" className="primary" onClick={() => void handleCreate()} aria-disabled={creating}>
-          {creating ? '作っています…' : '新しいリンクを作る'}
+          <SteadyText now={creating ? '作っています…' : '新しいリンクを作る'} all={['新しいリンクを作る', '作っています…']} />
         </button>
       )}
       <AskAgainBox

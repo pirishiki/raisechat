@@ -305,7 +305,8 @@ function LeaveList({ userId }: { userId: number }) {
         </ul>
       )}
       {state.status === 'ready' && busyId !== null && (
-        <p id="me-busy-hint" className="sub">
+        // 読み上げだけ（Q-898）：出入りで、下の物が動かないように。
+        <p id="me-busy-hint" className="visually-hidden">
           {LEAVE_BUSY_HINT}
         </p>
       )}

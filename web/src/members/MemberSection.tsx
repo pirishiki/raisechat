@@ -403,7 +403,8 @@ export function MemberSection({
             })}
           </ul>
           {busyId !== null && (
-            <p id="member-busy-hint" className="sub">
+            // 読み上げだけ（Q-898）：出入りで、下の物が動かないように。
+            <p id="member-busy-hint" className="visually-hidden">
               {MEMBER_BUSY_HINT}
             </p>
           )}

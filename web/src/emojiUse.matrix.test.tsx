@@ -6,7 +6,7 @@ import { ch, changedNotice, connect, hangUntilAbort, networkDown, push, server50
 import { browserPush, json, renderApp, returnToTab, simulateLogoutInOtherTab, simulateLogoutWhileAway } from './test/helpers.tsx'
 import { makeWorld as makeMentionWorld, openConversation } from './test/mentionWorld.tsx'
 import { clearEmojiButton, emojiButton as statusEmojiButton, makeProfileWorld, profile, saveButton as profileSave, T as PT, waitLoaded } from './test/profileWorld.tsx'
-import { ADD, REMOVE, ME, R, withR, add, remove, installReactions } from './test/reactionWorld.tsx'
+import { ADD, REMOVE, ME, R, withR, add, findFrameAlert, remove, installReactions } from './test/reactionWorld.tsx'
 import { findReplyBox, gate, jiro, jiroUser, mainItems, mainRowWith, makeThreadWorld, openThread, threadColumn, tmk, trange, type ThreadWorld, type TMsg } from './test/threadWorld.tsx'
 
 // 絵文字の「最近」の表（docs/matrix-emoji.md の 2.4「使った所と、数えるか」と、4 節の S1〜S4・S8・S11・S12、Q-542 の①）。
@@ -379,7 +379,7 @@ describe('2.4 断られた・書き換えられない', () => {
     const w = await open({ messages: oneRx() })
     w.on(add(7, 1), () => json(status, { code, message }))
     await pickByPlus(user, mainRowWith('本文1'), '😀')
-    expect(await within(mainRowWith('本文1')).findByRole('alert')).toHaveTextContent(message)
+    expect(await findFrameAlert()).toHaveTextContent(message)
     expect(recent()).toEqual([])
   })
 
@@ -413,7 +413,7 @@ describe('2.4 返事が届かない・読めない', () => {
     const w = await open({ messages: oneRx() })
     w.on(add(7, 1), handler)
     await pickByPlus(user, mainRowWith('本文1'), '😀')
-    const alert = await within(mainRowWith('本文1')).findByRole('alert')
+    const alert = await findFrameAlert()
     // 先に「数えない」を確かめる（文の食い違いで止まっても、数えたかは分かるように）。
     expect(recent()).toEqual([])
     expect(alert).toHaveTextContent(message)
@@ -429,7 +429,7 @@ describe('2.4 返事が届かない・読めない', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 100)
     })
-    expect(await within(mainRowWith('本文1')).findByRole('alert')).toHaveTextContent(SEND_FAIL)
+    expect(await findFrameAlert()).toHaveTextContent(SEND_FAIL)
     expect(recent()).toEqual([])
   })
 })
@@ -577,7 +577,7 @@ describe('2.4 参加していない・途中で抜けた', () => {
     const user = userEvent.setup()
     await open({ messages: oneRx(), channels: [ch(9, 'general', { general: true }), ch(7, 'dev', { joined: false })] })
     await user.click(rxButton(mainRowWith('本文1'), '👍 1 人'))
-    expect(await within(mainRowWith('本文1')).findByText('このチャンネルに入っていません')).toBeInTheDocument()
+    expect(await findFrameAlert()).toHaveTextContent('このチャンネルに入っていません')
     expect(recent()).toEqual([])
   })
 

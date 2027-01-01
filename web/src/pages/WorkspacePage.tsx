@@ -5,6 +5,7 @@ import { LoadingSkeleton } from '../components/LoadingSkeleton.tsx'
 import { FROM_WORKSPACE_STATE } from '../lib/fromWorkspace.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useDropNotJoinedNotices } from '../awayNotice/useNotJoinedNotice.ts'
 import { focusDefaultScreenTop, focusIsNowhere, useScreenTopFocus } from '../lib/screenTop.ts'
 import { OnceLink } from '../components/OnceLink.tsx'
 import { useFocusRescue } from '../lib/useFocusRescue.ts'
@@ -492,6 +493,7 @@ function WorkspaceView({
     () => (detail === null ? [] : detail.conversations.filter((c) => c.joined || !c.isPrivate)),
     [detail],
   )
+  useDropNotJoinedNotices(visible)
   // 今開いている会話（読み込めていて、URL の会話が、開けるチャンネルの中にあるとき）。
   const conversation = conversationId !== null ? (visible.find((c) => c.id === conversationId) ?? null) : null
   // 一覧の列に出す DM（F-12）。チャンネルとは別に届く。

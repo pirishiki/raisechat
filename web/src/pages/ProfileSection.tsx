@@ -44,6 +44,7 @@ import { FailureList } from '../awayNotice/FailureList.tsx'
 import { AVATAR_FAILURE_KEYS, useAvatarFailures } from '../awayNotice/useAvatarFailures.ts'
 import { clearProfileDraft, readProfileDraft, writeProfileDraft, type ProfileDraftFields } from '../lib/profileDraft.ts'
 import { profileSave, type SaveOutcome, type SaveView } from '../lib/profileSave.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // 画面に出す文（機能定義書の F-03・画面設計書の S-08 と一字一句同じ。Q-76）。
 const TEXT = {
@@ -1035,7 +1036,7 @@ export function ProfileSection({
               aria-disabled={sending || undefined}
               aria-describedby={sending ? avatarWaitId : undefined}
             >
-              {uploading ? 'アップロードをやめる' : '画像を選ぶ'}
+              <SteadyText now={uploading ? 'アップロードをやめる' : '画像を選ぶ'} all={['画像を選ぶ', 'アップロードをやめる']} />
             </button>
             {hasImage && !uploading && (
               <button
@@ -1058,7 +1059,8 @@ export function ProfileSection({
             onChange={(e) => onFileChange(e.currentTarget)}
           />
           {sending && (
-            <p id={avatarWaitId} className="sub">
+            // 読み上げだけ（Q-898）：出入りで、下の欄が動かないように。
+            <p id={avatarWaitId} className="visually-hidden">
               {TEXT.waitSave}
             </p>
           )}
@@ -1230,11 +1232,11 @@ export function ProfileSection({
           aria-describedby={saveReason !== null ? saveReasonId : undefined}
           onClick={startSave}
         >
-          {sending ? TEXT.saving : '保存する'}
+          <SteadyText now={sending ? TEXT.saving : '保存する'} all={['保存する', TEXT.saving]} />
         </button>
         {saveReason !== null && (
-          // 「変えたところはありません。」は読み上げだけ（見た目は押せない形で分かる）。ほかの理由は見せる（F-03）。
-          <p id={saveReasonId} className={saveReason === TEXT.noChange ? 'visually-hidden' : 'sub'}>
+          // 「変えたところはありません。」と、返事を待つ間の文は読み上げだけ（見た目は押せない形で分かる。Q-898）。ほかの理由は見せる（F-03）。
+          <p id={saveReasonId} className={saveReason === TEXT.noChange || saveReason === TEXT.waitLogout ? 'visually-hidden' : 'sub'}>
             {saveReason}
           </p>
         )}

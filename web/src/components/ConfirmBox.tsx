@@ -2,10 +2,12 @@ import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, typ
 import { isComposingKey } from '../lib/composing.ts'
 import { useConfirmGroup } from '../lib/confirmGroup.ts'
 import { focusAndReveal } from '../lib/focusFrame.ts'
+import { trapTab } from '../lib/trapTab.ts'
 import { useArmed } from '../lib/useArmed.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 import { ModalLayer } from './ModalLayer.tsx'
+import { SteadyText } from './SteadyText.tsx'
 
 // 確かめの共通の部品（画面の動きの決まり U-05・Q-331）。
 // 「元に戻せない操作」の前に出す確かめは、全部この部品で出す（機械の検査 rules.test.ts が、直書きを落とす）。
@@ -55,6 +57,8 @@ type Props = {
   className?: string
   // 問いの文とボタンの間に出すもの（失敗の文など）。
   children?: ReactNode
+  // 窓の形のとき、ボタンより下に出すもの（失敗の文の置き場 FailureTray）。上に足すと、ボタンが下がって、押す所がずれるため（L-203 の K25）。
+  below?: ReactNode
   // 出し方。'inline'＝ボタンのそばに出す枠（ふだん）。'dialog'＝後ろを暗くした窓（メッセージの削除。Tab は窓の中だけを回る）。
   form?: 'inline' | 'dialog'
   // 窓の形のときの、問いの下の説明（「元に戻せません。」など）。
@@ -135,6 +139,7 @@ function ConfirmPanel({
   label,
   className,
   children,
+  below,
   form = 'inline',
   detail,
 }: Omit<Props, 'open' | 'returnFocus' | 'onClose' | 'onMoveFocusLost'> & {
@@ -218,25 +223,6 @@ function ConfirmPanel({
     act()
   }
 
-  // 窓の形のとき、Tab で窓の外（後ろの画面）へ出ないようにする。中の押せるものの最初と最後で折り返す。
-  function trapTab(event: KeyboardEvent<HTMLDivElement>) {
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button')]
-    if (items.length === 0) {
-      return
-    }
-    const first = items[0]
-    const last = items[items.length - 1]
-    const active = document.activeElement
-    // 問いの見出し（tabIndex -1）にいるときの Shift+Tab も、最後へ回す。
-    if (event.shiftKey && (active === first || !items.includes(active as HTMLElement))) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
-
   const buttons = (
     <>
       {/* 送っている間・開いて 0.5 秒の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。 */}
@@ -253,7 +239,7 @@ function ConfirmPanel({
         aria-disabled={busy || !armed}
         onClick={() => pressAct(onAct)}
       >
-        {busy && busyLabel !== undefined ? busyLabel : actLabel}
+        <SteadyText now={busy && busyLabel !== undefined ? busyLabel : actLabel} all={busyLabel === undefined ? [actLabel] : [actLabel, busyLabel]} />
       </button>
       <button
         ref={cancelRef}
@@ -302,6 +288,7 @@ function ConfirmPanel({
             {detail !== undefined && <p id={detailId}>{detail}</p>}
             {children}
             <div className="dialog-buttons">{buttons}</div>
+            {below}
           </div>
         </div>
       </ModalLayer>

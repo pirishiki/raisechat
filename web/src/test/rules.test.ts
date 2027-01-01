@@ -2225,7 +2225,6 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'dms/StartDmDialog.tsx': 1,
     'members/MemberSection.tsx': 1,
     'messages/MessagePane.tsx': 17, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
-    'messages/ReactionBar.tsx': 1, // 「このチャンネルに入っていません」（頼んでいない。決 13 の④）
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
     'pages/NewWorkspacePage.tsx': 1, // 名前の欄の断り
@@ -2266,9 +2265,13 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
         ...(op.texts > 0 ? [`${op.name}：失敗の文を文字のまま state に入れている`] : []),
       ]
     })
-  // FailureList（とリアクションの並び）が描く鍵の頭。
+  // 画面の中に描く場所を持たず、いつも上の知らせの枠に出す鍵と、その理由。
+  const FRAME_ONLY: Record<string, string> = {
+    react: '行の中に出すと、下の行がずれて、押そうとしていた物が動く（L-203・Q-938）',
+  }
+  // FailureList・FailureTray が描く鍵の頭。
   const drawnKeys = (code: string) =>
-    [...code.matchAll(/(?:<FailureList[^>]*?\bmatch|\bfailureMatch)=(\{[^\n]*|"[^"]*")/g)].flatMap((m) => [...(m[1] as string).matchAll(/['"`]([a-z-]+)(?=[:'"`])/g)].map((k) => k[1] as string))
+    [...code.matchAll(/<Failure(?:List|Tray)[^>]*?\bmatch=(\{[^\n]*|"[^"]*")/g)].flatMap((m) => [...(m[1] as string).matchAll(/['"`]([a-z-]+)(?=[:'"`])/g)].map((k) => k[1] as string))
   // 置き場の中身を、awayNotice/ の外でさわる道具。使うと、決め方を通さずに文を作れる・描ける。
   const STORE_TOOLS = /\b(?:AwayNoticeContext|NoticeStore|FailureText|useShownFailures)\b/g
 
@@ -2287,12 +2290,14 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     const keys = files.filter(([path]) => TELL_ONLY[path] === undefined).flatMap(([path, code]) => operations(code).filter((op) => OWN_TEXT[`${path}:${op.name}`] === undefined).map((op) => op.key))
     // メンバーのまとまりだけは、鍵の頭を種類（kick・transfer）から作る。
     expect(keys.filter((key) => key === '')).toHaveLength(1)
-    expect([...keys.filter((key) => key !== ''), 'kick', 'transfer'].filter((key) => !drawn.has(key))).toEqual([])
+    expect([...keys.filter((key) => key !== ''), 'kick', 'transfer'].filter((key) => !drawn.has(key) && FRAME_ONLY[key] === undefined)).toEqual([])
+    // 枠だけの鍵は、今も頼まれていて、画面の中には描かない（両方に出す形に戻さない）。
+    expect(Object.keys(FRAME_ONLY).filter((key) => !keys.includes(key) || drawn.has(key))).toEqual([])
   })
 
   it('FailureList を置くファイルで、直に描く赤い文は、決まった数だけ', () => {
     const found = Object.fromEntries(
-      files.filter(([, code]) => /<FailureList\b/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
+      files.filter(([, code]) => /<Failure(?:List|Tray)\b/.test(code)).map(([path, code]) => [path, directAlerts(code)] as const).filter(([, n]) => n > 0),
     )
     expect(found, '頼みの失敗なら、awayOp.fail(頭, 断り) で置き場に入れて FailureList で描く').toEqual(DIRECT_ALERTS)
   })
@@ -2316,7 +2321,7 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     expect(directAlerts('<p role="alert">{a}</p>\n<p className="x" role={\'alert\'}>{b}</p>\n<FailureList match="k:" focusAfter={f} />')).toBe(2)
     expect(directAlerts("<p role={late ? 'alert' : 'status'}>{a}</p>")).toBe(1)
     expect(textStates("setError(actionErrorMessage(e, X))\nsetError('無効にできませんでした。')\nsetError(null)\nsetNotice('招待しました。')")).toHaveLength(2)
-    expect(drawnKeys('<FailureList match={[`kick:${a}:`, `transfer:${a}:`]} />\n<FailureList match="logout" visible />\nfailureMatch={`react:${a}:`}')).toEqual(['kick', 'transfer', 'logout', 'react'])
+    expect(drawnKeys('<FailureList match={[`kick:${a}:`, `transfer:${a}:`]} />\n<FailureList match="logout" visible />\n<FailureTray match={`delete:${a}:`} />')).toEqual(['kick', 'transfer', 'logout', 'delete'])
   })
 })
 

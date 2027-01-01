@@ -40,7 +40,7 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await expectTexts([r.text(AWAY_AUTH_UNKNOWN)])
   }, 30000)
-  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name))) it(`その場所にいる時の 401：${op.name}：画面の中にすぐ出て、確かめられなければ差しかわる`, async () => {
+  for (const op of AWAY.filter((o) => !OWN_TEXT.includes(o.name) && !o.name.startsWith('リアクション'))) it(`その場所にいる時の 401：${op.name}：画面の中にすぐ出て、確かめられなければ差しかわる`, async () => {
     const r = await op.make()
     const me = pending()
     await r.start()
@@ -51,6 +51,19 @@ describe('全部の操作が、同じ 1 か所を通る', () => {
     expect(noticeTexts()).toEqual([])
     await settle(me, json(500, { code: 'internal', message: 'x' }))
     await waitFor(() => expect(reds()).toEqual([inPlaceText(r.text(AWAY_AUTH_UNKNOWN))]))
+  }, 30000)
+  // リアクションの失敗は、その場所にいても枠に出す（L-203 の Q-938）。
+  for (const op of AWAY.filter((o) => o.name.startsWith('リアクション'))) it(`その場所にいる時の 401：${op.name}：枠にすぐ出て、確かめられなければ差しかわる`, async () => {
+    const r = await op.make()
+    const me = pending()
+    await r.start()
+    await waitFor(() => expect(r.s.count(r.key)).toBe(1))
+    r.s.on('GET /api/me', me.handler)
+    await settle(r.p, expired())
+    await expectTexts([r.text(LOGGED_OUT_MESSAGE)])
+    expect(reds()).toEqual([])
+    await settle(me, json(500, { code: 'internal', message: 'x' }))
+    await expectTexts([r.text(AWAY_AUTH_UNKNOWN)])
   }, 30000)
 })
 

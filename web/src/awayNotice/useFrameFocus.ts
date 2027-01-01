@@ -11,6 +11,9 @@ import { focusScreenTop } from '../lib/screenTop.ts'
 const isTyping = (el: Element) =>
   el.matches('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color]), [contenteditable=""], [contenteditable=true]')
 
+// 人がフォーカスを動かすキー。
+const MOVE_KEYS = /^(Tab|F6|Arrow.*|Home|End|PageUp|PageDown)$/
+
 // 見えている部分の四角。送る箱の外へ出て切れている分は除く（もともと見えていない物を「枠に隠れた」と数えないため）。
 function visibleBox(el: Element) {
   const own = el.getBoundingClientRect()
@@ -94,20 +97,14 @@ export function useFrameFocus(
     if (!shown) {
       return
     }
-    // 人が自分で動かしているところか：フォーカスを動かすキー（Tab・矢印など）と、マウスの押しは、その出来事のすぐあとに動く。
-    // Enter・Space・Esc は、ボタンを押した・閉じた結果としてアプリが動かす。
+    // 人が自分で動かしているところか：フォーカスを動かすキー（Tab・矢印など）かマウスを、押してから離すまで。
+    // ほかのキーは、押した結果としてアプリが動かす（Enter・Space でボタンを押した、Esc で閉じた、など）。
+    // 印は、時間ではなく終わりの合図で捨てる：合図とフォーカスの移動の間が空くブラウザーがあるため。
+    // 離した合図が届かない時（押したまま、ほかの窓へ移った・物を引きずった）は、blur と dragend で捨てる。
     let byHuman = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const set = (human: boolean) => {
-      clearTimeout(timer)
-      byHuman = human
-      if (human) {
-        timer = setTimeout(() => set(false), 0)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => set(!['Enter', ' ', 'Escape'].includes(e.key))
-    const onMouseDown = () => set(true)
-    const onEnd = () => set(false)
+    const onKeyDown = (e: KeyboardEvent) => void (byHuman = MOVE_KEYS.test(e.key))
+    const onMouseDown = () => void (byHuman = true)
+    const onEnd = () => void (byHuman = false)
     const onFocusIn = (e: FocusEvent) => {
       const to = e.target
       // 枠の中で次の「閉じる」へ移っただけなら、もとの物は覚えたままにする（全部閉じたら戻れるように）。
@@ -125,14 +122,17 @@ export function useFrameFocus(
     // 外を押して閉じる処理ではない：人が押して動かしたフォーカスかを見分けるだけ（閉じる部品はない）
     window.addEventListener('mousedown', onMouseDown, true)
     window.addEventListener('mouseup', onEnd, true)
+    window.addEventListener('dragend', onEnd, true)
+    window.addEventListener('blur', onEnd)
     // 外を押して閉じる処理ではない：アプリが枠の下へ移したフォーカスを、枠の「閉じる」へ移すだけ
     document.addEventListener('focusin', onFocusIn)
     return () => {
-      clearTimeout(timer)
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onEnd, true)
       window.removeEventListener('mousedown', onMouseDown, true)
       window.removeEventListener('mouseup', onEnd, true)
+      window.removeEventListener('dragend', onEnd, true)
+      window.removeEventListener('blur', onEnd)
       document.removeEventListener('focusin', onFocusIn)
     }
   }, [shown, frameRef])

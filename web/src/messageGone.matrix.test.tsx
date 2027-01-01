@@ -1061,13 +1061,13 @@ describe('表 5 書く操作の答え', () => {
     expect(x.count(WS)).toBe(reads)
   })
 
-  it.each(answers)('行の下に文を出す /%s/リアクション', async (a, _text, reads) => {
+  it.each(answers)('枠に文を出す（行の下には出さない。L-203 の Q-938） /%s/リアクション', async (a, _text, reads) => {
     const x = await start2()
     const press = button(mainRowWith('本文2'), '👍 1 人')
     change(x, a)
     x.mark()
     await click(press)
-    expect(within(mainRowWith('本文2')).queryByText(`👍 を付けられませんでした。${reasonOf(a)}`)).not.toBeNull()
+    expect(screen.queryByText(`#secret の 👍 を付けられませんでした。${reasonOf(a)}`)?.closest('.away-notices') ?? null).not.toBeNull()
     expect(x.count(WS)).toBe(reads)
   })
 

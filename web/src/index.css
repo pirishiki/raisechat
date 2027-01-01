@@ -55,6 +55,33 @@ button {
   color: inherit;
 }
 
+/* 待つ間などで文が替わるボタン（components/SteadyText.tsx。L-203 の K9）。出うる文を全部同じ場所に重ね、今の文だけを見せる。
+   いちばん大きい文の大きさを、はじめから取るので、文が替わっても大きさが変わらない。 */
+.steady {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.steady > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.steady-other {
+  visibility: hidden;
+}
+
+.steady-other::before {
+  content: attr(data-text);
+}
+
+/* 段落・行の中身（左にそろえる）。 */
+.steady-block {
+  display: grid;
+  justify-items: start;
+}
+
 /* 登録・ログインなど、まん中に 1 列で出す画面（S-01・S-02）。 */
 .auth-page {
   /* 右の 100% - 32px（左右の余白）：入力欄のもともとの幅より狭い画面（320px）でも、画面の外へはみ出さないように
@@ -2191,7 +2218,8 @@ button.danger-text {
   inset: 0;
   z-index: 10;
   display: flex;
-  align-items: center;
+  /* 上の端に寄せる：真ん中だと、中身が増えたり減ったりした時に、窓の中の押す物が上下に動く（L-203・Q-1035）。 */
+  align-items: flex-start;
   justify-content: center;
   padding: 16px;
   background: rgb(0 0 0 / 60%);
@@ -2202,9 +2230,12 @@ button.danger-text {
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
+  /* 余白と枠の線も入れて数える（入れないと、幕の余白より大きくなってはみ出す）。中身の幅は 480px まで。 */
+  box-sizing: border-box;
   width: 100%;
-  max-width: 480px;
-  max-height: 100%;
+  max-width: 514px;
+  /* キーボードが開いている間は、その上に見えている高さ（--app-height）まで。32px は幕の上下の余白。 */
+  max-height: min(100%, calc(var(--app-height, 100vh) - 32px));
   position: relative;
   overflow-y: auto;
   padding: 16px;
@@ -2233,6 +2264,58 @@ button.danger-text {
   align-self: stretch;
 }
 
+/* 高さが足りない時に縮むのは、下の一覧だけ。ボタンは最低の高さ（44px）を決めてあるので、これがないと、文字が大きい時につぶれて文が切れる。 */
+.dialog > :not(.dialog-list) {
+  flex-shrink: 0;
+}
+
+/* 一覧のある窓（招待・DM を始める）の一覧。窓に入らない時は、ここだけが中を送る。
+   最低は 2 行分で、それも入らない低い画面では、窓全体を送る。 */
+.dialog-list {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 0 1 auto;
+  min-height: 2.75rem;
+  position: relative;
+  overflow-y: auto;
+  /* 中を送る箱は、はみ出した物を切る。中のボタンのフォーカスの枠線が切れないように、そのぶんの余白を取って、同じだけ外へ広げる。 */
+  box-sizing: border-box;
+  padding: 4px;
+  margin: -4px;
+  width: calc(100% + 8px);
+}
+
+.dialog-list:has(li + li) {
+  min-height: 6rem;
+}
+
+/* 窓の下の、失敗の文の置き場（awayNotice/FailureTray.tsx。Q-894・Q-1036）。高さは画面の 3 割までで、中を送る。
+   一度広がったら縮めない（--tray-kept は、今までで一番高かった高さ。文を閉じても、頼み直しても、下の「閉じる」が動かない）。 */
+.dialog-tray {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+  box-sizing: border-box;
+  position: relative;
+  max-height: calc(var(--app-height, 100vh) * 0.3);
+  min-height: min(var(--tray-kept, 0px), calc(var(--app-height, 100vh) * 0.3));
+  overflow-y: auto;
+  /* 余白は、上の .dialog-list と同じ理由（「閉じる」のフォーカスの枠線）。 */
+  padding: 4px;
+  margin: -4px;
+  width: calc(100% + 8px);
+}
+
+/* まだ 1 度も文が出ていない：すき間も取らない。 */
+.dialog-tray:empty:not([style]) {
+  display: none;
+}
+
 .person-list {
   align-self: stretch;
   margin: 0;
@@ -2247,7 +2330,18 @@ button.danger-text {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
+  /* 名前とボタンが横に入らない幅（スマホで文字が大きい時など）では、ボタンを次の行へ。ボタンの文を途中で折らない。 */
+  flex-wrap: wrap;
+}
+
+.person-row > .secondary {
+  flex: none;
+  max-width: 100%;
+}
+
+.person-row > .person-name {
+  flex: 1 1 8em;
 }
 
 .person-name {
@@ -2555,11 +2649,8 @@ button.danger-text {
 /* リアクションの並び（F-17・S-05「メッセージ 1 つの形」）。 */
 .reactions-box {
   margin-top: 4px;
-}
-
-.reactions-box > .field-error,
-.reaction-failures {
-  margin: 4px 0 0;
+  /* 中の見えない文（返事を待っています…）を、この箱の中に収める。 */
+  position: relative;
 }
 
 /* 名前の札は、並び全体を基準に置く（ボタンを基準にすると、右端のボタンの札が列の外へはみ出す）。 */
@@ -2572,18 +2663,6 @@ button.danger-text {
 
 .reaction-wrap {
   display: inline-flex;
-}
-
-/* 返事を待っている間の文（F-17「返事を待つ間」）。 */
-.reactions-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--text-sub);
-}
-
-/* 待っていないときは空のまま置いておく（知らせの場所。ReactionBar）。すき間を作らない。 */
-.reactions-note:empty {
-  margin: 0;
 }
 
 /* 窓の中の余白を押して窓そのものにフォーカスが来たときは、枠を出さない（Tab では止まらない場所）。 */

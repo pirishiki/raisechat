@@ -6,6 +6,7 @@ import { profileSave } from '../lib/profileSave.ts'
 import { focusIsNowhere, focusScreenTop } from '../lib/screenTop.ts'
 import { AwayNoticeContext } from './context.ts'
 import { FailureText } from './FailureText.tsx'
+import { noteFrameBox } from './frameBox.ts'
 import { NoticeStore, type Notice } from './store.ts'
 import { useFrameFocus } from './useFrameFocus.ts'
 import { useFrameWatch } from './useFrameWatch.ts'
@@ -110,13 +111,21 @@ export function AwayNoticeFrame({ pinned = false }: { pinned?: boolean }) {
     } else {
       document.documentElement.style.setProperty('--notice-cover', `${frameRef.current.offsetHeight}px`)
     }
+    // 会話の列へ：一番新しいメッセージが枠に隠れた・見えたかを確かめてもらう（既読。Q-1031）。
+    noteFrameBox(frameRef.current)
     const added = guard.measure(moved)
     if (moved) {
       focus.check(added)
     }
   })
-  // 知らせを残したまま画面ごと移って、枠の部品が消えた時。
-  useEffect(() => () => void document.documentElement.style.removeProperty('--notice-cover'), [])
+  // 知らせを残したまま画面ごと移って、枠の部品が消えた時（useEffect だと、移った先の枠が入れた値のあとに動いて、消してしまう）。
+  useLayoutEffect(
+    () => () => {
+      document.documentElement.style.removeProperty('--notice-cover')
+      noteFrameBox(null)
+    },
+    [],
+  )
   useFrameWheel(frameRef, shown)
   if (!shown) {
     return null

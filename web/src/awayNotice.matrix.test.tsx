@@ -2462,11 +2462,11 @@ async function rebuiltUnreact(how: 'thread' | 'search', queued: boolean): Promis
     await reply(removing, json(200, { message: fullMsg({ id, seq: id === 5 ? 5 : 3, body: 'x', reactions: [] }), changed: true }))
     await waitFor(() => expect(s.count(ADD)).toBe(1))
     await reply(adding, failWith(REASON_A))
-    // 途中へ移っただけなら、その行がまた見えているので、行の下に出る（L-191 の T9。前は枠）。
-    await (how === 'thread' ? expectTexts([REACT_TEXT(REASON_A, '👍')]) : expectInPlace(`👍 を付けられませんでした。${REASON_A}`))
+    // 行がまた見えていても、枠に出す（リアクションの失敗は、いつも枠。L-203 の K23・Q-938）。
+    await expectTexts([REACT_TEXT(REASON_A, '👍')])
   } else {
     await reply(removing, failWith(REASON_A))
-    await (how === 'thread' ? expectTexts([`#random の 👍 を外せませんでした。${REASON_A}`]) : expectInPlace(`👍 を外せませんでした。${REASON_A}`))
+    await expectTexts([`#random の 👍 を外せませんでした。${REASON_A}`])
   }
   expect(document.activeElement).toBe(focused)
 }
@@ -2492,8 +2492,7 @@ async function rebuilt(kind: 'edit' | 'delete' | 'react', how: 'thread' | 'searc
   const focused = document.activeElement
   await reply(p, failWith(REASON_A))
   const text = kind === 'edit' ? EDIT_TEXT(REASON_A) : kind === 'delete' ? DELETE_TEXT(REASON_A) : REACT_TEXT(REASON_A)
-  // リアクションは、途中へ移っただけなら、その行がまた見えているので、行の下に出る（L-191 の T9。前は枠）。
-  await (kind === 'react' && how === 'search' ? expectInPlace(`😀 を付けられませんでした。${REASON_A}`) : expectTexts([text]))
+  await expectTexts([text])
   // 移った先から、フォーカスを取り上げない。
   expect(document.activeElement).toBe(focused)
 }
@@ -3081,7 +3080,7 @@ describe('あとに回した「付ける」の表', () => {
     await waitFor(() => expect(s.count(ADD5)).toBe(1))
   })
 
-  it('あとに回した「付ける」の表：「付ける」が 1 つ × 列が作り直された（押していない）：送る。失敗は、また見えている行の下へ（L-191 の T9。前は枠）', () => rebuiltUnreact('search', true))
+  it('あとに回した「付ける」の表：「付ける」が 1 つ × 列が作り直された（押していない）：送る。失敗は枠へ（Q-938）', () => rebuiltUnreact('search', true))
 
   it('あとに回した「付ける」の表：「付ける」が 1 つ × 作り直した列で同じ組を押した：送らない（最後に押したものに合わせる）', async () => {
     const s = open('/w/3/c/8')
@@ -3203,7 +3202,9 @@ describe('操作の表：回数の断り（429）', () => {
       })
       await r.start()
       expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
-      expect(frameOf()).toBeNull()
+      // リアクションの失敗だけは、画面にいても枠に出す（Q-938）。
+      if (op.name.startsWith('リアクション')) await expectTexts([r.text(LIMIT)])
+      else expect(frameOf()).toBeNull()
       for (const text of KEPT[op.name] ?? []) {
         expect(screen.getByDisplayValue(text)).toBeInTheDocument()
       }

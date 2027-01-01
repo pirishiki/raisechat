@@ -67,10 +67,13 @@ describe('1 を頼んで離れ、戻って 2 を頼み、画面にいる間に�
         const moved = away !== null && away.endsWith(DONE) && VANISHES.includes(op.name)
         const none = away === null || moved || (away.endsWith(DONE) && OUT.includes(op.name))
         const own = OWN_TEXT.includes(op.name)
-        await waitFor(() => expect(reds()).toEqual(none ? [] : [own ? away : inPlaceText(r.text(away))]))
+        // リアクションの失敗は、画面にいても枠だけに出す（L-203 の Q-938）。
+        const framed = op.name.startsWith('リアクション')
+        await waitFor(() => expect(reds()).toEqual(none || framed ? [] : [own ? away : inPlaceText(r.text(away))]))
         // 2 とも失敗したら、あとに頼んだ 2 の文だけ（L-191 の T1・T3。1 つの頼みに文は 1 つ。前は、1 の文が枠にも出た）。
         // 自分の文で出すもの（決 13）は、今までどおり、1 の失敗が枠に出る。
         if (moved) await expectTexts([r.text(REASON_B + DONE)])
+        else if (framed && away !== null) await expectTexts([r.text(away)])
         else if (own && !success) await expectTexts([r.text(REASON_A)])
         else await expectNoFrame()
         // ログアウト・ログイン・登録は、できたら画面が替わる。
@@ -153,61 +156,64 @@ describe('同じ画面の 2 つの場所で、続けて頼む', () => {
         for (const [who, what] of order) await reply(t, ps[who - 1] as Pending, what, who === 1 ? REASON_A : REASON_B)
         // 同じ頼みの場所が 2 つ見えているので、両方に同じ文が出る（L-191 の T9。前は、押した場所ごとに別の文だった）。
         const head = { T1: '👍 を付けられませんでした。', T2: '👍 を外せませんでした。', T3: '#lounge に入れませんでした。' }[row] ?? ''
+        // リアクションは、画面の中には出さず、枠に 1 つ（L-203 の Q-938）。
+        const framed = away !== null && row !== 'T3'
         const gone = away !== null && away.endsWith(DONE) && row === 'T3'
-        if (away === null || gone) {
+        if (away === null || gone || framed) {
           await waitFor(() => expect(reds()).toEqual([]))
         } else {
           await waitFor(() => expect(reds(t.at2())).toEqual([head + away]))
           expect(reds(t.at1())).toEqual([head + away])
         }
         // 入れて「参加する」ごと消えたら、文は枠へ（T7）。
-        if (gone) await expectTexts([head + (away ?? '')])
+        if (framed) await expectTexts([`#random の ${head}${away}`])
+        else if (gone) await expectTexts([head + (away ?? '')])
         else await expectNoFrame()
       }, 15000)
 })
 
 describe('そのほかの場面', () => {
   const opOf = (name: string) => OPS.find((o) => o.name === name) as (typeof OPS)[number]
-  it('リアクション：本流で失敗が出たあと（重なっていない）、スレッドの親で押し直してできた：本流の赤い文も消える /N1', async () => {
+  it('リアクション：本流で失敗が出たあと（重なっていない）、スレッドの親で押し直してできた：枠の文が消える /N1', async () => {
     const t = await twoReactions(false)
     const p1 = pending()
     t.s.on(t.key, p1.handler)
     await t.press1()
     await reply(t, p1, 'ng', REASON_A)
-    // 2 つの場所の両方に出る（L-191 の T9）。
-    const text = `👍 を付けられませんでした。${REASON_A}`
-    expect(reds()).toEqual([text, text])
+    // 同じ頼みの場所が 2 つ見えていても、枠に 1 つ（L-203 の Q-938）。
+    await expectTexts([`#random の 👍 を付けられませんでした。${REASON_A}`])
+    expect(reds()).toEqual([])
     const p2 = pending()
     t.s.on(t.key, p2.handler)
     await t.press2()
     await waitFor(() => expect(t.s.count(t.key)).toBe(2))
     // 頼み直しの始めに、前の文は消える（L-191 の T3）。
-    expect(reds()).toEqual([])
+    expect(noticeTexts()).toEqual([])
     await reply(t, p2, 'ok', '')
-    await waitFor(() => expect(reds()).toEqual([]))
+    await expectNoFrame()
   }, 15000)
   it('リアクション：消えたあとに、もう一度押して失敗したら、また出る /N2', async () => {
     const t = await twoReactions(false)
     const [p1, p2] = await pressBoth(t)
     await reply(t, p1, 'ng', REASON_A)
     await reply(t, p2, 'ok', '')
-    await waitFor(() => expect(reds()).toEqual([]))
+    await expectNoFrame()
     const p3 = pending()
     const remove = t.key.replace('/add', '/remove')
     t.s.on(remove, p3.handler)
     await t.press1()
     await waitFor(() => expect(t.s.count(remove)).toBe(1))
     await reply(t, p3, 'ng', REASON_B)
-    await waitFor(() => expect(reds(t.at1())).toEqual([`👍 を外せませんでした。${REASON_B}`]))
+    await expectTexts([`#random の 👍 を外せませんでした。${REASON_B}`])
+    expect(reds()).toEqual([])
   }, 15000)
-  it('リアクション：幅を狭めて本流が隠れている間に失敗（見えているスレッドの親に出て、枠には出ない。L-191 の T9・T13）→ スレッドの親でできた：消える /N3', async () => {
+  it('リアクション：幅を狭めて本流が隠れている間に失敗（枠に 1 つ）→ スレッドの親でできた：消える /N3', async () => {
     const t = await twoReactions(false)
     const [p1, p2] = await pressBoth(t)
     await t.s.vp.setNarrow(true)
     await reply(t, p1, 'ng', REASON_A)
-    expect(reds()).toEqual([`👍 を付けられませんでした。${REASON_A}`])
-    expect(reds(t.at2())).toHaveLength(1)
-    await expectNoFrame()
+    await expectTexts([`#random の 👍 を付けられませんでした。${REASON_A}`])
+    expect(reds()).toEqual([])
     await reply(t, p2, 'ok', '')
     await expectNoFrame()
     await t.s.vp.setNarrow(false)

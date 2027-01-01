@@ -132,6 +132,43 @@ describe('フォーカスの移し替え', () => {
     expect(document.activeElement).toBe(w.el('隠れる'))
   })
 
+  // 印を時間（setTimeout(0)）で捨てると、合図とフォーカスの移動の間が空くブラウザーで、人の動きをアプリの動きと取り違える（過去の指摘：L-151 と同じ形）。
+  it('キー・押しの合図のあと、少したってからフォーカスが動いても、人の動きとして移さない', () => {
+    const w = startFrame()
+    w.fail('k', '一。')
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    pass(50)
+    w.appFocus(w.el('隠れる'))
+    fireEvent.keyUp(w.el('隠れる'), { key: 'Tab' })
+    expect(document.activeElement).toBe(w.el('隠れる'))
+    w.appFocus(w.el('見える'))
+    fireEvent.mouseDown(w.el('隠れる'))
+    pass(50)
+    w.appFocus(w.el('隠れる'))
+    fireEvent.mouseUp(w.el('隠れる'))
+    expect(document.activeElement).toBe(w.el('隠れる'))
+  })
+
+  it.each([
+    ['キーを離した', () => void fireEvent.keyUp(document.body, { key: 'Tab' })],
+    ['キーを離す前に、ほかの窓へ移った', () => void fireEvent(window, new Event('blur'))],
+  ])('人の動きの印は、%s時に捨てる：そのあとアプリが枠の下へ移したら「閉じる」へ移す', (_, end) => {
+    const w = startFrame()
+    w.fail('k', '一。')
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    end()
+    w.appFocus(w.el('隠れる'))
+    expect(document.activeElement).toBe(w.closeOf('一。'))
+  })
+
+  it('フォーカスを動かさないキー（文字など）を押している間は、アプリの動きとして扱う', () => {
+    const w = startFrame()
+    w.fail('k', '一。')
+    fireEvent.keyDown(document.body, { key: 'e' })
+    w.appFocus(w.el('隠れる'))
+    expect(document.activeElement).toBe(w.closeOf('一。'))
+  })
+
   it('[A2] アプリが打つ欄へ移した時は、枠の下でも移さない', () => {
     const w = startFrame()
     w.fail('k', '一。')

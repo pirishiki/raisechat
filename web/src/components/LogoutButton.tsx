@@ -6,6 +6,7 @@ import { DRAFTS_CHANGED_EVENT, hasUnsentMessages } from '../lib/messageDrafts.ts
 import { announceLogout, forgetUserInTab } from '../lib/tabMemory.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { SteadyText } from './SteadyText.tsx'
 
 // 「ログアウト」のボタン（F-02）。失敗したときの文も、このボタンのそばに出す。
 // 送れていないメッセージがあるときは、送る前に確かめる（Q-68。見た目は画面設計書「ログアウトの確かめ」）。
@@ -146,7 +147,7 @@ export function LogoutButton({ visible = true }: { visible?: boolean }) {
         aria-disabled={submitting}
         aria-expanded={confirming}
       >
-        {submitting && !confirming ? 'ログアウトしています…' : 'ログアウト'}
+        <SteadyText now={submitting && !confirming ? 'ログアウトしています…' : 'ログアウト'} all={['ログアウト', 'ログアウトしています…']} />
       </button>
       {/* 確かめは、出さない間も置いておく（閉じたあとに「ログアウト」へフォーカスを戻すため。ConfirmBox）。 */}
       <ConfirmBox

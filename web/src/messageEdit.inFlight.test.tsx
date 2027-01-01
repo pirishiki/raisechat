@@ -583,7 +583,8 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
       w.base.on(EDIT_URL, g.handler)
       await user.click(within(mainRow(20)).getByRole('button', { name: '保存' }))
       await waitFor(() => expect(w.base.count(EDIT)).toBe(2))
-      expect(screen.getByText(AWAY)).toBeInTheDocument()
+      // 頼み直した時に、前の失敗の文は消える（Q-1082）。そのあと消されても、戻らない。
+      expect(screen.queryByText(AWAY)).toBeNull()
       w.base.deleteExt(20)
       push(changedNotice(1))
       await waitFor(() => expect(readonlyBoxWith(MINE)).toBeDefined())
@@ -870,7 +871,7 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
     expect(await screen.findByText(/#dev に入れませんでした。/)).toBeInTheDocument()
   })
 
-  it('リアクション：共通の枠に出る。戻ると行の下にも出ている', async () => {
+  it('リアクション：共通の枠に出る。戻っても枠に残り、行の下には出ない（L-203 の Q-938）', async () => {
     const user = userEvent.setup()
     const w = await openNarrow()
     const g = gate()
@@ -885,7 +886,8 @@ describe('スマホの幅で、スレッドの後ろに隠れた本流に、失�
     g.open()
     expect(await screen.findByText(/^#general の 👍 を付けられませんでした。/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '会話へ戻る' }))
-    expect(within(mainRow(3)).getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByText(/^#general の 👍 を付けられませんでした。/)).toBeInTheDocument()
+    expect(within(mainRow(3)).queryByRole('alert')).toBeNull()
   })
 })
 

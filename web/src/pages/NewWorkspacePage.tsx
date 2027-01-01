@@ -15,6 +15,7 @@ import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { announceWorkspacesChanged } from '../workspaces/changedEvent.ts'
 import { useWorkspaces } from '../workspaces/context.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // S-04 ワークスペースを作る（F-21）。
 // 送っている最中の覚え（lib/sending.ts）での、この操作の名前。
@@ -215,7 +216,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
             フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
         {ask.asked === null && (
           <button ref={mainRef} type="submit" className="primary" aria-disabled={submitting}>
-            {submitting ? '作っています…' : '作る'}
+            <SteadyText now={submitting ? '作っています…' : '作る'} all={['作る', '作っています…']} />
           </button>
         )}
       </form>

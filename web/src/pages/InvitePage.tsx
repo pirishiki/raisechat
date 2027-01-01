@@ -31,6 +31,7 @@ import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import type { ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // S-03 招待リンクを開いた画面（F-24・F-31）。場所は /invite/（リンクの文字）。
 // ログインしていない人も開けるので、ログインが要る画面の外側（SignedInLayout）には入れない（ログインしている人には、App の InviteRoute が同じ外側を付ける。Q-337）。
@@ -458,7 +459,7 @@ function MemberInvite({ user, token }: { user: User; token: string }) {
       {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
           フォーカス（今どこにいるか）が、ボタンから外れてどこにもなくなる。押されても、handleClick が何もしない。 */}
       <button ref={joinRef} type="button" className="primary" onClick={handleClick} aria-disabled={joining}>
-        {joining ? '参加しています…' : '参加する'}
+        <SteadyText now={joining ? '参加しています…' : '参加する'} all={['参加する', '参加しています…']} />
       </button>
 
       {/* 誰として参加するかを見せる。別の人として参加したいときは、ここからログアウトできる

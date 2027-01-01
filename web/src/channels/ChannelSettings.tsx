@@ -19,6 +19,7 @@ import { FailureList } from '../awayNotice/FailureList.tsx'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { ChannelInputTail } from './ChannelInputTail.tsx'
 import { ConfirmBox } from '../components/ConfirmBox.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // ワークスペースの設定（S-07）の、「チャンネル」と「チャンネルを作る」のまとまり（F-22・F-23・F-33）。
 // チャンネルの一覧と数は、外側（設定の画面）が読んで渡す。ここは、出すことと、作る・削除する呼び出しだけを持つ。
@@ -567,7 +568,7 @@ export function NewChannelSection({
           {/* 送っている間・上限の間は、disabled ではなく aria-disabled にする（フォーカスを、ボタンに残す）。
               押されても、送る処理の入り口で止める。 */}
           <button ref={createRef} type="submit" className="primary" aria-disabled={submitting || atLimit}>
-            {submitting ? '作っています…' : '作る'}
+            <SteadyText now={submitting ? '作っています…' : '作る'} all={['作る', '作っています…']} />
           </button>
         </div>
       </form>

@@ -9,10 +9,12 @@ import { rereadOutcome, type ReadOutcome } from '../lib/spreadReader.ts'
 import { useSpreadReader } from '../lib/useSpreadReader.ts'
 import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { FailureList } from '../awayNotice/FailureList.tsx'
+import { FailureTray } from '../awayNotice/FailureTray.tsx'
 import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useCloseOnMove } from '../lib/useCloseOnMove.ts'
 import { ModalLayer } from '../components/ModalLayer.tsx'
+import { trapTab } from '../lib/trapTab.ts'
+import { useScrollStop } from '../lib/useScrollStop.ts'
 import { useInertOutside } from '../lib/useInertOutside.ts'
 
 // 「DM を始める」の窓（機能定義書の F-12「始め方」「相手を選べる人」、画面設計書の S-05「DM を始める」）。
@@ -181,6 +183,9 @@ export function StartDmDialog({
   }
 
   const waiting = startingId !== null
+  // 一覧だけが中を送る（見出し・下の置き場・「閉じる」は、いつも見えている）。
+  const listRef = useRef<HTMLDivElement>(null)
+  const listStop = useScrollStop(listRef, 'DM を送れる人の一覧')
 
   return (
     // 後ろの暗い幕。幕そのものを押したら閉じる（中を押したときは閉じない）。窓は列の外に描く（ModalLayer）。
@@ -209,31 +214,14 @@ export function StartDmDialog({
               onClose()
               return
             }
-            if (e.key !== 'Tab') {
-              return
-            }
-            // Tab で、窓の外（後ろの画面）へ出ないようにする。最後のボタンの次は最初へ、最初の前は最後へ回す。
-            const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
-            if (buttons.length === 0) {
-              e.preventDefault()
-              return
-            }
-            const first = buttons[0]
-            const last = buttons[buttons.length - 1]
-            const active = document.activeElement
-            if (e.shiftKey && (active === first || !buttons.includes(active as HTMLElement))) {
-              e.preventDefault()
-              last.focus()
-            } else if (!e.shiftKey && active === last) {
-              e.preventDefault()
-              first.focus()
-            }
+            // Tab で、窓の外（後ろの画面）へ出ないようにする。
+            trapTab(e)
           }}
         >
           <h2 id="start-dm-heading" ref={headingRef} tabIndex={-1}>
             DM を始める
           </h2>
-          <FailureList match={`start-dm:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
+          <div ref={listRef} className="dialog-list" {...listStop}>
           {state.status === 'loading' && (
             <p role="status" className="sub">
               読み込んでいます…
@@ -263,9 +251,10 @@ export function StartDmDialog({
               <p className="sub">DM を送れる人はいません。</p>
             ) : (
               <>
-                {/* 待っている間の理由。ほかのボタンに結び付ける（押せない理由が、読み上げで分かるように。Q-92 と同じ形）。 */}
+                {/* 待っている間の理由。ほかのボタンに結び付ける（押せない理由が、読み上げで分かるように。Q-92 と同じ形）。
+                    見えない文にする（Q-898）：上に出すと、押す行が下がる。 */}
                 {waiting && (
-                  <p id="start-dm-waiting" className="sub">
+                  <p id="start-dm-waiting" className="visually-hidden">
                     返事を待っている間は、ほかの操作はできません。
                   </p>
                 )}
@@ -282,13 +271,13 @@ export function StartDmDialog({
                           aria-describedby={waiting && !mine ? 'start-dm-waiting' : undefined}
                           onClick={() => void handleStart(p)}
                         >
-                          {mine ? (
-                            '開いています…'
-                          ) : (
-                            <>
+                          {/* 名前と「開いています…」の両方の場所を、いつも取る（どちらに替わっても、行の高さが変わらないように。K9）。 */}
+                          <span className="steady steady-block">
+                            <span className={mine ? 'steady-other' : undefined} aria-hidden={mine || undefined}>
                               <PersonName userId={p.id} displayName={p.displayName} loginId={p.loginId} /> <span className="sub">@{p.loginId}</span>
-                            </>
-                          )}
+                            </span>
+                            {mine ? <span>開いています…</span> : <span className="steady-other" data-text="開いています…" aria-hidden="true" />}
+                          </span>
                         </button>
                       </li>
                     )
@@ -296,6 +285,9 @@ export function StartDmDialog({
                 </ul>
               </>
             ))}
+          </div>
+          {/* 失敗の文は、一覧の下の決まった置き場へ（上に足すと、押す行が下がるため。L-203）。 */}
+          <FailureTray match={`start-dm:${workspaceId}:`} focusAfter={() => headingRef.current?.focus()} />
           <button type="button" className="secondary" onClick={onClose}>
             閉じる
           </button>

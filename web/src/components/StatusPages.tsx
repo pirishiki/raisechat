@@ -1,5 +1,6 @@
 import { OnceLink } from './OnceLink.tsx'
 import { loadFailureMessage, type LoadFailure } from '../lib/messages.ts'
+import { SteadyText } from './SteadyText.tsx'
 
 // 画面の中身の代わりに出す、短い知らせの画面。
 // data-page は、どの知らせの画面かの印。URL が変わらないまま、ページごとこの画面に替わることがあるので、
@@ -48,7 +49,7 @@ export function Unreachable({
           }
         }}
       >
-        {retrying ? '読み込んでいます…' : 'もう一度試す'}
+        <SteadyText now={retrying ? '読み込んでいます…' : 'もう一度試す'} all={['もう一度試す', '読み込んでいます…']} />
       </button>
     </main>
   )

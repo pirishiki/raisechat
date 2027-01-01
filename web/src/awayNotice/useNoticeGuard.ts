@@ -8,6 +8,7 @@ import type { Notice, NoticeStore } from './store.ts'
 //          見えている文の上を押して、見えない下の物が動くため）。キーは効く。
 //   keys ：アプリが「閉じる」へフォーカスを移した。続けて押した Enter で、読む前に閉じないよう、キーも受けない。
 //          fresh・held と重なることがあるので、別に数える。
+// 窓の中の置き場（FailureTray）も使う。置き場の下には押す物がないので、新しく出た時も held（受けずに止める）にする。
 type Wait = 'fresh' | 'held'
 type Mark = {
   id: string
@@ -24,10 +25,11 @@ type Guard = { marks: Map<string, Mark>; redraws: Set<() => void> }
 
 // 印は、画面の部品ではなく置き場ごとに持つ：画面を移って枠の部品が作り直されても、残った知らせを「新しく出た」と数え直さない。
 const guards = new WeakMap<NoticeStore, Guard>()
+const newGuard = (): Guard => ({ marks: new Map(), redraws: new Set() })
 function guardOf(store: NoticeStore): Guard {
   let guard = guards.get(store)
   if (guard === undefined) {
-    guard = { marks: new Map(), redraws: new Set() }
+    guard = newGuard()
     guards.set(store, guard)
   }
   return guard
@@ -73,8 +75,10 @@ export type NoticeGuard = {
   accepts: (key: string, byPointer: boolean) => boolean
 }
 
-export function useNoticeGuard(store: NoticeStore, notices: readonly Notice[], frameRef: RefObject<HTMLElement | null>): NoticeGuard {
-  const guard = useMemo(() => guardOf(store), [store])
+// where：'tray' は窓の中の置き場。印は、枠と分けてその置き場だけで持つ（窓を閉じて枠に移った文は、枠で「新しく出た」と数える）。
+export function useNoticeGuard(store: NoticeStore, notices: readonly Notice[], frameRef: RefObject<HTMLElement | null>, where: 'frame' | 'tray' = 'frame'): NoticeGuard {
+  const [own] = useState(newGuard)
+  const guard = useMemo(() => (where === 'tray' ? own : guardOf(store)), [store, where, own])
   const [waiting, setWaiting] = useState<ReadonlyMap<string, string>>(() => new Map())
   const redraw = useCallback(() => {
     const next = new Map([...guard.marks].map(([key, mark]) => [key, classOf(mark)] as const).filter(([, name]) => name !== ''))
@@ -112,7 +116,7 @@ export function useNoticeGuard(store: NoticeStore, notices: readonly Notice[], f
         if (readable) {
           const fresh: Mark = { ...now, wait: null, keys: false }
           guard.marks.set(key, fresh)
-          hold(guard, fresh, 'fresh')
+          hold(guard, fresh, where === 'tray' ? 'held' : 'fresh')
           added = true
         }
         return

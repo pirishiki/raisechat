@@ -7,6 +7,8 @@ import { useLayoutEffect, useSyncExternalStore } from 'react'
 // 2 つ重なって片方だけ閉じても「まだ重なっている」と分かるよう、数で持つ。
 // 閉じた理由は見ない（押した・ほかの人が消した・会話が消えた、のどれでも、部品が画面から消えたら減る）。
 let covers = 0
+// 重なるものを閉じてから、会話が見え続けて「見ている」とみなすまでの長さ（Q-707）。
+export const UNCOVER_MS = 1000
 const listeners = new Set<() => void>()
 
 function change(by: 1 | -1): void {

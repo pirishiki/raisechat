@@ -5,7 +5,7 @@ import { AwayNoticeFrame, AwayNoticeProvider } from './awayNotice/AwayNoticeProv
 import { AWAY_EARLIER_DONE } from './awayNotice/context.ts'
 import { FailureList } from './awayNotice/FailureList.tsx'
 import { useAwayOperation, type AwayOperation } from './awayNotice/useAwayFailure.ts'
-import { ReactionBar } from './messages/ReactionBar.tsx'
+import { useNotJoinedNotice } from './awayNotice/useNotJoinedNotice.ts'
 
 // 画面の中の赤い文だけを動かし、頼む順・届く順を全部混ぜる（L-184。表は docs/matrix-inline-failure.md の段 5）。
 // L-191 で、赤い文は部品ごとではなく、鍵ごとの 1 つの置き場が持つ（docs/matrix-failure-list.md の T1）。見えている場所の全部に、同じ文が出る（T9）。
@@ -14,13 +14,14 @@ vi.mock('./auth/context.ts', () => ({ useAuth: () => ({ state: { status: 'authen
 afterEach(() => { person.id = 1 })
 
 // 場所（place）は、赤い文を出す部品。本流とスレッドの列のように、同じ操作を別の場所から頼める。visible が false なら、文は枠に出る。
-type Place = { begin: (key: string, want?: string) => AwayOperation }
+type Place = { begin: (key: string, want?: string) => AwayOperation; tellNotJoined: ReturnType<typeof useNotJoinedNotice> }
 function setup(places: number, visible = true) {
   const at: Place[] = []
   let renders = 0
   function One({ i }: { i: number }) {
     const begin = useAwayOperation()
-    useEffect(() => { at[i] = { begin } }, [begin, i])
+    const tellNotJoined = useNotJoinedNotice()
+    useEffect(() => { at[i] = { begin, tellNotJoined } }, [begin, tellNotJoined, i])
     useEffect(() => { renders++ })
     return <div data-testid={`p${i}`}><FailureList match="k" visible={visible} focusAfter={() => undefined} /></div>
   }
@@ -110,13 +111,17 @@ describe('そのほか', () => {
     act(() => { b.done(); p.begin('b').done() })
     expect([textsAt(0), renders()]).toEqual([['失敗。'], before])
   })
-  // 置き場に入れない（決 13 の④）ので、置き場の外の別の文として出る。
-  it('サーバーに頼んでいない断りは、成功が届いても、そのまま出る。「閉じる」はない /U3', () => {
+  // 抜ける前に頼んだ分（react:…）と、抜けたあとに押した断り（react-notjoined:…）は、鍵がちがう（L-203 の表③i）。
+  it('サーバーに頼んでいない断りは、同じメッセージの頼みが成功しても・失敗しても、そのまま出る /U3', () => {
     const { at } = setup(1)
-    render(<ReactionBar reactions={[]} pending={[]} notJoinedText="このチャンネルに入っていません" failureMatch="k" failuresVisible onFailureGone={() => undefined} canAdd={false} pickerOpen={false} onToggle={() => undefined} onOpenPicker={() => undefined} />)
-    act(() => (at[0] as Place).begin('k').done())
-    expect(screen.getByRole('alert').textContent).toBe('このチャンネルに入っていません')
-    expect(screen.queryByRole('button', { name: '閉じる' })).toBeNull()
+    const p = at[0] as Place
+    const a = p.begin('react:7:1:👍'); const b = p.begin('react:7:1:🎉')
+    act(() => p.tellNotJoined(7, 1, '#dev'))
+    const told = '#dev のメッセージにリアクションを付けられませんでした。このチャンネルに入っていません'
+    act(() => a.done())
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual([told])
+    act(() => b.fail('🎉 を付けられませんでした。', refused('このチャンネルに入っていません')))
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual([told, '🎉 を付けられませんでした。このチャンネルに入っていません'])
   })
   it('「。」で終わらない理由でも、文がつながる /U4', () => {
     const { at } = setup(1)

@@ -12,6 +12,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { PolicyConsent } from '../components/PolicyLinks.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // サーバーが返す、入力の名前。
 type FieldName = 'login_id' | 'display_name' | 'password'
@@ -242,7 +243,7 @@ export function SignupPage() {
         {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
             フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
         <button type="submit" className="primary" aria-disabled={submitting}>
-          {submitting ? '登録しています…' : '登録する'}
+          <SteadyText now={submitting ? '登録しています…' : '登録する'} all={['登録する', '登録しています…']} />
         </button>
       </form>
 

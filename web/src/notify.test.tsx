@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { currentLocation, renderApp, simulateLogoutInOtherTab } from './test/helpers.tsx'
@@ -617,21 +617,26 @@ describe('設定の画面「ブラウザの通知」（S-08・F-42「許可」�
     expect(off).toHaveFocus()
   })
 
-  it('P3 場面 22：断られたら「ブラウザで、このサイトの通知が止められています。…」と出て、ボタンはなくなり、フォーカスは文へ移る', async () => {
+  it('P3 場面 22：断られたら「ブラウザで、このサイトの通知が止められています。…」と出て、ボタンは押せない見た目で残り、フォーカスもボタンに残る。理由の文が結び付く（L-203）', async () => {
     installNotification('default', 'denied')
     const user = userEvent.setup()
     await openSettings()
     await user.click(within(section()).getByRole('button', { name: '通知をオンにする' }))
-    const text = await within(section()).findByText(T.denied)
-    expect(within(section()).queryByRole('button')).toBeNull()
-    await waitFor(() => expect(text).toHaveFocus())
+    await within(section()).findByText(T.denied)
+    const button = within(section()).getByRole('button', { name: '通知をオンにする' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAccessibleDescription(T.denied)
+    expect(button).toHaveFocus()
   })
 
-  it('P4 場面 22：もともと断られているときも同じ文で、ボタンはない。許可は聞かない', async () => {
+  it('P4 場面 22：もともと断られているときも同じ文で、ボタンは押せない見た目。押しても、許可は聞かない', async () => {
     installNotification('denied')
     await openSettings()
     expect(within(section()).getByText(T.denied)).toBeInTheDocument()
-    expect(within(section()).queryByRole('button')).toBeNull()
+    const button = within(section()).getByRole('button', { name: '通知をオンにする' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    await settle(60)
     expect(FakeNotification.asked).toBe(0)
   })
 

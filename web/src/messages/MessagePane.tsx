@@ -1,5 +1,5 @@
 import { isComposingKey } from '../lib/composing.ts'
-import { useCovered } from '../lib/cover.ts'
+import { UNCOVER_MS, useCovered } from '../lib/cover.ts'
 import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LeftoverFiles } from '../components/LeftoverFiles.tsx'
@@ -28,7 +28,10 @@ import { refocusAfterOutsidePress, type PickerCloseReason } from '../emoji/picke
 import { ReactionBar } from './ReactionBar.tsx'
 import type { ApiError } from '../api/client.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
+import { FailureTray } from '../awayNotice/FailureTray.tsx'
+import { frameBox } from '../awayNotice/frameBox.ts'
 import { tailIfReachable, useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useNotJoinedNotice } from '../awayNotice/useNotJoinedNotice.ts'
 import { useAuth } from '../auth/context.ts'
 import { actionErrorMessage } from '../lib/actionError.ts'
 import { findMentions, mentionsMe } from '../lib/mentions.ts'
@@ -38,6 +41,7 @@ import { useTipInput } from '../lib/tipInput.ts'
 import { ReactorsDialog } from './ReactorsDialog.tsx'
 import { RowDots, RowMenu, type RowAction } from './RowMenu.tsx'
 import { useRowMenuHandle } from './rowMenuHandle.ts'
+import { useNewestBehindFrame } from './useNewestBehindFrame.ts'
 import { useMentionSuggest, type MentionPerson } from './MentionSuggest.tsx'
 import {
   applyKnownChanges,
@@ -141,6 +145,7 @@ import { useAskAfterList } from './useAskAfterList.ts'
 import { JUMP_HIGHLIGHT_MS } from './jumpHighlight.ts'
 import { LOAD_NEAR_PX, READ_BAND_PX, fromBottom, fromTop, moveByWheel, rowCandidates } from '../lib/scrollFrame.ts'
 import { createKeepView, type Cause, type KeepView } from './keepView.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // 隠している所（cut より後ろ）に、自分の行（削除済みでない）があるか。あれば隠すのをやめて全部描く（Q-488）。
 function hidesOwn(list: Message[], cut: number, userId: number): boolean {
@@ -287,15 +292,7 @@ type PendingFocus =
   // 欄がもうなければ、行が消えたときの順。
   | { kind: 'editCaret'; caret: number | null }
 
-// リアクションの、メッセージごとの状態（F-17「返事を待つ間」「できなかったとき」）。
-type ReactUi = {
-  // 返事を待っている絵文字（そのボタンを押せない見た目にし、「返事を待っています…」を結び付ける）。
-  pending: string[]
-  // 入っていない会話で押したので、画面が「このチャンネルに入っていません」を出しているか（Q-148）。会話に入ったら隠す。
-  // 頼んでいないので、失敗の置き場には入れない（決 13 の④）。頼んで断られた時の文は、置き場が持つ。
-  notJoinedHere: boolean
-}
-const REACT_UI_IDLE: ReactUi = { pending: [], notJoinedHere: false }
+const NO_EMOJI: readonly string[] = []
 
 // リアクションを押した順の番号（タブの中で 1 つ。会話・メッセージ・絵文字ごとに、最後に押した番号を覚える）。
 // あとに回した「付ける」（M2）は、送る前に、そのあと同じ組がどこかの列で押されていないかを見る。押されていたら送らない
@@ -317,9 +314,6 @@ function markReactPress(pressKey: string): number {
   }
   return reactPressSeq
 }
-
-// 入っていないパブリックチャンネルで押したとき（Q-148。サーバーの断りの文と同じ）。
-const REACT_NOT_JOINED = 'このチャンネルに入っていません'
 
 
 // 保存が届かなかった・サーバーの中の失敗のときの文（F-13「画面に出す文」）。
@@ -703,6 +697,12 @@ export function MessagePane({
   // 会話の上に重なるもの（窓・絵文字を選ぶ部品・名前の札・メンションの候補・全画面の動画）がない（Q-701〜Q-704・Q-765）。
   // 重なるものが開いてから、閉じて UNCOVER_MS たつまで true（下の CoverWatch が変える）。
   const coveredRef = useRef(false)
+  // 会話の上に重なるものが開いた・閉じた時と、知らせの枠で一番新しいメッセージが隠れた・見えた時も、フォーカスと同じに確かめる（Q-701・Q-1031）。
+  const onCoverChange = useCallback(() => {
+    checkReadRef.current()
+    decideLineRef.current()
+  }, [])
+  const newestBehindFrame = useNewestBehindFrame(listRef, parentId === null, onCoverChange)
   const isWatching = useCallback(() => {
     const list = listRef.current
     return (
@@ -712,10 +712,12 @@ export function MessagePane({
       document.visibilityState === 'visible' &&
       document.hasFocus() &&
       !coveredRef.current &&
+      // 一番新しいメッセージが、上に重ねた知らせの枠に隠れていない（Q-1031）。
+      !newestBehindFrame() &&
       // 途中を出している間は、一番下に見えているのが最新ではないので、見ていることにしない（F-19）。
       !flags.middle
     )
-  }, [flags])
+  }, [flags, newestBehindFrame])
 
   // 開いたときの読み込みの最中に、つながり直した（resync）。読み込みが通信の失敗で終わったら、
   // 「もう一度試す」を押してもらうのを待たずに読み直す（エラーの画面のときに届いた resync と同じ扱い。F-19 の表 L2×E7×R3）。
@@ -2836,8 +2838,10 @@ export function MessagePane({
     const block = parentBlockRef.current
     return block !== null && block.dataset.parentMsgId === String(id) ? block : null
   }
-  // メッセージごとの、返事を待つ間・できなかったときの状態。何もないメッセージは入れない。
-  const [reactUi, setReactUi] = useState<Record<number, ReactUi>>({})
+  // メッセージごとの、返事を待っている絵文字（そのボタンを押せない見た目にし、「返事を待っています…」を結び付ける。F-17）。何もないメッセージは入れない。
+  // できなかった時の文と、入っていない会話で押した時の断りは、失敗の置き場が持ち、上の知らせの枠に出る（行の中に出すと、下の行がずれる。Q-938・Q-1030）。
+  const [reactPending, setReactPending] = useState<Record<number, readonly string[]>>({})
+  const tellNotJoined = useNotJoinedNotice()
   // 返事を待っている「メッセージと絵文字」の組と、待っている操作（true＝付ける）。画面の書き換えを待たずに 2 回押しを止める（C-04）。
   const reactWaitingRef = useRef(new Map<string, boolean>())
   // 外を押して部品を閉じたあとに、フォーカスの行き先を移すための書き換えの合図（pendingFocus は書き換えのあとに動くため）。
@@ -2853,11 +2857,11 @@ export function MessagePane({
   // seq は、あとに回したときの押した順の番号（markReactPress）。stamp は、選んだ時の印（送り直すときに取り直さない）。
   const reactQueueRef = useRef(new Map<string, { seq: number; stamp: EmojiStamp }>())
 
-  const updateReactUi = useCallback((id: number, change: (ui: ReactUi) => ReactUi) => {
-    setReactUi((prev) => {
-      const next = change(prev[id] ?? REACT_UI_IDLE)
+  const updateReactPending = useCallback((id: number, change: (pending: readonly string[]) => readonly string[]) => {
+    setReactPending((prev) => {
+      const next = change(prev[id] ?? NO_EMOJI)
       const copy = { ...prev }
-      if (next.pending.length === 0 && !next.notJoinedHere) {
+      if (next.length === 0) {
         delete copy[id]
       } else {
         copy[id] = next
@@ -2879,7 +2883,7 @@ export function MessagePane({
   async function react(message: Message, emoji: string, add: boolean, pressed: HTMLElement | null, stamp: EmojiStamp) {
     if (!joined) {
       // 入っていないパブリックチャンネル。見えるが、付けられない（Q-148）。押しても何も起きない、を作らない。
-      updateReactUi(message.id, (ui) => ({ ...ui, notJoinedHere: true }))
+      tellNotJoined(conversationId, message.id, awayPlace)
       return
     }
     const key = `${message.id}\n${emoji}`
@@ -2900,7 +2904,7 @@ export function MessagePane({
     const awayOp = beginAway(`react:${conversationId}:${message.id}:${emoji}`, add ? 'add' : 'remove')
     // 押す前の並びでの、その絵文字の場所（自分が取り消して消えたときの、フォーカスの行き先）。
     const index = message.reactions.findIndex((r) => r.emoji === emoji)
-    updateReactUi(message.id, (ui) => ({ pending: [...ui.pending, emoji], notJoinedHere: false }))
+    updateReactPending(message.id, (pending) => [...pending, emoji])
     const gone = () => abortRef.current?.signal.aborted === true
     const lead = { place: `${awayPlace} の `, head: add ? `${emoji} を付けられませんでした。` : `${emoji} を外せませんでした。` }
     try {
@@ -2946,14 +2950,14 @@ export function MessagePane({
       // あとに回したあとで、同じ組をどこかの列で押していたら、あとに回した「付ける」は送らない（最後に押したものに合わせる）。
       const queued = waiting !== undefined && lastReactPress.get(pressKey) === waiting.seq ? waiting : null
       if (!gone()) {
-        updateReactUi(message.id, (ui) => ({ ...ui, pending: ui.pending.filter((e) => e !== emoji) }))
+        updateReactPending(message.id, (pending) => pending.filter((e) => e !== emoji))
         if (pressed !== null && index !== -1) {
           pendingFocusRef.current = { kind: 'reaction', id: message.id, emoji, index, pressed }
         }
       }
       if (queued !== null) {
         // あとに回した「付ける」を送る（前の操作が断られたときも。付けたいという操作は別なので、捨てない。
-        // 断られれば、その理由が並びの下に出る）。メッセージがもう出ていなければ送らない（消された＝付けられない）。
+        // 断られれば、その理由が上の知らせの枠に出る）。メッセージがもう出ていなければ送らない（消された＝付けられない）。
         // 列が作り直されたあとでも送る（押した操作を黙って捨てない。失敗は、共通の枠に出る。Q-345 の 5）。
         // そのときは最新の一覧を持っていないので、押したときのメッセージで送る。
         const latest = findShown(message.id) ?? (gone() ? message : null)
@@ -3446,7 +3450,13 @@ export function MessagePane({
     // 大きさの変化（枠・中身の箱・行）。行は描き直しのたびに足す（同じ要素をもう一度 observe しても 1 つのまま）。
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => kv.settle())
+      ro = new ResizeObserver(() => {
+        kv.settle()
+        // 知らせの枠に隠れていた一番新しいメッセージが、中身や入力欄の大きさが変わって見えるようになった時も、既読を確かめる（Q-1031）。
+        if (frameBox() !== null) {
+          checkReadRef.current()
+        }
+      })
       ro.observe(frame)
       ro.observe(body)
     }
@@ -3708,12 +3718,6 @@ export function MessagePane({
     }
   }, [parentId])
 
-  // 会話の上に重なるものが開いた・閉じた時も、フォーカスと同じに確かめる（下の CoverWatch が呼ぶ。Q-701）。
-  const onCoverChange = useCallback(() => {
-    checkReadRef.current()
-    decideLineRef.current()
-  }, [])
-
   // ---- スレッドの列の親（F-14） ----
   // スレッドの列が開いたら、返信の入力欄へ。入力欄がない（入っていないパブリック）ときは、列の見出しへ（F-14「押したものが消えるとき」）。
   // 読み込みのあとで入力欄が消えた（親が消えていた・見つからない）ときは、上の「押したものが消えるとき」の見張りが見出しへ移す。
@@ -3918,29 +3922,22 @@ export function MessagePane({
     )
 
   // メッセージの下のリアクションの並び（F-17）。canAdd は「+」を出すか。
-  const reactionBar = (message: Message, canAdd: boolean) => {
-    const ui = reactUi[message.id] ?? REACT_UI_IDLE
-    return (
+  const reactionBar = (message: Message, canAdd: boolean) => (
       <ReactionBar
         reactions={message.reactions}
-        pending={ui.pending}
-        // 参加して書けるようになったら消す（事実が戻ったら消す）。
-        notJoinedText={ui.notJoinedHere && !joined ? REACT_NOT_JOINED : null}
-        failureMatch={`react:${conversationId}:${message.id}:`}
-        failuresVisible={!concealed}
-        // その絵文字のボタンへ。なければ、そのメッセージの行へ（決 3）。
-        onFailureGone={(emoji) => {
-          const row = listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${message.id}"]`) ?? parentRowOf(message.id)
-          const buttons = Array.from(row?.querySelectorAll<HTMLElement>('[data-reaction]') ?? [])
-          focusNoScroll(buttons.find((b) => b.dataset.reaction === emoji) ?? row)
-        }}
+        pending={reactPending[message.id] ?? NO_EMOJI}
         canAdd={canAdd}
         pickerOpen={picker !== null && picker.messageId === message.id && picker.anchor.dataset.reactionAdd !== undefined}
         onToggle={(emoji, add, button) => void react(message, emoji, add, button, takeEmojiStamp(user.id))}
         onOpenPicker={(button) => openPicker(message.id, button)}
       />
-    )
-  }
+  )
+  // 返事を待っているが、並びにまだない絵文字（部品から選んで初めて付ける時）。結び付けるボタンがないので、列に 1 つの見えない文で知らせる（K8）。
+  const newReactionsWaiting = Object.entries(reactPending).flatMap(([id, pending]) => {
+    const message = messages?.find((m) => m.id === Number(id)) ?? (threadParent?.id === Number(id) ? threadParent : null)
+    const shown = message?.reactions ?? []
+    return pending.filter((emoji) => !shown.some((r) => r.emoji === emoji))
+  })
 
   // そのメッセージに、自分ができる操作（S-05「メッセージの操作」）。マウスの箱と「…」のメニューの両方が使う。
   const allowed = (message: Message) => {
@@ -4086,11 +4083,10 @@ export function MessagePane({
           onClick={() => void loadOlder()}
           aria-disabled={state.older === 'loading' ? true : undefined}
         >
-          {state.older === 'loading'
-            ? '読み込んでいます…'
-            : state.older === 'error'
-              ? 'もう一度試す'
-              : 'さらに古いメッセージを読み込む'}
+          <SteadyText
+            now={state.older === 'loading' ? '読み込んでいます…' : state.older === 'error' ? 'もう一度試す' : 'さらに古いメッセージを読み込む'}
+            all={['さらに古いメッセージを読み込む', '読み込んでいます…', 'もう一度試す']}
+          />
         </button>
       </div>
     ) : null
@@ -4112,14 +4108,14 @@ export function MessagePane({
           // 最新への読み直し中も押せない（読み直しが終われば、その一覧に置きかわる）。理由は下の文に出す。
           aria-disabled={state.newer === 'loading' || latestLoad === 'loading' ? true : undefined}
         >
-          {state.newer === 'loading'
-            ? '読み込んでいます…'
-            : state.newer === 'error'
-              ? 'もう一度試す'
-              : 'さらに新しいメッセージを読み込む'}
+          <SteadyText
+            now={state.newer === 'loading' ? '読み込んでいます…' : state.newer === 'error' ? 'もう一度試す' : 'さらに新しいメッセージを読み込む'}
+            all={['さらに新しいメッセージを読み込む', '読み込んでいます…', 'もう一度試す']}
+          />
         </button>
         {latestLoad === 'loading' && (
-          <p role="status" className="sub">
+          // 読み上げだけ（見た目は、押せない形で分かる。Q-898）：出入りで、下の物が動かないように。
+          <p role="status" className="visually-hidden">
             最新のメッセージを読み込んでいる間は押せません。
           </p>
         )}
@@ -4766,14 +4762,17 @@ export function MessagePane({
         }}
         // 同じ列のまま画面ごと移って閉じ、フォーカスの行き先がなくなったとき（Q-335）。
         onMoveFocusLost={focusListOrNext}
-      >
-        {/* 「閉じる」のあとは「削除する」へ（窓に見出しがないので、頼んだボタン。決 3）。 */}
-        <FailureList match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(deleteActRef.current)} />
-      </ConfirmBox>
+        // 「閉じる」のあとは「削除する」へ（頼んだボタン。決 3）。
+        below={<FailureTray match={`delete:${conversationId}:${deleteTarget}`} focusAfter={() => focusNoScroll(deleteActRef.current)} />}
+      />
       {/* 移った先が見つからなかったときの文と「閉じる」。スクロールする枠の外（すぐ上）に置く
           （枠の中だと、次のメッセージを真ん中に出すためのスクロールで、文が上へ隠れる。F-19・Q-241）。 */}
       {missingNotice}
       {goneNotice}
+      {/* 入れ物はいつも置いておき、中の文だけを変える（上の newReactionsWaiting）。 */}
+      <p role="status" className="visually-hidden" data-new-reactions="">
+        {newReactionsWaiting.length > 0 && `${newReactionsWaiting.join('、')} のリアクションの返事を待っています…`}
+      </p>
       {/*
         スクロールする枠は、中に押せるものが 1 つもないと、キーボードでは移れず、矢印キーで読み進められない。
         tabIndex で Tab の行き先にし、読み上げで何の枠かが分かるように、役割と名前を付ける。
@@ -4904,9 +4903,6 @@ export function MessagePane({
     </>
   )
 }
-
-// 重なるものを閉じてから、会話が見え続けて「見ている」とみなすまでの長さ（Q-707）。
-const UNCOVER_MS = 1000
 
 // 会話の上に重なるもの（窓・絵文字を選ぶ部品・名前の札・メンションの候補・全画面の動画）が開いた・閉じたら知らせる（何も描かない）。
 // 会話の列が自分で受けないわけ：重なるものが消えた瞬間に列ごと描き直すと、行き場をなくしたフォーカスを、
@@ -5128,7 +5124,7 @@ function JoinBox({
           aria-disabled={joining}
           onClick={() => void handleJoin()}
         >
-          {joining ? '参加しています…' : '参加する'}
+          <SteadyText now={joining ? '参加しています…' : '参加する'} all={['参加する', '参加しています…']} />
         </button>
       </div>
     </div>

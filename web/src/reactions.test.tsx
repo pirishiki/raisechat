@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetOutboxInFlight } from './messages/outbox.ts'
 import { ch, connect, networkDown, push, server500, settle, type Handler } from './test/editWorld.tsx'
 import { browserPush, json, pending, renderApp } from './test/helpers.tsx'
-import { type Rx, ME, person, R, withR, ADD, REMOVE, ANY_REACT, add, remove, mutate, installReactions, reactExt } from './test/reactionWorld.tsx'
+import { type Rx, findFrameAlert, frameAlerts, ME, person, R, withR, ADD, REMOVE, ANY_REACT, add, remove, mutate, installReactions, reactExt } from './test/reactionWorld.tsx'
 import {
   gate,
   jiroUser,
@@ -484,7 +484,7 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
   ]
 
   for (const c of refusals) {
-    it(`R13 付けるのが「${c.name}」：並びの下に赤い文（alert）。次に押したときに文が消える`, async () => {
+    it(`R13 付けるのが「${c.name}」：上の知らせの枠に赤い文（alert）。行の中には出さない。次に押したときに文が消える`, async () => {
       const user = userEvent.setup()
       const w = await open({ messages: [withR(tmk(1), R('👍', jiroUser))] })
       w.on(add(7, 1), c.handler)
@@ -492,16 +492,17 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
       await user.click(rxButton(row, '👍 1 人'))
 
-      const alert = await within(row).findByRole('alert')
+      const alert = await findFrameAlert()
       expect(alert).toHaveTextContent(c.text)
-      // 並びの下（並びのあとに出る）
-      expect(barOf(row).compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // 行の中に出すと、下の行がずれる（Q-938）。枠では「どこの」を前に付ける。
+      expect(within(row).queryByRole('alert')).toBeNull()
+      expect(alert.textContent).toMatch(/^#\S+ の 👍 /)
 
       // 次に押したとき（返事が来ない間）に、文が消える
       const g = gate()
       w.on(add(7, 1), g.handler)
       await user.click(rxButton(row, '👍 1 人'))
-      await waitFor(() => expect(within(row).queryByRole('alert')).not.toBeInTheDocument())
+      await waitFor(() => expect(frameAlerts()).toEqual([]))
       g.open()
     })
   }
@@ -528,9 +529,9 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
     await user.hover(mainRowWith('本文1'))
     await settle()
     expect(within(mainRowWith('本文1')).queryByRole('button', { name: 'リアクションを付ける' })).not.toBeInTheDocument()
-    // 押しても何も起きない、にしない：F-17「できなかったとき」のとおり、サーバーの文を並びの下に出す（理由が見える）。
+    // 押しても何も起きない、にしない：F-17「できなかったとき」のとおり、サーバーの文を上の知らせの枠に出す（理由が見える）。
     // 並びの「+」は消えているので、「付けられるのに押せない」見た目は残らない。
-    expect(within(mainRowWith('本文1')).getByRole('alert')).toHaveTextContent('このチャンネルに入っていません')
+    expect(await findFrameAlert()).toHaveTextContent('このチャンネルに入っていません')
     // 入っていない会話の見え方（R14）と同じ形：付いているリアクションのボタンは残る
     expect(within(barOf(mainRowWith('本文1'))).getByRole('button', { name: '👍 1 人' })).toBeInTheDocument()
   })
@@ -543,7 +544,7 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
     await user.click(rxButton(row, '👍 2 人'))
 
-    expect(await within(row).findByRole('alert')).toHaveTextContent('👍 を外せませんでした。少ししてから、もう一度試してください。')
+    expect(await findFrameAlert()).toHaveTextContent('👍 を外せませんでした。少ししてから、もう一度試してください。')
     // 失敗のあとは、また押せる
     await waitFor(() => expect(isInert(rxButton(row, '👍 2 人'))).toBe(false))
   })
@@ -556,10 +557,10 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
     await user.click(rxButton(row, '👍 2 人'))
 
-    expect(await within(row).findByRole('alert')).toHaveTextContent('👍 を外せませんでした。通信を確かめて、もう一度試してください。')
+    expect(await findFrameAlert()).toHaveTextContent('👍 を外せませんでした。通信を確かめて、もう一度試してください。')
   })
 
-  it('R13 部品から付けて断られても、並びの下に赤い文が出る（20 種類を超える場合）', async () => {
+  it('R13 部品から付けて断られても、上の知らせの枠に赤い文が出る（20 種類を超える場合）', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: [withR(tmk(1), R('👍', jiroUser))] })
     w.on(add(7, 1), () => json(409, { code: 'too_many_reactions', message: 'このメッセージには、これ以上の種類の絵文字を付けられません（20 種類まで）。' }))
@@ -568,7 +569,7 @@ describe('R13 断られたとき・できなかったとき（F-17「できな�
 
     await pickByName(user, dialog, 'ハート', '赤いハート')
 
-    expect(await within(row).findByRole('alert')).toHaveTextContent('20 種類まで')
+    expect(await findFrameAlert()).toHaveTextContent('20 種類まで')
   })
 })
 
@@ -594,8 +595,13 @@ describe('R14〜R15 付けられない場所・付けられる場所（Q-148・Q
 
     await user.click(within(bar).getByRole('button', { name: '👍 1 人' }))
 
-    expect(await screen.findByText('このチャンネルに入っていません')).toBeInTheDocument()
+    const told = '#random のメッセージにリアクションを付けられませんでした。このチャンネルに入っていません'
+    await waitFor(() => expect(frameAlerts()).toEqual([told]))
+    expect(within(row).queryByRole('alert')).toBeNull()
+    // もう一度押しても、増えない（表③i の「もう一度」）。
+    await user.click(within(bar).getByRole('button', { name: '👍 1 人' }))
     await settle()
+    expect(frameAlerts()).toEqual([told])
     expect(w.count(ANY_REACT)).toBe(0)
   })
 
@@ -860,7 +866,7 @@ describe('R21 返事を待つ間に部品で選んだ（F-17「返事を待つ�
     waiting.resolve(refused())
     await waitFor(() => expect(w.count(ADD)).toBe(1))
     if (addRefused) {
-      expect(await within(row).findByRole('alert')).toHaveTextContent(LIMIT)
+      expect(await findFrameAlert()).toHaveTextContent(LIMIT)
     }
     await waitFor(() => expect(isInert(rxButton(row, '👍 2 人'))).toBe(false)) // 付いたまま
   })
@@ -960,7 +966,7 @@ describe('R22 返事のあとのフォーカス（F-17「押したものが消�
 })
 
 describe('R23 返事を待っています…（F-17「返事を待つ間」）', () => {
-  it('R23 待つ間は、並びの下に role="status" の「返事を待っています…」が出て、待つボタンの説明に結び付く。返事が来たら文が消える（知らせの場所は、いつも置いておく）', async () => {
+  it('R23 待つ間は、role="status" の「返事を待っています…」を読み上げだけで出し（見える文にすると下の行が動く。Q-898）、待つボタンの説明に結び付く。返事が来たら文が消える（知らせの場所は、いつも置いておく）', async () => {
     const user = userEvent.setup()
     const w = await open({ messages: [withR(tmk(1), R('👍', ME, jiroUser), R('😀', jiroUser))] })
     const g = gate()
@@ -974,9 +980,9 @@ describe('R23 返事を待っています…（F-17「返事を待つ間」）',
 
     const status = within(row).getByRole('status')
     expect(status).toHaveTextContent('返事を待っています…')
+    expect(status).toHaveClass('visually-hidden')
     // 待っている絵文字だけに、誰が付けたかの札を出さない印（人数と名前が、返事でこれから変わるため。CSS の data-waiting）
     expect([...row.querySelectorAll('.reaction-wrap[data-waiting]')].map((x) => x.querySelector('button'))).toEqual([rxButton(row, '👍 2 人')])
-    // 並びの下
     expect(barOf(row).compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // 待っているボタンにだけ結び付く（aria-describedby に、この文の id が入っている）
     const waiting = rxButton(row, '👍 2 人')
@@ -1137,7 +1143,7 @@ describe('R28 「このチャンネルに入っていません」の赤い文（
     await waitFor(() => expect(listCalls()).toBeGreaterThan(before))
     await settle()
     expect(w.channels.find((c) => c.id === 7)?.joined).toBe(true)
-    expect(within(mainRowWith('本文1')).getByRole('alert')).toHaveTextContent('このチャンネルに入っていません')
+    expect(await findFrameAlert()).toHaveTextContent('このチャンネルに入っていません')
     // 「+」も残っている（入っているままなので）
     expect(plusOf(mainRowWith('本文1'))).toBeInTheDocument()
   })
@@ -1158,12 +1164,12 @@ describe('R28 「このチャンネルに入っていません」の赤い文（
     const row = mainRowWith('本文1')
 
     await user.click(rxButton(row, '👍 1 人'))
-    expect(await screen.findByText('このチャンネルに入っていません')).toBeInTheDocument()
+    expect(await findFrameAlert()).toHaveTextContent('このチャンネルに入っていません')
     expect(w.count(ANY_REACT)).toBe(0)
 
     await user.click(await screen.findByRole('button', { name: '参加する' }))
 
-    await waitFor(() => expect(screen.queryByText('このチャンネルに入っていません')).not.toBeInTheDocument())
+    await waitFor(() => expect(frameAlerts()).toEqual([]))
     // 入ったので「+」が出る
     await waitFor(() => expect(plusOf(mainRowWith('本文1'))).toBeInTheDocument())
   })

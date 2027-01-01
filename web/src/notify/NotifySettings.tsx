@@ -1,5 +1,6 @@
 // S-08 自分の設定の「ブラウザの通知」のまとまり（F-42「許可」「オフにする」。Q-174）。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { SteadyText } from '../components/SteadyText.tsx'
 import { readNotifyState, turnNotifyOn, writeNotifyPref, type NotifyState } from './browserNotify.ts'
 
 // 状態ごとの文（画面設計書 S-08 の表）。
@@ -14,15 +15,21 @@ const stateText: Record<NotifyState, string> = {
 const dismissedText = '許可されませんでした。もう一度押すと、もう一度聞きます。'
 const unsavedText = 'この設定を覚えられませんでした。ブラウザの設定で、このサイトのデータの保存を許可してください。'
 
+// 一言は、押せる状態の時だけ足す（止められている時に「もう一度押すと」と書かない）。
+const textOf = (state: NotifyState, note: string | null) => (note === null || (state !== 'on' && state !== 'off') ? stateText[state] : `${stateText[state]} ${note}`)
+// この画面で出うる文の全部（一言は、オフ・オンのどちらにも足されることがある）。
+const ALL_TEXTS = [
+  ...Object.values(stateText),
+  ...(['off', 'on'] as const).flatMap((state) => [dismissedText, unsavedText].map((note) => textOf(state, note))),
+]
+
 export function NotifySettings({ userId }: { userId: number }) {
   const [state, setState] = useState<NotifyState>(() => readNotifyState(userId))
   // 状態の文に足す一言（聞く窓を閉じた・覚えられなかった）。
   const [note, setNote] = useState<string | null>(null)
   // 許可を聞いている間（2 回押しで、2 回聞かない）。
   const askingRef = useRef(false)
-  const statusRef = useRef<HTMLParagraphElement | null>(null)
-  // ボタンがなくなった（断られた）ときに、フォーカスを文へ移す印。
-  const focusStatusRef = useRef(false)
+  const statusId = useId()
 
   // この画面を開いたとき・タブに戻ったとき・ほかのタブで変えたときに、今の状態を読み直す
   // （ブラウザの設定で変えて戻ってきたとき、古い文のままにしない）。
@@ -44,25 +51,18 @@ export function NotifySettings({ userId }: { userId: number }) {
     }
   }, [userId])
 
-  useEffect(() => {
-    if (focusStatusRef.current && state === 'denied') {
-      focusStatusRef.current = false
-      statusRef.current?.focus()
-    }
-  }, [state])
+  // 押しても何も起きない（対応していない・ブラウザで止められている）。ボタンは薄くして残し、理由（状態の文）を結び付ける。
+  // 止められた時にボタンを消すと、下の物が上がり、押した人のフォーカスもなくなるため（L-203）。
+  const blocked = state === 'unsupported' || state === 'denied'
 
   async function handleOn() {
-    if (askingRef.current || state === 'unsupported') {
+    if (askingRef.current || blocked) {
       return
     }
     askingRef.current = true
     setNote(null)
     try {
       const result = await turnNotifyOn(userId)
-      if (result === 'denied' && document.activeElement?.closest('[data-notify-button]')) {
-        // ボタンがなくなるので、フォーカスを文へ移す（フォーカスが行き場をなくさないように）。
-        focusStatusRef.current = true
-      }
       setNote(result === 'dismissed' ? dismissedText : result === 'unsaved' ? unsavedText : null)
       setState(readNotifyState(userId))
     } finally {
@@ -78,31 +78,25 @@ export function NotifySettings({ userId }: { userId: number }) {
   return (
     <section className="settings-section" aria-labelledby="me-notify-heading">
       <h2 id="me-notify-heading">ブラウザの通知</h2>
-      <p ref={statusRef} tabIndex={-1} role="status">
-        {stateText[state]}
-        {note !== null && (
-          <>
-            {' '}
-            {note}
-          </>
-        )}
+      {/* いちばん長い文の高さを先に取る（文が替わっても、下のボタンが動かない。L-203 の K9）。 */}
+      <p id={statusId} role="status">
+        <SteadyText block now={textOf(state, note)} all={ALL_TEXTS} />
       </p>
-      {state !== 'denied' && (
-        <div>
-          {/* ボタンは 1 つだけにし、文字を替える（押したあとも、フォーカスがボタンに残る）。 */}
-          <button
-            type="button"
-            className="secondary"
-            data-notify-button
-            // 同じボタンのまま役が替わる。続けて押した 2 回目が、替わった役を動かさないための印（lib/repeatPress.ts。Q-815）。
-            data-press={state === 'on' ? 'off' : 'on'}
-            aria-disabled={state === 'unsupported' ? true : undefined}
-            onClick={() => (state === 'on' ? handleOff() : void handleOn())}
-          >
-            {state === 'on' ? '通知をオフにする' : '通知をオンにする'}
-          </button>
-        </div>
-      )}
+      <div>
+        {/* ボタンは 1 つだけにし、文字を替える（押したあとも、フォーカスがボタンに残る）。 */}
+        <button
+          type="button"
+          className="secondary"
+          data-notify-button
+          // 同じボタンのまま役が替わる。続けて押した 2 回目が、替わった役を動かさないための印（lib/repeatPress.ts。Q-815）。
+          data-press={state === 'on' ? 'off' : 'on'}
+          aria-disabled={blocked ? true : undefined}
+          aria-describedby={blocked ? statusId : undefined}
+          onClick={() => (state === 'on' ? handleOff() : void handleOn())}
+        >
+          <SteadyText now={state === 'on' ? '通知をオフにする' : '通知をオンにする'} all={['通知をオンにする', '通知をオフにする']} />
+        </button>
+      </div>
     </section>
   )
 }

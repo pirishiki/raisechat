@@ -1,5 +1,6 @@
 /* oxlint-disable react/only-export-components */
 // このファイルは、部品を 1 つも出さない手伝いだけ（テストの道具）。
+import { screen, within } from '@testing-library/react'
 import { vi } from 'vitest'
 import { json } from './helpers.tsx'
 import { jiroUser, taroUser, type ThreadWorld, type TMsg } from './threadWorld.tsx'
@@ -131,4 +132,11 @@ export function installReactions(w: ThreadWorld): void {
 // 外から（ほかの画面・ほかの人が）付けた・取り消した。
 export function reactExt(w: ThreadWorld, mid: number, emoji: string, who: Person = jiroUser): void {
   mutate(w, mid, 'add', emoji, who)
+}
+
+// リアクションの失敗・断りの文は、行の中ではなく、上の知らせの枠に出る（L-203・Q-938・Q-1030）。
+const noticeFrame = () => screen.queryByRole('region', { name: '離れたあとの知らせ' })
+export const frameAlerts = (): string[] => Array.from(noticeFrame()?.querySelectorAll('[role="alert"]') ?? []).map((e) => e.textContent ?? '')
+export async function findFrameAlert(): Promise<HTMLElement> {
+  return within(await screen.findByRole('region', { name: '離れたあとの知らせ' })).findByRole('alert')
 }

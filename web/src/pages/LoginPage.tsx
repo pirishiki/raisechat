@@ -13,6 +13,7 @@ import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { carryNext, destinationAfterLogin, HOME_PATH, safeNext } from '../lib/next.ts'
 import { PolicyLinks } from '../components/PolicyLinks.tsx'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // 失敗を、画面に出す文に直す。
 function errorMessage(error: ApiError): string {
@@ -195,7 +196,7 @@ export function LoginPage() {
         {/* 送っている間は、disabled ではなく aria-disabled にする（disabled にすると、キーボードで押した人の
             フォーカスが、ボタンから外れてどこにもなくなる）。押されても、送る処理の入り口で止める。 */}
         <button type="submit" className="primary" aria-disabled={submitting}>
-          {submitting ? 'ログインしています…' : 'ログイン'}
+          <SteadyText now={submitting ? 'ログインしています…' : 'ログイン'} all={['ログイン', 'ログインしています…']} />
         </button>
       </form>
 

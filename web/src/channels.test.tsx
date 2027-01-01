@@ -578,27 +578,33 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
     expect(within(dialog).getByText(/佐藤 三郎/)).toBeInTheDocument()
   })
 
-  it('「招待する」で POST members（user_id が正しい）→ その人が「入っている人」に移り、「メンバー」の人数も増える（場面 10）', async () => {
+  it('「招待する」で POST members（user_id が正しい）→ 行は同じ場所のまま「招待しました」に替わり、人数が増える。フォーカスは押したボタンのまま（場面 10・Q-1070・Q-1080）', async () => {
     const user = userEvent.setup()
     const server = open('/w/3/c/9', privateWorld())
 
     await user.click(await screen.findByRole('button', { name: memberText(2) }))
     const dialog = await screen.findByRole('dialog')
     await within(dialog).findByText(/佐藤 三郎/)
-    await user.click(within(dialog).getByRole('button', { name: '招待する' }))
+    const button = within(dialog).getByRole('button', { name: '招待する' })
+    await user.click(button)
 
-    await waitFor(() => expect(within(dialog).getByText('招待できる人はいません。')).toBeInTheDocument())
+    await waitFor(() => expect(button).toHaveAccessibleName('招待しました'))
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveFocus()
+    // 残した行がある間は「いません」と言わない。
+    expect(within(dialog).queryByText('招待できる人はいません。')).toBeNull()
     const calls = server.calls.filter((c) => c.key === INVITE(9))
     expect(calls).toHaveLength(1)
     expect(calls[0]?.body).toEqual({ user_id: 5 })
 
-    // 名前は「入っている人」の見出しの下・「招待できる人」の見出しの上にある。
-    // 一覧の行（listitem）の中の名前。窓の上の知らせ（「〇〇を招待しました」など）に同じ名前が出ても、取り違えない。
-    const person = within(dialog)
+    // 名前は「招待できる人」の下に 1 つだけ（「入っている人」には足さない。足すと、下の行が下がる）。
+    // 一覧の行（listitem）の中の名前。窓の読み上げの知らせ（「〇〇を招待しました」など）に同じ名前が出ても、取り違えない。
+    const people = within(dialog)
       .getAllByRole('listitem')
-      .find((li) => /佐藤 三郎/.test(li.textContent ?? '')) as HTMLElement
-    expect(isAfter(within(dialog).getByText(IN_HEADING), person)).toBe(true)
-    expect(isAfter(person, within(dialog).getByText(CANDIDATE_HEADING))).toBe(true)
+      .filter((li) => /佐藤 三郎/.test(li.textContent ?? ''))
+    expect(people).toHaveLength(1)
+    expect(isAfter(within(dialog).getByText(CANDIDATE_HEADING), people[0] as HTMLElement)).toBe(true)
+    expect(within(dialog).getByText(/入っている人（3 人）/)).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: memberText(3) })).toBeInTheDocument()
   })
 
@@ -702,8 +708,10 @@ describe('プライベートへの招待（F-23・場面 10・11）', () => {
 
     expect(await screen.findByText(/この人は、もうワークスペースにいません/)).toBeInTheDocument()
     await waitFor(() => expect(server.count(MEMBERS(9))).toBeGreaterThan(before))
-    // 行は消える。失敗の文には名前が入っているので、文のほかに名前がないことを見る（L-191 の T5。文は、行が消えても残る）。
-    await waitFor(() => expect(within(dialog).queryAllByText(/佐藤 三郎/).filter((el) => el.getAttribute('role') !== 'alert')).toEqual([]))
+    // 行は、読み直しで候補から消えても、同じ場所に「招待できません」で残る（L-203。表①e）。
+    await settle()
+    expect(within(dialog).getByRole('button', { name: '招待できません' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(dialog).queryByRole('button', { name: '招待する' })).toBeNull()
     expect(within(dialog).getByRole('alert')).toHaveTextContent('佐藤 三郎（@saburo）さん を招待できませんでした。この人は、もうワークスペースにいません')
   })
 })

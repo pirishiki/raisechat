@@ -21,6 +21,7 @@ import { isReconnect } from '../realtime/connection.ts'
 import { useRealtime } from '../realtime/context.ts'
 import { readSearchMemory, writeSearchMemory, type SearchMemoryEntry } from './searchMemory.ts'
 import { splitSearchWords } from './searchWords.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // 検索の結果の画面（画面設計書 S-06・機能定義書 F-19）。メインの画面の、会話の列の場所に出す（Q-222）。
 //
@@ -1023,7 +1024,7 @@ export function SearchPane({
           </select>
         </div>
         <button type="submit" className="primary" aria-disabled={searching ? 'true' : undefined}>
-          {searching ? '探しています…' : '検索'}
+          <SteadyText now={searching ? '探しています…' : '検索'} all={['検索', '探しています…']} />
         </button>
       </form>
       <section className="search-results-area" aria-labelledby={ids.heading}>
@@ -1046,7 +1047,7 @@ export function SearchPane({
         </p>
         {showRetry && (
           <button type="button" className="secondary" aria-disabled={searching ? 'true' : undefined} onClick={retry}>
-            {searching ? '探しています…' : 'もう一度試す'}
+            <SteadyText now={searching ? '探しています…' : 'もう一度試す'} all={['もう一度試す', '探しています…']} />
           </button>
         )}
         <div className="search-results" ref={listRef} onFocus={onListFocus} onBlur={onListBlur}>
@@ -1065,7 +1066,10 @@ export function SearchPane({
                 aria-disabled={more.status === 'loading' ? 'true' : undefined}
                 onClick={loadMore}
               >
-                {more.status === 'loading' ? '読み込んでいます…' : more.status === 'error' ? 'もう一度試す' : 'さらに 20 件を表示'}
+                <SteadyText
+                  now={more.status === 'loading' ? '読み込んでいます…' : more.status === 'error' ? 'もう一度試す' : 'さらに 20 件を表示'}
+                  all={['さらに 20 件を表示', '読み込んでいます…', 'もう一度試す']}
+                />
               </button>
             </div>
           )}

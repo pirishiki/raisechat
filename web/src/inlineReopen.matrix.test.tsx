@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { DONE, E0, expectNoFrame, failWith, fillLogin, fullMsg, inPlaceText, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
+import { DONE, E0, expectNoFrame, expectTexts, failWith, fillLogin, fullMsg, inPlaceText, noContent, open, OPS, REASON_B, type S } from './test/awayOps.tsx'
 import { currentLocation, json, pending, returnToTab } from './test/helpers.tsx'
 import { jiro, mk, openDmDialog, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
 import { findThreadColumn } from './test/threadWorld.tsx'
@@ -78,7 +78,7 @@ const CASES: [string, string, () => Promise<Case>][] = [
   }],
 ]
 
-// 見えている場所の全部に同じ文が出る（N15 は、本流とスレッドの親の両方。L-191 の T9）。
+// 画面の中に出る。N15（リアクション）だけは、いつも上の枠に、どの会話かを付けて出す（L-203 の K23・Q-938）。
 const shows = (text: string) => waitFor(() => expect([...new Set(reds())]).toEqual([text]))
 describe('画面は離れず、部品だけ閉じて開き直し、もう一度頼む', () => {
   for (const [id, name, make] of CASES)
@@ -95,9 +95,11 @@ describe('画面は離れず、部品だけ閉じて開き直し、もう一度�
         await waitFor(() => expect(c.s.count(c.key)).toBe(2))
         const one = async () => { await act(async () => { p1.resolve(c.ok()) }); await settleFor(60) }
         const two = async () => { await act(async () => { p2.resolve(failWith(REASON_B)) }); await settleFor(60) }
-        if (order.startsWith('1')) { await one(); await two() } else { await two(); await shows(c.text + REASON_B); await one() }
-        await shows(c.text + REASON_B + DONE)
-        await expectNoFrame()
+        const shown = id === 'N15' ? (text: string) => expectTexts([`#random の ${text}`]) : shows
+        if (order.startsWith('1')) { await one(); await two() } else { await two(); await shown(c.text + REASON_B); await one() }
+        await shown(c.text + REASON_B + DONE)
+        if (id === 'N15') expect(reds()).toEqual([])
+        else await expectNoFrame()
       }, 15000)
 })
 

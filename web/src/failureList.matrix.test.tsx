@@ -60,6 +60,8 @@ type Spot = {
 type How = (x: Spot) => Promise<void>
 // 「場所に残る」マス。
 const STAYS = 'stays'
+// 失敗を、いつも上の枠に出す場所（リアクション。L-203 の K23）。画面の中には出さないので、場所がなくなっても枠のまま。
+const FRAME_IDS = ['L6']
 const op = (name: string, place: string, text: string) => async (): Promise<Spot> => {
   const r = await opOf(name).make()
   connect()
@@ -158,7 +160,9 @@ const PLACES: Row[] = [
     H4: [async ({ s }) => {
       s.on('GET /api/workspaces/3/conversations/13/members', () => json(200, { members: [person(1, 'taro', '山田 太郎')], candidates: [] }))
       act(() => push({ type: 'members', workspace_id: 3 }))
-      await screen.findByText('招待できる人はいません。')
+      // 候補に残っていた次郎の行は消え、この窓で押した三郎の行は残る（L-203 の K6）。
+      await waitFor(() => expect(screen.queryByText(/鈴木 次郎/, { selector: '[role="dialog"] *' })).toBeNull())
+      expect(within(innermostRow('佐藤 三郎', /招待/)).getByRole('button', { name: '招待する' })).toBeVisible()
     }, STAYS],
   }],
   ['L6', 'リアクション', op('リアクション（外す）', '#random の ', '👍 を外せませんでした。'), {
@@ -228,10 +232,10 @@ describe('表 2：文が出ている場所がなくなる', () => {
       const cell = hows[h]
       if (cell === undefined) continue
       const [how, stays, special] = cell
-      it(`${name}：${HOW_NAME[h]} → ${stays === undefined ? '枠に移る' : '場所に残る'} /${id}/${h}`, async () => {
+      it(`${name}：${HOW_NAME[h]} → ${FRAME_IDS.includes(id) ? '枠のまま' : stays === undefined ? '枠に移る' : '場所に残る'} /${id}/${h}`, async () => {
         const x = await (special ?? make)()
         await x.fail()
-        await shows([x.text], [])
+        await (FRAME_IDS.includes(id) ? shows([], [x.place + x.text]) : shows([x.text], []))
         await how(x)
         await wait()
         if (stays === undefined) await shows([], [x.place + x.text])
@@ -402,10 +406,12 @@ describe('表 3：2 つの相手を続けて頼む', () => {
       const cell = (o: string, label: string, body: (t: Two) => Promise<void>) => it(`${name}：${label} /${o}/${r} (${id})`, async () => body(await make()), 25000)
       const X = (t: Two) => t.text.X + x1
       const Y = (t: Two) => t.text.Y + y1
+      // 場所に出る文（texts）が、画面の中にあるか。リアクションだけは、いつも枠（L-203 の K23）。
+      const at = (t: Two, texts: string[]) => (FRAME_IDS.includes(id) ? shows([], texts.map((m) => t.place.X + m)) : shows(texts, []))
       cell('O1', 'X 失敗 → Y 失敗：X・Y の順に 2 つ', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await (await send(t, 'Y'))(ng(y1))
-        await shows([X(t), Y(t)], [])
+        await at(t, [X(t), Y(t)])
       })
       cell('O2', 'Y 失敗 → X 失敗：Y・X の順に 2 つ', async (t) => {
         const x = await send(t, 'X')
@@ -413,20 +419,20 @@ describe('表 3：2 つの相手を続けて頼む', () => {
         const y = await send(t, 'Y')
         await y(ng(y1))
         await x(ng(x1))
-        await shows([Y(t), X(t)], [])
+        await at(t, [Y(t), X(t)])
       })
       cell('O3', 'X 失敗 → Y できた：X だけ残る', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await (await send(t, 'Y'))(t.ok())
         // DM は、できると画面が移るので、枠に残る（表 3 の O9 と同じ）。
-        await (id === 'L7' ? shows([], [X(t)]) : shows([X(t)], []))
+        await (id === 'L7' ? shows([], [X(t)]) : at(t, [X(t)]))
       })
       cell('O4', 'Y できた → X 失敗：X だけ出る', async (t) => {
         const x = await send(t, 'X')
         await t.again?.()
         await (await send(t, 'Y'))(t.ok())
         await x(ng(x1))
-        await (id === 'L7' ? shows([], [X(t)]) : shows([X(t)], []))
+        await (id === 'L7' ? shows([], [X(t)]) : at(t, [X(t)]))
       })
       if (id !== 'L5' && id !== 'L6' && id !== 'L7')
         cell('O5', 'X 失敗 → Y の確かめを開いて「やめる」：X が残る', async (t) => {
@@ -437,23 +443,23 @@ describe('表 3：2 つの相手を続けて頼む', () => {
       cell('O6', 'X 失敗 → Y を頼む（返事の前）：X が残る', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await send(t, 'Y')
-        await shows([X(t)], [])
+        await at(t, [X(t)])
       })
       cell('O7', '2 つ出ていて X を「閉じる」：Y だけ残る', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await (await send(t, 'Y'))(ng(y1))
-        await shows([X(t), Y(t)], [])
+        await at(t, [X(t), Y(t)])
         const first = document.querySelector<HTMLElement>('[role="alert"].away-notice, .away-notice') as HTMLElement
         await t.s.user.click(within(first).getByRole('button', { name: '閉じる' }))
-        await shows([Y(t)], [])
+        await at(t, [Y(t)])
       })
       cell('O8', '2 つ出ていて X を頼み直して失敗：Y・X の順に 2 つ', async (t) => {
         await (await send(t, 'X'))(ng(x1))
         await (await send(t, 'Y'))(ng(y1))
         const x = await send(t, 'X')
-        await shows([Y(t)], [])
+        await at(t, [Y(t)])
         await x(ng('三度目の理由。'))
-        await shows([Y(t), `${t.text.X}三度目の理由。`], [])
+        await at(t, [Y(t), `${t.text.X}三度目の理由。`])
       })
     }
 
@@ -526,15 +532,15 @@ describe('画面での決めごと', () => {
     await s.user.click(within(await rowsOf('li[data-invite-id="1"]')).getByRole('button', { name: '無効にする' }))
     await shows([text], [])
   }, 20000)
-  it('リアクション：親の並びが本流とスレッドの両方に見えていれば両方に出し、どちらの「閉じる」でも両方消える（T9・M11）', async () => {
+  it('リアクション：親の並びが本流とスレッドの両方に見えていても、枠に 1 つだけ出し、「閉じる」で消える（T9・M11・L-203 の K23）', async () => {
     const parent = { ...extraMsg(), reactions: [{ emoji: '👍', count: 1, mine: true, users: [{ id: 1, display_name: '山田 太郎' }] }] } as never
     const s = open({ pathname: '/w/3/c/8', search: '?thread=2' }, { prepare: (mw) => { mw.w.msgs[8] = [parent]; if (mw.w.thread !== null) mw.w.thread.parent = parent } })
     await waitFor(() => expect(screen.getAllByRole('button', { name: '👍 1 人' })).toHaveLength(2))
     s.on('POST /api/workspaces/3/conversations/8/messages/2/reactions/remove', () => failWith(REASON_A))
     await s.user.click(screen.getAllByRole('button', { name: '👍 1 人' })[0] as HTMLElement)
     const text = `👍 を外せませんでした。${REASON_A}`
-    await shows([text, text], [])
-    await s.user.click(screen.getAllByRole('button', { name: '閉じる' })[1] as HTMLElement)
+    await shows([], [`#random の ${text}`])
+    await s.user.click(within(document.querySelector('.away-notices') as HTMLElement).getByRole('button', { name: '閉じる' }))
     await shows([], [])
   }, 20000)
   // 空の箱が 1 つでも行に残ると、会話の位置のしくみ（keepView）が行の中の要素を数えまちがえ、読んでいた所が動く（hideMatrix の 12 本）。
@@ -547,30 +553,32 @@ describe('画面での決めごと', () => {
     expect(row.querySelectorAll('.reactions-box')).toHaveLength(1)
     expect(list.querySelectorAll('.reactions-box:empty, .failure-list')).toHaveLength(0)
   })
-  it('リアクション：最後の 1 つが消えて並びの箱がなくなっても、失敗の文は作り直されず、「閉じる」のフォーカスも残る（T7・T9）', async () => {
+  it('リアクション：最後の 1 つが消えて並びの箱がなくなっても、枠の失敗の文は作り直されず、「閉じる」のフォーカスも残る（T7・T9）', async () => {
     const s = open('/w/3/c/8')
     s.on('POST /api/workspaces/3/conversations/8/messages/5/reactions/remove', () => failWith(REASON_A))
     await connect()
     const row = await rowWith('リアクション付き')
     await s.user.click(within(row).getByRole('button', { name: '👍 1 人' }))
-    await shows([`👍 を外せませんでした。${REASON_A}`], [])
-    const text = row.querySelector('.failure-list [role="alert"]')
-    const close = within(row).getByRole('button', { name: '閉じる' })
+    await shows([], [`#random の 👍 を外せませんでした。${REASON_A}`])
+    const frame = document.querySelector('.away-notices') as HTMLElement
+    const text = frame.querySelector('[role="alert"]')
+    expect(text).not.toBeNull()
+    const close = within(frame).getByRole('button', { name: '閉じる' })
     close.focus()
     const msg = { ...(s.mw.w.msgs[8] ?? []).find((m) => m.id === 5), reactions: [], change_seq: 1, parent_id: null, reply_count: 0, last_reply_at: null, attachments: [], mentions: [], mentions_channel: false, reply_mentions_me: false }
     for (const u of [0, 1]) s.on(`GET /api/workspaces/3/conversations/8/messages?changed_after=${u}`, () => json(200, { messages: [msg], has_more: false, last_change: 1, last_seq: 5 }))
     act(() => push({ type: 'message_changed', workspace_id: 3, conversation_id: 8, change: 1 }))
     await waitFor(() => expect(row.querySelector('.reactions-box')).toBeNull())
-    expect(row.querySelector('.failure-list [role="alert"]')).toBe(text)
+    expect(frame.querySelector('[role="alert"]')).toBe(text)
     expect(close).toHaveFocus()
-    await shows([`👍 を外せませんでした。${REASON_A}`], [])
+    await shows([], [`#random の 👍 を外せませんでした。${REASON_A}`])
   })
-  it('リアクション：最後の 1 つが消えて並びが 0 件でも、失敗の文は残る（表 1 の A3・Z1）', async () => {
+  it('リアクション：並びのない行で付けられなくても、行に箱を作らず、枠に出す（表 1 の A3・Z1・L-203 の K23）', async () => {
     const r = await opOf('リアクション（付ける）').make()
     r.s.on(r.key, () => failWith(REASON_A))
     await r.start()
-    await shows([`😀 を付けられませんでした。${REASON_A}`], [])
-    expect((await rowWith('自分の本文')).querySelector('[data-failure]')?.getAttribute('data-failure')).toBe('react:8:4:😀')
+    await shows([], [`#random の 😀 を付けられませんでした。${REASON_A}`])
+    expect((await rowWith('自分の本文')).querySelectorAll('[data-failure], .reactions-box')).toHaveLength(0)
   }, 20000)
 })
 const extraMsg = () => ({ id: 2, seq: 2, user: { id: 2, login_id: 'jiro', display_name: '鈴木 次郎' }, body: '親の文', created_at: new Date(2026, 11, 9).toISOString(), edited_at: null, change_seq: 0, deleted: false, reply_count: 2, last_reply_at: new Date().toISOString() })
@@ -583,7 +591,7 @@ const found = (el: Element | null | undefined): HTMLElement => {
 }
 const byId = (id: string) => () => found(document.getElementById(id))
 const button = (name: string) => () => screen.getByRole('button', { name })
-// id は「ファイル:match の書き方」。下の機械の検査が、ソースの <FailureList と突き合わせる。
+// id は「ファイル:match の書き方」。下の機械の検査が、ソースの <FailureList・<FailureTray と突き合わせる。
 type CloseRow = [site: string, name: string, make: () => Promise<Spot>, to: () => HTMLElement, toName: string]
 const CLOSES: CloseRow[] = [
   ['channels/ChannelSettings.tsx:{`delete-channel:${workspaceId}:`}', 'チャンネルの削除', op('チャンネルの削除', '', ''), byId('channels-heading'), '「チャンネル」の見出し'],
@@ -595,7 +603,6 @@ const CLOSES: CloseRow[] = [
   ['members/MemberSection.tsx:{[`kick:${workspaceId}:`, `transfer:${workspaceId}:`]}', '退出させる', op('退出させる', '', ''), byId('members-heading'), '「メンバー」の見出し'],
   ['messages/MessagePane.tsx:{`delete:${conversationId}:${deleteTarget}`}', 'メッセージの削除', op('メッセージの削除', '', ''), () => within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }), '窓の「削除する」'],
   ['messages/MessagePane.tsx:{`join-channel:${conversationId}`}', 'チャンネルに入る', op('チャンネルに入る', '', ''), button('参加する'), '「参加する」'],
-  ['messages/ReactionBar.tsx:{failureMatch}', 'リアクション（外す）', op('リアクション（外す）', '', ''), button('👍 1 人'), '頼んだ絵文字のボタン'],
   ['pages/InvitePage.tsx:{`join:${token}`}', '招待から参加', op('招待から参加', '', ''), button('参加する'), '「参加する」'],
   ['pages/MePage.tsx:"leave-workspace:"', 'ワークスペースをやめる', op('ワークスペースをやめる', '', ''), () => screen.getByRole('heading', { name: 'ワークスペースをやめる' }), '「ワークスペースをやめる」の見出し'],
   ['pages/NewWorkspacePage.tsx:"create-workspace:"', 'ワークスペースを作る', op('ワークスペースを作る', '', ''), button('作る'), '「作る」'],
@@ -611,7 +618,7 @@ describe('「閉じる」のあとのフォーカスは、決まりの行き先�
       it(`${name}：${how} → ${toName}`, async () => {
         const x = await make()
         await x.fail()
-        const box = await rowsOf('.failure-list .away-notice')
+        const box = await rowsOf('.failure-list .away-notice, .dialog-tray .away-notice')
         await wait()
         const close = within(box).getByRole('button', { name: '閉じる' })
         if (how === 'ふつうの押し') await x.s.user.click(close)
@@ -620,17 +627,17 @@ describe('「閉じる」のあとのフォーカスは、決まりの行き先�
           fireEvent.click(close)
         }
         await wait()
-        expect(document.querySelector('.failure-list')).toBeNull()
+        expect(document.querySelector('.failure-list, .dialog-tray .away-notice')).toBeNull()
         expect(document.activeElement).not.toBe(document.body)
         expect(document.activeElement).toBe(to())
       }, 20000)
 
-  it('FailureList を使う所は、全部この一覧にある（増えたら、ここに行き先のテストを足す）', () => {
+  it('FailureList・FailureTray（窓の下の置き場）を使う所は、全部この一覧にある（増えたら、ここに行き先のテストを足す）', () => {
     const files = import.meta.glob<string>(['./**/*.tsx', '!./**/*.test.tsx', '!./test/**'], { query: '?raw', import: 'default', eager: true })
     const used = Object.entries(files).flatMap(([file, source]) =>
-      Array.from(source.matchAll(/<FailureList\b[\s\S]*?\bmatch=("[^"]*"|\{(?:[^{}]|\{[^{}]*\})*\})/g), (m) => `${file.slice(2)}:${m[1]}`),
+      Array.from(source.matchAll(/<Failure(?:List|Tray)\b[\s\S]*?\bmatch=("[^"]*"|\{(?:[^{}]|\{[^{}]*\})*\})/g), (m) => `${file.slice(2)}:${m[1]}`),
     )
-    const tags = Object.values(files).reduce((n, source) => n + (source.match(/<FailureList\b/g)?.length ?? 0), 0)
+    const tags = Object.values(files).reduce((n, source) => n + (source.match(/<Failure(?:List|Tray)\b/g)?.length ?? 0), 0)
     // match を読み取れない書き方が増えても、数で気づく。
     expect(used).toHaveLength(tags)
     expect(used.sort()).toEqual(CLOSES.map(([site]) => site).sort())

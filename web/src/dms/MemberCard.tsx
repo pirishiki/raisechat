@@ -11,6 +11,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
 import { FailureList } from '../awayNotice/FailureList.tsx'
 import { personLabel, useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { SteadyText } from '../components/SteadyText.tsx'
 
 // メッセージの表示名を押すと出る、小さい札（画面設計書の S-05「メンバーの名前を押したとき」。F-12・Q-126）。
 // アバター・表示名・「@〇〇」と、自分でなければ「メッセージを送る」。ステータスは、かたまり 15 で足す。
@@ -238,7 +239,7 @@ export function MemberCard({
           aria-disabled={starting}
           onClick={() => void handleSend()}
         >
-          {starting ? '開いています…' : 'メッセージを送る'}
+          <SteadyText now={starting ? '開いています…' : 'メッセージを送る'} all={['メッセージを送る', '開いています…']} />
         </button>
       )}
     </div>

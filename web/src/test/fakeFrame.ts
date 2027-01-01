@@ -123,9 +123,10 @@ function isOutOfFlow(el: Element): boolean {
   return position === 'absolute' || position === 'fixed'
 }
 
-// 子を横に並べる要素か（高さは一番高い子）。data-flow="row" はテストで作った行、msg-edit-row は編集の文と絵文字のボタン（index.css で横並び）。
+// 子を横に並べる要素か（高さは一番高い子）。data-flow="row" はテストで作った行、msg-edit-row は編集の文と絵文字のボタン（index.css で横並び）、
+// steady は文の替わるボタンの文（SteadyText。出うる文を全部、同じ 1 マスに重ねる）。
 function isSideBySide(el: Element | null): boolean {
-  return (el as HTMLElement | null)?.dataset?.flow === 'row' || el?.classList.contains('msg-edit-row') === true
+  return (el as HTMLElement | null)?.dataset?.flow === 'row' || el?.classList.contains('msg-edit-row') === true || el?.classList.contains('steady') === true
 }
 
 // 要素の高さ（覚えを使う）。外から呼ぶのはこれだけ。
