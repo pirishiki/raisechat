@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { readMessageDraft } from './lib/messageDrafts.ts'
+import { readMessageDraft, writeEditDraft } from './lib/messageDrafts.ts'
 import { announceLogout, consumeLogoutMark, forgetUserInTab } from './lib/tabMemory.ts'
 import { reopenUser } from './lib/tabGuard.ts'
 import { beginEditSave, isEditSaving } from './messages/editSaves.ts'
@@ -617,6 +617,46 @@ describe('2.3 待つ間のほかの人・ログイン', () => {
     // 欄の理由は読み上げないので、上の枠が、届いた時点で読み上げる（Q-1107）。
     const frame = screen.getByRole('region', { name: '離れたあとの知らせ' })
     expect(within(frame).getByRole('alert')).toHaveTextContent('#general のメッセージを編集できませんでした。')
+  })
+
+  it('ログインの画面にいる間に保存の失敗が届いた：入り直すと、欄に理由が出て、上の枠が読み上げる（Q-1110）', async () => {
+    const user = userEvent.setup()
+    const w = await open()
+    const release = await save(user, w, networkDown)
+    const me = w.base.me
+    w.base.me = null
+    fireEvent(window, new Event('focus'))
+    await user.type(await screen.findByLabelText('ユーザー ID'), 'taro')
+    release()
+    await user.type(screen.getByLabelText('パスワード'), 'nagai-aikotoba-1')
+    w.base.me = me
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await screen.findByRole('navigation', { name: 'チャンネル' })
+    await goTo(AT)
+    await waitMainRow(20)
+    await waitFor(() => expect(box(mainRow(20))).toHaveValue(MINE))
+    expect(reasonIn(mainRow(20))).toHaveTextContent('保存できませんでした。')
+    const frame = screen.getByRole('region', { name: '離れたあとの知らせ' })
+    expect(within(frame).getByRole('alert')).toHaveTextContent('#general のメッセージを編集できませんでした。')
+  })
+
+  it('ログインの画面で失敗が届いたあと、その編集の書きかけがなくなった：入り直しても、もうない編集の失敗は出さない', async () => {
+    const user = userEvent.setup()
+    const w = await open()
+    const release = await save(user, w, networkDown)
+    const me = w.base.me
+    w.base.me = null
+    fireEvent(window, new Event('focus'))
+    await user.type(await screen.findByLabelText('ユーザー ID'), 'taro')
+    release()
+    await waitFor(() => expect(draft().edit?.error).toBeDefined())
+    writeEditDraft(1, 7, null)
+    await user.type(screen.getByLabelText('パスワード'), 'nagai-aikotoba-1')
+    w.base.me = me
+    await user.click(screen.getByRole('button', { name: 'ログイン' }))
+    await screen.findByRole('navigation', { name: 'チャンネル' })
+    await settle()
+    expect(screen.queryByRole('region', { name: '離れたあとの知らせ' })).toBeNull()
   })
 
   it('返事が「ログインが切れている」：文は残り、入り直すと、切れていたため保存できなかった、と出る', async () => {

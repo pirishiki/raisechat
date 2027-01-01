@@ -62,13 +62,14 @@ export class NoticePast {
   // 鍵ごとの、出した結果（失敗と知らせ）のうち、いちばん新しい番号。「閉じる」で消したあとでも、それより古い結果は出さない（問 10）。
   // 知らせも同じ番号で比べる：新しい失敗の横に、先に頼んだ分の「保存しました。」が遅れて並ばないように（L-203）。
   latestShown = new Map<string, number>()
-  // いま画面に出している置き場。ログインの画面や別の人の画面の間は、その人の最後の置き場のまま（入れても、どこにも出ない）。
+  // いま画面に出している置き場。ログインの画面や別の人の画面の間は、その人の最後の置き場のまま（入れた分は、そこにたまる。goLive）。
   live: NoticeStore | null = null
 }
 
 // 誰のための置き場かが替わったら（ログアウト・ログイン切れ・別の人）、置き場ごと作り直す（AwayNoticeProvider）。
 // 前の人の部品は、前の置き場を持ったままなので、遅れて届いた結果は、どこにも出ない（Q-340）。
 // ただし、ログインが切れて同じ人が入り直した時は、覚え（past）を引き継ぐ。結果は live に入れるので、いまの画面に出る（Q-1107）。
+// ログインの画面にいる間に届いた分は、画面から外れた置き場にたまり、入り直した時に新しい置き場が引き取る（Q-1110）。
 export class NoticeStore {
   private readonly past: NoticePast
   private notices: readonly Notice[] = []
@@ -76,14 +77,37 @@ export class NoticeStore {
   private claims = new Map<string, number>()
   private view: FrameView = { notices: [], stray: 0 }
   private listeners = new Set<() => void>()
+  // 画面から外れているか。
+  private left = false
 
   constructor(past = new NoticePast()) {
     this.past = past
   }
 
-  // この置き場を画面に出した。
-  goLive(): void {
+  // この置き場を画面に出した。returned は、前に画面に出ていたのも同じ人で、間にログアウトも別の人も挟んでいないか。
+  // そうなら、前の置き場にたまった分（画面から外れていた間に届いた分）を引き取る。ちがえば捨てる（Q-1110・Q-340）。
+  goLive(returned = false): void {
+    const before = this.past.live
     this.past.live = this
+    this.left = false
+    if (before === null || before === this) {
+      return
+    }
+    const late = before.left && returned ? before.notices : []
+    before.set([])
+    this.set([...late, ...this.notices])
+  }
+
+  // この置き場が画面から外れた（ログインの画面・別の人の画面になった）。出ていた文は捨てる（入り直しても戻さない）。
+  // 捨てておくので、このあとここに残っている物は、外れていた間に届いた分だけになる。
+  leave(): void {
+    this.left = true
+    this.set([])
+  }
+
+  // 結果を入れても、いまは画面に出ないか（ログインの画面にいる間）。
+  get isAway(): boolean {
+    return this.left
   }
 
   // 操作の結果を入れる先。頼んだ時の置き場が、同じ人の入り直しで替わっていたら、新しいほう。

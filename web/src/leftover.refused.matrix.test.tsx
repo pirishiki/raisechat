@@ -76,7 +76,11 @@ const stored = () => Object.keys(sessionStorage).map((k) => sessionStorage.getIt
 const sendDisabled = () => button(composer(), '送信').hasAttribute('disabled')
 const saveDisabled = () => button(editRow(), '保存').getAttribute('aria-disabled')
 const removeButton = (name: string) => screen.queryByRole('button', { name: `${name} を外す` })
-const rowOf = (name: string) => removeButton(name)?.closest('li') ?? null
+// 理由の行。「×」は、返事で断られた物では見本に、ほかは行にある（Q-1109）ので、同じファイルの番号で探す。
+const rowOf = (name: string) => {
+  const id = removeButton(name)?.closest('li')?.dataset.upload
+  return [...document.querySelectorAll<HTMLElement>('.attach-reason')].find((r) => r.dataset.upload === id) ?? null
+}
 const posted = (x: X) => x.w.calls.filter((c) => c.method === 'POST' && c.path === C7).map((c) => c.body as { attachment_ids?: number[] })
 const refuseUpload = async (status: number, code: string, message: string, i = 0) => {
   xhr(i).respond(status, { code, message })
