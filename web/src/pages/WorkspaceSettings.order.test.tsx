@@ -103,6 +103,9 @@ const LISTS: List[] = [
     page: () => <StartDmDialog workspaceId={3} selfId={1} onClose={() => {}} onMoved={() => {}} onStarted={() => {}} onWorkspaceStale={() => {}} opener={() => null} />,
   },
 ]
+// 自分の操作が成功したのではない時の、押せない形の文（Q-1095）。
+const NOT_MINE: Record<string, string> = { 招待リンク: '無効です', メンバー: 'もういません', チャンネル: '削除済み', ワークスペース: '入っていません', 'DM の相手': 'DM できません' }
+const LOCKED_TEXTS = [...LISTS.map((l) => l.done), ...Object.values(NOT_MINE), '期限切れ', '外されました']
 const byName = (name: string) => LISTS.find((l) => l.name === name) as List
 const CONFIRMED = LISTS.filter((l) => l.act !== null)
 const DM = byName('DM の相手')
@@ -154,7 +157,7 @@ async function start(list: List, first: number[] = IDS) {
   const row = (id: number) => rowsNow().find((li) => idOf(li) === id) as HTMLElement
   const text = (b: HTMLElement) => b.querySelector('.steady > :not(.steady-other)')?.textContent ?? b.textContent ?? ''
   const buttons = (id: number) => Array.from(row(id).querySelectorAll<HTMLButtonElement>('button'))
-  const mine = (id: number) => buttons(id).find((b) => list.act === null || [list.open, list.done].includes(text(b))) as HTMLButtonElement
+  const mine = (id: number) => buttons(id).find((b) => list.act === null || [list.open, ...LOCKED_TEXTS].includes(text(b))) as HTMLButtonElement
   const panel = (id: number) => row(id)?.querySelector<HTMLElement>('.invite-confirm') ?? null
   const click = (b: HTMLElement) => act(async () => { b.focus(); fireEvent.click(b) })
   const s = {
@@ -167,9 +170,11 @@ async function start(list: List, first: number[] = IDS) {
       const p = panel(id)
       if (p !== null) return p.querySelector('button')?.getAttribute('aria-disabled') === 'true' ? '返事待ち' : '確かめ'
       if (list.act === null && text(mine(id)) === '開いています…') return '返事待ち'
-      const said = text(mine(id)).includes(list.done)
+      const said = LOCKED_TEXTS.some((t) => text(mine(id)).includes(t))
       return said && buttons(id).every((b) => b.getAttribute('aria-disabled') === 'true') ? '押せない' : said ? '食いちがい' : '押せる'
     },
+    // 行のボタンの文。
+    said: (id: number) => text(mine(id)),
     live: () => reads.filter((r) => r.signal?.aborted !== true),
     // 確かめを開く。
     ask: async (id: number) => { await click(mine(id)); await pass(600) },
@@ -179,10 +184,11 @@ async function start(list: List, first: number[] = IDS) {
       else await click(mine(id))
     },
     // サーバーで済む（返事はまだ）。DM の成功は窓が閉じるので、ここでは使わない。
-    settle: (op: Op, how: 'real' | 'lost' | 'refused' | 'gone') => {
+    settle: (op: Op, how: 'real' | 'lost' | 'refused' | 'gone' | 'kicked') => {
       if (op.answer !== null) return
       if (how === 'refused') op.answer = ng('rate_limited', 429)
       else if (how === 'gone') op.answer = ng('target_not_member')
+      else if (how === 'kicked') { server = server.filter((id) => id !== op.id); op.answer = ng('kicked', 404) }
       else { server = server.filter((id) => id !== op.id); op.answer = how === 'real' ? ok() : LOST }
     },
     reply: async (op: Op) => {
@@ -195,7 +201,7 @@ async function start(list: List, first: number[] = IDS) {
     },
     notify: () => act(async () => { listeners.forEach((l) => l({ type: 'resync' } as never)) }),
     frame: () => Array.from(document.querySelectorAll('.away-notice [role="alert"]')).map((a) => a.textContent ?? ''),
-    done: async (id: number, how: 'real' | 'lost' | 'refused' | 'gone' = 'real') => {
+    done: async (id: number, how: 'real' | 'lost' | 'refused' | 'gone' | 'kicked' = 'real') => {
       await s.run(id)
       const op = ops[ops.length - 1] as Op
       s.settle(op, how)
@@ -330,6 +336,8 @@ describe.each(LISTS.map((l) => [l.name, l] as const))('⑬ %s', (_name, list) =>
     expect(s.shape(4)).toBe('押せない')
     expect(document.activeElement).toBe(s.mine(4))
     expect(s.frame()).toHaveLength(1)
+    // 上の枠は「できませんでした」なので、行に「〜しました」と書かない（Q-1095）。
+    expect(s.said(4)).toContain(NOT_MINE[list.name])
   })
   it('[押せない形で残る×画面を開き直す] 覚えは消え、サーバーの一覧のとおり', async () => {
     const s = await ready(list)
@@ -442,14 +450,26 @@ describe('⑬の 2 一覧ごと', () => {
     await s.flush()
     await s.pass(600_000_000)
     expect(s.order()).toEqual([4])
-    expect(s.shape(4)).toBe('押せない')
+    expect([s.shape(4), s.said(4)]).toEqual(['押せない', '無効にしました'])
   })
-  it('[招待リンク・時間] 失敗した行も、期限が来たら押せない形で残る', async () => {
+  it('[招待リンク・時間] 失敗した行も、期限が来たら押せない形で残る。文は「期限切れ」（Q-1095）', async () => {
     const s = await ready(INVITES)
     await s.done(4, 'refused')
     await s.pass(600_000_000)
     expect(s.order()).toEqual([4])
-    expect(s.shape(4)).toBe('押せない')
+    expect([s.shape(4), s.said(4)]).toEqual(['押せない', '期限切れ'])
+  })
+  it('[ワークスペース・外された] 「外されました」。入り直して読み直すと、押せる行に戻る（Q-1095）', async () => {
+    const s = await ready(byName('ワークスペース'))
+    await s.done(4, 'kicked')
+    expect([s.shape(4), s.said(4)]).toEqual(['押せない', '外されました'])
+    expect(document.activeElement).toBe(s.mine(4))
+    expect(s.frame()).toHaveLength(1)
+    await s.flush()
+    expect([s.order(), s.said(4)]).toEqual([IDS, '外されました'])
+    s.server = [...IDS]
+    await s.reread()
+    expect(s.shape(4)).toBe('押せる')
   })
   it('[メンバー・数] （〇 人）はサーバーの数：退出させた分を引き、残した行は数えない', async () => {
     const s = await ready(MEMBERS)
@@ -460,12 +480,12 @@ describe('⑬の 2 一覧ごと', () => {
     await s.flush()
     expect(count()).toBe('（5 人）')
   })
-  it('[メンバー・相手がいない] 押せない形で残る。譲ろうとした人には「退出させました」と出さない', async () => {
+  it('[メンバー・相手がいない] 退出・譲るのどちらも「もういません」の押せない形で残る（Q-1095）', async () => {
     const s = await ready(MEMBERS)
     s.server = [6, 5, 3, 2]
     await s.done(4, 'gone')
     await s.flush()
-    expect([s.order(), s.shape(4)]).toEqual([IDS, '押せない'])
+    expect([s.order(), s.shape(4), s.said(4)]).toEqual([IDS, '押せない', 'もういません'])
     const transfer = s.buttons(3)[0] as HTMLElement
     await s.click(transfer)
     await s.pass(600)
@@ -476,7 +496,7 @@ describe('⑬の 2 一覧ごと', () => {
     await s.reply(op)
     await s.flush()
     expect(s.order()).toEqual(IDS)
-    expect(s.row(3).textContent).not.toContain('退出させました')
+    expect(s.said(3)).toBe('もういません')
     expect(s.buttons(3).map((b) => b.getAttribute('aria-disabled'))).toEqual(['true', 'true'])
     expect(document.activeElement).toBe(s.buttons(3)[0])
   })
@@ -505,6 +525,8 @@ async function runSeed(list: List, seed: number, steps: number): Promise<void> {
   // この画面で実行した行（開いている間、消えない）と、出ている失敗（番号）。
   const pressed = new Set<number>()
   const failed = new Set<number>()
+  // 最後の操作が成功した行。「〜しました」と書いてよいのは、ここにある行だけ（Q-1095）。
+  const succeeded = new Set<number>()
   for (let i = 0; i < steps; i++) {
     const before = s.order()
     const hadFocus = document.activeElement !== document.body
@@ -529,7 +551,7 @@ async function runSeed(list: List, seed: number, steps: number): Promise<void> {
         expect(s.sent.length, say('押せない形で送らない（I4）')).toBe(sentBefore)
         expect(s.panel(id), say('押せない形で確かめを開かない')).toBeNull()
       }
-      for (const sentId of s.sent.slice(sentBefore)) { pressed.add(sentId); failed.delete(sentId) }
+      for (const sentId of s.sent.slice(sentBefore)) { pressed.add(sentId); failed.delete(sentId); succeeded.delete(sentId) }
     } else if (kind === 'read' || kind === 'snap') {
       const read = r.pick(live)
       log.push(kind)
@@ -543,6 +565,7 @@ async function runSeed(list: List, seed: number, steps: number): Promise<void> {
       log.push(`${kind} ${op.id}（${JSON.stringify(op.answer)}）`)
       if (kind === 'reply') {
         if (op.answer?.ok !== true) failed.add(op.id)
+        else succeeded.add(op.id)
         await s.reply(op)
         looked[op.answer?.ok === true ? '成功' : '失敗'] = (looked[op.answer?.ok === true ? '成功' : '失敗'] ?? 0) + 1
       }
@@ -564,6 +587,8 @@ async function runSeed(list: List, seed: number, steps: number): Promise<void> {
     expect(after.filter((id) => before.includes(id)), say('行の順（I15）')).toEqual(before.filter((id) => after.includes(id)))
     for (const id of pressed) expect(after, say(`押した行 ${id} が残る（K27）`)).toContain(id)
     for (const id of after) expect(s.shape(id), say(`行 ${id} の形`)).not.toBe('食いちがい')
+    if (list.act !== null)
+      for (const id of after) if (s.shape(id) === '押せない') expect(s.said(id) === list.done, say(`行 ${id} の文（Q-1095）`)).toBe(succeeded.has(id))
     // 続けて送れる一覧では、別の行の確かめを開くと、待っている行の確かめは隠れる（今のまま。L-145）。開き直すと、待っている形のまま。
     for (const op of s.ops) expect(list.many && s.panel(op.id) === null ? ['押せる'] : ['返事待ち'], say(`返事待ちの行 ${op.id}`)).toContain(s.shape(op.id))
     expect(new Set(s.ops.map((op) => op.id)).size, say('同じ行を 2 回送らない（I3）')).toBe(s.ops.length)

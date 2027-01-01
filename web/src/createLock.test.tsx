@@ -613,19 +613,21 @@ describe('同じ形のほかの画面（Q-548）', () => {
   // 前に作ったものが返ったとき（サーバーは 200。新しく作ったときは 201）。Q-601
   const inviteBody = { invite: { id: 1, token: 'A'.repeat(43), remaining_seconds: 604800 } }
   const REPLAYED_LINK = '前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。'
-  it('招待リンク：前に作ったものが返ったら、そう知らせる。もう一度押して新しくできたら「リンクを作りました。」（Q-601）', async () => {
+  it('招待リンク：前に作ったものが返ったら、そう知らせる。もう一度押して新しくできたら「新しいリンクは一覧の下に足しました。」（Q-601）', async () => {
     const user = userEvent.setup()
     const s = start('POST /api/workspaces/3/invites', { 'GET /api/workspaces/3/invites': () => json(200, { invites: [inviteBody.invite] }) })
     await openPage(CHANNEL)
     const invites = () => within(screen.getByRole('region', { name: '招待リンク' }))
     await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
     await s.answer(0, json(200, inviteBody))
-    expect(invites().getByText(REPLAYED_LINK)).toHaveAttribute('role', 'status')
-    expect(invites().queryByText('リンクを作りました。')).toBeNull()
+    // 上の知らせの枠に出す（画面の中に足すと、行と「作る」が下がる。L-203）。
+    expect(screen.getByText(REPLAYED_LINK)).toHaveAttribute('role', 'alert')
+    expect(invites().queryByText(REPLAYED_LINK)).toBeNull()
+    expect(screen.queryByText('新しいリンクは一覧の下に足しました。')).toBeNull()
     await user.click(invites().getByRole('button', { name: '新しいリンクを作る' }))
     await s.answer(1, json(201, { invite: { ...inviteBody.invite, id: 2, token: 'B'.repeat(43) } }))
-    expect(invites().getByText('リンクを作りました。')).toBeInTheDocument()
-    expect(invites().queryByText(REPLAYED_LINK)).toBeNull()
+    expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
+    expect(screen.queryByText(REPLAYED_LINK)).toBeNull()
     expect(s.sent()[1]?.client_key).not.toBe(s.sent()[0]?.client_key)
   })
 

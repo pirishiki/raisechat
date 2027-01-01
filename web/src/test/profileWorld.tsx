@@ -50,9 +50,9 @@ export const T = {
   RETRY: 'もう一度試す',
   NO_CHANGE: '変えたところはありません。',
   SAVING: '保存しています…',
-  SAVED: '保存しました。',
-  SAVE_NETWORK: '保存できませんでした。通信を確かめて、もう一度押してください。',
-  SAVE_SERVER: '保存できませんでした。少ししてから、もう一度押してください。',
+  SAVED: 'プロフィールを保存しました。',
+  SAVE_NETWORK: 'プロフィールを保存できませんでした。通信を確かめて、もう一度押してください。',
+  SAVE_SERVER: 'プロフィールを保存できませんでした。少ししてから、もう一度押してください。',
   NAME_EMPTY: '表示名を入れてください',
   NAME_LONG: '表示名は 30 文字までにしてください',
   STATUS_LONG_FOR_FIELDS: 'ステータスは 50 文字までにしてください',
@@ -70,6 +70,20 @@ export const T = {
   LEAVE_CONFIRM: '保存していない変更があります。移ると消えます。',
   USER_CHANGED: 'ログインしている人が変わっています。画面が切り替わらないときは、読み込み直してください。',
 }
+
+// 上の知らせの枠に出る文（L-203 の段 16）。画像の知らせには「どこの」、欄の断りには何ができなかったかが、前に付く。
+export const AV = (text: string) => `プロフィール画像：${text}`
+export const SV = (...reasons: string[]) => `プロフィールを保存できませんでした。${reasons.length === 1 ? reasons[0] : reasons.map((r) => `${r}。`).join('')}`
+const noticeItems = () => [...(screen.queryByRole('region', { name: '離れたあとの知らせ' })?.querySelectorAll<HTMLElement>('.away-notice') ?? [])]
+const textOfItem = (e: Element) => (e.textContent ?? '').replace('閉じる', '').trim()
+// 画像の知らせ（「どこの」を外した文）と、その「閉じる」。並びは、枠のまま。
+const avatarItems = () => noticeItems().filter((e) => textOfItem(e).startsWith(AV('')))
+export const avatarNotices = () => avatarItems().map((e) => textOfItem(e).slice(AV('').length))
+export const avatarCloses = () => avatarItems().map((e) => within(e).getByRole('button', { name: '閉じる' }))
+// 保存の失敗の文（なければ null）。
+export const saveFailure = () => noticeItems().filter((e) => e.classList.contains('alert-box')).map(textOfItem).find((t) => t.startsWith('プロフィールを')) ?? null
+// プロフィールのまとまりと、上の枠の、どちらかにあるか。
+export const hasText = (text: string) => [section(), ...noticeItems()].some((e) => (e.textContent ?? '').includes(text))
 
 export const MB5 = 5 * 1024 * 1024
 

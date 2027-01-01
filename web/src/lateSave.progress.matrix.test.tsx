@@ -83,7 +83,7 @@ describe('保存の返事（E1〜E8）', () => {
     const o = await open()
     await enter('P1', o)
     await o.reply('save', badName())
-    expect(look()).toEqual(failedWith(X.NAME_LONG))
+    expect(look()).toEqual(failedWith(X.F_FAILED + X.NAME_LONG))
     expect([o.settleCount(), kept()]).toEqual([0, null])
   })
 
@@ -102,7 +102,7 @@ describe('保存の返事（E1〜E8）', () => {
       await type(O)
       await enter('P1', o)
       await o.reply('save', res)
-      expect(look()).toEqual(failedWith(text))
+      expect(look()).toEqual(failedWith(X.F_FAILED + text))
     }
     expect([o.settleCount(), kept()]).toEqual([0, null])
   })

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { currentLocation, json, renderApp, returnToTab } from './test/helpers.tsx'
 import {
+  SV,
   T,
   chooseFile,
   connect,
@@ -19,6 +20,7 @@ import {
   section,
   settle,
   waitLoaded,
+  avatarCloses, hasText, saveFailure,
 } from './test/profileWorld.tsx'
 
 // 保存前のプロフィール画像（docs/matrix-avatar-keep.md）の、画面の表：
@@ -47,7 +49,7 @@ const press = (el: HTMLElement | null) => {
   fireEvent.click(el as HTMLElement)
 }
 const retryButton = () => within(section()).queryByRole('button', { name: 'もう一度' })
-const has = (text: string) => (section().textContent ?? '').includes(text)
+const has = hasText
 const refuse = async () => {
   act(() => chooseFile(imageFile('big.png', 'image/png', 6 * 1024 * 1024)))
   await tick()
@@ -482,13 +484,13 @@ describe('表ア 見本と送り（保存していない時）', () => {
 // ---- 表イ・表ク（保存の返事を待っている間と、そのあと）
 
 const SHORT = {
-  NETWORK: '保存できませんでした。通信を確かめてください。',
-  SERVER: '保存できませんでした。',
-  MANY: '保存できませんでした。短い時間に操作が多すぎます。',
-  OLD: '保存できませんでした。前に選んだ画像が使えなくなりました。',
+  NETWORK: 'プロフィールを保存できませんでした。通信を確かめてください。',
+  SERVER: 'プロフィールを保存できませんでした。',
+  MANY: 'プロフィールを保存できませんでした。短い時間に操作が多すぎます。',
+  OLD: 'プロフィールを保存できませんでした。前に選んだ画像が使えなくなりました。',
 }
-const OLD_LONG = '保存できませんでした。前に選んだ画像が使えなくなりました。画像を確かめて、もう一度保存してください。'
-const saveAlert = () => section().querySelector('p.alert-box')?.textContent ?? null
+const OLD_LONG = 'プロフィールを保存できませんでした。前に選んだ画像が使えなくなりました。画像を確かめて、もう一度保存してください。'
+const saveAlert = saveFailure
 
 // 保存を頼んで、返事を待っている所まで進める。send：P＝画像を送る、name＝名前だけ、remove＝外す。
 // then：待つ間に、開いていた窓から選んだ B（送り中・できた）。
@@ -718,7 +720,9 @@ describe('表ク 保存の返事', () => {
     it('g2 失敗の文を閉じてあった：「使えなくなりました」と一緒に「もう一度」もまた出る', async () => {
       const o = await saving('P', 'なし', async (s) => {
         await withFailure(s)
-        press(within(section()).getByRole('button', { name: '閉じる' }))
+        // 枠の「閉じる」は、出てから 0.5 秒は受けない。
+        await act(() => settle(560))
+        press(avatarCloses()[0] as HTMLElement)
         await tick()
         expect(retryButton()).toBeNull()
       })
@@ -818,7 +822,7 @@ describe('表ク 保存の返事', () => {
   // K14 の ④（Q-928）：「もう一度」は、変えた欄がある時だけ。打ち直すたびに、形が替わる。
   it.each([
     ['500', failed500, T.SAVE_SERVER, SHORT.SERVER],
-    ['429', many, '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。', SHORT.MANY],
+    ['429', many, SV('短い時間に操作が多すぎます。少し待ってから、もう一度試してください。'), SHORT.MANY],
     ['届かない', null, T.SAVE_NETWORK, SHORT.NETWORK],
   ] as const)('保存の失敗の文の形（%s）：変えた欄がある時は長い形、元の値へ戻すと短い形', async (_name, reply, long, short) => {
     const s = makeProfileWorld({ me: withAvatar() })

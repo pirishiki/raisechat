@@ -76,6 +76,10 @@ button {
   content: attr(data-text);
 }
 
+.steady-block > * {
+  grid-area: 1 / 1;
+}
+
 /* 段落・行の中身（左にそろえる）。 */
 .steady-block {
   display: grid;
@@ -1252,13 +1256,6 @@ button.secondary {
   }
 }
 
-/* 「本文をコピー」の知らせ（A-11）。本文の左の端にそろえる（アバターの幅 36px ＋ 間 10px。.ws-messages p の margin: 0 より強くする）。 */
-.ws-messages .msg-copy-note {
-  margin: 4px 0 0 46px;
-  font-size: 13px;
-  color: var(--text-sub);
-}
-
 /* 広い幅のスレッドの列は細く、右上に重ねると短い返信の本文が全部隠れる。箱を行のすぐ上（箱の下の端が行の上の端）に出して、
    その行の本文を隠さない（続けて送った行は低いので、1 つ上の行の右側に重なる。箱には背景があるので、重なっても読める。Q-244）。 */
 .ws-thread .msg-actions {
@@ -1495,7 +1492,7 @@ button.secondary {
   flex-basis: 100%;
 }
 
-/* 「送った文は、届いたあとに削除されました。」と「閉じる」。左の端は、メッセージの本文にそろえる（.msg-copy-note と同じ）。 */
+/* 「送った文は、届いたあとに削除されました。」と「閉じる」。左の端は、メッセージの本文にそろえる。 */
 .msg-sent-deleted {
   display: flex;
   flex-wrap: wrap;
@@ -1814,6 +1811,25 @@ button.secondary {
   flex-direction: column;
   gap: 4px;
   width: 96px;
+  position: relative;
+}
+
+/* 進みの棒は見本に重ねる：送りが終わって消える時に、下の欄が上がらないように（L-203 の K2）。 */
+.profile-avatar-sample > .attach-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  margin: 0;
+}
+
+/* まだ出ていないボタンの場所（見えない・押せない・読み上げない）。文は CSS で描くので、検索やコピーにも入らない。 */
+.button-space {
+  visibility: hidden;
+}
+
+.button-space::before {
+  content: attr(data-text);
 }
 
 .profile-avatar-actions {
@@ -1903,16 +1919,6 @@ button.secondary {
   padding: 10px 12px;
   border: 1px solid var(--danger);
   border-radius: 6px;
-}
-
-/* 操作の結果の知らせ（読み上げる道具のために、空のときも画面に置いておく入れ物）。
-   空の間は、場所を取らない（display: none にはしない。消すと、文を入れたときに読まれないことがある）。 */
-.status-line {
-  margin: 0;
-}
-
-.status-line:empty {
-  position: absolute;
 }
 
 /* 元に戻せない操作のボタン。色だけに頼らず、枠でも分かるようにする。 */
@@ -3374,6 +3380,8 @@ mark.search-hit {
 @media (max-width: 767px) {
   .search-form {
     flex-direction: column;
+    /* 折り返しを許したまま縦に並べると、列の幅が一番長い文（説明）に合わせて広がり、横にはみ出す（Q-1096）。 */
+    flex-wrap: nowrap;
     align-items: stretch;
   }
 
@@ -3799,7 +3807,31 @@ mark.search-hit {
   user-select: none;
 }
 
+/* コピーできた時の小さい札（L-203 の段 17・Q-1048。場所は lib/copyNote.ts）。見た目は上の知らせと同じ。
+   枠（5）より手前：枠のすぐ下の行でコピーしても、札が隠れない。メニュー・候補（9）と窓（10）より後ろ（窓の中なら、窓の中に入る）。 */
+.copy-note {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 8;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(18em, calc(100vw - 16px));
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* 文が入るまでは見せない（display: none にすると、読み上げの欄として数えられない）。 */
+.copy-note:empty,
 .press-note:empty {
   padding: 0;
   border: 0;

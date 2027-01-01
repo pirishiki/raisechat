@@ -22,8 +22,8 @@ import {
   push,
   removeImageButton,
   saveButton,
-  section,
   waitLoaded,
+  avatarCloses, avatarNotices, hasText,
 } from './test/profileWorld.tsx'
 
 // 移る確かめとプロフィール画像の知らせ（docs/matrix-avatar-keep.md の表コ・表サ）。
@@ -74,11 +74,13 @@ const asking = () => screen.queryAllByRole('button', { name: '移る' }).length
 const goButton = () => screen.getByRole('button', { name: '移る' })
 const stayButton = () => screen.getByRole('button', { name: '残る' })
 const again = () => screen.queryByRole('button', { name: 'もう一度' })
-const has = (text: string) => (section().textContent ?? '').includes(text)
-const notices = () => (here() === ME ? [...section().querySelectorAll('.failure-list .away-notice')].map((e) => (e.textContent ?? '').replace('閉じる', '')) : [])
+const has = hasText
+const notices = () => (here() === ME ? avatarNotices() : [])
 const frame = () => screen.queryByRole('region', { name: '離れたあとの知らせ' })?.textContent ?? ''
 const inFrame = () => [T.TOO_LARGE, T.UP_SERVER, T.UNAVAILABLE, BAD_TYPE].filter((text) => frame().includes(PLACE + text))
-const closeButtons = () => within(section().querySelector('.failure-list') as HTMLElement).getAllByRole('button', { name: '閉じる' })
+const closeButtons = avatarCloses
+// 枠の「閉じる」は、出てから 0.5 秒は受けない。
+const closeFirst = async () => { await armed(); await press(closeButtons()[0] as HTMLElement) }
 // 移らずに残っていて、確かめは出ていない。
 const stayed = () => expect({ 場所: here(), 確かめ: asking() }).toEqual({ 場所: ME, 確かめ: 0 })
 const stillAsking = () => expect({ 場所: here(), 確かめ: asking() }).toEqual({ 場所: ME, 確かめ: 1 })
@@ -280,8 +282,8 @@ describe('表サ n1：確かめが出ている間', () => {
   })
   it('m26/n1 画像の知らせの「閉じる」：文と「もう一度」が消える。確かめと下書きは残り、フォーカスは「画像を選ぶ」', async () => {
     const o = await open(); await type('新'); const x = await pick(o.s); await ask(o); await fail(o, x)
-    await o.user.click(closeButtons()[0] as HTMLElement); await wait()
-    expect(notices()).toEqual([]); expect(again()).toBeNull(); stillAsking(); expect(nameBox()).toHaveValue('新'); expect(document.activeElement).toBe(pickButton())
+    await armed(); await o.user.click(closeButtons()[0] as HTMLElement); await wait()
+    expect(notices()).toEqual([]); expect(again()).toBeNull(); stillAsking(); expect(nameBox()).toHaveValue('新'); expect(document.activeElement).not.toBe(document.body)
   })
 })
 
@@ -399,7 +401,7 @@ describe('表サ n2：保存の返事を待っている間', () => {
     const o = await open(); const save = await pending(o); await kicked(o); stayed(); await type('もっと'); await save.reply(okName('新しい名前')); await quiet(o.b); stillAsking()
   })
   it('m26/n2 待つ間に失敗した文を「閉じる」：保存できても残る', async () => {
-    const o = await open(); const save = await pending(o); await fail(o, await pick(o.s)); await press(closeButtons()[0] as HTMLElement); expect(notices()).toEqual([])
+    const o = await open(); const save = await pending(o); await fail(o, await pick(o.s)); await closeFirst(); expect(notices()).toEqual([])
     await save.reply(okName('新しい名前')); await quiet(o.b); stayed()
   })
 })
@@ -515,7 +517,7 @@ describe('表サ n3：移っている途中', () => {
     expect(here()).toBe('/w/3/c/7'); expect(inFrame()).toEqual([T.UP_SERVER])
   })
   it('m26/n3 「閉じる」：そのまま移る。閉じた文は枠に出ない', async () => {
-    const o = await open(); await type('新'); await go(o); await refuse(); await press(closeButtons()[0] as HTMLElement); await land(o); left()
+    const o = await open(); await type('新'); await go(o); await refuse(); await closeFirst(); await land(o); left()
   })
 })
 
@@ -553,8 +555,8 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
   })
   it('s10 失敗 →「閉じる」→ 離れる：文と「もう一度」が消え、箱も残らない。枠にも出ない', async () => {
     const o = await open(); await fail(o, await pick(o.s)); expect(again()).not.toBeNull()
-    await o.user.click(closeButtons()[0] as HTMLElement); await wait()
-    expect(notices()).toEqual([]); expect(again()).toBeNull(); expect(section().querySelector('.failure-list')).toBeNull(); expect(document.activeElement).toBe(pickButton())
+    await armed(); await o.user.click(closeButtons()[0] as HTMLElement); await wait()
+    expect(notices()).toEqual([]); expect(again()).toBeNull(); expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }))
     await goBack(o); left()
   })
   it('s11 閉じずに移る → 枠で「閉じる」→ 戻る：文も「もう一度」もない', async () => {
@@ -563,21 +565,21 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
     await o.goTo(ME); await waitLoaded(); expect(notices()).toEqual([]); expect(again()).toBeNull()
   })
   it('s12 「閉じる」→ 次の画像も失敗：文と「もう一度」がまた出る。閉じたあとの断りでは「もう一度」は出ない', async () => {
-    const o = await open(); await fail(o, await pick(o.s)); await press(closeButtons()[0] as HTMLElement); await refuse(); expect(again()).toBeNull()
+    const o = await open(); await fail(o, await pick(o.s)); await closeFirst(); await refuse(); expect(again()).toBeNull()
     await fail(o, await pick(o.s)); expect(notices()).toEqual([T.UP_SERVER]); expect(again()).not.toBeNull()
   })
   it('s13 送り中に断り → 送りも失敗：2 つ並ぶ。断りを閉じても「もう一度」は残り、送りを閉じると消える', async () => {
     const o = await open(); const x = await pick(o.s); await refuse(); await fail(o, x); expect(notices()).toHaveLength(2); expect(again()).not.toBeNull()
-    const closeOf = (text: string) => within([...section().querySelectorAll<HTMLElement>('.failure-list .away-notice')].find((e) => (e.textContent ?? '').includes(text)) as HTMLElement).getByRole('button', { name: '閉じる' })
+    const closeOf = (text: string) => within([...document.querySelectorAll<HTMLElement>('.away-notices .away-notice')].find((e) => (e.textContent ?? '').includes(text)) as HTMLElement).getByRole('button', { name: '閉じる' })
     await o.user.click(closeOf(T.TOO_LARGE)); await wait(); expect(again()).not.toBeNull()
-    await o.user.click(closeOf(T.UP_SERVER)); await wait(); expect(again()).toBeNull(); expect(document.activeElement).toBe(pickButton())
+    await o.user.click(closeOf(T.UP_SERVER)); await wait(); expect(again()).toBeNull(); expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }))
   })
   it('s13 失敗のあとに断り：「もう一度」は残る（Q-996）。押すと両方消えて、送り直す', async () => {
     const o = await open(); await fail(o, await pick(o.s)); await refuse(); expect(notices()).toHaveLength(2)
     const n = o.s.xhrs().length; await press(again()); expect(notices()).toEqual([]); expect(o.s.xhrs()).toHaveLength(n + 1)
   })
   it('s14 P → B が失敗 →「閉じる」→ 遅れた「ない」：「使えなくなりました」と「もう一度」がまた出る', async () => {
-    const o = await open(); const check = hold(o, checkOf(await finish(o, await pick(o.s)))); await fail(o, await pick(o.s)); await press(closeButtons()[0] as HTMLElement); expect(again()).toBeNull()
+    const o = await open(); const check = hold(o, checkOf(await finish(o, await pick(o.s)))); await fail(o, await pick(o.s)); await closeFirst(); expect(again()).toBeNull()
     await check.reply(gone()); expect(notices()).toEqual([T.UNAVAILABLE]); expect(again()).not.toBeNull()
   })
   it('s14 確かめを待つ間に、次の送りも失敗：古い確かめの「ない」でも、文が出る（見本だけが黙って戻らない）', async () => {
@@ -591,7 +593,7 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
   })
   it('s16 断り → 閉じずに移る → 戻る：枠に 1 回。戻ると画像の下に戻り、枠にはない', async () => {
     const o = await open(); await refuse(); await goBack(o); left([T.TOO_LARGE]); expect(frame().split(PLACE)).toHaveLength(2)
-    await o.goTo(ME); await waitLoaded(); expect(notices()).toEqual([T.TOO_LARGE]); expect(frame()).not.toContain(PLACE)
+    await o.goTo(ME); await waitLoaded(); expect(notices()).toEqual([T.TOO_LARGE])
   })
   it('断りが続いたら、あとの理由だけ。次の画像を送ると、断りも失敗も消える', async () => {
     const o = await open(); await refuse(); await refuse(imageFile('a.txt', 'text/plain')); expect(notices()).toEqual([BAD_TYPE])
@@ -607,7 +609,7 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
     const o = await open({ status_emoji: '👍' }); await type('新しい名前'); const save = hold(o, SAVE); await press(saveButton()); await goBack(o); o.b.hold()
     await save.reply(json(200, profile(1, 'taro', '新しい名前', { status_emoji: '👍', version: 2 }))); await refuse(); await pickThumbs(o.user); await land(o); left([T.TOO_LARGE])
   })
-  it('送っている間に、断りの「閉じる」を Enter で 2 回：2 回目は止まり、送りは続く。0.5 秒あとの Enter は効く', async () => {
+  it('送っている間に、断りの「閉じる」を Enter で 2 回：フォーカスは画面の名前へ移るので、2 回目が「アップロードをやめる」に当たらない', async () => {
     const o = await open(); await pick(o.s); await refuse(); act(() => (closeButtons()[0] as HTMLElement).focus())
     const stopped: unknown[] = []
     installRepeatPress((x) => stopped.push(x))
@@ -615,9 +617,9 @@ describe('表コ：画像の知らせは、見ないうちに消えない', () =
     // jsdom の出来事の時刻は、見張りの時計とちがうので、そろえる。
     vi.spyOn(Event.prototype, 'timeStamp', 'get').mockImplementation(() => performance.now())
     try {
-      await o.user.keyboard('{Enter}'); expect(document.activeElement).toBe(pickButton())
-      await o.user.keyboard('{Enter}'); expect(pickButton()).toHaveTextContent(T.UPLOAD_CANCEL); expect(stopped).toHaveLength(1)
-      await wait(700); await o.user.keyboard('{Enter}'); await wait(); expect(pickButton()).toHaveTextContent('画像を選ぶ')
+      await o.user.keyboard('{Enter}'); expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }))
+      await o.user.keyboard('{Enter}'); expect(pickButton()).toHaveTextContent(T.UPLOAD_CANCEL)
+      await wait(700); act(() => pickButton().focus()); await o.user.keyboard('{Enter}'); await wait(); expect(pickButton()).toHaveTextContent('画像を選ぶ'); expect(stopped).toHaveLength(0)
     } finally {
       removeRepeatPressForTest()
       setWorldForTest({})

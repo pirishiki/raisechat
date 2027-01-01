@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSending } from './lib/sending.ts'
@@ -261,7 +261,7 @@ const ROWS: Row[] = [
         await comeBack(s)
         expect(box()).toHaveValue('')
       } else {
-        expect(screen.getByText('リンクを作りました。')).toBeInTheDocument()
+        expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
         if (col === 'B1') {
           expect(mainButton(s)).toHaveFocus()
         }
@@ -736,7 +736,7 @@ for (const k of ['W', 'I'] as const) {
     await user.click(button('やめる') as HTMLElement)
     await answered
     noQuestion(s)
-    expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'status')
+    expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'alert')
     setArmMsForTest(ARM_MS)
     await pressMain(user, s)
     await s.answer(1, again(k, 21))
@@ -944,7 +944,7 @@ it('I-x19', async () => {
   expect(name).toHaveFocus()
   await user.keyboard('su')
   expect(name).toHaveValue('zatsu')
-  expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'status')
+  expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'alert')
 })
 it('W-x20', async () => {
   // ログアウトのボタンへ移っている間に、断りが届いた → フォーカスはそのまま。文だけで知らせる（K9）。
@@ -956,7 +956,7 @@ it('W-x20', async () => {
   await s.answer(0, again('W', 21))
   noQuestion(s)
   expect(out).toHaveFocus()
-  expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'status')
+  expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'alert')
   keepsName(s)
 })
 it('I-x21', async () => {
@@ -1009,7 +1009,7 @@ it('I-x16', async () => {
   noQuestion(s)
   isBusy()
   await s.answer(1, made('I'))
-  expect(screen.getByText('リンクを作りました。')).toBeInTheDocument()
+  expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
   expect(screen.getByText(REVOKE)).toBeInTheDocument()
 })
 it('I-x17', async () => {
@@ -1019,7 +1019,7 @@ it('I-x17', async () => {
   await reach(user, s, 'B')
   await s.answer(1, made('I'))
   noQuestion(s)
-  expect(screen.getByText('リンクを作りました。')).toBeInTheDocument()
+  expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
 })
 it('I-x18', async () => {
   // 離れたあとに断られた → 開き直していた画面の一覧も読み直し、前に作ったリンクが出る（K5）。
@@ -1132,22 +1132,37 @@ it('I：「作る」を押しても、「無効にできませんでした」の
   await pressMain(user, s)
   await s.answer(0, made('I'))
   expect(screen.getByText(/を無効にできませんでした。少ししてから/)).toBeInTheDocument()
-  // 読み直したら、その行がなかった（返事だけが届かず、無効にはなっていた）→ 文は残り、行は押せない「無効にしました」で残る（L-191 の問 3・T2、L-203 の段 14）。
+  // 読み直したら、その行がなかった（返事だけが届かず、無効にはなっていた）→ 文は残り、行は押せない「無効です」で残る（L-191 の問 3・T2、Q-1095：できなかった文と食いちがう「しました」は書かない）。
   s.now.links = []
   await returnToTab()
-  await waitFor(() => expect(button('無効にしました')).toHaveAttribute('aria-disabled', 'true'))
+  await waitFor(() => expect(button('無効です')).toHaveAttribute('aria-disabled', 'true'))
   expect(document.querySelectorAll('li[data-invite-id]')).toHaveLength(1)
   expect(screen.getByText(/を無効にできませんでした。少ししてから/)).toBeInTheDocument()
 })
-it('I：「無効にする」を開いたら、前の「作る」の結果の文は消える（無効にしたあとに、古い文を残さない）', async () => {
+it('I：「無効にする」を開いただけでは、「作る」の知らせは消えない。無効にできたら、そのリンクの知らせだけが消える', async () => {
   const user = userEvent.setup()
-  const s = start('I')
-  await reach(user, s, 'A')
+  const s = start('I', {
+    over: {
+      'POST /api/workspaces/3/invites/20/revoke': () => new Response(null, { status: 204 }),
+      'POST /api/workspaces/3/invites/21/revoke': () => new Response(null, { status: 204 }),
+    },
+  })
   s.now.links = [21]
+  await reach(user, s, 'A')
   await s.answer(0, made('I'))
-  expect(screen.getByText('リンクを作りました。')).toBeInTheDocument()
-  await user.click(await screen.findByRole('button', { name: '無効にする' }))
-  expect(screen.queryByText('リンクを作りました。')).toBeNull()
+  const revoke = async (at: number) => {
+    await user.click(screen.getAllByRole('button', { name: '無効にする' })[at] as HTMLElement)
+    expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
+    await arm()
+    const row = screen.getByText(REVOKE).closest('li') as HTMLElement
+    await user.click(within(row).getAllByRole('button', { name: '無効にする' }).at(-1) as HTMLElement)
+    await settle()
+  }
+  // 前からあるリンク（21）を無効にしても、いま足したリンク（20）の知らせは残る。
+  await revoke(0)
+  expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toBeInTheDocument()
+  await revoke(0)
+  expect(screen.queryByText('新しいリンクは一覧の下に足しました。')).toBeNull()
 })
 // 続けて押した 2 回目を捨てる見張り（lib/repeatPress.ts。決まりは docs/matrix-double-press.md）が、この確かめの「やめる」にも効く。
 // jsdom は場所を持たないので、「やめる」が消えて上がってきたボタンを、同じ場所で押してまねる。本物の場所は、ブラウザで見た。
@@ -1517,3 +1532,78 @@ for (const k of ['W', 'I'] as const) {
     expect(arrived).toBeGreaterThan(5)
   }, 90_000)
 }
+
+// 表⑮（L-203 の段 15）：「作る」の成功・断りの知らせは、上の枠だけに出す。画面の中に文を足すと、行と「作る」が下がるため。
+// 名前は [列]。無効にした時に消えるかは、上の「「無効にする」を開いただけでは…」が見る。
+describe.each([
+  { name: '新しいリンクは一覧の下に足しました', text: '新しいリンクは一覧の下に足しました。', res: () => made('I'), elsewhere: false },
+  { name: '前に作ったリンクです', text: PAGE.I.replay, res: () => made('I', 200), elsewhere: false },
+  { name: '少し前に作っています', text: PAGE.I.notice, res: () => again('I', 21), elsewhere: true },
+])('表⑮：$name', ({ text, res, elsewhere }) => {
+  const frame = () => within(screen.getByRole('region', { name: '離れたあとの知らせ' }))
+  const shown = async () => {
+    const user = userEvent.setup()
+    const s = start('I')
+    s.now.links = [21]
+    await reach(user, s, 'A')
+    // ほかの欄へ移っている間に断りが届くと、確かめを出せないので、文だけを枠に出す（K9）。
+    if (elsewhere) {
+      await user.click(screen.getByRole('textbox', { name: /^名前/ }))
+    }
+    await s.answer(0, res())
+    expect(frame().getByText(text)).toBeInTheDocument()
+    return { user, s }
+  }
+  it('[出し方] 枠に 1 つだけ出て、画面の中には足さない', async () => {
+    await shown()
+    expect(screen.getAllByText(text)).toHaveLength(1)
+    expect(document.querySelector('.settings-page')?.textContent).not.toContain(text)
+  })
+  it('[次の頼み] もう一度押した時に消える', async () => {
+    const { user, s } = await shown()
+    await pressMain(user, s)
+    expect(s.sent()).toHaveLength(2)
+    expect(screen.queryByText(text)).toBeNull()
+  })
+  it('[失敗] 次の頼みが失敗したら、失敗の文だけになる', async () => {
+    const { user, s } = await shown()
+    await pressMain(user, s)
+    await s.answer(1, json(500, { code: 'internal', message: '' }))
+    expect(screen.queryByText(text)).toBeNull()
+    expect(frame().getAllByRole('alert')).toHaveLength(1)
+    expect(frame().getByRole('alert')).toHaveTextContent('招待リンクを作れませんでした。')
+  })
+  it('[閉じる] 消えて、フォーカスはどこにもない所へ落ちない', async () => {
+    const { user } = await shown()
+    // 出て 0.5 秒は、「閉じる」を受けない（Q-939）。
+    await settle(600)
+    await user.click(frame().getByRole('button', { name: '閉じる' }))
+    // 閉じた文は枠から消え、画面のどこにも残らない。
+    expect(screen.queryByText(text)).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+  it('[様子が変わる] ほかのリンクの一覧が読み直されても残り、リンクは一覧にある', async () => {
+    const { s } = await shown()
+    s.now.links = elsewhere ? [21] : [20, 21]
+    await returnToTab()
+    await settle()
+    expect(screen.getByText(text)).toBeInTheDocument()
+    const ids = [...document.querySelectorAll<HTMLElement>('li[data-invite-id]')].map((li) => li.dataset.inviteId)
+    expect(ids).toEqual(elsewhere ? ['21'] : ['21', '20'])
+  })
+  it('[移る] ほかの画面へ移っても枠に残る', async () => {
+    await shown()
+    await leave()
+    expect(frame().getByText(text)).toBeInTheDocument()
+  })
+})
+it('表⑮：W の「少し前に作っています」：名前を打ち直したら消える（もう当てはまらない）', async () => {
+  const user = userEvent.setup()
+  const s = start('W')
+  await reach(user, s, 'A')
+  act(() => screen.getByRole('button', { name: 'ログアウト' }).focus())
+  await s.answer(0, again('W', 21))
+  expect(screen.getByText(s.page.notice)).toHaveAttribute('role', 'alert')
+  await user.type(box(), 'b')
+  expect(screen.queryByText(s.page.notice)).toBeNull()
+})

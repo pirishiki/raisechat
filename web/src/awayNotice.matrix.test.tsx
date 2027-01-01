@@ -630,14 +630,11 @@ describe('共通の枠の表：自分のプロフィールを変えた（人の�
     await s.user.click(within(section).getByRole('button', { name: /^保存(する|しています…)$/ }))
     await waitFor(() => expect(s.count('POST /api/me/profile')).toBe(1))
     await settleFor(60)
-    if (expected.length === 0) {
-      expect(frameOf()).toBeNull()
-    } else {
-      expect(noticeTexts()).toEqual(expected)
-    }
+    // 保存の結果が終わりに足されるだけで、前からある物は、並びも中身も変わらない。
+    expect(noticeTexts()).toEqual([...expected, 'プロフィールを保存しました。'])
   }
 
-  it('共通の枠の表：自分のプロフィールを変えた × 空：何もしない', async () => {
+  it('共通の枠の表：自分のプロフィールを変えた × 空：保存の結果だけ', async () => {
     const s = open(E0)
     await saveProfile(s, [])
   })
@@ -2883,7 +2880,9 @@ describe('操作の表：同じ操作をあとでやり直して成功したら�
       await settleFor(60)
       await retry(op.name, r)
       await waitFor(() => expect(r.s.count(r.key)).toBe(2))
-      await expectNoFrame()
+      // 作れたリンクの場所の知らせは、失敗の文に差しかわって枠に出る（L-203 の段 15）。
+      if (op.name === '招待リンクを作る') await expectTexts(['新しいリンクは一覧の下に足しました。'])
+      else await expectNoFrame()
     })
   }
 })
@@ -3200,7 +3199,7 @@ describe('操作の表：回数の断り（429）', () => {
       })
       await r.start()
       expect((await screen.findAllByText(new RegExp(LIMIT))).length).toBe(1)
-      // 画面にいても枠に出す（L-203 の K24）。窓の中の操作と、自分で文を持つ編集・プロフィールの保存だけは、画面の中。
+      // 画面にいても枠に出す（L-203 の K24）。窓の中の操作と、自分で文を持つ編集だけは、画面の中。
       if (![...IN_DIALOG, ...OWN_TEXT].includes(op.name)) await expectTexts([r.text(LIMIT)])
       else expect(frameOf()).toBeNull()
       for (const text of KEPT[op.name] ?? []) {

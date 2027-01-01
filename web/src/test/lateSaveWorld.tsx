@@ -18,12 +18,12 @@ export const N = '新しい名前'
 export const OUT = '/w/3/c/7'
 export const X = {
   ...T,
-  SHORT: '保存できませんでした。',
-  SHORT_NETWORK: '保存できませんでした。通信を確かめてください。',
-  CHECKING: '保存できたか、まだ確かめられません。通信がつながったら確かめます。',
+  SHORT: 'プロフィールを保存できませんでした。',
+  SHORT_NETWORK: 'プロフィールを保存できませんでした。通信を確かめてください。',
+  CHECKING: 'プロフィールを保存できたか、まだ確かめられません。通信がつながったら確かめます。',
   WAIT_CHECK: '前の保存を確かめています。',
   WAIT_LOGOUT: 'ログアウトの返事を待っています。',
-  UNKNOWN: '保存できたか分かりません。今の内容を確かめてください。',
+  UNKNOWN: 'プロフィールを保存できたか分かりません。今の内容を確かめてください。',
   LEAVE_CHECKING: '前の保存を確かめている途中です。移ると、保存できていなかった変更は消えます。',
   F_SAVED: 'プロフィールは保存されていました。',
   F_UNKNOWN: 'プロフィールを保存できたか分かりません。今の内容を確かめてください。',
@@ -270,10 +270,22 @@ export const pressLogout = async (o: World) => {
 }
 
 // ---- 画面の様子 ----
-export const frame = () => {
+// 上の枠には、離れたあとの結果（保存の持ち主が出す）と、画面にいる間の結果（画面が置き場へ入れる。L-203 の段 16）の両方が出る。
+// どちらの道で出たかを見分ける：frame() は離れたあとの結果とほかの知らせ、look() の 文・赤 は、画面にいる間の結果と「まだ確かめられません」。
+type Line = { text: string; info: boolean; here: boolean }
+const lines = (): Line[] => {
   const region = screen.queryByRole('region', { name: '離れたあとの知らせ' })
-  return region === null ? [] : [...region.querySelectorAll('.away-notice')].map((e) => (e.textContent ?? '').replace('閉じる', '').trim())
+  const own = profileSave.notice()
+  const ownText = own === null || own.head === X.CHECKING ? null : own.head + own.reason
+  return [...(region?.querySelectorAll('.away-notice') ?? [])].map((e) => {
+    const text = (e.textContent ?? '').replace('閉じる', '').trim()
+    return { text, info: e.classList.contains('info-box'), here: text !== ownText && /^プロフィール(?:画像：|を)/.test(text) }
+  })
 }
+const onForm = () => screen.queryByRole('heading', { name: 'プロフィール' }) !== null
+export const frame = () => lines().filter((l) => !(l.here && onForm())).map((l) => l.text)
+// 枠に出ている物の全部。
+export const wholeFrame = () => lines().map((l) => l.text)
 export const closeFrame = () => press(within(screen.getByRole('region', { name: '離れたあとの知らせ' })).getByRole('button', { name: /閉じる/ }))
 export type Look = { 名前: string; 文: string[]; 赤: string[]; ボタン: string; 押せる: boolean; 理由: string }
 export function look(): Look {
@@ -282,8 +294,9 @@ export function look(): Look {
   const reason = button.getAttribute('aria-describedby')
   return {
     名前: nameBox().value,
-    文: texts('[role=status]'),
-    赤: texts('[role=alert]').map((t) => t.replace('閉じる', '')),
+    文: [...texts('[role=status]'), ...lines().filter((l) => l.here && l.info).map((l) => l.text)],
+    // 画像の知らせ（「どこの」を外す）、保存の失敗の順。
+    赤: [...texts('[role=alert]'), ...lines().filter((l) => l.here && !l.info).map((l) => l.text.replace('プロフィール画像：', '')).toSorted((a, b) => Number(a.startsWith('プロフィールを')) - Number(b.startsWith('プロフィールを')))],
     ボタン: button.textContent ?? '',
     押せる: button.getAttribute('aria-disabled') !== 'true',
     理由: reason === null ? '' : (document.getElementById(reason)?.textContent ?? ''),

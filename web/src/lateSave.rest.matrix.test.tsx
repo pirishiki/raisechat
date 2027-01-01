@@ -135,7 +135,7 @@ describe('表ケ・表コ の残り', () => {
     await enter('P1', o)
     const before = o.s.w.calls.filter((c) => c.path === '/api/me').length
     await o.reply('save', unauth())
-    expect(look()).toMatchObject({ 名前: N, 赤: ['ログインが切れています。ログインし直してください。'], 押せる: true })
+    expect(look()).toMatchObject({ 名前: N, 赤: [X.F_FAILED + 'ログインが切れています。ログインし直してください。'], 押せる: true })
     expect(o.s.w.calls.filter((c) => c.path === '/api/me').length).toBe(before + 1)
     await at('/me')
   })
@@ -156,7 +156,7 @@ describe('表ケ・表コ の残り', () => {
     expect(look().赤.join()).not.toContain(X.UNAVAILABLE)
     await out.fail()
     expect(look().赤.join()).toContain(X.UNAVAILABLE)
-    expect([picture(), frame(), kept()]).toEqual(['元', [], null])
+    expect([picture(), frame().filter((t) => !t.includes('ログアウト')), kept()]).toEqual(['元', [], null])
   })
   it.each([['500', () => failed500()], ['届かない', () => 'lost' as const]] as [string, () => Reply][])('E8/M4 %s のあと、ログアウトできた：聞かずに捨てる', async (_name, r) => {
     const o = await open()
@@ -296,7 +296,7 @@ describe('表カ・表キ の残り', () => {
   it('w6/c5 聞き直しをくり返しても、待つ文の要素は作り直されず、中身も書きかわらない（ちらつかず、読み上げない）', async () => {
     const o = await open()
     await enter('P3', o)
-    const status = [...document.querySelectorAll('[role=status]')].find((e) => e.textContent === X.CHECKING) as HTMLElement
+    const status = [...document.querySelectorAll('.away-notices [role=alert]')].find((e) => e.textContent === X.CHECKING) as HTMLElement
     let changes = 0
     const watch = new MutationObserver((list) => { changes += list.length })
     watch.observe(status, { childList: true, characterData: true, subtree: true })

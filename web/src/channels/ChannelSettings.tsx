@@ -200,6 +200,8 @@ export function ChannelSection({
           const nameId = `channel-name-${c.id}`
           const deleting = deletingIds.includes(c.id)
           const locked = keep.shapeOf(c.id) === 'locked'
+          // 自分が削除した時だけ「削除しました」。失敗したあとで一覧から消えた時は、今の様子を書く（Q-1095）。
+          const deleteLabel = !locked ? '削除' : keep.doneByMe(c.id) ? '削除しました' : '削除済み'
           return (
             <li key={c.id} className="invite-row" data-channel-id={c.id}>
               <div className="channel-main">
@@ -236,7 +238,7 @@ export function ChannelSection({
                           }
                         }}
                       >
-                        <SteadyText now={locked ? '削除しました' : '削除'} all={['削除', '削除しました']} />
+                        <SteadyText now={deleteLabel} all={['削除', '削除しました', '削除済み']} />
                       </button>
                     </div>
                   )}

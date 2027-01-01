@@ -10,27 +10,21 @@ import type { ConfirmGroup } from './confirmGroup.ts'
 export const ASK_AGAIN_CLASS = 'ask-again'
 
 // 出している確かめ。more は、「もう 1 つ作る」がまた断られて、聞き直しているか。
-// text は、確かめを出せないとき・すぐ閉じたときに、代わりに出す文。
-export type Asked<E> = { existing: E; more: boolean; text: string }
+// tell は、確かめを出せないとき・すぐ閉じたときに、代わりの文を上の知らせの枠に出す（画面の中に足すと、「作る」が下がるため。L-203）。
+export type Asked<E> = { existing: E; more: boolean; tell: () => void }
 
 export type AskAgain<E> = {
   asked: Asked<E> | null
   // 出すたびに 1 増える。枠の key に使い、聞き直すたびに枠を作り直す（0.5 秒を数え直し、フォーカスも問いの文へ移る）。
   round: number
-  // 「作る」の知らせの文。ほかの操作の知らせとは別に持つ（あとから来た別の知らせで、消えないように）。
-  // 作れなかった理由は、ここには持たない（失敗の置き場。awayNotice/store.ts）。
-  notice: string
-  // 前に作ったものが返った、などの知らせ。
-  tell: (text: string) => void
   // 送る前に呼ぶ。more は、「もう 1 つ作る」で送るか。
   begin: (more: boolean) => void
-  // 「前に作っている」と断られた。確かめを出すか、出せないときは文だけを出す。
-  refused: (existing: E, more: boolean, text: string) => void
+  // 「前に作っている」と断られた。確かめを出すか、出せないときは tell で文だけを出す。
+  refused: (existing: E, more: boolean, tell: () => void) => void
   // 閉じる。focusMain なら、フォーカスが確かめの中にあった・どこにもないとき、「作る」へ移す。
   close: (focusMain: boolean) => void
   // 「やめる」・Esc など、確かめの枠の側で閉じた。
   closedByBox: (reason: ConfirmCloseReason, early: boolean) => void
-  clearResult: () => void
 }
 
 function isNowhere(el: Element | null): boolean {
@@ -44,7 +38,6 @@ export function useAskAgain<E>(
 ): AskAgain<E> {
   const [asked, setAsked] = useState<Asked<E> | null>(null)
   const [round, setRound] = useState(0)
-  const [notice, setNotice] = useState('')
   // 返事が届いた時に読むための、今の値の控え（返事を待つ関数の中の asked は、押した時のままなので）。
   const askedRef = useRef(false)
   // 送る時に、フォーカスがあった所。
@@ -70,8 +63,6 @@ export function useAskAgain<E>(
     }
   })
 
-  const clearResult = useCallback(() => setNotice(''), [])
-
   const close = useCallback(
     (focusMain: boolean) => {
       if (!askedRef.current) {
@@ -84,26 +75,24 @@ export function useAskAgain<E>(
     [put],
   )
 
-  // 「作る」をすばやく 2 回押すと、2 回目が、ボタンのあった所に出た「やめる」に当たることがある（返事が速く、知らせの文が消えて
-  // 場所がずれたときなど）。確かめが一瞬で消えると、何が起きたか分からないので、出て 0.5 秒より前の「やめる」では、断りの文を残す。
+  // 「作る」をすばやく 2 回押すと、2 回目が、ボタンのあった所に出た「やめる」に当たることがある（返事が速いときなど）。確かめが一瞬で消えると、何が起きたか分からないので、出て 0.5 秒より前の「やめる」では、断りの文を残す。
   function closedByBox(reason: ConfirmCloseReason, early: boolean) {
-    const text = asked?.text
+    const tell = asked?.tell
     close(false)
-    if (reason === 'cancel' && early && text !== undefined) {
-      setNotice(text)
+    if (reason === 'cancel' && early) {
+      tell?.()
     }
   }
 
   function begin(more: boolean) {
     pressedRef.current = document.activeElement
-    clearResult()
     if (!more) {
       put(null)
       group?.closeIdle()
     }
   }
 
-  function refused(existing: E, more: boolean, text: string) {
+  function refused(existing: E, more: boolean, tell: () => void) {
     // 待つ間に、人がほかの欄・ボタンへ移っていたら、打っている字やフォーカスを取り上げない。
     // どこにもないときは、移っていない（Safari は、ボタンを押してもフォーカスが移らない）。
     const active = document.activeElement
@@ -114,13 +103,13 @@ export function useAskAgain<E>(
       active === (nameRef?.current ?? null) ||
       active?.closest(`.${ASK_AGAIN_CLASS}`) != null
     if (stayed && group?.anyOpen() !== true) {
-      put({ existing, more, text })
+      put({ existing, more, tell })
       setRound((n) => n + 1)
       return
     }
     put(null)
-    setNotice(text)
+    tell()
   }
 
-  return { asked, round, notice, tell: setNotice, begin, refused, close, closedByBox, clearResult }
+  return { asked, round, begin, refused, close, closedByBox }
 }

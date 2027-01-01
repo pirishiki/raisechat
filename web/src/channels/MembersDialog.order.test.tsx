@@ -229,7 +229,7 @@ describe('決まった順番（表①②）', () => {
     expect(inDialog(s)).toBe(true)
   })
 
-  it('[①d・①i 読み直し・ほかの人] 失敗した人が、読み直したら入っていた：「招待しました」の形で、赤い文は残る（Q-1070）', async () => {
+  it('[①d・①i 読み直し・ほかの人] 失敗した人が、読み直したら入っていた：「入っています」の押せない形で、赤い文は残る（Q-1070・Q-1095）', async () => {
     const s = await ready()
     await s.press(3)
     const inv = s.invites[0] as Invite
@@ -237,7 +237,7 @@ describe('決まった順番（表①②）', () => {
     await s.reply(inv)
     expect(textOf(s, 3)).toBe('招待する')
     await reread(s)
-    expect(textOf(s, 3)).toBe('招待しました')
+    expect(textOf(s, 3)).toBe('入っています')
     expect(s.tray()).toHaveLength(1)
     await s.press(3)
     expect(s.sent).toEqual([3])
@@ -561,7 +561,7 @@ describe('順番を混ぜる（500 列 × 30 出来事）', () => {
       for (let seed = part * 50; seed < part * 50 + 50; seed++) await runSeed(seed, 30, seen, looked)
     }, 120_000)
   it('ねらった場面が、本当に起きている', () => {
-    expect([...seen].sort()).toEqual(['press 招待しました', 'press 招待しています…', 'press 招待する', 'press 招待できません', '失敗', '成功', '前の窓の失敗'].sort())
+    expect([...seen].sort()).toEqual(['press 招待しました', 'press 招待しています…', 'press 招待する', 'press 招待できません', 'press 入っています', '失敗', '成功', '前の窓の失敗'].sort())
     expect(Object.keys(looked)).toHaveLength(6)
     expect(Object.entries(looked).filter(([, n]) => n < 100)).toEqual([])
   })

@@ -5,7 +5,7 @@ import { useAwayOperation, type AwayOperation } from './useAwayFailure.ts'
 import { useShownFailures } from './useShownFailure.ts'
 
 // プロフィール画像の失敗の知らせ（機能定義書 F-03・Q-993〜Q-996。docs/matrix-avatar-keep.md の K19）。
-// 画面がある間は画像の下の FailureList（match に AVATAR_FAILURE_KEYS）、画面がなくなれば移った先の枠に出る。
+// いつも上の知らせの枠に出す（画面の中に足すと、下の欄が動くため。L-203 の段 16・Q-1036）。
 // 消えるのは、次の画像を送り始めた・「閉じる」・送りの成功だけ（保存・「画像を外す」では消えない）。
 //
 // ここに分けたわけ：断り（送る前に画面が断る）と「使えなくなりました」（確かめて分かる）は、頼んだことの失敗ではないので、
@@ -14,13 +14,12 @@ import { useShownFailures } from './useShownFailure.ts'
 // 断りと送りの失敗は、鍵がちがうので両方出る。「使えなくなりました」は、送りの失敗と同じ鍵（出ていれば替わる）。
 const REFUSED = 'profile-avatar-pick'
 const SEND = 'profile-avatar-send'
-export const AVATAR_FAILURE_KEYS = [REFUSED, SEND]
 const SEND_ONLY = [SEND]
 
 // 送り 1 回分。
 export type AvatarSend = {
   done: () => void
-  // message は画像の下に出す文。error はサーバーの返事。
+  // message は枠に出す文。error はサーバーの返事。
   fail: (message: string, error: ApiError) => void
 }
 

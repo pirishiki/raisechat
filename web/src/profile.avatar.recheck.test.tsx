@@ -5,7 +5,7 @@ import { EXPECTED_USER_HEADER, UNAUTHENTICATED_EVENT } from './api/client.ts'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { json, renderApp } from './test/helpers.tsx'
 import {
-  T,
+  T, AV,
   makeProfileWorld,
   pick,
   pickButton,
@@ -134,7 +134,7 @@ async function withPickedA() {
   return { s, idA, saved, picked }
 }
 
-const unavailable = () => within(section()).queryByText(T.UNAVAILABLE)
+const unavailable = () => screen.queryByText(AV(T.UNAVAILABLE))
 const retryButton = () => within(section()).queryByRole('button', { name: 'もう一度' })
 
 // B をアップロード中にして「アップロードをやめる」を押し、確かめの呼び出しが出るまで待つ（返事は待たせたまま）。
@@ -174,7 +174,7 @@ const rows: Row[] = [
           expect(sampleImg()?.getAttribute('src')).toBe(picked)
         },
         becameGone: async () => {
-          expect(await within(section()).findByText(T.UNAVAILABLE)).toBeInTheDocument()
+          expect(await screen.findByText(AV(T.UNAVAILABLE))).toBeInTheDocument()
           expect(sampleImg()?.getAttribute('src')).toBe(saved)
           expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
           // 名前を変えて保存：avatar は送らない（保存済みの画像のまま）。
@@ -296,20 +296,20 @@ const rows: Row[] = [
       const head = stubCheck('wait')
       const x = await pick(s)
       s.failUpload(x, 415, 'avatar_unsupported', T.UNSUPPORTED)
-      await within(section()).findByText(T.UNSUPPORTED)
+      await screen.findByText(AV(T.UNSUPPORTED))
       await waitFor(() => expect(head.calls).toHaveLength(1))
       expect(retryButton()).toBeNull()
       return {
         head,
         unchanged: () => {
           expect(unavailable()).not.toBeInTheDocument()
-          expect(within(section()).getAllByText(T.UNSUPPORTED).length).toBeGreaterThan(0)
+          expect(screen.getAllByText(AV(T.UNSUPPORTED)).length).toBeGreaterThan(0)
           expect(sampleImg()?.getAttribute('src')).toBe(picked)
         },
         becameGone: () => {
           // 保存済みの画像に戻し、失敗の文をこの文に替える
-          expect(within(section()).getAllByText(T.UNAVAILABLE).length).toBeGreaterThan(0)
-          expect(within(section()).queryByText(T.UNSUPPORTED)).not.toBeInTheDocument()
+          expect(screen.getAllByText(AV(T.UNAVAILABLE)).length).toBeGreaterThan(0)
+          expect(screen.queryByText(AV(T.UNSUPPORTED))).not.toBeInTheDocument()
           expect(sampleImg()?.getAttribute('src')).toBe(saved)
           expect(retryButton()).toBeNull()
         },
@@ -405,7 +405,7 @@ describe('保存前の画像が、まだサーバーにあるかの確かめ（Q
       const head = stubCheck(gone)
       const x = await pick(s)
       x.networkError()
-      await within(section()).findByText(T.UP_NETWORK)
+      await screen.findByText(AV(T.UP_NETWORK))
       await settle()
       expect(head.calls).toHaveLength(0)
       expect(unavailable()).not.toBeInTheDocument()
@@ -448,7 +448,7 @@ describe('失敗の文を替えたとき、「もう一度」のボタンが残�
     const x = await pick(s)
     fail(s, x)
     await waitFor(() => expect(head.calls).toHaveLength(1))
-    await waitFor(() => expect(within(section()).getAllByText(T.UNAVAILABLE).length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(AV(T.UNAVAILABLE)).length).toBeGreaterThan(0))
     expect(within(section()).queryByText(failText)).not.toBeInTheDocument()
     expect(retryButton()).not.toBeNull()
     expect(sampleImg()?.getAttribute('src')).toBe(saved)
@@ -461,7 +461,7 @@ describe('失敗の文を替えたとき、「もう一度」のボタンが残�
     x.networkError()
     await waitFor(() => expect(head.calls).toHaveLength(1))
     await settle()
-    expect(within(section()).getByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(screen.getByText(AV(T.UP_NETWORK))).toBeInTheDocument()
     expect(retryButton()).not.toBeNull()
     expect(unavailable()).not.toBeInTheDocument()
     expect(sampleImg()?.getAttribute('src')).toBe(picked)

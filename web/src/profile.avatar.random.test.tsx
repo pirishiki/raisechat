@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXHR } from './test/attachWorld.tsx'
 import { closeBrowserApp, installBrowser, openBrowserApp, quiet, resetBrowser } from './test/browserHistory.tsx'
@@ -16,8 +16,8 @@ import {
   removeImageButton,
   sampleImg,
   saveButton,
-  section,
   waitLoaded,
+  avatarCloses, hasText,
 } from './test/profileWorld.tsx'
 
 // 保存前のプロフィール画像（docs/matrix-avatar-keep.md）の、順番を混ぜるテスト（段 5）。
@@ -62,7 +62,7 @@ function numbers(seed: number) {
 const OUT = '/w/3/c/7'
 const NAME = '山田 太郎'
 const wait = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
-const has = (text: string) => (section().textContent ?? '').includes(text)
+const has = hasText
 const onPage = () => window.location.pathname === '/me'
 const button = (name: string) => screen.queryByRole('button', { name })
 const FAILURES = [T.TOO_LARGE, T.UP_SERVER, T.UP_NETWORK, T.UNAVAILABLE]
@@ -175,8 +175,7 @@ async function run(seed: number, log: string[]) {
     { name: '残る', may: () => button('残る') !== null, run: async () => { await wait(520); await tap(button('残る'))() } },
     { name: '移る', may: () => button('移る') !== null, leaves: 'press', run: async () => { await wait(520); await tap(button('移る'))(); await quiet(b) } },
     { name: '知らせを閉じる', may: () => failures().length > 0, clears: FAILURES, run: async () => {
-      const box = section().querySelector('.failure-list') as HTMLElement
-      await tap(within(box).getAllByRole('button', { name: '閉じる' })[0] as HTMLElement)()
+      await tap(avatarCloses()[0] as HTMLElement)()
     } },
   ]
 

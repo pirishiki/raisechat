@@ -25,7 +25,8 @@ const answers: Record<Exclude<E, 'E11'>, Reply> = { E9: 'real', E10: 'real', E12
 const unknown = (o: World) => json(200, { answer: 'unknown', profile: o.s.changeExt(1, { status_emoji: '🍣' }) })
 const answer = (o: World, e: E) => o.reply('settle', e === 'E11' ? unknown(o) : answers[e])
 const FRAMES: Record<E, string[]> = { E9: [X.F_NETWORK], E10: [X.F_SAVED], E11: [X.F_UNKNOWN], E12: [] }
-const TOLD: Record<E, string[]> = { ...FRAMES, E9: [] }
+// 待つ文を枠に出したあと：答えが出るまで残り、答えの文に差しかわる（L-203 の段 16。「入っていない」も知らせる）。
+const TOLD: Record<E, string[]> = { ...FRAMES, E12: [X.CHECKING] }
 const go = async () => press(goButton())
 const retry = async () => { await pass(30_000); await flush() }
 
@@ -92,13 +93,13 @@ describe('表ウ L2 移る頼みを待たせている', () => {
     await goTo(OUT)
     await until(() => expect(currentLocation()).toBe(OUT))
   })
-  it('L2/E10 変えた欄がなければ移る。画像の失敗の知らせだけなら残る', async () => {
+  it('L2/E10 変えた欄がなければ移る。「保存しました。」は枠に残る', async () => {
     const o = await open()
     await enter('P1', o)
     await goTo(OUT)
     await o.reply('save', 'applied-lost')
     await answer(o, 'E10')
-    await until(() => expect([currentLocation(), frame()]).toEqual([OUT, []]))
+    await until(() => expect([currentLocation(), frame()]).toEqual([OUT, [X.SAVED]]))
     await goTo('/me')
     await type('もう一度')
     await pressSave()
@@ -203,7 +204,7 @@ describe('表ウ L4 移っている途中', () => {
     await land()
     await flush()
     await until(() => expect([currentLocation(), frame()]).toEqual([OUT, TOLD[e]]))
-    expect(kept() === null).toBe(e === 'E9')
+    expect(kept()).not.toBeNull()
   })
   it.each(['E9', 'E10', 'E11'] as E[])('L4/%s 着く前にまた変えて、移れずに残った：その場に出す', async (e) => {
     const { o } = await moving(e === 'E10')
@@ -227,7 +228,7 @@ describe('表ウ L5・L6 ほかの画面にいる', () => {
     await leave()
     await answer(o, e)
     expect(frame()).toEqual(TOLD[e])
-    expect(kept() === null).toBe(e === 'E9')
+    expect(kept()).not.toBeNull()
   })
   it('L5/m1・m3・m4 ほかの画面へ移っても続く。S-08 を開くと文が出る。ログイン切れでも覚える', async () => {
     const o = await open()
@@ -313,7 +314,8 @@ describe('表ウ L7・L8 また開いた', () => {
     await retry()
     await answer(o, e)
     expect(document.querySelector<HTMLInputElement>('input[placeholder="例：会議中"]')?.value).toBe('打った字')
-    expect(frame()).toEqual(TOLD[e])
+    // 「入っていない」と待つ文は、この画面の物（下の look で見る）。
+    expect(frame()).toEqual(e === 'E9' || e === 'E12' ? [] : TOLD[e])
     expect(look()).toMatchObject({ 文: e === 'E12' ? [X.CHECKING] : [], 赤: e === 'E9' ? [X.SHORT] : [], 名前: e === 'E10' ? N : O, 押せる: e !== 'E12' })
   })
   it('L8/m1 変えた欄があれば窓。なければ移る', async () => {

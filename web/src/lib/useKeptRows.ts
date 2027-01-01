@@ -34,6 +34,11 @@ export function useKeptRows<T extends { id: number }>() {
       // できなかったが、一覧から消えた（本当はできていた・ほかの人が先にした）。サーバーと反対のまま押せる形にしない。
       return state.listed?.has(id) === true ? 'ready' : 'locked'
     },
+    // 押せない形の行が、自分の操作で済んだ行か。false なら「〜しました」と言わず、今の様子を書く（Q-1095）：
+    // 相手がもういなかった・失敗したあとで一覧から消えた（ほかの人が先にした・返事だけ届かず本当はできていた、のどちらかは分からない）。
+    doneByMe: (id: number) => phaseOf(id) === 'done',
+    // 相手がもういないと、サーバーが答えた行か。
+    isGone: (id: number) => phaseOf(id) === 'gone',
     // 出来事の番号。読み始める時と、結果が分かった時に取る（結果より前に始めた読みで、押せる形に戻さないため）。
     tick: () => ++clockRef.current,
     read: (list: readonly T[], startedAt: number) =>

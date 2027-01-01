@@ -20,6 +20,7 @@ import {
 } from '../lib/invite.ts'
 import { loadFailureMessage, loadFailureOf, type LoadFailure } from '../lib/messages.ts'
 import { ConfirmGroup, ConfirmGroupContext, useConfirmGroup } from '../lib/confirmGroup.ts'
+import { useCopyNote } from '../lib/copyNote.ts'
 import { takeCreateKey } from '../lib/createKeys.ts'
 import { beginSending, isSending, useSending } from '../lib/sending.ts'
 import { useRetryOnReturn } from '../lib/useRetryOnReturn.ts'
@@ -32,6 +33,7 @@ import { useAliveRef } from '../lib/useAliveRef.ts'
 import { useAskAgain } from '../lib/useAskAgain.ts'
 import { useFocusWhenGone } from '../lib/useFocusWhenGone.ts'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
+import { useDropAbout } from '../awayNotice/useDropAbout.ts'
 import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { reasonOnly, useReadOperation } from '../awayNotice/useReadOperation.ts'
 import {
@@ -472,6 +474,9 @@ type FocusTarget = { kind: 'heading' }
 // リンクの終わりの 4 文字。どのリンクを無効にできなかったかを、文と行で見分けるため（問 1 のイ）。
 const tokenTail = (invite: Invite) => `…${invite.token.slice(-4)}`
 
+// 枠の知らせが、どのリンクのことか（store.ts の about）。
+const aboutInvite = (inviteId: number) => `invite:${inviteId}`
+
 // 「招待リンク」のまとまり（F-24・F-31）。
 function InviteSection({
   userId,
@@ -490,13 +495,12 @@ function InviteSection({
   const keep = useKeptRows<Row>()
   // 今の時計。1 分ごと・一番近い期限のときに進めて、残りの長さを直し、期限が切れたリンクを一覧から消す。
   const [now, setNow] = useState<Clock>(readClock)
-  // うまくいった操作の知らせ（「リンクを作りました。」など）。画面を読み上げる道具に伝えるためのもの。
+  // 無効にできた知らせ。行の形で見えるので、画面を読み上げる道具に伝えるだけ（Q-1037）。
   const [notice, setNotice] = useState('')
   // 「新しいリンクを作る」のサーバーの応答を待っているか。離れて戻った画面でも押せないように、ページの中に 1 つだけ覚える（Q-548）。
   const sendingName = `invite-create:${workspaceId}`
   const creating = useSending(userId, sendingName)
-  // 少し前に作っていたときの「もう 1 つ作りますか？」と、「作る」の知らせ（L-105）。
-  // 上の notice とは別に持つ（「無効にする」の結果で、消えないように）。
+  // 少し前に作っていたときの「もう 1 つ作りますか？」（L-105）。「作る」の知らせは、上の枠に出す（L-203）。
   const mainRef = useRef<HTMLButtonElement>(null)
   const ask = useAskAgain<{ id: number }>(useConfirmGroup(), mainRef)
   // 「無効にしますか？」と確かめているリンクの番号。
@@ -505,13 +509,14 @@ function InviteSection({
   const [revokingIds, setRevokingIds] = useState<number[]>([])
   const revokingRef = useRef(new Set<number>())
   // コピーの結果（どのリンクで、できたか）。
-  const [copiedId, setCopiedId] = useState<number | null>(null)
+  const beginCopyNote = useCopyNote()
   const beginRead = useReadOperation()
 
   const aliveRef = useAliveRef()
   // 返事を待つ間に画面ごと移ったかを見る札と、そのときの失敗の出し先（画面設計書 4.8「離れたあとの知らせの枠」。Q-334）。
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
+  const dropAbout = useDropAbout()
   // 一覧を 1 回でも読めたか。
   const loadedRef = useRef(false)
 
@@ -727,7 +732,7 @@ function InviteSection({
         const left = away()
         // 離れたあとに、前に作ったリンクが返っただけのときは、一覧が増えないので、共通の枠で知らせる（Q-601）。
         if (left && replayed) {
-          awayOp.tell(`『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`)
+          awayOp.tell(`『${workspaceName}』の招待リンクは、前に作ったものです。新しくは作っていません。`, aboutInvite(invite.id))
         }
         // 知らせ（上）のあとで呼ぶ：先に呼ぶと、残っていた失敗が消えてから足すので、知らせの並びが変わる（画面設計書 4.8）。
         awayOp.done()
@@ -744,12 +749,13 @@ function InviteSection({
         // 一覧の一番下に足す（上に足すと、前からある行が押し下がって、次に押す所がずれる。Q-1050）。画面は送らない。
         keep.add(rowOf(invite, readClock()))
         // 前に作ったリンクが返っただけなのに「作りました。」と出すと、増えない理由が分からない（Q-601）。
-        // この知らせは、あとから届いた「無効にする」の結果で消えないように、「作る」の結果の所に出す。
-        if (replayed) {
-          ask.tell('前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。')
-        } else {
-          ask.tell('リンクを作りました。')
-        }
+        // 画面を送らないので、足した場所を言う。上の枠に出すので、行も「作る」も動かない（Q-1050）。
+        awayOp.tell(
+          replayed
+            ? '前に作ったリンクです。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。'
+            : '新しいリンクは一覧の下に足しました。',
+          aboutInvite(invite.id),
+        )
         reloadIfLoading()
         return
       }
@@ -772,10 +778,8 @@ function InviteSection({
             `『${workspaceName}』の招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。`,
           )
         } else {
-          ask.refused(
-            existing,
-            more,
-            '招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。',
+          ask.refused(existing, more, () =>
+            awayOp.tell('招待リンクは、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「新しいリンクを作る」を押してください。'),
           )
         }
         return
@@ -814,8 +818,6 @@ function InviteSection({
   // 確かめを開く。
   function openConfirm(inviteId: number) {
     setNotice('')
-    // 前の「作る」の知らせも消す（作ったリンクを無効にしたあとに「作りました。」を残さない）。作れなかった理由は残す（決 5③）。
-    ask.clearResult()
     setConfirmId(inviteId)
   }
 
@@ -843,6 +845,8 @@ function InviteSection({
       const result = await revokeInvite(workspaceId, inviteId)
       if (result.ok) {
         awayOp.done()
+        // そのリンクを「足しました」と言っている知らせは、もう当てはまらない（離れて戻ったあとでも）。
+        dropAbout(aboutInvite(inviteId))
         // 行は同じ場所のまま「無効にしました」に替わる（フォーカスは useFocusLockedRow が、その行のボタンへ置く）。
         keep.settle(inviteId, 'done', keep.tick())
         // 閉じるのは、この行の確かめだけ（待っている間に開いた、別の行の確かめは閉じない）。
@@ -877,7 +881,7 @@ function InviteSection({
   }
 
   async function handleCopy(invite: Invite) {
-    setCopiedId(null)
+    const copied = beginCopyNote()
     // 鍵は 1 つ：次のコピーで、前の失敗の文も差しかわる。どのリンクかは、文に入れる（残15）。
     const op = beginRead(`copy-invite:${workspaceId}`)
     let ok = false
@@ -893,9 +897,13 @@ function InviteSection({
       return
     }
     op.ok()
-    if (aliveRef.current) {
-      setCopiedId(invite.id)
-    }
+    // 押したボタンのそばに、小さい札を重ねる（lib/copyNote.ts。Q-1048）。行の中に出すと、狭い幅で下の行が動く。
+    copied('コピーしました', () => {
+      const row = sectionRef.current?.querySelector<HTMLElement>(`li[data-invite-id="${invite.id}"]`) ?? null
+      const button = row?.querySelector<HTMLElement>('button[data-copy]') ?? null
+      // 無効にしたリンクでは消す（もう使えない）。「無効にする」の確かめを開いた間は、ボタンがないので、行に付ける。
+      return button?.getAttribute('aria-disabled') === 'true' ? null : (button ?? row)
+    })
   }
 
   return (
@@ -922,11 +930,6 @@ function InviteSection({
           入れ物は、いつも画面に置いておく（知らせと一緒に入れ物を足すと、読み上げる道具が読まないことがある）。 */}
       <p role="status" className="visually-hidden">
         {notice}
-      </p>
-
-      {/* 「作る」の結果（作れた・確かめを出せないときの断り）。作れなかった理由は、上の枠に出る。 */}
-      <p role="status" className="sub status-line">
-        {ask.notice}
       </p>
 
       {/* 送っている間は、disabled ではなく aria-disabled にする。disabled にすると、キーボードで押した人の
@@ -982,6 +985,8 @@ function InviteSection({
             // ボタンには、残りのかわりに、リンクの終わりの 4 文字を結び付ける。
             const locked = shapeOf(invite.id) === 'locked'
             const describedBy = locked ? tailId : remainingId
+            // 自分が無効にした時だけ「無効にしました」。ほかは今の様子を書く（Q-1095）：期限が来た行と、失敗したあとで一覧から消えた行。
+            const revokeLabel = !locked ? '無効にする' : keep.doneByMe(invite.id) ? '無効にしました' : visible(row, now) ? '無効です' : '期限切れ'
             return (
               <li key={invite.id} className="invite-row" data-invite-id={invite.id}>
                 <div className="invite-main">
@@ -1030,6 +1035,7 @@ function InviteSection({
                       className="secondary"
                       aria-describedby={describedBy}
                       aria-disabled={locked}
+                      data-copy
                       onClick={() => {
                         if (!locked) {
                           void handleCopy(invite)
@@ -1050,14 +1056,10 @@ function InviteSection({
                         }
                       }}
                     >
-                      <SteadyText now={locked ? '無効にしました' : '無効にする'} all={['無効にする', '無効にしました']} />
+                      <SteadyText now={revokeLabel} all={['無効にする', '無効にしました', '無効です', '期限切れ']} />
                     </button>
                   </div>
                 )}
-                {/* コピーの結果。入れ物は、いつも置いておく（上の知らせと同じ理由）。 */}
-                <span role="status" className="status-line sub">
-                  {copiedId === invite.id ? 'コピーしました' : ''}
-                </span>
               </li>
             )
           })}

@@ -24,6 +24,7 @@ import {
   srcInfo,
   statusBox,
   waitLoaded,
+  SV,
 } from './test/profileWorld.tsx'
 
 // 「かたまり 15：プロフィール」の画面のテスト（保存の返事と、ほかのタブの変更・読み直しの行き違い）。
@@ -127,7 +128,7 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     // 表示名だけ送った。返事（版 2）では、ほかのタブで変わったステータスの文が入っている。
     const reply = profile(1, 'taro', '新しい名前', { status_text: 'ほかのタブの文', version: 2 })
     hold.open(json(200, reply))
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     // 送った中身（偽物のサーバーは返事を自分で決めたので s.saves には残らない）は、呼び出しの記録で見る。
     expect(s.w.calls.filter((c) => c.method === 'POST' && c.path === '/api/me/profile').map((c) => c.body)).toEqual([{ base_version: 1, display_name: '新しい名前' }])
     expect(statusBox()).toHaveValue('ほかのタブの文')
@@ -163,7 +164,7 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     expect(isInert(saveButton())).toBe(false)
   })
 
-  it('RV2c：返事を待つ間に書き換えた欄が断られたら、欄の下ではなく上に理由を出し、書き換えた値は残る（Q-548）', async () => {
+  it('RV2c：返事を待つ間に書き換えた欄が断られたら、欄を「間違い」にせず、「書き換える前の値：」を付けて理由を出し、書き換えた値は残る（Q-548）', async () => {
     const user = userEvent.setup()
     const s = await openMe()
     const hold = holdWith()
@@ -173,19 +174,18 @@ describe('保存の返事を当てる（F-03「ほかのタブで変えたとき
     await within(section()).findByRole('button', { name: T.SAVING })
     await replaceName(user, 'よい名前')
     hold.open(json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
-    expect(await within(section()).findByText('保存できませんでした。書き換える前の値：使えない文字があります')).toBeInTheDocument()
-    expect(within(section()).queryByText('使えない文字があります')).toBeNull()
+    expect(await screen.findByText(SV('書き換える前の値：使えない文字があります'))).toBeInTheDocument()
     expect(nameBox()).toHaveValue('よい名前')
     expect(nameBox()).not.toHaveAttribute('aria-invalid', 'true')
   })
 
-  it('RV2d：書き換えていない欄が断られたら、今までどおり、その欄の下に理由を出す', async () => {
+  it('RV2d：書き換えていない欄が断られたら、理由をそのまま枠に出し、その欄を「間違い」にする', async () => {
     const user = userEvent.setup()
     const s = await openMe()
     s.w.on(SAVE, () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }))
     await replaceName(user, 'だめな名前')
     await user.click(saveButton())
-    expect(await within(section()).findByText('使えない文字があります')).toBeInTheDocument()
+    expect(await screen.findByText(SV('使えない文字があります'))).toBeInTheDocument()
     expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
   })
 })
@@ -345,7 +345,7 @@ describe('保存中のアバター（F-03「保存中のアバター」・S-08�
     expect(s.saves).toHaveLength(0)
 
     hold.open()
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     // 返事のあと、選んだ画像がアバターになる（外す押しが紛れ込まず、保存は 1 回・変えた欄はない）。
     expect(s.saves).toHaveLength(1)
     expect(s.saves[0]).toHaveProperty('avatar.upload_id')
@@ -434,9 +434,9 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
 
   // 元の値へ打ち直すと「保存する」が押せないので、「もう一度」と言わない短い文になる（Q-928）。
   it.each([
-    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), '保存できませんでした。'],
-    ['届かない', () => { throw new TypeError('Failed to fetch') }, '保存できませんでした。通信を確かめてください。'],
-    ['欄の断り', () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }), '保存できませんでした。書き換える前の値：使えない文字があります'],
+    ['サーバーの中の失敗', () => json(500, { code: 'internal', message: '' }), SV('')],
+    ['届かない', () => { throw new TypeError('Failed to fetch') }, SV('通信を確かめてください。')],
+    ['欄の断り', () => json(422, { code: 'validation', message: '', fields: { display_name: '使えない文字があります' } }), SV('書き換える前の値：使えない文字があります')],
   ])('RV6e：元の値へ打ち直して離れようとしたあと、保存が失敗（%s）したら、画面に残って理由を見せる。もう一度押せば移れる', async (_n, fail, text) => {
     const user = userEvent.setup()
     const s = await enterFromChat(user)
@@ -450,7 +450,7 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     await user.click(screen.getByRole('link', { name: '戻る' }))
     await settle()
     open()
-    expect(await within(section()).findByText(text)).toBeInTheDocument()
+    expect(await screen.findByText(text)).toBeInTheDocument()
     await settle()
     await waitFor(() => expect(currentLocation()).toBe('/me'))
     expect(confirmText()).not.toBeInTheDocument()
@@ -469,6 +469,6 @@ describe('保存中に移る（S-08「保存しないで移るときの確かめ
     expect(await screen.findByText(T.LEAVE_CONFIRM)).toBeInTheDocument()
     await waitFor(() => expect(currentLocation()).toBe('/me'))
     expect(nameBox()).toHaveValue('新しい名前')
-    expect(within(section()).getByText(T.SAVE_SERVER)).toBeInTheDocument()
+    expect(screen.getByText(T.SAVE_SERVER)).toBeInTheDocument()
   })
 })

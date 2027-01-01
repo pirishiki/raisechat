@@ -39,8 +39,10 @@ export type AwayOperation = {
   fail: (head: FailureHead, error: ApiError | null, tail?: ReactNode, stillTrue?: () => boolean) => void
   // 出した失敗の理由を差しかえる。null なら消す（欄を打ち直した。useFieldRefusals.ts）。閉じた・頼み直したあとなら何もしない。
   revise: (reason: string | null) => void
-  // 失敗ではない知らせ（赤い枠にしない。Q-601）。
-  tell: (text: string) => void
+  // 失敗ではない知らせ（赤い枠にしない。Q-601）。about は、どの物のことか（store.ts の Notice）。
+  tell: (text: string, about?: string) => void
+  // この頼みで出した知らせを消す（もう当てはまらない）。失敗の文は消さない。
+  untell: () => void
 }
 
 // 操作を始める関数を返す。サーバーに頼む前に呼び、返ってきたもので結果を知らせる。
@@ -102,7 +104,8 @@ export function useAwayOperation(): (key: string, want?: string, keepOld?: boole
           store?.fail(op, { ...text, reason: awayReason(error) })
         },
         revise: (reason) => store?.revise(op, reason),
-        tell: (text) => store?.tell(op, text),
+        tell: (text, about) => store?.tell(op, text, about),
+        untell: () => store?.untell(op),
       }
     },
     [store, recheck, userId],

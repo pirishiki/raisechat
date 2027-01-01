@@ -2272,7 +2272,6 @@ describe('頼みの失敗の赤い文は、1 つの置き場に入れ、FailureL
     'messages/MessagePane.tsx': 13, // 送信の理由（薄いメッセージの下・戻せない・届いたあとに削除されました）は、送信の結果ごとに 1 つで、薄いメッセージと一緒に消える。編集の保存の理由は、下書きに覚える文字のまま（上の OWN_TEXT）。編集の欄・知らせの枠・読めない列の 2 か所に出す
     'pages/InvitePage.tsx': 2,
     'pages/MePage.tsx': 1,
-    'pages/ProfileSection.tsx': 5, // 読み込めない・欄の断り 3 つ・保存の失敗（相手が 1 つ。結果は lib/profileSave.ts が持つ）。画像の失敗は FailureList（awayNotice/useAvatarFailures.ts）
     'pages/WorkspacePage.tsx': 5, // 読み込めなかった画面・一覧の理由と、退出の画面
     'pages/WorkspaceSettingsPage.tsx': 1,
   }

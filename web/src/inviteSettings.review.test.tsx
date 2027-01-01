@@ -423,7 +423,7 @@ describe('キーボードのフォーカス（今どこにいるか）を、な�
     })
     await waitFor(() => expect(linkValues()).toEqual([urlOf(TOKEN_2)]))
     await waitFor(() => expect(screen.getByRole('button', { name: '新しいリンクを作る' })).toHaveFocus())
-    expect(screen.getByText('リンクを作りました。')).toHaveAttribute('role', 'status')
+    expect(screen.getByText('新しいリンクは一覧の下に足しました。')).toHaveAttribute('role', 'alert')
   })
 
   it('行のボタンと入力は、その行の「残り」の文と結び付いている（どのリンクのボタンかが分かる）', async () => {

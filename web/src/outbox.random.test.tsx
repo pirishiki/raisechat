@@ -272,8 +272,7 @@ async function run(seed: number) {
   const sendButton = (p: Place) => buttonIn(composer(p), '送信') as HTMLButtonElement
   const previews = (p: Place) => [...(composer(p)?.querySelectorAll('.attach-remove') ?? [])].map((b) => b.getAttribute('aria-label'))
   const hasList = () => document.querySelector('ol[aria-label="メッセージの一覧"]') !== null
-  // 「コピーしました」などの知らせは、どこかを押すと消える決まりなので、除いて比べる（画面設計書 4.10）。
-  const rowTexts = () => (hasList() ? mainItems().map((li) => [...li.querySelectorAll('.msg-copy-note')].reduce((t, el) => t.replace(el.textContent ?? '', ''), li.textContent ?? '')) : [])
+  const rowTexts = () => (hasList() ? mainItems().map((li) => li.textContent ?? '') : [])
 
   // ---- 覚えを書けない・途中で落ちる ----
   // broken：書けないのをやめる関数。full：いっぱいに近いだけで、小さい書き込みは通る。

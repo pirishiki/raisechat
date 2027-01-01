@@ -104,7 +104,7 @@ describe('続けて起きる順番の残り', () => {
     const out = await pressLogout(o)
     await out.fail()
     await o.reply('save', badName())
-    expect([look().赤, look().押せる]).toEqual([[X.NAME_LONG], true])
+    expect([look().赤, look().押せる]).toEqual([[X.F_FAILED + X.NAME_LONG], true])
   })
   it('q15 保存が飛んでいる間も鍵を持ち、複製は後ろで待つ。元のタブが送り直して入る', async () => {
     const o = await open()

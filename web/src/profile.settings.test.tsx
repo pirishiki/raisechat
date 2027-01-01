@@ -6,7 +6,7 @@ import { freezeWhen, freezing } from './test/frozenOpen.ts'
 import { hangUntilAbort, networkDown, server500, settle } from './test/editWorld.tsx'
 import { browserBack, currentLocation, renderApp } from './test/helpers.tsx'
 import {
-  T,
+  T, SV,
   clearEmojiButton,
   emojiButton,
   heading,
@@ -255,7 +255,7 @@ describe('保存の返事を待つ間・保存できたあと（F-03「2 回押�
     await settle()
     expect(s.w.count(/^POST \/api\/me\/profile/)).toBe(1)
     hold.open()
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toHaveLength(1)
   })
 
@@ -265,13 +265,13 @@ describe('保存の返事を待つ間・保存できたあと（F-03「2 回押�
     await replaceName(user, '  太郎２  ')
     await replaceStatus(user, '  会議中  ')
     await save(user)
-    expect(await within(section()).findByText(T.SAVED)).toBeInTheDocument()
+    expect(await screen.findByText(T.SAVED)).toBeInTheDocument()
     expect(nameBox()).toHaveValue('太郎２')
     expect(statusBox()).toHaveValue('会議中')
     expect(isInert(saveButton())).toBe(true)
     expect(s.profileOf(1).display_name).toBe('太郎２')
     await user.type(nameBox(), 'x')
-    expect(within(section()).queryByText(T.SAVED)).not.toBeInTheDocument()
+    expect(screen.queryByText(T.SAVED)).not.toBeInTheDocument()
   })
 
   it('[S09b] 保存できたあと、変えていない欄は次の保存で送らない（送るのは、そのあと変えた欄だけ）', async () => {
@@ -279,7 +279,7 @@ describe('保存の返事を待つ間・保存できたあと（F-03「2 回押�
     const s = await openMe()
     await replaceName(user, '太郎２')
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     await replaceStatus(user, '会議中')
     await save(user)
     await waitFor(() => expect(s.saves).toHaveLength(2))
@@ -292,20 +292,21 @@ describe('保存の返事を待つ間・保存できたあと（F-03「2 回押�
 // ======================================================================
 
 describe('断られたとき（F-03「断られたとき」・S-08）', () => {
-  it('[S10a] 表示名が空：欄の下に赤い文「表示名を入れてください」。フォーカスは表示名の欄へ。入力（ほかの欄）は残る', async () => {
+  it('[S10a] 表示名が空：上の枠に「プロフィールを保存できませんでした。表示名を入れてください」。フォーカスは表示名の欄へ。入力（ほかの欄）は残る', async () => {
     const user = userEvent.setup()
     const s = await openMe()
     await replaceName(user, '   ')
     await replaceStatus(user, '会議中')
     await save(user)
-    const msg = await within(section()).findByText(T.NAME_EMPTY)
+    const msg = await screen.findByText(SV(T.NAME_EMPTY))
     expect(msg).toBeInTheDocument()
     await waitFor(() => expect(nameBox()).toHaveFocus())
     expect(statusBox()).toHaveValue('会議中')
     expect(nameBox()).toHaveValue('   ')
     expect(s.profileOf(1).display_name).toBe('山田 太郎')
-    // 欄の下に出す（欄と同じ入れ物の中で、欄より後ろ）。
-    expect(nameBox().compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // 上の知らせの枠に出す（欄の下に足すと、下の欄が動く。L-203）。欄は「間違い」の印だけ。
+    expect(section()).not.toContainElement(msg)
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('[S10b] 表示名もステータスの文も断られたら、全部の理由を出し、フォーカスは最初の断り（表示名）へ', async () => {
@@ -314,8 +315,7 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
     await replaceName(user, 'あ'.repeat(31))
     await replaceStatus(user, 'い'.repeat(51))
     await save(user)
-    expect(await within(section()).findByText(T.NAME_LONG)).toBeInTheDocument()
-    expect(within(section()).getByText(T.STATUS_LONG_FOR_FIELDS)).toBeInTheDocument()
+    expect(await screen.findByText(SV(T.NAME_LONG, T.STATUS_LONG_FOR_FIELDS))).toBeInTheDocument()
     await waitFor(() => expect(nameBox()).toHaveFocus())
     expect(statusBox()).toHaveValue('い'.repeat(51))
   })
@@ -325,29 +325,29 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
     const s = await openMe()
     await replaceStatus(user, 'い'.repeat(51))
     await save(user)
-    expect(await within(section()).findByText(T.STATUS_LONG_FOR_FIELDS)).toBeInTheDocument()
+    expect(await screen.findByText(SV(T.STATUS_LONG_FOR_FIELDS))).toBeInTheDocument()
     await waitFor(() => expect(statusBox()).toHaveFocus())
     await replaceStatus(user, 'ふつう')
     await save(user)
     await waitFor(() => expect(s.saves).toHaveLength(1))
-    await waitFor(() => expect(within(section()).queryByText(T.STATUS_LONG_FOR_FIELDS)).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(SV(T.STATUS_LONG_FOR_FIELDS))).not.toBeInTheDocument())
   })
 
-  it('[S11a] 届かないときは、「保存する」の上に「保存できませんでした。通信を確かめて、もう一度押してください。」。フォーカスは「保存する」に残り、入力も残る。押し直せる', async () => {
+  it('[S11a] 届かないときは、上の枠に「プロフィールを保存できませんでした。通信を確かめて、もう一度押してください。」。フォーカスは「保存する」に残り、入力も残る。押し直せる', async () => {
     const user = userEvent.setup()
     const s = await openMe()
     s.w.on(SAVE, networkDown)
     await replaceName(user, '新しい名前')
     await save(user)
-    const msg = await within(section()).findByText(T.SAVE_NETWORK)
+    const msg = await screen.findByText(T.SAVE_NETWORK)
     expect(saveButton()).toHaveFocus()
-    expect(msg.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(section()).not.toContainElement(msg)
     expect(nameBox()).toHaveValue('新しい名前')
     expect(isInert(saveButton())).toBe(false)
     delete s.w.overrides[SAVE]
     await save(user)
-    expect(await within(section()).findByText(T.SAVED)).toBeInTheDocument()
-    expect(within(section()).queryByText(T.SAVE_NETWORK)).not.toBeInTheDocument()
+    expect(await screen.findByText(T.SAVED)).toBeInTheDocument()
+    expect(screen.queryByText(T.SAVE_NETWORK)).not.toBeInTheDocument()
   })
 
   it('[S11b] サーバーの中の失敗は「保存できませんでした。少ししてから、もう一度押してください。」。入力は残る', async () => {
@@ -356,7 +356,7 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
     s.w.on(SAVE, server500)
     await replaceName(user, '新しい名前')
     await save(user)
-    expect(await within(section()).findByText(T.SAVE_SERVER)).toBeInTheDocument()
+    expect(await screen.findByText(T.SAVE_SERVER)).toBeInTheDocument()
     expect(saveButton()).toHaveFocus()
     expect(nameBox()).toHaveValue('新しい名前')
   })
@@ -380,7 +380,7 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     // 20 秒ちょうどで、もう届かなかった形になっている（時計を戻す前に見る）。
-    expect(within(section()).getByText(T.SAVE_NETWORK)).toBeInTheDocument()
+    expect(screen.getByText(T.SAVE_NETWORK)).toBeInTheDocument()
     clock.resume()
     expect(saveButton()).toBeInTheDocument()
     expect(isInert(saveButton())).toBe(false)
@@ -404,7 +404,7 @@ describe('断られたとき（F-03「断られたとき」・S-08）', () => {
     s.w.on('GET /api/me', networkDown)
     await save(user)
     await waitFor(() => expect(s.w.count(/^GET \/api\/me$/)).toBeGreaterThan(before))
-    expect(await screen.findByText(T.USER_CHANGED)).toBeInTheDocument()
+    expect(await screen.findByText(SV(T.USER_CHANGED))).toBeInTheDocument()
     expect(nameBox()).toHaveValue('新しい名前')
     expect(s.saves).toHaveLength(0)
     expect(s.profileOf(1).display_name).toBe('山田 太郎')
@@ -454,7 +454,7 @@ describe('ステータス（F-03「ステータスの絵文字」「ステータ
     const s = await openMe()
     await replaceStatus(user, '会議中')
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.profileOf(1)).toMatchObject({ status_emoji: '', status_text: '会議中' })
   })
 
@@ -463,7 +463,7 @@ describe('ステータス（F-03「ステータスの絵文字」「ステータ
     const s = await openMe()
     await pickThumbs(user)
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.profileOf(1)).toMatchObject({ status_emoji: '👍', status_text: '' })
   })
 
@@ -473,7 +473,7 @@ describe('ステータス（F-03「ステータスの絵文字」「ステータ
     await user.click(clearEmojiButton() as HTMLElement)
     await replaceStatus(user, '')
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves[0]).toEqual({ status_emoji: '', status_text: '' })
     expect(statusBox()).toHaveValue('')
     expect(emojiButton()).toHaveAccessibleName('絵文字を選ぶ')
@@ -584,7 +584,7 @@ describe('保存しないで離れる（F-03「保存しないで離れるとき
     await enterFromChat(user)
     await replaceName(user, '新しい名前')
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     await user.click(screen.getByRole('link', { name: '戻る' }))
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(confirmText()).not.toBeInTheDocument()
@@ -615,7 +615,7 @@ describe('保存しないで離れる（F-03「保存しないで離れるとき
     await openMe()
     await replaceName(user, '新しい名前')
     await save(user)
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     const e = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(e)
     expect(e.defaultPrevented).toBe(false)
@@ -632,17 +632,17 @@ describe('読み上げ・キーボード（F-03「読み上げ・キーボード
     await openMe()
     await replaceName(user, '新しい名前')
     await save(user)
-    const msg = await within(section()).findByText(T.SAVED)
+    const msg = await screen.findByText(T.SAVED)
     expect(msg.closest('[role="status"], [role="alert"], [aria-live]')).not.toBeNull()
   })
 
-  it('[S18b] 断りの文は、欄に結び付ける（読み上げで、欄の説明として読まれる）', async () => {
+  it('[S18b] 断りの文は読み上げで知らせ、欄は「間違い」の印を付ける（文は枠にあるので、欄には結び付けない）', async () => {
     const user = userEvent.setup()
     await openMe()
     await replaceName(user, '   ')
     await save(user)
-    await within(section()).findByText(T.NAME_EMPTY)
-    expect(nameBox()).toHaveAccessibleDescription(new RegExp(T.NAME_EMPTY))
+    expect(await screen.findByText(SV(T.NAME_EMPTY))).toHaveAttribute('role', 'alert')
+    expect(nameBox()).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('[S18c] 表示名の欄・ステータスの欄・「保存する」は、キーボード（Tab）で順に移れる', async () => {
@@ -676,8 +676,8 @@ describe('読み上げ・キーボード（F-03「読み上げ・キーボード
     expect(statusBox()).toHaveValue('🍜'.repeat(50))
     await save(user)
     await waitFor(() => expect(s.saves).toHaveLength(1))
-    expect(within(section()).queryByText(T.NAME_LONG)).not.toBeInTheDocument()
-    expect(await within(section()).findByText(T.SAVED)).toBeInTheDocument()
+    expect(screen.queryByText(SV(T.NAME_LONG))).not.toBeInTheDocument()
+    expect(await screen.findByText(T.SAVED)).toBeInTheDocument()
   })
 
   it('[S19] アバターの見本は、プロフィールの欄では「アバター（表示名）」と読み上げる。画像がない人（頭文字の丸）も同じ', async () => {

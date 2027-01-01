@@ -1,4 +1,5 @@
 import { isComposingKey } from '../lib/composing.ts'
+import { useCopyNote } from '../lib/copyNote.ts'
 import { UNCOVER_MS, useCovered } from '../lib/cover.ts'
 import { focusAndReveal, focusNoScroll, showWhole } from '../lib/focusFrame.ts'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -211,7 +212,6 @@ function outboxOf(userId: number, draft: MessageDraft): Outbox | null {
   return draft.pending === null ? null : { ...draft.pending, status: isInFlight(userId, draft.pending.clientKey) ? 'sending' : 'failed' }
 }
 // 「本文をコピー」の知らせを出す所。メッセージの番号か、送れなかった薄いメッセージ。
-type CopyTarget = number | 'outbox'
 
 // フォーカスの行き先。input は入力欄、list はメッセージの枠、
 // notFound は、入力欄がなくなったあとに出るもの（「この会話は見つかりません。」の文か、「参加する」のボタン）、
@@ -2019,11 +2019,9 @@ export function MessagePane({
   // 「本文をコピー」の知らせ（出せるのは 1 つだけ。A-11・Q-408）。
   // n は知らせを出した回数。同じ行で 2 回コピーしても、知らせを作り直して、読み上げの道具に読み直させる（key に使う）。
   // コピーできなかった時は、上の知らせの枠に出す（L-203 の ？7）。
-  const [copyNote, setCopyNote] = useState<{ target: CopyTarget; n: number } | null>(null)
+  const beginCopyNote = useCopyNote()
   const beginCopy = useBodyCopyFailure(`copy-body:${conversationId}:${parentId ?? ''}`)
   const aliveRef = useAliveRef()
-  // コピーの返事を待つ間に、別の押しがあったら、古い返事の知らせを出さないための番号。
-  const copyTokenRef = useRef(0)
 
   // 編集中の文を変えて、覚える（null は、編集をやめる）。
   const setEdit = useCallback(
@@ -3004,8 +3002,10 @@ export function MessagePane({
   const whoMessage = whoFor === null ? null : threadParent?.id === whoFor.id ? threadParent : (messages?.find((m) => m.id === whoFor.id) ?? null)
 
   // その行の、今の「…」のボタン（ない画面・行が消えた時は null）。
-  const dotsNow = (id: number) =>
-    (listRef.current?.querySelector(`[data-msg-id="${id}"]`) ?? parentRowOf(id))?.querySelector<HTMLElement>('.row-dots') ?? null
+  const rowNow = (id: number) => listRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`) ?? parentRowOf(id)
+  const dotsNow = (id: number) => rowNow(id)?.querySelector<HTMLElement>('.row-dots') ?? null
+  // その行の、今の「本文をコピー」のボタン。「…」の画面に替わった時は「…」。消されたメッセージには、どちらもない。
+  const copyNow = (id: number) => rowNow(id)?.querySelector<HTMLElement>('[data-action="copy"]') ?? dotsNow(id)
 
   // 「…」のメニューを開いている間に、「…」が消えた。行が残っていれば行へ、なければ、行が消えたときと同じ順で移す。
   function focusAfterMenu(id: number) {
@@ -3288,27 +3288,6 @@ export function MessagePane({
 
   // 「誰が付けたか」の札を、最後に使ったもの（マウス・キー）の分だけ出す見張り。
   useTipInput()
-  // どこかを押したら、コピーの知らせを消す。待っているコピーの返事の知らせも、あとから出さない（4.10）。
-  // コピーの押しも除かない：この見張りはボタンの仕事より先に動くので、新しい知らせはそのあとに出る。
-  useEffect(() => {
-    const onClick = () => {
-      copyTokenRef.current += 1
-      setCopyNote(null)
-    }
-    // 外を押して閉じる処理ではない：コピーの知らせの文を消すだけ（閉じる部品はない）
-    document.addEventListener('click', onClick, true)
-    return () => document.removeEventListener('click', onClick, true)
-  }, [])
-  // ブラウザの「戻る」「進む」で場所が変わったら、出したものを閉じる（別の会話・スレッドへ移る。4.10）。
-  // 同じ会話のままスレッドを開く・閉じるときは、この列は作り直されないので、待っているコピーの返事も捨てる。
-  useEffect(() => {
-    const onPopState = () => {
-      copyTokenRef.current += 1
-      setCopyNote(null)
-    }
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
-  }, [])
   // 親が消されて、消されていない返信が 0 件になった（送ったときに断られた、もふくむ）。新しい返信は書けない（スレッドの列。F-14）。
   const parentGone =
     threadMode &&
@@ -3334,11 +3313,6 @@ export function MessagePane({
     // スレッドの親は、返信が 1 つもなくなると、消えたのに一覧の外（threadParent）に残る。返信を断られて分かった時も同じ。
     return m !== undefined && !m.deleted && !(parentRejected && threadParent?.id === id)
   }
-  // 知らせを出していた行が一覧から消えたら、知らせを捨てる（戻っても、ひとりでに出し直さない）。
-  // 描いている間に直す（effect で直すと、消えたものを 1 回描いてから直すことになるため。React の「描く間に state を合わせる」形）。
-  if (copyNote !== null && (copyNote.target === 'outbox' ? !canCopyOutbox : messages !== null && !alive(copyNote.target))) {
-    setCopyNote(null)
-  }
   // 「リアクションした人」の窓に出す物がなくなった：行が消えた・リアクションが 0 件になった・一覧ごと読めなくなった（返信先が見つからない、など）。
   // 窓を閉じ、フォーカスの行き先（whoLost）を、下の pendingFocus の処理に渡す（描いている間は、ref を書きかえられないため）。
   if (whoFor !== null && (messages === null || !alive(whoFor.id) || whoMessage?.reactions.length === 0)) {
@@ -3346,9 +3320,9 @@ export function MessagePane({
     setWhoFor(null)
   }
   // 「本文をコピー」を押した（A-11・Q-408）。コピーするのは、書いたとおりの本文（押した時点の画面の本文）。
-  async function copyBody(target: CopyTarget, text: string) {
-    copyTokenRef.current += 1
-    const token = copyTokenRef.current
+  // できた時は、押した物（箱のボタン・「…」・薄いメッセージのボタン）のそばに、小さい札を重ねる（lib/copyNote.ts。Q-1048）。
+  async function copyBody(text: string, findPressed: () => HTMLElement | null) {
+    const copied = beginCopyNote()
     const op = beginCopy()
     // クリップボードの仕組みがないブラウザ（http の画面など）も、断られたときと同じ扱い。
     let ok = false
@@ -3368,13 +3342,7 @@ export function MessagePane({
       return
     }
     op.ok()
-    // 待つ間に、もう一度押した（新しい番号）ときは、新しいほうの知らせだけを出す（知らせは 1 つ）。
-    // 行が消えた・別の会話へ移った（部品が外れた）ときは、上の「捨てる」見張りと React が、知らせを出さない。
-    if (token !== copyTokenRef.current) {
-      return
-    }
-    // 待つ間に、その行が一覧から消えた（ほかの人が消した）ときは、上の「描く間に合わせる」所が、知らせを捨てる。
-    setCopyNote((prev) => ({ target, n: (prev?.n ?? 0) + 1 }))
+    copied('本文をコピーしました。', findPressed)
   }
   // 一覧の外を押した（何もない所を押してフォーカスが body に落ちた、もふくむ）ら、覚えを捨てる。
   // 捨てないと、そのあとで行が消えたときに、人が一覧を離れたのに、フォーカスを一覧へ取り戻してしまう。
@@ -3800,15 +3768,6 @@ export function MessagePane({
   // 薄いメッセージ（送っている・送れなかった）。一覧の一番下に出す。
   // 読み込み中（仮の行の下）・読めなかった・読めた、のどの形でも、同じ名前（key）の一覧と行にして、
   // 形が変わっても作り直さない（「もう一度送る」にあるフォーカスを、読み込みが終わったときに失わないため）。
-  // 「本文をコピー」の知らせ（A-11・Q-408）。ほかの所を押す・行が消える・別の会話へ移ると消す。
-  // 本文の左の端（アバターの右）にそろえる（CSS の .msg-copy-note）。
-  const copyNoteOf = (target: CopyTarget) =>
-    copyNote === null || copyNote.target !== target ? null : (
-      <p key={copyNote.n} role="status" className="msg-copy-note">
-        本文をコピーしました。
-      </p>
-    )
-
   // 送れなかった理由。断られた理由は、出ているボタンだけを指す文に置きかえる（lib/sendReasons.ts の表）。
   const thinReason =
     shownOutbox?.refused?.reason !== undefined ? reasonUnderThin(shownOutbox.refused.reason, hasField) : (shownOutbox?.error ?? null)
@@ -3893,7 +3852,10 @@ export function MessagePane({
                     data-press="copy"
                     type="button"
                     className="secondary"
-                    onClick={() => void copyBody('outbox', shownOutbox.body)}
+                    onClick={(e) => {
+                      const button = e.currentTarget
+                      void copyBody(shownOutbox.body, () => (button.isConnected ? button : null))
+                    }}
                   >
                     本文をコピー
                   </button>
@@ -3905,7 +3867,6 @@ export function MessagePane({
             )}
           </div>
         </div>
-        {copyNoteOf('outbox')}
       </li>
     )
 
@@ -4003,7 +3964,7 @@ export function MessagePane({
       openDelete(id)
     } else if (message !== undefined) {
       if (key === 'copy') {
-        void copyBody(id, message.body)
+        void copyBody(message.body, () => dotsNow(id))
       } else {
         startEdit(message)
       }
@@ -4250,7 +4211,7 @@ export function MessagePane({
             </button>
           )}
           {canCopy && (
-            <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message.id, message.body)}>
+            <button type="button" className="secondary" data-action="copy" onClick={() => void copyBody(message.body, () => copyNow(message.id))}>
               <ActionLabel kind="copy">本文をコピー</ActionLabel>
             </button>
           )}
@@ -4418,7 +4379,6 @@ export function MessagePane({
             （広い幅で右上に出すとき、線の文字に重ならないように。CSS の .msg-row）。 */}
         {actions}
       </div>
-      {copyNoteOf(message.id)}
     </li>
     )
   }

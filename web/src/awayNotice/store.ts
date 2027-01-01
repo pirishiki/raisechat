@@ -28,6 +28,8 @@ export type Notice = NoticeText & {
   info: boolean
   // 先に頼んだ同じことが、この頼みを始めたあとにできた（文を足す）。
   earlierDone: boolean
+  // 知らせが、どの物のことか（'invite:5' など）。その物がなくなったら dropAbout で消す。なければ空。
+  about?: string
 }
 
 export type FrameView = {
@@ -113,11 +115,21 @@ export class NoticeStore {
   }
 
   // 失敗でない知らせ。成功のあとでも、そのまま出す。もっと新しい結果が出たあとに遅れて届いた分は、出さない。
-  tell(op: AwayOp, text: string): void {
+  tell(op: AwayOp, text: string, about = ''): void {
     if (this.isStale(op)) {
       return
     }
-    this.put({ place: '', head: text, reason: '', tail: null, id: `info ${op.key}`, op, info: true, earlierDone: false })
+    this.put({ place: '', head: text, reason: '', tail: null, id: `info ${op.key}`, op, info: true, earlierDone: false, about })
+  }
+
+  // その頼みで出した知らせを消す（欄を直した、など）。閉じた・頼み直したあとなら何もしない。失敗の文は残す。
+  untell(op: AwayOp): void {
+    this.set(this.notices.filter((n) => !n.info || n.op.key !== op.key || n.op.start !== op.start))
+  }
+
+  // その物のことを言っている知らせを消す（作ったリンクを無効にした、など）。どの画面で出した知らせでもよい。
+  dropAbout(about: string): void {
+    this.set(this.notices.filter((n) => !n.info || n.about !== about))
   }
 
   done(op: AwayOp): void {

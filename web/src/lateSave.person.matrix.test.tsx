@@ -36,7 +36,7 @@ describe('表ケ 人の出来事 × 保存の進み', () => {
     const o = await open()
     await enter('P1', o)
     await o.reply('save', wrongUser())
-    expect(look()).toMatchObject({ 名前: N, 赤: [X.USER_CHANGED], 押せる: true })
+    expect(look()).toMatchObject({ 名前: N, 赤: [X.F_FAILED + X.USER_CHANGED], 押せる: true })
     await pressSave()
     await o.reply('save', unauth())
     expect(look().赤).toHaveLength(1)
@@ -123,7 +123,7 @@ describe('表ケ 人の出来事 × 保存の進み', () => {
     await o.reply('save', badName())
     expect(look()).toMatchObject({ ボタン: X.SAVING, 押せる: false, 赤: [] })
     await out.fail()
-    expect(look().赤).toContain(X.NAME_LONG)
+    expect(look().赤).toContain(X.F_FAILED + X.NAME_LONG)
     expect(kept()).toBeNull()
   })
 
@@ -206,11 +206,12 @@ const shown = (m: M, inPlace: { 文?: string; 赤?: string }, framed: string) =>
   if (m === 'M4') {
     expect(look().文).toEqual(inPlace.文 === undefined ? [] : [inPlace.文])
     expect(look().赤.filter((t) => !t.includes('ログアウト'))).toEqual(inPlace.赤 === undefined ? [] : [inPlace.赤])
-    expect(frame()).toEqual([])
+    // ログアウトの失敗の文も、同じ枠に出る。
+    expect(frame().filter((t) => !t.includes('ログアウト'))).toEqual([])
   } else {
     expect(frame()).toEqual([framed])
   }
-  }
+}
 const hidden = (m: M) => {
   expect(frame()).toEqual([])
   if (m === 'M4') {
@@ -244,9 +245,9 @@ describe('表コ 返事・合図 × 今の人', () => {
     expect(o.s.profileOf(1).display_name).toBe(O)
   })
   it.each(MS.flatMap((m) => ([
-    ['E4', m, badName, X.NAME_LONG, `${X.F_FAILED}入力を確かめてください`],
-    ['E6', m, many, '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。', `${X.F_FAILED}短い時間に操作が多すぎます。少し待ってから、もう一度試してください。`],
-    ['h1', m, unauth, 'ログインが切れています。ログインし直してください。', X.F_SERVER],
+    ['E4', m, badName, X.F_FAILED + X.NAME_LONG, `${X.F_FAILED}入力を確かめてください`],
+    ['E6', m, many, X.F_FAILED + '短い時間に操作が多すぎます。少し待ってから、もう一度試してください。', `${X.F_FAILED}短い時間に操作が多すぎます。少し待ってから、もう一度試してください。`],
+    ['h1', m, unauth, X.F_FAILED + 'ログインが切れています。ログインし直してください。', X.F_SERVER],
   ] as [string, M, () => Response, string, string][])))('E4・E5・E6・h1 %s/%s 保存の確かな断り：戻ったら出す。打った字は残る', async (_e, m, res, here, framed) => {
     const o = await open()
     await enter('P1', o)
@@ -354,7 +355,7 @@ describe('続けて起きる順番（人）', () => {
     await pressSave()
     expect(o.saveCount()).toBe(1)
     await out.fail()
-    expect(look().赤).toContain(X.NAME_LONG)
+    expect(look().赤).toContain(X.F_FAILED + X.NAME_LONG)
   })
   it('残18/q13 保存が飛んでいる間に戻っても、締めない。409 なら送り直して「保存されていました」', async () => {
     const o = await open()
@@ -404,8 +405,11 @@ describe('続けて起きる順番（人）', () => {
     await enter('P1', o)
     await expire(o)
     await o.reply('save', 'lost')
+    // 戻った S-08 は、まだ読めていない（待つ文も出ていない）。
+    o.s.w.on('GET /api/me/profile', () => new Promise<Response>(() => {}))
     await comeBack(o)
     await goTo(OUT)
+    expect([currentLocation(), frame()]).toEqual([OUT, []])
     await o.reply('settle', 'real')
     expect(frame()).toEqual([X.F_NETWORK])
   })

@@ -12,10 +12,29 @@ import { reasonOnly } from './useReadOperation.ts'
 //   - ただし、出てから 0.5 秒たつ前に打った分では消さない：断りが届く前から打っていた続きの字で、読む前に消えるため。
 // 送る前に分かる断り（押した瞬間に出る物）には使わない。
 
+// 断りを枠に描き終えてから、直す欄へフォーカスを移し、枠に隠れない所まで送る：枠の高さが決まらないと、欄が枠の下に入ったままになる。
+// inCommit：React が画面を書き換えている途中（useLayoutEffect の中）から呼ばれたか。その中では flushSync が効かないので、書き換えが済んだすぐあとに移す。
+export function focusAfterRefusal(put: () => void, focus: HTMLElement | null | undefined, inCommit = false): void {
+  const move = () => {
+    if (focus !== undefined && focus !== null && focus.isConnected) {
+      focusNoScroll(focus)
+      showWhole(focus)
+    }
+  }
+  if (inCommit) {
+    put()
+    queueMicrotask(move)
+  } else {
+    flushSync(put)
+    move()
+  }
+}
+
 // この間に打った分では消さない（ちょうど 0.5 秒からは消す）。
 export const REFUSAL_KEEP_MS = 500
 
 // fields のどれか 1 つでも打ち直したら、text は当てはまらなくなる（「ユーザー ID かパスワードが違います」は、どちらを直しても消える）。
+// fields が空の物は、打ち直しでは消えない（待つ間に書き換えた欄の、前の値の断り。次の保存か「閉じる」で消える）。
 export type FieldRefusal<F> = { fields: readonly F[]; text: string }
 
 type Operation = Pick<AwayOperation, 'fail' | 'revise'>
@@ -38,16 +57,15 @@ export function useFieldRefusals<F extends string>() {
     invalid: (field: F) => invalid.includes(field),
 
     // 断りを出す。refusals は、画面の上の欄から順に。focus は、フォーカスを移す欄（離れたあとの返事では渡さない）。
-    refuse(op: Operation, head: FailureHead, refusals: readonly FieldRefusal<F>[], focus?: HTMLElement | null, tail?: Parameters<AwayOperation['fail']>[2]) {
-      // 枠を先に描き終えてから欄を送る：枠の高さが決まらないと、欄が枠の下に入ったままになる。
-      flushSync(() => {
-        op.fail(head, reasonOnly(reasonOf(refusals)), tail)
-        put({ op, left: refusals, at: performance.now() })
-      })
-      if (focus !== undefined && focus !== null) {
-        focusNoScroll(focus)
-        showWhole(focus)
-      }
+    refuse(op: Operation, head: FailureHead, refusals: readonly FieldRefusal<F>[], focus?: HTMLElement | null, tail?: Parameters<AwayOperation['fail']>[2], inCommit = false) {
+      focusAfterRefusal(
+        () => {
+          op.fail(head, reasonOnly(reasonOf(refusals)), tail)
+          put({ op, left: refusals, at: performance.now() })
+        },
+        focus,
+        inCommit,
+      )
     },
 
     // 欄を打ち直した（選び直した）。打てた時にだけ呼ぶ。

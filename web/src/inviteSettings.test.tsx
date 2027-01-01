@@ -397,7 +397,8 @@ describe('新しいリンクを作る（F-24）', () => {
     const body = server.calls.find((c) => c.key === CREATE)?.body as { client_key: string }
     expect(typeof body.client_key).toBe('string')
     expect(body.client_key).not.toBe('')
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // 失敗の文は出ない（作れた知らせだけが、上の枠に出る）。
+    expect(document.querySelectorAll('.alert-box')).toHaveLength(0)
   })
 
   it('0 個のときに作ると、「使えるリンクはありません。」が消えて、リンクが出る（場面 1）', async () => {

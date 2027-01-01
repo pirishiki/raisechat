@@ -2,7 +2,7 @@ import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { FromWorkspaceBackLink } from '../components/SettingsBackLink.tsx'
 import { usePlaceTicket } from '../lib/usePlaceTicket.ts'
-import { useAwayOperation } from '../awayNotice/useAwayFailure.ts'
+import { useAwayOperation, type AwayOperation } from '../awayNotice/useAwayFailure.ts'
 import { useFieldRefusals } from '../awayNotice/useFieldRefusals.ts'
 import type { User } from '../api/auth.ts'
 import { createWorkspace, recentWorkspaceOf, type RecentWorkspace } from '../api/workspaces.ts'
@@ -36,12 +36,14 @@ export function NewWorkspacePage({ user }: { user: User }) {
   const submitting = useSending(user.id, SENDING)
   const inputRef = useRef<HTMLInputElement>(null)
   const mainRef = useRef<HTMLButtonElement>(null)
-  // 少し前に同じ名前で作っていたときの「もう 1 つ作りますか？」と、「作る」の知らせ（L-105）。
+  // 少し前に同じ名前で作っていたときの「もう 1 つ作りますか？」（L-105）。
   // ログアウトの確かめとは、同時に出さない（confirmGroup）。
   const [confirmGroup] = useState(() => new ConfirmGroup())
   const ask = useAskAgain<RecentWorkspace>(confirmGroup, mainRef, inputRef)
   const takeTicket = usePlaceTicket()
   const beginAway = useAwayOperation()
+  // この画面で最後に送った「作る」（名前を打ち直したら、その知らせを消す）。
+  const lastOpRef = useRef<AwayOperation | null>(null)
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     if (isSending(user.id, SENDING)) {
@@ -50,7 +52,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     // 前の名前についての確かめ・知らせは、もう当てはまらない。空白を足しただけでも閉じる（押せば、また聞く）。
     // 作れなかった文は、どの名前かを言っているので残す（消えるのは「閉じる」など。T2）。名前の決まりの断りだけは、打ち直したら消す（Q-1062）。
     ask.close(false)
-    ask.clearResult()
+    lastOpRef.current?.untell()
     refusals.typed('name')
     writeDraft(user.id, event.target.value)
   }
@@ -92,6 +94,7 @@ export function NewWorkspacePage({ user }: { user: User }) {
     // 失敗の文の頭（押した時の名前。操作の表）。
     const lead = `『${name}』を作れませんでした。`
     const awayOp = beginAway(`create-workspace:${keyName}`)
+    lastOpRef.current = awayOp
     try {
       const result = await createWorkspace(name, clientKey, afterId)
       if (result.ok) {
@@ -130,10 +133,8 @@ export function NewWorkspacePage({ user }: { user: User }) {
         // 入っているワークスペースの一覧を読み直して、前に作ったものを出す（今の外側がどれでも、それが読む）。
         announceWorkspacesChanged(user.id)
         if (stillHere()) {
-          ask.refused(
-            existing,
-            more,
-            `『${existing.name}』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「作る」を押してください。`,
+          ask.refused(existing, more, () =>
+            awayOp.tell(`『${existing.name}』は、少し前に作っています。新しくは作っていません。もう 1 つ作るときは、もう一度「作る」を押してください。`),
           )
         } else {
           // 失敗ではないので、赤くない枠に出す（Q-601 と同じ）。あとで作れたら消える。
@@ -176,11 +177,6 @@ export function NewWorkspacePage({ user }: { user: User }) {
     <main className="auth-page">
       <h1>RaiseChat</h1>
       <h2>ワークスペースを作る</h2>
-
-      {/* 確かめを出せないときの、断りの文。入れ物は、いつも画面に置いておく（読み上げる道具が、入れた文を読むように）。 */}
-      <p role="status" className="sub status-line">
-        {ask.notice}
-      </p>
 
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">

@@ -150,7 +150,7 @@ export const inPlaceText = (frameText: string) =>
 // 失敗を、窓の下の置き場に出す操作（窓が開いている間だけ。L-203 の K25）。ほかは、いつも上の枠だけ（K24・Q-1036）。
 export const IN_DIALOG = ['メッセージの削除', 'チャンネルに招待', 'DM を始める']
 // 画面の中の赤い文を、今までどおり自分の文で出す操作（失敗の置き場は、枠だけが使う。同じ表の決 13）。
-export const OWN_TEXT = ['メッセージの編集', 'プロフィールの保存']
+export const OWN_TEXT = ['メッセージの編集']
 export const LEAVE_8 = 'POST /api/workspaces/3/conversations/8/leave'
 export async function fillLogin(s: S, id = 'taro'): Promise<void> {
   await s.user.type(await screen.findByLabelText('ユーザー ID'), id)

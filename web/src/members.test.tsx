@@ -409,7 +409,8 @@ describe('S-07 メンバー：退出させる（F-32・場面 2〜6・12）', ()
 
     expect(await screen.findByText(`『開発チーム』から 鈴木 次郎（@jiro）さん を退出させられませんでした。${NOT_MEMBER}`)).toBeInTheDocument()
     await waitFor(() => expect(server.count(MEMBERS)).toBe(before + 1))
-    await waitFor(() => expectLocked(memberRow(jiro.display_name), '退出させました'))
+    // 退出させたのは自分ではないので、「退出させました」とは書かない（Q-1095）。
+    await waitFor(() => expectLocked(memberRow(jiro.display_name), 'もういません'))
     expect(screen.getByText(/（\s*2 人\s*）/)).toBeInTheDocument()
   })
 

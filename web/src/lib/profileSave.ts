@@ -65,6 +65,9 @@ type Item = {
   locked: boolean
   // タブに覚えられたか。
   written: boolean
+  // このページの上の枠に「まだ確かめられません」を出したか（none：まだ／shown：出している／closed：人が閉じた）。覚えには書かない。
+  wait: 'none' | 'shown' | 'closed'
+  waitSeq: number
   // 押した時刻（performance.now。PC の時計が動いても、くるわない）。
   startedAt: number
   onSaved: ((p: Profile) => void) | null
@@ -99,6 +102,7 @@ const KEY = 'raisechat:profile-save:'
 const SAVED_NOTICE = 'プロフィールは保存されていました。'
 const UNKNOWN_NOTICE = 'プロフィールを保存できたか分かりません。今の内容を確かめてください。'
 const FAILED_HEAD = 'プロフィールを保存できませんでした。'
+const WAIT_NOTICE = 'プロフィールを保存できたか、まだ確かめられません。通信がつながったら確かめます。'
 const ELSEWHERE_NOTICE = 'プロフィールの保存の結果は、もう 1 つのタブに出ます。'
 
 const newId = (): string =>
@@ -151,7 +155,7 @@ class ProfileSaveStore {
       id: newId(), userId, version, sent, onSaved,
       logouts: logoutCount(userId), generation: generation(userId),
       phase: 'saving', cause: 'network', outcome: null, answer: null, reason: '',
-      away: false, told: false, framed: false, applied: false, restored: false, held: true, locked: false, written: true,
+      away: false, told: false, framed: false, applied: false, restored: false, held: true, locked: false, written: true, wait: 'none', waitSeq: 0,
       startedAt: performance.now(),
     }
     this.item = item
@@ -166,7 +170,9 @@ class ProfileSaveStore {
   // S-08 の値が読めた：「まだ確かめられません」が見える。返すのは、消えた時に呼ぶ関数。
   ready(): () => void {
     this.readied += 1
-    this.noteTold()
+    if (this.noteTold()) {
+      this.changed()
+    }
     return () => void (this.readied -= 1)
   }
 
@@ -178,6 +184,7 @@ class ProfileSaveStore {
       this.screens -= 1
       if (this.item !== null) {
         this.settleAway(this.item)
+        this.changed()
       }
     }
   }
@@ -225,7 +232,10 @@ class ProfileSaveStore {
   // ---- 上の枠から ----
   closeNotice(): void {
     this.elsewhere = null
-    if (this.item !== null && this.item.phase === 'done' && this.item.held) {
+    if (this.item !== null && this.shownNotice?.head === WAIT_NOTICE) {
+      // 待つ文だけを消す。確かめは続け、答えが出たら、また知らせる（表⑮）。
+      this.item.wait = 'closed'
+    } else if (this.item !== null && this.item.phase === 'done' && this.item.held) {
       this.forget()
     }
     this.changed()
@@ -412,6 +422,7 @@ class ProfileSaveStore {
     }
     if (item.phase !== 'settling') {
       item.phase = 'asking'
+      this.noteTold()
       this.changed()
     }
     if (item.answer !== null) {
@@ -497,11 +508,19 @@ class ProfileSaveStore {
     this.changed()
   }
 
-  // 「まだ確かめられません」を見せたあとで、離れた所で「入っていない」と分かった：もう知らせてあるので、何も出さずに消す（G7 ②）。
-  // その文を出している S-08 がある時は、その文を替えるために残す（①）。
+  // 「まだ確かめられません」を見せたあとで、離れた所で「入っていない」と分かった（G7 ②）。
+  //   - このページの枠にその文を出した：ふつうの失敗として枠に出す（出ている文が替わる・閉じていたら出直す）。「見せた」の印を消し、③と同じにする。
+  //   - 見せたのは読み込み直す前（枠の文は、もうない）：もう知らせてあるので、何も出さずに消す（Q-999）。
+  // S-08 がある時は、その画面が結果を受け取るまで残す（①）。
   private settleAway(item: Item): void {
-    if (item.away && replacesWait(item) && this.screens === 0) {
+    if (!item.away || !replacesWait(item) || this.screens > 0) {
+      return
+    }
+    if (item.wait === 'none') {
       this.forget()
+    } else {
+      item.told = false
+      this.write(item)
     }
   }
 
@@ -522,13 +541,24 @@ class ProfileSaveStore {
     }
   }
 
-  // 「まだ確かめられません」が、いま画面に出たか。
-  private noteTold(): void {
+  // S-08 が読めていて、聞けずに待っている：「まだ確かめられません」を上の枠に出す。画面を移っても、答えが出るまで残す。
+  // 返すのは、いま出し始めたか。
+  private noteTold(): boolean {
     const item = this.item
-    if (item !== null && !item.told && item.phase === 'waiting' && this.readied > 0) {
+    if (item === null || this.readied === 0 || stageOf(item) !== 'checking') {
+      return false
+    }
+    if (!item.told) {
       item.told = true
       this.write(item)
     }
+    if (item.wait !== 'none') {
+      return false
+    }
+    item.wait = 'shown'
+    this.seq += 1
+    item.waitSeq = this.seq
+    return true
   }
 
   // 1 件を、覚えと鍵ごと消す。
@@ -574,7 +604,7 @@ class ProfileSaveStore {
       id: kept.id, userId, version: kept.version, sent: kept.sent, onSaved: null,
       logouts: logoutCount(userId), generation: generation(userId),
       phase: outcome === null || answer !== null ? 'waiting' : 'done', cause: kept.cause, outcome: answer === null ? outcome : null, answer, reason: kept.outcome?.reason ?? '',
-      away: true, told: kept.told, framed: false, applied: kept.applied, restored: true, held: false, locked: false, written: true,
+      away: true, told: kept.told, framed: false, applied: kept.applied, restored: true, held: false, locked: false, written: true, wait: 'none', waitSeq: 0,
       startedAt: performance.now(),
     }
     this.item = item
@@ -691,18 +721,15 @@ class ProfileSaveStore {
         : null
     }
     const item = this.item
-    if (item === null || item.outcome === null || !item.away || !item.held || this.user !== item.userId) {
+    if (item === null || this.user !== item.userId) {
       return null
     }
-    // 出たあとは、ログアウトの返事を待つ間も消さない。まだなら、返事が出てから出す。
-    if (this.person(item) !== 'go' && !item.framed) {
-      return null
+    // 結果をまだ枠に出せない間は、出ている「まだ確かめられません」をそのまま残す：結果がない・送った画面や S-08 が受け取る
+    // （受け取ったら take で 1 件ごと消え、画面が同じ鍵で結果を出す）・ログアウトの返事待ち（結果が出たあとなら消さない）・鍵待ち。
+    if (item.outcome === null || !item.away || !item.held || replacesWait(item) || (this.person(item) !== 'go' && !item.framed)) {
+      return item.wait === 'shown' ? { id: 'info profile-save', seq: item.waitSeq, head: WAIT_NOTICE, reason: '', info: true } : null
     }
     const { kind } = item.outcome
-    if (replacesWait(item)) {
-      // 「まだ確かめられません」が出ている S-08 が、自分の文を替える。
-      return null
-    }
     if (!item.framed) {
       item.framed = true
       this.seq += 1
@@ -717,7 +744,7 @@ class ProfileSaveStore {
   }
 }
 
-// 「まだ確かめられません」を見せたあとで「入っていない」と分かった：その文を答えに替えるだけで、上の枠には出さない（G7）。
+// 「まだ確かめられません」を見せたあとで「入っていない」と分かった：S-08 があれば、その画面が答えを出す（G7 ①）。なければ settleAway が決める。
 function replacesWait(item: Item): boolean {
   // ほかのページがもう欄に当てた結果（applied）は、S-08 には渡さない（view.sent が空）。だから、上の枠に出す（E30）。
   return item.told && !item.applied && item.outcome?.kind === 'notSaved'

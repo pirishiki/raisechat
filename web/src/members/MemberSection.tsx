@@ -67,8 +67,6 @@ export function MemberSection({
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   // 最後に開いた確かめの種類（閉じたあとに、どちらのボタンへフォーカスを戻すかに使う）。
   const lastKindRef = useRef<Confirm['kind']>('kick')
-  // 譲ろうとした人。その人がいなくなっていても「退出させました」とは出さない（退出させたのではないため）。
-  const [transferIds, setTransferIds] = useState<readonly number[]>([])
   // 返事を待っている行の番号（表示用と、2 回押しを止める用。待っている間は、ほかの行の操作もしない）。
   const [busyId, setBusyId] = useState<number | null>(null)
   const busyRef = useRef<number | null>(null)
@@ -220,7 +218,6 @@ export function MemberSection({
     setBusyId(member.id)
     // 押した時から、行を同じ場所に残す（返事より先に、読み直しで一覧から消えることがある。Q-1075）。
     keep.press(member.id)
-    setTransferIds((prev) => (kind === 'transfer' ? [...prev, member.id] : prev.filter((id) => id !== member.id)))
     setNotice('')
     const stillHere = takeTicket()
     const away = () => !aliveRef.current || !stillHere()
@@ -322,7 +319,8 @@ export function MemberSection({
               // ほかの行の返事を待っている（この行のボタンは、押しても何も起きない。理由を結び付ける）。
               const othersBusy = busyId !== null && busyId !== m.id
               const locked = keep.shapeOf(m.id) === 'locked'
-              const kicked = locked && !transferIds.includes(m.id)
+              // 自分が退出させた時だけ「退出させました」。ほかは、譲ろうとした時もふくめて、今の様子を書く（Q-1095）。
+              const kickLabel = !locked ? '退出させる' : keep.doneByMe(m.id) ? '退出させました' : 'もういません'
               return (
                 <li key={m.id} className="invite-row" data-member-id={m.id}>
                   <div className="channel-main">
@@ -399,7 +397,7 @@ export function MemberSection({
                           }
                         }}
                       >
-                        <SteadyText now={kicked ? '退出させました' : '退出させる'} all={['退出させる', '退出させました']} />
+                        <SteadyText now={kickLabel} all={['退出させる', '退出させました', 'もういません']} />
                       </button>
                     </div>
                     )}

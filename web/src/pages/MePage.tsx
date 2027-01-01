@@ -176,7 +176,13 @@ function LeaveList({ userId }: { userId: number }) {
         (err.code === 'owner_cannot_leave' || err.code === 'kicked' || err.code === 'not_found')
       ) {
         // 古い一覧だった（ほかのタブでオーナーを譲られた・キックされた）。一覧を読み直して、今の様子に合わせる。
-        refresh()
+        const loadId = refresh()
+        if (err.code === 'kicked') {
+          // ほかの人に外されていた：行は「外されました」の押せない形（Q-1095）。番号は、できた時（上）と同じ数え方。
+          awayOp.fail(lead, err)
+          keep.settle(workspace.id, 'gone', loadId - 1)
+          return
+        }
       }
       awayOp.fail(lead, err)
       keep.settle(workspace.id, 'failed', 0)
@@ -233,6 +239,9 @@ function LeaveList({ userId }: { userId: number }) {
             const busy = busyId === w.id
             const othersBusy = busyId !== null && busyId !== w.id
             const locked = keep.shapeOf(w.id) === 'locked'
+            // 自分がやめた時だけ「やめました」（Q-1095）。外されたとサーバーが答えた時は「外されました」。
+            // 失敗したあとで一覧から消えた時は、外されたのか、返事だけ届かずやめられていたのかが分からないので、今の様子だけを書く。
+            const leaveLabel = !locked ? 'やめる' : keep.doneByMe(w.id) ? 'やめました' : keep.isGone(w.id) ? '外されました' : '入っていません'
             return (
               <li key={w.id} className="invite-row" data-workspace-id={w.id}>
                 <div className="channel-main">
@@ -285,7 +294,7 @@ function LeaveList({ userId }: { userId: number }) {
                         }
                       }}
                     >
-                      <SteadyText now={locked ? 'やめました' : 'やめる'} all={['やめる', 'やめました']} />
+                      <SteadyText now={leaveLabel} all={['やめる', 'やめました', '外されました', '入っていません']} />
                     </button>
                   </div>
                   )}

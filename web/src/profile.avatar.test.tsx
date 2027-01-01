@@ -9,7 +9,7 @@ import { passTime, pressOn, stoppedPresses, unwatchPresses, watchPresses } from 
 import { AVATAR_RESPONSE_WAIT_MS, AVATAR_UPLOAD_STALL_MS } from './api/profiles.ts'
 import {
   MB5,
-  T,
+  T, AV,
   chooseFile,
   circleColor,
   imageFile,
@@ -68,7 +68,7 @@ async function openMe(opts: Parameters<typeof makeProfileWorld>[0] = {}) {
 }
 
 const withAvatar = (over = {}) => profile(1, 'taro', '山田 太郎', { avatar_url: '/api/users/1/avatar?v=1', ...over })
-const redText = (text: string) => within(section()).getByText(text)
+const redText = (text: string) => screen.getByText(AV(text))
 const retryButton = () => within(section()).queryByRole('button', { name: 'もう一度' })
 
 // ======================================================================
@@ -177,7 +177,7 @@ describe('アバターを選ぶ（F-03「アバターを選ぶ」・S-08）', ()
     const id = s.finishUpload(x)
     await within(section()).findByText(T.PICKED)
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ avatar: { upload_id: id } }])
     const { path, params } = srcInfo(sampleImg() as HTMLImageElement)
     expect(path).toBe('/api/users/1/avatar')
@@ -192,7 +192,7 @@ describe('アバターを選ぶ（F-03「アバターを選ぶ」・S-08）', ()
     const id = s.finishUpload(await pick(s))
     await replaceName(user, '新しい名前')
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ display_name: '新しい名前', avatar: { upload_id: id } }])
   })
 })
@@ -208,7 +208,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     await replaceName(user, '新しい名前')
     const x = await pick(s)
     x.networkError()
-    expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UP_NETWORK))).toBeInTheDocument()
     expect(retryButton()).toBeInTheDocument()
     expect(nameBox()).toHaveValue('新しい名前')
     expect(within(section()).queryByText(T.UPLOADING)).not.toBeInTheDocument()
@@ -220,7 +220,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     const s = await openMe()
     const x = await pick(s)
     x.respond(status, 'HTML のつもり')
-    expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UP_NETWORK))).toBeInTheDocument()
     expect(retryButton()).toBeInTheDocument()
     expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
   })
@@ -229,7 +229,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     const s = await openMe()
     const x = await pick(s)
     s.failUpload(x, 500, 'internal', 'サーバーでエラーが起きました。')
-    expect(await within(section()).findByText(T.UP_SERVER)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UP_SERVER))).toBeInTheDocument()
     expect(retryButton()).toBeInTheDocument()
   })
 
@@ -245,14 +245,14 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
       await vi.advanceTimersByTimeAsync(clock.left(AVATAR_UPLOAD_STALL_MS) - 1)
     })
     // 30 秒の 1ms 前は、まだ失敗にしない（30 秒より早く切れる作りを見逃さない）。
-    expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UP_NETWORK))).not.toBeInTheDocument()
     expect(x!.aborted).toBe(false)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     // 30 秒ちょうどで、届かなかったものとする（時計を戻す前に見る）。
     expect(x!.aborted).toBe(true)
-    expect(within(section()).getByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(screen.getByText(AV(T.UP_NETWORK))).toBeInTheDocument()
     clock.resume()
     expect(retryButton()).toBeInTheDocument()
   })
@@ -274,7 +274,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     await act(async () => {
       await vi.advanceTimersByTimeAsync(AVATAR_UPLOAD_STALL_MS - 1)
     })
-    expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UP_NETWORK))).not.toBeInTheDocument()
     expect(within(section()).getByText(T.UPLOADING)).toBeInTheDocument()
     expect(x!.aborted).toBe(false)
     // 30 秒ちょうどで、届かなかったものとする。
@@ -302,7 +302,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     await act(async () => {
       await vi.advanceTimersByTimeAsync(AVATAR_RESPONSE_WAIT_MS - 1)
     })
-    expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UP_NETWORK))).not.toBeInTheDocument()
     expect(x!.aborted).toBe(false)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
@@ -310,7 +310,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     // xhr はやめる（サーバーは呼び出しが切られたのを見て、新しい画像を使わない。機能定義書の F-03「保存していないアバター」）。
     expect(x!.aborted).toBe(true)
     clock.resume()
-    expect(await within(section()).findByText(T.UP_NETWORK)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UP_NETWORK))).toBeInTheDocument()
     expect(retryButton()).toBeInTheDocument()
   })
 
@@ -320,14 +320,14 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     const f = imageFile('face.png', 'image/png')
     const x = await pick(s, f)
     x.networkError()
-    await within(section()).findByText(T.UP_NETWORK)
+    await screen.findByText(AV(T.UP_NETWORK))
     await user.click(retryButton() as HTMLElement)
     await waitFor(() => expect(s.xhrs()).toHaveLength(2))
     const y = s.xhrs()[1] as FakeXHR
     expect(y.file).toBe(f)
     s.finishUpload(y)
     expect(await within(section()).findByText(T.PICKED)).toBeInTheDocument()
-    expect(within(section()).queryByText(T.UP_NETWORK)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UP_NETWORK))).not.toBeInTheDocument()
     expect(retryButton()).not.toBeInTheDocument()
   })
 
@@ -335,12 +335,12 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     ['種類（415）', 415, 'avatar_unsupported', T.UNSUPPORTED],
     ['大きさ（413）', 413, 'avatar_too_large', T.TOO_LARGE],
     ['全体の画素数（422。Q-190 のあとの決まり）', 422, 'avatar_too_many_pixels', T.TOO_MANY_PIXELS],
-  ])('[A08] サーバーの断り：%s は、見本の下に赤い文。もう一度送っても通らないので「もう一度」は出さない。前の見本のまま', async (_label, status, code, text) => {
+  ])('[A08] サーバーの断り：%s は、上の枠に赤い文。もう一度送っても通らないので「もう一度」は出さない。前の見本のまま', async (_label, status, code, text) => {
     const s = await openMe({ me: withAvatar() })
     const before = sampleImg()?.getAttribute('src')
     const x = await pick(s)
     s.failUpload(x, status, code, text)
-    expect(await within(section()).findByText(text)).toBeInTheDocument()
+    expect(await screen.findByText(AV(text))).toBeInTheDocument()
     expect(retryButton()).not.toBeInTheDocument()
     expect(sampleImg()?.getAttribute('src')).toBe(before)
     expect(pickButton()).toHaveAccessibleName('画像を選ぶ')
@@ -351,7 +351,7 @@ describe('アップロードの失敗（F-03「アップロードの失敗」）
     const s = await openMe()
     const x = await pick(s, imageFile('huge.png', 'image/png', 4 * 1024 * 1024))
     expect(x.sent).toBe(true)
-    expect(within(section()).queryByText(T.TOO_MANY_PIXELS)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.TOO_MANY_PIXELS))).not.toBeInTheDocument()
   })
 })
 
@@ -366,7 +366,7 @@ describe('画面が先に断る（F-03「大きさと種類の名前は、画面
     act(() => {
       chooseFile(imageFile(name, type))
     })
-    expect(await within(section()).findByText(T.UNSUPPORTED)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UNSUPPORTED))).toBeInTheDocument()
     await settle()
     expect(s.xhrs()).toHaveLength(0)
     expect(retryButton()).not.toBeInTheDocument()
@@ -385,7 +385,7 @@ describe('画面が先に断る（F-03「大きさと種類の名前は、画面
     const s = await openMe()
     const x = await pick(s, imageFile('a.png', 'image/png', MB5))
     expect(x.sent).toBe(true)
-    expect(within(section()).queryByText(T.TOO_LARGE)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.TOO_LARGE))).not.toBeInTheDocument()
   })
 
   it('[A09d] 5MB より 1 バイトでも大きければ、送らずに「画像が大きすぎます（5MB まで）。」。「もう一度」は出さない', async () => {
@@ -393,7 +393,7 @@ describe('画面が先に断る（F-03「大きさと種類の名前は、画面
     act(() => {
       chooseFile(imageFile('a.png', 'image/png', MB5 + 1))
     })
-    expect(await within(section()).findByText(T.TOO_LARGE)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.TOO_LARGE))).toBeInTheDocument()
     await settle()
     expect(s.xhrs()).toHaveLength(0)
     expect(retryButton()).not.toBeInTheDocument()
@@ -404,9 +404,9 @@ describe('画面が先に断る（F-03「大きさと種類の名前は、画面
     act(() => {
       chooseFile(imageFile('a.gif', 'image/gif'))
     })
-    await within(section()).findByText(T.UNSUPPORTED)
+    await screen.findByText(AV(T.UNSUPPORTED))
     await pick(s, imageFile('a.png', 'image/png'))
-    expect(within(section()).queryByText(T.UNSUPPORTED)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UNSUPPORTED))).not.toBeInTheDocument()
   })
 })
 
@@ -425,7 +425,7 @@ describe('アバターを外す（F-03「アバターを外す」）', () => {
     expect(removeImageButton()).not.toBeInTheDocument()
     expect(isInert(saveButton())).toBe(false)
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ avatar: { remove: true } }])
     expect(sampleImg()).toBeNull()
     expect(s.profileOf(1).avatar_url).toBeNull()
@@ -458,7 +458,7 @@ describe('アバターを外す（F-03「アバターを外す」）', () => {
     expect(sampleImg()).toBeNull()
     expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ avatar: { remove: true } }])
   })
 
@@ -521,7 +521,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     await settle()
     expect(s.uploadDeletes).toEqual([])
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ avatar: { upload_id: id } }])
   })
 
@@ -531,7 +531,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     s.finishUpload(await pick(s))
     await within(section()).findByText(T.PICKED)
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     await user.click(screen.getByRole('link', { name: '戻る' }))
     await waitFor(() => expect(currentLocation()).toBe('/w/3/c/7'))
     expect(s.uploadDeletes).toEqual([])
@@ -554,7 +554,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     expect(x.aborted).toBe(true)
   })
 
-  it('[A15] 使えなくなったアップロードで保存した（409 avatar_upload_unavailable）：「選んだ画像が使えなくなりました。もう一度選んでください。」を見本の下に出し、見本を保存前のアバターに戻す。ほかの欄は変わらず、入力も残る', async () => {
+  it('[A15] 使えなくなったアップロードで保存した（409 avatar_upload_unavailable）：「選んだ画像が使えなくなりました。もう一度選んでください。」を上の枠に出し、見本を保存前のアバターに戻す。ほかの欄は変わらず、入力も残る', async () => {
     const user = userEvent.setup()
     const s = await openMe({ me: withAvatar() })
     const before = sampleImg()?.getAttribute('src')
@@ -563,7 +563,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     await replaceName(user, '新しい名前')
     s.expireUpload(id)
     await user.click(saveButton())
-    expect(await within(section()).findByText(T.UNAVAILABLE)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UNAVAILABLE))).toBeInTheDocument()
     expect(sampleImg()?.getAttribute('src')).toBe(before)
     // 断られた欄（アバター）へフォーカス：「画像を選ぶ」（S-08）。
     await waitFor(() => expect(within(section()).getByRole('button', { name: '画像を選ぶ' })).toHaveFocus())
@@ -571,10 +571,8 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     expect(s.saves).toHaveLength(0)
     expect(s.profileOf(1).display_name).toBe('山田 太郎')
     expect(within(section()).queryByText(T.PICKED)).not.toBeInTheDocument()
-    // 見本の下に出す（画像の見本より後ろ・表示名の欄より前）。
-    const msg = redText(T.UNAVAILABLE)
-    expect((sampleImg() as HTMLImageElement).compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(nameBox().compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    // 画面の中には足さない（下の欄が動かない）。
+    expect(section().contains(redText(T.UNAVAILABLE))).toBe(false)
   })
 
   it('[A15b] 断られたあと、もう一度選んで保存すれば通る（表示名の変更も、そのときに一緒に送る）', async () => {
@@ -585,12 +583,12 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     await replaceName(user, '新しい名前')
     s.expireUpload(id)
     await user.click(saveButton())
-    await within(section()).findByText(T.UNAVAILABLE)
+    await screen.findByText(AV(T.UNAVAILABLE))
     const id2 = s.finishUpload(await pick(s))
     await within(section()).findByText(T.PICKED)
-    expect(within(section()).queryByText(T.UNAVAILABLE)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UNAVAILABLE))).not.toBeInTheDocument()
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toEqual([{ display_name: '新しい名前', avatar: { upload_id: id2 } }])
   })
 
@@ -612,9 +610,9 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     const user = userEvent.setup()
     const { s, first } = await pickInTwoTabs()
     await user.click(saveButton())
-    expect(await within(section()).findByText(T.SAVED)).toBeInTheDocument()
+    expect(await screen.findByText(T.SAVED)).toBeInTheDocument()
     expect(s.savedUploadId).toBe(first)
-    expect(within(section()).queryByText(T.UNAVAILABLE)).not.toBeInTheDocument()
+    expect(screen.queryByText(AV(T.UNAVAILABLE))).not.toBeInTheDocument()
   })
 
   it('[A16c] あとのタブの画像が保存されたあと、先のタブで保存すると「使えなくなりました」（黙って別の画像にならない）', async () => {
@@ -623,7 +621,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     const saved = await fetch('/api/me/profile', { method: 'POST', body: JSON.stringify({ base_version: s.profileOf(1).version, avatar: { upload_id: second } }) })
     expect(saved.status).toBe(200)
     await user.click(saveButton())
-    expect(await within(section()).findByText(T.UNAVAILABLE)).toBeInTheDocument()
+    expect(await screen.findByText(AV(T.UNAVAILABLE))).toBeInTheDocument()
     expect(s.savedUploadId).toBe(second)
   })
 
@@ -634,7 +632,7 @@ describe('保存しないで画面を離れる・使えなくなったアップ�
     await within(section()).findByText(T.PICKED)
     await user.click(saveButton())
     fireEvent.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     expect(s.saves).toHaveLength(1)
   })
 })
@@ -699,7 +697,7 @@ describe('頭文字の丸（F-03「頭文字の丸」・Q-203・「2. 見た目�
     const before = circleColor(sample('山田 太郎'))
     await replaceName(user, 'Zeta')
     await user.click(saveButton())
-    await within(section()).findByText(T.SAVED)
+    await screen.findByText(T.SAVED)
     const after = sample('Zeta')
     expect(circleColor(after)).toBe(before)
     expect(after).toHaveTextContent('Z')

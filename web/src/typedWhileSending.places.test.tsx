@@ -106,14 +106,17 @@ describe.each([
     if (p === 'P4') expect(document.activeElement).toBe(screen.getByRole('button', { name: '参加する' }))
   })
 
-  it(`「本文をコピー」の結果の文は、次に押すまで残る。「入力欄に戻す」は出ない /E10/${p} /E9/${p}`, async () => {
+  it(`「本文をコピー」の札は、ほかを押しても残り、少しで消える。「入力欄に戻す」は出ない /E10/${p} /E9/${p}`, async () => {
     await inPlace('O5')
     expect(thinButtons()).toEqual([COPY, CANCEL])
     await press(COPY)
     const line = () => screen.queryByText(/^本文をコピーし/)
+    await later(200)
+    expect(line()).not.toBeNull()
+    await click(document.body)
     expect(line()).not.toBeNull()
     await later(5_000)
-    expect(line()).not.toBeNull()
+    expect(line()).toBeNull()
   })
 
   it(`移って戻る・読み込み直しても、同じ形 /E11/${p} /E12/${p} /E19/${p}`, async () => {
@@ -389,6 +392,7 @@ describe('会話が見つからない・チャンネルが削除された（一�
     const { x } = await missing('O4b')
     expect(thinButtons()).toEqual([RESEND, COPY, CANCEL])
     await press(COPY)
+    await later(200)
     expect(screen.queryByText(/^本文をコピーし/)).not.toBeNull()
     x.failOnce(POST, offline)
     await press(RESEND)

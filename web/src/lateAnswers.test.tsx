@@ -1225,7 +1225,7 @@ describe('行ごとの場面', () => {
     await s.user.click(thinRow(place).getByRole('button', { name: COPY }))
     await settle(100)
     expect(copied).toEqual([body])
-    expect(thinRow(place).getByRole('status')).toHaveTextContent('本文をコピーしました。')
+    expect(document.querySelector('.copy-note')).toHaveTextContent('本文をコピーしました。')
   })
 
   it('送っている間・ログイン切れで残った薄い文には、「本文をコピー」を出さない：/O48', async () => {

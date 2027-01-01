@@ -7,7 +7,6 @@ import {
 import { loadFailureMessage } from './lib/messages.ts'
 import { json, pending, returnToTab } from './test/helpers.tsx'
 import { connect, openDmDialog, push, pushTo, setupMobileSuite, settleFor } from './test/mobileWorld.tsx'
-import { chooseFile, imageFile } from './test/profileWorld.tsx'
 
 // 頼んだことの失敗の赤い文（L-191）の、組み合わせのテスト。表は docs/matrix-failure-list.md の段 3。
 // 名前の終わりの /L1/H1 が表 2（場所 × なくなり方）、/O1/R1 が表 3（2 つの相手 × 届き方）のマス。1 マス 1 本。
@@ -100,30 +99,15 @@ async function logoutSpot(): Promise<Spot> {
   s.on('POST /api/logout', () => failWith(REASON_A))
   return { s, place: '', text: `ログアウトできませんでした。${REASON_A}`, fail: async () => { await s.user.click(await screen.findByRole('button', { name: 'ログアウト' })) } }
 }
-// プロフィール画像の断り（送る前に、画面が断る）。
-async function avatarSpot(): Promise<Spot> {
-  const s = open('/me', { handlers: { 'GET /api/me/profile': () => json(200, { id: 1, login_id: 'taro', display_name: '山田 太郎', avatar_url: null, status_emoji: '', status_text: '', version: 1 }) } })
-  connect()
-  const reason = '画像が大きすぎます（5MB まで）。'
-  return {
-    s, place: 'プロフィール画像：', text: reason,
-    fail: async () => {
-      await screen.findByRole('button', { name: '画像を選ぶ' })
-      act(() => chooseFile(imageFile('big.png', 'image/png', 6 * 1024 * 1024)))
-      await screen.findByText(reason)
-    },
-  }
-}
-
 type Row = [id: string, name: string, make: () => Promise<Spot>, how: Partial<Record<'H1' | 'H2' | 'H3' | 'H4', [How, (typeof STAYS)?, (() => Promise<Spot>)?]>>]
-const HOW_NAME = { H1: '人が離れる', H2: '列が隠れる', H3: 'アプリが画面・窓を替える', H4: '相手の行だけが消える' }
+const HOW_NAME = { H1: '人が離れる', H2: '列が隠れる', H3: 'アプリが画面・窓を替える', H4: '相手の行だけが押せない形になる・消える' }
 const PLACES: Row[] = [
   ['L1', 'チャンネルの削除', op('チャンネルの削除', '『開発チーム』の ', '#random を削除できませんでした。'), {
     H1: [away()], H3: [lose],
     H4: [async ({ s }) => {
       s.mw.w.channels = s.mw.w.channels.filter((c) => c.id !== 8)
       act(() => push({ type: 'channels', workspace_id: 3 }))
-      await waitFor(() => expect(document.querySelector('li[data-channel-id="8"]')).toBeNull())
+      await waitFor(() => expect(document.querySelector('li[data-channel-id="8"]')).toHaveTextContent('削除済み'))
     }, STAYS],
   }],
   ['L2', 'リンクを無効に', op('招待リンクを無効にする', '『開発チーム』の', '招待リンク（…bCdE）を無効にできませんでした。'), {
@@ -131,7 +115,7 @@ const PLACES: Row[] = [
     H4: [async ({ s }) => {
       s.on('GET /api/workspaces/3/invites', () => json(200, { invites: [] }))
       await returnToTab()
-      await waitFor(() => expect(document.querySelector('li[data-invite-id]')).toBeNull())
+      await waitFor(() => expect(document.querySelector('li[data-invite-id]')).toHaveTextContent('無効です'))
     }, STAYS],
   }],
   ['L3', '退出させる', op('退出させる', '『開発チーム』から ', '鈴木 次郎（@jiro）さん を退出させられませんでした。'), {
@@ -139,7 +123,7 @@ const PLACES: Row[] = [
     H4: [async ({ s }) => {
       s.on('GET /api/workspaces/3/members', () => json(200, { members: memberList.filter((m) => m.id !== 2) }))
       act(() => push({ type: 'members', workspace_id: 3 }))
-      await waitFor(() => expect(document.querySelector('li[data-member-id="2"]')).toBeNull())
+      await waitFor(() => expect(document.querySelector('li[data-member-id="2"]')).toHaveTextContent('もういません'))
     }, STAYS],
   }],
   ['L4', 'ワークスペースをやめる', op('ワークスペースをやめる', '', '『デザイン』をやめられませんでした。'), {
@@ -148,7 +132,7 @@ const PLACES: Row[] = [
       s.mw.w.workspaces.splice(0, 9, { id: 3, name: '開発チーム', is_owner: false })
       act(() => push({ type: 'members', workspace_id: 4 }))
       await returnToTab()
-      await waitFor(() => expect(document.querySelector('li[data-workspace-id="4"]')).toBeNull())
+      await waitFor(() => expect(document.querySelector('li[data-workspace-id="4"]')).toHaveTextContent('入っていません'))
     }, STAYS],
   }],
   ['L5', '招待の窓', op('チャンネルに招待', '#secret に ', '佐藤 三郎（@saburo）さん を招待できませんでした。'), {
@@ -178,7 +162,7 @@ const PLACES: Row[] = [
     H4: [async ({ s }) => {
       s.on('GET /api/workspaces/3/people', () => json(200, { people: [person(2, 'jiro', '鈴木 次郎')] }))
       act(() => push({ type: 'members', workspace_id: 3 }))
-      await waitFor(() => expect(within(screen.getByRole('dialog')).queryByRole('button', { name: /佐藤 三郎/ })).toBeNull())
+      await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('button', { name: /佐藤 三郎/ })).toHaveTextContent('DM できません'))
     }, STAYS],
   }],
   ['L8', '抜ける', op('チャンネルから抜ける', '', '#random から抜けられませんでした。'), {
@@ -590,14 +574,12 @@ const found = (el: Element | null | undefined): HTMLElement => {
   return el
 }
 const byId = (id: string) => () => found(document.getElementById(id))
-const button = (name: string) => () => screen.getByRole('button', { name })
 // id は「ファイル:match の書き方」。下の機械の検査が、ソースの <FailureList・<FailureTray と突き合わせる。
 type CloseRow = [site: string, name: string, make: () => Promise<Spot>, to: () => HTMLElement, toName: string]
 const CLOSES: CloseRow[] = [
   ['channels/MembersDialog.tsx:{`invite-channel:${conversationId}:`}', 'チャンネルに招待', op('チャンネルに招待', '', ''), byId('members-dialog-heading'), '窓の見出し'],
   ['dms/StartDmDialog.tsx:{`start-dm:${workspaceId}:`}', 'DM の窓', op('DM を始める', '', ''), byId('start-dm-heading'), '窓の見出し'],
   ['messages/MessagePane.tsx:{`delete:${conversationId}:${deleteTarget}`}', 'メッセージの削除', op('メッセージの削除', '', ''), () => within(screen.getByRole('alertdialog')).getByRole('button', { name: '削除する' }), '窓の「削除する」'],
-  ['pages/ProfileSection.tsx:{AVATAR_FAILURE_KEYS}', 'プロフィール画像', avatarSpot, button('画像を選ぶ'), '「画像を選ぶ」'],
 ]
 
 describe('「閉じる」のあとのフォーカスは、決まりの行き先（body に落ちない）', () => {

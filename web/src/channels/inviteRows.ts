@@ -50,7 +50,7 @@ export function inviteReducer(state: InviteState, event: InviteEvent): InviteSta
   }
 }
 
-export const INVITE_TEXT = { invite: '招待する', waiting: '招待しています…', invited: '招待しました', cannot: '招待できません' }
+export const INVITE_TEXT = { invite: '招待する', waiting: '招待しています…', invited: '招待しました', already: '入っています', cannot: '招待できません' }
 export type InviteShape = keyof typeof INVITE_TEXT
 
 // 行の形。「招待する」のほかは押せない。返事を待つ間は、一覧がどう変わっても「招待しています…」のまま（Q-1070）。
@@ -59,8 +59,8 @@ export function inviteShape(state: Extract<InviteState, { status: 'ready' }>, id
   if (phase === 'waiting') return 'waiting'
   if (phase === 'done') return 'invited'
   if (phase === 'gone') return 'cannot'
-  // できなかったが、ほかの人が招待した・本当はできていた。
-  return state.list.members.some((m) => m.id === id) ? 'invited' : 'invite'
+  // できなかったが、ほかの人が招待した・本当はできていた。どちらか分からないので、「招待しました」と言わない（Q-1095）。
+  return state.list.members.some((m) => m.id === id) ? 'already' : 'invite'
 }
 
 // 「入っている人」に並べる人。この窓で押した人は、下の行に残しているので足さない（上に足すと、押す行が下がる）。

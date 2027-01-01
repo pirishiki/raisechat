@@ -282,6 +282,8 @@ describe('入力欄がない画面（K14）', () => {
     expect(document.querySelector('.join-box')?.textContent).not.toContain('参加すると入力欄に戻ります。')
     await click(thinButton(COPY))
     expect(copied).toEqual([SENT])
+    // 札の文は、読み上げのため 0.1 秒あとに入る（K12）。
+    await later(200)
     expect(box('本文をコピーしました。')).not.toBeNull()
     setJoined(x, true)
     lineBack()
